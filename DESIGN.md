@@ -53,11 +53,12 @@ knobs as single-purpose data. A deterministic program changes *who* ticks, not
 
 ## 1. Objects and formal vocabulary
 
-*Draft — awaiting review. Every flow in §2 references these. Each definition gives
-the name, the enumerated values, the legal transitions or computation rule, the
-detection rule with its named knob, and the write owner. The core owns every
-write: nothing is hand-edited. The user writes only through the web UI, which
-emits events the core applies; a job writes only its own brief (§1.15).*
+*Final (2026-12-13, after two review rounds). Every flow in §2 references these.
+Each definition gives the name, the enumerated values, the legal transitions or
+computation rule, the detection rule with its named knob, and the write owner.
+The core owns every write: nothing is hand-edited. The user writes only through
+the web UI, which emits events the core applies; a job writes only its own brief
+(§1.15). Details deferred to the flows are noted inline.*
 
 The table below is a summary index; the subsections are the definitions.
 
@@ -131,12 +132,12 @@ the `focus` pause list (§1.6) ∧ `stop` is off (§1.6) ∧ usage state is not 
 ordered, then admitted while capacity allows.
 
 **Ordering (total and deterministic):** (1) P0 emergency response first,
-pre-empting everything (§1.5). (2) Milestone band: nearest active milestone
-first, tasks declaring no milestone last (§1.18, provisional). (3) Priority
-P1 → P3 (§1.5); when the cap is tight, product and alert work launches before
-same-priority backlog. (4) At most one row per overlap group per wave (§1.4).
-(5) Oldest first (creation time). (6) Task id ascending. Rows enter the queue
-through the ordered row-source ladder
+pre-empting everything (§1.5). (2) Immediate tier: tasks declaring no milestone
+first (§1.18). (3) Milestone band: linear order, nearest active milestone next
+(§1.18). (4) Priority P1 → P3 (§1.5); when the cap is tight, product and alert
+work launches before same-priority backlog. (5) At most one row per overlap
+group per wave (§1.4). (6) Oldest first (creation time). (7) Task id ascending.
+Rows enter the queue through the ordered row-source ladder
 — alerts/red PRs/flakes → queued rows whose wait ended → loose ends of the last
 day's briefs → planner specs → quality work → CI measurements — which is flow 4's
 business, not this definition's.
@@ -220,10 +221,10 @@ queued waits; P3 = nothing waits, including generator-produced filler. The board
 saw three stray P4s; the core refuses the value.
 
 **The order is total:** P0 emergency response first, pre-empting everything;
-otherwise milestone band (nearest active milestone first, tasks declaring no
-milestone last — §1.18, provisional) → priority → overlap-group fairness
-(§1.2) → age → id. Tie-break inside a priority when the cap is tight: product
-and alert work first.
+otherwise immediate tier (tasks declaring no milestone — ad-hoc work — first),
+then the milestone band in linear order (nearest active milestone first,
+§1.18) → priority → overlap-group fairness (§1.2) → age → id. Tie-break inside
+a priority when the cap is tight: product and alert work first.
 Priority is a row field, never status-cell prose.
 
 **Write owner:** the core at creation, by the row's source (red-develop, red-PR
@@ -331,11 +332,13 @@ through the UI.
 The core is not pinned to a runtime, so the vocabulary names capability tiers,
 not model names. **Tiers:** `mechanical` (bounded tasks with a mechanical success
 check), `standard` (the default), `complex` (hard implementation and diagnosis),
-`frontier` (research, measurement design, architecture, decision-detail). A
-runtime adapter maps tier → concrete model and stays in the adapter (lessons
-§14.2); the top tier is **not** assumed to be Opus — the user's top model is
-called **Fable** — and the exact tier → model mapping is runtime config and open
-(§6, D-tier).
+`frontier` (research, measurement design, architecture, decision-detail). The
+**tier → model mapping is user-managed runtime config**, never hardcoded in the
+core: the user maps each tier to a concrete model per runtime, and may change the
+mapping at any time during the factory's life (the tiers themselves can evolve
+too). For orientation: **Fable is an Anthropic model tier above Opus** (2026-12);
+the experiment's Haiku/Sonnet/Opus mapping was one such user configuration
+(lessons §14.2), not a core assumption.
 
 **Fixed job-kind → tier map, in code (provisional — to be reconfirmed for the
 four-tier set):** resume-check and brief-check → `mechanical`; worker, fixer,
@@ -476,14 +479,18 @@ owned by the core.
 
 The factory never idles with an empty queue. When the eligible set runs dry
 (§1.2), **generators** produce new work instead of stopping. A generator is a
-named, fixed producer in code — not a configurable engine — that emits candidate
-tasks of a known kind.
+**config item, not code**: the user configures which generators run through the
+UI. (The exact config shape — the fields a generator carries, how a
+user-defined generator describes its work — is settled when §2 flow 11 is drawn;
+the concept is fixed now.)
 
-**Initial set (opinionated, in code):** grow the e2e test suite; quality review
+**Default set (ships with the core):** grow the e2e test suite; quality review
 (the daily review's findings turned into fix rows); security review (a scan's
-findings turned into fix rows); follow-up harvest (open questions and dead ends in
-recent briefs turned into rows). Each generator emits real tasks with the normal
-lifecycle (§1.1), footprint (§1.4) and gates (§1.3); they are not a special class.
+findings turned into fix rows); follow-up harvest (open questions and dead ends
+in recent briefs turned into rows). The user enables, disables and adds
+generators through the UI. Each generator emits real tasks with the normal
+lifecycle (§1.1), footprint (§1.4) and gates (§1.3); they are not a special
+class.
 
 **Firing rule:** a generator is consulted when the launch queue is empty after
 the normal eligible set is computed, and again whenever capacity frees up and the
@@ -492,13 +499,11 @@ real work (they sit at P3 unless a milestone or the user raises them).
 
 **Restraint:** a generator emits only work that is genuinely useful and bounded;
 the retro (§2 flow 9) reviews generator output and can propose retiring or tuning
-a generator. Adding a new generator kind is a code change (a PR), not a knob.
+a generator. Default or user-configured, a generator's config shape is flow 11's
+business.
 
-**Write owner:** the core (the generator set is code; the tasks it emits are rows
-it creates). The user can enable/disable a generator through the UI (an event),
-but cannot define one.
-
-*Draft — open questions at the end of §1.*
+**Write owner:** the user configures generators through the UI (events); the core
+runs the configured generators and creates the rows they emit.
 
 ### 1.18 `milestone` — the roadmap as a first-class object
 
@@ -507,47 +512,60 @@ A milestone is a named roadmap goal the user defines — for example "next relea
 (`docs/plan/roadmap.md`) but could not pin it down in the agent loop; the core
 makes the milestone a first-class field so roadmap work is computed, not prose.
 
-**Shape:** a milestone has a name, an optional target (a checkable condition or a
-date), and the tasks that serve it. A task declares the milestone it serves (its
-`milestone` field); the planner job and the generators propose tasks for the
-active milestone.
+**Shape:** milestones are a **linear sequence** — next release, before v1, after
+v1, a version like "v0.3" — each with a name, an optional target (a checkable
+condition or a date), and the tasks that serve it. A task declares the milestone
+it serves (its `milestone` field); the planner job and the generators propose
+tasks for the active milestone. Optionally a milestone carries:
+
+- a **cosmetic group** (e.g. "pre-v1" / "post-v1") — grouping is visual in the
+  UI, never structural; the sequence stays linear;
+- an **auto-proceed condition** for what happens at its end:
+  `release(<checkable condition>)` — the sequence proceeds when the condition
+  holds (e.g. a release was made); `hard-stop` — the sequence pauses until the
+  user proceeds it; `continue` — it proceeds with no release event.
+
+**The immediate tier.** A task that declares no milestone is not unplanned — it
+is *immediate*: ad-hoc work that sorts ahead of every milestone (§1.2, §1.5).
+Ad-hoc tasks never need to define a milestone. **Migration:** at import, every
+existing task is assigned a milestone — proposed by the planner, confirmed by the
+user through the UI — or explicitly kept as immediate; no task stays
+un-milestoned by accident.
 
 **How the factory uses it:** work is ordered so the nearest milestone advances —
-after P0 emergency response, the milestone band leads the order (§1.5,
-provisional — §1 open question 2). The planner job and the generators propose
-tasks for the active milestone. Milestone progress (what is done, what is open,
-what is blocked on a decision) is rendered in the UI (§2 flow 10). A milestone
-the user marks done stops pulling new tasks toward it.
+after P0 emergency response and the immediate tier, the milestone band follows
+the linear sequence (§1.5). The planner job and the generators propose tasks for
+the active milestone. Milestone progress (what is done, what is open, what is
+blocked on a decision) is rendered in the UI (§2 flow 10). A milestone the user
+marks done, or whose auto-proceed condition holds, stops pulling new tasks
+toward it.
 
-**Write owner:** the user creates and edits milestones through the UI (events);
-the core stores them, sets each task's milestone from its declaration, and
-computes progress. The planner job proposes tasks but never sets a milestone's
-state.
-
-*Draft — open questions at the end of §1.*
+**Write owner:** the user creates, orders, groups and sets auto-proceed
+conditions for milestones through the UI (events); the core stores them, sets
+each task's milestone from its declaration, and computes progress. The planner
+job proposes tasks and migration assignments but never sets a milestone's state.
 
 ### §1 open questions
 
-Resolved in review (2026-12-13): priority gains a P0 emergency tier (§1.5); the
-standing-order knob set is dissolved into single-purpose knobs plus default modes
-(§1.6); model tiers are mechanical/standard/complex/frontier (§1.10); a runtime
-that cannot count turns is budgeted on tokens only (§1.11); the §1.3/§1.14
-defaults are confirmed, with a new requirement that the UI make every knob's value
-and effect visible (§1.6, §2 flow 10).
+Resolved in review round 1 (2026-12-13): priority gains a P0 emergency tier
+(§1.5); the standing-order knob set is dissolved into single-purpose knobs plus
+default modes (§1.6); model tiers are mechanical/standard/complex/frontier
+(§1.10); a runtime that cannot count turns is budgeted on tokens only (§1.11);
+the §1.3/§1.14 defaults are confirmed, with a new requirement that the UI make
+every knob's value and effect visible (§1.6, §2 flow 10).
 
-Still open:
+Resolved in review round 2 (2026-12-13): generators are **config, not code** —
+the exact config shape is settled when §2 flow 11 is drawn (§1.17); milestones
+are a **linear sequence** with optional cosmetic grouping and auto-proceed
+conditions (`release` / `hard-stop` / `continue`), and tasks declaring no
+milestone form the **immediate tier** that sorts first after P0, with a
+migration rule at import (§1.18, §1.2, §1.5); the tier → model mapping is
+**user-managed runtime config** that evolves over the factory's life, and Fable
+is an Anthropic model tier above Opus (§1.10).
 
-1. **Generator mechanics (§1.17).** When exactly do generators fire (empty queue,
-   below a threshold, on a schedule)? What is the full set beyond e2e tests,
-   quality review and security review? How do generated tasks interact with
-   milestones and priority?
-2. **Milestone structure (§1.18).** Do milestones nest or depend on each other?
-   How does the planner job use them? Is milestone completion checkable (like a
-   STOP's `end`) or a judgment? Confirm the milestone-first order (after P0)
-   and that tasks declaring no milestone sort last within the band (§1.5).
-3. **Tier → model mapping (§1.10).** Which concrete model does each of the four
-   tiers use, and what exactly is "Fable" (the user's top model, not Opus)? Ties
-   into D-rt.
+No §1 open questions remain. Details deliberately deferred to the flows:
+generator config shape (flow 11), job-kind → tier map reconfirmation (flow 5),
+tier → model mapping as runtime config (D-rt).
 
 ## 2. Flows
 
@@ -566,7 +584,7 @@ that make it deterministic. Reviewed one at a time.*
 | 8 | Recovery and resilience | Boot reconciliation after crash or power loss; state durability; job adoption; external watchdog restart + notify; no human step |
 | 9 | Retrospective | Daily deterministic metrics → judgment job → findings → changes as PRs → apply → next retro checks the predicted effect |
 | 10 | User surface | Blocked-on-you, one-by-one decisions, approvals, feed, Pause, knobs with value and effect visible (§1.6), milestone progress (§1.18); everything rendered from state, never hand-edited |
-| 11 | Generators and milestones | Generator firing when the queue runs dry (§1.17); emitted-task lifecycle; milestone targeting by planner and generators (§1.18); enable/disable events; milestone progress computation |
+| 11 | Generators and milestones | Generator **config shape** and firing when the queue runs dry (§1.17); emitted-task lifecycle; milestone linear sequence, immediate tier, auto-proceed conditions, planner and generator targeting (§1.18); milestone progress computation |
 
 ### Note on flow 5 — agent runtimes
 
@@ -635,7 +653,7 @@ contract.*
 | D-f1 | State store (§3) | Open — rec (a) |
 | D-f2 | Action layer (§4) | Open — rec (a) |
 | D-rt | Agent runtime abstraction: which runtimes first, remote auth/model/budget handling, runtime-neutral job spec (§2 note) | Open — user wants hybrid remote/local, not pinned to claude |
-| D-tier | Tier → concrete model mapping, incl. what "Fable" is (the user's top model, not Opus); four tiers fixed (§1.10) | Open — mapping is runtime config, ties into D-rt |
+| D-tier | Tier → concrete model mapping; four tiers fixed (§1.10) | Resolved (2026-12-13) — mapping is user-managed runtime config that evolves over the factory's life; Fable is an Anthropic tier above Opus |
 | D-seat | The Team-seat question (U-1 in the old proposal) | Deferred — less binding if not pinned to claude/subscription |
 
 ## 7. Build order

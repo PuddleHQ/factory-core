@@ -23,6 +23,14 @@
   Opus) (§1.10); a runtime that cannot count turns is budgeted on tokens only
   (§1.11); §1.3/§1.14 defaults confirmed, with a requirement that the UI make
   every knob's value and its effect on state visible (§1.6).
+- **2026-12-13** — §1 review round 2 (user): generators are **config, not code**
+  (the config shape is settled when §2 flow 11 is drawn); milestones are a
+  **linear sequence** with optional cosmetic grouping and auto-proceed conditions
+  (`release` / `hard-stop` / `continue`), tasks declaring no milestone form the
+  **immediate tier** sorting first after P0, with a migration rule at import;
+  tier → model mapping is **user-managed runtime config** that can evolve (Fable
+  is an Anthropic model tier above Opus). **§1 is final** — no open questions
+  remain.
 - **2026-12-13** — Flow 5 (jobs/agents) is **not pinned to claude**: hybrid
   remote/local agent runtimes are wanted; the job runner talks to a runtime
   interface.
@@ -36,19 +44,15 @@
   the action layer.
 - **Agent runtime abstraction** — `DESIGN.md` §6 (D-rt): which runtimes first,
   remote auth/model/budget handling, runtime-neutral job spec.
-- **§1 open questions** — three items remain at the end of `DESIGN.md` §1
-  (generator mechanics and firing rule; milestone structure incl. confirming the
-  milestone-first order; tier → concrete model mapping, incl. what "Fable" is —
-  also tracked as D-tier in §6). The other two are resolved in the review above.
-  Not blocking.
+
+Nothing else: all §1 open questions are resolved; §1 is final.
 
 ## Next steps
 
-1. Review the revised §1 with the user: close the three open questions (generators,
-   milestones, tier mapping) and mark §1 final.
-2. Then draw the flows (`DESIGN.md` §2) one at a time, reviewing each before the
-   next — note flow 11 (generators and milestones) was added after the review.
-3. Settle forks 1 and 2 in §3/§4 as the state and action flows are drawn.
+1. Draw the flows (`DESIGN.md` §2) one at a time, reviewing each before the
+   next — start with flow 1 (task lifecycle). Flow 11 (generators and milestones)
+   settles the generator config shape and the milestone auto-proceed mechanics.
+2. Settle forks 1 and 2 in §3/§4 as the state and action flows are drawn.
 
 ## Session log
 
@@ -75,3 +79,11 @@
   §1.10 four tiers, §1.11 fallback, new §1.17/§1.18, §1 open questions rewritten,
   §2 flows table (3, 4, 10 updated; flow 11 added), §6 D-tier added. §1.17/§1.18
   are new drafts; §1 still awaiting final review.
+- **2026-12-13 — §1 review round 2 applied; §1 final.** The user closed the last
+  three open questions: generators become config (shape deferred to flow 11);
+  milestones become a linear sequence with an immediate tier (un-milestoned tasks
+  sort first after P0), cosmetic grouping, auto-proceed conditions and an import
+  migration rule (order reconciled in §1.2/§1.5/§1.18); tier → model mapping is
+  user-managed runtime config, Fable recorded as an Anthropic tier above Opus
+  (§1.10; D-tier resolved in §6). §1 marked final; no open questions remain.
+  Next: draw the §2 flows, starting with flow 1.
