@@ -15,14 +15,14 @@ is decided and open, and `README.md` for where the evidence lives.
 
 1. **One opinionated harness, for exactly this workflow.** No platform surface, no
    speculative generality — but the axes that genuinely changed during the
-   experiment (thresholds, prompts, model tiers, priorities, standing orders) are
-   knobs; the structural axes (flows, state machines) are code, changed by PR,
-   which the retrospective workflow proposes. Opinionated means no bells and
-   whistles we do not need, not inflexible.
-2. **Same objects, owned by a program.** Tasks, decisions, queue, PRs and standing
-   orders stay. Every rule that was prose becomes a check with an owning action.
-   Standing orders are knobs in the app: a fixed set of data the gates read every
-   tick; changing one is an event, effective next tick.
+   experiment (thresholds, prompts, model tiers, priorities) are knobs; the
+   structural axes (flows, state machines) are code, changed by PR, which the
+   retrospective workflow proposes. Opinionated means no bells and whistles we do
+   not need, not inflexible.
+2. **Same objects, owned by a program.** Tasks, decisions, queue, PRs, generators
+   and milestones stay. Every rule that was prose becomes a check with an owning
+   action. The controls are single-purpose knobs the gates read every tick;
+   changing one is an event, effective next tick.
 3. **Deterministic where it matters.** Transitions, scheduling, gates, stops and
    routing are code with refusals and tests. A wrong stop becomes impossible
    because the gate table is code, and every stop names its binding constraint
@@ -36,11 +36,20 @@ is decided and open, and `README.md` for where the evidence lives.
    never happen is the *loop* stalling: the scheduler routes around blocked items
    and fills everything unblocked, and easily reversible decisions proceed on a
    default with correction later. "Never block" becomes "never stall."
+6. **The factory never stops.** As long as nothing blocks it, the run continues —
+   hands-off is the default operating mode, not a knob. When the queue runs dry,
+   generators (§1.17) produce new work (more e2e tests, quality review, security
+   review) instead of idling, and milestones (§1.18) give the work a roadmap.
+7. **Single-purpose knobs.** Every knob has exactly one clear purpose and no vague
+   interactions with the others — the failure mode of non-deterministic
+   orchestration was vague, overlapping rules. "Standing orders" is not a settings
+   section: each one is absorbed into a default mode, a single-purpose knob, a
+   generator, or a milestone.
 
 **User contract (preserved).** One-by-one decisions with effort and reversibility;
 a priority-sorted Open list; async wherever possible; IDs with names everywhere;
-standing orders as data. A deterministic program changes *who* ticks, not *what
-the user owes or receives*.
+knobs as single-purpose data. A deterministic program changes *who* ticks, not
+*what the user owes or receives*.
 
 ## 1. Objects and formal vocabulary
 
@@ -58,12 +67,14 @@ The table below is a summary index; the subsections are the definitions.
 | 'Next to launch' | An ordered list the orchestrator read and worked | An eligibility predicate + ordering rule the scheduler computes every tick |
 | Resource classes | build / laptop / none, plus host lanes | Fixed slot classes and lane definitions with load bands and ramp rules |
 | Overlap groups / blast radius | Rows tagged by area, inferred from task text | Group metadata on the row; the budget algorithm reads it, never infers it |
-| Priority | P0/P1/P2 with loose tie-breaks | A total order: priority, then overlap, then age; tie-breaks defined |
-| Standing orders 0–13 | Prose constraints quoted on the board | A fixed knob set in the app with machine semantics (STOP + end, usage thresholds, windows, never-lists) |
+| Priority | P1–P3 with stray P4s and loose tie-breaks | A P0 emergency tier; a total order: P0 pre-empts, milestone band, priority, overlap fairness, age; tie-breaks defined |
+| Standing orders 0–13 | Prose constraints quoted on the board | Dissolved: single-purpose knobs (§1.6), default modes (hands-off, fill-to-cap), generators (§1.17) and milestones (§1.18) |
+| Roadmap | `docs/plan/roadmap.md` — prose the loop could not pin down | A first-class milestone object (§1.18); planner and generators target the active milestone; progress computed, not stated |
+| Empty queue | The orchestrator idled or invented work | Generators produce real work when the queue runs dry (§1.17) |
 | Decision 'Held until T-N' | Text a human or agent read to know when it releases | A held state with a named trigger task; release is an event |
 | 'Easily reversible' | A judgment call about whether to default or wait | A reversibility classification on the decision; reversible ⇒ default applies, work proceeds, correction later |
 | waits_on / depends_on | Implied by prose ('blocked on D-x') | An explicit dependency graph; blocking is computed, not stated |
-| Model tiers | 'Sonnet for this kind of task', by convention | A fixed job-kind → model mapping with rotation rules, in code |
+| Model tiers | 'Sonnet for this kind of task', by convention | A fixed job-kind → capability-tier mapping (runtime-neutral), with rotation rules, in code |
 | 75-turn nudge / checkpoint | A habit the worker followed | An engine-counted turn budget; planned death + fresh relaunch, enforced |
 | 'Carried by' lines | A convention linking a decision to its rows | A required linkage field; a decision cannot be answered without it |
 | ACTIONS run: vs do: | run = script, do = LLM judgment | run = deterministic action; do = job dispatch; the split is the core's dispatch rule |
@@ -119,10 +130,13 @@ the `focus` pause list (§1.6) ∧ `stop` is off (§1.6) ∧ usage state is not 
 (§1.14). Slot admission (§1.3) is a second, separate filter: eligible rows are
 ordered, then admitted while capacity allows.
 
-**Ordering (total and deterministic):** (1) priority P1 → P3 (§1.5); when the cap
-is tight, product and alert work launches before same-priority backlog. (2) At
-most one row per overlap group per wave (§1.4). (3) Oldest first (creation time).
-(4) Task id ascending. Rows enter the queue through the ordered row-source ladder
+**Ordering (total and deterministic):** (1) P0 emergency response first,
+pre-empting everything (§1.5). (2) Milestone band: nearest active milestone
+first, tasks declaring no milestone last (§1.18, provisional). (3) Priority
+P1 → P3 (§1.5); when the cap is tight, product and alert work launches before
+same-priority backlog. (4) At most one row per overlap group per wave (§1.4).
+(5) Oldest first (creation time). (6) Task id ascending. Rows enter the queue
+through the ordered row-source ladder
 — alerts/red PRs/flakes → queued rows whose wait ended → loose ends of the last
 day's briefs → planner specs → quality work → CI measurements — which is flow 4's
 business, not this definition's.
@@ -130,9 +144,10 @@ business, not this definition's.
 **Fill mandate.** The queue may not end with eligible work, free slots and no
 stop: that is a failed tick. Every stop names one of exactly four facts — a
 STOP, the usage stop line, a measured host/runner limit (citing the number), or
-a named shortage of useful work after the ladder was tried — as an `idle_reason`
-with a UTC stamp, invalid after IDLE_REASON_STALE_H (2 h). A self-made cap is
-not a value this field can hold; there is no code path that produces one.
+a named shortage of useful work after the ladder was tried and the generators
+were consulted (§1.17) — as an `idle_reason` with a UTC stamp, invalid after
+IDLE_REASON_STALE_H (2 h). A self-made cap is not a value this field can hold;
+there is no code path that produces one.
 
 **Write owner:** the core computes; there is nothing to write. The dashboard
 (§1.16) renders it.
@@ -152,8 +167,9 @@ from the row's declared work kind; the core refuses anything else.
 | `user` | needs the user present | never auto-launched |
 
 **Lanes and load bands (knobs).** Sandbox band LOAD_BAND = 70–85 % of its cores.
-Desktop band DESKTOP_LOAD_PCT = 75 % of cores (standing order 10 as limited
-2026-12-10). Ramp: a launch counts as RAMP_CORES (3) for RAMP_WINDOW_MIN (15
+Desktop band DESKTOP_LOAD_PCT = 75 % of cores (knob `desktop_load_pct`, §1.6;
+was standing order 10, limited 2026-12-10). Ramp: a launch counts as RAMP_CORES
+(3) for RAMP_WINDOW_MIN (15
 min); a pass is capped at (ceiling − 5-min load − ramped) / RAMP_SLACK (2) build
 rows, at least 1 under the ceiling, fixers exempt. Batch: BATCH = 6 build rows
 per pass (research rows count in their own batch). Disk: DISK_FAIL_GB (25) /
@@ -196,41 +212,60 @@ validates and writes. The budget algorithm reads metadata only.
 
 ### 1.5 `priority` and the total order
 
-**Values:** P1, P2, P3 — only these. P1 = finishing or answering it unblocks
-queued work or another P1 (most blocked tasks first, counting what follows);
-P2 = adds or changes core (MWE) work, nothing queued waits; P3 = nothing waits.
-The board saw three stray P4s; the core refuses the value.
+**Values:** P0, P1, P2, P3 — only these. P0 = emergency response: red-develop,
+red-PR fixers and auto-fixers, which the factory reacts to before anything else;
+P1 = finishing or answering it unblocks queued work or another P1 (most blocked
+tasks first, counting what follows); P2 = adds or changes core (MWE) work, nothing
+queued waits; P3 = nothing waits, including generator-produced filler. The board
+saw three stray P4s; the core refuses the value.
 
-**The order is total:** priority → overlap-group fairness (§1.2) → age → id.
-Tie-break inside a priority when the cap is tight: product and alert work first.
+**The order is total:** P0 emergency response first, pre-empting everything;
+otherwise milestone band (nearest active milestone first, tasks declaring no
+milestone last — §1.18, provisional) → priority → overlap-group fairness
+(§1.2) → age → id. Tie-break inside a priority when the cap is tight: product
+and alert work first.
 Priority is a row field, never status-cell prose.
 
-**Write owner:** the core at creation, by the row's source (alerts and red PRs →
-P1; decision-driven rows → queued with the priority of what they unblock, never
-a launch of their own). The user may change it through the UI; the change is an
-event, effective next tick.
+**Write owner:** the core at creation, by the row's source (red-develop, red-PR
+fixers and auto-fixers → P0; alerts → P1; decision-driven rows → queued with the
+priority of what they unblock, never a launch of their own). The user may change
+it through the UI; the change is an event, effective next tick.
 
-### 1.6 `standing_orders` — the knob set
+### 1.6 `knobs` — the single-purpose controls
 
-A fixed set of named knobs. The gates read them every tick; changing one is an
-event, effective next tick. The machine semantics of the orders that survived
-the experiment:
+The old "standing orders" is **not** a settings section; it is dissolved. Each
+order was absorbed into a default mode, a single-purpose knob here, a generator
+(§1.17) or a milestone (§1.18). What remains are the genuine single-purpose
+knobs. The gates read them every tick; changing one is an event, effective next
+tick. Every knob has exactly one purpose and no interaction with the others.
 
 | knob | was | semantics |
 |---|---|---|
 | `stop` | order 0 | `off` \| `on(reason, end)`. `end` is `checkable(<command or file condition>)` — the core lifts it on the first tick the condition holds — or `user(<why it cannot be checked>)`. A STOP with no end is refused. Blocks launching only: queueing, reconciling, fixers and merge upkeep continue. |
 | `usage` | order 1 | thresholds of §1.14, plus `weekly_ignore: bool` (the 2026-11-15 user override; the 7 d line is shown but does not gate while it stands) |
 | `cap` | order 3 | nominal CAP (100); the real limits are §1.3's measured ones |
-| `fill` | order 6 | fill mandate on; merge-queue depth is *not* a throttle — fixed in code, not a knob |
-| `desktop_load_pct` | order 10 | 75 (§1.3) |
-| `hands_off` | orders 5/8/12 | `off` \| `on(end)`: never stop the loop, never wait on the user; slow down only for operational limits (usage burn, load, disk, back-pressure) |
-| `release_go` | order 11 | durable go with its condition list (feedback rows done/dropped/held-with-reason, develop green, no open task PR); the final approval is the user's and is never waited on |
+| `desktop_load_pct` | order 10 | 75 (§1.3). This is where hands-off's performance concern lives: the desktop band slows launches so the user's machine stays usable — it is a band, not a mode. |
 | `focus` | order 13 | list of paused areas: new rows in a paused area are refused; row sources come from the named focus |
+| `release_go` | order 11 | durable go with its condition list (feedback rows done/dropped/held-with-reason, develop green, no open task PR); the final approval is the user's and is never waited on |
+
+**Default modes, not knobs.** Two old orders are permanent operating modes and
+are not tunable:
+
+- **Hands-off is the default mode.** The factory always runs; it never waits on
+  the user and only slows for operational limits (usage burn, load, disk,
+  back-pressure). Its performance concern is the `desktop_load_pct` band above.
+- **Fill-to-cap is the default mode.** The scheduler always fills to capacity
+  (§2 flow 4); merge-queue depth is *not* a throttle — fixed in code. An empty
+  queue is met by generators (§1.17), not by idling.
 
 Orders 2 (landing hold), 4 (short tasks only), 7 (no Windows interop) and 9 (the
 v0.1 night) were session-scoped and lifted; they do not become knobs. A landing
 hold is the lander's off-switch; an interop limit lives in the slot classes; a
-scope push is a retro proposal (§2 flow 9), not a knob.
+scope push is a retro proposal (§2 flow 9).
+
+**The UI must make every knob's current value and its effect on state visible**,
+so the user can tune parameters with full information (a design requirement,
+§2 flow 10).
 
 **Write owner:** the user via the UI only. Every change is an event with a UTC
 stamp; the core applies it at the next tick. No other writer exists.
@@ -295,17 +330,21 @@ through the UI.
 
 The core is not pinned to a runtime, so the vocabulary names capability tiers,
 not model names. **Tiers:** `mechanical` (bounded tasks with a mechanical success
-check), `standard` (the default), `frontier` (research, diagnosis, measurement
-design, architecture, decision-detail). A runtime adapter maps tier → concrete
-model; the experiment's Haiku/Sonnet/Opus was one such mapping, and stays in the
-adapter (lessons §14.2).
+check), `standard` (the default), `complex` (hard implementation and diagnosis),
+`frontier` (research, measurement design, architecture, decision-detail). A
+runtime adapter maps tier → concrete model and stays in the adapter (lessons
+§14.2); the top tier is **not** assumed to be Opus — the user's top model is
+called **Fable** — and the exact tier → model mapping is runtime config and open
+(§6, D-tier).
 
-**Fixed job-kind → tier map, in code:** resume-check and brief-check →
-`mechanical`; worker, fixer, steward, retro, follow-up harvest, principles
-reviewer → `standard`; investigator, planner, decision-drafter → `frontier`.
-Never `mechanical` for landings, diagnosis, design or research. Sweeps run as a
-`standard` lead verifying every `mechanical` helper's findings (the experiment:
-58 % of findings were false positives on large units).
+**Fixed job-kind → tier map, in code (provisional — to be reconfirmed for the
+four-tier set):** resume-check and brief-check → `mechanical`; worker, fixer,
+steward, retro, follow-up harvest, principles reviewer → `standard`;
+investigator, planner, decision-drafter → `complex`; research, architecture,
+decision-detail, measurement design → `frontier`. Never `mechanical` for landings,
+diagnosis, design or research. Sweeps run as a `standard` lead verifying every
+`mechanical` helper's findings (the experiment: 58 % of findings were false
+positives on large units).
 
 **Rotation rule:** for a kind with fewer than five recorded results per concrete
 model, alternate models inside the tier policy; no model change on fewer than
@@ -322,7 +361,9 @@ Engine-counted, never worker-self-counted: the experiment's nudge fired at turn
 stream is the source of truth; the core counts turns and tokens per job.
 
 **Knobs:** TURN_BUDGET (75), TURN_CEILING (150), TOKEN_BUDGET per kind
-(runtime-reported).
+(runtime-reported). **Fallback:** a runtime that cannot report a uniform turn
+count is budgeted on tokens only (TOKEN_BUDGET), and the checkpoint directive is
+issued on the token budget instead — the core stays runtime-agnostic (§2 flow 5).
 
 **Rules:** at TURN_BUDGET the core issues the checkpoint directive — finish the
 step in hand, write the brief, run the resume-readiness check (a `mechanical` job
@@ -431,20 +472,82 @@ The LLM-session artifacts and their mechanical replacements:
 **Write owner:** the core renders all views; the event log is append-only and
 owned by the core.
 
+### 1.17 `generator` — the factory makes its own work
+
+The factory never idles with an empty queue. When the eligible set runs dry
+(§1.2), **generators** produce new work instead of stopping. A generator is a
+named, fixed producer in code — not a configurable engine — that emits candidate
+tasks of a known kind.
+
+**Initial set (opinionated, in code):** grow the e2e test suite; quality review
+(the daily review's findings turned into fix rows); security review (a scan's
+findings turned into fix rows); follow-up harvest (open questions and dead ends in
+recent briefs turned into rows). Each generator emits real tasks with the normal
+lifecycle (§1.1), footprint (§1.4) and gates (§1.3); they are not a special class.
+
+**Firing rule:** a generator is consulted when the launch queue is empty after
+the normal eligible set is computed, and again whenever capacity frees up and the
+queue is still empty. Generated tasks fill spare capacity — they do not preempt
+real work (they sit at P3 unless a milestone or the user raises them).
+
+**Restraint:** a generator emits only work that is genuinely useful and bounded;
+the retro (§2 flow 9) reviews generator output and can propose retiring or tuning
+a generator. Adding a new generator kind is a code change (a PR), not a knob.
+
+**Write owner:** the core (the generator set is code; the tasks it emits are rows
+it creates). The user can enable/disable a generator through the UI (an event),
+but cannot define one.
+
+*Draft — open questions at the end of §1.*
+
+### 1.18 `milestone` — the roadmap as a first-class object
+
+A milestone is a named roadmap goal the user defines — for example "next release,"
+"before v1," "after v1," or a version like "v0.3." The experiment had a roadmap
+(`docs/plan/roadmap.md`) but could not pin it down in the agent loop; the core
+makes the milestone a first-class field so roadmap work is computed, not prose.
+
+**Shape:** a milestone has a name, an optional target (a checkable condition or a
+date), and the tasks that serve it. A task declares the milestone it serves (its
+`milestone` field); the planner job and the generators propose tasks for the
+active milestone.
+
+**How the factory uses it:** work is ordered so the nearest milestone advances —
+after P0 emergency response, the milestone band leads the order (§1.5,
+provisional — §1 open question 2). The planner job and the generators propose
+tasks for the active milestone. Milestone progress (what is done, what is open,
+what is blocked on a decision) is rendered in the UI (§2 flow 10). A milestone
+the user marks done stops pulling new tasks toward it.
+
+**Write owner:** the user creates and edits milestones through the UI (events);
+the core stores them, sets each task's milestone from its declaration, and
+computes progress. The planner job proposes tasks but never sets a milestone's
+state.
+
+*Draft — open questions at the end of §1.*
+
 ### §1 open questions
 
-1. **Priority scale.** The board saw three stray P4s; §1.5 fixes P1–P3. Should an
-   emergency tier (P0) exist for red-develop and fixer rows, or are they P1?
-2. **Knob set (§1.6).** Orders 2/4/7/9 are dropped as session-scoped; the eight
-   knobs above are proposed as the permanent set. Confirm.
-3. **Tier names (§1.10).** `mechanical`/`standard`/`frontier` and the job-kind
-   map — confirm names and that the map matches the job kinds of §2 flow 5.
-4. **Turn counting (§1.11)** assumes every runtime reports a uniform turn count
-   (ties into D-rt). If a remote runtime cannot, does the budget fall back to
-   tokens-only for that runtime?
-5. **Knob defaults.** §1.3/§1.14 take their values from the experiment's last
-   state (CAP 100, RADIUS_BUDGET 12, desktop 75 %, disk 25/60 GB, usage 90/70).
-   Confirm these as the defaults.
+Resolved in review (2026-12-13): priority gains a P0 emergency tier (§1.5); the
+standing-order knob set is dissolved into single-purpose knobs plus default modes
+(§1.6); model tiers are mechanical/standard/complex/frontier (§1.10); a runtime
+that cannot count turns is budgeted on tokens only (§1.11); the §1.3/§1.14
+defaults are confirmed, with a new requirement that the UI make every knob's value
+and effect visible (§1.6, §2 flow 10).
+
+Still open:
+
+1. **Generator mechanics (§1.17).** When exactly do generators fire (empty queue,
+   below a threshold, on a schedule)? What is the full set beyond e2e tests,
+   quality review and security review? How do generated tasks interact with
+   milestones and priority?
+2. **Milestone structure (§1.18).** Do milestones nest or depend on each other?
+   How does the planner job use them? Is milestone completion checkable (like a
+   STOP's `end`) or a judgment? Confirm the milestone-first order (after P0)
+   and that tasks declaring no milestone sort last within the band (§1.5).
+3. **Tier → model mapping (§1.10).** Which concrete model does each of the four
+   tiers use, and what exactly is "Fable" (the user's top model, not Opus)? Ties
+   into D-rt.
 
 ## 2. Flows
 
@@ -455,14 +558,15 @@ that make it deterministic. Reviewed one at a time.*
 |---|---|---|
 | 1 | Task lifecycle | Creation → archive: every state, legal transition, guard and detection rule (dead, checkpointed, red, conflict); the fixer round ladder; relaunch-not-resume |
 | 2 | Decision | Draft → Held/Open → answered → carried → logged; what blocks what (waits_on); defaults for easily reversible decisions; one-by-one presentation |
-| 3 | Standing orders | The fixed knob set in the app; each knob's machine semantics; gates read them every tick; change is an event, effective next tick |
-| 4 | Scheduling and fill | Eligible set (unblocked ∧ deps done ∧ no open blocking decision), the gate table, capacity, dispatch N jobs, one binding constraint printed per refusal; never idle with eligible work |
+| 3 | Knobs and defaults | The single-purpose knob set (§1.6); hands-off and fill-to-cap as default modes; gates read knobs every tick; change is an event, effective next tick; the UI surfaces each knob's value and its effect on state |
+| 4 | Scheduling and fill | Eligible set (unblocked ∧ deps done ∧ no open blocking decision), the gate table, capacity, dispatch N jobs, one binding constraint printed per refusal; never idle with eligible work; when the eligible set runs dry, consult generators (§1.17) |
 | 5 | Job / agent | Dispatch a job to an **agent runtime through a runtime interface — not pinned to claude**; progress and budgets from the runtime's stream; typed result → transition; death → fresh relaunch; brief as the only durable state. **Hybrid remote/local runtimes wanted**; `claude -p` is the first validated local runtime |
 | 6 | Landing | Pre-check → lander queue → remote check → merge → cleanup → archive; red-develop fixer; merge-queue awareness; no force-push |
 | 7 | Steering | Free text → steward job → typed proposals → user confirms → rows/decisions; every applied steer undoable |
 | 8 | Recovery and resilience | Boot reconciliation after crash or power loss; state durability; job adoption; external watchdog restart + notify; no human step |
 | 9 | Retrospective | Daily deterministic metrics → judgment job → findings → changes as PRs → apply → next retro checks the predicted effect |
-| 10 | User surface | Blocked-on-you, one-by-one decisions, approvals, feed, Pause, standing-order knobs; everything rendered from state, never hand-edited |
+| 10 | User surface | Blocked-on-you, one-by-one decisions, approvals, feed, Pause, knobs with value and effect visible (§1.6), milestone progress (§1.18); everything rendered from state, never hand-edited |
+| 11 | Generators and milestones | Generator firing when the queue runs dry (§1.17); emitted-task lifecycle; milestone targeting by planner and generators (§1.18); enable/disable events; milestone progress computation |
 
 ### Note on flow 5 — agent runtimes
 
@@ -531,6 +635,7 @@ contract.*
 | D-f1 | State store (§3) | Open — rec (a) |
 | D-f2 | Action layer (§4) | Open — rec (a) |
 | D-rt | Agent runtime abstraction: which runtimes first, remote auth/model/budget handling, runtime-neutral job spec (§2 note) | Open — user wants hybrid remote/local, not pinned to claude |
+| D-tier | Tier → concrete model mapping, incl. what "Fable" is (the user's top model, not Opus); four tiers fixed (§1.10) | Open — mapping is runtime config, ties into D-rt |
 | D-seat | The Team-seat question (U-1 in the old proposal) | Deferred — less binding if not pinned to claude/subscription |
 
 ## 7. Build order
