@@ -44,14 +44,20 @@
   the action layer.
 - **Agent runtime abstraction** — `DESIGN.md` §6 (D-rt): which runtimes first,
   remote auth/model/budget handling, runtime-neutral job spec.
+- **Flow 1 open questions** (Q1–Q5 at the end of `DESIGN.md` §2 flow 1): the way
+  into `parked`; `stale-running` vs `waiting-on-pr` precedence; recovery from
+  `blocked` (drop-only vs user-ordered relaunch); the end of the fixer ladder
+  (hard stop after a second failed investigator cycle?); new fixer rows under
+  usage `stop`. Each carries a proposal in the flow; none blocks the rest.
 
 Nothing else: all §1 open questions are resolved; §1 is final.
 
 ## Next steps
 
-1. Draw the flows (`DESIGN.md` §2) one at a time, reviewing each before the
-   next — start with flow 1 (task lifecycle). Flow 11 (generators and milestones)
-   settles the generator config shape and the milestone auto-proceed mechanics.
+1. Review flow 1 (task lifecycle — drafted in `DESIGN.md` §2) with the user,
+   including its five open questions; then draw flow 2 (decision). Flow 11
+   (generators and milestones) settles the generator config shape and the
+   milestone auto-proceed mechanics.
 2. Settle forks 1 and 2 in §3/§4 as the state and action flows are drawn.
 
 ## Session log
@@ -87,3 +93,22 @@ Nothing else: all §1 open questions are resolved; §1 is final.
   user-managed runtime config, Fable recorded as an Anthropic tier above Opus
   (§1.10; D-tier resolved in §6). §1 marked final; no open questions remain.
   Next: draw the §2 flows, starting with flow 1.
+- **2026-12-13 — Flow 1 (task lifecycle) drafted.** `DESIGN.md` §2 now carries
+  `### Flow 1 — Task lifecycle (draft)` after the flows table and the flow-5 note;
+  the flow-1 row of the table is marked drafted. It covers, end to end: creation
+  (row sources and their priorities, what a row must carry per §1.3/§1.4/§1.5/
+  §1.9/§1.12/§1.18, creation refusals); the §1.1 state machine with the trigger/
+  guard/checks per transition and the proposer split (job typed results propose,
+  core initiates everything else); detection rules with predicates and knobs
+  (`dead` five-evidence liveness test, `stale-running`, `waiting-on-pr`,
+  `checkpointed` planned death, `red` PR/develop/late, `conflict`); the fixer
+  round ladder (fresh fixer per round, distinct-heading counting, 3 rounds →
+  investigator and not the user, re-arm/re-land limits, done gates, capacity
+  exemptions); relaunch-not-resume (fresh from the brief, RELAUNCH_MAX 2 then
+  blocked, planned deaths not counted, resume has no code path); archive (event
+  log kept, build output cleaned the same tick); the UI view per state; and 20
+  refusal rules generalizing the fill-to-cap binding-constraint pattern. Grounded
+  in lessons-learned §5/§10.2/§14, core-loop.md, traps.md, work/README.md and the
+  frozen board-archive/decisions-log (T-757/T-860, T-499/T-506/T-507, T-2870,
+  T-2072, T-3029, T-1021). Five open questions recorded at the end of the flow
+  and above (Q1–Q5). Flow 1 is a draft awaiting user review — not final.

@@ -574,7 +574,7 @@ that make it deterministic. Reviewed one at a time.*
 
 | # | Flow | Must cover |
 |---|---|---|
-| 1 | Task lifecycle | Creation → archive: every state, legal transition, guard and detection rule (dead, checkpointed, red, conflict); the fixer round ladder; relaunch-not-resume |
+| 1 | Task lifecycle | Creation → archive: every state, legal transition, guard and detection rule (dead, checkpointed, red, conflict); the fixer round ladder; relaunch-not-resume — **drafted below** |
 | 2 | Decision | Draft → Held/Open → answered → carried → logged; what blocks what (waits_on); defaults for easily reversible decisions; one-by-one presentation |
 | 3 | Knobs and defaults | The single-purpose knob set (§1.6); hands-off and fill-to-cap as default modes; gates read knobs every tick; change is an event, effective next tick; the UI surfaces each knob's value and its effect on state |
 | 4 | Scheduling and fill | Eligible set (unblocked ∧ deps done ∧ no open blocking decision), the gate table, capacity, dispatch N jobs, one binding constraint printed per refusal; never idle with eligible work; when the eligible set runs dry, consult generators (§1.17) |
@@ -597,6 +597,283 @@ are counted uniformly across runtimes are open (§6, D-rt). The artifacts'
 "agent-adapter layer" (lessons-learned §14.2) is this: brief-as-durable-state,
 relaunch-not-resume, model tiers and turn budgets live in the adapter, not the
 core's policy.
+
+### Flow 1 — Task lifecycle (draft)
+
+*Draft, 2026-12-13 — awaiting user review. Consistent with §1 (final): the state
+set and transition table are §1.1's, the ordering is §1.2's, the gates are §1.3's,
+the budget rules are §1.11's. Grounded in the experiment: README steps 2/4/4a/4b/4c/7
+and the scripts they name (`launch.sh`, `find-dead.sh`, `fix-unattended.sh`,
+`close-merged.sh`, `archive-split.py`, the lander re-land), traps `checkpoints`,
+`fresh-fixer`, `resumed-checkpoint`, `decision-rows`, `under-launching`,
+`orchestrator-idle`, and lessons-learned §5, §10.2, §14. Where the core deliberately
+differs — a deterministic program replaces the LLM session that worked the ACTIONS
+list — it is marked. Open questions are collected at the end; none of them blocks
+the rest of this flow.*
+
+A row's life: **created → queued → running → (done | dropped) → archived**, with
+`paused`, `blocked` and `parked` as the held states in between. Every state word is
+§1.1's; stamps, PR citations and reasons are structured fields the core writes next
+to the state, never prose in it.
+
+#### 1. Creation
+
+**Row sources.** Rows enter through the ordered ladder of §1.2 (its mechanics are
+flow 4's); flow 1 fixes what each source produces and what every row must carry.
+
+| source | row produced | priority at creation (§1.5) |
+|---|---|---|
+| alerts, red PRs, flakes | red-develop fixer, red/conflict/queue-failed PR fixer, auto-fixer; a flake gets a root-cause row (a rerun only gathers evidence; a *shown* platform outage gets a plain rerun and the evidence, no row) | **P0** for red-develop, red-PR fixers and auto-fixers; the flake root-cause row takes the priority of the work it unblocks |
+| decision answers (§1.12) | the rows the answer's `carried_by` names — created by the answer event, in the same tick | the priority of what they unblock; **never a launch of their own** (§1.5, traps `decision-rows`: the experiment's failure was a decision row written `running` and spawned in the same step) |
+| planner specs | the planner job proposes rows for the active milestone (§1.18); drift claims (`spec-claims`-equivalent suspects) come first | P2 for MWE/core work, per what it unblocks |
+| generators (§1.17) | config-driven rows, emitted when the eligible set runs dry | **P3** unless a milestone or the user raises them |
+| user / steer (flow 7) | free text → steward job → typed proposals → user confirms → rows; a user may order a row started in words — the only exception to queued-only (§1.5) | whatever the user sets |
+| follow-up harvest | loose ends ("not run", "not verified", "assumed", follow-ups) of recent briefs turned into rows | the priority of what they unblock |
+
+**What a row must carry at creation** — the core validates every field and refuses
+the row otherwise:
+
+- `id` (unused across the active board and the archive), task text, name (IDs with
+  names everywhere, user contract).
+- `priority` ∈ {P0, P1, P2, P3} (§1.5). The core sets it from the source (table
+  above); the user may change it through the UI — an event, effective next tick.
+  P4 and any other value are refused.
+- `slot_class` (§1.3) from the row's declared work kind; a class outside the fixed
+  set is refused. A `user` class row is never auto-launched.
+- `footprint` (§1.4): declared overlap groups, else taken from the row's own brief
+  (at most 6 groups), else unknown footprint → UNKNOWN_RADIUS (3). Never inferred
+  from task text.
+- `milestone` (§1.18): declared, or the row is **immediate** (no milestone — sorts
+  first after P0). At import, every existing task is assigned a milestone or kept
+  explicitly as immediate; none stays un-milestoned by accident.
+- `deps` / `needs` (§1.9): every named id must exist; a cycle anywhere in the graph
+  is a refusal — no row in a cycle is eligible, and the cycle is reported with its
+  members.
+- For decision-driven rows: the `carried_by` linkage of the answering decision
+  (§1.12) — the row exists *because* the answer named it.
+
+**Creation refusals** (each leaves the board unchanged and names the binding fact):
+duplicate id; priority outside P0–P3; slot class not in the fixed set; dep or need
+naming an unknown id; a new row in an area on the `focus` pause list (§1.6); a
+decision-driven row created as `running` or launched on its own.
+
+#### 2. The state machine
+
+§1.1's transitions, drawn with the checks the core runs on apply. "Proposer" is who
+may start the transition: a job's typed result only ever *proposes* — the core
+applies it after its own checks, or refuses it (§1.1 write owner). The core
+initiates everything else.
+
+| from → to | trigger | guard | checks the core runs on apply | proposer |
+|---|---|---|---|---|
+| queued → running | dispatch (§1.2) | eligible; no STOP (§1.6); slot admits (§1.3); usage not `stop` (§1.14) | row is `queued` (a second launch of one row is refused); row is on the computed `launch_queue`; capacity, load band, ramp, batch, radius all admit — every refusal names its binding constraint | core only |
+| queued → paused | focus list or user steer | area on `focus`, or the user event says so | event valid; the pause reason is a structured field | core (from events) |
+| paused → queued | computed | its wait condition ended | re-read the world, never the row's prose: a dep reached `done`, a needed decision `answered`, a cited PR merged | core only |
+| running → queued | relaunch | dead (§1.1) or checkpointed (§1.11) | liveness predicate evaluated (below); relaunch count < RELAUNCH_MAX (2) unless the death was a planned `checkpoint:`; stamp `relaunched <UTC>`; the brief is re-rendered into a fresh job | core only |
+| running → blocked | relaunch exhausted, or hard blocker | relaunch count = RELAUNCH_MAX; or a user/irreversible hold | the cap check (count = 2); the hard blocker names its reason; a job may *propose* blocked with a reason — the core applies it only after its checks | core (cap); job proposes the hard-blocker case |
+| running → done | worker's typed result, or computed | brief exists and validates (§1.15); or computed: every cited PR merged and no land process | the brief validates against the schema; a fix row's done additionally requires the next run on develop green (a fix counts only then — the experiment's `ci-fix` trap); a fixer ends only after the PR head moved and says the sha in its brief (T-2072) | job proposes; core computes the merged case |
+| queued/paused/blocked → dropped | user event | via the UI only | event valid | user only |
+| parked → queued | user event | unpark | event valid | user only |
+| done/dropped → archived | archive step | automatic, same tick | the terminal state and its validating brief exist; the row moves off the active board; build output is scheduled for cleanup (§6) | core only |
+
+Two transitions §1.1 does not define are flagged, not invented here: **what puts a
+row into `parked`** (the table only has the way out) and **the way back out of
+`blocked`** (the experiment left blocked rows until the user dropped or steered
+them). Both are open questions below.
+
+#### 3. Detection rules
+
+Every rule is computed every tick, never stated in a row. Each names its knobs and
+the transition it triggers.
+
+| rule | predicate | knobs | triggers |
+|---|---|---|---|
+| `dead` | a `running` row with **no liveness evidence**: no `launched`/`relaunched` stamp under LIVE_STAMP_H (6 h), no live process for the task, no brief commit under BRIEF_COMMIT_MIN (60 min), no open/merged/unreadable cited PR, no lander request — all five absent | LIVE_STAMP_H, BRIEF_COMMIT_MIN | running → queued (fresh relaunch) while relaunches < RELAUNCH_MAX; running → blocked at the cap |
+| `stale-running` | a `running` row whose brief `Updated` is older than STALE_BRIEF_H (3 h) | STALE_BRIEF_H | treated as dead the same tick (same relaunch path). Interaction with `waiting-on-pr` on a row citing an open PR is an open question (Q2) |
+| `waiting-on-pr` | the row cites an armed, queued or merged PR | — | holds no slot (§1.3); **not dead, not launchable** — the row waits; the PR's state is read, never the row's prose |
+| `checkpointed` | the core counts turns/tokens from the runtime stream (§1.11), never worker-self-counted: at TURN_BUDGET (75) it issues the checkpoint directive; the job ends with a `checkpoint:` marker | TURN_BUDGET, TURN_CEILING (150), TOKEN_BUDGET per kind | the marker is a **planned death**: fresh relaunch from the brief, **not counted against RELAUNCH_MAX**. Past TURN_CEILING or the token budget: no more resumes — let the landing finish, then relaunch fresh. A job past budget that ends *without* the marker is `dead` and is relaunched fresh (that relaunch counts). A runtime that cannot count turns uniformly is budgeted on tokens only, and the directive rides the token budget (§1.11 fallback) |
+| `red` (PR) | the newest completed run of a required check on the PR's head is red, unattended (no script process, no brief commit in 60 min, no running row citing the PR with a launch stamp in 90 min) | — | a P0 fixer row the same tick (§1.5); the fixer ladder below |
+| `red` (develop) | develop's push run is red and no row cites its run id | — | a P0 `red develop` fixer row at once, no waiting for the hourly dispatch |
+| `red` (late) | a merged PR whose non-required check (mutants, CodeQL) failed after the merge | — | a P1 row carrying the `late red #<pr>` marker (the marker stops the sweep proposing it twice) |
+| `conflict` | the PR's merge state with develop is `conflict` | — | the lander re-lands a conflict PR it landed itself, unattended, **one try per head**; otherwise a fixer round (a conflict counts as a round). A conflict after a guard wait is landing order, not a fix round |
+
+The experiment's `find-dead.sh` printed relaunch prompts for the orchestrator to
+send; the core *is* the sender — the detection is the same predicate, the relaunch
+is an `action`, not a `do:`.
+
+#### 4. The fixer round ladder
+
+When a landing or a task goes red, the factory reacts before anything else (P0,
+§1.5):
+
+1. **The round.** A fresh fixer (standard tier, §1.10) is stamped on the red/conflict/
+   queue-failed/merge-failed PR — fresh per round, the old worker stopped first
+   (traps `fresh-fixer`: resumed agents drop directives). The fixer's prompt names
+   the brief's handoff section, the PR, the failing run and every later directive.
+2. **Counting.** Rounds are counted from distinct `fix round` headings in the brief
+   — the exact heading form, never loose text (the experiment's counter once counted
+   one round's three headings as three, T-2278). The investigator's `## Investigation`
+   heading restarts the count.
+3. **The cap: an investigator, not the user.** After **3 fix rounds** since the last
+   investigation, a fresh investigator (complex tier) goes first: it reads every
+   earlier round's brief and failing run, finds the root cause, writes the unblock
+   plan in its brief, then fixes or hands a precise fix to the next fixer. The count
+   restarts after it. **No round limit asks the user** (user, 2026-11-19): only a
+   decision that is the user's to make goes under "Blocked on you". (The experiment's
+   earlier two-round limit — "set blocked and ask" — was replaced by this ladder;
+   the archive's T-499/T-506/T-507 rows show the old rule in action.)
+4. **Re-arm and re-land limits.** A queue-removed PR whose head is green is re-armed;
+   a head is re-landed at most once (one try per head); re-arming stops after **2
+   identical queue removals** of one head (T-2870 — fix-unattended once re-armed a
+   PR about ten times while the real failure sat in the merge-group run).
+5. **What "done" means for a fix.** The fix counts only once the next run on develop
+   is green (dispatch-only or scheduled workflows: start one yourself); the fixer
+   ends only after the PR head is the commit it meant to push and says that sha in
+   its brief; `done` requires a validating brief on disk.
+6. **Capacity interaction.** Fixer rows are P0 and pre-empt everything. They are
+   exempt from back-pressure (open PRs over OPEN_PR_BACKPRESSURE, lander exits and
+   queue drops, red develop hold *launches* — fixers exempt, §1.3), from the ramp
+   pass cap (fixers exempt) and from the radius budget (§1.4). Under a named STOP,
+   fixers continue — STOP blocks launching, not fixers or merge upkeep (§1.6). Under
+   usage `stop`, no new task launches, but every started task carries to the end,
+   **including fix rounds, relaunches and closers** (§1.14); ticks only reconcile,
+   merge and close.
+
+#### 5. Relaunch-not-resume
+
+- A dead `running` row is relaunched **fresh from the brief**: the brief (§1.15) is
+  re-rendered into a fresh job; nothing of the old job's context carries over. The
+  relaunch prompt carries the brief, the worktree, the original model/tier, and the
+  cause (`network` when a recent log holds a connection failure, else `unknown`) —
+  the experiment's `find-dead.sh` prompt, now printed by the core as an `action`.
+- **RELAUNCH_MAX (2).** Each relaunch stamps `relaunched <UTC>`; at the cap the row
+  goes `blocked` with its reason. A checkpointed planned death is not counted.
+- **Why resuming is forbidden.** Resuming carries the whole context over: the
+  experiment's checkpointed workers, resumed with SendMessage, reached 480k and 640k
+  tokens (T-757, T-860), and the worker's own turn count is unmeant — the 75-turn
+  nudge fired at turn 262 and 165 because the worker counted itself with no meter
+  (traps `resumed-checkpoint`; lessons §5.2). Turn cost grows 0.03 → 0.22 USD after
+  turn 200. The only allowed continuation is a job that waits on **its own landing**
+  (§1.11) — and that is the lander finishing, not a resume of the worker. The core
+  has no code path that resumes a job; the refusal is structural (refusal 9 below).
+- At the RELAUNCH_MAX cap the row is `blocked`, surfaced to the user with its reason
+  and relaunch history — the experiment's `find-dead` printed "a row already
+  relaunched twice gets `set blocked` instead"; the core applies that transition
+  itself (a deterministic change: the experiment never set it automatically).
+
+#### 6. Archive
+
+- `done`/`dropped` rows leave the active board **in the same tick** (§1.1): the
+  archive step moves the row to the archive store. The experiment's `archive-split.py`
+  refused when its anchors were missing; the core's equivalent refusal is: no archive
+  move without the terminal state and its validating brief.
+- **What is kept:** the append-only event log — every write an event (who, what,
+  sha), the audit trail (§1.16); the brief, which stays on disk and is cited by the
+  archived row (the experiment's board rows cite `work/briefs/...` paths; `board-set`
+  refused `done` with no brief on disk, T-3029); the archived row itself as look-up
+  material.
+- **What leaves the active board:** the row, and its build output the same tick it
+  becomes done/dropped/blocked (the experiment's T-1021 rule: `task-cleanup-paths`
+  prints literal paths, `live: no` gates the delete); merged tasks' worktrees are
+  reaped at tick end — never a running or queued row's dir, a dir in use, or a
+  lander request (§1.3 capacity counts these).
+
+#### 7. The UI view of this flow
+
+Everything rendered from state, never hand-edited; every user action is an event
+with a UTC stamp, effective next tick (§1.6, §1.16).
+
+| state | the user sees | the user can do |
+|---|---|---|
+| `queued` | its position in the computed `launch_queue` and the binding constraint; the report line "N of cap running, M eligible, K created; binding: <constraint>" (§1.3) | drop; change priority; park; add deps/needs |
+| `running` | the liveness evidence (stamp age, live process, brief `Updated`), budget counters (turns/tokens vs TURN_BUDGET), relaunch count n of 2, fix-round count, cited PR | nothing on the row itself — a running row is not paused by user event; started work carries to the end (§1.14). Read the brief and the PR |
+| `paused` | the pause reason and its wait condition (which dep, decision or PR) | drop; wait for the computed release |
+| `blocked` | the reason (relaunch cap, hard blocker) and the relaunch/fix history | drop; (open question Q3: order a relaunch) |
+| `parked` | why it is parked | unpark (event) |
+| `done`/`dropped` | gone from the board the same tick; in the archive and the event log | read the archive; nothing to do |
+
+The knobs panel shows every knob's current value and its effect on state (§1.6
+requirement). An `idle_reason` on the board is one of the four facts of §1.2, with
+a UTC stamp, invalid after IDLE_REASON_STALE_H (2 h) — the UI renders it as a fact,
+never as a mood. "Blocked on you" lists `open` decisions only (flow 2); a blocked
+*task* is on the board with its reason, not in the user's decision list.
+
+#### 8. Refusals that make it deterministic
+
+The fill-to-cap pattern generalized: every wrong turn is a refusal that names its
+binding fact, and where a wrong turn has no code path at all, that is said.
+
+1. **A second launch of one row** — refused; a row is launched once, a relaunch is
+   a distinct stamped transition (the experiment's `launch.sh`).
+2. **A launch of a row not on the computed `launch_queue`** (deps open, need
+   unanswered, focused area) — refused; the eligibility predicate is the only gate.
+3. **A launch under a STOP** — refused; and a STOP with no end is invalid at write
+   time (§1.6) — the stale "wind down" STOP that blocked a tick for two days cannot
+   exist.
+4. **A launch past a measured limit** — refused, naming the binding constraint with
+   its number (§1.3); **a self-made cap has no code path** — `idle_reason` can only
+   hold a STOP, the usage stop line, a measured limit, or a named shortage (§1.2;
+   the 2026-10-26/27 idle night).
+5. **Merge-queue depth as a throttle** — no code path; fixed in code (§1.6
+   fill-to-cap; the 2026-10-31 rule that drained slots overnight is gone).
+6. **A priority outside P0–P3** — refused (§1.5; the board's stray P4s).
+7. **A slot class outside the fixed set** — refused (§1.3).
+8. **A dep or need naming an unknown id; a dep cycle** — refused at creation; a
+   cycle makes every member ineligible and is reported with its members (§1.9).
+9. **Resuming a job** — no code path: dead and checkpointed deaths are fresh
+   relaunches from the brief; the only continuation is a job waiting on its own
+   landing (§1.11). SendMessage-style resumes are a runtime concern the adapter
+   does not expose (§2 flow 5 note).
+10. **Counting a checkpointed planned death against RELAUNCH_MAX** — refused (§1.11).
+11. **A worker's self-counted turn number as budget truth** — refused; the core
+    counts from the runtime stream only (§1.11).
+12. **A decision logged without `carried_by`** — refused (§1.12); a decision-driven
+    row created as `running`, or launched on its own — refused (§1.5).
+13. **A new row in a focus-paused area** — refused (§1.6).
+14. **`done` without a validating brief on disk** — refused (§1.15); **a fix marked
+    done before the next develop run is green** — refused (the `ci-fix` rule);
+    **a fixer ending before the PR head moved** — refused (T-2072).
+15. **Accepting a flake without a root-cause row** — refused; a rerun only gathers
+    evidence, and the platform-outage exception requires shown evidence
+    (lessons-learned §11.2).
+16. **Re-arming a head after 2 identical queue removals; re-landing a head twice**
+    — refused (T-2870, T-2134).
+17. **Asking the user at a fix-round cap** — refused by the 2026-11-19 rule: the
+    investigator goes first; only decisions the user owns reach "Blocked on you".
+18. **A job writing state** — refused; a typed result proposes, the core applies
+    after its checks (§1.1). **Hand-editing state** — impossible: there is no file
+    to edit (§1.16).
+19. **Ending a tick with eligible work, free slots and no stop** — a failed tick;
+    the fill mandate (§1.2) and generators (§1.17) are the only answers.
+20. **Auto-launching a `user` class row** — refused (§1.3).
+
+#### Flow 1 open questions
+
+- **Q1 — the way into `parked`.** §1.1 lists `parked` as a state and `parked →
+  queued` (unpark) as its exit, but no transition enters it. Proposal: a user event
+  parks a row from `queued`, `paused` or `blocked`. Confirm, or name the other
+  entry.
+- **Q2 — `stale-running` vs `waiting-on-pr`.** A row citing an open PR whose brief
+  `Updated` is over STALE_BRIEF_H old: §1.1's `stale-running` bullet says treated as
+  dead; its `waiting-on-pr` bullet says a cited-PR row is not dead. Proposal:
+  `waiting-on-pr` wins — the row is not relaunched on staleness alone, and the stale
+  brief is an alert (§1.15); `stale-running` fires dead only when the row holds no
+  other liveness evidence. Confirm.
+- **Q3 — recovery from `blocked`.** §1.1 has no `blocked → queued`. The experiment
+  left blocked rows until the user dropped or steered them. Proposal: the user may
+  drop, or order a fresh relaunch through the UI — which resets the relaunch counter
+  (a user-ordered relaunch is a new cycle, not a third strike). Confirm, or keep
+  drop-only.
+- **Q4 — the end of the fixer ladder.** After an investigator cycle, the count
+  restarts and the experiment had no hard stop ("no round limit asks the user"). A
+  PR that survives two investigator cycles with no progress is a cost risk.
+  Proposal: after a second failed investigator cycle on one head with no progress,
+  the row goes `blocked` with its history and surfaces to the user. Confirm, or keep
+  cycling until the user steers.
+- **Q5 — new fixer rows under usage `stop`.** §1.14: at `stop`, launch no new task,
+  but started tasks carry to the end including fix rounds. A brand-new P0 red-develop
+  fixer row created during `stop`: proposal — it is created and queued, launched on
+  the window reset (ticks only reconcile, merge and close meanwhile). Confirm.
 
 ## 3. State and durability *(fork 1 — open)*
 
