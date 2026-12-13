@@ -44,9 +44,13 @@ the user owes or receives*.
 
 ## 1. Objects and formal vocabulary
 
-*First cut; to be expanded into one definition each — enumerated values, legal
-transitions, detection rules, and who owns the write. Every flow in §2 references
-these.*
+*Draft — awaiting review. Every flow in §2 references these. Each definition gives
+the name, the enumerated values, the legal transitions or computation rule, the
+detection rule with its named knob, and the write owner. The core owns every
+write: nothing is hand-edited. The user writes only through the web UI, which
+emits events the core applies; a job writes only its own brief (§1.15).*
+
+The table below is a summary index; the subsections are the definitions.
 
 | Loose thing | What it meant in the experiment | Formal target |
 |---|---|---|
@@ -66,6 +70,381 @@ these.*
 | Usage stop / soft landing / judge | Prose thresholds the session interpreted | One usage state machine: samples, thresholds, backoff, reset — all code |
 | Briefs | ~40-line durable worker state, loosely structured | A required brief schema the job runner renders and the worker updates |
 | memory/, traps.md, handoffs, ## Now, receipts | LLM-session artifacts: rules, incidents, restart notes, present state, write logs | Dissolve: rules become checks/config; incidents become tests; restart notes become boot reconciliation; ## Now becomes a UI view; receipts become the event log |
+
+### 1.1 `task.state` — the row's status
+
+One enumerated state per row. No free text: the state is one word; stamps, PR
+citations and reasons are separate structured fields the core writes next to it.
+
+**Values:** `queued`, `running`, `paused`, `blocked`, `parked`, `done`, `dropped`.
+`done` and `dropped` are terminal — the archive step moves them off the active
+board in the same tick. (`paused` covers every held-for-a-reason wait: a focus
+list, a user steer, a lifted order's deferral.)
+
+**Transitions:**
+
+| from → to | trigger | guard |
+|---|---|---|
+| queued → running | dispatch | eligible (§1.2), no STOP (§1.6), slot admits (§1.3), usage not `stop` (§1.14) |
+| queued → paused | focus list or user steer | the area is on `focus` (§1.6) or the user event says so |
+| paused → queued | computed | its wait condition ended — a dep merged, a decision answered, a PR merged; read the PR, never the row's prose |
+| running → queued | relaunch | worker dead (§1.1) and relaunches < RELAUNCH_MAX (2); stamps `relaunched <UTC>` |
+| running → blocked | relaunch exhausted, or hard blocker | relaunch count = RELAUNCH_MAX; or a user/irreversible hold |
+| running → done | worker's typed result | brief exists and validates (§1.15); or computed: every cited PR merged and no land process |
+| queued/paused/blocked → dropped | user event | via the UI only |
+| parked → queued | user event | unpark |
+| done/dropped → archived | archive step | automatic, same tick |
+
+**Detection (computed, never stated):**
+
+- `dead`: a `running` row with no liveness evidence — no `launched`/`relaunched`
+  stamp under LIVE_STAMP_H (6 h), no live process for the task, no brief commit
+  under BRIEF_COMMIT_MIN (60 min), no open/merged/unreadable cited PR, no lander
+  request. Dead → fresh relaunch from the brief, then `blocked` at the cap.
+- `stale-running`: `running` whose brief `Updated` is older than STALE_BRIEF_H
+  (3 h) is treated as dead the same tick.
+- `waiting-on-pr`: a row citing an armed, queued or merged PR holds no slot
+  (§1.3 capacity); it is not dead and not launchable.
+
+**Write owner:** the core only. A worker's typed result *proposes* a transition;
+the core applies it after its own checks. A job never writes state.
+
+### 1.2 `launch_queue` — the computed "Next to launch"
+
+Not a list anyone writes; the scheduler computes it every tick from state.
+
+**Eligibility predicate.** A row is *eligible* iff: state = `queued` ∧ every dep
+is `done` (§1.9) ∧ every needed decision is `answered` (§1.7) ∧ its area is not on
+the `focus` pause list (§1.6) ∧ `stop` is off (§1.6) ∧ usage state is not `stop`
+(§1.14). Slot admission (§1.3) is a second, separate filter: eligible rows are
+ordered, then admitted while capacity allows.
+
+**Ordering (total and deterministic):** (1) priority P1 → P3 (§1.5); when the cap
+is tight, product and alert work launches before same-priority backlog. (2) At
+most one row per overlap group per wave (§1.4). (3) Oldest first (creation time).
+(4) Task id ascending. Rows enter the queue through the ordered row-source ladder
+— alerts/red PRs/flakes → queued rows whose wait ended → loose ends of the last
+day's briefs → planner specs → quality work → CI measurements — which is flow 4's
+business, not this definition's.
+
+**Fill mandate.** The queue may not end with eligible work, free slots and no
+stop: that is a failed tick. Every stop names one of exactly four facts — a
+STOP, the usage stop line, a measured host/runner limit (citing the number), or
+a named shortage of useful work after the ladder was tried — as an `idle_reason`
+with a UTC stamp, invalid after IDLE_REASON_STALE_H (2 h). A self-made cap is
+not a value this field can hold; there is no code path that produces one.
+
+**Write owner:** the core computes; there is nothing to write. The dashboard
+(§1.16) renders it.
+
+### 1.3 `slot_class` and lanes
+
+The resource column, cleaned to fixed values. The class is set at row creation
+from the row's declared work kind; the core refuses anything else.
+
+| class | meaning | admission |
+|---|---|---|
+| `build` | Rust builds/tests, no VMs, no Windows host | nominal CAP (100 — no hard cap since 2026-11-16); real limits are the load band, SCRATCH_CAP_GB (150), disk floors |
+| `linux-host` | one task on the sandbox at a time | gate checks are *lanes*, not tasks: as many as fit, host at 100 % is intended |
+| `windows-host` | VMs, Windows host, Rust builds | up to 3 at once; never alongside `windows-host-perf` |
+| `windows-host-perf` | speed/memory/stall measurements | exclusive; nothing runs alongside |
+| `none` | research, docs, read-only audits | never waits for a slot; counts only against STOP, usage and its batch |
+| `user` | needs the user present | never auto-launched |
+
+**Lanes and load bands (knobs).** Sandbox band LOAD_BAND = 70–85 % of its cores.
+Desktop band DESKTOP_LOAD_PCT = 75 % of cores (standing order 10 as limited
+2026-12-10). Ramp: a launch counts as RAMP_CORES (3) for RAMP_WINDOW_MIN (15
+min); a pass is capped at (ceiling − 5-min load − ramped) / RAMP_SLACK (2) build
+rows, at least 1 under the ceiling, fixers exempt. Batch: BATCH = 6 build rows
+per pass (research rows count in their own batch). Disk: DISK_FAIL_GB (25) /
+DISK_WARN_GB (60) on the host disk; VM-test rows at most two at once (each cold
+build writes ~21 GB). Back-pressure is not a class property: open PRs over
+OPEN_PR_BACKPRESSURE (25), lander exits and queue drops over 5 in 2 h, red
+develop — these hold *launches*, and fixer rows are exempt.
+
+**Capacity detection.** A running row counts as live iff it has liveness
+evidence (§1.1); a row waiting on a PR or sitting in the lander holds no slot
+until a fixer is stamped for it. The report copies the numbers from the same
+computation: "N of cap running, M eligible, K created; binding: <constraint>".
+
+**Write owner:** the core. Class is row data written at creation; bands, caps and
+ramp are config knobs (§1.6 covers how knobs change).
+
+### 1.4 `footprint` — overlap groups and blast radius
+
+Row metadata, declared and never inferred from task text. A row carries its
+overlap groups: named files, crates, UI areas and generated files.
+
+**Radius cost:** 1 per named file, 2 per crate, 1 per named area, 2 per generated
+file (`Cargo.lock`, `openapi.json`, …), `ceil(N/100)` for a `~N lines` tag. A row
+declaring nothing takes its groups from its own brief (at most 6 groups); a row
+with neither has an unknown footprint and takes UNKNOWN_RADIUS (3) — "names
+nothing" no longer means "never conflicts".
+
+**Admission rule** (per wave, in `launch_queue` order): named files and UI areas
+of a running row or open PR hold a row *hard* — never launch alongside it. Soft
+overlaps (a crate, a keyword area, unknown footprint) cost radius against
+RADIUS_BUDGET (12; −1 = off): a row is held when exposed + its radius would pass
+the budget; the first such row always launches when nothing is exposed. A row
+that overlaps nothing costs nothing, so independent rows launch in any number,
+limited by the ramp and the other constraints. Fixer, research and read-only rows
+are exempt.
+
+**Write owner:** the core, at row creation, from the row's declared footprint
+fields. The steward job or the user proposes fields through the UI; the core
+validates and writes. The budget algorithm reads metadata only.
+
+### 1.5 `priority` and the total order
+
+**Values:** P1, P2, P3 — only these. P1 = finishing or answering it unblocks
+queued work or another P1 (most blocked tasks first, counting what follows);
+P2 = adds or changes core (MWE) work, nothing queued waits; P3 = nothing waits.
+The board saw three stray P4s; the core refuses the value.
+
+**The order is total:** priority → overlap-group fairness (§1.2) → age → id.
+Tie-break inside a priority when the cap is tight: product and alert work first.
+Priority is a row field, never status-cell prose.
+
+**Write owner:** the core at creation, by the row's source (alerts and red PRs →
+P1; decision-driven rows → queued with the priority of what they unblock, never
+a launch of their own). The user may change it through the UI; the change is an
+event, effective next tick.
+
+### 1.6 `standing_orders` — the knob set
+
+A fixed set of named knobs. The gates read them every tick; changing one is an
+event, effective next tick. The machine semantics of the orders that survived
+the experiment:
+
+| knob | was | semantics |
+|---|---|---|
+| `stop` | order 0 | `off` \| `on(reason, end)`. `end` is `checkable(<command or file condition>)` — the core lifts it on the first tick the condition holds — or `user(<why it cannot be checked>)`. A STOP with no end is refused. Blocks launching only: queueing, reconciling, fixers and merge upkeep continue. |
+| `usage` | order 1 | thresholds of §1.14, plus `weekly_ignore: bool` (the 2026-11-15 user override; the 7 d line is shown but does not gate while it stands) |
+| `cap` | order 3 | nominal CAP (100); the real limits are §1.3's measured ones |
+| `fill` | order 6 | fill mandate on; merge-queue depth is *not* a throttle — fixed in code, not a knob |
+| `desktop_load_pct` | order 10 | 75 (§1.3) |
+| `hands_off` | orders 5/8/12 | `off` \| `on(end)`: never stop the loop, never wait on the user; slow down only for operational limits (usage burn, load, disk, back-pressure) |
+| `release_go` | order 11 | durable go with its condition list (feedback rows done/dropped/held-with-reason, develop green, no open task PR); the final approval is the user's and is never waited on |
+| `focus` | order 13 | list of paused areas: new rows in a paused area are refused; row sources come from the named focus |
+
+Orders 2 (landing hold), 4 (short tasks only), 7 (no Windows interop) and 9 (the
+v0.1 night) were session-scoped and lifted; they do not become knobs. A landing
+hold is the lander's off-switch; an interop limit lives in the slot classes; a
+scope push is a retro proposal (§2 flow 9), not a knob.
+
+**Write owner:** the user via the UI only. Every change is an event with a UTC
+stamp; the core applies it at the next tick. No other writer exists.
+
+### 1.7 `decision.hold` — Held until T-N
+
+A decision in `held` names exactly one trigger task: `held_until: T-N`. Open
+holds only what the user can answer right now; held holds the rest — there is no
+"Waiting" tier inside Open.
+
+**Transitions:** `open → answered` (a user answer, one at a time, with effort and
+reversibility per option); `held → open` (computed: the trigger row reaches
+`done` — a release *event* on the same tick, the entry refreshed from the result);
+`open|held → defaulted` (§1.8); `open → parked` (user event); a steer of the form
+"could we do X instead?" moves the decision to `held` in the same event that
+queues the research row.
+
+**Detection:** release is the trigger row's `done` transition, never a re-read of
+prose. "Blocked on you" lists `open` only. An answer that sits uncarried past
+ANSWER_STALE_MIN (60 min) is a UI alert, not a state change.
+
+**Write owner:** the core. The drafter job proposes the entry; the answer arrives
+as a user event (UI or chat); the core applies and logs it.
+
+### 1.8 `reversibility`
+
+Two levels. Per option, every non-simple decision states effort and
+`easy | moderate | fundamental` with a why — the detail doc is refused without
+it. At decision level, one classification gates the loop:
+
+- `reversible` — a rollback command is recorded. With no answer yet and a
+  hands-off posture, the core applies the recommended default, logs the decision
+  in `defaulted` with its rollback, and work proceeds; correction later. Defaulted
+  is a revisit list, never a block.
+- `irreversible` — outward-facing or hard to undo: filing upstream, new public
+  repos, spending money, deleting user data, security-model changes, credentials.
+  The decision waits for the user; the scheduler routes around it (principle 5 —
+  the loop never stalls on it).
+
+**Detection:** the classification is a field the drafter job writes; the core
+refuses to log a `defaulted` entry without a rollback command, and refuses to
+default anything classified `irreversible`.
+
+**Write owner:** the drafter job proposes; the user may override through the UI;
+the core owns the state and the gate.
+
+### 1.9 `deps` — the dependency graph
+
+Every wait is an edge, stated once as data: rows carry `deps` (task → task) and
+`needs` (task → decision); decisions carry `held_until` (§1.7). Blocking is
+computed, never stated: for scheduling, a row is *blocked* iff any dep is not
+`done` or any needed decision is not `answered`. There is no "blocked on D-x"
+prose; a wait named in prose without an edge is a defect the core flags.
+
+The graph is checked every tick: a cycle is a refusal — no row in a cycle is
+eligible, and the cycle is reported with its members.
+
+**Write owner:** the core at row creation; user and steer events may add edges
+through the UI.
+
+### 1.10 `model_tier`
+
+The core is not pinned to a runtime, so the vocabulary names capability tiers,
+not model names. **Tiers:** `mechanical` (bounded tasks with a mechanical success
+check), `standard` (the default), `frontier` (research, diagnosis, measurement
+design, architecture, decision-detail). A runtime adapter maps tier → concrete
+model; the experiment's Haiku/Sonnet/Opus was one such mapping, and stays in the
+adapter (lessons §14.2).
+
+**Fixed job-kind → tier map, in code:** resume-check and brief-check →
+`mechanical`; worker, fixer, steward, retro, follow-up harvest, principles
+reviewer → `standard`; investigator, planner, decision-drafter → `frontier`.
+Never `mechanical` for landings, diagnosis, design or research. Sweeps run as a
+`standard` lead verifying every `mechanical` helper's findings (the experiment:
+58 % of findings were false positives on large units).
+
+**Rotation rule:** for a kind with fewer than five recorded results per concrete
+model, alternate models inside the tier policy; no model change on fewer than
+five per cell; a model report goes to the user after ten closed workers per kind.
+Polling and waiting are never a model of any tier — they are core code.
+
+**Write owner:** the core (the map is code; rotation state is core data). The
+tier → model mapping is runtime config, not core vocabulary.
+
+### 1.11 `turn_budget` and checkpoint
+
+Engine-counted, never worker-self-counted: the experiment's nudge fired at turn
+262 and 165 because the worker counted its own turns with no meter. The runtime
+stream is the source of truth; the core counts turns and tokens per job.
+
+**Knobs:** TURN_BUDGET (75), TURN_CEILING (150), TOKEN_BUDGET per kind
+(runtime-reported).
+
+**Rules:** at TURN_BUDGET the core issues the checkpoint directive — finish the
+step in hand, write the brief, run the resume-readiness check (a `mechanical` job
+reading only the brief), end with a `checkpoint:` marker. The core treats
+`checkpoint:` as a *planned death*: a fresh relaunch from the brief, not counted
+against RELAUNCH_MAX. Past TURN_CEILING or the token budget: no more resumes —
+let its landing finish, then relaunch fresh. A running job is resumed only when
+it waits on its own landing.
+
+**Detection:** the core counts from the runtime stream; a job past its budget
+that ends without a `checkpoint:` marker is dead (§1.1) and is relaunched fresh.
+
+**Write owner:** the core.
+
+### 1.12 `carried_by`
+
+Every answered decision's log entry carries `carried_by`: the thing that
+implements the answer — a task id, a doc path, `none (superseded by D-N)`, or
+`work only`. A decision cannot be logged without it: the log write is refused
+otherwise. Carrying is part of the answer event: answer → log entry with
+`carried_by` → the named rows are queued (a decision creates queued rows, never
+launches — §1.5).
+
+**Detection:** the core checks the field at log time; uncarried cockpit answers
+past ANSWER_STALE_MIN surface in the UI (§1.7).
+
+**Write owner:** the core; the answer arrives as a user event.
+
+### 1.13 dispatch — `run:` vs `do:`
+
+Every scheduler output line is one of exactly two kinds:
+
+- `action` — a deterministic command the core executes itself (a script, a git
+  call, a state write). No judgment, no model.
+- `job` — a dispatch to a runtime: brief in, typed result out.
+
+The split *is* the core's dispatch rule: the core never judges; every judgment
+is a job kind with a typed result schema (the fixer's verdict, the investigator's
+root cause, the reviewer's pass/block/notes). A typed result is the only way a
+job changes state (§1.1). This replaces the tick's ACTIONS list: the core
+executes the `run:` lines itself and dispatches the `do:` lines as jobs; the
+report is rendered from state, never written from a session's memory.
+
+**Write owner:** the core.
+
+### 1.14 `usage_state` — stop, soft landing, judge
+
+One state machine, all code. Samples: the account's 5 h and 7 d usage feed, every
+tick and every heartbeat poll.
+
+**States:** `ok` (both windows under 70 %) · `judge` (5 h ≥ 70 %, below 90 %) ·
+`stop` (either window ≥ 90 %) · `stale` (data missing — no verdict; the UI says
+so). Thresholds are the knobs USAGE_STOP_PCT (90) and USAGE_JUDGE_PCT (70);
+70 % is never a cap on the week — the state machine has no other input, so a
+self-made threshold is impossible (the 2026-10-26/27 idle night).
+
+**Burn rate** per window: used ÷ elapsed share of the window. Projected over 100 %
+⇒ launch nothing; over BURN_HALF (85 %) ⇒ half a batch. These gate *within* a
+state.
+
+**Effects:** `ok` — full launch. `judge` — small and standard work may start;
+`frontier`-tier and long work waits for the window. `stop` — launch no new task,
+but a *soft landing*: every started task carries to the end, including fix rounds,
+relaunches and closers; ticks only reconcile, merge and close. The 7 d window
+does not gate while `weekly_ignore` stands (§1.6). Reset is by window roll —
+automatic, time-based.
+
+**Write owner:** the core.
+
+### 1.15 `brief` — the job's only durable state
+
+A required schema the job runner renders into the job prompt and the job updates
+as it works. Fields: `Started`, `Updated` (UTC from the runtime, never a
+placeholder), `Worktree/branch`, `Target dirs`, `Done`, `Decisions` (each with
+the rejected option and why), `Dead ends` (each with evidence: command, log line,
+file:line), `State` (head sha, pids, PR), `Verified` (each with the command that
+showed it), `Assumed` (each with the one command that would check it), `Open
+questions`, `Next step` (an exact command), `Finished` (at close). Cap
+BRIEF_MAX_LINES (40): the core refuses an over-long brief — one line per item,
+evidence is a command or a path, never a pasted log. A rejected option and a dead
+end are required: they are the two facts a successor most often re-discovers at
+full price.
+
+**Detection:** brief missing on a running row = alert; `Updated` older than
+STALE_BRIEF_H (3 h) = dead signal (§1.1); a brief running over BRIEF_COMMIT_MIN
+(60 min) missing the resume fields (`Decisions`, `Dead ends`, `State`,
+`Verified`, `Assumed`, `Open questions`, `Next step`) = alert; the resume-
+readiness check (§1.11) judges truth, the field check judges labels.
+
+**Write owner:** the job writes its own brief; the core reads and validates it;
+nobody else writes it.
+
+### 1.16 dissolved artifacts
+
+The LLM-session artifacts and their mechanical replacements:
+
+| was | becomes | rule |
+|---|---|---|
+| `memory/`, `traps.md` | gate-table entries and checks in code | every rule names its check; a rule with no check is a defect the retro proposes to fix (the experiment's prose-only queue, closed) |
+| incidents | regression tests | each incident becomes a test or a self-test case, not a prose entry |
+| `handoffs/` | boot reconciliation (§2 flow 8) | state is the store; a restart reads state, not notes |
+| `## Now` | a rendered dashboard view | derived from state every tick, never hand-written, never stacked |
+| receipts | the event log | every write is an append-only event (who, what, sha); the log is the audit trail |
+| hand-edited `board.md`/`decisions.md` | the web UI (§2 flow 10) | hand edits are impossible because there is no file to edit |
+
+**Write owner:** the core renders all views; the event log is append-only and
+owned by the core.
+
+### §1 open questions
+
+1. **Priority scale.** The board saw three stray P4s; §1.5 fixes P1–P3. Should an
+   emergency tier (P0) exist for red-develop and fixer rows, or are they P1?
+2. **Knob set (§1.6).** Orders 2/4/7/9 are dropped as session-scoped; the eight
+   knobs above are proposed as the permanent set. Confirm.
+3. **Tier names (§1.10).** `mechanical`/`standard`/`frontier` and the job-kind
+   map — confirm names and that the map matches the job kinds of §2 flow 5.
+4. **Turn counting (§1.11)** assumes every runtime reports a uniform turn count
+   (ties into D-rt). If a remote runtime cannot, does the budget fall back to
+   tokens-only for that runtime?
+5. **Knob defaults.** §1.3/§1.14 take their values from the experiment's last
+   state (CAP 100, RADIUS_BUDGET 12, desktop 75 %, disk 25/60 GB, usage 90/70).
+   Confirm these as the defaults.
 
 ## 2. Flows
 

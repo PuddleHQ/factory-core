@@ -26,14 +26,16 @@
   the action layer.
 - **Agent runtime abstraction** — `DESIGN.md` §6 (D-rt): which runtimes first,
   remote auth/model/budget handling, runtime-neutral job spec.
+- **§1 open questions** — five items at the end of `DESIGN.md` §1 (priority
+  scale P0?, the standing-order knob set, tier names, uniform turn counting,
+  knob defaults). Drafted with concrete proposals; not blocking.
 
 ## Next steps
 
-1. Draft `DESIGN.md` §1 — expand the formal-vocabulary table into one definition
-   each (values, legal transitions, detection rules, write owner).
-2. Review §1 with the user.
-3. Draw the flows (`DESIGN.md` §2) one at a time, reviewing each before the next.
-4. Settle forks 1 and 2 in §3/§4 as the state and action flows are drawn.
+1. Review §1 with the user (it is drafted, awaiting review — not final).
+2. Then draw the flows (`DESIGN.md` §2) one at a time, reviewing each before
+   the next.
+3. Settle forks 1 and 2 in §3/§4 as the state and action flows are drawn.
 
 ## Session log
 
@@ -42,3 +44,11 @@
   user's next-evolution plan was captured and the principles, flow list and
   formalization inventory aligned in chat. This session is ephemeral; all state
   relevant to continuing is in this folder.
+- **2026-12-13 — §1 drafted.** `DESIGN.md` §1 expanded from the summary table
+  into one full definition per term (§1.1–§1.16): enumerated values, legal
+  transitions, detection rules with named knobs (LIVE_STAMP_H, BRIEF_COMMIT_MIN,
+  STALE_BRIEF_H, RELAUNCH_MAX, TURN_BUDGET/CEILING, RADIUS_BUDGET, usage 90/70,
+  load bands, disk floors, …) and a write owner for each. Grounded in
+  lessons-learned §14, core-loop.md, traps.md, work/README.md and the frozen
+  board/decisions-log. Five open questions recorded at the end of §1 and above.
+  §1 is a draft awaiting user review, not final.
