@@ -416,8 +416,35 @@ decided you were sure about"). Rules adopted as a result:
   - **Rollout:** the factory-factory **auto-deploys its own versions** with
     automatic rollback. A version reaches the puddle factory only through the
     **release gate with the user's approval** (confirmed).
-  - **MWE vs v1:** the user asked for a complexity judgment on building the MWE
-    and v1 alone with interactive agent sessions. Pending.
+  - **MWE vs v1 judgment (Fable, 2026-12-19, judgment).** The MWE is about
+    15–20k lines including tests (30–45 PR-sized units). v1 is about 55–75k lines
+    (120–200 units). User time for the MWE: about 6–12 h of design, 10–20 h of
+    review and 4–8 h of setup. Top risks:
+    1. unattended `claude -p` on a subscription;
+    2. crash consistency between core, daemon and GitHub (needs fault-injection
+       tests);
+    3. undrawn flows;
+    4. the build-order contradiction.
+    Proposed MWE cuts: fixed concurrency instead of reservations; no job
+    adoption (kill and relaunch fresh); goals typed in rather than ingested;
+    daemon on the core host at first; a single fixer round.
+  - **Round 11 (user via cards):**
+    - **First milestone: walking skeleton** (confirmed). One hand-inserted task
+      goes host daemon → `claude -p` with a typed result → PR → green CI →
+      merge. Every input is recorded as an event. A `kill -9` mid-job causes
+      no duplicate dispatch or merge. Replay reproduces the state. One
+      deliberate usage-limit hit captures the real error shape. After that:
+      the cut-down MWE, then self-hosting.
+    - **Build order: MWE first, shadow last** (confirmed). Skeleton → MWE →
+      self-hosting factory-factory builds the rest → shadow mode against
+      puddle → puddle cutover through the release gate. This supersedes stage A
+      of `04-strategy.md`.
+    - **Implementation language: Rust** (confirmed).
+    - **Quota during the build:** user: "Puddle development is not even running
+      right now (just a one off security review today)". There is no contention
+      with the puddle factory now. Open follow-up: shadow mode needs puddle
+      activity to compare against, so it needs either a running puddle factory
+      or a replay of the experiment's recorded trail and git history (G32).
 
 ## Open
 
