@@ -55,8 +55,8 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core
    is from the user's 2026-12-19 answer, not re-checked in the trail).
 5. **Decisions gate work; the loop never stalls.** Blocking is a real property of
    the task graph — a design decision gates the UI, and that is correct. What must
-   never happen is the *loop* stalling: the scheduler routes around blocked items
-   and fills everything unblocked, and easily reversible decisions proceed on a
+   never happen is the *loop* stalling: the scheduler routes around waiting items
+   and fills everything eligible, and easily reversible decisions proceed on a
    default with correction later. "Never block" becomes "never stall."
 6. **The factory never stops.** As long as nothing blocks it, the run continues —
    hands-off is the default operating mode, not a knob. When the queue runs dry,

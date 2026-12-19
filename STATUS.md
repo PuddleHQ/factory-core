@@ -5,7 +5,8 @@ glossary (`docs/05-glossary.md`, formerly `DESIGN.md` §1) and the flows
 (`docs/flows/`, formerly §2) are fully drawn out and reviewed. The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
-and the round-4 judgment-audit answers are applied (2026-12-19). The docs split
+and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
+round-5 review fixes (same day; new reversible judgments J18–J25). The docs split
 and the judgment audit are **done**; flow 1 is **not final** — it awaits the
 user's review together with the judgment register. See "Pending work".
 `DESIGN.md` is now the index of the `docs/` tree.
@@ -127,9 +128,9 @@ decided you were sure about"). Rules adopted as a result:
     blocked/drop-only for this case.
   - **Generated and harvest tasks must target a milestone** (default: the
     active one); the core refuses them otherwise. "Immediate" is therefore only
-    reachable by user, alert and decision sources. (Round 4: harvest is not a
-    generator; follow-ups come from typed results and inherit the parent's
-    milestone.)
+    reachable by user, alert and decision sources, and by follow-ups of
+    immediate parents. (Round 4: harvest is not a generator; follow-ups come from
+    typed results and inherit the parent's milestone, judgment J10.)
   - **Cutover: shadow mode first.** The core reads the live workspace (board,
     trail, GitHub) and computes launch/merge/flag outputs each tick without
     acting, diffed against what the orchestrator did; cut over once the
@@ -205,7 +206,8 @@ decided you were sure about"). Rules adopted as a result:
   `light_ci` toggle; malformed typed results;
   GitHub as merge source of truth; orchestrator `do:` surface → core
   actions/job kinds; no multi-writer git state; relaunch-cap backoff schedule
-  and the original row's end state after a task-caused escalation; what triggers
+  (the original row's end state was settled in round 5: `done` with
+  `finished_by`); what triggers
   the fixer-ladder redesign escalation (Q4); upstream autonomy (G13). Resolved
   by round 3 and folded into the glossary at the split: outward-action
   allow-list (§1.6 + user contract), time-boxed STOP (§1.6 `stop`: hard + scoped),
@@ -217,7 +219,11 @@ decided you were sure about"). Rules adopted as a result:
   inherits priority + milestone), J11 (core counts fix rounds), J12 (UI per
   state), J13 (unprecedented refusals; BRIEF_MAX_LINES = warning), J14
   (per-source priorities), J15 (rollback command, credentials), J16
-  (STALE_BLOCKED_H 72 h), J17 (decision deferral = `held`).
+  (STALE_BLOCKED_H 72 h), J17 (decision deferral = `held`); round 5: J18
+  (`focus` = eligibility filter), J19 (generator filler band), J20 (held
+  decision returns to `open` when its trigger row is dropped), J21
+  (DEFAULT_AFTER_H 24 h), J22 (user pause reason + resume), J23 (`redesign`
+  blocked reason), J24 (task-id last key), J25 (`late_red_of`).
 
 The glossary (`docs/05-glossary.md`) is no longer free of open items: the
 2026-12-19 revision reopened the items listed above.
@@ -243,7 +249,8 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
    (verified/confirmed/judgment). Register in `docs/07-open-questions.md`
    "Judgment register" — seeded 2026-12-19 with the items below as J1–J15, each
    `unclassified`. Seeds of suspected judgments to classify:
-   - `parked` row-state survival (Q1 sub-question, above);
+   - `parked` row-state survival (Q1 sub-question, above) — *superseded: removed
+     in round 4 (J1)*;
    - P0 membership (red-develop / red-PR fixers / auto-fixers) — user confirmed
      the tier exists, the membership is ours;
    - the six surviving knobs in §1.6 — user said orders "should all be absorbed";
@@ -269,10 +276,15 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
    §1.15, flow 1 §1–§8), before the split; the split carries them over as is.
 4. ~~**Q3 historical verification**~~ — **done 2026-12-19** (G15 closed; round 4
    answer A).
-5. **Bring the judgment register + revised flow 1 to the user** for review
-   (**next**); do NOT mark flow 1 final until they have reviewed it. Then draw
-   flow 2 (decision) — it also settles J17 (decision deferral without
-   `parked`).
+5. **Next steps** (round 5, 2026-12-19):
+   - (a) The user's review of the judgment register's reversible defaults
+     (J3–J25 as listed) is **informational, not blocking**: they apply as
+     defaults now. Flow 1 is still not marked final until the user has seen it.
+   - (b) **Flow 2 (decisions) can be drawn now.** It settles J17, J20 and J21
+     (deferral, trigger dropped, DEFAULT_AFTER_H) and the redesign decision's
+     shape (J23).
+   - (c) The open forks **D-f1** (state store), **D-f2** (action layer) and
+     **D-rt** (agent runtime) are the next user decisions.
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 
@@ -289,8 +301,8 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
     (D-68)", "Defender diagnosis stays parked until a block happens again",
     T-3468 "park it with a reason"). Don't redo this grep.
   - **Direction (confirmed)**: task needs a held decision → create a follow-up
-    task carrying the context. Whether `parked` survives as a row state is the
-    open judgment above.
+    task carrying the context. Whether `parked` survives as a row state was the
+    open judgment above — *superseded 2026-12-19 (round 4): `parked` removed, J1*.
 - **Q2 — `stale-running` vs `waiting-on-pr`**: "Adjust — note it." User's note:
   "Citing as a whole is a problematic concept, remember we're making a
   deterministic core, a linked PR should just be a column we can check on. We do
@@ -307,12 +319,15 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   terminal chatting." Plus: "In either case, dropping and creating a new task as
   with Q2 might be good in all cases (but need verification in terms of design
   and historically)."
-  - **Confirmed**: drop-only (no `blocked → queued` transition).
+  - **Confirmed** then: drop-only (no `blocked → queued` transition) —
+    *superseded 2026-12-19 (round 4): `blocked` = typed holds with exits*.
   - **Confirmed constraint**: user steering takes few forms — a free-text input
     (tentatively called "feedback") and answering decisions; no terminal chatting;
     much less freeform. Affects flow 7 (steering) and flow 10 (user surface).
   - **Proposal needing verification**: drop + recreate-with-context as universal
-    recovery (see Q3 verification in the resume plan).
+    recovery — *superseded 2026-12-19 (round 4): the historical check (G15) found
+    typed exits instead; originals finished by a follow-up close `done` with
+    `finished_by` (round 5)*.
 - **Q4 — the end of the fixer ladder**: "Keep cycling until I steer." User's
   note: "There is no hard stop, except for a decision. If the agent cant figure
   something out it needs to be escalated out of implementing to a redesign step...
@@ -460,3 +475,28 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   defaults" subsection, G12 narrowed, G15 closed, round-4 history. Also updated
   `06-building-blocks.md`, `flows/README.md`, `DESIGN.md`. Link checker: all
   links resolve. No commit.
+- **2026-12-19 — round-5 review fixes.** A consistency review of the glossary and
+  flow 1, applied inline with labels. Needs are met by `answered` or `defaulted`
+  (§1.2, §1.9, flows README flow 4); one STOP predicate wording (§1.1, §1.2, §1.6,
+  flow 1 state machine, §4.6, refusal 3); `focus` = eligibility filter, focus
+  pause transition and creation refusal 13 removed (J18); `dropped` archives
+  without a brief; `late_red_of` (J25); §1.11 resume wording = flow 1 §5; tier
+  map and turn counting owned by the core, adapter maps tier → model (D-rt,
+  D-tier, J5); build output cleaned only at `done`/`dropped`; immediate tier
+  includes follow-ups of immediate parents; generator filler band (J19);
+  `idle_reason` measured limits enumerated with numbers; usage states made
+  exhaustive (verified, `usage.sh:14`); "waiting", never "blocked", for computed
+  waits; experiment leftovers removed ("UI or chat", "cockpit answers", "hands-off
+  posture", "lifted order's deferral", the "row started in words" exception);
+  creation table in ladder order with "queued rows whose wait ended" and "CI
+  measurements"; held decision → `open` when its trigger row drops (J20),
+  DEFAULT_AFTER_H 24 h (J21); `finished_by` closes for Q1 and task-caused
+  relaunch-cap originals (verified precedent T-1432→T-1794, T-1522→T-1790; G12
+  narrowed to the backoff schedule); user pause reason + resume (J22); backoff in
+  the eligibility predicate; `waiting-on-pr` rows are `running`; `redesign`
+  blocked reason (J23); flows README flow 2 uses §1.7's state names; labels added
+  (UNATTENDED_BRIEF_MIN/UNATTENDED_STAMP_MIN, §1.2 steps 4–7, §1.7 one trigger,
+  §1.14 judge effects, flow 1 §5 cause rule, §6 archive rules, §1.9/§1.12
+  refusals, STALE_BLOCKED_H as threshold config); task-id last key (J24). Next
+  steps made explicit (Pending work 5). Old `parked`-survival and drop-only
+  items marked superseded. Link checker: all links resolve. No commit.

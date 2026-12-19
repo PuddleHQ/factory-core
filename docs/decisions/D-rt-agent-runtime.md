@@ -22,9 +22,11 @@ result out) and runs it. Runtimes in scope: local `claude -p` (validated on the
 Team seat), and **hybrid remote/local** execution the user is actively interested
 in. Which remote runtimes, their auth, model and budget handling, and how budgets
 are counted uniformly across runtimes are open (this decision). The artifacts'
-"agent-adapter layer" (lessons-learned §14.2) is this: brief-as-durable-state,
-relaunch-not-resume, model tiers and turn budgets live in the adapter, not the
-core's policy.
+"agent-adapter layer" (lessons-learned §14.2) is this interface, with the policy
+kept in the core (verified, J5; [§1.10](../05-glossary.md#110-model_tier), [§1.11](../05-glossary.md#111-turn_budget)): brief-as-durable-state,
+relaunch-not-resume, the job-kind → tier map and turn/token counting are core
+policy — the core counts turns and tokens from the runtime stream. The adapter
+only reports that stream and maps tier → concrete model from the user's config.
 
 ## Options
 
