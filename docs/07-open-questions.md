@@ -144,15 +144,18 @@ the round-3 answers and `STATUS.md`; G15 was closed in round 4
    is handled ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
 - **G18.** **Local-model runtime mechanics.** Harness = OpenCode (confirmed
    2026-12-19); the server is user-started only. Open: how the daemon detects
-   availability (e.g. `/health` probe → capability present/absent), what a sudden
-   drop mid-job does (death cause class, relaunch target, partial worktree state),
+   availability (e.g. `/health` probe → capability present/absent), how a sudden drop is
+   detected (confirmed handling: infrastructure death, not counted, fresh relaunch
+   on any runner of the same tier with worktree state in the brief),
    how the single slot is reserved, and how its budget is counted (no
    subscription windows) ([D-rt](decisions/D-rt-agent-runtime.md)).
 - **G19.** **Comparison mode** (user idea, confirmed concept 2026-12-19): run one
   task on two runners at once and have a higher-tier judge compare them, so that
-  promoting a model to a tier is gated on evidence. Open: whether either result
-  lands, which jobs get compared (sampling), the judge's tier and rubric, cost
-  accounting, and how results feed the rotation rule ([§1.10](05-glossary.md#110-model_tier)).
+  promoting a model to a tier is gated on evidence. Confirmed: the judge's pick
+  lands or the judge blocks both; comparison is opt-in per job kind + candidate
+  model with a configurable share until 5 samples per cell. Open: what follows a
+  double block, the judge's tier and rubric, cost accounting, and how the two
+  runs' footprints and reservations interact ([§1.10](05-glossary.md#110-model_tier)).
 
 ## Resolved history
 
