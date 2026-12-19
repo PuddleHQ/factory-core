@@ -491,6 +491,12 @@ decided you were sure about"). Rules adopted as a result:
     the rest to v1. The driver can be summoned again for incidents. The
     handover criterion is open (G35).
 
+- **2026-12-19** — **Web UI framework: Svelte** (confirmed, the user's own note).
+  This supersedes J49 (a decision page rendered on the server by the Rust core).
+  The UI is therefore a second language (TypeScript or JavaScript) next to the
+  Rust core. Open: plain Svelte built to static files and served by the Rust core
+  over a JSON API, versus SvelteKit with its own Node server (G37).
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
