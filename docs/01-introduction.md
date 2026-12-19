@@ -73,7 +73,12 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core
 **User contract (preserved).** One-by-one decisions with effort and reversibility;
 a priority-sorted Open list; async wherever possible; IDs with names everywhere;
 knobs as single-purpose data. A deterministic program changes *who* ticks, not
-*what the user owes or receives*.
+*what the user owes or receives*. **Goals** (confirmed 2026-12-19, round 7): the
+user creates goals (features) and assigns them to milestones, and can hand in
+new input documents to be ingested as goals; the planner proposes goals too.
+Whether planner and ingested goals need the user's approval is open (G22,
+[07-open-questions.md](07-open-questions.md#known-gaps)); see
+[§1.19](05-glossary.md#119-goal).
 
 **Autonomy boundary** (verified, workspace
 `work/memory/feedback_orchestrator_merges_every_pr.md` at `816608f5f`, user

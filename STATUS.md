@@ -6,7 +6,9 @@ glossary (`docs/05-glossary.md`, formerly `DESIGN.md` §1) and the flows
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
 and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
-round-5 review fixes (same day; new reversible judgments J18–J25). The docs split
+round-5 review fixes (same day; new reversible judgments J18–J25), and round 7
+adds the **goal** concept (same day; glossary §1.19, judgments J26–J34, gaps
+G20–G25). The docs split
 and the judgment audit are **done**; flow 1 is **not final** — it awaits the
 user's review together with the judgment register. See "Pending work".
 `DESIGN.md` is now the index of the `docs/` tree.
@@ -130,7 +132,9 @@ decided you were sure about"). Rules adopted as a result:
     active one); the core refuses them otherwise. "Immediate" is therefore only
     reachable by user, alert and decision sources, and by follow-ups of
     immediate parents. (Round 4: harvest is not a generator; follow-ups come from
-    typed results and inherit the parent's milestone, judgment J10.)
+    typed results and inherit the parent's milestone, judgment J10. **Round 7
+    revises this:** a generated row links a goal — and so its milestone — or is
+    upkeep with no goal, sorting in the generator filler band.)
   - **Cutover: shadow mode first.** The core reads the live workspace (board,
     trail, GitHub) and computes launch/merge/flag outputs each tick without
     acting, diffed against what the orchestrator did; cut over once the
@@ -232,6 +236,41 @@ decided you were sure about"). Rules adopted as a result:
     on the next available runner of the same tier, with the worktree state
     recorded in the brief (confirmed).
 
+- **2026-12-19** — **Goals (round 7, user via cards; the user's idea:
+  "goals/features").** A new first-class concept, `docs/05-glossary.md` §1.19:
+  a milestone consists of goals; a task links to a goal; the goal closes when
+  its last task finishes and its exit check passes. Confirmed:
+  1. **Close rule**, in the user's words: "Last task -> static exit check (can be
+     quite complex like a lookup on git or codecoverage) OR agent exit check".
+     A static check is deterministic; an agent exit check is a judgment job with
+     a typed pass/fail result. **Not decided:** what a failed check does (G20;
+     proposal J27, not applied) and whether a goal may have no check (G21).
+  2. **Goal is optional for a task.** Feature work links a goal and derives its
+     milestone from it; operations work (CI, flakes, red develop, fixers,
+     Dependabot, factory upkeep) links no goal and lives in P0 / the immediate
+     tier ("upkeep lane"). Generator output links the goal it concerns, or none.
+     This **revises** the round-2/round-4 rule "generated tasks must target a
+     milestone": a generated row links a goal (→ milestone) or is upkeep with no
+     goal in the generator filler band (J19).
+  3. **Goals cite spec requirement ids** (`docs/arch/spec/*.md` in
+     puddle-workspace, 768 ids such as `PX-12`); when a goal closes the core
+     marks them built — a generated status, never hand-edited; spec drift
+     becomes a computed check.
+  4. **Who creates goals**, in the user's words: "Both, with an option for
+     ingesting new input that gets put as a goal" — the user and the planner,
+     plus an **ingest** path (new input such as the user's feedback documents →
+     goals). The answer was given against an option labelled "Both, with
+     approval"; whether planner/ingested goals need approval is **not**
+     restated and stays open (G22).
+  Evidence (verified, workspace HEAD `27b7887b1`, survey 2026-12-19): no goal or
+  feature unit existed — nearest were MWE phases W1–W10, roadmap rows without
+  ids, and spec sections with hand-edited `Status:` (162 built / 15 designed /
+  23 partly built); rows cited spec ids only in prose (265 of 3,669 rows; 300 of
+  768 ids ever cited, up to 8 rows per id); done drifted (~6 spec-drift sweeps,
+  `spec-claims.py` T-3004, phases "built, exit check pending" for weeks,
+  duplicate ids UI-145 ×3); ~29 rows rebuilt merged work; operations work
+  ≈ 44 % of rows. New judgments J26–J34 (J27 a proposal only); new gaps G20–G25.
+
 ## Open
 
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
@@ -270,7 +309,18 @@ decided you were sure about"). Rules adopted as a result:
   (`focus` = eligibility filter), J19 (generator filler band), J20 (held
   decision returns to `open` when its trigger row is dropped), J21
   (DEFAULT_AFTER_H 24 h), J22 (user pause reason + resume), J23 (`redesign`
-  blocked reason), J24 (task-id last key), J25 (`late_red_of`).
+  blocked reason), J24 (task-id last key), J25 (`late_red_of`); round 7: J26
+  (goal states), J28 (planner decomposes goals), J29 (`ingest` job kind,
+  `complex`), J30 (import maps phases/roadmap rows to goals), J31 (milestone
+  progress from goals), J32 (goal-link refusals), J33 (upkeep generator rows in
+  the filler band), J34 (spec-status mechanics; `spec-claims.py` reference only).
+  J27 (failed exit check → goal reopens + task) is a proposal, **not** applied.
+- **Goals (round 7), open:** G20 failed exit check; G21 goals without an exit
+  check; G22 approval of planner/ingested goals; G23 reopening a closed goal on
+  regression (e.g. a late red on its PR); G24 goal WIP preference in
+  scheduling; G25 agent exit check tier/rubric and static check shape
+  (`docs/07-open-questions.md` "Known gaps"). Flow 11 now covers goals (no new
+  flow).
 
 The glossary (`docs/05-glossary.md`) is no longer free of open items: the
 2026-12-19 revision reopened the items listed above.
@@ -547,3 +597,22 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   refusals, STALE_BLOCKED_H as threshold config); task-id last key (J24). Next
   steps made explicit (Pending work 5). Old `parked`-survival and drop-only
   items marked superseded. Link checker: all links resolve. No commit.
+- **2026-12-19 — round 7: goals.** Added the user's goal concept as a
+  first-class object. Glossary: new §1.19 `goal` (fields id + name, milestone,
+  `spec_ids`, exit check static/agent, computed tasks; states `open` /
+  `closing` / `closed`, J26; transitions with the failed-check and reopen paths
+  left open; who creates goals; upkeep lane; generated spec status); §1.18
+  (a milestone consists of goals, task milestone derived from its goal,
+  progress from goal states J31, import maps phases/roadmap rows to goals J30);
+  §1.2/§1.5/§1.17 (generated rows link a goal or none — revises "must target a
+  milestone"; upkeep generator rows first in the filler band J33; planner
+  decomposes goals J28; follow-ups inherit the goal, J10 extended); §1.10
+  (`ingest` → `complex`, J29); header and summary table. Flow 1: optional
+  `goal` field, derived milestone, goal event row, refusals revised (21) and
+  added (28), J32. `06-building-blocks.md`: planner/ingest, "Goals and exit
+  checks", "Spec status" (J34, `spec-claims.py` as reference only).
+  `03-context.md`: ingest in the boundary, product spec as an external system.
+  `01-introduction.md`: goals in the user contract. `07-open-questions.md`:
+  J26–J34, G20–G25, round-7 history. `flows/README.md`: flow 11 row extended to
+  goals (chosen over a new flow 12 as the smaller change). `DESIGN.md` index.
+  Link checker run. No commit.

@@ -9,7 +9,8 @@ rows), [§1.3](#13-host_tags) (host tags + measured reservation replace slot cla
 [§1.4](#14-footprint) (file overlap + area cap replace the radius budget), [§1.5](#15-priority) (creation sources
 and milestones), [§1.6](#16-knobs) (`weekly_ignore` dropped, `release_go`, hands-off
 permanent), [§1.14](#114-usage_state) (pace + reserve, reset from the limit error), [§1.15](#115-brief) (stale
-brief), [§1.17](#117-generator) and [§1.18](#118-milestone) (generated rows must target a milestone).
+brief), [§1.17](#117-generator) and [§1.18](#118-milestone) (generated rows must target a milestone — revised in
+round 7, below).
 **Judgment audit, 2026-12-19 (round 4):** `parked` removed and `blocked`
 redefined as typed holds with exits ([§1.1](#11-taskstate)); the `user` class removed ([§1.3](#13-host_tags));
 `cap` removed and `desktop_load_pct` moved to a host property ([§1.6](#16-knobs)); the
@@ -22,6 +23,12 @@ only; a `finished_by` close for originals finished by a follow-up; a `redesign`
 blocked reason; generator rows sort in a filler band last; usage states made
 exhaustive; dependency and decision waits are *waiting*, never `blocked`
 ([§1.1](#11-taskstate), [§1.2](#12-launch_queue), [§1.6](#16-knobs), [§1.7](#17-decisionhold), [§1.9](#19-deps), [§1.14](#114-usage_state); new judgments J18–J25).
+**Goals, 2026-12-19 (round 7):** a new first-class **goal** ([§1.19](#119-goal)); a
+milestone consists of goals and a task's milestone derives from its goal
+([§1.18](#118-milestone)); operations work links no goal (the upkeep lane); the rule that
+generated rows must name a milestone is revised — a generated row links a goal
+or is upkeep in the filler band ([§1.2](#12-launch_queue), [§1.5](#15-priority), [§1.17](#117-generator)); an `ingest` job kind
+([§1.10](#110-model_tier)); new judgments J26–J34.
 Each decision is labelled inline: **verified** (evidence, with file and
 commit), **confirmed** (the user, with date) or **judgment** (a proposal, not
 settled; reversible judgments apply as defaults —
@@ -47,7 +54,8 @@ The table below is a summary index; the subsections are the definitions.
 | Overlap groups / blast radius | Rows tagged by area, inferred from task text | Declared files and area on the row; same-file hard hold plus a per-area cap; the core reads it, never infers it ([§1.4](#14-footprint)) |
 | Priority | P1–P3 with stray P4s and loose tie-breaks | A P0 emergency tier; a total order: P0 pre-empts, immediate tier, milestone band, priority, overlap fairness, age, id, with generated filler last; tie-breaks defined |
 | Standing orders 0–13 | Prose constraints quoted on the board | Dissolved: single-purpose knobs ([§1.6](#16-knobs)), default modes (hands-off, fill-to-cap), generators ([§1.17](#117-generator)) and milestones ([§1.18](#118-milestone)) |
-| Roadmap | `docs/plan/roadmap.md` — prose the loop could not pin down | A first-class milestone object ([§1.18](#118-milestone)); planner and generators target the active milestone; progress computed, not stated |
+| Roadmap | `docs/plan/roadmap.md` — prose the loop could not pin down | A first-class milestone object ([§1.18](#118-milestone)) made of goals; the planner decomposes the active milestone's goals into tasks; progress computed from goal states, not stated |
+| Phases, features, spec `Status:` lines | MWE phases W1–W10 with free-text Status and an exit check; spec sections with hand-edited `built` / `designed`; spec ids cited only in prose | A first-class goal ([§1.19](#119-goal)): cites spec ids, links tasks, closes when its last task finishes and its exit check passes; spec status generated from goal closes |
 | Empty queue | The orchestrator idled or invented work | Generators produce real work when the queue runs dry ([§1.17](#117-generator)) |
 | Decision 'Held until T-N' | Text a human or agent read to know when it releases | A held state with a named trigger task; release is an event |
 | 'Easily reversible' | A judgment call about whether to default or wait | A reversibility classification on the decision; reversible ⇒ default applies, work proceeds, correction later |
@@ -190,11 +198,14 @@ ordered, then admitted while a matching host admits them.
 
 **Ordering (total and deterministic):** (1) P0 emergency response first,
 pre-empting everything ([§1.5](#15-priority)). (2) Immediate tier: tasks declaring no milestone
-first ([§1.18](#118-milestone)). Only user, alert and decision sources, and follow-ups of
-immediate parents, reach the immediate tier; generator-produced rows must target a
-milestone and the core refuses them otherwise (confirmed 2026-12-19), so
-generated work never sorts ahead of milestone work. A follow-up row inherits its
-parent's milestone (**judgment**, reversible default, J10, [§1.17](#117-generator)), so it is
+first ([§1.18](#118-milestone)); operations work with no goal lives here (the upkeep lane,
+[§1.19](#119-goal); confirmed 2026-12-19, round 7). Only user, alert and decision sources,
+and follow-ups of immediate parents, reach the immediate tier. A generated row
+either links a goal (and so a milestone) or is upkeep with no goal; either way
+it sorts in the filler band below, never here (confirmed 2026-12-19, round 7,
+revising the earlier "generated rows must target a milestone"), so generated
+work never sorts ahead of milestone work. A follow-up row inherits its parent's
+goal and milestone (**judgment**, reversible default, J10, [§1.17](#117-generator)), so it is
 immediate only if its parent was.
 (3) Milestone band: linear order, nearest active
 milestone next ([§1.18](#118-milestone)). (4) Priority P1 → P3 ([§1.5](#15-priority); verified, `fill-to-cap.py:508`
@@ -210,7 +221,8 @@ the confirmed 2026-12-19 intent that generated work never pre-empts real work,
 [§1.5](#15-priority), [§1.17](#117-generator)). A row's `origin` — the source that created it — is a
 structured field. Rows of generator origin (the planner's included) are placed
 after every non-generator eligible row, in a separate filler band at the end,
-ordered among themselves by milestone band, then priority, then (5)–(7). The
+ordered among themselves by milestone band — a no-goal upkeep row first, as in
+the main order (**judgment**, reversible default, J33) — then priority, then (5)–(7). The
 total order is therefore P0 → immediate → milestone band → priority → overlap →
 age → id over non-generator rows, then the filler band.
 Rows enter the queue through the ordered row-source ladder
@@ -398,15 +410,17 @@ in is verified ([§1.2](#12-launch_queue)). The user may change
 it through the UI; the change is an event, effective next tick.
 
 **Sources and the immediate tier** (confirmed 2026-12-19). Only user, alert and
-decision sources may create a row with no milestone (the immediate tier, [§1.18](#118-milestone));
+decision sources may create a row in the immediate tier (no milestone, not of generator origin, [§1.18](#118-milestone));
 a follow-up of an immediate parent is immediate too, since it inherits its
 parent's milestone (judgment, J10).
-Generator-produced rows must target a milestone (default: the active one); the
-core refuses them otherwise. A follow-up row inherits its parent's milestone
-(judgment, reversible default). This is what keeps [§1.17](#117-generator)'s
-"generated work never pre-empts real work" true: a generated row never sits in
-the immediate tier, and within the eligible set it sorts in the filler band after
-every non-generator row ([§1.2](#12-launch_queue); J19).
+A generator-produced row links the goal it concerns (and so that goal's
+milestone) or no goal at all, as upkeep (confirmed 2026-12-19, round 7; this
+revises the round-2/round-4 rule that generated rows must target a milestone,
+[§1.19](#119-goal)). A follow-up row inherits its parent's goal and milestone (judgment,
+reversible default, J10). What keeps [§1.17](#117-generator)'s "generated work never pre-empts
+real work" true is the filler band: a generated row, with or without a goal,
+never sits in the immediate tier and sorts after every non-generator row
+([§1.2](#12-launch_queue); J19, J33).
 
 ## 1.6 `knobs`
 
@@ -580,7 +594,10 @@ Sonnet = default, Opus = deep work) and per kind from the experiment:
 resume-check and brief-check → `mechanical` (Haiku, `work/README.md:268`);
 worker, fixer (Sonnet), steward, retro, principles reviewer → `standard`;
 investigator (Opus, `fix-unattended.sh:228`), planner (Opus,
-`work/README.md:77-79`), decision-drafter → `complex`; research, architecture,
+`work/README.md:77-79`), decision-drafter → `complex`; **`ingest`** (an input
+document → proposed goals, [§1.19](#119-goal)) → `complex` (**judgment**, reversible
+default, J29: a new kind with no experiment precedent, placed with the planner it
+feeds); the agent exit check's tier is open (G25); research, architecture,
 decision-detail, measurement design → `frontier`. The experiment's follow-up
 harvest (Sonnet) is no job kind here: follow-ups come from typed results
 ([§1.17](#117-generator)). **Never `mechanical` for product landings, diagnosis, measurement,
@@ -776,13 +793,21 @@ user-defined generator describes its work — is settled when [§2 flow 11](flow
 the concept is fixed now.)
 
 **Default set, enabled (ships with the core)** (confirmed 2026-12-19, round 4;
-J4): the **planner** (spec/roadmap → tasks for the active milestone); **quality
+J4): the **planner** (decomposes the active milestone's goals into tasks, and
+may add tasks to an open goal — [§1.19](#119-goal); **judgment**, reversible default,
+J28; it may also propose goals, confirmed 2026-12-19, round 7); **quality
 review** (a review's findings turned into fix rows); **security review** (a scan's
 findings turned into fix rows); **e2e-test growth**. The user enables, disables
 and adds generators through the UI. Each generator emits real tasks with the
 normal lifecycle ([§1.1](#11-taskstate)), footprint ([§1.4](#14-footprint)) and gates ([§1.3](#13-host_tags)); they are not a
-special class. **Every generated task targets a milestone** — default: the
-active one — and the core refuses one that does not (confirmed 2026-12-19).
+special class. **A generated task links the goal it concerns, or no goal**
+(confirmed 2026-12-19, round 7): with a goal it takes that goal's milestone;
+without one it is upkeep and sorts in the filler band ([§1.2](#12-launch_queue); J19, J33).
+The planner's rows always link a goal, since they decompose one (J28). This
+**revises** the round-2/round-4 rule "every generated task targets a milestone —
+default: the active one" (confirmed 2026-12-19, rounds 2 and 4), which is
+superseded. A generated row that declares a milestone without a goal is refused
+(**judgment**, J32): it is neither of the two allowed shapes.
 Evidence (verified): the planner reported the spec drying up on 12-18 (T-3634),
 which is what a generator config must handle; quality review ran 7 times as a
 prose order and then faded (`quality-review.tsv`, last row 11-12) — as a
@@ -794,8 +819,8 @@ created from followups in task results is one of the normal ways tasks are
 created"). A job's typed result schema carries a structured `follow_ups` field;
 when the core applies the result it creates one row per entry, carrying the
 parent's id and context. Nothing scans briefs for loose ends. A follow-up row
-**inherits its parent's milestone and priority** (**judgment**, reversible
-default; J10). The experiment instead ran a follow-up harvest job over recent
+**inherits its parent's goal, milestone and priority** (**judgment**, reversible
+default; J10; the goal is added in round 7). The experiment instead ran a follow-up harvest job over recent
 briefs — 29 times (`work/README.md:77`, T-3316) — the prose workaround this
 field replaces.
 
@@ -827,9 +852,15 @@ makes the milestone a first-class field so roadmap work is computed, not prose.
 
 **Shape:** milestones are a **linear sequence** — next release, before v1, after
 v1, a version like "v0.3" — each with a name, an optional target (a checkable
-condition or a date), and the tasks that serve it. A task declares the milestone
-it serves (its `milestone` field); the planner job and the generators propose
-tasks for the active milestone. Optionally a milestone carries:
+condition or a date), and the goals that make it up. **A milestone consists of
+goals** ([§1.19](#119-goal); confirmed 2026-12-19, round 7). A task that links a goal
+**derives its milestone from the goal** (confirmed 2026-12-19, round 7) and may
+not declare a different one. A task with no goal is normally upkeep ([§1.19](#119-goal))
+and declares no milestone; a user row, or a row the import assigns by marker or
+decision label, may still declare a milestone without a goal (**judgment**,
+reversible default, J32). The planner decomposes the active milestone's goals into
+tasks; the other generators link the goal their output concerns, or none
+([§1.17](#117-generator)). Optionally a milestone carries:
 
 - a **cosmetic group** (e.g. "pre-v1" / "post-v1") — grouping is visual in the
   UI, never structural; the sequence stays linear;
@@ -840,17 +871,29 @@ tasks for the active milestone. Optionally a milestone carries:
 
 **The immediate tier.** A task that declares no milestone is not unplanned — it
 is *immediate*: ad-hoc work that sorts ahead of every milestone ([§1.2](#12-launch_queue), [§1.5](#15-priority)).
-Ad-hoc tasks never need to define a milestone. **Only user, alert and decision
-sources — and follow-ups of immediate parents — reach the immediate tier**; generator-produced tasks must target a
-milestone (default: the active one) and the core refuses them otherwise
-(confirmed 2026-12-19). A follow-up task inherits its parent's milestone
-(judgment, reversible default, [§1.17](#117-generator)).
+Ad-hoc tasks never need to define a milestone. Operations work — CI, flakes,
+red develop, fixers, Dependabot, factory upkeep — links no goal and lives here
+and in P0: the **upkeep lane** (confirmed 2026-12-19, round 7). **Only user,
+alert and decision sources — and follow-ups of immediate parents — reach the
+immediate tier.** A generated row either links a goal (and so its milestone) or
+is upkeep with no goal, and then sorts in the generator filler band, never in
+the immediate tier ([§1.2](#12-launch_queue); J19, J33) (confirmed 2026-12-19, round 7; this
+**revises** the round-2/round-4 rule that generated rows must name a milestone).
+A follow-up task inherits its parent's goal and milestone (judgment, reversible
+default, J10, [§1.17](#117-generator)).
 
 **Migration at import: deterministic rules, then review** (confirmed 2026-12-19,
 round 4; J6; replaces "planner proposes + user confirms"). In order: (1) map the
 existing `[milestone:]` markers on rows; (2) map the plan tables
 (`cockpit/roadmap.py`, T-1697); (3) map decision-driven labels (D-48, D-345,
-D-398/D-416). Every task no rule assigns goes to an **unassigned** list in the
+D-398/D-416). **Round 7 addition (judgment, reversible default, J30):** where the
+source names a feature unit, the import maps it to a goal instead of only a
+milestone — each MWE phase W1–W10 (`docs/plan/phases.md`, its exit check text
+becoming the goal's exit check to be confirmed) and each roadmap row
+(`roadmap.md`) becomes a goal, and a task in a phase's or row's plan table links
+that goal. Spec ids a row cites only in prose are not mapped (no string-scanning,
+Q2); a goal's `spec_ids` are set when the goal is reviewed on the unassigned
+list. Every task no rule assigns goes to an **unassigned** list in the
 UI, where the user assigns milestones in bulk. An unassigned task is **not
 launched** as immediate — it is ineligible until assigned. No task becomes
 immediate by accident. This runs as part of the shadow-mode cutover
@@ -860,14 +903,138 @@ emptied before the core acts.
 **How the factory uses it:** work is ordered so the nearest milestone advances —
 after P0 emergency response and the immediate tier, the milestone band follows
 the linear sequence ([§1.5](#15-priority)); generator-origin rows sort after all of it, in
-the filler band ([§1.2](#12-launch_queue); J19). The planner job and the generators propose tasks for
-the active milestone. Milestone progress (what is done, what is open, what is
-waiting on a decision) is rendered in the UI ([§2 flow 10](flows/README.md)). A milestone the user
+the filler band ([§1.2](#12-launch_queue); J19). The planner job decomposes the active
+milestone's goals into tasks ([§1.19](#119-goal)). **Milestone progress is computed from
+goal states** — goals `closed` / `closing` / `open`, and within open goals what
+is done, open or waiting on a decision (**judgment**, reversible default, J31) —
+and rendered in the UI ([§2 flow 10](flows/README.md)). A milestone the user
 marks done, or whose auto-proceed condition holds, stops pulling new tasks
 toward it.
 
 **Write owner:** the user creates, orders, groups and sets auto-proceed
-conditions for milestones through the UI (events); the core stores them, sets
-each task's milestone from its declaration (or, at import, by the migration
-rules), and computes progress. The planner job proposes tasks but never sets a
-milestone's state.
+conditions for milestones through the UI (events) and assigns goals to them; the
+core stores them, sets each task's milestone from its goal (or from its
+declaration when it has no goal, or, at import, by the migration rules), and
+computes progress from goal states. The planner job proposes goals and tasks but
+never sets a milestone's state.
+
+## 1.19 `goal`
+
+*A feature: the unit a milestone is made of.*
+
+A goal is a named piece of product work — a feature — that a milestone consists
+of (user's idea, **confirmed 2026-12-19, round 7**: "goals/features"). A
+milestone ([§1.18](#118-milestone)) consists of goals; a task links to at most one goal; a
+goal closes when its last task finishes and its **exit check** passes.
+
+**Why** (verified, puddle-workspace HEAD `27b7887b1`, survey 2026-12-19). The
+experiment had no explicit goal or feature unit. The nearest were the MWE phases
+W1–W10 (`docs/plan/phases.md`: a free-text Status, an exit check, board tasks),
+the roadmap rows (`roadmap.md`, no ids) and the spec sections with a
+hand-edited `Status: built | designed | partly built` (162 / 15 / 23). Board rows
+cite spec ids only in prose: 265 of 3,669 rows (~7 %); 300 of the 768 spec ids
+were ever cited, by up to 8 rows per id (AT-29: T-1069, T-1055, T-1077, T-1079,
+T-1081, T-3175). "Done" was set by hand and drifted: ~6 spec-drift sweeps
+(T-817/T-819, T-849, T-1038/T-1062, T-3003, T-3027, T-3175) plus the
+`spec-claims.py` checker (T-3004); phases sat at "built, exit check pending" for
+weeks (the v0.1 checklist had 10 of 26 gates passing on 12-03, `phases.md:3`);
+the D-329 bar text was never updated; spec ids were duplicated (UI-145 ×3;
+T-3499 added `next-spec-id.sh`); ~29 rows rebuilt work that was already merged.
+Milestone scope was set by user decisions (D-48, D-49a, D-178, D-331, D-345);
+`roadmap.py` derived membership from `[milestone:]` markers (used once) and from
+plan tables (447 T-ids).
+
+**Fields:**
+
+- `id` + name (IDs with names everywhere, user contract). The id has its own
+  prefix, distinct from T-, D- and the known-gap numbers G*n* in
+  [07-open-questions.md](07-open-questions.md#known-gaps); the prefix is chosen at
+  implementation (**judgment**).
+- `milestone` ([§1.18](#118-milestone)): the one milestone the goal belongs to. A task's
+  milestone is derived from its goal (confirmed 2026-12-19, round 7).
+- `spec_ids`: the product-spec requirement ids the goal delivers
+  (`docs/arch/spec/*.md` in puddle-workspace, 768 ids such as `PX-12`)
+  (confirmed 2026-12-19, round 7). A structured list, never prose. Each cited id
+  must exist and be unique in the spec (**judgment**, J34; the experiment's
+  duplicates show why).
+- `exit_check`: one of two kinds (confirmed 2026-12-19, round 7):
+  - **static** — a deterministic check, which may be complex (e.g. a lookup on
+    git, a code-coverage measure); the core or a host runs it as an `action`
+    ([§1.13](#113-dispatch));
+  - **agent** — a judgment job with a typed pass/fail result ([§1.13](#113-dispatch)).
+  The config shape of a static check and the agent check's tier and rubric are
+  open (G25). Whether a goal may have **no** exit check is open (G21).
+- `tasks`: computed — the rows whose `goal` field names this goal (a task
+  carries the link, [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation)); never a list written on the goal.
+
+**States** (**judgment**, reversible default, J26):
+
+| state | meaning |
+|---|---|
+| `open` | accepting tasks; work in progress or not yet started |
+| `closing` | every linked task has finished; the exit check is running |
+| `closed` | the exit check passed (terminal unless a reopen rule is adopted, G23) |
+
+A planner- or ingest-proposed goal may need a state before `open` if such goals
+need the user's approval; that is open (G22), and this table does not assume
+either answer.
+
+**Transitions:**
+
+| from → to | trigger | guard |
+|---|---|---|
+| (new) → `open` | the user creates a goal through the UI; or a planner or ingest job's typed result proposes one | approval of proposed goals is open (G22) |
+| `open` → `closing` | computed: the goal's last open task finishes | the goal has at least one task, and every linked task is `done` or `dropped` with at least one `done` (**judgment**, J26) |
+| `closing` → `closed` | the exit check's result is pass | static: the check's deterministic result; agent: the job's typed result (confirmed 2026-12-19, round 7: "Last task -> static exit check (can be quite complex like a lookup on git or codecoverage) OR agent exit check") |
+| `closing` → ? | the exit check's result is fail | **open** (G20). Proposal (**judgment**, J27, **not applied**): the goal returns to `open` and the core creates a task from the failure, linked to the goal |
+| `closed` → `open`? | a regression on the goal's work (e.g. a late red on one of its PRs) | **open** (G23); no reopen path exists until decided |
+
+A follow-up row ([§1.17](#117-generator)) inherits its parent's goal (**judgment**,
+reversible default, J10), so a `finished_by` close ([§1.1](#11-taskstate)) never triggers the
+exit check early: the follow-up is a new open task of the same goal.
+
+**Who creates goals** (confirmed 2026-12-19, round 7: "Both, with an option for
+ingesting new input that gets put as a goal"): the **user** through the UI, the
+**planner** ([§1.17](#117-generator)), and an **ingest** path — new input, such as the user's
+feedback documents that were fed to the orchestrator, is read by an `ingest`
+job whose typed result proposes goals ([§1.10](#110-model_tier)). The user gave that answer
+against an option labelled "Both, with approval" (planner goals need user
+approval); whether planner and ingested goals need approval was not restated
+and is **open** (G22). Ingest is the document-sized form of the confirmed
+steering form "feedback" (free text → steward job → typed proposals, confirmed
+2026-12-13, Q3): ingest's typed proposals are goals instead of rows
+(**judgment**, J29).
+
+**Decomposition.** The planner breaks a goal into tasks and may add tasks to an
+open goal (**judgment**, reversible default, J28 — this was in the recommended
+option of a different round-7 choice, not the user's own wording). A task may
+link only an `open` goal ([flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation)).
+
+**Goal is optional for a task** (confirmed 2026-12-19, round 7). Feature work
+links a goal and derives its milestone from it. **Operations work** — CI,
+flakes, red develop, fixers, Dependabot, factory upkeep — links no goal and
+lives in P0 and the immediate tier as before: the **upkeep lane** (verified
+scale: operations work is ≈ 44 % of the experiment's rows by keyword union).
+Generator output (quality review, security review, e2e-test growth) links the
+goal it concerns, or none; a generated row with no goal is upkeep and sorts in
+the generator filler band ([§1.2](#12-launch_queue); J19, J33).
+
+**Spec status is generated** (confirmed 2026-12-19, round 7). When a goal
+closes, the core marks its `spec_ids` built. A spec id's status is a generated
+value, never hand-edited, and spec drift becomes a computed check instead of a
+sweep. How the status reaches the spec pages, and what is left of the
+`spec-claims.py` checker, is in
+[06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) (judgment, J34).
+
+**Scheduling.** Whether the scheduler prefers finishing started goals over
+starting new ones (a goal WIP preference) is **open** (G24); until then a goal
+adds nothing to the order of [§1.2](#12-launch_queue) beyond its milestone.
+
+**Detection (computed):** `closing` is entered by the tick that sees the last
+linked task reach a terminal state; the exit check runs once per entry into
+`closing`. Milestone progress is computed from goal states ([§1.18](#118-milestone)).
+
+**Write owner:** the user creates, renames and assigns goals to milestones
+through the UI (events); planner and ingest jobs only propose goals in typed
+results; the core stores goals, links tasks, runs the exit check, applies its
+result, and writes spec status. Nothing about a goal is hand-edited.

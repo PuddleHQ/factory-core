@@ -7,7 +7,9 @@ verified / confirmed / judgment, citations at workspace HEAD `27b7887b1` unless 
 commit is named; **review fixes applied 2026-12-19 (round 5)** — the creation
 table in ladder order, one STOP predicate, `focus` as an eligibility filter,
 `finished_by` closes, a `redesign` blocked reason, `late_red_of`, user
-pause/resume, archive and cleanup rules (J18–J25). Not final: awaits the user's review. Consistent
+pause/resume, archive and cleanup rules (J18–J25); **goals applied 2026-12-19
+(round 7)** — an optional `goal` link, the milestone derived from it, the upkeep
+lane, and the revised generator rule ([§1.19](../05-glossary.md#119-goal); J26–J34). Not final: awaits the user's review. Consistent
 with [§1](../05-glossary.md) (revised 2026-12-19): the state
 set and transition table are [§1.1](../05-glossary.md#11-taskstate)'s, the ordering is [§1.2](../05-glossary.md#12-launch_queue)'s, the gates are [§1.3](../05-glossary.md#13-host_tags)'s and [§1.4](../05-glossary.md#14-footprint)'s,
 the budget rules are [§1.11](../05-glossary.md#111-turn_budget)'s. Grounded in the experiment: README steps 2/4/4a/4b/4c/7
@@ -34,14 +36,15 @@ flow 4's); flow 1 fixes what each source produces and what every row must carry.
 |---|---|---|---|
 | 1 | alerts, red PRs, flakes | red-develop fixer, red/conflict/queue-failed PR fixer, auto-fixer; a flake gets a root-cause row (a rerun only gathers evidence; a *shown* platform outage gets a plain rerun and the evidence, no row) | **P0** for red-develop, red-PR fixers and auto-fixers (verified as precedence, [§1.5](../05-glossary.md#15-priority); J2); the flake root-cause row takes the priority of the work it unblocks |
 | 2 | queued rows whose wait ended | no new row: an existing `queued` row becomes eligible when its deps reach `done`, its needed decisions are `answered` or `defaulted`, or its backoff ends; a `paused` row whose wait condition ended returns to `queued` ([§2](#2-the-state-machine)) | unchanged |
-| 3 | planner generator ([§1.17](../05-glossary.md#117-generator)) | the planner proposes rows for the active milestone ([§1.18](../05-glossary.md#118-milestone)) from the spec/roadmap; drift claims (`spec-claims`-equivalent suspects) come first; **must target a milestone** (confirmed 2026-12-19) | P2 for MWE/core work, per what it unblocks (**judgment**, J14) |
-| 4 | quality work: other generators ([§1.17](../05-glossary.md#117-generator)) | quality review, security review, e2e-test growth: config-driven rows, emitted when the eligible set runs dry; **must target a milestone** (default: the active one), refused otherwise (confirmed 2026-12-19) | **P3** unless the user raises them (**judgment**, J4/J14) |
+| 3 | planner generator ([§1.17](../05-glossary.md#117-generator)) | the planner decomposes the active milestone's goals ([§1.19](../05-glossary.md#119-goal), [§1.18](../05-glossary.md#118-milestone)) into rows, and may add rows to an open goal (**judgment**, J28); every planner row **links a goal** and takes its milestone (confirmed 2026-12-19, round 7); spec drift is a computed check, not a planner pass ([§1.19](../05-glossary.md#119-goal); J34) | P2 for MWE/core work, per what it unblocks (**judgment**, J14) |
+| 4 | quality work: other generators ([§1.17](../05-glossary.md#117-generator)) | quality review, security review, e2e-test growth: config-driven rows, emitted when the eligible set runs dry; each **links the goal it concerns, or no goal** (upkeep, filler band) (confirmed 2026-12-19, round 7; revises "must target a milestone") | **P3** unless the user raises them (**judgment**, J4/J14) |
 | 5 | CI measurements | a measurement row (queue and CI timings; the experiment's step 6, "the daily quality review, queue and CI measurements"); whether it becomes a generator is flow 11's business | **P3** (**judgment**, J14) |
 | event | decision answers ([§1.12](../05-glossary.md#112-carried_by)) | the rows the answer's `carried_by` names — created by the answer event, in the same tick | the priority of what they unblock; **never a launch of their own** ([§1.5](../05-glossary.md#15-priority), traps `decision-rows`: the experiment's failure was a decision row written `running` and spawned in the same step) |
-| event | follow-ups in a job's typed result ([§1.17](../05-glossary.md#117-generator)) | one row per entry of the result's structured `follow_ups` field, created when the core applies the result, carrying the parent's id and context — a normal row source, not a generator and not a harvest of briefs (confirmed 2026-12-19, round 4) | the parent's priority and the parent's **milestone** (**judgment**, reversible default; J10) |
+| event | follow-ups in a job's typed result ([§1.17](../05-glossary.md#117-generator)) | one row per entry of the result's structured `follow_ups` field, created when the core applies the result, carrying the parent's id and context — a normal row source, not a generator and not a harvest of briefs (confirmed 2026-12-19, round 4) | the parent's priority and the parent's **goal and milestone** (**judgment**, reversible default; J10) |
 | event | user feedback (flow 7) | free text ("feedback") → steward job → typed proposals → user confirms → rows; steering takes two forms, feedback and decisions, with no terminal chatting (confirmed 2026-12-13, Q3) — a user row is queued like any other | whatever the user sets |
-| event | relaunch-cap escalation ([§1.1](../05-glossary.md#11-taskstate)) | a follow-up task carrying the context of a task-caused relaunch-cap escalation, alongside a redesign decision (confirmed 2026-12-19); the original closes `done` with `finished_by` | the original row's priority and milestone (**judgment**, reversible default; J10) |
-| event | held decision at finish (Q1) | a follow-up task carrying the context, with `needs` on the held decision (confirmed 2026-12-13); the original closes `done` with `finished_by` (verified precedent, T-1432→T-1794, T-1522→T-1790); this replaces the `parked` state | the original row's priority and milestone (**judgment**, reversible default; J10) |
+| event | goals: user, planner, ingest ([§1.19](../05-glossary.md#119-goal)) | no row directly: a new goal (user via the UI; proposed by the planner or by an `ingest` job reading an input document — confirmed 2026-12-19, round 7; approval of proposed goals open, G22) is decomposed by the planner into rows (ladder 3) | per ladder 3 |
+| event | relaunch-cap escalation ([§1.1](../05-glossary.md#11-taskstate)) | a follow-up task carrying the context of a task-caused relaunch-cap escalation, alongside a redesign decision (confirmed 2026-12-19); the original closes `done` with `finished_by` | the original row's priority, goal and milestone (**judgment**, reversible default; J10) |
+| event | held decision at finish (Q1) | a follow-up task carrying the context, with `needs` on the held decision (confirmed 2026-12-13); the original closes `done` with `finished_by` (verified precedent, T-1432→T-1794, T-1522→T-1790); this replaces the `parked` state | the original row's priority, goal and milestone (**judgment**, reversible default; J10) |
 
 Ladder rows 1–5 are in the experiment's ladder order (verified,
 `work/README.md:74-82`: alerts → rows whose wait ended → planner specs → quality
@@ -66,11 +69,20 @@ the row otherwise:
   budget and UNKNOWN_RADIUS are off in the experiment since 2026-12-01).
 - `prs` ([§1.1](../05-glossary.md#11-taskstate)): the structured PR column, empty at creation; the core fills it
   when a PR is linked (confirmed 2026-12-13, Q2).
-- `milestone` ([§1.18](../05-glossary.md#118-milestone)): declared, or the row is **immediate** (no milestone — sorts
+- `goal` ([§1.19](../05-glossary.md#119-goal)): optional (confirmed 2026-12-19, round 7). Feature work
+  links a goal; operations work (CI, flakes, red develop, fixers, Dependabot,
+  factory upkeep) links none — the upkeep lane. The named goal must exist and be
+  `open` (**judgment**, J32). A follow-up row inherits its parent's goal
+  (judgment, J10).
+- `milestone` ([§1.18](../05-glossary.md#118-milestone)): **derived from the goal** when the row links one
+  (confirmed 2026-12-19, round 7); a row may not declare a milestone different
+  from its goal's (**judgment**, J32). With no goal: declared (user or import
+  rows; judgment, J32), or the row is **immediate** (no milestone — sorts
   first after P0) — only for user, alert and decision sources and follow-ups of
-  immediate parents; a generator row
-  without a milestone is refused (confirmed 2026-12-19); a follow-up row inherits
-  its parent's (judgment). At import, deterministic rules assign milestones and
+  immediate parents. A generator row links a goal or is upkeep with no goal and
+  no milestone, sorting in the filler band (confirmed 2026-12-19, round 7; J19,
+  J33); a generator row declaring a milestone without a goal is refused
+  (judgment, J32); a follow-up row inherits its parent's (judgment). At import, deterministic rules assign milestones and
   every remaining task lands on the UI's **unassigned** list, not launchable
   until the user assigns it (confirmed 2026-12-19, round 4; [§1.18](../05-glossary.md#118-milestone)).
 - `deps` / `needs` ([§1.9](../05-glossary.md#19-deps)): every named id must exist; a cycle anywhere in the graph
@@ -81,8 +93,13 @@ the row otherwise:
 
 **Creation refusals** (each leaves the board unchanged and names the binding fact):
 duplicate id; priority outside P0–P3; dep or need naming an unknown id; a
-decision-driven row created as `running` or launched on its own; a generator row
-with no milestone (confirmed 2026-12-19). A new row in a focused-away area is
+decision-driven row created as `running` or launched on its own; a `goal` naming
+an unknown goal or one that is not `open`; a milestone different from the
+linked goal's; a generator row declaring a milestone without a goal (each
+**judgment**, J32, following from the round-7 rule, confirmed 2026-12-19). A
+generator row with no goal and no milestone is **accepted** as upkeep (confirmed
+2026-12-19, round 7; this replaces the earlier refusal of a generator row with
+no milestone). A new row in a focused-away area is
 **accepted** and waits as `queued` — `focus` is an eligibility filter only
 ([§1.6](../05-glossary.md#16-knobs); judgment, J18).
 
@@ -344,9 +361,13 @@ glossary definition is **judgment** (reversible default).
     (confirmed 2026-12-13; verified, the 10-26/27 idle night).
 20. *(Removed 2026-12-19, round 4.)* There is no `user` class ([§1.3](../05-glossary.md#13-host_tags); J8), so
     there is nothing to refuse; "the user wants this host" is a scoped STOP.
-21. **A generator-produced row with no milestone** — refused (confirmed
-    2026-12-19; [§1.2](../05-glossary.md#12-launch_queue), [§1.17](../05-glossary.md#117-generator), [§1.18](../05-glossary.md#118-milestone)). A follow-up row is not refused: it
-    inherits its parent's milestone (judgment).
+21. *(Revised 2026-12-19, round 7.)* **A generator-produced row that declares a
+    milestone without a goal** — refused (**judgment**, J32). A generated row
+    links the goal it concerns (and takes its milestone) or no goal, as upkeep in
+    the filler band (confirmed 2026-12-19, round 7; [§1.2](../05-glossary.md#12-launch_queue), [§1.17](../05-glossary.md#117-generator),
+    [§1.19](../05-glossary.md#119-goal)). This replaces the 2026-12-19 rounds 2/4 refusal of a generator
+    row with no milestone. A follow-up row is not refused: it inherits its
+    parent's goal and milestone (judgment, J10).
 22. **String-scanning a free-text field for PR linkage or any other rule input** —
     no code path; PR linkage is the structured `prs` column (confirmed 2026-12-13,
     Q2).
@@ -363,6 +384,9 @@ glossary definition is **judgment** (reversible default).
     assigns it a milestone (confirmed 2026-12-19, round 4; [§1.18](../05-glossary.md#118-milestone)).
 27. **A user pause without a free-text reason** — refused (judgment, reversible
     default, J22).
+28. **A row linking an unknown goal, or a goal that is not `open`; a row
+    declaring a milestone different from its goal's** — refused (**judgment**,
+    J32; the derivation itself is confirmed 2026-12-19, round 7, [§1.19](../05-glossary.md#119-goal)).
 
 An over-long brief is **not** a refusal: BRIEF_MAX_LINES (40) raises a warning
 ([§1.15](../05-glossary.md#115-brief); judgment — the experiment never enforced a cap).

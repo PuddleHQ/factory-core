@@ -8,7 +8,10 @@
 - **The user** writes only through the web UI, which emits events the core
   applies ([glossary header](05-glossary.md)). Steering takes few forms: a
   free-text input (tentatively "feedback") and answering decisions; no terminal
-  chatting (confirmed 2026-12-13, Q3; `STATUS.md`).
+  chatting (confirmed 2026-12-13, Q3; `STATUS.md`). The user also creates goals
+  and can hand in input documents that an `ingest` job turns into proposed goals
+  (confirmed 2026-12-19, round 7; [§1.19](05-glossary.md#119-goal)); ingest is the document-sized
+  form of feedback (**judgment**, J29).
 - **Jobs** run on agent runtimes behind a runtime interface ([§2 flow 5 note](decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes)). A
   job writes only its own brief ([§1.15](05-glossary.md#115-brief)) and changes state only through a typed
   result ([§1.13](05-glossary.md#113-dispatch)).
@@ -22,6 +25,7 @@
 | Hosts | build boxes, a Windows host, remote workspaces — register with tags | [§1.3](05-glossary.md#13-host_tags) |
 | Usage feed and limit errors | 5 h / 7 d usage samples; a limit error outranks the feed | [§1.14](05-glossary.md#114-usage_state) |
 | puddle-workspace | the live experiment; read in shadow mode before cutover | [04-strategy.md — Build order](04-strategy.md#build-order) |
+| Product spec | `docs/arch/spec/*.md` (in puddle-workspace), 768 requirement ids such as `PX-12`; goals cite them, and their status is generated from goal closes | [§1.19](05-glossary.md#119-goal), [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) |
 | Upstream projects | forks of dependencies, upstream issues — not designed | [06-building-blocks.md](06-building-blocks.md#upstream--dependency-fork-tracking-not-designed) |
 
 ## What dissolves, and why

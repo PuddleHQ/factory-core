@@ -1,7 +1,8 @@
 # Building blocks
 
 The parts of the core, derived from the glossary, the flows and the decisions.
-Each block names where its behaviour is defined; nothing here is new design.
+Each block names where its behaviour is defined; nothing here is new design,
+except the round-7 spec-status mechanics, labelled **judgment** (J34).
 
 ## Scheduler
 
@@ -67,17 +68,54 @@ jobs and automatic resume at the usage reset belong to recovery
 ## Web UI
 
 The only human surface: blocked-on-you, one-by-one decisions, approvals, feed,
-Pause, knobs with value and effect visible, milestone progress; everything
+Pause, knobs with value and effect visible, milestone and goal progress; everything
 rendered from state, never hand-edited; every user action is an event ([§2 flow 10](flows/README.md),
 [§1.6](05-glossary.md#16-knobs), [flow 1 §7](flows/flow-01-task-lifecycle.md#7-the-ui-view-of-this-flow)).
 
 ## Generators
 
 Config items, not code: the core runs the configured generators when the queue
-runs dry and creates the rows they emit, each targeting a milestone ([§1.17](05-glossary.md#117-generator),
-[§1.18](05-glossary.md#118-milestone)). Enabled by default: planner, quality review, security review,
+runs dry and creates the rows they emit. Each emitted row links the goal it
+concerns (and so that goal's milestone) or no goal, as upkeep in the filler band
+(confirmed 2026-12-19, round 7, revising "each targets a milestone";
+[§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone), [§1.19](05-glossary.md#119-goal)). Enabled by default: planner, quality review, security review,
 e2e-test growth. Follow-ups are not a generator: the core creates them from a
 job's typed result ([§1.17](05-glossary.md#117-generator)). Config shape: [§2 flow 11](flows/README.md).
+
+**Planner.** Decomposes the active milestone's goals into tasks and may add tasks
+to an open goal (**judgment**, J28); proposes goals of its own (confirmed
+2026-12-19, round 7; approval open, G22). **Ingest** is a separate job kind, not a
+generator: it reads an input document (e.g. the user's feedback documents) and
+its typed result proposes goals (confirmed 2026-12-19, round 7; tier `complex`,
+**judgment**, J29; [§1.10](05-glossary.md#110-model_tier)).
+
+## Goals and exit checks
+
+The core links tasks to goals, enters a goal's `closing` state when its last
+open task finishes, and runs its exit check: a static check as an `action`, or an
+agent exit check as a job with a typed pass/fail result (confirmed 2026-12-19,
+round 7; [§1.19](05-glossary.md#119-goal)). A pass closes the goal and writes spec status (below);
+a fail is open (G20). Flow: [§2 flow 11](flows/README.md).
+
+## Spec status
+
+When a goal closes, the core marks its cited spec ids built (confirmed
+2026-12-19, round 7). The status of each spec id is core data, generated from
+goal closes, never hand-edited; spec drift is a computed check (confirmed, same
+round). Mechanics (**judgment**, J34): the core stores the status per spec id;
+the spec pages' `Status:` lines (`docs/arch/spec/*.md`) become a generated view
+that a core action writes into the product repo as a normal PR the lander merges;
+a spec line that disagrees with the generated status is reported as drift, not
+silently overwritten. A goal may cite only ids that exist once in the spec.
+
+**The `spec-claims.py` checker** (T-3004; verified, it lists a page's "not built"
+/ "designed" / "pending" claims and marks one *suspect* when a done board row
+cites one of its ids in prose, with a 30-day review file, T-3030) is reference
+material, not a component: its suspect rule string-scans row prose, which the
+core does not do (confirmed 2026-12-13, Q2). Its job — "does the spec text match
+what was built?" — becomes the drift check above, computed from goal closes.
+During shadow mode it remains useful as a one-off comparison for the import
+(**judgment**, J34).
 
 ## Upstream / dependency-fork tracking (not designed)
 
