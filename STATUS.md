@@ -220,6 +220,17 @@ decided you were sure about"). Rules adopted as a result:
   - **Availability:** used **only when the user has started the server**; the
     factory never starts it. The factory must handle a **sudden drop** (the user
     stops the server mid-job) without damage (confirmed). Mechanism open (G18).
+  Round 6b (same day):
+  - **Comparison outcome:** the judge's pick lands, **or the judge blocks both**
+    (confirmed). What follows a double block is open (G19).
+  - **Comparison sampling: opt-in per job kind.** The user enables comparison
+    for a job kind plus a candidate model in the UI. A configurable share of
+    those jobs is compared until the rotation rule has enough samples (5 per
+    cell), then the factory reports (confirmed).
+  - **Sudden drop of the local server:** an infrastructure death that does not
+    count against the relaunch cap. The job is relaunched fresh from its brief
+    on the next available runner of the same tier, with the worktree state
+    recorded in the brief (confirmed).
 
 ## Open
 
