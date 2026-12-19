@@ -333,6 +333,13 @@ it. Closed gaps keep their numbers.
   limit message carries the reset time. The walking skeleton must capture the
   real shape with one deliberate usage-limit hit (build step 1), and
   [§1.14](05-glossary.md#114-usage_state)'s detection is written against it.
+- **G35.** **Driver handover criterion.** This is the measurable condition under
+  which the MWE "self-hosts reliably" and the driver steps back. Example: the MWE
+  lands its own PRs unattended for N days with no driver intervention. Neither
+  the measure nor N is set ([06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
+- **G36.** **Driver bounds.** Which knob ranges count as "within bounds"; how the
+  driver's interventions are recorded so they show up in the handover measure;
+  how the driver's own usage is paced (J54).
 
 ## Resolved history
 

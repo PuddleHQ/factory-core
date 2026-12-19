@@ -103,6 +103,11 @@ for the split: architecture and process recommendations were taken 6 % of the
 time in the experiment and 45 % in this design's rounds (STATUS, round 10).
 Flow 1 is drafted and awaits review ([flows/README.md](flows/README.md)).
 
+Driver (confirmed 2026-12-19, round 13): a dedicated local agent session builds
+steps 1–2 and then operates the MWE until the factory-factory handover (step 3).
+It is never part of the loop
+([06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
+
 Code gate (**confirmed 2026-12-19, round 12**; was J53): "implementation starts only after the glossary and
 the flows are drawn" now applies per step — a step's code starts once the
 user-drawn flows that step needs are drawn and reviewed; flows 3, 7, 9 and 10

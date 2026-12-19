@@ -464,6 +464,33 @@ decided you were sure about"). Rules adopted as a result:
     deploying it to the puddle factory waits on that environment approval
     (G28 narrowed).
 
+- **2026-12-19** — **Round 13: a driver agent for the bootstrap (user's idea,
+  user via cards).**
+  - **Role: operator** (confirmed). The driver builds the walking skeleton and
+    the first MWE in sessions. Once the MWE runs, the driver:
+    - feeds goals from the drawn design;
+    - watches the MWE and diagnoses stuck work;
+    - fixes the core through PRs;
+    - prepares design questions for the user.
+
+    **The MWE's loop never depends on it**, and it is never the heartbeat. This
+    is the line between it and the experiment's LLM orchestrator.
+  - **Rights without asking** (confirmed): merge its own PRs to factory-core
+    after CI and the regression suite (auto-deploy and rollback still apply);
+    create goals and tasks from reviewed design docs; answer the MWE's
+    reversible technical decisions under the normal reversibility rules; tune
+    knobs within bounds, logged as events. Design decisions and flows 2, 4, 5,
+    6, 8 and 11 stay with the user. No agent-drafted design is applied before
+    the user reviews it.
+  - **Where: a dedicated local Claude Code session** on the core VM or the
+    user's machine, with host access, self-paced (`/loop`). It keeps its state
+    in the factory-core repo (STATUS.md handoff), so a fresh session can take
+    over after a context reset or death (confirmed).
+  - **End: at the factory-factory handover** (confirmed). Once the MWE
+    self-hosts reliably, the driver steps back and the factory-factory builds
+    the rest to v1. The driver can be summoned again for incidents. The
+    handover criterion is open (G35).
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps

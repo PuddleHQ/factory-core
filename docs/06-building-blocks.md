@@ -212,3 +212,33 @@ A first-class subsystem (confirmed 2026-12-19, user idea, not designed): a part 
 the factory that tracks forks of dependencies, links upstream issues to local
 patches, and monitors upstream for updates. Whether filing upstream issues/PRs is
 autonomous is not yet settled ([known gap G13](07-open-questions.md#known-gaps)).
+
+## Driver (bootstrap operator)
+
+The driver is a dedicated local Claude Code session that builds the walking
+skeleton and the first MWE, then operates the MWE until the factory-factory
+handover (confirmed 2026-12-19, round 13).
+
+**What it does:**
+- feeds goals and tasks from reviewed design docs;
+- watches the MWE and diagnoses stuck work;
+- fixes the core through PRs, which it may merge after CI and the regression
+  suite;
+- answers the MWE's reversible technical decisions;
+- tunes knobs within bounds, each change logged as an event;
+- prepares design questions for the user.
+
+**What it never does:**
+- tick or dispatch: the MWE's loop never depends on it;
+- settle design decisions, or draw flows 2, 4, 5, 6, 8 or 11;
+- apply agent-drafted design before the user has reviewed it.
+
+**State:** kept in the factory-core repo (`STATUS.md` handoff), so a fresh
+session can take over after a context reset or death.
+
+**End:** at the factory-factory handover (criterion open, G35). After that it
+is summoned only for incidents.
+
+**Usage (judgment, J54; reversible default):** the driver's tokens come from
+the same subscription as the MWE's jobs. It defers heavy work while the core's
+usage state is `stop`.
