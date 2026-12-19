@@ -386,6 +386,39 @@ decided you were sure about"). Rules adopted as a result:
     which then builds the rest of itself as the factory-factory. Under analysis
     (G28).
 
+- **2026-12-19** — **Round 10 (user via cards, after research).**
+  - **Research results** (verified, docs cited in the session): **`claude -p`**
+    supports the job contract natively:
+    - `--json-schema` gives a typed result in `structured_output`;
+    - `--output-format stream-json` carries `num_turns`, `usage` and
+      `total_cost_usd` (the cost is a client estimate);
+    - `--max-turns` and `--max-budget-usd` cap a run;
+    - `--mcp-config --strict-mcp-config` and `--permission-mode dontAsk` let
+      it run unattended;
+    - usage-limit messages carry the reset time;
+    - SIGTERM exits 143.
+
+    Not documented: the exit code for a usage stop, and any headless usage API.
+    **OpenCode** is driven through its server API (session prompt, wait,
+    message read, interrupt). A typed result goes through an MCP `submit_result`
+    tool. The local Qwen model has known tool-call parsing failures in
+    llama.cpp, so a run with no typed result counts as a failure.
+    **Terms:** subscription OAuth is "designed to support ordinary use of Claude
+    Code"; services built on it "should use API key authentication".
+  - **Auth: stay on subscription** (confirmed, user). This is an accepted risk:
+    the terms point to API keys for services. The 5 h / 7 d pacing design stays.
+  - **Design split: mix** (confirmed). Flows 2, 4, 5, 6, 8 (minimal) and 11
+    (goals and ingest) are drawn with the user. The self-hosting factory drafts
+    flows 3, 7, 9 and 10 through research and decisions, and no agent-drafted
+    design is applied before the user reviews it. Evidence: architecture and
+    process recommendations were taken 6 % of the time in the experiment and
+    45 % in this session's rounds.
+  - **Rollout:** the factory-factory **auto-deploys its own versions** with
+    automatic rollback. A version reaches the puddle factory only through the
+    **release gate with the user's approval** (confirmed).
+  - **MWE vs v1:** the user asked for a complexity judgment on building the MWE
+    and v1 alone with interactive agent sessions. Pending.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
