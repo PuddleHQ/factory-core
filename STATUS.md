@@ -203,6 +203,24 @@ decided you were sure about"). Rules adopted as a result:
     (G18); no harness, pairing or job-kind mapping is concluded. Mistral Vibe
     and remote managed agents are not in v1.
 
+- **2026-12-19** — **Local-model runtime (round 6, user via cards, after the setup
+  survey).** Survey facts (verified, read-only, `C:\Github\localai-ui`): llama.cpp
+  `llama-server` (CUDA, native Windows) serving Qwen4-35B-A3B (UD-IQ4_XS, ~32 GB,
+  experts in RAM), `127.0.0.1:8080`, OpenAI-compatible with tool calling
+  (`--jinja`), 256k context in **one slot** (one request at a time), ~60–87 tok/s,
+  no API key, started by hand (`start-workbench.cmd`), RTX 4070 Ti SUPER 16 GB
+  shared with desktop use; OpenCode already drives it.
+  - **Harness: OpenCode**, run headless by the desktop's host agent daemon against
+    the local server (confirmed). The server stays bound to localhost.
+  - **Tier:** the user wants it to handle `standard` too, **but only after
+    testing**. User idea: a **comparison mode** that runs one task on two
+    runners at the same time, with a higher-tier judge comparing the results
+    (confirmed concept; mechanics open, G19). No default tier mapping to the
+    local model is concluded yet.
+  - **Availability:** used **only when the user has started the server**; the
+    factory never starts it. The factory must handle a **sudden drop** (the user
+    stops the server mid-job) without damage (confirmed). Mechanism open (G18).
+
 ## Open
 
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).

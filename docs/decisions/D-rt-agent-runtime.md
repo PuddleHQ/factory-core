@@ -2,7 +2,7 @@
 
 ## Status
 
-**Partly decided 2026-12-19 (confirmed, user):** v1 includes `claude -p`, and a local-model runtime served natively on the Windows desktop is wanted; how that runtime is shaped is not decided and waits on the setup survey (G18). The user runs a Qwen inference server there; its setup is being surveyed. Jobs run on work hosts through a **host agent daemon** (confirmed 2026-12-19). Still open: per-runtime budgets (G2), and the harness that drives the local model.
+**Partly decided 2026-12-19 (confirmed, user):** v1 includes `claude -p`, and a local-model runtime served natively on the Windows desktop is wanted; the survey is done (STATUS 2026-12-19, round 6): it is llama-server with Qwen4-35B-A3B on localhost, one slot, user-started. The harness is OpenCode, run headless by the desktop host daemon (confirmed). It is used only while the user has started the server, and the factory must survive a sudden drop (confirmed). Promotion to the `standard` tier is gated on comparison-mode evidence (G19). The mechanics are open (G18). The user runs a Qwen inference server there; its setup is being surveyed. Jobs run on work hosts through a **host agent daemon** (confirmed 2026-12-19). Still open: per-runtime budgets (G2), and the harness that drives the local model.
 
 ## Context
 

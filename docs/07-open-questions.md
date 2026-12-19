@@ -142,9 +142,17 @@ the round-3 answers and `STATUS.md`; G15 was closed in round 4
 - **G17.** **Host agent daemon protocol**: registration, auth, job pull, stream
    format, re-attach after a core restart, and how a desktop host going offline
    is handled ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
-- **G18.** **Local-model runtime harness**: which agent harness drives the
-   Windows-native Qwen server, which job kinds and tiers it may take, and how its
-   budget is counted (no subscription windows) ([D-rt](decisions/D-rt-agent-runtime.md)).
+- **G18.** **Local-model runtime mechanics.** Harness = OpenCode (confirmed
+   2026-12-19); the server is user-started only. Open: how the daemon detects
+   availability (e.g. `/health` probe → capability present/absent), what a sudden
+   drop mid-job does (death cause class, relaunch target, partial worktree state),
+   how the single slot is reserved, and how its budget is counted (no
+   subscription windows) ([D-rt](decisions/D-rt-agent-runtime.md)).
+- **G19.** **Comparison mode** (user idea, confirmed concept 2026-12-19): run one
+  task on two runners at once and have a higher-tier judge compare them, so that
+  promoting a model to a tier is gated on evidence. Open: whether either result
+  lands, which jobs get compared (sampling), the judge's tier and rubric, cost
+  accounting, and how results feed the rotation rule ([§1.10](05-glossary.md#110-model_tier)).
 
 ## Resolved history
 
