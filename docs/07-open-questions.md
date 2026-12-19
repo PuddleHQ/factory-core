@@ -69,7 +69,7 @@ except those marked as a proposal not applied (J44, J52) or withdrawn/superseded
 | J50 | Crash consistency proven by fault-injection tests (new, round 10) | [02-constraints.md — Resilience](02-constraints.md#resilience) | `judgment` — default applied | `kill -9` and similar faults injected at each step of dispatch and merge across core, daemon and GitHub; the skeleton's `kill -9` measure is the first test | Fable risk ranking 2026-12-19, risk 2 ([04-strategy.md](04-strategy.md#complexity-and-risks)) |
 | J51 | A run without a valid typed result is a failed run (new, round 10) | [D-rt](decisions/D-rt-agent-runtime.md#research-round-10-2026-12-19), G7 | `judgment` — default applied (the Qwen failure mode `verified`) | Both runtimes: no `structured_output` (`claude -p`) or no valid `submit_result` call (OpenCode) → the run failed; no partial result is applied | llama.cpp tool-call parsing failures with Qwen (round 10 research) |
 | J52 | MWE cuts (new, round 10) | [04-strategy.md — Steps](04-strategy.md#steps) | `judgment` (Fable, 2026-12-19) — **proposal, not applied**; confirm when the MWE is scoped | Fixed concurrency instead of reservations; no job adoption (kill and relaunch fresh); goals typed in, not ingested; daemon on the core host at first; a single fixer round | Fable complexity judgment, round 10 |
-| J53 | "Implementation after the flows are drawn" applies per build step (new, round 11) | [04-strategy.md — Which flows](04-strategy.md#which-flows-are-drawn-with-the-user) | `judgment` — default applied | A step's code starts once the user-drawn flows it needs are drawn and reviewed; flows 3, 7, 9, 10 (drafted by the factory) do not block steps 1–2 | Reconciles the 2026-12-13 rule with the confirmed build order and design split |
+| J53 | "Implementation after the flows are drawn" applies per build step (new, round 11) | [04-strategy.md — Which flows](04-strategy.md#which-flows-are-drawn-with-the-user) | `confirmed` 2026-12-19 (round 12) | A step's code starts once the user-drawn flows it needs are drawn and reviewed; flows 3, 7, 9, 10 (drafted by the factory) do not block steps 1–2 | Reconciles the 2026-12-13 rule with the confirmed build order and design split |
 | J48 | Ingest-flow checks (new, round 8b) | [§1.19](05-glossary.md#119-goal), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the ingest flow and the never-propose rule `confirmed`, rounds 7b and 8b) | "Clear" is a field of the job's typed result; the core refuses a proposed goal covered by a user-paused row or a `held` decision | `parked` no longer exists (J1); the user's "paused or parked" is read as user-paused rows and held decisions |
 
 ### Reversible judgments applied as defaults
@@ -295,9 +295,9 @@ it. Closed gaps keep their numbers.
   approval**; the factory-factory takes over after the cut-down MWE
   ([04-strategy.md](04-strategy.md#steps), step 3). **Open:** which repo and
   which instance own release builds (the factory-factory, a CI workflow on
-  factory-core, or the user); whether the user's approval at the puddle release
-  gate is the GitHub release-environment approval the autonomy boundary already
-  names ([user contract](01-introduction.md#user-contract)) or a separate step;
+  factory-core, or the user); (resolved round 12: the puddle release gate **is** the GitHub
+  release-environment approval on the factory-core repo; a version is a GitHub
+  release, confirmed 2026-12-19); the auto-rollback trigger N ticks (round 12);
   and how the puddle factory's input reaches the factory-factory while the two
   are "unaware of each other".
 - ~~**G29.** **Canary mechanism**~~ — **resolved 2026-12-19** apart from the later
