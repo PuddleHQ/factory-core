@@ -8,27 +8,51 @@ not final until the user has reviewed it together with the judgment register.
 
 Per the working agreement (2026-12-13, `STATUS.md`), every substantive decision is
 labelled `verified` (evidence settles it), `confirmed` (the user decided it) or
-`judgment` (an inference, not settled — a proposal, not a decision). The items
-below are suspected judgments to classify; status `unclassified` until the audit
-pass labels each one and the list goes to the user.
+`judgment` (an inference, not settled — a proposal, not a decision). The audit
+pass was completed 2026-12-19 (round 4): every item below carries its final
+status, and the change is applied inline next to the decision. Citations are at
+workspace HEAD `27b7887b1` unless a commit is named. Items still `judgment` are
+reversible and apply as defaults ([below](#reversible-judgments-applied-as-defaults)).
 
-| # | Item | Where | Status |
-|---|---|---|---|
-| J1 | `parked` row-state survival (Q1 sub-question): does `parked` survive, or does a task needing a held decision go `blocked` + follow-up task? | [§1.1](05-glossary.md#11-taskstate), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine) | `unclassified` |
-| J2 | P0 membership (red-develop / red-PR fixers / auto-fixers) — the user confirmed the tier exists; the membership is ours | [§1.5](05-glossary.md#15-priority) | `unclassified` |
-| J3 | The six surviving knobs — the user said orders "should all be absorbed"; the final six are our consolidation | [§1.6](05-glossary.md#16-knobs) | `unclassified` |
-| J4 | Generator default set (esp. the follow-up-harvest addition), firing rule, P3 default — deferred to flow 11 | [§1.17](05-glossary.md#117-generator) | `unclassified` |
-| J5 | Job-kind → tier map — already flagged provisional | [§1.10](05-glossary.md#110-model_tier) | `unclassified` |
-| J6 | Milestone migration mechanism (planner proposes + user confirms) — the user only said "needs to be migrated" | [§1.18](05-glossary.md#118-milestone) | `unclassified` |
-| J7 | Thresholds not in the user-confirmed defaults: STALE_BRIEF_H (3 h), IDLE_REASON_STALE_H (2 h), ANSWER_STALE_MIN (60) — verify against the evidence or mark judgment | [§1.1](05-glossary.md#11-taskstate), [§1.2](05-glossary.md#12-launch_queue), [§1.7](05-glossary.md#17-decisionhold) | `unclassified` |
-| J8 | Dropping the `user` class under permanent hands-off | [§1.3](05-glossary.md#13-host_tags), [flow 1 refusal 20](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `unclassified` |
-| J9 | Keeping red-develop-does-not-hold-builds | [§1.3](05-glossary.md#13-host_tags) | `unclassified` |
-| J10 | Follow-up task priority (the priority of the original row) | [flow 1 creation table](flows/flow-01-task-lifecycle.md#1-creation) | `unclassified` |
-| J11 | Fix-round counting by the core's own counter instead of brief headings | [flow 1 §4.2](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder) | `unclassified` |
-| J12 | Flow 1: the UI view per state | [flow 1 §7](flows/flow-01-task-lifecycle.md#7-the-ui-view-of-this-flow) | `unclassified` |
-| J13 | Flow 1: several refusal rules | [flow 1 §8](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `unclassified` |
-| J14 | Flow 1: creation-ladder priority details | [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `unclassified` |
-| J15 | Reversibility's three-value scale (easy/moderate/fundamental) | [§1.8](05-glossary.md#18-reversibility) | `unclassified` |
+| # | Item | Where | Status | Resolution | Evidence |
+|---|---|---|---|---|---|
+| J1 | `parked` row-state survival | [§1.1](05-glossary.md#11-taskstate), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine) | `confirmed` 2026-12-19 (round 4) | Removed: folded into `paused` (explicit wait condition) + the follow-up-task rule for held decisions; state enum, transitions, UI view and refusals updated | Only 8 rows ever parked, 5 still parked (T-157 since 10-07); overlapped `paused` (68) |
+| J2 | P0 membership (red-develop / red-PR fixers / auto-fixers) | [§1.5](05-glossary.md#15-priority) | `verified` (as precedence) + `confirmed` (tier, 2026-12-13) | Kept; the experiment labelled red-develop P1 — the P0 label is new | `fix-unattended.sh:279-288`; `tick-report.py:339`; `fill-to-cap.py:88,98,112-114,163` |
+| J3 | The surviving knobs | [§1.6](05-glossary.md#16-knobs), [§1.3](05-glossary.md#13-host_tags) | mixed: `stop`, `usage`, `release_go` allow-list `confirmed`; `release_go` boundary `verified`; `cap` removal, `desktop_load_pct` → host property, `focus` = `judgment` | Knobs now `stop`, `usage`, `focus`, `release_go`; `cap` removed (measured reservations instead); load ceiling is an optional per-host registration property | User moved the cap 8 times then asked for load-based only (`PuddleDarkFactory/05-steering`, `feedback_no_hard_worker_cap.md` 2026-11-16) |
+| J4 | Generator default set, firing rule, P3 default | [§1.17](05-glossary.md#117-generator) | `confirmed` 2026-12-19 (round 4) for the set; firing rule + P3 `judgment` (flow 11) | Default enabled: planner, quality review, security review, e2e growth. Follow-ups are **not** a generator: a structured `follow_ups` field in the typed result | Harvest ran 29× (`work/README.md:77`, T-3316); quality review 7 runs then faded (`quality-review.tsv` last 11-12); security/e2e never recurring; planner reported spec drying up (T-3634) |
+| J5 | Job-kind → tier map | [§1.10](05-glossary.md#110-model_tier) | `verified` (+ tier abstraction `confirmed` 2026-12-13) | Map kept; never-mechanical list restored to the user's full rule; harvest removed as a job kind; rotation rule verified but lapsed | `work/memory/feedback_worker_model.md` (user 2026-10-06/08); `work/README.md:268,77-79`; `fix-unattended.sh:228`; `model-runs.tsv` last row 11-12 |
+| J6 | Milestone migration at import | [§1.18](05-glossary.md#118-milestone) | `confirmed` 2026-12-19 (round 4) | Deterministic rules (markers, plan tables, decision-driven labels), then an unassigned list for bulk assignment; unassigned tasks not launched | `cockpit/roadmap.py` (T-1697); D-48, D-345, D-398/D-416; ties to shadow-mode cutover |
+| J7 | Thresholds outside round 1's confirmed list | [§1.1](05-glossary.md#11-taskstate), [§1.2](05-glossary.md#12-launch_queue), [§1.3](05-glossary.md#13-host_tags), [§1.7](05-glossary.md#17-decisionhold), [§1.11](05-glossary.md#111-turn_budget), [§1.14](05-glossary.md#114-usage_state) | `verified` values; `judgment` for ANSWER_STALE_MIN severity and engine-side turn counting | All are defaults to re-measure on the core's runtime/hosts. STALE_BRIEF_H alert-only (confirmed 12-13) reverses the experiment's FAIL → relaunch. Back-pressure renamed to one knob, OPEN_PR_BACKPRESSURE | STALE_BRIEF_H 3 h `health.sh:71` (T-259), `:707`; LIVE_STAMP_H 6 h / BRIEF_COMMIT_MIN 60 `find-dead.sh:7,9` (T-901); RELAUNCH_MAX 2 + D-150; IDLE_REASON_STALE_H 2 h `health.sh:1446` (T-3316); ANSWER_STALE_MIN 60 `health.sh:991-1008` (T-1586); back-pressure `fill-to-cap.py:100-103,660-665`; BURN_HALF/PACE_SLOW_ROWS `:104-122`; TURN_BUDGET 75 D-180; TURN_CEILING 150 `work/README.md:266` |
+| J8 | The `user` class | [§1.3](05-glossary.md#13-host_tags), [flow 1 refusal 20](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `verified` + `confirmed` (hands-off permanent, 2026-12-19) | Removed; refusal 20 removed; "user wants the Windows host" = scoped STOP | ~15 rows, nearly all October, ended dropped / superseded by CI / done as "formality, settled by CI" (T-1825) |
+| J9 | Red develop does not hold builds | [§1.3](05-glossary.md#13-host_tags) | `verified` (user 2026-11-25) | Kept | `fill-to-cap.py:124-126`, `9a5bce59a` |
+| J10 | Follow-up task priority (and milestone) | [flow 1 creation table](flows/flow-01-task-lifecycle.md#1-creation), [§1.17](05-glossary.md#117-generator) | `judgment` — default applied | Inherits the parent's priority and milestone | No precedent; reversible |
+| J11 | Fix-round counting | [flow 1 §4.2](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder) | `judgment` — default applied | The core counts dispatched fixer jobs per PR head from its own store | The heading counter (T-2278) was a workaround for prose briefs |
+| J12 | Flow 1 UI view per state | [flow 1 §7](flows/flow-01-task-lifecycle.md#7-the-ui-view-of-this-flow) | `judgment` — default applied | Updated: `parked` row gone; `blocked` shows its typed exit and stale-blocked alert; unassigned list added | — |
+| J13 | Flow 1 refusal rules | [flow 1 §8](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic), [§1.15](05-glossary.md#115-brief) | `verified` where a trap / T-id is cited; the rest `judgment`; BRIEF_MAX_LINES as a hard refusal → `judgment`, default changed to a warning | Each refusal labelled inline; refusals 25 (`blocked` without a typed reason) and 26 (unassigned launch) added | README "about 40 lines", never enforced; brief-check prompt "under ~200 lines" (`work/README.md:808`) |
+| J14 | Creation-ladder priority details | [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | ladder order `verified`; per-source priorities `judgment` — default applied | Harvest step replaced by follow-ups from typed results | `work/README.md:74-82` |
+| J15 | Reversibility's three-value scale | [§1.8](05-glossary.md#18-reversibility) | `verified`; rollback-command requirement `judgment` | Kept; irreversible list corrected (new repos out, paid resources in, credentials = judgment) | `work/README.md:88`; `work/memory/feedback_decision_steering.md` (user 2026-10-07); credentials rule `work/README.md:185-190` |
+| J16 | STALE_BLOCKED_H threshold (new, round 4) | [§1.1](05-glossary.md#11-taskstate) | `judgment` — default applied | 72 h, a knob; the check itself is confirmed | No precedent: the experiment had 33 zombie `blocked` rows at HEAD |
+| J17 | Decision deferral without a `parked` decision state (new, round 4) | [§1.7](05-glossary.md#17-decisionhold) | `judgment` — default applied; settled with flow 2 | `open → held` (user event naming the trigger task) replaces `open → parked` | `decisions.md` had a `## Parked` section; J1 removed the row state |
+
+### Reversible judgments applied as defaults
+
+Per the user's own principle — reversible decisions proceed on a default and are
+corrected afterwards (hands-off permanent, confirmed 2026-12-19; [§1.8](05-glossary.md#18-reversibility)) — these
+judgments are **applied now as defaults**. They are shown to the user for review;
+they do not block flow 1 or flow 2. Each can be reversed by editing the cited
+section.
+
+- **J3** — `cap` removed; `desktop_load_pct` becomes a per-host property; `focus` kept as a knob.
+- **J4** — generator firing rule (consulted when the queue runs dry) and the P3 default for generated rows (shape settled in flow 11).
+- **J7** — ANSWER_STALE_MIN is an alert, not a FAIL; turns are counted engine-side; every threshold value is a default to re-measure.
+- **J10** — a follow-up inherits its parent's priority and milestone.
+- **J11** — fix rounds counted by the core per PR head, from its own store.
+- **J12** — the UI view per state (flow 1 §7).
+- **J13** — refusals without a cited precedent; BRIEF_MAX_LINES is a warning.
+- **J14** — the priority each row source assigns.
+- **J15** — a defaulted decision must record a rollback command; "credentials" on the irreversible list.
+- **J16** — STALE_BLOCKED_H = 72 h.
+- **J17** — a deferred decision goes `held` with a trigger task.
 
 ## Open forks
 
@@ -46,7 +70,8 @@ Open items, recorded and not resolved here (`PuddleDarkFactory/07-validation-202
 
 Numbers G1–G12 are kept from the pre-split list; G4 and G8 and half of G5 were
 resolved in round 3 ([below](#round-3-answers-2026-12-19)); G13–G15 are added from
-the round-3 answers and `STATUS.md`.
+the round-3 answers and `STATUS.md`; G15 was closed in round 4
+([below](#round-4-answers-2026-12-19)).
 
 - **G1.** **Reserve share size** for the user's interactive use and P0 fixers ([§1.14](05-glossary.md#114-usage_state)),
    and how the reserve relates to the `stop` line.
@@ -68,7 +93,7 @@ the round-3 answers and `STATUS.md`.
    validation §C); the core reconciles merges from GitHub, not from its own log.
 - **G10.** **The orchestrator's LLM `do:` surface** (`core-loop.md` §6, now corrected:
     health-FAIL interpretation, row creation from README 4b sources, late-red rows,
-    harvest/planner refill, folding decision answers, free-text steers, reconciling
+    harvest/planner refill (harvest → typed-result follow-ups, round 4), folding decision answers, free-text steers, reconciling
     finished workers, STOP lifting, state commit/push, reapers, Dependabot
     backstop) — each item must map to a core `action` or a job kind ([§1.13](05-glossary.md#113-dispatch)).
 - **G11.** **Multi-writer git state must not recur.** The experiment's "single writer"
@@ -76,7 +101,10 @@ the round-3 answers and `STATUS.md`.
     state, and plain push became always-rejected → `push-state.sh` (T-3596,
     12-17) (validation §A.9).
 - **G12.** **Relaunch-cap follow-through** — the investigator's backoff schedule and the
-    original row's end state after a task-caused escalation ([§1.1](05-glossary.md#11-taskstate)).
+    original row's end state after a task-caused escalation ([§1.1](05-glossary.md#11-taskstate)). Narrowed
+    in round 4: the row may not stay `blocked` without an exit; the experiment's
+    precedent was to close the original `done` once the follow-up existed
+    (~21 % of ever-blocked rows), never to drop it.
 - **G13.** **Upstream autonomy** — whether filing upstream issues/PRs is
    autonomous is not yet settled. The upstream / dependency-fork tracking
    subsystem is confirmed (2026-12-19) but not designed
@@ -84,9 +112,13 @@ the round-3 answers and `STATUS.md`.
 - **G14.** **Fixer-ladder escalation trigger** — what triggers the escalation to a
    redesign decision (e.g. investigator cycles without progress; Q4,
    [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
-- **G15.** **Q3 historical check** — what happened to `blocked` rows in the
-   experiment (dropped? steered? recreated?), from `board-archive.md`, before any
-   "drop and recreate as universal recovery" proposal (`STATUS.md` pending work).
+- ~~**G15.** **Q3 historical check**~~ — **done 2026-12-19** (round 4). Of 123
+   ever-blocked rows: ~65 % were dependency/decision waits resumed in place; ~21 %
+   were worker deaths finished by a new follow-up row (original closed `done`,
+   never dropped); 2 hit the relaunch cap (T-2632, T-3620); 33 are still
+   `blocked` at HEAD `27b7887b1` as zombies; no script ever unblocked a row
+   (`find-dead.sh:138`). Outcome: `blocked` = typed holds with exits, not
+   "drop and recreate as universal recovery" ([§1.1](05-glossary.md#11-taskstate)).
 
 ## Resolved history
 
@@ -116,13 +148,13 @@ config (D-rt).
 day: usage pace + reserve, `weekly_ignore` dropped, reset from the limit error
 ([§1.14](05-glossary.md#114-usage_state)); hands-off permanent ([§1.6](05-glossary.md#16-knobs)); host tags + reservation measured per task
 class ([§1.3](05-glossary.md#13-host_tags)); relaunch-cap classification ([§1.1](05-glossary.md#11-taskstate)); generated/harvest rows must
-target a milestone ([§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone)). Verified the same day against
+target a milestone — narrowed in round 4 to generator rows; follow-ups inherit the parent's ([§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone)). Verified the same day against
 the workspace code: [§1.3](05-glossary.md#13-host_tags) live limits, [§1.4](05-glossary.md#14-footprint) file overlap + area cap, [§1.6](05-glossary.md#16-knobs)
 `release_go` autonomy boundary. **Open again in §1:** reservation mechanics
-([§1.3](05-glossary.md#13-host_tags)), reserve size and per-runtime budgets ([§1.14](05-glossary.md#114-usage_state)), the fate of the original
-row after a task-caused relaunch-cap escalation ([§1.1](05-glossary.md#11-taskstate)), and the judgments on
-`parked` survival ([§1.1](05-glossary.md#11-taskstate)), the `user` class ([§1.3](05-glossary.md#13-host_tags)) and red-develop not holding
-builds ([§1.3](05-glossary.md#13-host_tags)). See [known gaps](#known-gaps).
+([§1.3](05-glossary.md#13-host_tags)), reserve size and per-runtime budgets ([§1.14](05-glossary.md#114-usage_state)), and the fate of the original
+row after a task-caused relaunch-cap escalation ([§1.1](05-glossary.md#11-taskstate)). The judgments on
+`parked`, the `user` class and red-develop not holding builds were settled in
+round 4 ([J1, J8, J9](#judgment-register)). See [known gaps](#known-gaps).
 
 ### Flow 1 questions — answered, and what stays open
 
@@ -131,25 +163,25 @@ Answered by the user 2026-12-13 (full wording in `STATUS.md`) and applied in
 
 - **Q1 — into `parked`** (confirmed): a task whose finish needs a held decision
   results in a follow-up task carrying the context. Applied: [§1.1](05-glossary.md#11-taskstate), creation
-  table, [§2 note](flows/flow-01-task-lifecycle.md#2-the-state-machine). **Open (judgment):** whether `parked` survives as a state.
+  table, [§2 note](flows/flow-01-task-lifecycle.md#2-the-state-machine). `parked` is removed as a state (confirmed 2026-12-19, round 4; J1).
 - **Q2 — `stale-running` vs `waiting-on-pr`** (confirmed): PR linkage is a
   structured `prs` column; no string-scanning anywhere; a stale brief is an
   alert, never a relaunch ground. Applied: [§1.1](05-glossary.md#11-taskstate), [§1.15](05-glossary.md#115-brief), detection table,
-  [refusals 22 and 24](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic). **Judgment (not applied):** fix-round counting by the
-  core's own counter instead of brief headings ([§4.2](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
-- **Q3 — recovery from `blocked`** (confirmed): drop-only, except as superseded
-  by the 2026-12-19 relaunch-cap answer (investigator classification). Applied:
-  [§1.1](05-glossary.md#11-taskstate), state machine, UI. **Open:** the historical check of blocked-row
-  outcomes in `board-archive.md` before any "drop and recreate as universal
-  recovery" proposal (STATUS pending work).
+  [refusals 22 and 24](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic). Fix-round counting by the core's own counter is now
+  applied as a reversible default ([§4.2](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder); J11).
+- **Q3 — recovery from `blocked`** (confirmed 2026-12-13): drop-only — **superseded
+  2026-12-19** first by the relaunch-cap classification (round 2), then by round
+  4: `blocked` = typed holds with defined exits, a stale-blocked alert, user drop
+  always available. The historical check (G15) is done. Applied: [§1.1](05-glossary.md#11-taskstate), state
+  machine, UI, refusal 25.
 - **Q4 — end of the fixer ladder** (confirmed): no hard stop; escalation is a
   redesign decision. Applied: [§4.3](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder). **Open:** what triggers the escalation.
 - **Q5 — new P0 fixer under usage `stop`** (confirmed): created and queued,
   launched on reset. Applied: [§1.14](05-glossary.md#114-usage_state), [§4.6](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder).
 
 Also open from 2026-12-19: the investigator's backoff schedule and the original
-row's end state after a task-caused escalation ([§1.1](05-glossary.md#11-taskstate)); the priority of follow-up
-tasks (judgment, creation table).
+row's end state after a task-caused escalation ([§1.1](05-glossary.md#11-taskstate), G12). The priority of
+follow-up tasks is applied as a default (J10).
 
 ### Round 3 answers, 2026-12-19
 
@@ -186,3 +218,25 @@ The gaps these closed, as recorded before the split:
    spend past the pacing line).
 - **Gap 8** (as recorded): **Briefs: core store vs git** — where briefs live; in the experiment, workers
    pushed briefs to git themselves (`push-brief.sh`).
+
+### Round 4 answers, 2026-12-19
+
+Confirmed by the user (the judgment audit); applied inline and recorded in the
+[register](#judgment-register):
+
+- **A. `blocked` = typed exits.** Dependency and decision waits are computed
+  waits, not `blocked`. `blocked` carries a reason from a closed set, each with
+  its exit: relaunch cap → investigator route; not reproducible → reopens on the
+  next failure; duplicate → closed as duplicate (terminal). A stale-blocked check
+  surfaces rows whose exit has not fired (threshold: judgment, J16). User drop
+  stays available. Supersedes Q3's "drop-only". Closes G15.
+- **B. `parked` removed** (J1): folded into `paused` + the follow-up-task rule.
+- **C. Generators** (J4): planner, quality review, security review, e2e growth
+  enabled by default. Follow-ups are a normal row source from a job's typed
+  result, not a generator; generator output must target a milestone; a follow-up
+  inherits its parent's milestone (judgment, J10).
+- **D. Milestone migration** (J6): deterministic rules, then an unassigned list
+  for bulk assignment; unassigned tasks do not launch.
+- **E. Irreversible list** ([§1.8](05-glossary.md#18-reversibility)): "new public repos" removed (round 3
+  lets the factory create repos); "paid resources" added; "credentials" kept as
+  judgment.

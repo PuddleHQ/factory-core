@@ -4,9 +4,10 @@
 glossary (`docs/05-glossary.md`, formerly `DESIGN.md` §1) and the flows
 (`docs/flows/`, formerly §2) are fully drawn out and reviewed. The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
-validation pass. Flow 1 is drafted; the Q1–Q5 answers and the 2026-12-19 answers
-are applied (2026-12-19) but flow 1 is **not final** — the docs split is done
-(2026-12-19); the judgment audit is still pending. See "Pending work".
+validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
+and the round-4 judgment-audit answers are applied (2026-12-19). The docs split
+and the judgment audit are **done**; flow 1 is **not final** — it awaits the
+user's review together with the judgment register. See "Pending work".
 `DESIGN.md` is now the index of the `docs/` tree.
 
 ## Working agreement (2026-12-13, after user feedback)
@@ -67,7 +68,9 @@ decided you were sure about"). Rules adopted as a result:
   universal recovery is a proposal needing design + historical verification);
   **no hard stop at the end of the fixer ladder** — escalation is a decision
   (redesign step), never a hard stop; a brand-new P0 fixer under usage `stop` is
-  **created and queued, launched on window reset** (confirmed).
+  **created and queued, launched on window reset** (confirmed). (Drop-only was
+  superseded 2026-12-19 by round 2's relaunch-cap classification and round 4's
+  typed exits; `parked` removed in round 4.)
 - **2026-12-13** — **Split the design docs now** (user chose "Split now"), before
   flow 2 is drawn. Agreed structure (Arc42-inspired, lean; formal Arc42 pass at
   formalisation):
@@ -124,7 +127,9 @@ decided you were sure about"). Rules adopted as a result:
     blocked/drop-only for this case.
   - **Generated and harvest tasks must target a milestone** (default: the
     active one); the core refuses them otherwise. "Immediate" is therefore only
-    reachable by user, alert and decision sources.
+    reachable by user, alert and decision sources. (Round 4: harvest is not a
+    generator; follow-ups come from typed results and inherit the parent's
+    milestone.)
   - **Cutover: shadow mode first.** The core reads the live workspace (board,
     trail, GitHub) and computes launch/merge/flag outputs each tick without
     acting, diffed against what the orchestrator did; cut over once the
@@ -148,6 +153,36 @@ decided you were sure about"). Rules adopted as a result:
     are dropped: they existed because the factory ran on the user's desktop;
     on a server with the web UI behind the user's internal traefik that need
     disappears.
+- **2026-12-19 — Round 4 (judgment audit), user answers, confirmed:**
+  - **A. `blocked` = typed exits.** Dependency and decision waits are not
+    `blocked`; they are computed waits (§1.9) that release automatically.
+    `blocked` exists only for holds carrying a reason type, each with a defined
+    exit: relaunch cap → investigator route; not reproducible → reopens on the
+    next failure; duplicate → closed as duplicate (terminal). A stale-blocked
+    check surfaces rows whose exit has not fired (threshold = judgment, proposed
+    STALE_BLOCKED_H 72 h). User drop stays available. Supersedes 12-13 Q3
+    "drop-only". Evidence: 123 ever-blocked rows — ~65 % dep/decision waits
+    resumed in place, ~21 % worker deaths finished by a follow-up row (original
+    closed done), 2 at the relaunch cap (T-2632, T-3620), 33 zombies at HEAD, no
+    script ever unblocked a row (`find-dead.sh:138`). Closes G15.
+  - **B. `parked` removed** (J1): folded into `paused` + the follow-up-task rule
+    (8 rows ever parked, 5 still parked, T-157 since 10-07).
+  - **C. Generators** (J4): enabled by default = planner, quality review,
+    security review, e2e-test growth. **Follow-up harvest is not a generator**
+    ("Tasks being created from followups in task results is one of the normal
+    ways tasks are created"): follow-ups come from a structured field in a job's
+    typed result. The must-target-a-milestone rule applies to generator output;
+    a follow-up inherits its parent's milestone (judgment, reversible default).
+  - **D. Milestone migration at import** (J6): deterministic rules (markers,
+    `cockpit/roadmap.py` plan tables, decision-driven labels), then an
+    unassigned list in the UI for bulk assignment; unassigned tasks are not
+    launched. Replaces "planner proposes + user confirms".
+  - **E. §1.8 irreversible list:** "new public repos" removed (round 3 lets the
+    factory create repos); "paid resources" added; "credentials" kept as
+    judgment.
+  - Classified from the evidence (no question needed): J2, J5, J7, J8, J9, J13
+    (verified, in part), J15 (verified scale); J10–J14, J16, J17 are reversible
+    judgments applied as defaults (`docs/07-open-questions.md`).
 
 ## Open
 
@@ -157,11 +192,13 @@ decided you were sure about"). Rules adopted as a result:
   reuse the proven scripts as the action layer.
 - **Agent runtime abstraction** — D-rt, `docs/decisions/D-rt-agent-runtime.md`:
   which runtimes first, remote auth/model/budget handling, runtime-neutral job spec.
-- **Flow 1 is not final**: Q1–Q5 and the 2026-12-19 answers are applied in
-  `docs/flows/flow-01-task-lifecycle.md` (2026-12-19); the judgment audit is not
-  yet done; flow 1 awaits the user's review of the revised doc + the judgment list.
+- **Flow 1 is not final**: Q1–Q5, the 2026-12-19 answers and the round-4 audit
+  are applied in `docs/flows/flow-01-task-lifecycle.md`; the judgment audit is
+  done. Flow 1 awaits the user's review of the revised doc + the judgment
+  register (`docs/07-open-questions.md`, J1–J17; reversible judgments apply as
+  defaults meanwhile and do not block).
 - **Opened by the 2026-12-19 revision** (all in `docs/07-open-questions.md`
-  "Known gaps", G1–G15):
+  "Known gaps", G1–G14; G15 closed in round 4):
   host reservation mechanics (expiry, accounting, waiting, task class,
   exclusivity via tags); reserve share size (form settled in round 3, value
   open); per-runtime usage budgets (D-rt); class-scoped usage exemptions;
@@ -173,19 +210,14 @@ decided you were sure about"). Rules adopted as a result:
   by round 3 and folded into the glossary at the split: outward-action
   allow-list (§1.6 + user contract), time-boxed STOP (§1.6 `stop`: hard + scoped),
   briefs in core store (§1.15).
-- **New judgments flagged inline 2026-12-19** (in the register,
-  `docs/07-open-questions.md` J8–J11): dropping the `user` class under permanent
-  hands-off (`docs/05-glossary.md` §1.3); keeping red-develop-does-not-hold-builds
-  (§1.3); follow-up task priority (`docs/flows/flow-01-task-lifecycle.md`
-  creation table); fix-round counting by core counter instead of brief headings
-  (flow 1 §4.2).
-- **Q3 verification pending** (`docs/07-open-questions.md` G15): what happened to `blocked` rows in the experiment
-  (dropped? steered? recreated?) — grep `puddle-workspace\work\board-archive.md`
-  before settling "drop + recreate as universal recovery".
-- **`parked` survival** (sub-question of Q1): does the `parked` row state survive
-  at all, or does a task needing a held decision just go `blocked` + follow-up
-  task? Judgment — in the audit register (`docs/07-open-questions.md` J1), not
-  decided silently.
+- **Reversible judgments applied as defaults** (for the user's review, not
+  blocking; `docs/07-open-questions.md` "Reversible judgments applied as
+  defaults"): J3 (`cap` removed, load ceiling per host), J4 firing rule + P3,
+  J7 (ANSWER_STALE_MIN alert, engine-side turn counting), J10 (follow-up
+  inherits priority + milestone), J11 (core counts fix rounds), J12 (UI per
+  state), J13 (unprecedented refusals; BRIEF_MAX_LINES = warning), J14
+  (per-source priorities), J15 (rollback command, credentials), J16
+  (STALE_BLOCKED_H 72 h), J17 (decision deferral = `held`).
 
 The glossary (`docs/05-glossary.md`) is no longer free of open items: the
 2026-12-19 revision reopened the items listed above.
@@ -205,7 +237,8 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
    `02-constraints.md` and `06-building-blocks.md` are new short docs derived
    from existing content — no invention. `DESIGN.md` becomes a ~40-line index.
    Update `README.md` "how to continue".
-2. **Fold the judgment audit into the split**: label every substantive decision
+2. ~~**Fold the judgment audit into the split**~~ — **done 2026-12-19** (round 4;
+   see session log). Original plan: label every substantive decision
    in `docs/05-glossary.md` + `docs/flows/flow-01-task-lifecycle.md`
    (verified/confirmed/judgment). Register in `docs/07-open-questions.md`
    "Judgment register" — seeded 2026-12-19 with the items below as J1–J15, each
@@ -234,10 +267,12 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
    - reversibility's three-value scale (easy/moderate/fundamental).
 3. ~~Apply the Q1–Q5 answers~~ — **done 2026-12-19** in `DESIGN.md` (§1.1,
    §1.15, flow 1 §1–§8), before the split; the split carries them over as is.
-4. **Q3 historical verification** (`docs/07-open-questions.md` G15): grep `board-archive.md` for blocked-row
-   outcomes before settling the drop-and-recreate proposal.
-5. **Bring the judgment list + revised flow 1 to the user** for review; do NOT
-   mark flow 1 final until they have reviewed it. Then draw flow 2 (decision).
+4. ~~**Q3 historical verification**~~ — **done 2026-12-19** (G15 closed; round 4
+   answer A).
+5. **Bring the judgment register + revised flow 1 to the user** for review
+   (**next**); do NOT mark flow 1 final until they have reviewed it. Then draw
+   flow 2 (decision) — it also settles J17 (decision deferral without
+   `parked`).
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 
@@ -401,3 +436,27 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   `DESIGN.md` is now a ~40-line index; README "How to continue" and "Layout"
   updated. Noted, not changed: §1.8 still lists "new public repos" as
   irreversible, while round 3 lets the factory create new repos alone.
+- **2026-12-19 — judgment audit done (pending items 2 and 4).** Applied the
+  round-4 answers (A–E under "Decided") and the evidence classifications for
+  every register item, inline next to each decision with its label and citation
+  (workspace HEAD `27b7887b1`). Glossary: §1.1 (`parked` removed; `blocked` =
+  typed reasons `relaunch-cap` / `not-reproducible` / `duplicate` with exits;
+  stale-blocked alert, STALE_BLOCKED_H 72 h judgment; threshold labels), §1.2
+  (ladder order verified; harvest step replaced by typed-result follow-ups;
+  unassigned rows ineligible), §1.3 (`user` class removed; red develop verified;
+  one back-pressure name OPEN_PR_BACKPRESSURE; load ceiling as a host property),
+  §1.5 (P0 membership verified as precedence), §1.6 (`cap` and
+  `desktop_load_pct` removed as knobs; labels per knob), §1.7 (decision
+  `open → parked` replaced by `open → held`, judgment J17; ANSWER_STALE_MIN
+  labels), §1.8 (scale verified; new repos out, paid resources in, credentials
+  judgment), §1.10 (map verified; user's full never-mechanical rule restored;
+  rotation lapsed), §1.11 (TURN_BUDGET/CEILING verified; engine counting
+  judgment), §1.15 (BRIEF_MAX_LINES → warning), §1.17 (default generators;
+  follow-ups not a generator), §1.18 (migration by deterministic rules +
+  unassigned list). Flow 1: creation table, milestone bullet, state machine,
+  detection (stale-blocked row), §4.2 core counter, §4.6, UI (no `parked`,
+  unassigned list), §8 refusals labelled, 20 removed, 25–26 added. Register
+  J1–J17 with status/resolution/evidence, a "Reversible judgments applied as
+  defaults" subsection, G12 narrowed, G15 closed, round-4 history. Also updated
+  `06-building-blocks.md`, `flows/README.md`, `DESIGN.md`. Link checker: all
+  links resolve. No commit.

@@ -4,15 +4,25 @@
 after the validation pass (`PuddleDarkFactory/07-validation-2026-12-19.md`)
 found that several [§1.3](#13-host_tags)/[§1.4](#14-footprint)/[§1.6](#16-knobs)/[§1.14](#114-usage_state) values were copied from stale docs, not
 from code. Changed on 2026-12-19: [§1.1](#11-taskstate) (relaunch-cap classification, structured
-`prs` column, stale brief = alert, `parked`), [§1.2](#12-launch_queue) (who may create immediate-tier
+`prs` column, stale brief = alert), [§1.2](#12-launch_queue) (who may create immediate-tier
 rows), [§1.3](#13-host_tags) (host tags + measured reservation replace slot classes; live values),
 [§1.4](#14-footprint) (file overlap + area cap replace the radius budget), [§1.5](#15-priority) (creation sources
 and milestones), [§1.6](#16-knobs) (`weekly_ignore` dropped, `release_go`, hands-off
 permanent), [§1.14](#114-usage_state) (pace + reserve, reset from the limit error), [§1.15](#115-brief) (stale
-brief), [§1.17](#117-generator) and [§1.18](#118-milestone) (generated and harvest rows must target a milestone).
-Each changed decision is labelled inline: **verified** (evidence, with file and
+brief), [§1.17](#117-generator) and [§1.18](#118-milestone) (generated rows must target a milestone).
+**Judgment audit, 2026-12-19 (round 4):** `parked` removed and `blocked`
+redefined as typed holds with exits ([§1.1](#11-taskstate)); the `user` class removed ([§1.3](#13-host_tags));
+`cap` removed and `desktop_load_pct` moved to a host property ([§1.6](#16-knobs)); the
+irreversible list corrected ([§1.8](#18-reversibility)); the job-kind → tier map verified ([§1.10](#110-model_tier));
+follow-ups come from typed results, not a harvest generator ([§1.17](#117-generator)); milestone
+migration by deterministic rules ([§1.18](#118-milestone)); every threshold labelled.
+Each decision is labelled inline: **verified** (evidence, with file and
 commit), **confirmed** (the user, with date) or **judgment** (a proposal, not
-settled). Every flow in [§2](flows/README.md) references these.
+settled; reversible judgments apply as defaults —
+[07-open-questions.md](07-open-questions.md#reversible-judgments-applied-as-defaults)).
+Citations without a commit are at workspace HEAD `27b7887b1`. Every threshold
+below was measured on the experiment's runtime and hosts: it is a **default to
+re-measure** on the core's, not a constant. Every flow in [§2](flows/README.md) references these.
 Each definition gives the name, the enumerated values, the legal transitions or
 computation rule, the detection rule with its named knob, and the write owner.
 The core owns every write: nothing is hand-edited. The user writes only through
@@ -51,14 +61,42 @@ The table below is a summary index; the subsections are the definitions.
 One enumerated state per row. No free text: the state is one word; stamps, PR
 citations and reasons are separate structured fields the core writes next to it.
 
-**Values:** `queued`, `running`, `paused`, `blocked`, `parked`, `done`, `dropped`.
+**Values:** `queued`, `running`, `paused`, `blocked`, `done`, `dropped`.
 `done` and `dropped` are terminal — the archive step moves them off the active
-board in the same tick. (`paused` covers every held-for-a-reason wait: a focus
-list, a user steer, a lifted order's deferral.) **`parked`** — whether it survives
-as a row state at all is a **judgment** (open). Confirmed 2026-12-13 (Q1): a task
-whose finish needs a held decision results in a **follow-up task carrying the
-context**, not a silently parked row; the experiment's `parked` meant exactly
+board in the same tick. (`paused` covers every held-for-a-reason wait with an
+explicit wait condition: a focus list, a user steer, a lifted order's deferral.)
+
+**No `parked` state** (confirmed 2026-12-19, round 4; J1). It folds into
+`paused` with an explicit wait condition, plus the follow-up rule: a task whose
+finish needs a held decision results in a **follow-up task carrying the
+context** (confirmed 2026-12-13, Q1); the experiment's `parked` meant exactly
 this (verified, board-archive / `decisions.md` `## Parked`, see STATUS Q1).
+Evidence for removal (verified, `work/board.md` + `board-archive.md`): only 8
+rows were ever parked, 5 are still parked (T-157 since 10-07), and the state
+overlapped `paused` (68 rows).
+
+**`blocked` means a typed hold with a defined exit** (confirmed 2026-12-19, round
+4; supersedes the 2026-12-13 Q3 "drop-only"). Dependency and decision waits are
+**not** `blocked`: they are computed waits ([§1.9](#19-deps) `deps`/`needs`) — the row stays
+`queued` (ineligible, [§1.2](#12-launch_queue)) or `paused` with that wait as its condition, and
+releases automatically. `blocked` carries a `blocked_reason` from a closed set,
+each with its exit:
+
+| `blocked_reason` | exit |
+|---|---|
+| `relaunch-cap` | the investigator route (classify the deaths; below; confirmed 2026-12-19, round 2) |
+| `not-reproducible` | reopens (→ `queued`) on the next failure of the check or test the row records in a structured field — never matched from prose |
+| `duplicate` | closed as duplicate (→ `dropped`, terminal), naming the original's id |
+
+The user may drop any `blocked` row (UI event). **Stale-blocked check:** a
+`blocked` row whose exit has not fired within STALE_BLOCKED_H is surfaced as a
+UI alert, so no row becomes a zombie. **Judgment** (reversible default):
+STALE_BLOCKED_H = 72 h, a knob. Evidence (verified, board + archive at
+`27b7887b1`): of 123 ever-blocked rows, ~65 % were dependency/decision waits
+resumed in place; ~21 % were worker deaths finished by a new follow-up row (the
+original closed `done`, never dropped); only 2 hit the relaunch cap (T-2632,
+T-3620); 33 are still `blocked` at HEAD as zombies; no script ever unblocked a
+row (`find-dead.sh:138` only prints "set it blocked").
 
 **PR linkage is a structured column** (confirmed 2026-12-13, Q2): every row
 carries `prs` — the PR numbers the core links to it. Every rule below that needs
@@ -72,13 +110,14 @@ free-text field anywhere.
 | queued → running | dispatch | eligible ([§1.2](#12-launch_queue)), no STOP ([§1.6](#16-knobs)), host admits ([§1.3](#13-host_tags)), usage admits ([§1.14](#114-usage_state)) |
 | queued → paused | focus list or user steer | the area is on `focus` ([§1.6](#16-knobs)) or the user event says so |
 | paused → queued | computed | its wait condition ended — a dep `done`, a decision answered, a PR in `prs` merged; read the PR, never the row's prose |
-| running → queued | relaunch | worker dead ([§1.1](#11-taskstate)) and relaunches < RELAUNCH_MAX (2); stamps `relaunched <UTC>`. A planned `checkpoint:` death ([§1.11](#111-turn_budget)) does not count |
-| running → blocked | relaunch cap reached, or hard blocker | relaunch count = RELAUNCH_MAX → reason `relaunch-cap`, and an **investigator job is dispatched to classify the deaths** (confirmed 2026-12-19); or a user/irreversible hold |
-| blocked → queued | investigator result: infrastructure | the deaths were infrastructure (network, host, usage limit): requeue with backoff; these deaths do not count against RELAUNCH_MAX (confirmed 2026-12-19). This is the only way out of `blocked` besides drop |
-| blocked → (redesign) | investigator result: task-caused | escalate: a **redesign decision** (flow 2) plus a **follow-up task carrying the context** (confirmed 2026-12-19). What happens to the original row — dropped as superseded by the follow-up, or kept `blocked` — is **open** |
+| running → queued | relaunch | worker dead ([§1.1](#11-taskstate)) and relaunches < RELAUNCH_MAX (2); stamps `relaunched <UTC>`. A planned `checkpoint:` death ([§1.11](#111-turn_budget)) does not count. RELAUNCH_MAX 2: verified (`find-dead.sh:138`) and confirmed by the user (D-150, 2026-10-13) |
+| running → blocked | relaunch cap reached, or a typed hold | relaunch count = RELAUNCH_MAX → reason `relaunch-cap`, and an **investigator job is dispatched to classify the deaths** (confirmed 2026-12-19); or a job's typed result proposes `not-reproducible` or `duplicate` (confirmed 2026-12-19, round 4). A `blocked` with no reason from the closed set is refused |
+| blocked → queued | investigator result: infrastructure | the deaths were infrastructure (network, host, usage limit): requeue with backoff; these deaths do not count against RELAUNCH_MAX (confirmed 2026-12-19) |
+| blocked → (redesign) | investigator result: task-caused | escalate: a **redesign decision** (flow 2) plus a **follow-up task carrying the context** (confirmed 2026-12-19). What happens to the original row is **open** (G12); it cannot stay `blocked` with no exit. Precedent: the experiment closed such originals `done` once the follow-up existed, never dropped (verified, round-4 board count) |
+| blocked → queued | `not-reproducible`: the next failure | the recorded check/test fails again (confirmed 2026-12-19, round 4) |
+| blocked → dropped | `duplicate` | the named original exists; reason `duplicate of T-N` (confirmed 2026-12-19, round 4) |
 | running → done | worker's typed result | brief exists and validates ([§1.15](#115-brief)); or computed: every PR in `prs` merged and no land process |
-| queued/paused/blocked → dropped | user event | via the UI only. Recovery from a user/irreversible `blocked` is drop-only (confirmed 2026-12-13, Q3; superseded for the relaunch-cap case by the two rows above) |
-| parked → queued | user event | unpark — only if `parked` survives (judgment above) |
+| queued/paused/blocked → dropped | user event | via the UI only; always available (confirmed 2026-12-19, round 4) |
 | done/dropped → archived | archive step | automatic, same tick |
 
 **Detection (computed, never stated):**
@@ -87,10 +126,16 @@ free-text field anywhere.
   stamp under LIVE_STAMP_H (6 h), no live process for the task, no brief commit
   under BRIEF_COMMIT_MIN (60 min), no open/merged/unreadable PR in `prs`, no
   lander request. Dead → fresh relaunch from the brief; at the cap → `blocked` +
-  classification (above).
+  classification (above). LIVE_STAMP_H 6 h and BRIEF_COMMIT_MIN 60 min: verified
+  (`find-dead.sh:7,9`, T-901).
 - `stale-running`: a `running` row whose brief `Updated` is older than
   STALE_BRIEF_H (3 h) raises an **alert, never a relaunch** (confirmed
   2026-12-13, Q2). Only `dead` (no liveness evidence at all) relaunches.
+  STALE_BRIEF_H 3 h: verified (`health.sh:71`, T-259). Alert-only **reverses** the
+  experiment, where a stale brief was a FAIL that led to a relaunch
+  (`health.sh:707`).
+- `stale-blocked`: a `blocked` row whose exit has not fired within
+  STALE_BLOCKED_H (72 h, judgment) raises a UI alert (above).
 - `waiting-on-pr`: a row whose `prs` holds an armed, queued or merged PR holds no
   reservation ([§1.3](#13-host_tags) capacity); it is not dead and not launchable.
 
@@ -106,29 +151,35 @@ Not a list anyone writes; the scheduler computes it every tick from state.
 **Eligibility predicate.** A row is *eligible* iff: state = `queued` ∧ every dep
 is `done` ([§1.9](#19-deps)) ∧ every needed decision is `answered` ([§1.7](#17-decisionhold)) ∧ its area is not on
 the `focus` pause list ([§1.6](#16-knobs)) ∧ `stop` is off ([§1.6](#16-knobs)) ∧ usage admits the row
-([§1.14](#114-usage_state)). Host admission ([§1.3](#13-host_tags)) is a second, separate filter: eligible rows are
+([§1.14](#114-usage_state)) ∧ it is not on the import's unassigned list ([§1.18](#118-milestone); confirmed
+2026-12-19, round 4). Host admission ([§1.3](#13-host_tags)) is a second, separate filter: eligible rows are
 ordered, then admitted while a matching host admits them.
 
 **Ordering (total and deterministic):** (1) P0 emergency response first,
 pre-empting everything ([§1.5](#15-priority)). (2) Immediate tier: tasks declaring no milestone
 first ([§1.18](#118-milestone)). Only user, alert and decision sources can create an immediate
-row; generator- and harvest-produced rows must target a milestone and the core
-refuses them otherwise (confirmed 2026-12-19), so generated work never sorts
-ahead of milestone work. (3) Milestone band: linear order, nearest active
-milestone next ([§1.18](#118-milestone)). (4) Priority P1 → P3 ([§1.5](#15-priority)); when the cap is tight, product and alert
+row; generator-produced rows must target a milestone and the core refuses them
+otherwise (confirmed 2026-12-19), so generated work never sorts ahead of
+milestone work. A follow-up row inherits its parent's milestone (**judgment**,
+reversible default, [§1.17](#117-generator)), so it is immediate only if its parent was.
+(3) Milestone band: linear order, nearest active
+milestone next ([§1.18](#118-milestone)). (4) Priority P1 → P3 ([§1.5](#15-priority)); when capacity is tight, product and alert
 work launches before same-priority backlog. (5) No row alongside a same-file
 overlap, and at most FILL_AREA_CAP rows per area ([§1.4](#14-footprint)). (6) Oldest first (creation time). (7) Task id ascending.
 Rows enter the queue through the ordered row-source ladder
-— alerts/red PRs/flakes → queued rows whose wait ended → loose ends of the last
-day's briefs → planner specs → quality work → CI measurements — which is flow 4's
-business, not this definition's.
+— alerts/red PRs/flakes → queued rows whose wait ended → planner specs → quality
+work → CI measurements (ladder order verified, `work/README.md:74-82`) — which is
+flow 4's business, not this definition's. The experiment's third step, a
+harvest of the last day's briefs for loose ends, is gone: **follow-ups are a
+normal row source** declared in a job's typed result and created when the core
+applies that result (confirmed 2026-12-19, round 4; [§1.17](#117-generator)).
 
 **Fill mandate.** The queue may not end with eligible work, free capacity and no
 stop: that is a failed tick. Every stop names one of exactly four facts — a
 STOP, the usage stop line, a measured host/runner limit (citing the number), or
 a named shortage of useful work after the ladder was tried and the generators
 were consulted ([§1.17](#117-generator)) — as an `idle_reason` with a UTC stamp, invalid after
-IDLE_REASON_STALE_H (2 h). A self-made cap is not a value this field can hold;
+IDLE_REASON_STALE_H (2 h; verified, `health.sh:1446`, T-3316). A self-made cap is not a value this field can hold;
 there is no code path that produces one.
 
 **Write owner:** the core computes; there is nothing to write. The dashboard
@@ -179,23 +230,39 @@ the reservation design, not as core rules):
 
 | limit | live value | where |
 |---|---|---|
-| nominal cap | CAP 100 — no hard cap since 2026-11-16 | `fill-to-cap.py` |
+| nominal cap | CAP 100 — no hard cap since 2026-11-16; the core drops the knob ([§1.6](#16-knobs)) | `fill-to-cap.py` |
 | desktop ceiling | 0.75 × cores (`LOCAL_CEILING_X`; standing order 10, 2026-12-10), PSI 80, free RAM 10 % | `fill-to-cap.py` |
 | desktop ramp | a launch counts 2 cores (`FILL_LOCAL_RAMP_CORES`) for 15 min (`RAMP_MIN`); fixers exempt | `fill-to-cap.py` |
 | build-output cap | 300 GB WARN / 450 GB FAIL (`HEALTH_SCRATCH_WARN_GB` / `_FAIL_GB`, `52d3a8dac`, 2026-11-18) — not 150 | `health.sh` |
 | desktop disk (C:) | 25 GB FAIL / 60 GB WARN | `health.sh` |
 | sandbox disk | floor 25 GB (`HEALTH_HOST_FAIL_GB`), plus 3 GB per launched row (`FILL_DISK_PER_ROW_GB`, T-3606) | `fill-to-cap.py` |
 
-Back-pressure is not a host property: open task PRs over 25 (`BP_OPEN_PRS`),
-conflicts + queue drops + lander exits over 5 in the window (`BP_CONFLICTS`) hold
-*launches*; fixer rows are exempt (verified, `fill-to-cap.py` at `816608f5f`). A
-red develop holds no build row (`FILL_DEVELOP_RED` default `ignore`; verified) —
-whether the core keeps that is a **judgment**, not re-decided here.
+Back-pressure is not a host property: open task PRs at or over
+OPEN_PR_BACKPRESSURE (25) and conflicts + queue drops + lander exits over
+BP_CONFLICTS (5) in the window hold *launches*; fixer rows are exempt (verified,
+`fill-to-cap.py:100-103,660-665`: holds at open ≥ 25). The values were chosen by
+the orchestrator, not the user — verified as live, not as tuned. The core uses
+one name, OPEN_PR_BACKPRESSURE, for what the experiment called both
+`OPEN_PR_BACKPRESSURE` and `BP_OPEN_PRS`.
 
-**The `user` class** (needs the user present, never auto-launched) — **judgment**:
-under permanent hands-off (confirmed 2026-12-19) there is no presence switch, so
-a "needs the user" row is better expressed as a decision the task `needs`
-([§1.9](#19-deps)) than as a host property. Proposed: drop the class. Not settled.
+**A red develop holds no build row** — verified, user 2026-11-25
+(`fill-to-cap.py:124-126`, `9a5bce59a`: `FILL_DEVELOP_RED` default `ignore`). The
+core keeps it: the red-develop fixer is P0 ([§1.5](#15-priority)), other work keeps launching.
+
+**No `user` class** (removed; J8). Verified by history: ~15 rows ever, nearly all
+October 2026, which ended dropped, superseded by CI, or done as "formality,
+settled by CI" (T-1825); and confirmed: hands-off is permanent (2026-12-19), so
+there is no presence to wait for. A "needs the user" item is a decision the task
+`needs` ([§1.9](#19-deps)); "the user wants the Windows host" is a scoped STOP on that host
+tag ([§1.6](#16-knobs) `stop`).
+
+**Host load ceiling — a host property** (judgment, reversible default; J3).
+The experiment's `desktop_load_pct` (75 %, `LOCAL_CEILING_X` 0.75) protected the
+user's desktop while it was both the orchestrator's host and a build host. The
+core runs on a server ([§0 principle 4](01-introduction.md#principles)) and hosts are tags, so a load
+ceiling becomes an optional property in a host's registration (e.g. a desktop
+host registers with a 75 % ceiling), not a global knob. Whether it survives next
+to reservation admission at all is part of the reservation item above.
 
 **Capacity detection.** A running row counts as live iff it has liveness
 evidence ([§1.1](#11-taskstate)); a row waiting on a PR or sitting in the lander holds no
@@ -252,22 +319,34 @@ tasks first, counting what follows); P2 = adds or changes core (MWE) work, nothi
 queued waits; P3 = nothing waits, including generator-produced filler. The board
 saw three stray P4s; the core refuses the value.
 
+**P0 membership** (J2): the tier is confirmed (user, 2026-12-13); its members are
+**verified as precedence** — the experiment already treated them as
+first-before-anything without the label: red-develop rows were created and
+launched at once (`fix-unattended.sh:279-288`; `tick-report.py:339`), and fixers
+were exempt from back-pressure, usage pacing, the overlap hold and the desktop
+ramp (`fill-to-cap.py:88,98,112-114,163`). The experiment labelled red-develop
+rows P1; the P0 label is new.
+
 **The order is total:** P0 emergency response first, pre-empting everything;
 otherwise immediate tier (tasks declaring no milestone — ad-hoc work — first),
 then the milestone band in linear order (nearest active milestone first,
 [§1.18](#118-milestone)) → priority → overlap admission ([§1.4](#14-footprint)) → age → id. Tie-break inside
-a priority when the cap is tight: product and alert work first.
+a priority when capacity is tight: product and alert work first.
 Priority is a row field, never status-cell prose.
 
 **Write owner:** the core at creation, by the row's source (red-develop, red-PR
 fixers and auto-fixers → P0; alerts → P1; decision-driven rows → queued with the
-priority of what they unblock, never a launch of their own). The user may change
+priority of what they unblock, never a launch of their own; follow-up rows → the
+parent's priority, **judgment**, reversible default, J10). The per-source
+priorities are **judgment** (reversible default, J14); the ladder order they sit
+in is verified ([§1.2](#12-launch_queue)). The user may change
 it through the UI; the change is an event, effective next tick.
 
 **Sources and the immediate tier** (confirmed 2026-12-19). Only user, alert and
 decision sources may create a row with no milestone (the immediate tier, [§1.18](#118-milestone)).
-Generator- and harvest-produced rows must target a milestone (default: the
-active one); the core refuses them otherwise. This is what keeps [§1.17](#117-generator)'s
+Generator-produced rows must target a milestone (default: the active one); the
+core refuses them otherwise. A follow-up row inherits its parent's milestone
+(judgment, reversible default). This is what keeps [§1.17](#117-generator)'s
 "generated work never pre-empts real work" true: a P3 generated row sits in the
 milestone band, never in the immediate tier ahead of it.
 
@@ -280,15 +359,31 @@ order was absorbed into a default mode, a single-purpose knob here, a generator
 ([§1.17](#117-generator)) or a milestone ([§1.18](#118-milestone)). What remains are the genuine single-purpose
 knobs. The gates read them every tick; changing one is an event, effective next
 tick. Every knob has exactly one purpose and no interaction with the others.
+The set below (J3) is our consolidation of "should all be absorbed" (user,
+2026-12-13); each row carries its own label. Threshold knobs (RELAUNCH_MAX,
+STALE_BRIEF_H, …) are config with defaults, labelled where they are defined.
 
 | knob | was | semantics |
 |---|---|---|
 | `stop` | order 0 | `off` \| `on(reason, end)`. `end` is `checkable(<command or file condition>)` — the core lifts it on the first tick the condition holds — or `user(<why it cannot be checked>)`. A STOP with no end is refused. Blocks launching only: queueing, reconciling, fixers and merge upkeep continue. **Two forms** (confirmed 2026-12-19): a **hard STOP** and a **scoped STOP** — one host tag, area or task class (e.g. the Windows host when the user wants to use it). Time-boxed wind-downs are dropped: they existed because the factory ran on the user's desktop; on a server with the web UI behind the user's internal traefik that need disappears. |
 | `usage` | order 1 | thresholds of [§1.14](#114-usage_state) and the reserve share — a **fixed % per window** (e.g. 15 % of each 5 h and 7 d window), usable only by P0 fixers and the user's own use (confirmed 2026-12-19); the value is **open**. No `weekly_ignore`: dropped (confirmed 2026-12-19); it inherited a stale default — weekly pacing has been on in the experiment since D-418 (verified, `fill-to-cap.py` `FILL_USAGE_7D` default `enforce`, `fe3ea9421`, 2026-12-17) |
-| `cap` | order 3 | nominal CAP (100); the real limits are [§1.3](#13-host_tags)'s reservation and measured limits |
-| `desktop_load_pct` | order 10 | 75 ([§1.3](#13-host_tags); verified live as `LOCAL_CEILING_X` 0.75 at `816608f5f`). It protects the user's desktop *as a host*; the core itself no longer runs there ([§0 principle 4](01-introduction.md#principles)). Whether a per-host load ceiling survives next to reservation admission is part of the [§1.3](#13-host_tags) open item. |
-| `focus` | order 13 | list of paused areas: new rows in a paused area are refused; row sources come from the named focus |
+| `focus` | order 13 | list of paused areas: new rows in a paused area are refused; row sources come from the named focus. **Judgment** (reversible default): kept as a single-purpose knob |
 | `release_go` | order 11 | durable go per version, with patch-retry, and its condition list (feedback rows done/dropped/held-with-reason, develop green, no open task PR). The factory merges every PR, including into `main`; the **only owner-gated step is the GitHub release-environment approval**, which the loop never waits on (verified, workspace `work/memory/feedback_orchestrator_merges_every_pr.md` and `feedback_release_go_given.md` at `816608f5f`, user 2026-12-17) |
+
+Labels: `stop` (hard + scoped) and `usage` (pace + fixed-% reserve) confirmed
+2026-12-19; `release_go` verified (user 2026-12-17) with its outward-action
+allow-list confirmed 2026-12-19 (round 3).
+
+**Removed knobs** (judgment, reversible default; J3):
+
+- **`cap`** (order 3, nominal CAP 100). Verified dead: the user moved the cap 8
+  times and then asked for load-based limits only (`PuddleDarkFactory/05-steering/decisions-and-steering.md`;
+  `feedback_no_hard_worker_cap.md`, 2026-11-16: "there is no hard cap anymore, just a load (disk/cpu/ram/etc) based cap");
+  the experiment has had no hard cap since 2026-11-16 ([§1.3](#13-host_tags)). The core admits on
+  measured reservations; a count cap would be a second, overlapping limit.
+- **`desktop_load_pct`** (order 10, 75 %). Becomes an optional per-host property
+  in the host's registration ([§1.3](#13-host_tags)), since the core runs on a server and hosts
+  are tags; it is no longer a global knob.
 
 **Outward actions the factory may take alone** — the `release_go` boundary,
 extended (confirmed 2026-12-19): tag + build releases
@@ -304,8 +399,8 @@ are not tunable:
   present/away switch). The factory always runs; it never waits on the user and
   only slows for operational limits (usage burn, host reservation, disk,
   back-pressure). Reversible decisions always default and log; the user corrects
-  afterwards. Its desktop performance concern is the `desktop_load_pct` band
-  above.
+  afterwards. Its desktop performance concern is a host's own load ceiling
+  ([§1.3](#13-host_tags)) or a scoped STOP on that host.
 - **Fill-to-cap is the default mode.** The scheduler always fills to capacity
   ([§2 flow 4](flows/README.md)); merge-queue depth is *not* a throttle — fixed in code. An empty
   queue is met by generators ([§1.17](#117-generator)), not by idling.
@@ -333,13 +428,17 @@ holds only what the user can answer right now; held holds the rest — there is 
 **Transitions:** `open → answered` (a user answer, one at a time, with effort and
 reversibility per option); `held → open` (computed: the trigger row reaches
 `done` — a release *event* on the same tick, the entry refreshed from the result);
-`open|held → defaulted` ([§1.8](#18-reversibility)); `open → parked` (user event); a steer of the form
+`open|held → defaulted` ([§1.8](#18-reversibility)); `open → held` (user event: the user defers it,
+naming the trigger task — there is no `parked` decision state; **judgment**,
+reversible default, J17, settled with flow 2); a steer of the form
 "could we do X instead?" moves the decision to `held` in the same event that
 queues the research row.
 
 **Detection:** release is the trigger row's `done` transition, never a re-read of
 prose. "Blocked on you" lists `open` only. An answer that sits uncarried past
-ANSWER_STALE_MIN (60 min) is a UI alert, not a state change.
+ANSWER_STALE_MIN (60 min) is a UI alert, not a state change. The 60 min value is
+verified (`health.sh:991-1008`, T-1586); making it an alert rather than a health
+FAIL is **judgment**.
 
 **Write owner:** the core. The drafter job proposes the entry; the answer arrives
 as a user event (UI or chat); the core applies and logs it.
@@ -350,14 +449,24 @@ Two levels. Per option, every non-simple decision states effort and
 `easy | moderate | fundamental` with a why — the detail doc is refused without
 it. At decision level, one classification gates the loop:
 
+The three-value scale and the reversible ⇒ default rule are verified
+(`work/README.md:88`; `work/memory/feedback_decision_steering.md`, user
+2026-10-07). Requiring a recorded rollback command for every defaulted decision
+is **judgment** (J15).
+
 - `reversible` — a rollback command is recorded. With no answer yet and a
   hands-off posture, the core applies the recommended default, logs the decision
   in `defaulted` with its rollback, and work proceeds; correction later. Defaulted
   is a revisit list, never a block.
-- `irreversible` — outward-facing or hard to undo: filing upstream, new public
-  repos, spending money, deleting user data, security-model changes, credentials.
-  The decision waits for the user; the scheduler routes around it (principle 5 —
-  the loop never stalls on it).
+- `irreversible` — outward-facing or hard to undo: filing upstream, spending
+  money or using **paid resources** (never autonomous; confirmed 2026-12-19,
+  round 3), deleting user data, security-model changes, and credentials
+  (**judgment**: drawn from the experiment's separate credentials rule,
+  `work/README.md:185-190`, not from the 10-06 list in
+  `work/memory/feedback_autonomy_overnight.md:15`). **Creating new repos is not
+  on this list**: the factory may create repos alone (confirmed 2026-12-19,
+  round 3; [§1.6](#16-knobs) allow-list). The decision waits for the user; the scheduler
+  routes around it (principle 5 — the loop never stalls on it).
 
 **Detection:** the classification is a field the drafter job writes; the core
 refuses to log a `defaulted` entry without a rollback command, and refuses to
@@ -395,19 +504,29 @@ too). For orientation: **Fable is an Anthropic model tier above Opus** (2026-12)
 the experiment's Haiku/Sonnet/Opus mapping was one such user configuration
 (lessons §14.2), not a core assumption.
 
-**Fixed job-kind → tier map, in code (provisional — to be reconfirmed for the
-four-tier set):** resume-check and brief-check → `mechanical`; worker, fixer,
-steward, retro, follow-up harvest, principles reviewer → `standard`;
-investigator, planner, decision-drafter → `complex`; research, architecture,
-decision-detail, measurement design → `frontier`. Never `mechanical` for landings,
-diagnosis, design or research. Sweeps run as a `standard` lead verifying every
+**Fixed job-kind → tier map, in code** (J5). The tier abstraction is confirmed
+(user, 2026-12-13); the map is **verified** from the user's worker-model rule
+(`work/memory/feedback_worker_model.md`, user 2026-10-06/08: Haiku = mechanical,
+Sonnet = default, Opus = deep work) and per kind from the experiment:
+resume-check and brief-check → `mechanical` (Haiku, `work/README.md:268`);
+worker, fixer (Sonnet), steward, retro, principles reviewer → `standard`;
+investigator (Opus, `fix-unattended.sh:228`), planner (Opus,
+`work/README.md:77-79`), decision-drafter → `complex`; research, architecture,
+decision-detail, measurement design → `frontier`. The experiment's follow-up
+harvest (Sonnet) is no job kind here: follow-ups come from typed results
+([§1.17](#117-generator)). **Never `mechanical` for product landings, diagnosis, measurement,
+research, design, decision docs, or fork/upstream work** (verified, the user's
+rule verbatim, same file). Sweeps run as a `standard` lead verifying every
 `mechanical` helper's findings (the experiment: 58 % of findings were false
-positives on large units).
+positives on large units; same file, T-352).
 
-**Rotation rule:** for a kind with fewer than five recorded results per concrete
-model, alternate models inside the tier policy; no model change on fewer than
-five per cell; a model report goes to the user after ten closed workers per kind.
-Polling and waiting are never a model of any tier — they are core code.
+**Rotation rule** (verified but lapsed: the rule is the experiment's, but
+`model-runs.tsv` has no row after 2026-11-12): for a kind with fewer than five
+recorded results per concrete model, alternate models inside the tier policy; no
+model change on fewer than five per cell; a model report goes to the user after
+ten closed workers per kind. The core records every run, so the rule cannot
+lapse silently. Polling and waiting are never a model of any tier — they are core
+code.
 
 **Write owner:** the core (the map is code; rotation state is core data). The
 tier → model mapping is runtime config, not core vocabulary.
@@ -418,9 +537,12 @@ tier → model mapping is runtime config, not core vocabulary.
 
 Engine-counted, never worker-self-counted: the experiment's nudge fired at turn
 262 and 165 because the worker counted its own turns with no meter. The runtime
-stream is the source of truth; the core counts turns and tokens per job.
+stream is the source of truth; the core counts turns and tokens per job. Counting
+on the engine side is **judgment** — the experiment never did it; the failure of
+self-counting is the verified part.
 
-**Knobs:** TURN_BUDGET (75), TURN_CEILING (150), TOKEN_BUDGET per kind
+**Knobs:** TURN_BUDGET (75; verified and confirmed, D-180, user 2026-10-23),
+TURN_CEILING (150; verified, `work/README.md:266`), TOKEN_BUDGET per kind
 (runtime-reported). **Fallback:** a runtime that cannot report a uniform turn
 count is budgeted on tokens only (TOKEN_BUDGET), and the checkpoint directive is
 issued on the token budget instead — the core stays runtime-agnostic ([§2 flow 5](flows/README.md)).
@@ -489,8 +611,8 @@ impossible (the 2026-10-26/27 idle night).
 **Pace across the window** (confirmed 2026-12-19). Burn rate per window: used ÷
 elapsed share of the window. Projected over 100 % ⇒ launch nothing; over
 BURN_HALF (85 %) of the pacing line ⇒ at most PACE_SLOW_ROWS (2) rows per pass
-(verified, `fill-to-cap.py` `USAGE_SLOW_PCT` 85 / `PACE_SLOW_ROWS` 2 at
-`816608f5f`; the 2026-12-13 draft's "half a batch" assumed a batch that does not
+(verified, `fill-to-cap.py:104-122` `USAGE_SLOW_PCT` 85 / `PACE_SLOW_ROWS` 2, at
+`816608f5f` and `27b7887b1`; the 2026-12-13 draft's "half a batch" assumed a batch that does not
 exist). Both windows pace; the 7 d window gates like the 5 h one — there is no
 `weekly_ignore` ([§1.6](#16-knobs)). These gate *within* a state; fixer rows for a red PR or
 red develop are exempt (verified, same file).
@@ -538,9 +660,11 @@ placeholder), `Worktree/branch`, `Target dirs`, `Done`, `Decisions` (each with
 the rejected option and why), `Dead ends` (each with evidence: command, log line,
 file:line), `State` (head sha, pids, PR), `Verified` (each with the command that
 showed it), `Assumed` (each with the one command that would check it), `Open
-questions`, `Next step` (an exact command), `Finished` (at close). Cap
-BRIEF_MAX_LINES (40): the core refuses an over-long brief — one line per item,
-evidence is a command or a path, never a pasted log. A rejected option and a dead
+questions`, `Next step` (an exact command), `Finished` (at close). BRIEF_MAX_LINES (40): an over-long brief raises a
+**warning**, not a refusal — one line per item, evidence is a command or a path,
+never a pasted log. **Judgment** (reversible default, J13): the experiment never
+enforced a cap — README says "about 40 lines", while the brief-check prompt says
+"under ~200 lines" (`work/README.md:808`); a hard refusal has no precedent. A rejected option and a dead
 end are required: they are the two facts a successor most often re-discovers at
 full price.
 
@@ -575,20 +699,37 @@ UI. (The exact config shape — the fields a generator carries, how a
 user-defined generator describes its work — is settled when [§2 flow 11](flows/README.md) is drawn;
 the concept is fixed now.)
 
-**Default set (ships with the core):** grow the e2e test suite; quality review
-(the daily review's findings turned into fix rows); security review (a scan's
-findings turned into fix rows); follow-up harvest (open questions and dead ends
-in recent briefs turned into rows). The user enables, disables and adds
-generators through the UI. Each generator emits real tasks with the normal
-lifecycle ([§1.1](#11-taskstate)), footprint ([§1.4](#14-footprint)) and gates ([§1.3](#13-host_tags)); they are not a special
-class. **Every generated or harvested task targets a milestone** — default: the
+**Default set, enabled (ships with the core)** (confirmed 2026-12-19, round 4;
+J4): the **planner** (spec/roadmap → tasks for the active milestone); **quality
+review** (a review's findings turned into fix rows); **security review** (a scan's
+findings turned into fix rows); **e2e-test growth**. The user enables, disables
+and adds generators through the UI. Each generator emits real tasks with the
+normal lifecycle ([§1.1](#11-taskstate)), footprint ([§1.4](#14-footprint)) and gates ([§1.3](#13-host_tags)); they are not a
+special class. **Every generated task targets a milestone** — default: the
 active one — and the core refuses one that does not (confirmed 2026-12-19).
+Evidence (verified): the planner reported the spec drying up on 12-18 (T-3634),
+which is what a generator config must handle; quality review ran 7 times as a
+prose order and then faded (`quality-review.tsv`, last row 11-12) — as a
+generator it is scheduled by code, so it cannot fade; security review and e2e
+growth were never recurring sources in the experiment.
 
-**Firing rule:** a generator is consulted when the launch queue is empty after
-the normal eligible set is computed, and again whenever capacity frees up and the
-queue is still empty. Generated tasks fill spare capacity — they do not preempt
-real work: they sit at P3 inside the milestone band, never in the immediate tier
-([§1.2](#12-launch_queue), [§1.5](#15-priority)), unless the user raises them.
+**Follow-ups are not a generator** (confirmed 2026-12-19, round 4: "Tasks being
+created from followups in task results is one of the normal ways tasks are
+created"). A job's typed result schema carries a structured `follow_ups` field;
+when the core applies the result it creates one row per entry, carrying the
+parent's id and context. Nothing scans briefs for loose ends. A follow-up row
+**inherits its parent's milestone and priority** (**judgment**, reversible
+default; J10). The experiment instead ran a follow-up harvest job over recent
+briefs — 29 times (`work/README.md:77`, T-3316) — the prose workaround this
+field replaces.
+
+**Firing rule** (**judgment**, settled with flow 11): a generator is consulted
+when the launch queue is empty after the normal eligible set is computed, and
+again whenever capacity frees up and the queue is still empty. Generated tasks
+fill spare capacity — they do not preempt real work: they sit at P3 inside the
+milestone band, never in the immediate tier ([§1.2](#12-launch_queue), [§1.5](#15-priority)), unless the user
+raises them. The planner's rows take the priority of what they serve (P2 for
+MWE/core work; judgment, J14).
 
 **Restraint:** a generator emits only work that is genuinely useful and bounded;
 the retro ([§2 flow 9](flows/README.md)) reviews generator output and can propose retiring or tuning
@@ -623,12 +764,21 @@ tasks for the active milestone. Optionally a milestone carries:
 **The immediate tier.** A task that declares no milestone is not unplanned — it
 is *immediate*: ad-hoc work that sorts ahead of every milestone ([§1.2](#12-launch_queue), [§1.5](#15-priority)).
 Ad-hoc tasks never need to define a milestone. **Only user, alert and decision
-sources reach the immediate tier**; generator- and harvest-produced tasks must
-target a milestone (default: the active one) and the core refuses them otherwise
-(confirmed 2026-12-19). **Migration:** at import, every
-existing task is assigned a milestone — proposed by the planner, confirmed by the
-user through the UI — or explicitly kept as immediate; no task stays
-un-milestoned by accident.
+sources reach the immediate tier**; generator-produced tasks must target a
+milestone (default: the active one) and the core refuses them otherwise
+(confirmed 2026-12-19). A follow-up task inherits its parent's milestone
+(judgment, reversible default, [§1.17](#117-generator)).
+
+**Migration at import: deterministic rules, then review** (confirmed 2026-12-19,
+round 4; J6; replaces "planner proposes + user confirms"). In order: (1) map the
+existing `[milestone:]` markers on rows; (2) map the plan tables
+(`cockpit/roadmap.py`, T-1697); (3) map decision-driven labels (D-48, D-345,
+D-398/D-416). Every task no rule assigns goes to an **unassigned** list in the
+UI, where the user assigns milestones in bulk. An unassigned task is **not
+launched** as immediate — it is ineligible until assigned. No task becomes
+immediate by accident. This runs as part of the shadow-mode cutover
+([04-strategy.md](04-strategy.md#build-order), stage A): the unassigned list is
+emptied before the core acts.
 
 **How the factory uses it:** work is ordered so the nearest milestone advances —
 after P0 emergency response and the immediate tier, the milestone band follows
@@ -640,5 +790,6 @@ toward it.
 
 **Write owner:** the user creates, orders, groups and sets auto-proceed
 conditions for milestones through the UI (events); the core stores them, sets
-each task's milestone from its declaration, and computes progress. The planner
-job proposes tasks and migration assignments but never sets a milestone's state.
+each task's milestone from its declaration (or, at import, by the migration
+rules), and computes progress. The planner job proposes tasks but never sets a
+milestone's state.

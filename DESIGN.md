@@ -21,7 +21,7 @@ reviewed.
 | [docs/05-glossary.md](docs/05-glossary.md) | Formal vocabulary 1.1–1.18, one definition per term |
 | [docs/06-building-blocks.md](docs/06-building-blocks.md) | Scheduler, job runner, action layer, lander, state store, watchdog, web UI, generators, upstream tracking |
 | [docs/flows/README.md](docs/flows/README.md) | The eleven flows and what each must cover |
-| [docs/flows/flow-01-task-lifecycle.md](docs/flows/flow-01-task-lifecycle.md) | Flow 1, task lifecycle (draft, not final) |
+| [docs/flows/flow-01-task-lifecycle.md](docs/flows/flow-01-task-lifecycle.md) | Flow 1, task lifecycle (draft, judgment audit applied; awaits review, not final) |
 | [docs/decisions/](docs/decisions/) | ADRs: [D-f1](docs/decisions/D-f1-state-store.md), [D-f2](docs/decisions/D-f2-action-layer.md), [D-rt](docs/decisions/D-rt-agent-runtime.md), [D-seat](docs/decisions/D-seat.md), [D-tier (resolved)](docs/decisions/D-tier-resolved.md) |
 | [docs/07-open-questions.md](docs/07-open-questions.md) | Judgment register, open forks, known gaps, resolved history |
 

@@ -63,7 +63,9 @@ rendered from state, never hand-edited; every user action is an event ([§2 flow
 
 Config items, not code: the core runs the configured generators when the queue
 runs dry and creates the rows they emit, each targeting a milestone ([§1.17](05-glossary.md#117-generator),
-[§1.18](05-glossary.md#118-milestone)). Config shape: [§2 flow 11](flows/README.md).
+[§1.18](05-glossary.md#118-milestone)). Enabled by default: planner, quality review, security review,
+e2e-test growth. Follow-ups are not a generator: the core creates them from a
+job's typed result ([§1.17](05-glossary.md#117-generator)). Config shape: [§2 flow 11](flows/README.md).
 
 ## Upstream / dependency-fork tracking (not designed)
 

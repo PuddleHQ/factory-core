@@ -5,7 +5,7 @@ that make it deterministic. Reviewed one at a time.*
 
 | # | Flow | Must cover |
 |---|---|---|
-| 1 | Task lifecycle | Creation → archive: every state, legal transition, guard and detection rule (dead, checkpointed, red, conflict); the fixer round ladder; relaunch-not-resume; relaunch-cap classification — **drafted in [flow-01-task-lifecycle.md](flow-01-task-lifecycle.md); Q1–Q5 and the 2026-12-19 answers applied, not final** |
+| 1 | Task lifecycle | Creation → archive: every state, legal transition, guard and detection rule (dead, checkpointed, red, conflict); the fixer round ladder; relaunch-not-resume; relaunch-cap classification — **drafted in [flow-01-task-lifecycle.md](flow-01-task-lifecycle.md); Q1–Q5, the 2026-12-19 answers and the judgment audit (round 4) applied; awaits the user's review, not final** |
 | 2 | Decision | Draft → Held/Open → answered → carried → logged; what blocks what (waits_on); defaults for easily reversible decisions; one-by-one presentation |
 | 3 | Knobs and defaults | The single-purpose knob set ([§1.6](../05-glossary.md#16-knobs)); hands-off and fill-to-cap as default modes; gates read knobs every tick; change is an event, effective next tick; the UI surfaces each knob's value and its effect on state |
 | 4 | Scheduling and fill | Eligible set (unblocked ∧ deps done ∧ no open blocking decision), the gate table, host tags + reservation ([§1.3](../05-glossary.md#13-host_tags)), dispatch N jobs, one binding constraint printed per refusal; never idle with eligible work; when the eligible set runs dry, consult generators ([§1.17](../05-glossary.md#117-generator)) |
