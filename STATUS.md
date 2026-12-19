@@ -497,6 +497,34 @@ decided you were sure about"). Rules adopted as a result:
   Rust core. Open: plain Svelte built to static files and served by the Rust core
   over a JSON API, versus SvelteKit with its own Node server (G37).
 
+- **2026-12-19** — **Gap closing.** The options draft is
+  `.drafts/gap-options-2026-12-19.md`; the evidence pack is summarised in
+  session.
+  - **Closed by confirmed decisions, so no user question was needed:**
+    - G5: only P0 may use the reserve (R3).
+    - G10: every LLM do-surface item maps to a core action, a job kind, a
+      generator or the daemon, or dissolves. The table is in the draft.
+    - G11: the core is the only writer, and every git branch has one writer.
+    - G30: each instance reads usage from its own daemons.
+    - G33: the error shape is captured in the skeleton.
+    - `goal_wip`: unlimited (R7b).
+    - G28 release builds: a GitHub Actions workflow on factory-core.
+  - **Batch 1 (user via cards):**
+    - **G1 reserve: 10 % below the stop**, on both windows (confirmed). Non-P0
+      work paces up to 80 %, P0 up to 90 %, and the top 10 % is the user's.
+    - **G2: one usage pool per runtime** (confirmed). A subscription stop blocks
+      only subscription jobs; local Qwen jobs continue. This narrows §1.14's
+      global stop.
+    - **G3: lease ledger**, with the user's addition: "more explicitly integrated
+      with the tasks that spawn the run" (confirmed). Proposed shape, labelled
+      judgment: the reservation is part of the task's attempt, keyed by
+      (task, attempt). A task shows its expected reservation from creation
+      onward, taken from its task class, and shows its binding wait
+      ("waiting for 4 cores / 8 GB on tags X"). Measured peaks are recorded on
+      the attempt, and the ledger is the set of active attempts' reservations.
+    - **MWE: the ledger is built into the MWE** (confirmed). This overrides the
+      proposed cut to fixed concurrency (J52 item).
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
