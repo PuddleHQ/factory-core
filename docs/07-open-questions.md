@@ -123,6 +123,7 @@ section.
 - **J50** — crash consistency is proven by fault-injection tests.
 - **J51** — a run without a valid typed result is a failed run, on both runtimes.
 - **J53** — the "flows before code" rule applies per build step.
+- **J54** — the driver defers heavy work while the core's usage state is `stop` ([06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
 
 Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
 round 8: reversible decisions default straight away) and **J27** (superseded,
