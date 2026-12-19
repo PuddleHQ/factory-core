@@ -197,8 +197,10 @@ decided you were sure about"). Rules adopted as a result:
     core (tags, resources), pulls jobs, runs the runtime in its own process
     group, streams events and resource samples, reports deaths; no inbound
     ports on hosts; survives core restarts.
-  - **D-rt v1 runtimes: `claude -p`, and a local model on the Windows desktop**
-    (the user runs a Qwen inference server natively on Windows). Mistral Vibe
+  - **D-rt v1 runtimes: `claude -p`; plus a local-model runtime on the Windows
+    desktop** (the user runs a Qwen inference server natively on Windows). How
+    that runtime is shaped is **not decided**: it waits on the setup survey
+    (G18); no harness, pairing or job-kind mapping is concluded. Mistral Vibe
     and remote managed agents are not in v1.
 
 ## Open
@@ -206,8 +208,8 @@ decided you were sure about"). Rules adopted as a result:
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
   Follow-ups: G16 (Postgres placement and durability).
 - **Agent runtime abstraction** — D-rt, `docs/decisions/D-rt-agent-runtime.md`:
-  v1 runtimes decided (`claude -p` + local model on the Windows desktop, via
-  host agent daemons). Open: G2 per-runtime budgets, G17 daemon protocol, G18
+  v1 includes `claude -p`; the local-model runtime on the Windows desktop is
+  pending the setup survey; jobs run via host agent daemons. Open: G2 per-runtime budgets, G17 daemon protocol, G18
   local-model harness (Qwen setup survey pending).
 - **Flow 1 is not final**: Q1–Q5, the 2026-12-19 answers and the round-4 audit
   are applied in `docs/flows/flow-01-task-lifecycle.md`; the judgment audit is

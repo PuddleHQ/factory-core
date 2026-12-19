@@ -20,7 +20,7 @@ contract.*
 |---|---|---|
 | [D-f1](decisions/D-f1-state-store.md) | State store | Decided 2026-12-19 — Postgres |
 | [D-f2](decisions/D-f2-action-layer.md) | Action layer | Decided 2026-12-19 — reimplement everything |
-| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction: which runtimes first, remote auth/model/budget handling, runtime-neutral job spec ([flow 5 note](decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes)); per-runtime usage budgets vs the Anthropic-specific 5 h / 7 d windows of [§1.14](05-glossary.md#114-usage_state) | Partly decided 2026-12-19 — v1: `claude -p` + local model on the Windows desktop, via host agent daemons; budgets and local harness open |
+| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction: which runtimes first, remote auth/model/budget handling, runtime-neutral job spec ([flow 5 note](decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes)); per-runtime usage budgets vs the Anthropic-specific 5 h / 7 d windows of [§1.14](05-glossary.md#114-usage_state) | Partly decided 2026-12-19 — v1 includes `claude -p`; a local-model runtime on the Windows desktop is wanted, its shape pending the setup survey (G18); jobs via host agent daemons |
 | [D-tier](decisions/D-tier-resolved.md) | Tier → concrete model mapping; four tiers fixed ([§1.10](05-glossary.md#110-model_tier)) | Resolved (2026-12-13) — mapping is user-managed runtime config that evolves over the factory's life; Fable is an Anthropic tier above Opus |
 | [D-seat](decisions/D-seat.md) | The Team-seat question (U-1 in the old proposal) | Deferred — less binding if not pinned to claude/subscription |
 

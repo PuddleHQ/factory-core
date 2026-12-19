@@ -76,7 +76,7 @@ section.
 |---|---|---|
 | [D-f1](decisions/D-f1-state-store.md) | State store | Decided 2026-12-19 — Postgres |
 | [D-f2](decisions/D-f2-action-layer.md) | Action layer | Decided 2026-12-19 — reimplement everything |
-| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Partly decided 2026-12-19 — v1: `claude -p` + local model on the Windows desktop, via host agent daemons; budgets and local harness open |
+| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Partly decided 2026-12-19 — v1 includes `claude -p`; a local-model runtime on the Windows desktop is wanted, its shape pending the setup survey (G18); jobs via host agent daemons |
 
 Deferred: [D-seat](decisions/D-seat.md). Resolved: [D-tier](decisions/D-tier-resolved.md).
 

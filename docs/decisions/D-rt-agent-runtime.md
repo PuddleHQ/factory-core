@@ -2,7 +2,7 @@
 
 ## Status
 
-**Partly decided 2026-12-19 (confirmed, user):** v1 runtimes are `claude -p` and a local model served natively on the Windows desktop. The user runs a Qwen inference server there; its setup is being surveyed. Jobs run on work hosts through a **host agent daemon** (confirmed 2026-12-19). Still open: per-runtime budgets (G2), and the harness that drives the local model.
+**Partly decided 2026-12-19 (confirmed, user):** v1 includes `claude -p`, and a local-model runtime served natively on the Windows desktop is wanted; how that runtime is shaped is not decided and waits on the setup survey (G18). The user runs a Qwen inference server there; its setup is being surveyed. Jobs run on work hosts through a **host agent daemon** (confirmed 2026-12-19). Still open: per-runtime budgets (G2), and the harness that drives the local model.
 
 ## Context
 
