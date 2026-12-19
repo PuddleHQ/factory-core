@@ -2,8 +2,10 @@
 
 **Current phase: design.** No code yet. **Code gate (round 12, 2026-12-19):** each build
 step starts once the flows it needs are drawn and reviewed. This replaces the
-12-13 rule that every flow had to be drawn first. Next step: draw flow 5 and the
-daemon protocol (G17) for the walking skeleton (`docs/04-strategy.md`). The glossary was
+12-13 rule that every flow had to be drawn first. **All known gaps G1–G37 were
+closed on 2026-12-19** (gap closing, batches 1–7; applied to `docs/` the same
+day). Next step: draw flow 5 with the user, on the decided daemon protocol
+(G17), for the walking skeleton (`docs/04-strategy.md`). The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
 and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
@@ -675,8 +677,8 @@ decided you were sure about"). Rules adopted as a result:
 
 ## Open
 
-**Current list: `docs/07-open-questions.md`** (judgment register, known gaps
-G1–G33, open forks). The bullets below are an older snapshot; where they disagree,
+**Current list: `docs/07-open-questions.md`** (judgment register J1–J66, known
+gaps G1–G37 — all resolved 2026-12-19 — and the forks). The bullets below are an older snapshot; where they disagree,
 the docs file wins.
 
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
@@ -786,8 +788,23 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
    - (b) **Flow 2 (decisions) can be drawn now.** It settles J17, J20 and J21
      (deferral, trigger dropped, DEFAULT_AFTER_H) and the redesign decision's
      shape (J23).
-   - (c) The open forks **D-f1** (state store), **D-f2** (action layer) and
-     **D-rt** (agent runtime) are the next user decisions.
+   - (c) ~~The open forks **D-f1** (state store), **D-f2** (action layer) and
+     **D-rt** (agent runtime) are the next user decisions.~~ — **done**: D-f1
+     and D-f2 decided in round 5, D-rt decided for v1 by the gap closing
+     (2026-12-19).
+6. ~~**Close the known gaps** (G1–G37) and apply the answers to `docs/`~~ —
+   **done 2026-12-19** (gap closing batches 1–7; see session log). Shadow mode
+   is dropped everywhere; step 4 is the one-time import.
+7. **Next** (2026-12-19, after gap closing):
+   - (a) **Draw flow 5** (job / agent) with the user, on the decided daemon
+     protocol (G17), G7 result handling and G12 backoff; with flow 6 (minimal)
+     and the event store it gates the walking skeleton (code gate, round 12).
+   - (b) The user's review of the new reversible judgments **J55–J66** and the
+     updated J54 is informational, not blocking; the remaining **J52** MWE cuts
+     are confirmed when the MWE is scoped.
+   - (c) Skeleton setup item: check whether the Postgres server's snapshots are
+     atomic (ZFS/btrfs), else add a nightly `pg_dump` (J64).
+   - (d) Flow 1 still awaits the user's review before it is marked final.
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 
@@ -1083,3 +1100,31 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   (read per step, J53); the MWE cuts (fixed concurrency, no job adoption)
   run against J3 (no hard cap) and the confirmed daemon re-attach. Link
   checker: 725 links, 0 broken. No commit.
+- **2026-12-19 — gap closing applied to `docs/`.** Applied the "Gap closing"
+  entry (batches 1–7), the "Web UI framework: Svelte" entry and the rollback
+  entry, with labels; option texts from `.drafts/gap-options-2026-12-19.md`
+  used only where STATUS confirms them, everything beyond labelled judgment.
+  Glossary: §1.1 backoff by cause, infrastructure and `invalid-result` deaths,
+  STALE_BLOCKED_H per reason; §1.2 `small_task_min`; §1.3 the lease ledger
+  (J56); §1.6 reserve value, knob defaults, user-only knobs, issues on own repos
+  in the allow-list; §1.8 upstream filings in their own tab; §1.10 agent check
+  at `complex`, comparison mode (J59); §1.11 the one bounded result resume
+  (J58); §1.13 how a job reaches a host; §1.14 reserve 10 % below the stop, one
+  pool per runtime, samples from the daemons, stale-feed rule (J55); §1.18
+  import instead of shadow; §1.19 exit checks (predicates + `repo_check`,
+  `rerun`, evidence per spec id, J63), G31 refusal. Flow 1: escalation trigger,
+  backoff, refusal 9 narrowed, refusal 7, fixers not exempt from reservation.
+  `06-building-blocks.md`: daemon protocol (J57), local runtime, error capture,
+  CI policy, state store on the NAS, SvelteKit UI, probation rollback, release
+  workflow (J62), factory-feedback issues (J61), upstream tab with D-110 history
+  (J60), driver handover, bounds (J65) and usage. `04-strategy.md`: step 4 is
+  the one-time import, step 5 the single cutover; MWE cuts updated (J52 partly
+  overridden). `02-constraints.md`: SvelteKit, per-runtime pools, Postgres
+  placement (J64), new "No free code in config". `03-context.md`: external
+  systems updated and the G10 mapping table (J66). D-rt decided for v1; D-f1
+  placement; `01-introduction.md`, `flows/README.md`, `DESIGN.md`,
+  `README.md`. `07-open-questions.md`: every gap G1–G37 marked resolved with
+  its batch; J44 confirmed, J16 and J49 superseded, J52 partly overridden, J54
+  updated, new J55–J66 in the register and the reversible-defaults list;
+  history "Gap closing, 2026-12-19". Shadow mode removed everywhere except as
+  marked history. Link checker: 798 links, 0 broken. No commit.

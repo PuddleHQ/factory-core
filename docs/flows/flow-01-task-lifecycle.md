@@ -12,7 +12,10 @@ pause/resume, archive and cleanup rules (J18–J25); **goals applied 2026-12-19
 lane, and the revised generator rule ([§1.19](../05-glossary.md#119-goal); J26–J34); **rounds 7b–8b applied
 2026-12-19** — the outranking set replaces the immediate tier in the order, a
 regression fix row, the planner's re-plan of a failed goal, and the ingest flow
-for proposed goals (J35–J48). Not final: awaits the user's review. Consistent
+for proposed goals (J35–J48); **gap closing applied 2026-12-19** — the
+escalation trigger (G14), backoff by cause (G12), the bounded result resume
+that narrows refusal 9 (G7), STALE_BLOCKED_H per reason, and fixers not exempt
+from reservation (J56). Not final: awaits the user's review. Consistent
 with [§1](../05-glossary.md) (revised 2026-12-19): the state
 set and transition table are [§1.1](../05-glossary.md#11-taskstate)'s, the ordering is [§1.2](../05-glossary.md#12-launch_queue)'s, the gates are [§1.3](../05-glossary.md#13-host_tags)'s and [§1.4](../05-glossary.md#14-footprint)'s,
 the budget rules are [§1.11](../05-glossary.md#111-turn_budget)'s. Grounded in the experiment: README steps 2/4/4a/4b/4c/7
@@ -136,7 +139,7 @@ initiates everything else.
 | paused → queued | user event (`resume`) | via the UI (**judgment**, reversible default, J22) | event valid; the row is `paused` | user only |
 | running → queued | relaunch | dead ([§1.1](../05-glossary.md#11-taskstate)) or checkpointed ([§1.11](../05-glossary.md#111-turn_budget)) | liveness predicate evaluated (below); relaunch count < RELAUNCH_MAX (2) unless the death was a planned `checkpoint:`; stamp `relaunched <UTC>`; the brief is re-rendered into a fresh job | core only |
 | running → blocked | relaunch cap reached, a typed hold, or a redesign escalation | relaunch count = RELAUNCH_MAX; or a typed result proposing `not-reproducible` / `duplicate`; or the fixer ladder escalates ([§4](#4-the-fixer-round-ladder); reason `redesign`, J23) | the cap check (count = 2) → reason `relaunch-cap` and an **investigator job dispatched to classify the deaths** (confirmed 2026-12-19); every `blocked` carries a `blocked_reason` from the closed set with a defined exit, or is refused (confirmed 2026-12-19, round 4); a dependency or decision wait is never `blocked` — it is a computed wait ([§1.9](../05-glossary.md#19-deps)) | core (cap); job proposes the typed holds |
-| blocked → queued | investigator typed result: `infrastructure` | the row is `blocked` with reason `relaunch-cap` | the classified deaths (network, host, usage limit) are removed from the relaunch count; requeue with backoff (backoff schedule **open**) (confirmed 2026-12-19) | investigator proposes; core applies |
+| blocked → queued | investigator typed result: `infrastructure` | the row is `blocked` with reason `relaunch-cap` | the classified deaths (network, host, usage limit) are removed from the relaunch count; requeue with the backoff for the cause (confirmed 2026-12-19; schedule by cause confirmed in gap closing batch 2, G12, [§1.1](../05-glossary.md#11-taskstate)) | investigator proposes; core applies |
 | blocked → done | investigator typed result: `task` | the row is `blocked` with reason `relaunch-cap` | a redesign decision is drafted (flow 2) and a follow-up task carrying the context is created ([§1 creation table](#1-creation)) (confirmed 2026-12-19); the original closes `done` with `finished_by` the follow-up — its brief must exist (verified precedent: the experiment closed such originals "finished by T-x", e.g. T-1432→T-1794, T-1522→T-1790; G12 narrowed) | investigator proposes; core applies |
 | blocked → done | the redesign decision `answered` or `defaulted` | the row is `blocked` with reason `redesign` | the answer's `carried_by` rows are created as follow-ups; the original closes `done` with `finished_by`, its brief must exist (J23) | core only |
 | blocked → queued | the next failure | the row is `blocked` with reason `not-reproducible` | the check/test the row records in a structured field failed again (confirmed 2026-12-19, round 4) | core only |
@@ -171,7 +174,7 @@ the transition it triggers.
 |---|---|---|---|
 | `dead` | a `running` row with **no liveness evidence**: no `launched`/`relaunched` stamp under LIVE_STAMP_H (6 h), no live process for the task, no brief commit under BRIEF_COMMIT_MIN (60 min), no open/merged/unreadable PR in `prs`, no lander request — all five absent | LIVE_STAMP_H, BRIEF_COMMIT_MIN (verified, `find-dead.sh:7,9`, T-901) | running → queued (fresh relaunch) while relaunches < RELAUNCH_MAX (verified + confirmed, D-150); running → blocked + classification at the cap |
 | `stale-running` | a `running` row whose brief `Updated` is older than STALE_BRIEF_H (3 h) | STALE_BRIEF_H (verified, `health.sh:71`, T-259) | an **alert, never a relaunch ground** (confirmed 2026-12-13, Q2) — this reverses the experiment, where it was a FAIL leading to a relaunch (`health.sh:707`). Only `dead` relaunches |
-| `stale-blocked` | a `blocked` row whose typed exit has not fired within STALE_BLOCKED_H; not a `redesign` row while its decision is `open` or `held` (J23) | STALE_BLOCKED_H (72 h, threshold config; **judgment**, reversible default, J16) | a UI alert, so no `blocked` row becomes a zombie (confirmed 2026-12-19, round 4: 33 zombies at HEAD) |
+| `stale-blocked` | a `blocked` row whose typed exit has not fired within STALE_BLOCKED_H; not a `redesign` row while its decision is `open` or `held` (J23) | STALE_BLOCKED_H per reason: `relaunch-cap` 24 h, `not-reproducible` 14 d, `redesign` exempt while its decision is open (confirmed 2026-12-19, gap closing batch 7; supersedes J16's 72 h) | a UI alert, so no `blocked` row becomes a zombie (confirmed 2026-12-19, round 4: 33 zombies at HEAD) |
 | `waiting-on-pr` | a `running` row whose `prs` column holds an armed, queued or merged PR | — | the row stays `running` and holds no reservation ([§1.3](../05-glossary.md#13-host_tags)); **not dead, not launchable** — the row waits; the PR's state is read from GitHub, never from the row's prose (verified, `work/README.md` step 4b). A late-red row is not held: its link is `late_red_of`, not `prs` |
 | `checkpointed` | the core counts turns/tokens from the runtime stream ([§1.11](../05-glossary.md#111-turn_budget)), never worker-self-counted: at TURN_BUDGET (75) it issues the checkpoint directive; the job ends with a `checkpoint:` marker | TURN_BUDGET (verified + confirmed, D-180), TURN_CEILING (150; verified, `work/README.md:266`), TOKEN_BUDGET per kind; engine-side counting is **judgment** | the marker is a **planned death**: fresh relaunch from the brief, **not counted against RELAUNCH_MAX**. Past TURN_CEILING or the token budget, the lander finishes the landing; no job is ever resumed. A job past budget that ends *without* the marker is `dead` and is relaunched fresh (that relaunch counts). A runtime that cannot count turns uniformly is budgeted on tokens only, and the directive rides the token budget ([§1.11](../05-glossary.md#111-turn_budget) fallback) |
 | `red` (PR) | the newest completed run of a required check on the PR's head is red, unattended (no script process, no brief commit within UNATTENDED_BRIEF_MIN, no running row whose `prs` holds the PR with a launch stamp within UNATTENDED_STAMP_MIN) | UNATTENDED_BRIEF_MIN (60 min), UNATTENDED_STAMP_MIN (90 min) (verified, `lib-attended.sh`, `ATT_LAUNCH_MIN` 90) | a P0 fixer row the same tick ([§1.5](../05-glossary.md#15-priority)); the fixer ladder below |
@@ -212,8 +215,12 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    routes around (principle 5), never a hard stop. The row goes `blocked` with
    reason `redesign` until the decision is answered or defaulted; then the
    answer's rows are created and the original closes `done` with `finished_by`
-   (J23). What triggers that escalation
-   (e.g. investigator cycles without progress) is **open**.
+   (J23). **The trigger** (confirmed 2026-12-19, gap closing batch 3, G14): the
+   investigator's typed result carries a verdict, `plan` or `needs-redesign`;
+   `needs-redesign` escalates to the redesign decision at once. Otherwise the
+   row escalates after **2 investigator cycles on it with no merge** (about 8
+   jobs) — a backstop against endless complex-tier spending, never a hard stop.
+   The judgment stays with the agent; the core only reads the verdict.
 4. **Re-arm and re-land limits.** A queue-removed PR whose head is green is re-armed;
    a head is re-landed at most once (one try per head); re-arming stops after **2
    identical queue removals** of one head (T-2870 — fix-unattended once re-armed a
@@ -227,8 +234,11 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    name for the experiment's `OPEN_PR_BACKPRESSURE`/`BP_OPEN_PRS` — lander exits
    and queue drops hold *launches* — fixers exempt, [§1.3](../05-glossary.md#13-host_tags)), from the desktop ramp,
    from the file-overlap hold and the area cap ([§1.4](../05-glossary.md#14-footprint)), and from usage pacing
-   ([§1.14](../05-glossary.md#114-usage_state)) (verified, `fill-to-cap.py:88,98,112-114,163` and `:100-103`). How fixers interact with
-   host reservation is part of the [§1.3](../05-glossary.md#13-host_tags) open item. A row launches only if
+   ([§1.14](../05-glossary.md#114-usage_state)) (verified, `fill-to-cap.py:88,98,112-114,163` and `:100-103`); only P0 may use
+   the usage reserve (confirmed 2026-12-19, G5). Fixers are **not** exempt from
+   host reservation: they sort first but wait for a reservation like any row,
+   because the 12-17 overload wave was a fixer loop (**judgment**, reversible
+   default, J56; [§1.3](../05-glossary.md#13-host_tags)). A row launches only if
    no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue ([§1.6](../05-glossary.md#16-knobs)). Under
    usage `stop`, no new task launches, but every started task carries to the end,
    **including fix rounds, relaunches and closers** ([§1.14](../05-glossary.md#114-usage_state)); ticks only reconcile,
@@ -262,7 +272,28 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
   (traps `resumed-checkpoint`; lessons §5.2). Turn cost grows 0.03 → 0.22 USD after
   turn 200. Past TURN_CEILING or the token budget, the lander finishes the
   landing; no job is ever resumed ([§1.11](../05-glossary.md#111-turn_budget)). The core
-  has no code path that resumes a job; the refusal is structural (refusal 9 below).
+  has no code path that resumes a job; the refusal is structural (refusal 9 below),
+  with one bounded exception for a missing result (next item).
+- **A run that ends without a valid typed result** (confirmed 2026-12-19, gap
+  closing batch 2, G7; the user's refinement: repairing a result in the same
+  live run is not resuming a long session). Inside the run, `claude -p
+  --json-schema` retries on its own and OpenCode's `submit_result` returns the
+  validation errors, so the agent resubmits. If the run still ends without a
+  valid result and its session is under RESULT_RESUME_MAX_TOKENS, the daemon
+  resumes it **once** with only "submit your result: <errors>" and a 3-turn cap.
+  Otherwise, or if that fails, it is a death with cause `invalid-result` that
+  counts toward RELAUNCH_MAX, and the relaunch is fresh with the errors as a
+  hint ([§1.11](../05-glossary.md#111-turn_budget)). The PR and the brief survive either way: a row whose `prs` all
+  merged still closes `done` through the computed path. **Judgment** (J58): the
+  knob's default (100k tokens); the hint as a structured `last_failure {kind,
+  schema_errors}` in the relaunch brief; the raw tail of the run (up to 64 KB)
+  kept as an event attachment for the investigator, which may classify a
+  runtime parse failure as infrastructure at the cap.
+- **Infrastructure deaths** — a host lost (silent for HOST_LOST_MIN, 10 min),
+  the local runtime dropped, a usage limit — do not count and requeue with the
+  backoff for their cause (confirmed 2026-12-19, batch 2, G12, G17, G18;
+  [§1.1](../05-glossary.md#11-taskstate)). On a local-runtime drop the daemon first pushes the work in progress to
+  the job's PR branch and records its sha in the brief.
 - The experiment's `find-dead` printed "a row already relaunched twice gets `set
   blocked` instead" and never set it automatically; the core applies the cap
   transition itself and routes it through the classification above, so the user
@@ -339,14 +370,18 @@ glossary definition is **judgment** (reversible default).
 5. **Merge-queue depth as a throttle** — no code path; fixed in code ([§1.6](../05-glossary.md#16-knobs)
    fill-to-cap; verified, the 2026-10-31 rule that drained slots overnight is gone).
 6. **A priority outside P0–P3** — refused ([§1.5](../05-glossary.md#15-priority); verified, the board's stray P4s).
-7. *(Superseded 2026-12-19.)* The fixed slot-class set is gone ([§1.3](../05-glossary.md#13-host_tags), host tags);
-   what the core refuses about a row's required tags is open with [§1.3](../05-glossary.md#13-host_tags).
+7. *(Superseded 2026-12-19.)* The fixed slot-class set is gone ([§1.3](../05-glossary.md#13-host_tags), host tags).
+   A row whose required tags or reservation no registered host could ever fit
+   is not refused: it raises an alert (**judgment**, J56).
 8. **A dep or need naming an unknown id; a dep cycle** — refused at creation; a
    cycle makes every member ineligible and is reported with its members ([§1.9](../05-glossary.md#19-deps);
    judgment).
 9. **Resuming a job** — no code path: dead and checkpointed deaths are fresh
    relaunches from the brief; past TURN_CEILING or the token budget, the lander
-   finishes the landing; no job is ever resumed ([§1.11](../05-glossary.md#111-turn_budget)). SendMessage-style resumes are a runtime concern the adapter
+   finishes the landing ([§1.11](../05-glossary.md#111-turn_budget)). **Narrowed 2026-12-19** (confirmed, gap closing
+   batch 2, G7): the only resume is the daemon's one bounded resume of a run
+   that ended without a valid result, under RESULT_RESUME_MAX_TOKENS, with only
+   the result errors and a 3-turn cap ([§5](#5-relaunch-not-resume)); every other resume is refused. SendMessage-style resumes are a runtime concern the adapter
    does not expose ([§2 flow 5 note](../decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes)) (verified, traps `resumed-checkpoint`, T-757/T-860).
 10. **Counting a checkpointed planned death against RELAUNCH_MAX** — refused
     ([§1.11](../05-glossary.md#111-turn_budget); judgment).

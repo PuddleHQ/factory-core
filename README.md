@@ -23,8 +23,8 @@ This session is ephemeral; everything a new agent needs is in this folder.
 - `DESIGN.md` — index of the design docs.
 - `docs/01-introduction.md` — principles, user contract, goals.
 - `docs/02-constraints.md` — Rust, auth and terms, runtime-agnostic, resilience, replayable core, separate builder, no hand-edits, knob discipline.
-- `docs/03-context.md` — system boundary, external systems, what dissolves.
-- `docs/04-strategy.md` — deterministic core + typed jobs, the key forks, build order (walking skeleton first).
+- `docs/03-context.md` — system boundary, external systems, what dissolves, the orchestrator's LLM surface mapped (G10).
+- `docs/04-strategy.md` — deterministic core + typed jobs, the key forks, build order (walking skeleton first; import and single cutover last).
 - `docs/05-glossary.md` — formal vocabulary, one definition per term.
 - `docs/06-building-blocks.md` — scheduler, job runner, lander, state store, UI, generators, goals, factory-factory and release path.
 - `docs/flows/` — `README.md` (flow index) and one file per drawn flow.
@@ -34,7 +34,7 @@ This session is ephemeral; everything a new agent needs is in this folder.
 
 ## Where the evidence lives
 
-- **puddle-workspace** (the experiment; restarted 2026-12-16, v0.3.0 on 12-18; per the user on 2026-12-19 not running at present apart from a one-off security review — see G32 for shadow mode):
+- **puddle-workspace** (the experiment; restarted 2026-12-16, v0.3.0 on 12-18; per the user on 2026-12-19 not running at present apart from a one-off security review; its open state is imported once before the single cutover and its history stays a read-only archive — G32, shadow mode dropped):
   `\\wsl.localhost\DebianRecovered\home\Tijs\repos\puddle-workspace`.
   Key files: `docs/research/2026-11-orchestrator-application.md` (the old proposal
   this design supersedes), `work/README.md`, `work/decisions-log.md`,

@@ -98,7 +98,13 @@ flagged to the top of the user's list, and nothing pauses (confirmed, round 8b;
 
 **Outward actions** (confirmed 2026-12-19): the factory may take a short, fixed
 list of outward actions alone — releases up to the release-environment approval,
-repo settings on its own repos, creating new repos, scaling up free resources —
+repo settings on its own repos, creating new repos, scaling up free resources,
+and opening issues on repos explicitly configured as its own (confirmed
+2026-12-19, gap closing batch 4, G28; the core refuses any other autonomous
+post) —
 recorded with the `release_go` knob in
 [05-glossary.md — 1.6 `knobs`](05-glossary.md#16-knobs).
-**Paid resources are never autonomous**; any other outward action is a decision.
+**Paid resources are never autonomous**. Each **upstream filing** waits for the
+user's approval in its own UI tab, while fork patches and rebases proceed
+(confirmed 2026-12-19, batches 4 and 5, G13). Any other outward action is a
+decision.

@@ -16,9 +16,11 @@ recovery flows.
 
 ## Options
 
-Effort and reversibility per option: not yet recorded.
+*History: the options as recorded on 2026-12-13, before the user chose Postgres.
+Neither SQLite option is the design.* Effort and reversibility per option were
+never recorded.
 
-- **(a, rec) SQLite live + JSONL snapshots.** SQLite as the live store (append-only
+- **(a, then rec) SQLite live + JSONL snapshots.** SQLite as the live store (append-only
   events + task/decision state); periodic JSONL committed to git for history; the
   web UI is the only human surface. No markdown state.
 - **(b) Event log in git as source of truth.** The old stage-2 design: event log in
@@ -29,7 +31,9 @@ Effort and reversibility per option: not yet recorded.
 
 ## Recommendation
 
-Postgres (confirmed 2026-12-19). Postgres runs on the core VM or as a managed instance; which one is open (G16). The core is the only writer. No state lives in git (judgment, following the multi-writer evidence behind known gap G11). Durability: the WAL plus off-box backups or point-in-time recovery; the exact mechanism is open (G16). The event log is an append-only table; projections such as the board, the queue and the decisions views are rebuilt from it or kept up to date in the same transaction (judgment).
+Postgres (confirmed 2026-12-19). The core is the only writer. No state lives in git (judgment at round 5, following the multi-writer evidence; G11 closed 2026-12-19 by the confirmed one-writer rule: every git branch has one writer).
+
+**Placement and durability** (confirmed 2026-12-19, gap closing batches 5 and 6, G16): Postgres runs on **the user's NAS or existing server**, and **the core VM stays stateless**. Durability rests on **that server's existing backups**. Verification item (**judgment**, J64): a snapshot of a running Postgres is crash-consistent only if it is atomic (ZFS or btrfs); otherwise a nightly `pg_dump` is needed; the walking skeleton's setup checks which applies. Both core instances (the puddle factory and the factory-factory) use **separate databases and roles** on that server (**judgment**, reversible default, J64). While the server is down the core cannot tick; it resumes through boot reconciliation when the server returns ([02-constraints.md — Resilience](../02-constraints.md#resilience)). The event log is an append-only table; projections such as the board, the queue and the decisions views are rebuilt from it or kept up to date in the same transaction (judgment).
 
 ## Consequences
 

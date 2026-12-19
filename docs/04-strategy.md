@@ -20,7 +20,7 @@ contract.*
 |---|---|---|
 | [D-f1](decisions/D-f1-state-store.md) | State store | Decided 2026-12-19 — Postgres |
 | [D-f2](decisions/D-f2-action-layer.md) | Action layer | Decided 2026-12-19 — reimplement everything |
-| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction: which runtimes first, remote auth/model/budget handling, runtime-neutral job spec ([flow 5 note](decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes)); per-runtime usage budgets vs the Anthropic-specific 5 h / 7 d windows of [§1.14](05-glossary.md#114-usage_state) | Partly decided 2026-12-19 — v1 includes `claude -p`; local Qwen via OpenCode on the Windows desktop (G18); jobs via host agent daemons; round-10 research on the `claude -p` and OpenCode contracts recorded |
+| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction: which runtimes first, remote auth/model/budget handling, runtime-neutral job spec ([flow 5 note](decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes)); per-runtime usage budgets vs the Anthropic-specific 5 h / 7 d windows of [§1.14](05-glossary.md#114-usage_state) | Decided for v1, 2026-12-19 — `claude -p` and local Qwen via OpenCode on the Windows desktop; jobs via host agent daemons over a gRPC stream; one usage pool per runtime; result repair with one bounded resume (gap closing: G2, G7, G12, G17, G18) |
 | [D-tier](decisions/D-tier-resolved.md) | Tier → concrete model mapping; four tiers fixed ([§1.10](05-glossary.md#110-model_tier)) | Resolved (2026-12-13) — mapping is user-managed runtime config that evolves over the factory's life; Fable is an Anthropic tier above Opus |
 | [D-seat](decisions/D-seat.md) | The Team-seat question (U-1 in the old proposal) | Subscription kept, accepted risk (confirmed 2026-12-19, round 10) |
 
@@ -29,7 +29,8 @@ Everything else that is open — the judgment register and the known gaps — is
 
 ## Build order
 
-*Confirmed 2026-12-19 (round 11, user via cards): "MWE first, shadow last". Each
+*Confirmed 2026-12-19 (round 11, user via cards): "MWE first, shadow last";
+step 4 revised in gap closing batch 5 (shadow mode dropped, G32). Each
 step ends in a state that can be checked. Labels as elsewhere: `confirmed`
 (the user decided), `verified` (evidence), `judgment` (a proposal, registered in
 [07-open-questions.md](07-open-questions.md#judgment-register)).*
@@ -42,7 +43,7 @@ steps 1 and 2 with interactive agent sessions in this repo, outside the puddle
 factory. From step 3 the **factory-factory** — a second core instance on a
 pinned released version — builds the rest
 ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
-The puddle factory is not touched until step 5.
+The puddle factory is not touched until steps 4 and 5.
 
 ### Steps
 
@@ -55,42 +56,54 @@ The puddle factory is not touched until step 5.
    - replay of the recorded events reproduces the state;
    - one deliberate usage-limit hit captures the real error shape (G33).
 
-   Needs: the event store ([D-f1](decisions/D-f1-state-store.md)), flow 5 (job /
-   agent), flow 6 (landing) in a minimal form, and the host agent daemon
-   protocol (G17). The replayable-core constraint and the regression tests of
+   Needs: the event store ([D-f1](decisions/D-f1-state-store.md); the skeleton
+   setup checks the Postgres server's backups, J64), flow 5 (job / agent), flow
+   6 (landing) in a minimal form, and the host agent daemon protocol (decided
+   2026-12-19, G17:
+   [06-building-blocks.md](06-building-blocks.md#host-agent-daemon)). The replayable-core constraint and the regression tests of
    the release gate bind from this step on.
 2. **Cut-down MWE** (confirmed 2026-12-19, round 11): the smallest factory-core
    that can run the factory-factory on itself. Needs: flows 1, 2 (minimal), 4
-   (minimal), 5, 6, 8 (minimal), 11 (minimal) and a minimal decision page
-   ([02-constraints.md](02-constraints.md#implementation-language), J49).
-   **Proposed cuts** (**judgment**, Fable, 2026-12-19, J52 — proposals to
-   confirm with the user when the MWE is scoped, not applied):
-   - fixed concurrency instead of host reservations ([§1.3](05-glossary.md#13-host_tags));
-   - no job adoption: a job alive at a core restart is killed and relaunched
-     fresh (flow 8);
+   (minimal), 5, 6, 8 (minimal), 11 (minimal) and a minimal decision page in
+   SvelteKit ([02-constraints.md](02-constraints.md#implementation-language);
+   G37). Settled for the MWE (confirmed 2026-12-19, gap closing batches 1 and
+   7):
+   - **the reservation ledger is built in** ([§1.3](05-glossary.md#13-host_tags); G3) — this overrides
+     J52's proposed cut to fixed concurrency, which ran against J3;
+   - **re-attach is in the daemon protocol from the start, and the MWE kills
+     and relaunches**: on re-register, running jobs are killed and relaunched
+     fresh from the brief; adoption is switched on later with no protocol
+     change ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
+
+   **Remaining proposed cuts** (**judgment**, Fable, 2026-12-19, J52 —
+   proposals to confirm with the user when the MWE is scoped, not applied):
    - goals typed in by the user rather than ingested ([§1.19](05-glossary.md#119-goal));
    - the host daemon on the core host at first;
    - a single fixer round ([flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
-
-   Two cuts run against earlier answers and need the user's explicit check:
-   fixed concurrency against J3 (no hard worker cap, load-based only) and no
-   job adoption against the host daemon's confirmed re-attach after a core
-   restart ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
 3. **Self-hosting factory-factory builds the rest** (confirmed 2026-12-19,
    rounds 9 and 11). The MWE runs as the factory-factory on the factory-core
    repo and builds v1. It auto-deploys its own versions with automatic
-   rollback (confirmed, round 10).
-4. **Shadow mode against puddle** (confirmed 2026-12-19, round 11). The core
-   reads puddle's workspace (board, trail, GitHub) and each tick computes what
-   it would launch, merge and flag, **without acting**, diffed against what
-   happened. Measure: every difference explained. This needs puddle activity to
-   compare against: a running puddle factory, or a replay of the experiment's
-   recorded trail and git history (G32). The import of the puddle board, with
-   milestone and goal migration ([§1.18](05-glossary.md#118-milestone), J6, J30),
-   runs here, and its unassigned list is emptied before the core acts.
-5. **Puddle cutover through the release gate** (confirmed 2026-12-19, rounds 10
-   and 11). A version reaches the puddle factory only through the release gate
-   with the user's approval
+   rollback (confirmed, round 10): a new version is on probation until 3 job
+   results are applied and one PR has landed, and any health failure or failed
+   reconciliation in that time rolls it back (confirmed, gap closing batch 7).
+   The driver hands over after a 7-day unattended run (G35,
+   [06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
+4. **Import puddle's open state** (confirmed 2026-12-19, gap closing batch 5,
+   G32; supersedes round 11's shadow mode). A **one-time import** maps puddle's
+   open tasks, decisions and spec status by the confirmed rules — milestone and
+   goal migration ([§1.18](05-glossary.md#118-milestone), J6, J30) and spec status
+   ([§1.19](05-glossary.md#119-goal)); anything ambiguous goes to the **unassigned list**, which is
+   emptied before the core acts. The core is validated by **its own regression
+   and replay tests** ([02-constraints.md — Replayable core](02-constraints.md#replayable-core)),
+   not by a diff against the orchestrator. The experiment's history stays a
+   **read-only archive**. Why (the user): shadow mode "it'd require us to make a
+   full interpreter for the orchestrator notes and take into account all the
+   faults that slipped in"; board rows are prose and the trail is partial, so a
+   replay of the history would need the same interpreter.
+5. **A single puddle cutover through the release gate** (confirmed 2026-12-19,
+   rounds 10 and 11; single cutover, batch 5). A version reaches the puddle
+   factory only through the release gate — the GitHub release-environment
+   approval (round 12)
    ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
 
 ### Which flows are drawn with the user
@@ -138,4 +151,6 @@ History: until 2026-12-19 the build order was stages A (state + vocabulary in
 shadow mode against the live workspace), B (scheduler, job runner, gates), C
 (landing and cleanup) and D (judgment jobs, UI, retro), with shadow mode
 first. Round 11 (confirmed) superseded it with the steps above; shadow mode
-moved to step 4.
+moved to step 4. Gap closing batch 5 (confirmed 2026-12-19, G32) then dropped
+shadow mode altogether: step 4 is the one-time import, followed by the single
+cutover.

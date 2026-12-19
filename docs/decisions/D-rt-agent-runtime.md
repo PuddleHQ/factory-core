@@ -2,7 +2,7 @@
 
 ## Status
 
-**Partly decided 2026-12-19 (confirmed, user):** v1 includes `claude -p`, and a local-model runtime served natively on the Windows desktop is wanted; the survey is done (STATUS 2026-12-19, round 6): it is llama-server with Qwen4-35B-A3B on localhost, one slot, user-started. The harness is OpenCode, run headless by the desktop host daemon (confirmed). It is used only while the user has started the server, and the factory must survive a sudden drop (confirmed). Promotion to the `standard` tier is gated on comparison-mode evidence (G19). The mechanics are open (G18). The user runs a Qwen inference server there; its setup is being surveyed. Jobs run on work hosts through a **host agent daemon** (confirmed 2026-12-19). Still open: per-runtime budgets (G2), and the harness that drives the local model.
+**Decided for v1, 2026-12-19 (confirmed, user; partly decided until gap closing the same day):** v1 includes `claude -p`, and a local-model runtime served natively on the Windows desktop is wanted; the survey is done (STATUS 2026-12-19, round 6): it is llama-server with Qwen4-35B-A3B on localhost, one slot, user-started. The harness is OpenCode, run headless by the desktop host daemon (confirmed). It is used only while the user has started the server, and the factory must survive a sudden drop (confirmed). Promotion to the `standard` tier is gated on comparison-mode evidence (G19). Jobs run on work hosts through a **host agent daemon** (confirmed 2026-12-19, round 5). **Gap closing, 2026-12-19 (confirmed, batches 1, 2 and 7):** one usage pool per runtime (G2), the daemon protocol over a gRPC bidirectional stream (G17), result handling inside the live run with one bounded resume (G7), backoff by cause (G12), and the local runtime probed every heartbeat (G18) — see [Decisions](#decisions-gap-closing-2026-12-19) below. Nothing in this ADR is open now; comparison mode's remaining parts are reversible judgments (J59).
 
 ## Context
 
@@ -21,7 +21,10 @@ a runtime is an adapter that takes a runtime-neutral job spec (brief in, typed
 result out) and runs it. Runtimes in scope: local `claude -p` (validated on the
 Team seat), and **hybrid remote/local** execution the user is actively interested
 in. Which remote runtimes, their auth, model and budget handling, and how budgets
-are counted uniformly across runtimes are open (this decision). The artifacts'
+are counted across runtimes were open here; they are settled for v1: no remote
+managed runtime in v1 (confirmed, round 5), auth on the subscription (round 10),
+and budgets as one usage pool per runtime rather than one uniform count
+(confirmed, gap closing batch 1, G2). The artifacts'
 "agent-adapter layer" (lessons-learned §14.2) is this interface, with the policy
 kept in the core (verified, J5; [§1.10](../05-glossary.md#110-model_tier), [§1.11](../05-glossary.md#111-turn_budget)): brief-as-durable-state,
 relaunch-not-resume, the job-kind → tier map and turn/token counting are core
@@ -61,22 +64,54 @@ runtimes (**judgment**, J51; [G7](../07-open-questions.md#known-gaps)).
 **Auth** (confirmed 2026-12-19, round 10): stay on the subscription, an
 accepted risk ([D-seat](D-seat.md), [02-constraints.md](../02-constraints.md#auth-and-terms)).
 
-## Options
+## Decisions, gap closing (2026-12-19)
 
-No options with effort and reversibility recorded yet. Runtimes in scope: local
-`claude -p` (the first validated local runtime) and hybrid remote/local
-execution.
+Confirmed by the user via cards (`STATUS.md`, gap closing batches 1, 2 and 7);
+the option texts are in `.drafts/gap-options-2026-12-19.md`.
 
-## Recommendation
+- **Usage: one pool per runtime** (G2). The subscription pool is windowed
+  (5 h / 7 d); the local Qwen pool is availability. A subscription `stop` blocks
+  only subscription jobs ([§1.14](../05-glossary.md#114-usage_state)).
+- **Transport: a gRPC bidirectional stream** (tonic), one outbound HTTP/2
+  stream per daemon, with protobuf messages as the typed, versioned contract
+  (G17). The user rejected the long-poll draft ("very janky"). Sequence
+  numbers, acks, a local disk spool and reconnect still apply; kill commands
+  arrive at once; traefik needs h2c on the route. Per-host token enrolment;
+  registration with tags, resources and running jobs; claim at most once per
+  (job, attempt); a daemon-local MCP server for `brief_update` and
+  `submit_result`; re-attach in the protocol (the MWE kills and relaunches,
+  batch 7); a host silent for 10 min → infrastructure death. Details:
+  [06-building-blocks.md — Host agent daemon](../06-building-blocks.md#host-agent-daemon)
+  (the rest **judgment**, J57).
+- **Results are repaired inside the live run** (G7, refined from the user's
+  challenge; it builds on J51). `claude -p --json-schema` retries on its own;
+  OpenCode's `submit_result` returns the validation errors and the agent
+  resubmits. A run that still ends without a valid result is resumed **once**
+  by the daemon, with only the errors and a 3-turn cap, if its session is under
+  RESULT_RESUME_MAX_TOKENS; otherwise it is a death `invalid-result` and the task
+  relaunches fresh with the errors as a hint. [Flow 1 refusal 9](../flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic)
+  is narrowed to allow this one resume ([§1.11](../05-glossary.md#111-turn_budget); knob default
+  **judgment**, J58).
+- **Backoff by cause** (G12): usage → the reset time; network → 5/15/45/120
+  min, capped at 6 h; lost host or runtime → eligible again once one is
+  available; unknown → the network schedule; jitter from the task id; an alert
+  after 5 infrastructure requeues in a row ([§1.1](../05-glossary.md#11-taskstate)).
+- **Local runtime: probe every heartbeat** (G18). The daemon probes
+  llama-server's `/health` and may start OpenCode's server, never the model
+  server; one runtime slot is in the reservation ledger; on a drop the work in
+  progress is pushed to the PR branch and its sha recorded in the brief, and the
+  death is infrastructure and does not count. Availability is the budget.
 
-None recorded.
+Earlier text (history): "No options with effort and reversibility recorded yet"
+and "Recommendation: none recorded" — superseded by the decisions above.
 
 ## Consequences
 
-- Usage pacing: the 5 h / 7 d windows are Anthropic-subscription specific
-  ([§1.14](../05-glossary.md#114-usage_state), "Tension with D-rt"; [known gap G2](../07-open-questions.md#known-gaps)).
+- Usage pacing: the 5 h / 7 d windows are Anthropic-subscription specific, so
+  usage is one pool per runtime ([§1.14](../05-glossary.md#114-usage_state); G2 closed).
 - The tier → model mapping is runtime config, not core vocabulary ([§1.10](../05-glossary.md#110-model_tier),
   [D-tier](D-tier-resolved.md)).
 - A runtime that cannot count turns is budgeted on tokens only ([§1.11](../05-glossary.md#111-turn_budget)).
 - SendMessage-style resumes are a runtime concern the adapter does not expose
-  ([flow 1 refusal 9](../flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic)).
+  ([flow 1 refusal 9](../flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic));
+  the only resume is the daemon's bounded result resume (G7).

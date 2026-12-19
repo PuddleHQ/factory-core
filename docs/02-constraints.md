@@ -4,15 +4,19 @@ Hard constraints on the design, collected from the principles, the glossary and
 the user's decisions. Each one links to where it is defined; nothing here is new,
 except the replayable-core constraint (confirmed 2026-12-19, round 8d), the
 implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
-11), which are defined here.
+11), the UI delivery, the state-store placement and the code-execution boundary
+(confirmed 2026-12-19, gap closing), which are defined here.
 
 ## Implementation language
 
 - **Rust** (confirmed 2026-12-19, round 11).
-- The minimal decision page of the MWE ([04-strategy.md](04-strategy.md#steps),
-  step 2) is server-rendered HTML from the Rust core, so there is no second UI
-  language (**judgment**, reversible default, J49 — a proposal for the user,
-  not settled).
+- **Web UI: Svelte** (confirmed 2026-12-19, the user's own note), so the UI is
+  a second language (TypeScript or JavaScript) next to the Rust core. Delivery
+  (confirmed 2026-12-19, gap closing batch 6, G37): **SvelteKit with the static
+  adapter in SPA mode**; the Rust core serves the build output, a typed JSON API
+  and server-sent events; **no Node at runtime**; login is handled at the
+  traefik layer. This supersedes J49, which proposed a decision page rendered on
+  the server by the Rust core.
 
 ## Auth and terms
 
@@ -25,8 +29,8 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 - Not documented (verified absent, Claude Code docs: headless, cli-reference,
   errors, 2026-12-19): the exit code of `claude -p` on a usage stop, and any
   headless usage API. The skeleton captures the real error shape with one
-  deliberate limit hit (G33); where an instance reads account usage stays open
-  (G30).
+  deliberate limit hit (G33); each instance reads account usage from its own
+  daemons' heartbeats (G30 closed, [§1.14](05-glossary.md#114-usage_state)).
 
 ## Runtime-agnostic
 
@@ -38,8 +42,10 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   [D-tier](decisions/D-tier-resolved.md)).
 - A runtime that cannot report a uniform turn count is budgeted on tokens only
   ([§1.11](05-glossary.md#111-turn_budget)).
-- Open: how usage budgets are defined per runtime ([§1.14](05-glossary.md#114-usage_state);
-  [known gap G2](07-open-questions.md#known-gaps)).
+- **One usage pool per runtime** (confirmed 2026-12-19, gap closing batch 1,
+  G2): the subscription pool is windowed (5 h / 7 d), the local Qwen pool is
+  availability; a subscription `stop` does not stop local jobs
+  ([§1.14](05-glossary.md#114-usage_state)).
 
 ## Resilience
 
@@ -53,6 +59,14 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   error and resumes automatically (confirmed 2026-12-19, [§1.14](05-glossary.md#114-usage_state)).
 - Resilience constrains every state-store option
   ([D-f1](decisions/D-f1-state-store.md)).
+- **Postgres runs on the user's NAS or existing server; the core VM is
+  stateless** (confirmed 2026-12-19, gap closing batch 5, G16), and durability
+  rests on **that server's existing backups** (confirmed, batch 6). Verification
+  item (**judgment**, J64): a snapshot of a running Postgres is crash-consistent
+  only if it is atomic (ZFS or btrfs); otherwise a nightly `pg_dump` is needed.
+  The skeleton setup checks which applies. While the database server is down,
+  the core cannot tick; it resumes through boot reconciliation when the server
+  returns, with no human step on the core's side (**judgment**, J64).
 - **Crash consistency between the core, the host daemon and GitHub is proven
   by fault-injection tests** (for example `kill -9` at each step of dispatch and
   merge), not argued (**judgment**, J50, from the Fable risk ranking of
@@ -71,15 +85,18 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   on is recorded as an event before it is used — GitHub state, usage samples and
   limit errors, host registrations and resource samples, job results, user
   events, and the tick's clock reading. Nothing is read live inside a decision.
-  The shadow-mode diff of build step 4 ([04-strategy.md](04-strategy.md#steps))
-  is the same idea applied to the experiment.
+  The core's own regression and replay tests validate it before the puddle
+  cutover ([04-strategy.md](04-strategy.md#steps), step 4; confirmed 2026-12-19,
+  gap closing batch 5). History: until that batch, build step 4 was a
+  shadow-mode diff against the experiment, the same idea applied to the
+  orchestrator; it was dropped (G32).
 
 ## Separate builder and pinned versions
 
 - The user builds the walking skeleton and the cut-down MWE with interactive
   agent sessions in this repo, outside the puddle factory; the MWE then runs as
   the factory-factory and builds the rest; the puddle factory is untouched
-  until shadow mode and cutover (confirmed 2026-12-19, rounds 8 and 11;
+  until the import of its open state and the cutover (confirmed 2026-12-19, rounds 8 and 11;
   [04-strategy.md](04-strategy.md#build-order)).
 - A factory never runs the code it changes: the factory-factory runs a pinned
   released version and new versions reach the puddle factory only through the
@@ -113,3 +130,16 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 - Structural axes (flows, state machines) are code, changed by PR; only the axes
   that genuinely changed during the experiment are knobs
   ([principle 1](01-introduction.md#principles)).
+
+## No free code in config
+
+- **A goal names an exit check; it never contains one** (confirmed 2026-12-19,
+  gap closing batch 3, G25, after the user raised the remote-code-execution
+  risk of free command checks). Exit checks are a closed set of core predicates
+  plus `repo_check(name)`, which runs a script committed under `checks/` in the
+  target repo through a normal PR with CI, on a work host in a throwaway develop
+  worktree with no secrets, **never on the core** ([§1.19](05-glossary.md#119-goal)).
+- **Autonomous outward posts go only to repos configured as own** (confirmed
+  2026-12-19, batch 4, G28): the core refuses an automatic issue or post on any
+  other repo; an upstream filing waits for the user's approval in the upstream
+  tab ([§1.6](05-glossary.md#16-knobs), [§1.8](05-glossary.md#18-reversibility)).

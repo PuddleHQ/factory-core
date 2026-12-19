@@ -13,8 +13,10 @@ pass was completed 2026-12-19 (round 4): every item below carries its final
 status, and the change is applied inline next to the decision. Citations are at
 workspace HEAD `27b7887b1` unless a commit is named. Items still `judgment` are
 reversible and apply as defaults ([below](#reversible-judgments-applied-as-defaults)),
-except those marked as a proposal not applied (J44, J52) or withdrawn/superseded
-(J21, J27).
+except the remaining MWE cuts of J52 (a proposal, not applied) and those
+withdrawn or superseded (J16, J21, J27, J49). The gap closing of 2026-12-19
+confirmed J44, overrode part of J52, superseded J16 and J49, updated J54, and
+added J55–J66 ([below](#gap-closing-2026-12-19)).
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -23,7 +25,7 @@ except those marked as a proposal not applied (J44, J52) or withdrawn/superseded
 | J3 | The surviving knobs | [§1.6](05-glossary.md#16-knobs), [§1.3](05-glossary.md#13-host_tags) | mixed: `stop`, `usage`, `release_go` allow-list `confirmed`; `release_go` boundary `verified`; `cap` removal, `desktop_load_pct` → host property, `focus` = `judgment` | Knobs now `stop`, `usage`, `focus` (an eligibility filter, J18), `release_go`; `cap` removed (measured reservations instead); load ceiling is an optional per-host registration property | User moved the cap 8 times then asked for load-based only (`PuddleDarkFactory/05-steering`, `feedback_no_hard_worker_cap.md` 2026-11-16) |
 | J4 | Generator default set, firing rule, P3 default | [§1.17](05-glossary.md#117-generator) | `confirmed` 2026-12-19 (round 4) for the set; firing rule + P3 `judgment` (flow 11) | Default enabled: planner, quality review, security review, e2e growth. Follow-ups are **not** a generator: a structured `follow_ups` field in the typed result | Harvest ran 29× (`work/README.md:77`, T-3316); quality review 7 runs then faded (`quality-review.tsv` last 11-12); security/e2e never recurring; planner reported spec drying up (T-3634) |
 | J5 | Job-kind → tier map | [§1.10](05-glossary.md#110-model_tier) | `verified` (+ tier abstraction `confirmed` 2026-12-13) | Map kept; never-mechanical list restored to the user's full rule; harvest removed as a job kind; rotation rule verified but lapsed | `work/memory/feedback_worker_model.md` (user 2026-10-06/08); `work/README.md:268,77-79`; `fix-unattended.sh:228`; `model-runs.tsv` last row 11-12 |
-| J6 | Milestone migration at import | [§1.18](05-glossary.md#118-milestone) | `confirmed` 2026-12-19 (round 4) | Deterministic rules (markers, plan tables, decision-driven labels), then an unassigned list for bulk assignment; unassigned tasks not launched | `cockpit/roadmap.py` (T-1697); D-48, D-345, D-398/D-416; ties to shadow-mode cutover |
+| J6 | Milestone migration at import | [§1.18](05-glossary.md#118-milestone) | `confirmed` 2026-12-19 (round 4) | Deterministic rules (markers, plan tables, decision-driven labels), then an unassigned list for bulk assignment; unassigned tasks not launched | `cockpit/roadmap.py` (T-1697); D-48, D-345, D-398/D-416; ties to the import before the cutover (shadow mode dropped 2026-12-19, G32) |
 | J7 | Thresholds outside round 1's confirmed list | [§1.1](05-glossary.md#11-taskstate), [§1.2](05-glossary.md#12-launch_queue), [§1.3](05-glossary.md#13-host_tags), [§1.7](05-glossary.md#17-decisionhold), [§1.11](05-glossary.md#111-turn_budget), [§1.14](05-glossary.md#114-usage_state) | `verified` values; `judgment` for ANSWER_STALE_MIN severity and engine-side turn counting | All are defaults to re-measure on the core's runtime/hosts. STALE_BRIEF_H alert-only (confirmed 12-13) reverses the experiment's FAIL → relaunch. Back-pressure renamed to one knob, OPEN_PR_BACKPRESSURE | STALE_BRIEF_H 3 h `health.sh:71` (T-259), `:707`; LIVE_STAMP_H 6 h / BRIEF_COMMIT_MIN 60 `find-dead.sh:7,9` (T-901); RELAUNCH_MAX 2 + D-150; IDLE_REASON_STALE_H 2 h `health.sh:1446` (T-3316); ANSWER_STALE_MIN 60 `health.sh:991-1008` (T-1586); back-pressure `fill-to-cap.py:100-103,660-665`; BURN_HALF/PACE_SLOW_ROWS `:104-122`; TURN_BUDGET 75 D-180; TURN_CEILING 150 `work/README.md:266` |
 | J8 | The `user` class | [§1.3](05-glossary.md#13-host_tags), [flow 1 refusal 20](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `verified` + `confirmed` (hands-off permanent, 2026-12-19) | Removed; refusal 20 removed; "user wants the Windows host" = scoped STOP | ~15 rows, nearly all October, ended dropped / superseded by CI / done as "formality, settled by CI" (T-1825) |
 | J9 | Red develop does not hold builds | [§1.3](05-glossary.md#13-host_tags) | `verified` (user 2026-11-25) | Kept | `fill-to-cap.py:124-126`, `9a5bce59a` |
@@ -33,14 +35,14 @@ except those marked as a proposal not applied (J44, J52) or withdrawn/superseded
 | J13 | Flow 1 refusal rules | [flow 1 §8](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic), [§1.15](05-glossary.md#115-brief) | `verified` where a trap / T-id is cited; the rest `judgment`; BRIEF_MAX_LINES as a hard refusal → `judgment`, default changed to a warning | Each refusal labelled inline; refusals 25 (`blocked` without a typed reason) and 26 (unassigned launch) added; round 5: refusal 13 removed (J18), 27 (pause without a reason) added (J22) | README "about 40 lines", never enforced; brief-check prompt "under ~200 lines" (`work/README.md:808`) |
 | J14 | Creation-ladder priority details | [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | ladder order `verified`; per-source priorities `judgment` — default applied | Harvest step replaced by follow-ups from typed results | `work/README.md:74-82` |
 | J15 | Reversibility's three-value scale | [§1.8](05-glossary.md#18-reversibility) | `verified`; rollback-command requirement `judgment` | Kept; irreversible list corrected (new repos out, paid resources in, credentials = judgment) | `work/README.md:88`; `work/memory/feedback_decision_steering.md` (user 2026-10-07); credentials rule `work/README.md:185-190` |
-| J16 | STALE_BLOCKED_H threshold (new, round 4) | [§1.1](05-glossary.md#11-taskstate) | `judgment` — default applied | 72 h, a threshold config; the check itself is confirmed | No precedent: the experiment had 33 zombie `blocked` rows at HEAD |
+| J16 | STALE_BLOCKED_H threshold (new, round 4) | [§1.1](05-glossary.md#11-taskstate) | **superseded** 2026-12-19 (gap closing batch 7) | Was 72 h for every reason; now per reason, confirmed: `relaunch-cap` 24 h, `not-reproducible` 14 d, `redesign` exempt while its decision is open | No precedent: the experiment had 33 zombie `blocked` rows at HEAD |
 | J17 | Decision deferral without a `parked` decision state (new, round 4) | [§1.7](05-glossary.md#17-decisionhold) | `judgment` — default applied; settled with flow 2 | `open → held` (user event naming the trigger task) replaces `open → parked` | `decisions.md` had a `## Parked` section; J1 removed the row state |
 | J18 | `focus` meaning (new, round 5) | [§1.6](05-glossary.md#16-knobs), [§1.2](05-glossary.md#12-launch_queue), [flow 1 refusal 13](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `judgment` — default applied | An eligibility filter only: rows in a focused-away area stay `queued`, ineligible, binding reason `focus`; new rows there are accepted; no queued → paused by focus; refusal 13 removed | The experiment's order 13 refused new rows in a paused area |
 | J19 | Generator filler band (new, round 5) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | `judgment` — default applied | Generator-origin rows sort after every other eligible row, ordered among themselves by milestone band, priority, started goals, overlap, age, id. Narrowed in round 8b: outranking rows (J37) and the planner's rows (J40) are not filler | Carries out the confirmed (2026-12-19) intent that generated work never pre-empts real work |
 | J20 | Held decision whose trigger row is dropped (new, round 5) | [§1.7](05-glossary.md#17-decisionhold) | `judgment` — default applied; settled with flow 2 | Returns to `open` | No precedent |
 | J21 | DEFAULT_AFTER_H (new, round 5) | [§1.7](05-glossary.md#17-decisionhold), [§1.8](05-glossary.md#18-reversibility) | **withdrawn** 2026-12-19 (round 8) | Withdrawn: a reversible decision defaults **straight away** (confirmed, round 8: "The proposed default for tasks that are somewhat easy to undo should just be implemented straight away, no waiting 24 hours"). J21 had contradicted §1.8, where the default applied with no wait. The decay it ignored is handled by the decay guard (J41, G27) | Experiment answers in its UI: median ~7 h; all answers: median ~27 h (`PuddleDarkFactory/05-steering/decisions-and-steering.md`) |
 | J22 | User pause and resume (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), refusal 27 | `judgment` — default applied | A user pause carries a free-text reason (refused without one); a user `resume` event moves paused → queued | No precedent in the core's UI |
-| J23 | `redesign` blocked reason (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder) | `judgment` — default applied (the escalation itself `confirmed` 2026-12-13, Q4) | A fixer-ladder escalation holds the row `blocked`/`redesign`; exit = the decision's answer or default → follow-ups, original `done` with `finished_by`; stale-blocked does not fire while the decision is `open`/`held` | Trigger still open (G14) |
+| J23 | `redesign` blocked reason (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder) | `judgment` — default applied (the escalation itself `confirmed` 2026-12-13, Q4) | A fixer-ladder escalation holds the row `blocked`/`redesign`; exit = the decision's answer or default → follow-ups, original `done` with `finished_by`; stale-blocked does not fire while the decision is `open`/`held` | Trigger confirmed 2026-12-19 (G14): investigator verdict `needs-redesign`, or 2 investigator cycles with no merge |
 | J24 | Last ordering key: task id ascending (new, round 5) | [§1.2](05-glossary.md#12-launch_queue) | `judgment` — default applied | Kept as the final key so the order is total | `fill-to-cap.py:508` sorts by (priority, table order) only |
 | J25 | `late_red_of` link (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules) | `judgment` — default applied | A late-red row links its merged PR through `late_red_of`, not `prs`, so `waiting-on-pr` does not hold it | The experiment used a `late red #<pr>` text marker |
 | J26 | Goal states and the close trigger (new, round 7) | [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (the close rule itself `confirmed` 2026-12-19, round 7) | States `open` / `closing` (exit check running) / `closed`; `closing` is entered when the goal has ≥ 1 task and every linked task is `done` or `dropped` with at least one `done`; round 7b added `closing → open` (failed check, re-plan) and `closed → open` (failed regression fix), both confirmed; no state before `open` (G22 resolved) | Phases sat at "built, exit check pending" for weeks (`phases.md:3`; v0.1 checklist 10/26 gates on 12-03) |
@@ -61,15 +63,28 @@ except those marked as a proposal not applied (J44, J52) or withdrawn/superseded
 | J41 | Decay guard's built-on count (new, round 8b) | [§1.8](05-glossary.md#18-reversibility) | `judgment` — default applied (the guard `confirmed` 2026-12-19, round 8b) | Built on = `done` rows whose `needs` names the decision plus their `done` dependents through `deps`, each counted once; a user review (keep or reverse) clears the flag | — |
 | J42 | Regression fix row mechanics (new, round 7b) | [§1.19](05-glossary.md#119-goal), [§1.5](05-glossary.md#15-priority), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the fix row, the goal staying closed and the reopen-on-failed-fix rule `confirmed`, round 7b) | Linked through `regression_of`, not `goal` (no milestone; J32 not tripped); P0 if develop is red, else P1; at `done` the exit check re-runs; "fix fails" = that re-run fails or the fix row is dropped | Same pattern as `late_red_of` (J25) |
 | J43 | Re-plan mechanics (new, round 7b) | [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (re-plan `confirmed`, round 7b) | `closing → open`; a planner job for the goal with the check's output; if it proposes no task, a redesign decision — never a hard stop | Q4 (2026-12-13) |
-| J44 | Spec-id deletion (new, round 8) | [§1.19](05-glossary.md#119-goal), [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) | `judgment` — **proposal, not applied** (G31) | The lander's pre-check refuses a product PR that deletes a spec id a goal cites; the spec marks it `(withdrawn: …)` instead | `(withdrawn: …)` never used; dropped ids were deleted (workspace `cf1f06efc`) |
+| J44 | Spec-id deletion (new, round 8) | [§1.19](05-glossary.md#119-goal), [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) | **`confirmed`** 2026-12-19 (gap closing batch 4, G31); applied | The lander's pre-check refuses a product PR that deletes a spec id a goal cites; the spec marks it `(withdrawn: …)` instead | `(withdrawn: …)` never used; dropped ids were deleted (workspace `cf1f06efc`) |
 | J45 | Release-path mechanics (new, round 8d) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path) | `judgment` — default applied | A version switch happens at a tick boundary through boot reconciliation; no version writes an event or schema the previous pinned version cannot read, so rollback stays one step | — |
 | J46 | Damped pacing per instance (new, round 8d) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path), [§1.14](05-glossary.md#114-usage_state) | `judgment` — default applied (account-level pacing and the accepted risk `confirmed`, round 8d) | Each instance paces conservatively and damps its reaction to the shared account numbers | Named as the mitigation in round 8d |
 | J47 | Every input recorded as an event before use (new, round 8d) | [02-constraints.md](02-constraints.md#replayable-core) | `judgment` — default applied (the pure-function constraint `confirmed`, round 8d) | GitHub state, usage, host samples, job results, user events and the tick's clock are recorded first; nothing is read live inside a decision | Follows from the constraint |
-| J49 (superseded 2026-12-19 by Svelte) | MWE decision page server-rendered from the Rust core (new, round 11) | [02-constraints.md](02-constraints.md#implementation-language), [06-building-blocks.md — Web UI](06-building-blocks.md#web-ui) | `judgment` — default applied, a proposal for the user (Rust `confirmed` 2026-12-19, round 11) | The MWE's minimal decision page is HTML rendered by the core; no second UI language | Keeps the MWE to one language; flow 10 is drafted later by the self-hosting factory |
+| J49 | MWE decision page server-rendered from the Rust core (new, round 11) | [02-constraints.md](02-constraints.md#implementation-language), [06-building-blocks.md — Web UI](06-building-blocks.md#web-ui) | **superseded** 2026-12-19: Svelte (confirmed, the user's note), delivered as a SvelteKit static SPA served by the Rust core (confirmed, gap closing batch 6, G37) | The MWE's minimal decision page is HTML rendered by the core; no second UI language | Keeps the MWE to one language; flow 10 is drafted later by the self-hosting factory |
 | J50 | Crash consistency proven by fault-injection tests (new, round 10) | [02-constraints.md — Resilience](02-constraints.md#resilience) | `judgment` — default applied | `kill -9` and similar faults injected at each step of dispatch and merge across core, daemon and GitHub; the skeleton's `kill -9` measure is the first test | Fable risk ranking 2026-12-19, risk 2 ([04-strategy.md](04-strategy.md#complexity-and-risks)) |
 | J51 | A run without a valid typed result is a failed run (new, round 10) | [D-rt](decisions/D-rt-agent-runtime.md#research-round-10-2026-12-19), G7 | `judgment` — default applied (the Qwen failure mode `verified`) | Both runtimes: no `structured_output` (`claude -p`) or no valid `submit_result` call (OpenCode) → the run failed; no partial result is applied | llama.cpp tool-call parsing failures with Qwen (round 10 research) |
-| J52 | MWE cuts (new, round 10) | [04-strategy.md — Steps](04-strategy.md#steps) | `judgment` (Fable, 2026-12-19) — **proposal, not applied**; confirm when the MWE is scoped | Fixed concurrency instead of reservations; no job adoption (kill and relaunch fresh); goals typed in, not ingested; daemon on the core host at first; a single fixer round | Fable complexity judgment, round 10 |
+| J52 | MWE cuts (new, round 10) | [04-strategy.md — Steps](04-strategy.md#steps) | partly **overridden** 2026-12-19 (gap closing); the rest `judgment` (Fable) — **proposal, not applied**; confirm when the MWE is scoped | Fixed concurrency: **overridden** — the reservation ledger is built into the MWE (confirmed, batch 1, G3). No job adoption: **replaced** — re-attach is in the protocol and the MWE kills and relaunches (confirmed, batch 7). Still proposed: goals typed in, not ingested; daemon on the core host at first; a single fixer round | Fable complexity judgment, round 10 |
 | J53 | "Implementation after the flows are drawn" applies per build step (new, round 11) | [04-strategy.md — Which flows](04-strategy.md#which-flows-are-drawn-with-the-user) | `confirmed` 2026-12-19 (round 12) | A step's code starts once the user-drawn flows it needs are drawn and reviewed; flows 3, 7, 9, 10 (drafted by the factory) do not block steps 1–2 | Reconciles the 2026-12-13 rule with the confirmed build order and design split |
+| J54 | Driver usage (new, round 13) | [06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator) | `judgment` — default applied; **updated** 2026-12-19 | The driver's usage counts as the user's own, inside the reserve (now `confirmed`, gap closing batch 6, G36); still judgment: it defers heavy work while the subscription pool is in `stop` | The core cannot pace an outside session |
+| J55 | Stale usage feed (new, gap closing) | [§1.14](05-glossary.md#114-usage_state) | `judgment` — default applied | While the feed is `stale`, pace on the last sample for up to 30 min, then admit P0 only | The 12-12 feed lagged ~6 h behind the real limit (§1.14); G30's draft text |
+| J56 | Reservation-ledger shape (new, gap closing) | [§1.3](05-glossary.md#13-host_tags), [flow 1 §4.6](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder) | `judgment` — default applied (the lease ledger tied to the task and built into the MWE `confirmed`, batch 1, G3) | Reservation keyed (task, attempt); expected size shown from creation with the binding wait; peaks on the attempt; charged at dispatch in the job's transaction; released on end, kill confirmation or lease expiry; task class = (job kind, area, sorted tags); p90 of the last 20 peaks after 5 samples, else a per-kind default (worker 4 cores / 8 GB / 20 GB); `exclusive_host` flag; host `max_jobs` property; load ceiling kept as a capacity factor; smaller rows may pass; an unfittable row → alert; **P0 not exempt** | `sandbox-disk-gate.sh` precedent (TTL, flock, 3 GB/row); the 12-17/18 overload wave was a fixer loop (`06-turning-points.md` §3, 18) |
+| J57 | Daemon protocol details (new, gap closing) | [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon) | `judgment` — default applied (transport, enrolment, registration, claim, MCP, re-attach and the 10 min host loss `confirmed`, batch 2, G17) | `core host add` mints a token stored as a hash; `boot_id`, session epoch, 10 s heartbeat, 30 s lease; `suspect` after the lease; HOST_LOST_MIN counts only while the core is up; the head-sha fence against zombie pushes | Draft G17 sketch; each item a fault-injection case (J50) |
+| J58 | Result and exit handling details (new, gap closing) | [§1.11](05-glossary.md#111-turn_budget), [flow 1 §5](flows/flow-01-task-lifecycle.md#5-relaunch-not-resume) | `judgment` — default applied (the in-run repair, bounded resume and `invalid-result` death `confirmed`, batch 2, G7) | RESULT_RESUME_MAX_TOKENS default 100k; the hint as `last_failure {kind, schema_errors}`; the raw tail (≤ 64 KB) kept for the investigator, which may classify a parse failure as infrastructure; until the skeleton captures the usage-stop shape (G33), an unrecognised exit counts as an infrastructure death | Resumed sessions reached 480k and 640k tokens (T-757, T-860) |
+| J59 | Comparison-mode bundle (new, gap closing) | [§1.10](05-glossary.md#110-model_tier) | `judgment` — default applied (double block → investigator `confirmed`, batch 7, G19) | Red CI or invalid result loses without a judge; blind judge one tier above the higher runner; rubric: correctness, scope, tests, brief; runs only while the subscription pool is `ok`; the pair admitted as a unit, neither PR armed until the pick | The user picked the option naming only the double-block path |
+| J60 | Upstream scope (new, gap closing) | [06-building-blocks.md — Upstream](06-building-blocks.md#upstream--dependency-fork-tracking) | `judgment` — default applied (the tab, per-filing approval and free fork patches `confirmed`, batches 4–5, G13) | Not in the skeleton or the MWE; the factory-factory drafts the upstream flow and fork-tracking design in step 3, reviewed by the user before it applies | Round 10 split |
+| J61 | Factory-feedback mechanics (new, gap closing) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path) | `judgment` — default applied (issues on factory-core, the issue bar and the own-repos boundary `confirmed`, batches 4–5, G28) | Label `factory-feedback`; the generator dispatches an `ingest` job per new or updated issue; daily cap default 3 | No precedent |
+| J62 | Release-workflow mechanics (new, gap closing) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path) | `judgment` — default applied (GitHub Actions builds and the environment gate `confirmed`) | The factory-factory creates the tag and release; it deploys itself from the workflow's artifact; the puddle deploy is a job in the same workflow gated on the environment | Draft G28 text |
+| J63 | Exit-check execution details (new, gap closing) | [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (the predicate set, `repo_check` and the agent check's evidence rule `confirmed`, batch 3, G25) | Predicates run as core actions (lookups); a `repo_check` passes on exit 0, its output kept as an event attachment | — |
+| J64 | Postgres verification and layout (new, gap closing) | [D-f1](decisions/D-f1-state-store.md), [02-constraints.md — Resilience](02-constraints.md#resilience) | `judgment` — default applied (NAS placement and existing backups `confirmed`, batches 5–6, G16) | Atomic snapshot (ZFS/btrfs) or else a nightly `pg_dump`, checked at skeleton setup; separate databases and roles per instance; while the server is down the core waits and resumes through boot reconciliation | A non-atomic snapshot of a running Postgres is not crash-consistent |
+| J65 | Driver bounds values (new, gap closing) | [06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator) | `judgment` — default applied (the bounds table, user-only knobs, own token and event classes `confirmed`, batch 6, G36) | `goal_wip` 1–unlimited, `small_task_min` 10–60 min, `decay_flag_n` 3–15, each STALE_BLOCKED_H value 24 h–14 d; `unstick` = a manual state change, kill or relaunch | Draft G36 table |
+| J66 | Do-surface mapping rows (new, gap closing) | [03-context.md — LLM surface](03-context.md#the-orchestrators-llm-surface-mapped) | `judgment` — default applied for the rows labelled so (the closure `confirmed`, G10; source rows `verified`, core-loop §6) | Probe timeouts → `unknown`; remedy routing; daemon-side cleanup and reaping; doc edits as carried worker tasks; decision ordering as an action | `PuddleDarkFactory/03-machinery/core-loop.md` §6 |
 | J48 | Ingest-flow checks (new, round 8b) | [§1.19](05-glossary.md#119-goal), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the ingest flow and the never-propose rule `confirmed`, rounds 7b and 8b) | "Clear" is a field of the job's typed result; the core refuses a proposed goal covered by a user-paused row or a `held` decision | `parked` no longer exists (J1); the user's "paused or parked" is read as user-paused rows and held decisions |
 
 ### Reversible judgments applied as defaults
@@ -89,7 +104,6 @@ section.
 - **J13** — refusals without a cited precedent; BRIEF_MAX_LINES is a warning.
 - **J14** — the priority each row source assigns.
 - **J15** — a defaulted decision must record a rollback command; "credentials" on the irreversible list.
-- **J16** — STALE_BLOCKED_H = 72 h.
 - **J17** — a deferred decision goes `held` with exactly one trigger task.
 - **J18** — `focus` is an eligibility filter only; new rows in a focused-away area are accepted (the experiment's order 13 refused them).
 - **J19** — generator-origin rows sort last, in a filler band after every other eligible row (except J37, J40).
@@ -119,18 +133,32 @@ section.
 - **J46** — conservative, damped usage pacing per core instance.
 - **J47** — every input is recorded as an event before the core uses it.
 - **J48** — "clear" is a typed-result field; the core refuses a proposed goal covered by a user-paused row or a held decision.
-- **J49** — the MWE's minimal decision page is server-rendered from the Rust core (proposal for the user).
 - **J50** — crash consistency is proven by fault-injection tests.
 - **J51** — a run without a valid typed result is a failed run, on both runtimes.
-- **J53** — the "flows before code" rule applies per build step.
-- **J54** — the driver defers heavy work while the core's usage state is `stop` ([06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
+- **J54** — the driver defers heavy work while the subscription pool is in `stop`; its usage counts as the user's own (confirmed, G36) ([06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
+- **J55** — a stale usage feed: pace on the last sample for up to 30 min, then P0 only.
+- **J56** — the reservation ledger's shape: (task, attempt) key, class = (kind, area, tags), p90 of 20 peaks after 5 samples, per-kind defaults, `exclusive_host`, `max_jobs`, P0 not exempt.
+- **J57** — the daemon protocol's details: hashed enrolment token, `boot_id`, 10 s heartbeat, 30 s lease, `suspect`, the head-sha fence.
+- **J58** — RESULT_RESUME_MAX_TOKENS 100k; `last_failure` hint; raw tail kept; an unrecognised exit is infrastructure until G33's shape is known.
+- **J59** — comparison mode: pre-filter, blind judge one tier up, rubric, subscription pool `ok` only, pair admitted as a unit.
+- **J60** — upstream flow and fork-tracking design drafted by the factory-factory in step 3, not in the skeleton or MWE.
+- **J61** — feedback issues labelled `factory-feedback`, one `ingest` job per issue, at most 3 a day.
+- **J62** — the factory-factory tags and releases, deploys itself from the workflow artifact; the puddle deploy is a gated job in the same workflow.
+- **J63** — predicates run as core lookups; `repo_check` passes on exit 0, output kept.
+- **J64** — Postgres: atomic snapshot or nightly `pg_dump`, checked at skeleton setup; separate databases and roles per instance; the core waits while the server is down.
+- **J65** — driver bounds: `goal_wip` 1–∞, `small_task_min` 10–60 min, `decay_flag_n` 3–15, STALE_BLOCKED_H 24 h–14 d.
+- **J66** — the do-surface mapping rows labelled judgment in [03-context.md](03-context.md#the-orchestrators-llm-surface-mapped).
 
 Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
-round 8: reversible decisions default straight away) and **J27** (superseded,
-round 7b: the planner re-plans a failed goal). **J44** (refuse deleting a cited
-spec id) is a proposal and is **not** applied: it waits for the user (G31).
-**J52** (the MWE cuts) is a proposal and is **not** applied: it is confirmed
-with the user when the MWE is scoped.
+round 8: reversible decisions default straight away), **J27** (superseded,
+round 7b: the planner re-plans a failed goal), **J16** (superseded 2026-12-19:
+STALE_BLOCKED_H per reason, confirmed) and **J49** (superseded 2026-12-19: the
+SvelteKit static SPA, confirmed). **J44** is now confirmed (G31) and **J53**
+confirmed (round 12), so neither is listed above. **J52** (the remaining MWE
+cuts: goals typed in, daemon on the core host first, a single fixer round) is a
+proposal and is **not** applied: it is confirmed with the user when the MWE is
+scoped. Its fixed-concurrency cut was overridden and its no-adoption cut
+replaced by confirmed decisions (gap closing batches 1 and 7).
 
 ## Open forks
 
@@ -138,213 +166,158 @@ with the user when the MWE is scoped.
 |---|---|---|
 | [D-f1](decisions/D-f1-state-store.md) | State store | Decided 2026-12-19 — Postgres |
 | [D-f2](decisions/D-f2-action-layer.md) | Action layer | Decided 2026-12-19 — reimplement everything |
-| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Partly decided 2026-12-19 — v1 includes `claude -p`; local Qwen via OpenCode on the Windows desktop (G18); jobs via host agent daemons; round-10 contract research recorded |
+| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Decided for v1, 2026-12-19 — `claude -p` and local Qwen via OpenCode on the Windows desktop; jobs via host agent daemons over a gRPC stream; one usage pool per runtime; result repair with one bounded resume (gap closing: G2, G7, G12, G17, G18) |
 
 [D-seat](decisions/D-seat.md): subscription kept as an accepted risk (confirmed 2026-12-19, round 10). Resolved: [D-tier](decisions/D-tier-resolved.md).
 
 ## Known gaps
 
-Open items, recorded and not resolved here (`PuddleDarkFactory/07-validation-2026-12-19.md`):
+**All gaps G1–G37 are resolved as of 2026-12-19** (gap closing, batches 1–7,
+`STATUS.md`; history [below](#gap-closing-2026-12-19)). None is left open; the
+remaining unconfirmed parts are reversible judgments (J52, J54–J66) that apply
+as defaults. The list keeps every number and states, in one line, how it was
+resolved. G4 and G8 were resolved in round 3, G15 in round 4, and the proposed
+G34 was merged into G7. Source of G1–G12: `PuddleDarkFactory/07-validation-2026-12-19.md`.
 
-Numbers G1–G12 are kept from the pre-split list; G4 and G8 and half of G5 were
-resolved in round 3 ([below](#round-3-answers-2026-12-19)); G13–G15 are added from
-the round-3 answers and `STATUS.md`; G15 was closed in round 4
-([below](#round-4-answers-2026-12-19)); G20–G25 come from the round-7 goal answers
-([below](#round-7-answers-goals-2026-12-19)); G26–G30 were opened in rounds 8–8c
-and mostly closed in rounds 8b–8d, and G31 comes from the round-8 spec evidence
-([below](#rounds-7b-to-8d-answers-2026-12-19)); G32 and G33 come from rounds 10
-and 11 ([below](#rounds-10-and-11-answers-2026-12-19)); the proposed G34
-(malformed or absent typed result) was the same gap as G7 and is merged into
-it. Closed gaps keep their numbers.
-
-- **G1.** **Reserve share size** for the user's interactive use and P0 fixers ([§1.14](05-glossary.md#114-usage_state)),
-   and how the reserve relates to the `stop` line.
-   Its form is settled — a fixed % per window knob (confirmed 2026-12-19, [§1.14](05-glossary.md#114-usage_state));
-   its **value** is open.
-- **G2.** **Per-runtime usage budgets.** The 5 h / 7 d windows are Anthropic-subscription
-   specific; how other runtimes are paced is open ([D-rt](decisions/D-rt-agent-runtime.md)).
-- **G3.** **Host reservation mechanics** — expiry, accounting, waiting, task-class
-   definition, exclusivity via tags ([§1.3](05-glossary.md#13-host_tags); the user: "needs a good hard look").
-- **G5.** **Class-scoped usage exemptions** (e.g. which classes may
-   spend past the pacing line). The time-boxed STOP half of this gap is resolved:
-   STOP forms are hard and scoped (confirmed 2026-12-19, [§1.6](05-glossary.md#16-knobs) `stop`).
-- **G6.** **`light_ci` toggle** — the experiment's light-CI mode changed several gates at
-   once (host load, red develop); whether it is one knob or several is open.
-- **G7.** **Malformed or absent typed-result handling, both runtimes** — what
-   the core does with a job result that fails its schema or never arrives
-   (round 10 merged the proposed G34 here). Settled as judgment (J51): a run
-   without a valid typed result is a failed run. The evidence (verified, round
-   10): `claude -p --json-schema` returns `structured_output`; OpenCode returns
-   it through an MCP `submit_result` tool, and the local Qwen has known
-   tool-call parsing failures in llama.cpp. **Open:** whether a failed run
-   counts toward RELAUNCH_MAX like a death, whether a retry gets a repair hint,
-   and whether a schema-invalid result is kept for the investigator
-   ([D-rt](decisions/D-rt-agent-runtime.md#research-round-10-2026-12-19)).
-- **G9.** **GitHub is the source of truth for merges.** The trail missed 16 % of merges
-   overall and ~74 % after 12-16 (1,590 merged on develop vs 1,342 logged;
-   validation §C); the core reconciles merges from GitHub, not from its own log.
-- **G10.** **The orchestrator's LLM `do:` surface** (`core-loop.md` §6, now corrected:
-    health-FAIL interpretation, row creation from README 4b sources, late-red rows,
-    harvest/planner refill (harvest → typed-result follow-ups, round 4), folding decision answers, free-text steers, reconciling
-    finished workers, STOP lifting, state commit/push, reapers, Dependabot
-    backstop) — each item must map to a core `action` or a job kind ([§1.13](05-glossary.md#113-dispatch)).
-- **G11.** **Multi-writer git state must not recur.** The experiment's "single writer"
-    was not true at the git level: workers pushed briefs, the orchestrator pushed
-    state, and plain push became always-rejected → `push-state.sh` (T-3596,
-    12-17) (validation §A.9).
-- **G12.** **Relaunch-cap backoff schedule** — the investigator's backoff schedule
-    (`next_attempt_at`, [§1.2](05-glossary.md#12-launch_queue)) is open. Narrowed in round 5: the original
-    row's end state after a task-caused escalation is settled — it closes `done`
-    with `finished_by` the follow-up, its brief handed over (verified precedent:
-    "finished by T-x", e.g. T-1432→T-1794, T-1522→T-1790; ~21 % of ever-blocked
-    rows; [§1.1](05-glossary.md#11-taskstate)).
-- **G13.** **Upstream autonomy** — whether filing upstream issues/PRs is
-   autonomous is not yet settled. The upstream / dependency-fork tracking
-   subsystem is confirmed (2026-12-19) but not designed
-   ([06-building-blocks.md](06-building-blocks.md#upstream--dependency-fork-tracking-not-designed)).
-- **G14.** **Fixer-ladder escalation trigger** — what triggers the escalation to a
-   redesign decision (e.g. investigator cycles without progress; Q4,
-   [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
-- ~~**G15.** **Q3 historical check**~~ — **done 2026-12-19** (round 4). Of 123
-   ever-blocked rows: ~65 % were dependency/decision waits resumed in place; ~21 %
-   were worker deaths finished by a new follow-up row (original closed `done`,
-   never dropped); 2 hit the relaunch cap (T-2632, T-3620); 33 are still
-   `blocked` at HEAD `27b7887b1` as zombies; no script ever unblocked a row
-   (`find-dead.sh:138`). Outcome: `blocked` = typed holds with exits, not
-   "drop and recreate as universal recovery" ([§1.1](05-glossary.md#11-taskstate)).
-- **G16.** **Postgres placement and durability.** Whether Postgres runs on the core
-   VM or as a managed instance, and how backups / PITR work; the core must still
-   survive power loss with no human step ([principle 4](01-introduction.md#principles); [D-f1](decisions/D-f1-state-store.md)).
-- **G17.** **Host agent daemon protocol**: registration, auth, job pull, stream
-   format, re-attach after a core restart, and how a desktop host going offline
-   is handled ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
-   The walking skeleton needs it (build step 1,
-   [04-strategy.md](04-strategy.md#steps)).
-- **G18.** **Local-model runtime mechanics.** Harness = OpenCode (confirmed
-   2026-12-19); the server is user-started only. Open: how the daemon detects
-   availability (e.g. `/health` probe → capability present/absent), how a sudden drop is
-   detected (confirmed handling: infrastructure death, not counted, fresh relaunch
-   on any runner of the same tier with worktree state in the brief),
-   how the single slot is reserved, and how its budget is counted (no
-   subscription windows) ([D-rt](decisions/D-rt-agent-runtime.md)). Round 10
-   (verified): OpenCode is driven through its server API (session prompt, wait,
-   message read, interrupt) and returns typed results through an MCP
-   `submit_result` tool.
-- **G19.** **Comparison mode** (user idea, confirmed concept 2026-12-19): run one
-  task on two runners at once and have a higher-tier judge compare them, so that
-  promoting a model to a tier is gated on evidence. Confirmed: the judge's pick
-  lands or the judge blocks both; comparison is opt-in per job kind + candidate
-  model with a configurable share until 5 samples per cell. Open: what follows a
-  double block, the judge's tier and rubric, cost accounting, and how the two
-  runs' footprints and reservations interact ([§1.10](05-glossary.md#110-model_tier)).
-- ~~**G20.** **Failed goal exit check**~~ — **resolved 2026-12-19** (round 7b,
-  confirmed): the goal goes back to the planner, which reads the failure and
-  proposes the missing tasks; this supersedes J27 ([§1.19](05-glossary.md#119-goal)). Mechanics
-  (no task proposed → a redesign decision) are judgment, J43.
-- **G21.** **Goals without an exit check** ([§1.19](05-glossary.md#119-goal)): whether a goal may have
-  none (and then closes when its last task finishes) is open.
-- ~~**G22.** **Approval of planner and ingested goals**~~ — **resolved
-  2026-12-19** (rounds 7b and 8b, confirmed): no approval step. Ingested input
-  follows the ingest flow (user: "if its 100% clear just do it … if its not
-  clear, research and if multiple solutions are possible make a decision"), and
-  planner-proposed goals follow the same flow; items paused by the user, or
-  waiting on held decisions, are never proposed. The user first asked what a
-  "designed" spec item is; that evidence is in [§1.19](05-glossary.md#119-goal). No state before
-  `open` is needed. Checks: judgment, J48.
-- **G23.** **Regression of a closed goal** ([§1.19](05-glossary.md#119-goal)) — **narrowed 2026-12-19**
-  (round 7b, confirmed): a regression is a P0/P1 fix task in the upkeep lane,
-  linked to the goal; the goal stays closed, and the goal and its spec ids'
-  built status reopen only if the fix fails to restore the exit check (link and
-  "fails" rule: judgment, J42). **Still open:** when a static exit check is
-  re-run on develop to detect a regression (every merge, a schedule, or only on
-  a late red), and how a goal closed by an agent check — which has no
-  deterministic re-run — is found to have regressed.
-- ~~**G24.** **Goal WIP preference in scheduling**~~ — **resolved 2026-12-19**
-  (round 7b, confirmed): within the milestone band, tasks of goals in progress
-  sort before tasks of goals not started; the `goal_wip` knob caps goals in
-  progress and defaults to unlimited until measured ([§1.2](05-glossary.md#12-launch_queue), [§1.6](05-glossary.md#16-knobs)).
-  Key placement, the meaning of *in progress* and the filter mechanism are
-  judgment (J38); the knob's measured value is open.
-- **G25.** **Exit-check mechanics** ([§1.19](05-glossary.md#119-goal), [§1.10](05-glossary.md#110-model_tier)): the agent exit check's
-  tier and rubric; the config shape of a static check and where it runs (core
-  or a host with tags).
-- ~~**G26.** **What "broken" means**~~ — **resolved 2026-12-19** apart from one
-  value (round 8 opened it: "if its broken... that has priority over new feature
-  work", but operations work is not all broken; round 8b, confirmed, defined
-  it). The **outranking set** sorts before goal work: failing signals (red
-  develop, red or conflicting PRs, flaky tests, a regressed exit check, a
-  failing health probe), security findings, and small work (a Dependabot patch
-  or minor bump, or a one-area task of a class with a measured median run time
-  under `small_task_min`; major bumps are not small). Other upkeep sorts by
-  priority with goal work ([§1.2](05-glossary.md#12-launch_queue)). **Open:** the value of
-  `small_task_min`. Consequences settled as judgment: J35–J37, J39, J40.
-- ~~**G27.** **Reversibility decays as work builds on a default**~~ — **resolved
-  2026-12-19** apart from one value (round 8 opened it; round 8b, confirmed): the
-  core counts the merged tasks built on each defaulted decision and, past
-  `decay_flag_n`, moves an unreviewed default to the top of the user's list as
-  "getting expensive to undo"; nothing pauses ([§1.8](05-glossary.md#18-reversibility)). **Open:** N.
-  Count definition: judgment, J41.
-- **G28.** **Factory-factory — what remains** ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
-  Settled (confirmed, rounds 8c/8d): a second core instance on a pinned
-  released version with its own state DB, working on the factory-core repo,
-  never running the code it changes; new versions reach running factories
-  through a release gate with regression tests and one-step rollback.
-  **Narrowed 2026-12-19** (rounds 10 and 11, confirmed): the factory-factory
-  auto-deploys its own versions with automatic rollback (this supersedes round
-  8c's user-approved upgrade step and answers who carries it out); a version
-  reaches the puddle factory only through the release gate **with the user's
-  approval**; the factory-factory takes over after the cut-down MWE
-  ([04-strategy.md](04-strategy.md#steps), step 3). **Open:** which repo and
-  which instance own release builds (the factory-factory, a CI workflow on
-  factory-core, or the user); (resolved round 12: the puddle release gate **is** the GitHub
-  release-environment approval on the factory-core repo; a version is a GitHub
-  release, confirmed 2026-12-19); the auto-rollback trigger N ticks (round 12);
-  and how the puddle factory's input reaches the factory-factory while the two
-  are "unaware of each other".
-- ~~**G29.** **Canary mechanism**~~ — **resolved 2026-12-19** apart from the later
-  tool (round 8d, confirmed: "replayable, build the diff later"). v1 = regression
-  tests, the release gate and one-step rollback; the core is a pure function of
-  recorded events ([02-constraints.md](02-constraints.md#replayable-core)) so a replay diff
-  can be added later. **Open:** the replay-diff tool itself, and — since round
-  10 made the factory-factory's own rollback automatic — the signal that
-  triggers an automatic rollback.
-- **G30.** **Usage coupling between core instances** (round 8c opened it; round
-  8d, confirmed): both instances pace on the account-wide usage and are unaware
-  of each other. **Accepted risk:** overshoot or oscillation, because both react
-  to the same numbers; mitigation is conservative, damped pacing per instance
-  (judgment, J46). **Open:** where an instance on a separate VM reads the
-  account's usage; a usage broker was offered and declined. Round 10 (verified,
-  Claude Code docs, 2026-12-19): no headless usage API is documented. (`STATUS.md` filed
-  this under G5, whose text is class-scoped usage exemptions; it is recorded
-  here instead.)
-- **G31.** **Goals citing spec ids that get deleted** ([§1.19](05-glossary.md#119-goal)). The spec's
-  `(withdrawn: …)` marker was never used; dropped ids were deleted (verified,
-  workspace `cf1f06efc`). Proposal (judgment, J44, not applied): the core
-  refuses or flags deleting an id a goal cites — the lander's pre-check rejects
-  such a product PR — and the spec must mark it `(withdrawn: …)` instead.
-- **G32.** **Shadow mode needs puddle activity to compare against** (round 11).
-  The puddle factory is not running at present (user: "Puddle development is
-  not even running right now (just a one off security review today)"). Shadow
-  mode (build step 4, [04-strategy.md](04-strategy.md#steps)) therefore needs
-  either a running puddle factory or a replay of the experiment's recorded
-  trail and git history. Which, and how the replay is fed as events, is open.
-- **G33.** **Usage-stop error shape of `claude -p`** (round 10). The exit code
-  for a usage stop is not documented, and no headless usage API is (verified
-  absent, Claude Code docs: headless, cli-reference, errors, 2026-12-19); the
-  limit message carries the reset time. The walking skeleton must capture the
-  real shape with one deliberate usage-limit hit (build step 1), and
-  [§1.14](05-glossary.md#114-usage_state)'s detection is written against it.
-- **G35.** **Driver handover criterion.** This is the measurable condition under
-  which the MWE "self-hosts reliably" and the driver steps back. Example: the MWE
-  lands its own PRs unattended for N days with no driver intervention. Neither
-  the measure nor N is set ([06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
-- **G36.** **Driver bounds.** Which knob ranges count as "within bounds"; how the
-  driver's interventions are recorded so they show up in the handover measure;
-  how the driver's own usage is paced (J54).
-- **G37.** **Svelte delivery** (Svelte confirmed 2026-12-19; it supersedes J49):
-  either plain Svelte built to static files, served by the Rust core and talking
-  to a JSON API, or SvelteKit with its own Node server; also how the UI
-  authenticates behind the user's traefik.
+- ~~**G1. Reserve value**~~ — **resolved 2026-12-19** (gap closing batch 1,
+  confirmed): 10 % below the stop on both windows; non-P0 paces to 80 %, P0 to
+  90 %, the top 10 % is the user's ([§1.14](05-glossary.md#114-usage_state)).
+- ~~**G2. Per-runtime usage budgets**~~ — **resolved 2026-12-19** (batch 1,
+  confirmed): one usage pool per runtime; the subscription is windowed, local
+  Qwen is availability; a subscription `stop` blocks only subscription jobs
+  ([§1.14](05-glossary.md#114-usage_state)).
+- ~~**G3. Host reservation mechanics**~~ — **resolved 2026-12-19** (batch 1,
+  confirmed): a lease ledger integrated with the task that spawns the run, built
+  into the MWE (overrides J52's cut); the shape is judgment, J56
+  ([§1.3](05-glossary.md#13-host_tags)).
+- ~~**G5. Class-scoped usage exemptions**~~ — **resolved 2026-12-19** (closed by
+  round 3, confirmed): only P0 uses the reserve; no exemption knob. The STOP half
+  was resolved in round 3 ([§1.6](05-glossary.md#16-knobs) `stop`).
+- ~~**G6. `light_ci` toggle**~~ — **resolved 2026-12-19** (batch 7, confirmed):
+  light CI is the product repo's own CI policy, not a core knob; the core offers
+  a per-repo full-CI dispatch schedule and its reds become fixer tasks
+  ([06-building-blocks.md — Lander](06-building-blocks.md#lander)).
+- ~~**G7. Malformed or absent typed results**~~ — **resolved 2026-12-19** (batch
+  2, confirmed, refining J51): repaired inside the live run; one bounded resume
+  under RESULT_RESUME_MAX_TOKENS with a 3-turn cap; otherwise a death
+  `invalid-result` that counts, relaunched fresh with the errors as a hint;
+  refusal 9 narrowed ([§1.11](05-glossary.md#111-turn_budget); details J58).
+- ~~**G9. GitHub is the source of truth for merges**~~ — **resolved** (verified,
+  validation §C: the trail missed 16 % of merges, ~74 % after 12-16): the core
+  reconciles merges from GitHub as recorded events (J47); the lander merges only
+  through GitHub ([03-context.md](03-context.md#external-systems)).
+- ~~**G10. The orchestrator's LLM `do:` surface**~~ — **resolved 2026-12-19**
+  (closed by confirmed decisions): every item maps to an action, a job kind, a
+  generator or the daemon, or dissolves; the table is in
+  [03-context.md](03-context.md#the-orchestrators-llm-surface-mapped) (rows not
+  settled earlier are judgment, J66).
+- ~~**G11. Multi-writer git state**~~ — **resolved 2026-12-19** (closed by
+  confirmed decisions): the core is the only writer and every git branch has one
+  writer; the head-sha fence is judgment, J57
+  ([06-building-blocks.md — State store](06-building-blocks.md#state-store)).
+- ~~**G12. Backoff schedule**~~ — **resolved 2026-12-19** (batch 2, confirmed):
+  by cause — usage → reset time; network → 5/15/45/120 min, cap 6 h; lost host
+  or runtime → when one is available; unknown → network; jitter from the task id;
+  alert after 5 infrastructure requeues in a row ([§1.1](05-glossary.md#11-taskstate)).
+- ~~**G13. Upstream autonomy**~~ — **resolved 2026-12-19** (batches 4 and 5,
+  confirmed): a separate UI tab with its own flow, linked to the fork patches;
+  the user approves each filing there; fork patches and rebases proceed; scope
+  judgment, J60 ([06-building-blocks.md](06-building-blocks.md#upstream--dependency-fork-tracking)).
+- ~~**G14. Fixer-ladder escalation trigger**~~ — **resolved 2026-12-19** (batch
+  3, confirmed): the investigator's verdict `needs-redesign` escalates at once;
+  otherwise 2 investigator cycles with no merge
+  ([flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
+- ~~**G15. Q3 historical check**~~ — **done 2026-12-19** (round 4). Of 123
+  ever-blocked rows: ~65 % were dependency/decision waits resumed in place; ~21 %
+  were worker deaths finished by a new follow-up row; 2 hit the relaunch cap
+  (T-2632, T-3620); 33 are still `blocked` at HEAD `27b7887b1` as zombies; no
+  script ever unblocked a row (`find-dead.sh:138`) ([§1.1](05-glossary.md#11-taskstate)).
+- ~~**G16. Postgres placement and durability**~~ — **resolved 2026-12-19**
+  (batches 5 and 6, confirmed): on the user's NAS or existing server, the core
+  VM stateless, the server's existing backups; the snapshot check, separate
+  databases and roles, and waiting while the server is down are judgment, J64
+  ([D-f1](decisions/D-f1-state-store.md)).
+- ~~**G17. Host agent daemon protocol**~~ — **resolved 2026-12-19** (batches 2
+  and 7, confirmed): a gRPC bidirectional stream (tonic, protobuf) with
+  sequence numbers, acks, a spool and reconnect; token enrolment; registration;
+  claim at most once per (job, attempt); daemon-local MCP; re-attach in the
+  protocol, the MWE kills and relaunches; a host silent 10 min → infrastructure
+  death; details judgment, J57
+  ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
+- ~~**G18. Local-model runtime mechanics**~~ — **resolved 2026-12-19** (batch 2,
+  confirmed): a `/health` probe every heartbeat; the daemon may start OpenCode,
+  never the model server; one slot in the ledger; on a drop, work pushed to the
+  PR branch first and an uncounted infrastructure death; availability is the
+  budget ([D-rt](decisions/D-rt-agent-runtime.md#decisions-gap-closing-2026-12-19)).
+- ~~**G19. Comparison mode**~~ — **resolved 2026-12-19** (batch 7, confirmed): a
+  double block goes straight to an investigator; the rest of the bundle is
+  judgment, J59 ([§1.10](05-glossary.md#110-model_tier)).
+- ~~**G20. Failed goal exit check**~~ — **resolved 2026-12-19** (round 7b,
+  confirmed): the planner re-plans the goal; mechanics J43 ([§1.19](05-glossary.md#119-goal)).
+- ~~**G21. Goals without an exit check**~~ — **resolved 2026-12-19** (batch 3,
+  confirmed): every goal has one; the default is the agent check
+  ([§1.19](05-glossary.md#119-goal)).
+- ~~**G22. Approval of planner and ingested goals**~~ — **resolved 2026-12-19**
+  (rounds 7b and 8b, confirmed): no approval step; the ingest flow; checks J48
+  ([§1.19](05-glossary.md#119-goal)).
+- ~~**G23. Regression of a closed goal**~~ — **resolved 2026-12-19** (round 7b
+  and batch 3, confirmed): a per-check `rerun` field, `on_merge` or `nightly`
+  (default), plus a rerun on a late red; agent-checked goals are not re-judged
+  ([§1.19](05-glossary.md#119-goal)).
+- ~~**G24. Goal WIP preference**~~ — **resolved 2026-12-19** (round 7b,
+  confirmed): started goals first; `goal_wip` unlimited (R7b, re-confirmed in
+  gap closing); mechanics J38 ([§1.2](05-glossary.md#12-launch_queue)).
+- ~~**G25. Exit-check mechanics**~~ — **resolved 2026-12-19** (batch 3,
+  confirmed, after the user raised the remote-code-execution risk): a closed
+  predicate set plus `repo_check(name)` from `checks/`, on a work host without
+  secrets, never on the core; a goal names a check and never contains one; agent
+  checks at `complex` with evidence per spec id; details J63 ([§1.19](05-glossary.md#119-goal)).
+- ~~**G26. What "broken" means**~~ — **resolved 2026-12-19** (round 8b and batch
+  7, confirmed): the outranking set; `small_task_min` 30 min with a 5-run floor
+  ([§1.2](05-glossary.md#12-launch_queue), [§1.6](05-glossary.md#16-knobs)).
+- ~~**G27. Reversibility decays**~~ — **resolved 2026-12-19** (round 8b and batch
+  7, confirmed): the decay guard flags at `decay_flag_n` 5; count J41
+  ([§1.8](05-glossary.md#18-reversibility)).
+- ~~**G28. Factory-factory — what remained**~~ — **resolved 2026-12-19** (rounds
+  10–12 and batches 4, 5 and 7, confirmed): release builds by a GitHub Actions
+  workflow on factory-core, the puddle gate is the environment approval;
+  input as feedback issues on factory-core (evidence + dedupe + daily cap) read
+  by a factory-factory generator; autonomous posts only to repos configured as
+  own; rollback by probation until N (3) job results and one landed PR, any
+  health failure or failed reconciliation rolls back, no time limit; mechanics
+  J61, J62 ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
+- ~~**G29. Canary mechanism**~~ — **resolved 2026-12-19** (round 8d and batch 7,
+  confirmed): v1 = regression tests, the release gate and one-step rollback; the
+  automatic-rollback signal is probation (G28). The replay-diff tool is planned
+  later work by the round-8d decision ("build the diff later"), not a gap.
+- ~~**G30. Usage coupling between instances**~~ — **resolved 2026-12-19**
+  (closed by confirmed decisions): each instance reads usage from its own
+  daemons; accepted risk with damped pacing (J46); the stale-feed rule is J55
+  ([§1.14](05-glossary.md#114-usage_state)).
+- ~~**G31. Deleted spec ids**~~ — **resolved 2026-12-19** (batch 4, confirmed;
+  J44 confirmed): the lander's pre-check refuses a PR that deletes a cited spec
+  id; the fixer marks it `(withdrawn: …)` ([§1.19](05-glossary.md#119-goal)).
+- ~~**G32. Shadow-mode input**~~ — **resolved 2026-12-19** (batches 4 and 5,
+  confirmed): shadow mode and the history replay are dropped; build step 4 is a
+  one-time import of open state, then a single cutover; the core is validated by
+  its own regression and replay tests; the history stays a read-only archive
+  ([04-strategy.md](04-strategy.md#steps)).
+- ~~**G33. Usage-stop error shape**~~ — **resolved 2026-12-19** (closed by round
+  11, confirmed): captured by the walking skeleton's deliberate limit hit; until
+  then an unrecognised exit is infrastructure (J58).
+- ~~**G35. Driver handover criterion**~~ — **resolved 2026-12-19** (batch 6,
+  confirmed): a 7-day unattended run — ≥ 10 factory-core PRs merged with no human
+  action, ≥ 1 goal closed by its exit check, ≥ 1 usage stop resumed
+  automatically, zero driver `unstick` actions; driver bug-fix PRs do not reset
+  the count ([06-building-blocks.md](06-building-blocks.md#driver-bootstrap-operator)).
+- ~~**G36. Driver bounds**~~ — **resolved 2026-12-19** (batch 6, confirmed): a
+  bounds table; `stop`, `usage`, the reserve and `release_go` user-only; own
+  token, `actor=driver` with class `tune` / `unstick` / `feed` / `fix`; its
+  usage counts as the user's own inside the reserve; values J65.
+- ~~**G37. Svelte delivery**~~ — **resolved 2026-12-19** (batch 6, confirmed):
+  SvelteKit, static adapter, SPA mode; the Rust core serves the build, a typed
+  JSON API and SSE; no Node at runtime; login at traefik (J49 superseded)
+  ([02-constraints.md](02-constraints.md#implementation-language)).
 
 ## Resolved history
 
@@ -403,11 +376,12 @@ Answered by the user 2026-12-13 (full wording in `STATUS.md`) and applied in
   always available. The historical check (G15) is done. Applied: [§1.1](05-glossary.md#11-taskstate), state
   machine, UI, refusal 25.
 - **Q4 — end of the fixer ladder** (confirmed): no hard stop; escalation is a
-  redesign decision. Applied: [§4.3](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder). **Open:** what triggers the escalation.
+  redesign decision. Applied: [§4.3](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder). The trigger was settled on 2026-12-19 (G14).
 - **Q5 — new P0 fixer under usage `stop`** (confirmed): created and queued,
   launched on reset. Applied: [§1.14](05-glossary.md#114-usage_state), [§4.6](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder).
 
-Also open from 2026-12-19: the investigator's backoff schedule ([§1.1](05-glossary.md#11-taskstate), G12).
+The investigator's backoff schedule, open from 2026-12-19, was settled the same
+day: backoff by cause ([§1.1](05-glossary.md#11-taskstate), G12).
 The original row's end state after a task-caused escalation was settled in round
 5 (`finished_by`). The priority of follow-up tasks is applied as a default (J10).
 
@@ -418,7 +392,7 @@ reserve → [§1.14](05-glossary.md#114-usage_state) and [§1.6](05-glossary.md#
 ([allow-list](05-glossary.md#16-knobs)) and the
 [user contract](01-introduction.md#user-contract); STOP forms → [§1.6](05-glossary.md#16-knobs) `stop`;
 briefs → [§1.15](05-glossary.md#115-brief); upstream tracking →
-[06-building-blocks.md](06-building-blocks.md#upstream--dependency-fork-tracking-not-designed)
+[06-building-blocks.md](06-building-blocks.md#upstream--dependency-fork-tracking)
 and gap G13.
 
 - Gap 1: the reserve is a **fixed % per window** knob, usable only by P0 fixers
@@ -574,3 +548,40 @@ the constraints, D-rt, D-seat and the building blocks:
 
 New judgments J49–J53 (J52 a proposal, not applied); new gaps G32, G33; the
 proposed G34 merged into G7; G18, G28, G29, G30 updated.
+
+### Gap closing, 2026-12-19
+
+Confirmed by the user via cards in seven batches (full wording in `STATUS.md`,
+"Gap closing"; option texts in `.drafts/gap-options-2026-12-19.md`); applied
+inline with labels in the glossary, flow 1, the building blocks, the
+constraints, the context, the strategy, D-rt and D-f1. Before the batches, G5,
+G10, G11, G30, G33, the release-build half of G28 and `goal_wip` were closed by
+earlier confirmed decisions.
+
+- **Batch 1.** Reserve 10 % below the stop on both windows (G1); one usage pool
+  per runtime (G2); a lease ledger tied to the task, built into the MWE (G3;
+  overrides J52's fixed-concurrency cut).
+- **Batch 2.** The daemon protocol over a gRPC bidirectional stream (G17; the
+  long-poll draft was rejected as "very janky"); results repaired in the live
+  run with one bounded resume, refusal 9 narrowed (G7); backoff by cause (G12);
+  the local runtime probed every heartbeat (G18).
+- **Batch 3.** Escalation on the investigator's verdict with a 2-cycle backstop
+  (G14); every goal has an exit check (G21); a per-check `rerun` field (G23);
+  closed predicates plus `repo_check`, never free commands (G25).
+- **Batch 4.** The lander refuses deleting a cited spec id (G31, J44); upstream
+  filings get their own tab (G13); feedback issues on factory-core with an
+  own-repos boundary (G28); shadow mode put in question (G32).
+- **Batch 5.** Import the open state, then cut over once — shadow mode dropped
+  (G32); the user approves each upstream filing (G13); the issue bar: evidence,
+  dedupe, daily cap (G28); Postgres on the user's NAS or existing server (G16).
+- **Batch 6.** The server's existing backups (G16); the 7-day handover
+  criterion (G35); the driver's bounds table, own token and usage inside the
+  reserve (G36); SvelteKit static SPA (G37).
+- **Batch 7.** A double block goes to an investigator (G19); light CI is repo
+  policy with a full-CI dispatch schedule (G6); re-attach in the protocol, the
+  MWE kills and relaunches; `small_task_min` 30 min, `decay_flag_n` 5,
+  STALE_BLOCKED_H per reason (J16 superseded); rollback by probation until N
+  job results (G28, G29; it replaces round 12's N-ticks window).
+
+Register changes: J44 confirmed; J16 and J49 superseded; J52 partly overridden;
+J54 updated; new judgments J55–J66. Every known gap is resolved.
