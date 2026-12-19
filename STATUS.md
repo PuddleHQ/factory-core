@@ -556,6 +556,27 @@ decided you were sure about"). Rules adopted as a result:
       the PR branch and its sha recorded in the brief; the death is
       infrastructure and does not count. Availability is the budget.
 
+  - **Batch 3 (user via cards):**
+    - **G14: escalate on the investigator's verdict, with a count backstop**
+      (confirmed). The investigator's typed result is `plan` or `needs-redesign`;
+      `needs-redesign` escalates to a redesign decision immediately. Otherwise
+      the task escalates after 2 investigator cycles on one task with no merge.
+    - **G21: every goal has an exit check** (confirmed). A goal created without
+      one gets the default agent check, so its spec ids become "judged built".
+    - **G23: a per-check rerun field** (confirmed): `on_merge` or `nightly`
+      (default `nightly`), plus an immediate rerun on a late red of the goal's
+      PRs. Agent-checked goals are not re-judged on a schedule.
+    - **G25: predicates plus repo checks** (confirmed, after the user raised the
+      remote-code-execution risk of free command checks). Exit checks use a
+      closed set of core predicates: `ci_job_green` on the develop commit,
+      `commit_in_branch`, `pr_merged` and `coverage_at_least` from a CI
+      artifact, plus `repo_check(name)`. `repo_check` runs a script committed
+      under `checks/` in the target repo, which only arrives through a normal PR
+      with CI. It runs on a work host in a throwaway develop worktree with no
+      secrets, never on the core. A goal can only name a check, never contain
+      one. Agent checks run at the complex tier and return evidence for each
+      spec id; the core refuses a pass that lacks evidence for any cited id.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
