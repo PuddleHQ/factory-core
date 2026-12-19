@@ -327,6 +327,27 @@ decided you were sure about"). Rules adopted as a result:
     `notesPuddle.txt`) went directly to rows plus decisions, never into the spec.
     `(withdrawn: …)` was never used; dropped ids were deleted.
 
+- **2026-12-19** — **Round 8b (user via cards):**
+  - **"Broken" and small work outrank goal work** (confirmed). The tasks that
+    outrank goal work are:
+    - failing signals: red develop, red or conflicting PRs, flaky tests, a
+      regressed exit check, a failing health probe;
+    - security findings;
+    - **small work**: a Dependabot patch or minor bump, or a task whose class
+      has a measured median run time under a knob and touches one area.
+      Major-version bumps are not small.
+    Other upkeep sorts by priority together with goal work (resolves G26 apart
+    from the knob value).
+  - **Planner-proposed goals follow the ingest flow** (confirmed): clear and not
+    paused or parked by the user → goal; unclear → research → decision.
+  - **Reversibility decay guard: flag at threshold** (confirmed). The core counts
+    the merged tasks built on each defaulted decision. Once an unreviewed
+    default passes N (a knob), it moves to the top of the user's list as
+    "getting expensive to undo". Nothing pauses (G27 resolved apart from N).
+  - **Self-improvement: the user's idea is a "factory-factory"**, a factory whose
+    product is factory-core, which the puddle factory can give input to. It is
+    under analysis (G28) and not decided.
+
 ## Open
 
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
