@@ -13,7 +13,6 @@ G20–G25). The docs split
 and the judgment audit are **done**; flow 1 is **not final** — it awaits the
 user's review together with the judgment register. See "Pending work".
 `DESIGN.md` is now the index of the `docs/` tree.
-**Code gate (2026-12-19, round 12):** per build step: a step starts once the flows it needs are drawn and reviewed. This supersedes the 12-13 all-flows rule. Next step: draw flow 5 and the daemon protocol for the walking skeleton.
 
 ## Working agreement (2026-12-13, after user feedback)
 
