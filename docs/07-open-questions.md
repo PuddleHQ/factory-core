@@ -74,9 +74,9 @@ section.
 
 | # | Decision | Status |
 |---|---|---|
-| [D-f1](decisions/D-f1-state-store.md) | State store | Open — rec (a) SQLite live + JSONL snapshots |
-| [D-f2](decisions/D-f2-action-layer.md) | Action layer | Open — rec (a) reuse the proven scripts |
-| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Open — user wants hybrid remote/local, not pinned to claude |
+| [D-f1](decisions/D-f1-state-store.md) | State store | Decided 2026-12-19 — Postgres |
+| [D-f2](decisions/D-f2-action-layer.md) | Action layer | Decided 2026-12-19 — reimplement everything |
+| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Partly decided 2026-12-19 — v1: `claude -p` + local model on the Windows desktop, via host agent daemons; budgets and local harness open |
 
 Deferred: [D-seat](decisions/D-seat.md). Resolved: [D-tier](decisions/D-tier-resolved.md).
 
@@ -136,6 +136,15 @@ the round-3 answers and `STATUS.md`; G15 was closed in round 4
    `blocked` at HEAD `27b7887b1` as zombies; no script ever unblocked a row
    (`find-dead.sh:138`). Outcome: `blocked` = typed holds with exits, not
    "drop and recreate as universal recovery" ([§1.1](05-glossary.md#11-taskstate)).
+- **G16.** **Postgres placement and durability.** Whether Postgres runs on the core
+   VM or as a managed instance, and how backups / PITR work; the core must still
+   survive power loss with no human step ([principle 4](01-introduction.md#principles); [D-f1](decisions/D-f1-state-store.md)).
+- **G17.** **Host agent daemon protocol**: registration, auth, job pull, stream
+   format, re-attach after a core restart, and how a desktop host going offline
+   is handled ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
+- **G18.** **Local-model runtime harness**: which agent harness drives the
+   Windows-native Qwen server, which job kinds and tiers it may take, and how its
+   budget is counted (no subscription windows) ([D-rt](decisions/D-rt-agent-runtime.md)).
 
 ## Resolved history
 

@@ -22,12 +22,24 @@ checkpointed jobs are relaunched fresh, never resumed
 ([flow 1 §5](flows/flow-01-task-lifecycle.md#5-relaunch-not-resume)). Flow:
 [§2 flow 5](flows/README.md); open: [D-rt](decisions/D-rt-agent-runtime.md).
 
+## Host agent daemon
+
+Runs on every work host (confirmed 2026-12-19). It registers with the core,
+reporting its tags and resources, then pulls jobs and checks. It starts each
+runtime in its own process group and streams runtime events and resource
+samples (peak cores, RAM and disk per job; these feed the reservation measure in
+[§1.3](05-glossary.md#13-host_tags)) back to the core. It reports deaths with
+their cause. Hosts need no inbound ports, a host may come and go, and running
+jobs survive a core restart: the daemon re-attaches and the core adopts them at
+boot reconciliation ([§2 flow 8](flows/README.md)). The protocol and auth are
+open (G17).
+
 ## Action layer
 
 Executes every `action` line — a deterministic command (a script, a git call, a
-state write), no judgment, no model ([§1.13](05-glossary.md#113-dispatch)). Whether the experiment's proven
-scripts are reused, reimplemented or frozen is
-[D-f2](decisions/D-f2-action-layer.md).
+state write), no judgment, no model ([§1.13](05-glossary.md#113-dispatch)). Everything is reimplemented
+in the core's codebase (confirmed 2026-12-19); the experiment's scripts are the
+reference and their tests become regression tests ([D-f2](decisions/D-f2-action-layer.md)).
 
 ## Lander
 
@@ -43,8 +55,8 @@ is the lander's off-switch ([§1.6](05-glossary.md#16-knobs)). Built in build st
 Task and decision state plus the append-only event log — every write an event
 (who, what, sha), the audit trail ([§1.16](03-context.md#dissolved-artifacts)). Crash-consistent, with idempotent
 replay and boot reconciliation ([principle 4](01-introduction.md#principles),
-[§2 flow 8](flows/README.md)). Which store is [D-f1](decisions/D-f1-state-store.md) (rec: SQLite live
-+ JSONL snapshots). Briefs live in the core store (confirmed 2026-12-19, [§1.15](05-glossary.md#115-brief)).
+[§2 flow 8](flows/README.md)). The store is Postgres, with the core as its only writer and no state in git
+([D-f1](decisions/D-f1-state-store.md), confirmed 2026-12-19). Briefs live in the core store (confirmed 2026-12-19, [§1.15](05-glossary.md#115-brief)).
 
 ## External watchdog
 

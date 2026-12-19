@@ -4,7 +4,7 @@
 
 ## Status
 
-Open — rec (a).
+**Decided 2026-12-19 (confirmed, user): Postgres.** Supersedes the earlier recommendation (a).
 
 ## Context
 
@@ -29,7 +29,7 @@ Effort and reversibility per option: not yet recorded.
 
 ## Recommendation
 
-(a) SQLite live + JSONL snapshots.
+Postgres (confirmed 2026-12-19). Postgres runs on the core VM or as a managed instance; which one is open (G16). The core is the only writer. No state lives in git (judgment, following the multi-writer evidence behind known gap G11). Durability: the WAL plus off-box backups or point-in-time recovery; the exact mechanism is open (G16). The event log is an append-only table; projections such as the board, the queue and the decisions views are rebuilt from it or kept up to date in the same transaction (judgment).
 
 ## Consequences
 

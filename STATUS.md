@@ -185,14 +185,30 @@ decided you were sure about"). Rules adopted as a result:
     (verified, in part), J15 (verified scale); J10–J14, J16, J17 are reversible
     judgments applied as defaults (`docs/07-open-questions.md`).
 
+- **2026-12-19** — **Forks decided (round 5, user via cards):**
+  - **D-f1 state store: Postgres** (on the core VM or managed), not SQLite.
+    The core is its only writer; no state in git follows from the multi-writer
+    evidence (judgment, consistent with G11).
+  - **D-f2 action layer: reimplement everything** in the core's codebase. The
+    experiment's scripts are reference material; their tests and the incidents
+    behind them become the core's regression tests. The script-coupling evidence
+    stays in `docs/decisions/D-f2-action-layer.md` as the porting map.
+  - **Host link: a host agent daemon** on each work host: registers with the
+    core (tags, resources), pulls jobs, runs the runtime in its own process
+    group, streams events and resource samples, reports deaths; no inbound
+    ports on hosts; survives core restarts.
+  - **D-rt v1 runtimes: `claude -p`, and a local model on the Windows desktop**
+    (the user runs a Qwen inference server natively on Windows). Mistral Vibe
+    and remote managed agents are not in v1.
+
 ## Open
 
-- **Fork 1 (state store)** — `docs/decisions/D-f1-state-store.md`. Rec:
-  SQLite live + JSONL snapshots.
-- **Fork 2 (action layer)** — `docs/decisions/D-f2-action-layer.md`. Rec:
-  reuse the proven scripts as the action layer.
+- ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
+  Follow-ups: G16 (Postgres placement and durability).
 - **Agent runtime abstraction** — D-rt, `docs/decisions/D-rt-agent-runtime.md`:
-  which runtimes first, remote auth/model/budget handling, runtime-neutral job spec.
+  v1 runtimes decided (`claude -p` + local model on the Windows desktop, via
+  host agent daemons). Open: G2 per-runtime budgets, G17 daemon protocol, G18
+  local-model harness (Qwen setup survey pending).
 - **Flow 1 is not final**: Q1–Q5, the 2026-12-19 answers and the round-4 audit
   are applied in `docs/flows/flow-01-task-lifecycle.md`; the judgment audit is
   done. Flow 1 awaits the user's review of the revised doc + the judgment

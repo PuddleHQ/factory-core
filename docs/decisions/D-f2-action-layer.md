@@ -4,7 +4,7 @@
 
 ## Status
 
-Open — rec (a).
+**Decided 2026-12-19 (confirmed, user): reimplement everything** (option b).
 
 ## Context
 
@@ -65,7 +65,7 @@ own location (`ws=${X_WORKSPACE:-…}`), and trail writes go through
 
 ## Recommendation
 
-(a) Reuse the proven scripts as the action layer.
+Reimplement everything in the core's codebase (confirmed 2026-12-19). The experiment's scripts are reference material, and the coupling evidence above is the porting map: the PURE host-side scripts port first and most directly. Each script's `test-*.sh` cases and the incidents behind its refusals become the core's regression tests (§1.16: incidents become tests). No script is called at runtime.
 
 ## Consequences
 
