@@ -294,6 +294,39 @@ decided you were sure about"). Rules adopted as a result:
   - **Approval of planner-proposed goals: still open.** The user first wants to
     know what a "designed" spec item actually is; that is being researched (G22).
 
+- **2026-12-19** — **Round 8 (challenges to earlier answers, user via cards):**
+  - **Builder:** factory-core is built by the user with interactive agent
+    sessions in its own repo, outside the puddle factory; the puddle factory
+    keeps running unchanged until shadow mode proves the core (confirmed).
+  - **Upkeep vs features:** user: "if its broken... that has priority over new
+    feature work" (confirmed principle). Open: "broken" is not the same as
+    operations work. Improvements, Dependabot bumps and review findings are
+    not broken. A deterministic definition is needed (G26).
+  - **Agent exit checks:** a goal closed by an agent check marks its spec ids
+    **judged built**, recorded with the judge's evidence and kept distinct from
+    **verified built** (static check). A later static check can upgrade the status
+    (confirmed).
+  - **Defaults on reversible decisions:** user's first thought: "The proposed
+    default for tasks that are somewhat easy to undo should just be implemented
+    straight away, no waiting 24 hours". This contradicts J21 (DEFAULT_AFTER_H
+    24 h, a judgment added 2026-12-19), which itself contradicted §1.8, where
+    the default applies with no wait. J21 is withdrawn. The user flagged a
+    deeper problem as needing careful thought: a decision that blocks much work
+    is higher priority, but once work builds on its default it becomes harder
+    to undo. Reversibility decays as dependents accumulate (G27, open).
+  - **Evidence (verified, workspace `cf1f06efc`):** what a "designed" spec item
+    is. README: "decided, not built", written as if built. Only 6 real
+    designed sections, 1 `(designed)` id (AT-57), and 27 `Not built yet` claims
+    naming 31 ids. Most come from the 2026-10-08 backfill, in which Sonnet
+    workers turned D-entries (often "rec" answers) into spec text. Some are
+    buildable as written (AT-57, CD-104); others are thin or undecided (R-48:
+    "flow, model and placement are undecided"; periodic trim, whose thresholds
+    planner T-3634 had to invent). Most unbuilt items are paused or parked by
+    the user. Planners T-3634, T-3667 and T-3691: "the spec yields almost
+    nothing buildable now". The user's feedback (`work/Q&A/2026-12-08-v0.1-feedback.md`,
+    `notesPuddle.txt`) went directly to rows plus decisions, never into the spec.
+    `(withdrawn: …)` was never used; dropped ids were deleted.
+
 ## Open
 
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
