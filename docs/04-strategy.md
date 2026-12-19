@@ -49,7 +49,12 @@ The puddle factory is not touched until steps 4 and 5.
 
 1. **Walking skeleton** — the first milestone (confirmed 2026-12-19, round 11).
    One hand-inserted task goes host daemon → `claude -p` with a typed result →
-   PR → green CI → merge. Its measures:
+   PR → green CI → merge. The task is inserted with the core CLI, `core task add
+   …`, a command the core records as an event; the core mints a short-lived
+   GitHub App installation token for the job's push, opens the PR from the
+   daemon's branch report, and lands it through the GitHub merge queue with
+   auto-merge (confirmed 2026-12-19, walking-skeleton design points;
+   [02-constraints.md — GitHub credentials](02-constraints.md#github-credentials)). Its measures:
    - every input is recorded as an event
      ([02-constraints.md — Replayable core](02-constraints.md#replayable-core));
    - a `kill -9` mid-job causes no duplicate dispatch and no duplicate merge;
@@ -61,7 +66,7 @@ The puddle factory is not touched until steps 4 and 5.
    6 (landing) in a minimal form, and the host agent daemon protocol (decided
    2026-12-19, G17:
    [06-building-blocks.md](06-building-blocks.md#host-agent-daemon)). The replayable-core constraint and the regression tests of
-   the release gate bind from this step on.
+   the [release gate](06-building-blocks.md#release-gate) bind from this step on.
 2. **Cut-down MWE** (confirmed 2026-12-19, round 11): the smallest factory-core
    that can run the factory-factory on itself. Needs: flows 1, 2 (minimal), 4
    (minimal), 5, 6, 8 (minimal), 11 (minimal) and a minimal decision page in
@@ -102,7 +107,7 @@ The puddle factory is not touched until steps 4 and 5.
    replay of the history would need the same interpreter.
 5. **A single puddle cutover through the release gate** (confirmed 2026-12-19,
    rounds 10 and 11; single cutover, batch 5). A version reaches the puddle
-   factory only through the release gate — the GitHub release-environment
+   factory only through the [release gate](06-building-blocks.md#release-gate) — the GitHub release-environment
    approval (round 12)
    ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
 

@@ -5,7 +5,8 @@ the user's decisions. Each one links to where it is defined; nothing here is new
 except the replayable-core constraint (confirmed 2026-12-19, round 8d), the
 implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 11), the UI delivery, the state-store placement and the code-execution boundary
-(confirmed 2026-12-19, gap closing), which are defined here.
+(confirmed 2026-12-19, gap closing), and the GitHub credentials (confirmed
+2026-12-19, walking-skeleton design points), which are defined here.
 
 ## Implementation language
 
@@ -31,6 +32,23 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   headless usage API. The skeleton captures the real error shape with one
   deliberate limit hit (G33); each instance reads account usage from its own
   daemons' heartbeats (G30 closed, [§1.14](05-glossary.md#114-usage_state)).
+
+## GitHub credentials
+
+- **A GitHub App owned by the user** is installed on the factory's repos
+  (confirmed 2026-12-19, walking-skeleton design points).
+- **The core mints a short-lived installation token per job**, limited to the
+  job's one repo with contents:write, and passes it to the run only to push its
+  branch. **The core opens and updates the PR** from the daemon's branch report
+  (confirmed, same points;
+  [06-building-blocks.md — Job runner](06-building-blocks.md#job-runner)).
+- **Hosts hold no long-lived GitHub credentials** (confirmed, same points). A
+  lost or compromised host can write only to the repos of the jobs it held, and
+  only until those tokens expire (inference: contents:write covers the whole
+  repo, so protected develop and main, changed only through the merge queue,
+  are what keep such a push off them).
+- The minimal lander merges through the GitHub merge queue with auto-merge and
+  reads merges back from GitHub as the truth (confirmed, same points; G9).
 
 ## Runtime-agnostic
 
@@ -62,14 +80,16 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 - **Postgres runs on the user's NAS or existing server; the core VM is
   stateless** (confirmed 2026-12-19, gap closing batch 5, G16), and durability
   rests on **that server's existing backups** (confirmed, batch 6). Verification
-  item (**judgment**, J64): a snapshot of a running Postgres is crash-consistent
+  item (confirmed 2026-12-19 (defaults review), J64): a snapshot of a running Postgres is crash-consistent
   only if it is atomic (ZFS or btrfs); otherwise a nightly `pg_dump` is needed.
-  The skeleton setup checks which applies. While the database server is down,
-  the core cannot tick; it resumes through boot reconciliation when the server
-  returns, with no human step on the core's side (**judgment**, J64).
+  The skeleton setup checks which applies. **While the database server is down,
+  the core waits** (confirmed 2026-12-19, defaults review, J64): no launches and
+  no state changes; the daemons spool; boot reconciliation catches up when the
+  server returns, with no human step on the core's side; the user gets an
+  alert.
 - **Crash consistency between the core, the host daemon and GitHub is proven
   by fault-injection tests** (for example `kill -9` at each step of dispatch and
-  merge), not argued (**judgment**, J50, from the Fable risk ranking of
+  merge), not argued (confirmed 2026-12-19 (defaults review), J50, from the Fable risk ranking of
   2026-12-19, [04-strategy.md](04-strategy.md#complexity-and-risks)). The
   walking skeleton's `kill -9` measure is the first such test.
 
@@ -81,7 +101,7 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   version replayed over a factory's recorded events, its outputs diffed against
   the old version's — be added later as the canary
   ([06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path); G29).
-- Consequence (**judgment**, reversible default, J47): every input the core acts
+- Consequence (confirmed 2026-12-19 (defaults review), J47): every input the core acts
   on is recorded as an event before it is used — GitHub state, usage samples and
   limit errors, host registrations and resource samples, job results, user
   events, and the tick's clock reading. Nothing is read live inside a decision.
@@ -100,7 +120,7 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   [04-strategy.md](04-strategy.md#build-order)).
 - A factory never runs the code it changes: the factory-factory runs a pinned
   released version and new versions reach the puddle factory only through the
-  release gate with the user's approval, with one-step rollback (confirmed
+  [release gate](06-building-blocks.md#release-gate) with the user's approval, with one-step rollback (confirmed
   2026-12-19, rounds 8c, 8d and 10). The factory-factory **auto-deploys its own
   versions with automatic rollback** (confirmed, round 10; this supersedes
   round 8c's user-approved upgrade step;
@@ -109,7 +129,8 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 ## No hand-edits
 
 - The core owns every write: nothing is hand-edited. The user writes only through
-  the web UI, which emits events the core applies; a job writes only its own
+  the web UI or the core CLI (`core task add …`; confirmed 2026-12-19,
+  walking-skeleton design points), both of which emit events the core applies; a job writes only its own
   brief ([§1.15](05-glossary.md#115-brief)) and changes state only by a typed result the core checks ([§1.1](05-glossary.md#11-taskstate),
   [§1.13](05-glossary.md#113-dispatch)).
 - Hand edits are impossible because there is no file to edit; every write is an
@@ -124,7 +145,10 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   dissolved into default modes, single-purpose knobs, generators and milestones
   ([§1.6](05-glossary.md#16-knobs)).
 - The gates read knobs every tick; changing one is an event, effective next tick;
-  the user is the only writer, through the UI ([§1.6](05-glossary.md#16-knobs)).
+  the writers are **the user, and the driver within its bounds table**
+  (confirmed 2026-12-19, G36;
+  [06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator)),
+  through the UI or the core CLI ([§1.6](05-glossary.md#16-knobs)).
 - The UI must make every knob's current value and its effect on state visible
   ([§1.6](05-glossary.md#16-knobs)).
 - Structural axes (flows, state machines) are code, changed by PR; only the axes

@@ -2,21 +2,26 @@
 
 The parts of the core, derived from the glossary, the flows and the decisions.
 Each block names where its behaviour is defined; nothing here is new design,
-except the round-7 spec-status mechanics, labelled **judgment** (J34), the
+except the round-7 spec-status mechanics, labelled confirmed 2026-12-19 (defaults review; J34), the
 factory-factory and release path (rounds 8b–8d), and the gap-closing decisions of
 2026-12-19 (batches 1–7: the daemon protocol, result handling, exit checks,
-upstream, the factory-feedback path, the driver's bounds), labelled per item.
+upstream, the factory-feedback path, the driver's bounds), and the
+walking-skeleton design points of 2026-12-19 (GitHub App tokens, the minimal
+lander, the core CLI), labelled per item.
 
 ## Scheduler
 
 Computes `launch_queue` every tick from state: the eligibility predicate and the
 total order ([§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority)), host admission by tags and reservation ([§1.3](05-glossary.md#13-host_tags)), file
 overlap and the area cap ([§1.4](05-glossary.md#14-footprint)), usage pace and reserve per runtime pool ([§1.14](05-glossary.md#114-usage_state)).
-Reservations are a lease ledger tied to each task's attempt, built into the MWE
-(confirmed 2026-12-19, gap closing batch 1, G3; shape **judgment**, J56). The order puts P0
-first, then the outranking set (failing signals, security findings, small work),
-then the milestone band with other upkeep alongside goal work and started goals
-first within a priority (confirmed 2026-12-19, rounds 7b and 8b). Enforces the
+Reservations are a lease ledger tied to each job's attempt — and through the
+job's task link to the task that spawned it — built into the MWE
+(confirmed 2026-12-19, gap closing batch 1, G3; shape confirmed 2026-12-19 (defaults review), J56; keyed by
+(job_id, attempt), **judgment**, J69). The order puts P0
+first, then the outranking set inside the maintenance lane (failing signals,
+`high`/`critical` security findings, small work), then the milestone band with
+the rest of the maintenance lane alongside goal work and started goals first
+within a priority (confirmed 2026-12-19, rounds 7b, 8b and 9). Enforces the
 fill mandate: every stop names its binding constraint as an `idle_reason`, and
 the generators are consulted when the eligible set runs dry ([§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator)). Flow:
 [§2 flow 4](flows/README.md).
@@ -27,14 +32,29 @@ Dispatches every `job` line to an agent runtime through the runtime interface
 ([§1.13](05-glossary.md#113-dispatch), [§2 flow 5 note](decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes)); renders the brief into the job prompt ([§1.15](05-glossary.md#115-brief)); counts
 turns and tokens from the runtime stream and issues the checkpoint directive
 ([§1.11](05-glossary.md#111-turn_budget)); receives typed results, which only propose transitions ([§1.1](05-glossary.md#11-taskstate)). Dead and
-checkpointed jobs are relaunched fresh, never resumed
+checkpointed jobs are relaunched fresh, never resumed, except the one bounded
+result resume below
 ([flow 1 §5](flows/flow-01-task-lifecycle.md#5-relaunch-not-resume)). Jobs reach
-hosts only through the host agent daemon (below). **Result handling**
+hosts only through the host agent daemon (below). Every job has a `job_id` and
+an optional task link (**judgment**, J69). **Result handling**
 (confirmed 2026-12-19, gap closing batch 2, G7): a result is repaired inside the
-live run; a run that still ends without a valid result is resumed once, briefly,
+live run — `claude -p` through `--json-schema`, whose native in-run retries
+return it as `structured_output`, and OpenCode through the daemon MCP tool
+`submit_result`, which returns validation errors for the agent to resubmit; the
+daemon normalises both into one result message ([§1.13](05-glossary.md#113-dispatch)). A run that
+still ends without a valid result is resumed once, briefly,
 if its session is small (RESULT_RESUME_MAX_TOKENS, 3 turns), otherwise it is a
 death `invalid-result` and the task relaunches fresh with the errors as a hint
-([§1.11](05-glossary.md#111-turn_budget)). Requeues back off by cause ([§1.1](05-glossary.md#11-taskstate); G12). Flow:
+([§1.11](05-glossary.md#111-turn_budget)). Every requeue after an infrastructure death backs off by
+cause ([§1.1](05-glossary.md#11-taskstate); G12).
+
+**GitHub access per job** (confirmed 2026-12-19, walking-skeleton design
+points). A **GitHub App owned by the user** is installed on the factory's repos.
+For each job the core mints a **short-lived installation token**, limited to
+that one repo with contents:write, and passes it to the run only to push its
+branch. **The core opens and updates the PR** from the daemon's branch report
+and sets `prs` ([§1.1](05-glossary.md#11-taskstate)). Hosts hold no long-lived GitHub credentials
+([02-constraints.md — GitHub credentials](02-constraints.md#github-credentials)). Flow:
 [§2 flow 5](flows/README.md); runtimes: [D-rt](decisions/D-rt-agent-runtime.md).
 
 ## Host agent daemon
@@ -61,27 +81,37 @@ a long-poll draft as "very janky"):
 - **Claim at most once per (job, attempt).** The tick has already placed and
   reserved the job, so placement stays deterministic and replayable; only the
   core creates a new attempt, after the old one is declared dead.
-- **A daemon-local MCP server** offers `brief_update` and `submit_result` and
-  proxies them to the core, so `claude -p` and OpenCode share one surface
-  (briefs in the core store, [§1.15](05-glossary.md#115-brief)).
+- **A daemon-local MCP server** offers `brief_update` to every runtime (briefs
+  in the core store, [§1.15](05-glossary.md#115-brief)) and `submit_result` to OpenCode. `claude -p`
+  returns its result as `structured_output` through `--json-schema` instead.
+  The daemon **normalises both into one result message** to the core, so the
+  core sees one surface (review fix 2026-12-19; [§1.13](05-glossary.md#113-dispatch)).
+- **GitHub:** the daemon receives the job's short-lived installation token with
+  the claim, lets the run push its branch with it, and reports the branch and
+  head sha; it holds no long-lived GitHub credential (confirmed 2026-12-19,
+  walking-skeleton design points).
 - **Re-attach after a core restart is in the protocol from the start; the MWE
   kills and relaunches** (confirmed 2026-12-19, batch 7, MWE conflict 2): on
   re-register the MWE kills the running jobs and relaunches them fresh from the
-  brief. Adoption is switched on later without changing the protocol.
+  brief. Such a kill is an infrastructure death (cause `core-restart`) and is
+  not counted (**judgment**, J78). Adoption is switched on later without
+  changing the protocol.
 - **A host silent for 10 min (HOST_LOST_MIN) is lost**: its jobs die as
-  infrastructure deaths that do not count, their reservations are released, and
-  the rows relaunch on any host with the required tags.
+  infrastructure deaths that do not count, their reservations are released then
+  (not at the 30 s lease below), and the rows relaunch on any host with the
+  required tags.
 
-**Details (judgment**, reversible defaults, J57): the enrolment command (`core
+**Details** (confirmed 2026-12-19 (defaults review), J57): the enrolment command (`core
 host add <name>`) mints the token and stores only its hash, and enrolment and
 revocation are events; mTLS can come later. Registration carries
 `daemon_version`, a `boot_id` that is new on every daemon start, and optional
 host properties (`load_ceiling`, `max_jobs`, J56); the reply sets a session
 epoch, a 10 s heartbeat and a 30 s lease. A heartbeat renews every lease on the
 host and carries resource and runtime-availability samples and the usage sample
-([§1.14](05-glossary.md#114-usage_state)). After the lease with no heartbeat the host is `suspect` and
-nothing new is placed there; HOST_LOST_MIN counts only while the core itself is
-up. Every message is recorded as an event before the core uses it (J47). **A
+([§1.14](05-glossary.md#114-usage_state)). After the lease with no heartbeat the host is `suspect`:
+nothing new is placed there, and it keeps its reservations until it is declared
+lost after HOST_LOST_MIN (**judgment**, J69); HOST_LOST_MIN counts only while the
+core itself is up. Every message is recorded as an event before the core uses it (J47). **A
 zombie push is fenced:** the lander lands only a head sha that the current
 attempt reported, so a daemon that returns after its host was declared lost
 cannot land stale work; the core tells it to kill those jobs. Each of these is a
@@ -98,9 +128,15 @@ is the budget ([§1.14](05-glossary.md#114-usage_state)).
 
 **Error capture** (G33 closed as a skeleton measure, confirmed round 11). The
 daemon stores every run's exit code and the tail of stderr and the stream; the
-walking skeleton's deliberate usage-limit hit captures the real shape. Until it
-is known, an unrecognised exit counts as an infrastructure death (**judgment**,
-J58).
+walking skeleton's deliberate usage-limit hit captures the real shape. **A
+death of unknown cause counts toward RELAUNCH_MAX**; only an attested
+infrastructure cause — usage limit, host lost, runtime dropped or network —
+does not (confirmed 2026-12-19, walking-skeleton design points; this supersedes
+the part of J58 that counted an unrecognised exit as infrastructure). Until the
+shape is known, an unrecognised exit is first checked against the usage feed,
+and counts only if the feed shows no limit (confirmed, same points). The cause
+comes from these structured signals, never from scanning the stored tail
+(Q2; the signal set is **judgment**, J78).
 
 ## Action layer
 
@@ -109,6 +145,13 @@ state write), no judgment, no model ([§1.13](05-glossary.md#113-dispatch)). Eve
 in the core's codebase (confirmed 2026-12-19); the experiment's scripts are the
 reference and their tests become regression tests ([D-f2](decisions/D-f2-action-layer.md)).
 
+**Core CLI** (confirmed 2026-12-19, walking-skeleton design points). Tasks are
+inserted with `core task add …`, which sends a command to the core; the core
+records it as an event and applies it like a UI event. User: "The agent running
+the factory-factory will do it so a core cli will be easiest": the driver uses
+it to feed tasks, as does the user. The CLI is a second front end to the same
+event API as the web UI, not a way around it.
+
 ## Lander
 
 Pre-check → lander queue → remote check → merge → cleanup → archive; red-develop
@@ -116,7 +159,11 @@ fixer; merge-queue awareness; no force-push ([§2 flow 6](flows/README.md)). Re-
 it landed itself, one try per head
 ([flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules)). A landing hold
 is the lander's off-switch ([§1.6](05-glossary.md#16-knobs)). A minimal lander is part of the walking
-skeleton (build step 1, [04-strategy.md](04-strategy.md#steps)). The pre-check refuses a PR that
+skeleton (build step 1, [04-strategy.md](04-strategy.md#steps)): **it merges through the GitHub
+merge queue**, enabling auto-merge once the PR is green, and **reads merges back
+from GitHub as the truth** (confirmed 2026-12-19, walking-skeleton design
+points; G9). Every PR lands through the lander, including the driver's
+([Driver](#driver-bootstrap-operator)). The pre-check refuses a PR that
 deletes a spec id a goal cites (confirmed 2026-12-19, G31; [Spec status](#spec-status)),
 and lands only a head sha the current attempt reported (J57).
 
@@ -134,10 +181,16 @@ replay and boot reconciliation ([principle 4](01-introduction.md#principles),
 [§2 flow 8](flows/README.md)). The store is Postgres, with the core as its only writer and no state in git
 ([D-f1](decisions/D-f1-state-store.md), confirmed 2026-12-19). Postgres runs on the user's NAS or
 existing server, and the core VM stays stateless (confirmed 2026-12-19, gap
-closing batch 5, G16). Briefs live in the core store (confirmed 2026-12-19, [§1.15](05-glossary.md#115-brief)).
+closing batch 5, G16). **While Postgres is down, the core waits** (confirmed
+2026-12-19, defaults review, J64): no launches and no state changes; the
+daemons spool; boot reconciliation catches up when the server returns; the user
+gets an alert. The event log is an append-only table and the board, queue and
+decision views are projections of it ([D-f1](decisions/D-f1-state-store.md); **judgment**, J71).
+Briefs live in the core store (confirmed 2026-12-19, [§1.15](05-glossary.md#115-brief)).
 Every git branch has one writer (G11 closed, confirmed): a PR branch is written
 only by the attempt that holds it, develop and main change only through GitHub
-merges by the lander, and each job has its own worktree.
+merges by the lander — the driver's PRs included — and each job has its own
+worktree.
 
 ## External watchdog
 
@@ -162,26 +215,28 @@ the self-hosting factory and reviewed by the user.
 
 ## Generators
 
-Config items, not code: the core runs the configured generators when the queue
-runs dry and creates the rows they emit. Each emitted row links the goal it
-concerns (and so that goal's milestone) or no goal, as upkeep in the filler band
+Config items, not code: the core runs each configured generator on its own
+cadence and when the queue runs dry, and creates the rows they emit (confirmed
+2026-12-19, defaults review, J4). Each emitted row links the goal it
+concerns (and so that goal's milestone) or no goal, as maintenance in the filler band
+unless the outranking set or the user raises it
 (confirmed 2026-12-19, round 7, revising "each targets a milestone";
 [§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone), [§1.19](05-glossary.md#119-goal)). Enabled by default: planner, quality review, security review,
 e2e-test growth. Follow-ups are not a generator: the core creates them from a
 job's typed result ([§1.17](05-glossary.md#117-generator)). Config shape: [§2 flow 11](flows/README.md).
 
 **Planner.** Decomposes the active milestone's goals into tasks and may add tasks
-to an open goal (**judgment**, J28); proposes goals of its own (confirmed
+to an open goal (confirmed 2026-12-19 (defaults review), J28); proposes goals of its own (confirmed
 2026-12-19, round 7). **Ingest** is a separate job kind, not a
 generator: it reads an input document (e.g. the user's feedback documents) and
 its typed result proposes goals (confirmed 2026-12-19, round 7; tier `complex`,
-**judgment**, J29; [§1.10](05-glossary.md#110-model_tier)). Both follow the **ingest flow** (confirmed
+confirmed 2026-12-19 (defaults review), J29; [§1.10](05-glossary.md#110-model_tier)). Both follow the **ingest flow** (confirmed
 2026-12-19, rounds 7b and 8b): clear input becomes a goal straight away; unclear
 input becomes a research task, which may end in a decision under the normal
 reversibility rules; items paused by the user, or waiting on held decisions, are
 never proposed; there is no approval step (G22 resolved;
 [§1.19](05-glossary.md#119-goal); clarity as a typed-result field and the core-side
-refusal are **judgment**, J48). The planner also **re-plans a goal whose exit
+refusal are confirmed 2026-12-19 (defaults review), J48). The planner also **re-plans a goal whose exit
 check failed** (confirmed, round 7b). Evidence that most proposals will be
 unclear (verified, workspace `cf1f06efc`): the spec has only 6 real designed
 sections and 27 `Not built yet` claims (31 ids), mostly from the 2026-10-08
@@ -196,8 +251,9 @@ agent exit check as a job with a typed pass/fail result (confirmed 2026-12-19,
 round 7; [§1.19](05-glossary.md#119-goal)). A pass closes the goal and writes spec status (below);
 a fail sends the goal back to `open` and dispatches the planner to re-plan it
 (confirmed 2026-12-19, round 7b; no task proposed → a redesign decision,
-**judgment**, J43). A **regression** of a closed goal creates a P0/P1 fix row in
-the upkeep lane linked by `regression_of`; the goal stays closed unless the fix
+confirmed 2026-12-19 (defaults review), J43). A **regression** of a closed goal creates a P0/P1 fix row in
+the maintenance lane linked by `regression_of` — one row, also carrying
+`late_red_of` when a late red caused it (**judgment**, J68); the goal stays closed unless the fix
 fails to restore the exit check (confirmed, round 7b; link and "fails" rule
 **judgment**, J42). Every goal has an exit check (confirmed 2026-12-19, gap
 closing batch 3, G21); static checks come from a closed predicate set plus
@@ -217,7 +273,7 @@ static check can upgrade judged to verified (confirmed 2026-12-19, round 8). A
 regression's fix that fails to restore the check reverts the status with the
 goal (confirmed, round 7b). The status of each spec id is core data, generated from
 goal closes, never hand-edited; spec drift is a computed check (confirmed, same
-round). Mechanics (**judgment**, J34): the core stores the status per spec id;
+round). Mechanics (confirmed 2026-12-19 (defaults review), J34): the core stores the status per spec id;
 the spec pages' `Status:` lines (`docs/arch/spec/*.md`) become a generated view
 that a core action writes into the product repo as a normal PR the lander merges;
 a spec line that disagrees with the generated status is reported as drift, not
@@ -235,7 +291,7 @@ material, not a component: its suspect rule string-scans row prose, which the
 core does not do (confirmed 2026-12-13, Q2). Its job — "does the spec text match
 what was built?" — becomes the drift check above, computed from goal closes.
 It remains useful as a one-off comparison during the import of open state before
-the cutover (**judgment**, J34; shadow mode was dropped, G32).
+the cutover (confirmed 2026-12-19 (defaults review), J34; shadow mode was dropped, G32).
 
 ## Factory-factory and the release path
 
@@ -244,27 +300,43 @@ the cutover (**judgment**, J34; shadow mode was dropped, G32).
 puddle factory can give it input. It is **a second instance of the core on a
 pinned released version, with its own state DB**, working on the factory-core
 repo. It **never runs the code it changes**: it builds the next version while
-running a released one. New versions reach the running factories through a
-**release gate** (confirmed 2026-12-19, round 8c).
+running a released one. New versions reach the running factories through the
+**release gate** (confirmed 2026-12-19, round 8c), defined once below.
+
+### Release gate
+
+The one definition of the term; every other doc links here.
+
+- **For every factory, a version must pass the regression suite** — the
+  experiment's incidents as tests ([D-f2](decisions/D-f2-action-layer.md)) —
+  before any running factory deploys it (confirmed 2026-12-19, rounds 8c, 8d and
+  12).
+- **For a version to reach the puddle factory, it also needs the GitHub
+  release-environment approval** on the factory-core repo, given by the user
+  (confirmed 2026-12-19, rounds 10 and 12).
+- **The factory-factory self-deploys** a version that passed the regression
+  suite, with no approval, **under probation**: it stays on probation until N
+  job results have been applied and one PR has landed, and any health failure
+  or failed reconciliation in that time rolls it back (confirmed 2026-12-19,
+  round 10 and gap closing batch 7; N = 3, below).
 
 **Rollout** (confirmed 2026-12-19, round 10). The factory-factory
 **auto-deploys its own versions, with automatic rollback**. A version reaches
-the **puddle factory only through the release gate with the user's approval**.
+the **puddle factory only through the [release gate](#release-gate) with the user's approval**.
 This supersedes round 8c's "its own upgrade is a deliberate step the user
 approves" for the factory-factory itself.
 
 **Rollback: probation until N jobs succeed** (confirmed 2026-12-19, gap closing
 batch 7; it replaces round 12's "health checks fail within N ticks"). A new
 factory-factory version stays on probation until **N job results have been
-applied and one PR has landed** (N = 3, a reversible default). **Any health
+applied and one PR has landed** (N = 3, a confirmed default, batch 7). **Any health
 failure or failed reconciliation during probation rolls it back.** There is no
 time limit, so a factory that runs no jobs never counts as trusted.
 
 **Release builds** (closed 2026-12-19 by confirmed decisions, G28): **a GitHub
 Actions workflow on factory-core builds the release artifacts**; a version is a
 GitHub release, and the **puddle gate is the GitHub release-environment
-approval** (confirmed, round 12). Mechanics (**judgment**, reversible default,
-J62): the factory-factory creates the tag and the release (within the round-3
+approval** (confirmed, round 12). Mechanics (confirmed 2026-12-19 (defaults review), J62): the factory-factory creates the tag and the release (within the round-3
 allow-list); it deploys itself from the workflow's artifact; the puddle deploy is
 a job in the same workflow, gated on that environment.
 
@@ -275,16 +347,15 @@ and builds the rest; the one-time import of puddle's open state and the single
 puddle cutover come last (confirmed 2026-12-19, gap closing batch 5, G32, which
 dropped shadow mode; [04-strategy.md — Build order](04-strategy.md#build-order)).
 
-**Release gate, canary v1** (confirmed 2026-12-19, round 8d: "replayable, build
+**Canary v1** (confirmed 2026-12-19, round 8d: "replayable, build
 the diff later"). v1 ships three things: **regression tests** (the experiment's
-incidents as tests, [D-f2](decisions/D-f2-action-layer.md)), the **release gate**
-(a version that fails them does not reach a running factory), and **one-step
-rollback** to the previous pinned version. The core must be a **pure function of
+incidents as tests, [D-f2](decisions/D-f2-action-layer.md)), the
+[release gate](#release-gate) (a version that fails them does not reach a
+running factory), and **one-step rollback** to the previous pinned version. The core must be a **pure function of
 recorded events** ([02-constraints.md](02-constraints.md#replayable-core)) so that a
 replay diff — the new version replayed over a factory's recorded events, its
 outputs diffed against what the old version did — can be added later as the
-canary (G29 resolved apart from that later tool). Mechanics (**judgment**,
-reversible default, J45): an instance switches version at a tick boundary, by a
+canary (G29 resolved apart from that later tool). Mechanics (confirmed 2026-12-19 (defaults review), J45): an instance switches version at a tick boundary, by a
 restart that goes through the same boot reconciliation as a crash
 ([§2 flow 8](flows/README.md)); a version may not write an event or schema the
 previous pinned version cannot read, or the rollback would not be one step.
@@ -293,11 +364,11 @@ previous pinned version cannot read, or the rollback would not be one step.
 draw on one account's 5 h / 7 d windows. Each paces on the **account-wide**
 usage and is **unaware of the other** (user: the two factories "should be unaware
 of each other"). Accepted risk: overshoot or oscillation, because both react to
-the same numbers. Mitigation (**judgment**, J46): conservative, damped pacing
+the same numbers. Mitigation (confirmed 2026-12-19 (defaults review), J46): conservative, damped pacing
 per instance ([§1.14](05-glossary.md#114-usage_state)). Each instance reads usage from its own daemons'
 heartbeats and limit errors (G30 closed 2026-12-19 by confirmed decisions; a
 usage broker was offered and declined). Each instance has its own database and
-role on the shared Postgres server (**judgment**, J64).
+role on the shared Postgres server (confirmed 2026-12-19 (defaults review), J64).
 
 **Why it is expected to be small** (evidence and inference). In the experiment,
 the factory improved itself: about **676 of 3,669 board rows** were work on the
@@ -315,17 +386,21 @@ two instances stay unaware of each other with no human relay:
   retro or incident finding that cites events and metrics**. It needs a
   reproduction or a measured effect and a proposed acceptance check. It is
   checked against open issues first; a duplicate only adds evidence to the
-  existing issue. **At most N issues per day** (a knob). The user: "opening an
-  issue is not just fire and forget".
+  existing issue. The user: "opening an issue is not just fire and forget".
+  **There is no daily cap**: the quality bar is the only limit (confirmed
+  2026-12-19, defaults review, J61 changed; batch 5's cap of N per day is
+  removed).
 - **Boundary:** autonomous issue posting goes **only to repos explicitly
   configured as own**; the core refuses any post elsewhere, so no automatic
   post reaches another public repo ([§1.6](05-glossary.md#16-knobs) allow-list).
 - A **generator in the factory-factory** reads those issues and turns them into
-  work through the ingest flow ([§1.19](05-glossary.md#119-goal)).
+  work through the ingest flow ([§1.19](05-glossary.md#119-goal)), **in one batch job per day**,
+  so that related issues become one goal (confirmed 2026-12-19, defaults review,
+  J61 changed).
 
-Mechanics (**judgment**, reversible defaults, J61): the issues carry the label
-`factory-feedback`; the generator dispatches an `ingest` job per new or updated
-issue; the daily cap defaults to 3.
+Mechanics (confirmed 2026-12-19 (defaults review), J61): the issues carry the
+label `factory-feedback`; once a day the generator dispatches one `ingest` job
+over the new and updated issues.
 
 ## Upstream / dependency-fork tracking
 
@@ -355,7 +430,7 @@ fixes carried in forks. The loop never stalled on them. The upstream tab is
 that list made first-class, with approval per filing instead of a blanket
 "local only".
 
-**Scope** (**judgment**, reversible default, J60): none of this is in the
+**Scope** (confirmed 2026-12-19 (defaults review), J60): none of this is in the
 walking skeleton or the MWE; the factory-factory drafts the upstream flow and
 the fork-tracking design in step 3 through research → decisions, and the user
 reviews it before it is applied (round 10 split).
@@ -367,12 +442,21 @@ skeleton and the first MWE, then operates the MWE until the factory-factory
 handover (confirmed 2026-12-19, round 13).
 
 **What it does:**
-- feeds goals and tasks from reviewed design docs;
+- feeds goals and tasks from reviewed design docs, inserting tasks with the
+  core CLI (`core task add`, [Action layer](#action-layer));
 - watches the MWE and diagnoses stuck work;
-- fixes the core through PRs, which it may merge after CI and the regression
-  suite;
-- answers the MWE's reversible technical decisions;
-- tunes knobs within bounds, each change logged as an event;
+- fixes the core through PRs, which need no human approval: after CI and the
+  regression suite they **land through the lander like every PR** (the GitHub
+  merge queue), so develop keeps one writer (review fix 2026-12-19; round 13's
+  "merge its own PRs" read as "its PRs need no approval");
+- **overrides a reversible default within its rights**: the MWE's reversible
+  technical decisions default straight away ([§1.8](05-glossary.md#18-reversibility)); the driver may
+  replace a default with another option, as an event with `actor=driver`, and
+  the user can still reverse it — it does not answer open decisions
+  (**judgment**, J75: the wording of round 13's "answer the MWE's reversible
+  technical decisions");
+- tunes knobs and threshold config within its bounds table, each change logged
+  as an event;
 - prepares design questions for the user.
 
 **What it never does:**
@@ -395,15 +479,29 @@ Driver bug-fix PRs do not reset the count. After the handover the driver is
 summoned only for incidents.
 
 **Bounds and identity** (confirmed 2026-12-19, batch 6, G36). A **bounds table**
-in config gives the driver a min and max per knob it may tune. `stop`, `usage`,
-the reserve and `release_go` are **user-only**. The driver has **its own
+in config gives the driver a min and max per value it may tune; it is the one
+list of what the driver may change, covering §1.6 knobs and threshold config
+alike. `stop`, `usage`, the reserve and `release_go` are **user-only**
+(confirmed, G36), and so is `focus` (**judgment**, J75: it steers what the
+factory works on). The driver has **its own
 token**, so every event it causes carries `actor=driver` and a class: `tune`,
-`unstick`, `feed` or `fix`; the handover count reads these classes. The bounds
-(**judgment**, reversible defaults, J65): `goal_wip` 1–unlimited,
-`small_task_min` 10–60 min, `decay_flag_n` 3–15, each STALE_BLOCKED_H value
-24 h–14 d; `unstick` = a manual state change, kill or relaunch.
+`unstick`, `feed` or `fix`; the handover count reads these classes. The bounds:
+
+| value | kind | bounds | label |
+|---|---|---|---|
+| `goal_wip` | §1.6 knob | 1–unlimited | confirmed 2026-12-19 (defaults review), J65 |
+| `small_task_min` | §1.6 knob | 10–60 min | confirmed 2026-12-19 (defaults review), J65 |
+| `decay_flag_n` | §1.6 knob | 3–15 | confirmed 2026-12-19 (defaults review), J65 |
+| STALE_BLOCKED_H, each reason | threshold config ([§1.1](05-glossary.md#11-taskstate)) | 24 h–14 d | confirmed 2026-12-19 (defaults review), J65 |
+| TURN_BUDGET | threshold config ([§1.11](05-glossary.md#111-turn_budget)) | 50–100 turns, always below TURN_CEILING | **judgment**, J75 |
+| RESULT_RESUME_MAX_TOKENS | threshold config ([§1.11](05-glossary.md#111-turn_budget)) | 50k–200k tokens | **judgment**, J75 |
+| `focus`, `stop`, `usage` (with the reserve), `release_go` | §1.6 knobs | user-only | confirmed (G36); `focus` **judgment**, J75 |
+
+There is no daily issue cap to bound: it was removed in the defaults review
+(J61). `unstick` = a manual state change, kill or relaunch (confirmed
+2026-12-19 (defaults review), J65).
 
 **Usage** (confirmed 2026-12-19, batch 6, G36): the driver's usage **counts as
 the user's own, inside the reserve** ([§1.14](05-glossary.md#114-usage_state)); the core cannot pace
 an outside session. It defers heavy work while the subscription pool is in
-`stop` (**judgment**, reversible default, J54).
+`stop` (confirmed 2026-12-19 (defaults review), J54).

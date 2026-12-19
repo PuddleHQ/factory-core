@@ -4,8 +4,10 @@
 
 **Status: design phase. No implementation yet.** This design (the `docs/` tree) is the single
 reference the build starts from. It is a living document; [07-open-questions.md](07-open-questions.md) lists what is open.
-Implementation starts only after [§1](05-glossary.md) (formal vocabulary) and [§2](flows/README.md) (flows) are fully
-drawn out and reviewed.
+**Code gate per build step** (confirmed 2026-12-19, round 12; it replaces the
+2026-12-13 rule that every flow be drawn first): each build step's code starts
+once the flows that step needs are drawn and reviewed
+([04-strategy.md — Steps](04-strategy.md#steps)).
 
 Origin: the puddle-workspace dark-factory experiment (2026-08-18 → still running
 at 2026-12-18: a weekly-limit stop on 12-12, restarted by the user 12-16, v0.3.0
@@ -81,7 +83,10 @@ input becomes a goal, unclear input goes to research and then a decision under
 the normal reversibility rules, and items the user paused or that wait on held
 decisions are never proposed (confirmed 2026-12-19, rounds 7b and 8b; see
 [§1.19](05-glossary.md#119-goal)). **Broken and small work comes before new feature
-work** (confirmed 2026-12-19, round 8b; [§1.2](05-glossary.md#12-launch_queue)).
+work** (confirmed 2026-12-19, round 8b; [§1.2](05-glossary.md#12-launch_queue)). Tasks without a goal
+form the **maintenance lane**; the user's own requests that are not maintenance
+become a goal, or join one, in the current or next milestone; there is no
+immediate tier (confirmed 2026-12-19, round 9; [§1.18](05-glossary.md#118-milestone)).
 
 **Autonomy boundary** (verified, workspace
 `work/memory/feedback_orchestrator_merges_every_pr.md` at `816608f5f`, user

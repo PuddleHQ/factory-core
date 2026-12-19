@@ -22,7 +22,7 @@ This session is ephemeral; everything a new agent needs is in this folder.
 
 - `DESIGN.md` — index of the design docs.
 - `docs/01-introduction.md` — principles, user contract, goals.
-- `docs/02-constraints.md` — Rust, auth and terms, runtime-agnostic, resilience, replayable core, separate builder, no hand-edits, knob discipline.
+- `docs/02-constraints.md` — Rust, auth and terms, GitHub credentials, runtime-agnostic, resilience, replayable core, separate builder, no hand-edits, knob discipline.
 - `docs/03-context.md` — system boundary, external systems, what dissolves, the orchestrator's LLM surface mapped (G10).
 - `docs/04-strategy.md` — deterministic core + typed jobs, the key forks, build order (walking skeleton first; import and single cutover last).
 - `docs/05-glossary.md` — formal vocabulary, one definition per term.

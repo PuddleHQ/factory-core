@@ -59,7 +59,7 @@ tool the job calls.
 **Local Qwen** (verified): the model has known tool-call parsing failures in
 llama.cpp, so a `submit_result` call can be lost or malformed. Consequence: a
 run that ends without a valid typed result counts as a **failed run**, for both
-runtimes (**judgment**, J51; [G7](../07-open-questions.md#known-gaps)).
+runtimes (confirmed 2026-12-19 (defaults review), J51; [G7](../07-open-questions.md#known-gaps)).
 
 **Auth** (confirmed 2026-12-19, round 10): stay on the subscription, an
 accepted risk ([D-seat](D-seat.md), [02-constraints.md](../02-constraints.md#auth-and-terms)).
@@ -78,24 +78,39 @@ the option texts are in `.drafts/gap-options-2026-12-19.md`.
   numbers, acks, a local disk spool and reconnect still apply; kill commands
   arrive at once; traefik needs h2c on the route. Per-host token enrolment;
   registration with tags, resources and running jobs; claim at most once per
-  (job, attempt); a daemon-local MCP server for `brief_update` and
-  `submit_result`; re-attach in the protocol (the MWE kills and relaunches,
+  (job, attempt); a daemon-local MCP server for `brief_update` (every runtime)
+  and `submit_result` (OpenCode); re-attach in the protocol (the MWE kills and relaunches,
   batch 7); a host silent for 10 min → infrastructure death. Details:
   [06-building-blocks.md — Host agent daemon](../06-building-blocks.md#host-agent-daemon)
-  (the rest **judgment**, J57).
+  (the rest confirmed 2026-12-19 (defaults review), J57).
 - **Results are repaired inside the live run** (G7, refined from the user's
-  challenge; it builds on J51). `claude -p --json-schema` retries on its own;
-  OpenCode's `submit_result` returns the validation errors and the agent
-  resubmits. A run that still ends without a valid result is resumed **once**
+  challenge; it builds on J51). `claude -p` returns its result through
+  `--json-schema` as `structured_output`, with native in-run retries; OpenCode
+  calls the daemon MCP tool `submit_result`, which returns the validation
+  errors so the agent resubmits. **The daemon normalises both into one result
+  message** to the core (review fix 2026-12-19). Briefs are written through
+  the daemon MCP tool `brief_update` on both runtimes. A run that still ends without a valid result is resumed **once**
   by the daemon, with only the errors and a 3-turn cap, if its session is under
   RESULT_RESUME_MAX_TOKENS; otherwise it is a death `invalid-result` and the task
   relaunches fresh with the errors as a hint. [Flow 1 refusal 9](../flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic)
   is narrowed to allow this one resume ([§1.11](../05-glossary.md#111-turn_budget); knob default
-  **judgment**, J58).
+  confirmed 2026-12-19 (defaults review), J58).
 - **Backoff by cause** (G12): usage → the reset time; network → 5/15/45/120
   min, capped at 6 h; lost host or runtime → eligible again once one is
   available; unknown → the network schedule; jitter from the task id; an alert
   after 5 infrastructure requeues in a row ([§1.1](../05-glossary.md#11-taskstate)).
+- **GitHub credentials** (confirmed 2026-12-19, walking-skeleton design
+  points): the run gets a short-lived GitHub App installation token, minted by
+  the core per job for one repo with contents:write, only to push its branch;
+  the core opens and updates the PR from the daemon's branch report; hosts hold
+  no long-lived GitHub credentials
+  ([02-constraints.md](../02-constraints.md#github-credentials)).
+- **Death causes** (confirmed 2026-12-19, walking-skeleton design points): a
+  death of unknown cause counts toward RELAUNCH_MAX; only an attested usage
+  limit, lost host, dropped runtime or network failure does not; until the
+  usage-stop shape is captured (G33), an unrecognised exit is checked against
+  the usage feed first. The cause comes from structured signals, never from a
+  log scan (J78, [flow 1 §5](../flows/flow-01-task-lifecycle.md#5-relaunch-not-resume)).
 - **Local runtime: probe every heartbeat** (G18). The daemon probes
   llama-server's `/health` and may start OpenCode's server, never the model
   server; one runtime slot is in the reservation ledger; on a drop the work in

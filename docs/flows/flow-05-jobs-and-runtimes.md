@@ -1,0 +1,1177 @@
+# Flow 5 — Jobs and runtimes (draft)
+
+*Draft, 2026-12-19. Drawn for the walking skeleton and the cut-down MWE first
+([04-strategy.md — Steps](../04-strategy.md#steps), build steps 1 and 2); v1-only
+parts are marked. Sources: `STATUS.md` "Decided" (rounds 2, 3, 5, 6/6b, 10–13,
+gap closing batches 1–7, the rollback entry, the review of the reversible
+defaults, the walking-skeleton design points), [flow 1](flow-01-task-lifecycle.md),
+the glossary ([§1.1](../05-glossary.md#11-taskstate), [§1.3](../05-glossary.md#13-host_tags),
+[§1.10](../05-glossary.md#110-model_tier), [§1.11](../05-glossary.md#111-turn_budget),
+[§1.13](../05-glossary.md#113-dispatch), [§1.14](../05-glossary.md#114-usage_state),
+[§1.15](../05-glossary.md#115-brief)), [06-building-blocks.md — Host agent
+daemon](../06-building-blocks.md#host-agent-daemon) and
+[D-rt](../decisions/D-rt-agent-runtime.md). The G17 protocol sketch, the G3
+ledger and G7 in `.drafts/gap-options-2026-12-19.md` are used only where STATUS
+confirms them; everything beyond is labelled **judgment**. Not final: awaits the
+user's review (flow 5 is drawn with the user, round 10).*
+
+**Labels** (working agreement, 2026-12-13): `verified` (evidence settles it,
+cited), `confirmed` (the user decided it, dated), `judgment` (a proposal and a
+reversible default; new ones are numbered F5-J*n* and listed in
+[§13](#13-judgments-introduced-by-this-flow)). **Scope tags:** **[S]** walking
+skeleton, **[MWE]** cut-down MWE, **[v1]** later. An item tagged [S] is also in
+the MWE and v1.
+
+**Where the docs and STATUS disagree, STATUS wins**, and this flow says so at the
+spot (§7: unrecognised exits; §4.1: the result channel of `claude -p`; §1.3: the
+reservation key).
+
+## 0. The flow in one paragraph
+
+The tick places a job on a host and, **in one transaction**, records the job,
+its attempt, the reservation and the task's `queued → running` transition. The
+core then sends an `Assign` down the host's gRPC stream. The daemon records the
+assignment durably, starts the runtime in its own process group, and streams
+back `Started`, normalised runtime events, resource samples and brief updates,
+all sequence-numbered and spooled until the core acks them. The run ends in one
+of two ways: a `Result` carrying a typed payload that validates against the
+job kind's schema, or a `Death` with a cause from a closed set. The core applies
+a valid result as a **proposal** ([§1.1](../05-glossary.md#11-taskstate) write
+owner) and classifies a death as counted or not, with a backoff by cause. A dead
+attempt is never resumed: the next attempt starts fresh from the brief. The only
+exception is the bounded result resume of §7.4. Every input is an event before
+it is used, so replaying the log reproduces the state.
+
+## 1. Objects
+
+### 1.1 Job and job kinds
+
+A **job** is one unit of judgment work dispatched to a runtime: brief in, typed
+result out ([§1.13](../05-glossary.md#113-dispatch); confirmed 2026-12-13). A job
+links to at most one task. A task can own several jobs over its life: a worker
+job, then fixer jobs (one per fix round), then an investigator.
+
+| field | meaning | label |
+|---|---|---|
+| `job_id` | `J-<n>`, allocated from the event log's sequence, so replay allocates the same ids | judgment (F5-J1) |
+| `kind` | the closed set below | confirmed (job kinds, 2026-12-13; per-kind tier map J5, [§1.10](../05-glossary.md#110-model_tier)) |
+| `tier` | from the fixed kind → tier map in code ([§1.10](../05-glossary.md#110-model_tier)) | verified (J5) |
+| `runtime`, `model` | chosen at placement from the user's tier → (runtime, model) config ([§1.10](../05-glossary.md#110-model_tier)); recorded on the attempt, since a relaunch may land on another runtime of the same tier | confirmed (tier map is user runtime config, 2026-12-13); per-attempt recording judgment (F5-J2) |
+| `task_id` | optional link to a task; planner and generator jobs have none | judgment (F5-J1) |
+| `pr` | the PR a fixer works on (one PR head per fix round, [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder)) | judgment (F5-J1) |
+| `mode` | sub-mode of a kind: an investigator runs as `deaths` (relaunch cap) or `red` (fixer ladder) | judgment (F5-J9) |
+| `attempt` | the current attempt number, from 1 | confirmed (claim per (job, attempt), G17) |
+| `counted_deaths` | deaths that count toward RELAUNCH_MAX (2) | verified + confirmed (D-150; flow 1 §5) |
+| `limits` | `turn_budget`, `turn_ceiling`, `token_budget`, `result_resume_max_tokens` (§8) | verified/judgment per knob (§8) |
+| `schema` | the result schema id and version for the kind (§5) | judgment (F5-J9) |
+| `state` | `active` → `succeeded` \| `failed` \| `cancelled` | judgment (F5-J1) |
+
+**Job kinds in this flow's scope**:
+
+| kind | tier | writes a branch | result payload | scope |
+|---|---|---|---|---|
+| `worker` | standard | yes, the task's PR branch | `worker` (§5.2) | **[S]** |
+| `fixer` | standard | yes, the PR's branch | `worker` + required `head_sha` (§5.2) | [MWE] |
+| `investigator` | complex | no | `investigator` (§5.3) | [MWE] |
+| `exit-check` (agent) | complex (confirmed, G25) | no | `exit_check` (§5.4) | [MWE] (flow 11) |
+| `judge` | one tier above the higher runner (J59) | no | `judge` (§5.5) | [v1] (comparison mode) |
+| planner, ingest, steward, retro, decision-drafter, resume-check | per [§1.10](../05-glossary.md#110-model_tier) | no | defined in flows 2, 7, 9, 11 on the shared envelope (§5.1) | [MWE]/[v1] per flow |
+
+### 1.2 Attempt
+
+An **attempt** is one run of a job on one host. Only the core creates an
+attempt, and only after the previous one is declared dead or ended, so a crash
+cannot cause a duplicate dispatch (confirmed 2026-12-19, G17).
+
+| attempt state | entered by | label |
+|---|---|---|
+| `assigned` | the dispatch transaction (§2) | confirmed (G17: the tick places and reserves) |
+| `accepted` | the daemon's `Accept` (durably recorded on the host before the runtime starts) | judgment (F5-J3) |
+| `running` | the daemon's `Started{pgid}` | confirmed (own process group, round 5) |
+| `ended` | a `Result` the core applied or refused (§5, §7.4) | judgment (F5-J3) |
+| `dead` | a `Death`, a host loss, or a core kill; carries a `cause` (§7) | confirmed (causes and counting, G12, G17, walking-skeleton points) |
+
+An attempt records `host_id`, `runtime`, `model`, `worktree_path`, `branch`,
+`session_ref` (the runtime's session id, used only by §7.4), the turn and token
+counters (§8), the measured peaks, and its `reported_head_sha` — the remote head
+the daemon attested at the end of the run. The lander lands only that sha
+([flow 6 §4](flow-06-landing.md#4-lander-pre-check); J57).
+
+### 1.3 Reservation
+
+**Keyed by (job_id, attempt)**, carrying `task_id` when the job links one, so
+the task view aggregates it: `{job_id, attempt, task_id?, host_id, class, cores,
+ram_gb, disk_gb, runtime_slots{}, charged_at, released_at?, release_cause?,
+peaks{cores, ram_gb, disk_gb}}`. The ledger is the set of unreleased
+reservations; nothing else holds capacity (confirmed 2026-12-19, G3, "more
+explicitly integrated with the tasks that spawn the run"; built into the MWE,
+batch 1; shape **judgment**, J56).
+
+**Note — key.** The glossary and STATUS (batch 1's proposed shape, a judgment)
+key the reservation by (task, attempt). A task can own several jobs (worker,
+fixer rounds, investigator), so (task, attempt) is ambiguous. This flow keys by
+(job, attempt) and carries the task id. The task's view and its expected size
+are unchanged (**judgment**, F5-J4).
+
+- **Charged** in the dispatch transaction (§2). **Released** on the attempt's
+  `ended` or `dead` event, on a kill confirmation, or at host loss (J56).
+- **Peaks** come from the daemon's `ResourceSample`s and are written to the
+  reservation on release. The class size is the p90 of the class's last 20 peaks
+  once 5 samples exist, else the per-kind default (worker: 4 cores, 8 GB RAM,
+  20 GB disk) (J56). [S] records peaks; [MWE] admits on them (confirmed, batch 1).
+- **Task view** (J56): from creation the task shows its expected size from its
+  class; while it waits, the binding wait ("waiting for 4 cores / 8 GB on tags
+  X"); while it runs, the attempt's reservation next to the measured peaks.
+- A host lease does **not** shorten a reservation: a reservation on a `suspect`
+  host stays charged until the host is `lost` (**judgment**, F5-J5), so a host
+  that returns within HOST_LOST_MIN is not over-committed.
+
+### 1.4 Host
+
+| field | source | label |
+|---|---|---|
+| `host_id`, enrolment token hash | `core host add <name>` | judgment (J57) |
+| `tags[]`, `resources{cores, ram_gb, disk_gb}`, `properties{load_ceiling_pct?, max_jobs?}` | `Register` | confirmed (tags, resources, round 5 / 2026-12-19); properties judgment (J3, J56) |
+| `runtimes[]` | `Register`, updated by `Heartbeat` | confirmed (G18) |
+| `boot_id`, `daemon_version`, `protocol_version` | `Register` | judgment (J57) |
+| `session_epoch` | the core, on each accepted `Register` (previous + 1) | judgment (J57) |
+| `state` | below | confirmed (lost after 10 min, G17); `suspect` judgment (J57) |
+
+| host state | enter when | effect |
+|---|---|---|
+| `online` | an accepted `Register` | placement allowed |
+| `suspect` | no message for `lease_ttl` (30 s) | nothing new placed; reservations stay charged (J57, F5-J5) |
+| `lost` | silent for HOST_LOST_MIN (10 min), **counted only while the core is up** | its attempts die with cause `host-lost` (not counted), reservations released, tokens revoked, rows relaunch on any host with the tags (confirmed, G17; core-up counting J57) |
+| `revoked` | `core host revoke` (user) | stream closed; attempts die `host-lost`; registration refused (judgment, F5-J6) |
+
+"Counted only while the core is up" is computed from the recorded `core.booted`
+and `tick.clock` events: silence is the sum of core-up intervals since the
+host's last recorded message, so a replay gives the same verdict (**judgment**,
+F5-J6).
+
+### 1.5 Runtime availability
+
+Per host and runtime: `{runtime, version, available, slots, probe}`.
+`claude-cli` is available when the binary answered `claude --version` at
+`Register`; the daemon does not probe auth, since a probe spends usage
+(**judgment**, F5-J7). `opencode-local` [v1] is available while llama-server's
+`/health` answers on every heartbeat, and has one slot (confirmed, G18). The
+daemon may start OpenCode's server, never the model server (confirmed, round 6).
+
+### 1.6 Usage pool per runtime
+
+One pool per runtime (confirmed 2026-12-19, G2): `subscription:<account>` is
+windowed (5 h / 7 d, [§1.14](../05-glossary.md#114-usage_state)), and
+`opencode-local:<host>` [v1] is availability with no window. Flow 5 feeds the
+pools: `UsageSample`s from heartbeats (G30, confirmed) and limit errors from job
+streams (§7.2). The pool *state machine* is §1.14's; admission against it is
+flow 4's. A subscription `stop` blocks only subscription jobs.
+
+## 2. Dispatch
+
+### 2.1 Placement
+
+Placement is a **pure function of recorded events** (confirmed, round 8d;
+[02-constraints.md — Replayable core](../02-constraints.md#replayable-core)).
+The tick reads its clock as an event (`tick.clock`, J47) and walks the computed
+`launch_queue` in order ([§1.2](../05-glossary.md#12-launch_queue); flow 4). For
+each job it picks a host by this deterministic rule (**judgment**, F5-J8):
+
+1. candidates: hosts `online`, tags ⊇ the task's required tags, no scoped STOP
+   on the host's tags ([§1.6](../05-glossary.md#16-knobs)), the runtime of the
+   tier's mapping available with a free slot, the runtime's pool admitting the
+   row's priority ([§1.14](../05-glossary.md#114-usage_state)), `max_jobs` not
+   reached;
+2. fit: Σ unreleased reservations on the host + the class size ≤ resources ×
+   `load_ceiling_pct` (J56);
+3. choose: the candidate with the most free cores after placement; ties by
+   `host_id`;
+4. if the tier maps to several (runtime, model) pairs, try them in the user's
+   configured order.
+
+A job with no candidate stays eligible with binding reason `reservation`,
+`runtime` or `usage`, and smaller rows behind it may pass (fill mandate; J56).
+A row no registered host could ever fit raises an alert (J56; flow 1 refusal 7).
+
+### 2.2 The dispatch transaction
+
+One Postgres transaction appends, in this order, and commits or appends nothing
+(confirmed: "charged at dispatch, in the same transaction as the job and attempt
+records", G3; the transaction's content **judgment**, F5-J8):
+
+1. `job.created` (only for a new job; a relaunch reuses the job);
+2. `attempt.created {job_id, attempt, host_id, runtime, model, reason}`;
+3. `reservation.charged {job_id, attempt, task_id?, host_id, class, size}`;
+4. the task's `task.state_changed {queued → running}` (flow 1's event), when the
+   job links a task and the task is `queued`;
+5. `job.assign_pending {job_id, attempt, host_id}` — the outbox entry.
+
+After the commit, the core mints the GitHub token (§3.9) and sends `Assign` on
+the host's stream. Sending is not an event: on reconnect or core restart, the
+core re-sends `Assign` for every attempt that is `assigned` and not `accepted`.
+The daemon dedupes (§2.3).
+
+### 2.3 At most once per (job, attempt)
+
+(Confirmed 2026-12-19, G17: "claim at most once per (job, attempt)".)
+
+- The core places an attempt on **one** host and never moves it: a different
+  host means a new attempt, created only after the old one is dead (confirmed).
+- The daemon writes `(job_id, attempt)` to its local spool and fsyncs **before**
+  it spawns the runtime. An `Assign` for a pair it already holds is answered with
+  that pair's current status and never spawns again (**judgment**, F5-J3).
+- The core records the first `Accept` for a pair. A duplicate `Accept` from the
+  same host and `boot_id` is a no-op; an `Accept` from any other host, or for an
+  attempt that is not current, is refused and answered with `Kill` (refusal 2).
+- So a `kill -9` of the core, the daemon or the runtime at any step yields at
+  most one running process per (job, attempt) — the skeleton's first
+  fault-injection measure ([04-strategy.md — Steps](../04-strategy.md#steps);
+  J50). The kill points to test: before the commit; after the commit and before
+  `Assign`; after `Assign` and before `Accept`; after `Accept` and before
+  `Started`; mid-run; after `Result` and before its ack.
+
+## 3. The daemon protocol
+
+**Transport:** one gRPC bidirectional stream per daemon (tonic), outbound HTTP/2
+through the internal traefik with h2c on the route; protobuf messages are the
+typed, versioned contract (confirmed 2026-12-19, batch 2, G17). Sequence
+numbers, acks, a local disk spool and reconnect apply because any connection
+can drop (confirmed). The message set below is **judgment** (F5-J10) except
+where a line cites a confirmed item.
+
+### 3.1 Service definition
+
+```proto
+syntax = "proto3";
+package factory.hostlink.v1;
+
+// Auth on both RPCs: gRPC metadata "authorization: Bearer <host token>".
+// The core stores only the token's hash (J57).
+service HostLink {
+  // Unary. Must succeed before Link; returns the session epoch.
+  rpc Register(RegisterRequest) returns (RegisterReply);
+  // One long-lived bidirectional stream per daemon session.
+  // Metadata "x-session-epoch" must equal the epoch Register returned.
+  rpc Link(stream DaemonMsg) returns (stream CoreMsg);
+}
+
+message RegisterRequest {
+  string host_id = 1;
+  string daemon_version = 2;
+  uint32 protocol_major = 3;           // core refuses an unknown major
+  uint32 protocol_minor = 4;
+  string boot_id = 5;                  // new on every daemon start (J57)
+  repeated string tags = 6;
+  Resources resources = 7;             // cores, ram_mb, disk_gb (free + total)
+  HostProperties properties = 8;       // load_ceiling_pct?, max_jobs? (J3, J56)
+  repeated RuntimeInfo runtimes = 9;
+  repeated RunningAttempt running = 10;    // jobs still alive on this host
+  repeated SpoolCursor spool = 11;         // per boot_id: highest seq spooled
+  uint64 last_cmd_seq_applied = 12;        // core→daemon commands applied
+}
+
+message RuntimeInfo   { string runtime = 1; string version = 2; bool available = 3;
+                        uint32 slots = 4; string probe_detail = 5; }
+message RunningAttempt{ string job_id = 1; uint32 attempt = 2; int32 pgid = 3;
+                        Timestamp started_at = 4; }
+message SpoolCursor   { string boot_id = 1; uint64 last_seq = 2; }
+
+message RegisterReply {
+  uint64 session_epoch = 1;
+  uint32 heartbeat_s = 2;              // 10 (J57)
+  uint32 lease_ttl_s = 3;              // 30 (J57)
+  repeated SpoolCursor acked = 4;      // replay the spool after these
+  uint64 resend_cmds_from = 5;         // core re-sends commands > this
+  repeated Disposition dispositions = 6;  // one per RunningAttempt
+}
+message Disposition {
+  string job_id = 1; uint32 attempt = 2;
+  enum Action { KILL = 0; ADOPT = 1; }  // [S]/[MWE]: always KILL (batch 7)
+  Action action = 3;
+}
+
+// ---------- daemon → core ----------
+message DaemonMsg {
+  string boot_id = 1;
+  uint64 seq = 2;                      // per boot_id, gap-free, spooled
+  Timestamp ts_host = 3;
+  oneof body {
+    Accept accept = 10;
+    Reject reject = 11;
+    Started started = 12;
+    RuntimeEvent runtime_event = 13;
+    ResourceSample resource_sample = 14;
+    BriefUpdate brief_update = 15;
+    Result result = 16;
+    Death death = 17;
+    Heartbeat heartbeat = 18;
+    UsageSample usage_sample = 19;
+    TokenRequest token_request = 20;
+    Attachment attachment = 21;
+    CleanupDone cleanup_done = 22;     // flow 6
+    CmdAck cmd_ack = 23;               // acks core cmd_seq
+  }
+}
+
+message Accept   { string job_id = 1; uint32 attempt = 2; }
+message Reject   { string job_id = 1; uint32 attempt = 2;
+                   enum Reason { RUNTIME_UNAVAILABLE = 0; DISK_FULL = 1;
+                                 CAPACITY = 2; WORKTREE_FAILED = 3; OTHER = 4; }
+                   Reason reason = 3; string detail = 4; }
+message Started  { string job_id = 1; uint32 attempt = 2; int32 pgid = 3;
+                   int32 pid = 4; string worktree_path = 5; string branch = 6;
+                   string base_sha = 7; }
+message RuntimeEvent {
+  string job_id = 1; uint32 attempt = 2;
+  uint64 job_seq = 3;                  // index in the runtime's own stream
+  oneof kind {
+    SessionInit init = 10;             // session_ref, model, tools
+    Turn turn = 11;                    // turn_no, tokens (§8)
+    ToolUse tool_use = 12;             // tool name only, no arguments
+    LimitError limit_error = 13;       // window, reset_at (§7.2)
+    ApiError api_error = 14;           // structured type/status only
+    DirectiveDelivered directive_delivered = 15;
+    ResultResume result_resume = 16;   // §7.4
+  }
+}
+message Turn { uint32 turn_no = 1; uint64 input_tokens = 2; uint64 output_tokens = 3;
+               uint64 cache_read_tokens = 4; uint64 cache_write_tokens = 5;
+               uint64 context_tokens = 6; }   // §8
+message ResourceSample { string job_id = 1; uint32 attempt = 2;
+                         float cores = 3; float rss_gb = 4; float disk_gb = 5; }
+message BriefUpdate { string job_id = 1; uint32 attempt = 2; string request_id = 3;
+                      repeated BriefOp ops = 4; }          // §6
+message Result {
+  string job_id = 1; uint32 attempt = 2;
+  bytes payload_json = 3;              // the typed result (§5), validated locally
+  Exit exit = 4;                       // code, signal, runtime_subtype
+  Totals totals = 5;                   // turns, tokens, cost estimate
+  BranchAttestation branch = 6;        // remote head read with git ls-remote
+  bool result_resumed = 7;             // §7.4
+  string raw_tail_ref = 8;             // Attachment id (≤ 64 KB, J58)
+}
+message BranchAttestation { string repo = 1; string branch = 2;
+                            string remote_head_sha = 3; Timestamp read_at = 4; }
+message Death {
+  string job_id = 1; uint32 attempt = 2;
+  Cause cause = 3;                     // closed set, §7.1
+  Exit exit = 4;
+  Timestamp limit_reset_at = 5;        // cause USAGE_LIMIT only
+  string schema_errors_json = 6;       // cause INVALID_RESULT only
+  BranchAttestation wip_push = 7;      // cause RUNTIME_UNAVAILABLE (G18)
+  string raw_tail_ref = 8;
+}
+message Heartbeat { HostLoad load = 1; repeated RuntimeInfo runtimes = 2; }
+message UsageSample { string pool = 1; float five_h_pct = 2; float seven_d_pct = 3;
+                      Timestamp five_h_resets_at = 4; Timestamp seven_d_resets_at = 5;
+                      Timestamp sampled_at = 6; }  // from ~/.claude/usage.json
+message TokenRequest { string job_id = 1; uint32 attempt = 2; }
+message Attachment { string id = 1; string job_id = 2; uint32 attempt = 3;
+                     string kind = 4; uint32 chunk = 5; bool last = 6; bytes data = 7; }
+message CmdAck { uint64 cmd_seq = 1; }
+
+// ---------- core → daemon ----------
+message CoreMsg {
+  uint64 cmd_seq = 1;                  // per host, gap-free; daemon acks
+  oneof body {
+    Assign assign = 10;
+    Kill kill = 11;
+    Interrupt interrupt = 12;          // [v1] OpenCode only
+    Directive directive = 13;
+    TokenGrant token_grant = 14;
+    Cleanup cleanup = 15;              // flow 6
+    Ack ack = 16;                      // acks daemon seq (per boot_id)
+    BriefUpdateReply brief_reply = 17;
+  }
+}
+
+message Assign {
+  string job_id = 1; uint32 attempt = 2; string kind = 3;
+  string runtime = 4; string model = 5;
+  string rendered_prompt = 6;          // brief + task + template version
+  string result_schema_json = 7;       // §5
+  Limits limits = 8;                   // turn_ceiling, token_budget,
+                                       // token_ceiling, result_resume_max_tokens
+  Worktree worktree = 9;               // repo, base_sha, branch, start_from_sha
+  ToolProfile tools = 10;              // per kind, in code (§4.1)
+  TokenGrant token = 11;               // never written to the spool
+}
+message Kill      { string job_id = 1; uint32 attempt = 2; string reason = 3;
+                    uint32 grace_s = 4; }        // SIGTERM, grace, SIGKILL
+message Interrupt { string job_id = 1; uint32 attempt = 2; }
+message Directive { string job_id = 1; uint32 attempt = 2;
+                    enum Kind { CHECKPOINT = 0; } Kind kind = 3; string text = 4; }
+message TokenGrant{ string job_id = 1; uint32 attempt = 2; string token = 3;
+                    Timestamp expires_at = 4; }
+message Ack       { string boot_id = 1; uint64 seq = 2; }  // highest contiguous
+message BriefUpdateReply { string request_id = 1; bool ok = 2;
+                           repeated string errors = 3;
+                           repeated string directives = 4; }   // §8.2
+```
+
+### 3.2 Sequence numbers, acks and the spool
+
+- **Daemon → core.** Every `DaemonMsg` gets the next `seq` for its `boot_id` and
+  is appended to the local spool (fsynced at once for `Accept`, `Started`,
+  `Result`, `Death`, `CleanupDone`; batched every 100 ms otherwise). The core
+  commits the message as an event, with a unique key on (host_id, boot_id, seq),
+  and only then acks the highest contiguous `seq`. The daemon drops acked
+  entries. A replayed duplicate hits the unique key and is a no-op (confirmed:
+  seq, acks, spool, G17; durability order **judgment**, F5-J10, from J47).
+- **Core → daemon.** Every command carries the next per-host `cmd_seq`; the
+  daemon applies commands in order, records the last applied `cmd_seq` on disk,
+  and returns `CmdAck`. On `Register` it reports `last_cmd_seq_applied`, and
+  the core re-sends everything after it. Every command is idempotent per (job,
+  attempt) (**judgment**, F5-J10).
+- **Secrets never reach the spool**: an `Assign` is spooled without its token,
+  and a `TokenGrant` is held in memory only (**judgment**, F5-J11).
+- **The spool survives a daemon restart.** A new `boot_id` starts a new `seq`
+  series; the old series is replayed first, under its own `boot_id`.
+
+### 3.3 Heartbeat, lease and host loss
+
+Heartbeat every 10 s; lease 30 s; `suspect` after the lease with no message;
+`lost` after HOST_LOST_MIN (10 min) of silence counted while the core is up
+(confirmed 10 min, G17; the rest J57). Any `DaemonMsg` counts as a sign of life,
+not only `Heartbeat` (**judgment**, F5-J6). Every heartbeat is recorded as an
+event, since lease verdicts depend on it; compaction is a store concern
+(**judgment**, F5-J10).
+
+### 3.4 Reconnect
+
+The daemon reconnects with backoff 1, 2, 4 … up to 30 s (J57). On reconnect it
+calls `Register` again with the same `boot_id` (or a new one after its own
+restart), its `running` attempts, its spool cursors and `last_cmd_seq_applied`.
+The core replies with a new `session_epoch`, the acked cursors, the command
+resend point and a disposition per running attempt. Messages carrying an old
+epoch are refused (refusal 4).
+
+### 3.5 Re-attach (protocol) vs kill-and-relaunch (MWE policy)
+
+- **The protocol carries re-attach from the start** (confirmed 2026-12-19, batch
+  7): `Register.running` + `Disposition{ADOPT|KILL}`.
+- **[S]/[MWE] policy: kill and relaunch** (confirmed, batch 7). On every
+  `Register` that reports running attempts, the core answers `KILL` for each,
+  records `attempt.died {cause: core-kill}`, releases the reservation, and the
+  task relaunches fresh from the brief as a new attempt. A `core-kill` death does
+  **not** count (§7.3; **judgment**, F5-J12) and has no backoff.
+- **[v1] adoption.** The core answers `ADOPT` for an attempt that is current, on
+  a host that is not `lost`, and whose `boot_id` matches the one that accepted
+  it. It answers `KILL` for anything superseded or unknown. A daemon restart
+  (new `boot_id`) with a runtime still alive in its process group may be
+  adopted too, since the process group outlives the daemon (confirmed: own
+  process group, round 5; adoption rule **judgment**, F5-J12). No protocol
+  change is needed to switch adoption on (confirmed, batch 7).
+
+### 3.6 Host suspect and lost
+
+- `suspect`: nothing new is placed on the host; its attempts keep running and
+  keep their reservations (J57, F5-J5).
+- `lost`: the core appends, in one transaction, `host.lost`, then for each
+  attempt `attempt.died {cause: host-lost}` (not counted, confirmed G17),
+  `reservation.released`, and `token.revoked`; the task requeues with no timer,
+  eligible once a fitting host is available (confirmed, G12).
+- **A zombie returns.** If a lost host's daemon reconnects, the core answers
+  `KILL` for every attempt it declared dead (J57).
+
+### 3.7 The head-sha fence
+
+The lander lands only a head sha the **current** attempt attested (J57; [flow
+6 §4](flow-06-landing.md#4-lander-pre-check)). The attestation is the daemon's
+`git ls-remote` read of the branch after the run, in `Result.branch` — never the
+agent's own claim (**judgment**, F5-J13). Together with the token revocation on
+death (§3.9), a returning zombie can neither push nor land.
+
+### 3.8 Kill and interrupt
+
+- `Kill`: the daemon sends SIGTERM to the process group, waits `grace_s`
+  (default 30 s, **judgment**, F5-J14), then SIGKILL, and reports a `Death` with
+  the cause the core named in `reason` (`core-kill`, `cancelled`,
+  `budget-exceeded`). `claude -p` exits 143 on SIGTERM (verified, round 10
+  research).
+- `Interrupt` [v1]: OpenCode only — abort the current generation and keep the
+  session, used to deliver a directive (§8.2). `claude -p` has no equivalent;
+  the adapter reports it unsupported.
+- The core kills an attempt when: the task is dropped (user, flow 1); the core
+  restarts or the daemon re-registers ([S]/[MWE] policy, §3.5); the attempt
+  passes the token ceiling (§8); the attempt is superseded (refusal 2). A STOP
+  never kills: started work carries to the end (confirmed, 2026-12-13).
+
+### 3.9 GitHub tokens per attempt
+
+(Confirmed 2026-12-19, walking-skeleton design points: a GitHub App owned by the
+user; per job, a short-lived installation token limited to that repo with
+`contents:write`, used only to push the branch; hosts hold no long-lived GitHub
+credentials.)
+
+- The core mints the token after the dispatch commit, scoped to the task's repo
+  with `contents:write` only, and sends it in `Assign` (confirmed). Investigator,
+  exit-check and judge jobs push nothing: they get `contents:read`, or no token
+  if the repo is public (**judgment**, F5-J15).
+- A push that changes `.github/workflows/` needs the `workflows` permission. The
+  core adds it only for a task whose declared footprint includes that directory
+  ([§1.4](../05-glossary.md#14-footprint)); otherwise the push fails
+  (**judgment**, F5-J15).
+- Installation tokens are short-lived (GitHub issues them with a one-hour
+  expiry; to check in the skeleton setup). The daemon sends `TokenRequest` when
+  less than 10 min remain; the core mints a fresh one only for a current
+  attempt (refusal 13) (**judgment**, F5-J15).
+- On the attempt's end or death the core revokes the token, so a zombie cannot
+  push (**judgment**, F5-J13).
+- The daemon serves the token to git through a credential helper on its local
+  socket; it never lands in the worktree, the environment of the agent's shell,
+  or the spool (**judgment**, F5-J11).
+- `token.minted` records the job, attempt, repo, permissions, expiry and a
+  fingerprint, never the token (**judgment**, F5-J11).
+
+### 3.10 Worktrees
+
+The daemon keeps a mirror clone per repo and creates one worktree per attempt at
+`<root>/<task_id>/a<attempt>` on the branch `task/<task_id>`, starting from the
+branch's remote head when it exists, else from `base_sha` (the integration
+branch's head at dispatch) (**judgment**, F5-J16). Each job has its own
+worktree, and a PR branch is written only by the attempt that holds it
+(confirmed, G11). Uncommitted work of a dead attempt is lost unless the death is
+a runtime drop (§7.1); the rendered prompt tells the worker to commit and push
+after each verified step, and the brief's `State` names the pushed sha
+([§1.15](../05-glossary.md#115-brief)). Removal is flow 6's cleanup ([flow 6
+§8](flow-06-landing.md#8-cleanup)).
+
+### 3.11 The daemon-local MCP server
+
+A per-attempt stdio MCP server, `factory-mcp --job <id> --attempt <n>`, talks to
+the daemon over its local socket and offers `brief_update` (every runtime) and
+`submit_result` (runtimes without native schema output). The daemon validates
+locally against the schemas from `Assign` and returns the errors to the agent at
+once; the core validates again on receipt, and its verdict is authoritative
+(confirmed: a daemon-local MCP for `brief_update` and `submit_result`, G17;
+local validation **judgment**, F5-J17). While the stream is down, a valid
+`brief_update` is spooled and the tool answers `accepted, pending`, so the agent
+is never blocked by a core restart (**judgment**, F5-J17).
+
+## 4. Runtime adapters
+
+An adapter turns `Assign` into a process and the process's output into the
+normalised `RuntimeEvent`, `Result` and `Death` messages. Policy stays in the
+core: the adapter only reports the stream and maps the tier to a model from the
+user's config (confirmed 2026-12-13; [D-rt](../decisions/D-rt-agent-runtime.md)).
+
+### 4.1 `claude -p` [S]
+
+Flags (verified, round 10 research, Claude Code docs: headless, cli-reference;
+the profile values are **judgment**, F5-J18):
+
+```sh
+claude -p \
+  --input-format stream-json \          # prompt and directives on stdin (§8.2)
+  --output-format stream-json --verbose \
+  --model "$MODEL" \                    # from the user's tier map
+  --json-schema "$RESULT_SCHEMA_JSON" \ # typed result in structured_output
+  --max-turns "$TURN_CEILING" \         # 150, the hard ceiling (§8)
+  --mcp-config "$ATTEMPT_DIR/mcp.json" --strict-mcp-config \
+  --permission-mode dontAsk \           # anything not allowed is denied
+  --allowedTools "$PROFILE_ALLOW" \
+  --disallowedTools "$PROFILE_DENY"
+# cwd = the attempt's worktree; the process is a new process group (setsid)
+```
+
+- **`--max-budget-usd` is not set.** Its cost is a client estimate and the
+  subscription is not billed per dollar; the core budgets on turns and tokens
+  (§8) (**judgment**, F5-J18).
+- **Tool profiles, per kind, in code** (**judgment**, F5-J18). `worker`/`fixer`:
+  `Read Edit Write Glob Grep Bash mcp__factory__brief_update`; denied:
+  `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
+  `curl *`. `investigator`/`exit-check`/`judge`: read-only tools, `Bash` for the
+  repo's test and inspection commands, `brief_update`. There is no `gh` in any
+  profile: the core is the only GitHub client (flow 6). The fixer's failing run
+  log is fetched by the core and put in the rendered prompt.
+- **The typed result comes from the stream's final `result` event,
+  `structured_output`** (verified, round 10). With `--json-schema`, `claude -p`
+  retries schema mismatches inside the run on its own (confirmed, G7).
+  **Note:** [§1.13](../05-glossary.md#113-dispatch) says every runtime reports
+  through `submit_result`; for `claude -p` the result channel is
+  `structured_output` (STATUS round 10 and G7), and `submit_result` is left out
+  of its MCP config so that there is one result source per run. `brief_update`
+  is the shared surface (**judgment**, F5-J17).
+- **Turns and tokens** come from the stream: each assistant message is a
+  `Turn` with its usage; the `result` event's `num_turns` and `usage` are the
+  totals, and `total_cost_usd` is recorded as an estimate only (verified, round
+  10). The adapter normalises; the core counts (§8).
+- **SIGTERM** exits 143 (verified, round 10); the daemon maps a kill it ordered
+  to the `reason` it was given, never to the exit code.
+- **Usage-limit detection** (G33): the exit code of a usage stop is
+  undocumented, and there is no headless usage API (verified absent, round 10).
+  The 12-12 shape was an HTTP 429 with "You've hit your weekly limit · resets
+  Dec 15, 5pm" (verified, validation §A.1). The adapter recognises a limit only
+  from **captured fixture shapes** — a structured API-error event (status 429
+  with a limit type) or the exact captured result shape — and parses the reset
+  time from that shape alone. Anything else is not a limit, and §7.2 applies.
+  The skeleton's deliberate limit hit captures the real shape (confirmed, round
+  11; G33 closed as a skeleton measure). Parsing a runtime's protocol message at
+  the boundary into a typed `LimitError` is not string-scanning a rule input
+  (confirmed 2026-12-13, Q2, which forbids scanning free-text fields); a shape
+  outside the fixtures parses to nothing (**judgment**, F5-J19).
+
+### 4.2 OpenCode [v1]
+
+(Confirmed: OpenCode headless, driven by the desktop daemon against the local
+llama-server, round 6; driven through its server API — session prompt, wait,
+message read, interrupt — with a typed result through an MCP `submit_result`,
+round 10. Not in the skeleton or the MWE: the local runtime is not needed for
+them; the draft's G18 note, consistent with build order.)
+
+- The daemon starts `opencode serve` bound to localhost if it is not running,
+  never llama-server (confirmed, round 6 / G18).
+- Per attempt: create a session in the worktree, send the rendered prompt,
+  wait for the session to go idle, read its messages, `abort` for `Interrupt`.
+  The exact endpoint paths are pinned in the adapter's fixture tests against
+  the OpenCode version in use (**judgment**, F5-J20).
+- MCP: the attempt's `factory-mcp` is a local MCP server in the OpenCode
+  config, with `brief_update` and `submit_result`. `submit_result` returns the
+  validation errors to the agent, which resubmits (confirmed, G7). The first
+  valid `submit_result` is the result; a later call is refused by the tool
+  (**judgment**, F5-J20).
+- **Steps cap:** the agent's step limit in the OpenCode agent config is set to
+  TURN_CEILING. Turns come from the session's assistant messages when the
+  server reports them uniformly; otherwise the job is budgeted on tokens only
+  ([§1.11](../05-glossary.md#111-turn_budget) fallback) (confirmed fallback,
+  2026-12-13; the mapping **judgment**, F5-J20).
+- Permissions: edit allowed in the worktree; web fetch denied; the same Bash
+  denials as §4.1 (**judgment**, F5-J20).
+- Qwen's tool-call parsing failures in llama.cpp can lose or garble a
+  `submit_result` (verified, round 10), so a run with no valid result is a
+  failed run (J51) and follows §7.4.
+- **Runtime drop** (confirmed, round 6b / G18): a failed `/health` probe or an
+  OpenCode session error during a job → the daemon commits the worktree, pushes
+  it to the job's PR branch, and reports `Death{RUNTIME_UNAVAILABLE, wip_push}`.
+  The core records the sha in the brief's `State`. The death does not count; the
+  task relaunches fresh on the next runner of the same tier.
+
+## 5. Typed results
+
+A typed result is the only way a job changes state, and it only **proposes**:
+the core applies it after its own checks or refuses it
+([§1.1](../05-glossary.md#11-taskstate), [§1.13](../05-glossary.md#113-dispatch);
+confirmed 2026-12-13). No partial result is applied (J51). The schemas below are
+sketches (**judgment**, F5-J9); they are versioned, and the version is part of
+`Assign`.
+
+### 5.1 Shared envelope
+
+```json
+{
+  "$id": "factory/result/envelope/1",
+  "type": "object",
+  "required": ["schema", "kind", "payload", "brief_final"],
+  "properties": {
+    "schema":  {"const": "<kind>/<version>"},
+    "kind":    {"enum": ["worker", "fixer", "investigator", "exit-check", "judge"]},
+    "payload": {"$ref": "<per-kind schema>"},
+    "brief_final": {
+      "type": "object",
+      "required": ["finished", "done", "verified", "decisions", "dead_ends", "next_step"],
+      "properties": {
+        "finished":  {"type": "string", "maxLength": 400},
+        "done":      {"type": "array", "items": {"type": "string"}},
+        "verified":  {"type": "array", "items": {"$ref": "#/$defs/claim_with_command"}},
+        "assumed":   {"type": "array", "items": {"$ref": "#/$defs/claim_with_command"}},
+        "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
+        "dead_ends": {"type": "array", "items": {"$ref": "#/$defs/dead_end"}},
+        "open_questions": {"type": "array", "items": {"type": "string"}},
+        "next_step": {"type": "string"}
+      }
+    }
+  },
+  "$defs": {
+    "claim_with_command": {"required": ["claim", "command"]},
+    "decision": {"required": ["chose", "rejected", "why"]},
+    "dead_end": {"required": ["tried", "evidence"]}
+  }
+}
+```
+
+The envelope carries no job id, attempt or sha: the daemon adds those, and the
+branch sha comes from its attestation (§3.7), never from the payload's word
+alone. `brief_final` maps onto the brief's fields
+([§1.15](../05-glossary.md#115-brief)) and is merged into the core-store brief
+as the last update (§6).
+
+### 5.2 `worker` and `fixer` payload
+
+```json
+{
+  "required": ["outcome"],
+  "properties": {
+    "outcome": {"enum": ["finish", "checkpoint", "hold", "finish-needs-decision"]},
+    "branch":  {"type": ["object", "null"],
+                "required": ["name", "head_sha"],
+                "properties": {"name": {"type": "string"}, "head_sha": {"type": "string"}}},
+    "pr":      {"type": ["object", "null"],
+                "properties": {"title": {"type": "string"}, "body_md": {"type": "string"}}},
+    "follow_ups": {"type": "array", "items": {
+       "required": ["name", "text", "footprint", "required_tags"],
+       "properties": {
+         "name": {"type": "string"}, "text": {"type": "string"},
+         "footprint": {"required": ["files", "area"]},
+         "required_tags": {"type": "array"},
+         "deps": {"type": "array", "items": {"type": "string"}}}}},
+    "hold": {"type": "object", "oneOf": [
+       {"properties": {"reason": {"const": "not-reproducible"},
+                       "check": {"required": ["kind", "name"],
+                                 "properties": {"kind": {"enum": ["ci_job", "test"]}}}}},
+       {"properties": {"reason": {"const": "duplicate"},
+                       "of_task": {"type": "string"}}}]},
+    "needs_decision": {"type": "string", "description": "id of the held decision"},
+    "fixed_run_id": {"type": "string", "description": "fixer: the failing run it fixed"}
+  },
+  "allOf": [
+    {"if": {"properties": {"outcome": {"const": "hold"}}}, "then": {"required": ["hold"]}},
+    {"if": {"properties": {"outcome": {"const": "finish-needs-decision"}}},
+     "then": {"required": ["needs_decision"]}},
+    {"if": {"properties": {"kind": {"const": "fixer"}}}, "then": {"required": ["branch"]}}
+  ]
+}
+```
+
+How the core applies each `outcome` (rules are flow 1's; this flow adds only the
+typed field):
+
+| outcome | core applies | label |
+|---|---|---|
+| `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6), add it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13) |
+| `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)) | verified + confirmed (D-180); the typed field replacing the `checkpoint:` text marker **judgment** (F5-J21) |
+| `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
+| `finish-needs-decision` | follow-up carrying the context with `needs` on the decision; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
+| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone | confirmed (round 4) for the source; inheritance J10 |
+| fixer | additionally: the attested head must differ from the head the round started on, and equal `branch.head_sha` (T-2072); `done` of a fix row waits for the next develop run to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap) |
+
+The PR title and body are display text only; no rule reads them (confirmed, Q2).
+
+### 5.3 `investigator` payload [MWE]
+
+```json
+{
+  "required": ["mode"],
+  "properties": {
+    "mode": {"enum": ["deaths", "red"]},
+    "classification": {
+      "description": "mode=deaths: one entry per counted death of the job",
+      "type": "array", "items": {
+        "required": ["attempt", "class", "evidence"],
+        "properties": {
+          "attempt": {"type": "integer"},
+          "class": {"enum": ["infrastructure", "task"]},
+          "infra_cause": {"enum": ["network", "host", "usage-limit", "runtime-parse"]},
+          "evidence": {"type": "array", "items": {"description": "event ids or attachment ids"}}}}},
+    "verdict": {"enum": ["plan", "needs-redesign"], "description": "mode=red"},
+    "root_cause": {"type": "string"},
+    "plan": {"type": "object", "properties": {
+       "steps": {"type": "array"}, "handoff": {"enum": ["fixer", "self"]}}},
+    "redesign_question": {"type": "string"}
+  }
+}
+```
+
+- `deaths` mode (confirmed, round 2): every death classified `infrastructure` is
+  removed from the job's count and the row requeues with the backoff for its
+  cause; any `task` death → a redesign decision plus a follow-up carrying the
+  context, and the original closes `done` with `finished_by`. A runtime parse
+  failure may be classified as infrastructure (J58). Evidence must cite recorded
+  event or attachment ids; an entry without evidence is refused (**judgment**,
+  F5-J9).
+- `red` mode (confirmed, G14): `needs-redesign` → a redesign decision at once
+  (`blocked` with reason `redesign`); `plan` → the plan goes into the brief and
+  the next fixer round, or the investigator fixes it itself. The 2-cycle
+  backstop is flow 1's.
+
+### 5.4 `exit-check` payload [MWE] (flow 11)
+
+```json
+{
+  "required": ["pass", "per_spec_id"],
+  "properties": {
+    "pass": {"type": "boolean"},
+    "per_spec_id": {"type": "array", "items": {
+      "required": ["spec_id", "met", "evidence"],
+      "properties": {
+        "spec_id": {"type": "string"}, "met": {"type": "boolean"},
+        "evidence": {"type": "array", "minItems": 1, "items": {
+          "required": ["kind", "ref"],
+          "properties": {"kind": {"enum": ["file", "test", "commit", "ci_run"]},
+                         "ref": {"type": "string"}}}}}}},
+    "failures": {"type": "array", "items": {"type": "string"}}
+  }
+}
+```
+
+The core refuses a pass that lacks evidence for any spec id the goal cites
+(confirmed, G25). A refused pass is a death `invalid-result` (§7).
+
+### 5.5 `judge` payload [v1]
+
+`{pick: "A" | "B" | "none", scores: {correctness, scope, tests, brief}, reason}`
+— the rubric and blind judging are judgments (J59); a double block (`none`) goes
+straight to an investigator (confirmed, G19).
+
+## 6. The brief API
+
+Briefs live in the core store; workers write them through a core API/tool; git
+holds only code (confirmed 2026-12-19, round 3). The job writes its own brief;
+nobody else does ([§1.15](../05-glossary.md#115-brief)).
+
+- **Keying.** A brief belongs to the task, so a relaunch reads and continues
+  the same brief; a job without a task has a brief keyed by `job_id`
+  (**judgment**, F5-J22).
+- **Tool.** `brief_update(ops[])`, where an op is `set` (scalar fields),
+  `append` (list fields) or `replace` (whole field). Only the current attempt
+  may write (refusal 6) (**judgment**, F5-J22).
+
+| §1.15 field | store column | op | written by |
+|---|---|---|---|
+| `Started` | `started_at` | — | the core, at the first `Started` of the task |
+| `Updated` | `updated_at` | — | the core: the `ts_host` of the latest accepted update (UTC from the host, never a placeholder) |
+| `Worktree/branch` | `worktree`, `branch` | — | the core, from `Started` |
+| `Target dirs` | `target_dirs[]` | `replace` | job |
+| `Done` | `done[]` | `append` | job; `brief_final.done` |
+| `Decisions` | `decisions[] {chose, rejected, why}` | `append` | job |
+| `Dead ends` | `dead_ends[] {tried, evidence}` | `append` | job |
+| `State` | `state {head_sha, pr, notes}` | `set` | job; the core sets `head_sha` from attestations and WIP pushes |
+| `Verified` | `verified[] {claim, command}` | `append` | job |
+| `Assumed` | `assumed[] {claim, command}` | `append` | job |
+| `Open questions` | `open_questions[]` | `replace` | job |
+| `Next step` | `next_step` | `set` | job |
+| `Finished` | `finished` | `set` | `brief_final` only |
+| — | `last_failure {kind, schema_errors}` | — | the core, on an `invalid-result` death (J58) |
+
+- **Validation.** The core validates every op against the field types; a
+  refused op returns its errors to the agent (`BriefUpdateReply`). Over
+  BRIEF_MAX_LINES (40) is a warning, not a refusal (J13). The resume fields
+  check and the staleness alert are §1.15's.
+- **Events.** Each accepted call is one `brief.updated {brief_key, job_id,
+  attempt, ops, ts_host}` event; the brief is the fold of these events.
+- **Rendering.** The prompt of every attempt is rendered from the brief as it
+  stands at dispatch plus the task and a versioned template; the render is a
+  pure function, so a replay renders the same prompt (**judgment**, F5-J22).
+
+## 7. Deaths
+
+### 7.1 Causes
+
+A death's cause comes from a closed set, attested by a structured signal from
+the core, the daemon or the runtime adapter — never by scanning a log or prose
+(confirmed 2026-12-13, Q2; causes and counting: walking-skeleton points and
+G12).
+
+| cause | attested by | counts toward RELAUNCH_MAX | backoff | label |
+|---|---|---|---|---|
+| `usage-limit` | the adapter's typed `LimitError` (§4.1), or the usage-feed check of §7.2 | no | until the reset time | confirmed (walking-skeleton points; G12) |
+| `host-lost` | the core: HOST_LOST_MIN of silence (§3.6) | no | none: eligible once a fitting host is online | confirmed (G12, G17) |
+| `runtime-unavailable` | the daemon's probe or OpenCode session error [v1]; also `Reject{RUNTIME_UNAVAILABLE}` | no | none: eligible once the runtime is available | confirmed (G18) |
+| `network` | the adapter's structured API-error event of a connection class, or the daemon's own failed reachability check of the runtime's endpoint at the time of death | no | 5, 15, 45, then 120 min, capped at 6 h | confirmed (cause and schedule, G12); the attestation rule **judgment** (F5-J23) |
+| `host-rejected` | `Reject{DISK_FULL \| CAPACITY \| WORKTREE_FAILED}` | no; an alert | the network schedule | **judgment** (F5-J23) |
+| `core-kill` | the core: kill-and-relaunch on re-register (§3.5) | no | none | **judgment** (F5-J12) |
+| `cancelled` | the core: the task was dropped or the job superseded | — (no relaunch) | — | judgment (F5-J23) |
+| `checkpoint` | the typed result's `outcome: checkpoint` | no (planned) | none | verified + confirmed ([§1.11](../05-glossary.md#111-turn_budget)) |
+| `invalid-result` | the daemon: the run ended without a valid result after §7.4 | **yes** | none; the relaunch carries `last_failure` | confirmed (G7); hint J58 |
+| `budget-exceeded` | the core: past the ceiling with no checkpoint result (§8) | **yes** | none | verified (flow 1 §3 `checkpointed`) |
+| `unknown` | anything else: a nonzero exit or signal the adapter does not map | **yes** | the network schedule | confirmed (walking-skeleton points: unknown-cause deaths count; G12) |
+
+After 5 infrastructure requeues in a row for one task, the core raises an alert,
+never a stop (confirmed, G12). Jitter comes from the task id, so replay gives
+the same time (confirmed, G12).
+
+### 7.2 An unrecognised exit before G33 is captured
+
+**STATUS wins over the docs here.** J58, [06-building-blocks.md — Host agent
+daemon](../06-building-blocks.md#host-agent-daemon) and the G33 entry say an
+unrecognised exit counts as an infrastructure death until the skeleton captures
+the usage-stop shape. The later STATUS entry (walking-skeleton design points,
+confirmed) says: **unknown-cause deaths count; only an attested infrastructure
+cause does not; until G33 is captured, an unrecognised exit is first checked
+against the usage feed.** This flow follows STATUS.
+
+The check (**judgment**, F5-J24): on an `unknown` death of a subscription job,
+the core waits for the first `UsageSample` of that pool recorded after the
+death, at most 2 heartbeats (20 s). If that sample shows either window at or
+above USAGE_STOP_PCT (90), the cause becomes `usage-limit` with the window's
+reset time from the sample, the pool enters `stop`, and the death does not
+count. Otherwise it stays `unknown` and counts. Both outcomes are recorded as
+`death.classified`, and the raw tail is kept (J58), so the investigator can
+reclassify at the cap.
+
+### 7.3 Counting rules
+
+- The count lives on the job (`counted_deaths`); the task view shows the
+  count of its current job ("relaunch n of 2", flow 1 §7) (**judgment**,
+  F5-J1).
+- Counted: `invalid-result`, `budget-exceeded`, `unknown`. Not counted: every
+  attested infrastructure cause, `core-kill`, `checkpoint` (confirmed for
+  infrastructure and checkpoint; `core-kill` **judgment**, F5-J12).
+- At RELAUNCH_MAX (2) counted deaths the task goes `blocked` with reason
+  `relaunch-cap`, and an investigator in `deaths` mode is dispatched (confirmed,
+  round 2; flow 1 §5). A job with no task at the cap raises an alert and ends
+  `failed` (**judgment**, F5-J1).
+- Only the investigator's typed classification removes a counted death from the
+  count (confirmed; flow 1 refusal 23).
+
+### 7.4 The bounded result resume and relaunch-not-resume
+
+- **Relaunch, never resume** (verified, traps `resumed-checkpoint`, T-757/T-860;
+  flow 1 §5): every new attempt is a fresh process with a prompt rendered from
+  the brief. No adapter exposes a session resume to the core.
+- **The one exception** (confirmed 2026-12-19, G7): a run that ends without a
+  valid result, whose session is under RESULT_RESUME_MAX_TOKENS (100k context
+  tokens, J58), is resumed **once by the daemon** with only "submit your result:
+  <errors>" and a 3-turn cap. For `claude -p`: `claude -p --resume
+  <session_ref> --max-turns 3` with the same `--json-schema`, MCP config and
+  tool profile; for OpenCode: one more prompt in the same session with a 3-step
+  cap. The daemon decides from the `Assign` limits and the recorded counters, and
+  reports `RuntimeEvent{result_resume}`, so the decision is replayable
+  (**judgment**, F5-J25).
+- A run that ended because it hit TURN_CEILING (`--max-turns`, the steps cap)
+  or was killed at TOKEN_CEILING is not resumed: it dies `budget-exceeded`
+  (§8.2) (**judgment**, F5-J25).
+- If the resume also fails, or the session was too large, the attempt dies with
+  `invalid-result`, which counts. The relaunch carries `last_failure {kind,
+  schema_errors}` in the brief (J58).
+- The PR and the brief survive either way: a row whose `prs` all merged still
+  closes `done` through the computed path (confirmed, G7).
+
+## 8. Budgets
+
+### 8.1 Counting
+
+The core counts turns and tokens from the runtime stream, never from the
+worker's own count (verified, traps `resumed-checkpoint`: nudges at turns 262
+and 165; engine-side counting **judgment**,
+[§1.11](../05-glossary.md#111-turn_budget)).
+
+- **Turns:** one per `RuntimeEvent{turn}`.
+- **Context tokens:** the latest turn's input, cache-read and cache-write
+  tokens together: the size of the session, which is what made long sessions
+  expensive (480k and 640k, T-757, T-860). TOKEN_BUDGET and
+  RESULT_RESUME_MAX_TOKENS compare against it (**judgment**, F5-J26).
+- **Total tokens:** the sum over turns, recorded per pool for the rotation and
+  retro records.
+
+| knob | default | label |
+|---|---|---|
+| TURN_BUDGET | 75 | verified + confirmed (D-180) |
+| TURN_CEILING | 150, passed as `--max-turns` / the steps cap | verified (`work/README.md:266`) |
+| TOKEN_BUDGET (per kind) | worker, fixer: 250k context tokens; investigator, exit-check: 400k | knob confirmed ([§1.11](../05-glossary.md#111-turn_budget)); values **judgment** (F5-J26) |
+| TOKEN_CEILING (per kind) | 1.5 × TOKEN_BUDGET | **judgment** (F5-J26) |
+| RESULT_RESUME_MAX_TOKENS | 100k | judgment (J58) |
+
+### 8.2 The checkpoint directive [MWE]
+
+At TURN_BUDGET turns or TOKEN_BUDGET context tokens, whichever comes first, the
+core appends `directive.issued` and sends `Directive{CHECKPOINT}`: finish the
+step in hand, update the brief, end with `outcome: checkpoint`
+([§1.11](../05-glossary.md#111-turn_budget); the resume-readiness check is a
+`mechanical` job on the brief). A runtime that cannot count turns uniformly gets
+the directive on the token budget alone (confirmed fallback).
+
+Delivery has two channels, both used (**judgment**, F5-J27):
+
+1. **Input channel:** for `claude -p`, a user message written to stdin
+   (`--input-format stream-json`); for OpenCode [v1], `Interrupt` then a session
+   prompt. The daemon reports `directive_delivered`.
+2. **Piggyback:** every `BriefUpdateReply` carries the pending directives, so
+   the next `brief_update` call delivers it even if channel 1 does not.
+
+Backstops: `--max-turns` / the steps cap end the run at TURN_CEILING; the core
+kills at TOKEN_CEILING. A run that ends past budget without `outcome:
+checkpoint` dies `budget-exceeded` and counts (flow 1 §3). Past TURN_CEILING or
+the token budget, the lander finishes the landing; no job is resumed (flow 1
+§5).
+
+**Skeleton verification item (not a design question):** that `claude -p` with
+`--input-format stream-json` accepts a user message mid-run and processes it
+after the current turn. If it does not, channel 2 alone carries the directive
+and the ceiling backstops hold.
+
+## 9. Event catalogue
+
+The state of jobs, attempts, reservations, hosts, pools and briefs is a fold
+over these events, and the core's decisions are a pure function of the input
+events (confirmed, round 8d; J47). **Input** events record something from
+outside (daemon, user, clock, GitHub); **decision** events record what the core
+decided. A replay recomputes the decisions from the inputs and must reproduce
+the recorded ones; a mismatch is a failed replay test (**judgment**, F5-J28).
+Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
+(`core`, `daemon:<host>`, `user`, `driver`) (J47, G36).
+
+| event | type | producer | fields | effect |
+|---|---|---|---|---|
+| `core.booted` | input | core | `core_version`, `boot_id` | starts a core-up interval (§1.4) |
+| `tick.clock` | input | core | `tick_no`, `now` | the only clock decisions read |
+| `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `token_hash` | host known |
+| `host.revoked` | input | user | `host_id` | host `revoked` |
+| `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `spool[]` | host `online` |
+| `host.session_opened` | decision | core | `host_id`, `session_epoch`, `dispositions[]` | epoch; adopt or kill per attempt |
+| `host.heartbeat` | input | daemon | `host_id`, `load`, `runtimes[]` | lease renewed; availability |
+| `host.suspect` / `host.lost` / `host.recovered` | decision | core | `host_id`, `silence_s` | host state (§1.4) |
+| `usage.sampled` | input | daemon | `pool`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)) |
+| `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
+| `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `pr?`, `limits`, `schema` | job `active` |
+| `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-kill` \| `infra`) | attempt `assigned` |
+| `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
+| `job.assign_pending` | decision | core | `job_id`, `attempt`, `host_id` | outbox |
+| `token.minted` / `token.revoked` | decision | core | `job_id`, `attempt`, `repo`, `permissions`, `expires_at`, `fingerprint` | — |
+| `attempt.accepted` | input | daemon | `job_id`, `attempt`, `boot_id` | attempt `accepted` |
+| `attempt.rejected` | input | daemon | `job_id`, `attempt`, `reason`, `detail` | death `host-rejected` / `runtime-unavailable` |
+| `attempt.started` | input | daemon | `job_id`, `attempt`, `pgid`, `pid`, `worktree_path`, `branch`, `base_sha` | attempt `running` |
+| `runtime.session_init` | input | daemon | `job_id`, `attempt`, `session_ref`, `model` | — |
+| `runtime.turn` | input | daemon | `job_id`, `attempt`, `job_seq`, `turn_no`, token counts | counters (§8) |
+| `runtime.tool_use` | input | daemon | `job_id`, `attempt`, `tool` | activity |
+| `runtime.api_error` / `runtime.limit_error` | input | daemon | `job_id`, `attempt`, `type`, `status`, `reset_at?` | §7 |
+| `resource.sampled` | input | daemon | `job_id`, `attempt`, `cores`, `rss_gb`, `disk_gb` | peaks |
+| `brief.updated` | input | daemon (MCP) | `brief_key`, `job_id`, `attempt`, `ops`, `ts_host` | brief |
+| `brief.update_refused` | decision | core | same + `errors` | — |
+| `directive.issued` | decision | core | `job_id`, `attempt`, `kind`, `at_turn`, `at_context_tokens` | — |
+| `directive.delivered` | input | daemon | `job_id`, `attempt`, `channel` | — |
+| `attempt.result_resumed` | input | daemon | `job_id`, `attempt`, `errors`, `context_tokens` | — |
+| `attachment.stored` | input | daemon | `id`, `job_id`, `attempt`, `kind`, `size`, `sha256` | raw tail (J58) |
+| `result.received` | input | daemon | `job_id`, `attempt`, `payload`, `exit`, `totals`, `branch_attestation`, `raw_tail_ref` | — |
+| `result.applied` | decision | core | `job_id`, `attempt`, `transitions[]` (flow 1 events it caused) | attempt `ended`; job `succeeded` |
+| `result.refused` | decision | core | `job_id`, `attempt`, `refusal`, `reason` | death `invalid-result` |
+| `death.reported` | input | daemon | `job_id`, `attempt`, `cause`, `exit`, `limit_reset_at?`, `schema_errors?`, `wip_push?`, `raw_tail_ref` | — |
+| `attempt.kill_ordered` | decision | core | `job_id`, `attempt`, `reason` | `Kill` sent |
+| `death.classified` | decision | core | `job_id`, `attempt`, `cause`, `attested_by`, `counted`, `next_attempt_at?` | attempt `dead`; count; backoff |
+| `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
+| `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal |
+| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, …), `subject` | UI alert |
+
+Task transitions caused by this flow (`task.state_changed`, `task.created` for
+follow-ups) are flow 1's events, appended in the same transaction as the
+`result.applied` or `death.classified` that caused them (**judgment**, F5-J28).
+
+## 10. Refusals
+
+Labels as in flow 1 (J13): a refusal citing a trap, incident or user rule is
+verified or confirmed; one that only follows from a definition is judgment.
+
+1. **An attempt without its job, reservation and task transition in the same
+   transaction** — no code path (confirmed, G3).
+2. **An `Accept` or `Started` for an attempt that is not current, or from a host
+   it was not placed on** — refused and answered with `Kill` (confirmed, G17).
+3. **A second start of one (job, attempt)** — no code path: the daemon's
+   durable dedupe (§2.3) (confirmed, G17).
+4. **A message with a stale `session_epoch`, an unknown `boot_id` series, or an
+   unsupported protocol major** — refused; the stream is closed and the daemon
+   re-registers (judgment, F5-J10).
+5. **A result or death for a non-current attempt** — recorded, never applied
+   (judgment, F5-J3).
+6. **A `brief_update` from a non-current attempt, or for another task's
+   brief** — refused (confirmed: the job writes only its own brief, §1.15).
+7. **A result that fails its schema** — refused; the run goes to §7.4
+   (confirmed, G7; J51).
+8. **A result that writes state** — no code path; it proposes, the core applies
+   (confirmed, flow 1 refusal 18).
+9. **Placing a job on a host that is `suspect`, `lost` or `revoked`, lacks the
+   tags, the runtime or a free slot, or whose pool does not admit it** —
+   refused, naming the binding constraint (confirmed: §1.3, §1.14; `suspect`
+   J57).
+10. **A death without a cause from the closed set, or a cause inferred from
+    log or prose text** — no code path; an unmapped exit is `unknown`
+    (confirmed, Q2 and walking-skeleton points).
+11. **Not counting a death whose infrastructure cause is not attested** —
+    refused (confirmed, walking-skeleton points).
+12. **Any resume other than §7.4's one bounded result resume** — no code path
+    (verified, `resumed-checkpoint`; confirmed, G7; flow 1 refusal 9).
+13. **A GitHub token for a non-current attempt, for a repo other than the
+    job's, or wider than `contents:write`** (plus `workflows` when the
+    footprint declares it) — refused (confirmed: walking-skeleton points;
+    `workflows` rule judgment, F5-J15).
+14. **Registration with an unknown or revoked token** — refused (confirmed:
+    per-host token enrolment, G17).
+15. **The daemon starting the model server** — no code path (confirmed, round
+    6).
+16. **A worker's own turn count as budget truth** — refused (verified, flow 1
+    refusal 11).
+17. **A pass from an agent exit check missing evidence for a cited spec id** —
+    refused (confirmed, G25).
+18. **A token, or any secret, written to the spool or an event** — no code path
+    (judgment, F5-J11).
+19. **Kill on STOP** — no code path: a STOP blocks launches only (confirmed,
+    2026-12-13).
+
+## 11. UI view
+
+Rendered from state; every user action is an event (confirmed 2026-12-13). The
+layout is **judgment** (F5-J29).
+
+| view | the user sees | the user can do |
+|---|---|---|
+| Task row (flow 1's `running`) | the current job's kind, tier → model, runtime and host; attempt n and "relaunch n of 2"; turns vs TURN_BUDGET, context tokens vs TOKEN_BUDGET; reservation vs measured peaks; time since the last runtime event; each past attempt with its death cause and whether it counted | drop the task (kills its jobs); read the brief and the raw tail |
+| Task row (`queued`) | expected reservation from its class; the binding wait ("waiting for 4 cores / 8 GB on tags X", "runtime", "usage: subscription stop until 17:00") | flow 1's actions |
+| Jobs | every active job with the same counters; taskless jobs (planner, generators) | — |
+| Hosts | state (`online`, `suspect` with seconds silent, `lost`, `revoked`), tags, capacity vs reserved, runtimes and availability, daemon version, last heartbeat age | `core host add` / revoke (CLI); a scoped STOP on a host tag (flow 3) |
+| Pools | per runtime pool: state, the windows, the reset time, the source of the last stop (runtime error or feed check) | — (usage knobs are user-only, flow 3) |
+| Alerts | 5 infrastructure requeues in a row, an unfittable row, `host-rejected`, stale brief | acknowledge |
+
+## 12. Open questions
+
+None for the skeleton and the MWE. Two items are **skeleton verifications**,
+not design questions: the usage-stop shape (G33, closed as a skeleton measure)
+and mid-run stdin delivery for `claude -p` (§8.2). Each has a defined fallback
+in this flow.
+
+## 13. Judgments introduced by this flow
+
+Reversible defaults, for the register in
+[07-open-questions.md](../07-open-questions.md#judgment-register):
+
+- **F5-J1** — job object: `J-<n>` ids from the event sequence; optional task
+  link; job states; the death count lives on the job; a taskless job at the cap
+  alerts and fails.
+- **F5-J2** — runtime and model recorded per attempt.
+- **F5-J3** — attempt states `assigned → accepted → running → ended | dead`;
+  the daemon fsyncs (job, attempt) before it spawns; results for a non-current
+  attempt are recorded, never applied.
+- **F5-J4** — the reservation is keyed by (job, attempt) and carries the task
+  id (the glossary says (task, attempt)).
+- **F5-J5** — a reservation on a `suspect` host stays charged until `lost`.
+- **F5-J6** — any daemon message is a sign of life; host-loss silence is
+  computed from recorded core-up intervals; `revoked` host state.
+- **F5-J7** — `claude-cli` availability = `claude --version` at register; no
+  auth probe.
+- **F5-J8** — placement rule (most free cores, ties by host id; tier mapping
+  order) and the content of the dispatch transaction with an outbox entry.
+- **F5-J9** — result schemas: envelope, per-kind payloads, investigator modes,
+  evidence required per classification.
+- **F5-J10** — the message set; per-`boot_id` seq; commit before ack; per-host
+  `cmd_seq`; every heartbeat recorded; stale epoch refused.
+- **F5-J11** — secrets never in the spool or events; credential helper on the
+  daemon socket.
+- **F5-J12** — `core-kill` deaths do not count; v1 adoption rule.
+- **F5-J13** — the head-sha fence uses the daemon's `git ls-remote`
+  attestation; tokens revoked on attempt end.
+- **F5-J14** — kill grace 30 s.
+- **F5-J15** — read-only jobs get `contents:read`; `workflows` only for a
+  footprint that declares it; token refresh at < 10 min left.
+- **F5-J16** — one worktree per attempt on `task/<task_id>`, starting from the
+  branch's remote head.
+- **F5-J17** — `claude -p` results come from `structured_output`, with
+  `submit_result` left out of its MCP config; local validation in the daemon;
+  `brief_update` answers `accepted, pending` while the stream is down.
+- **F5-J18** — `claude -p` tool profiles; no `--max-budget-usd`.
+- **F5-J19** — usage limits recognised only from captured fixture shapes.
+- **F5-J20** — OpenCode adapter details (endpoint pinning, first valid
+  `submit_result` wins, steps cap = TURN_CEILING, permissions).
+- **F5-J21** — `outcome: checkpoint` replaces the `checkpoint:` text marker.
+- **F5-J22** — brief keyed by task (else by job); `set`/`append`/`replace` ops;
+  prompt rendering is a pure function.
+- **F5-J23** — `network` attestation rule; `host-rejected` and `cancelled`
+  causes.
+- **F5-J24** — the usage-feed check of an unrecognised exit: the first sample
+  within 20 s, at or above USAGE_STOP_PCT.
+- **F5-J25** — the daemon decides the bounded result resume from `Assign`
+  limits and reports it.
+- **F5-J26** — context tokens as the token measure; TOKEN_BUDGET 250k
+  (worker/fixer) and 400k (investigator/exit-check); TOKEN_CEILING 1.5×.
+- **F5-J27** — two-channel checkpoint delivery (input channel + MCP reply
+  piggyback).
+- **F5-J28** — input vs decision events; the replay test compares recomputed
+  decisions; flow 1 events in the same transaction.
+- **F5-J29** — the UI layout.

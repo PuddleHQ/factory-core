@@ -14,7 +14,10 @@ adds the **goal** concept (same day; glossary §1.19, judgments J26–J34, gaps
 G20–G25). The docs split
 and the judgment audit are **done**; flow 1 is **not final** — it awaits the
 user's review together with the judgment register. See "Pending work".
-`DESIGN.md` is now the index of the `docs/` tree.
+`DESIGN.md` is now the index of the `docs/` tree. **Round 9, the review of the
+reversible defaults, the consistency-review fixes and the walking-skeleton
+design points are applied to `docs/`** (2026-12-19; new judgments J67–J78; see
+the session log).
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -722,134 +725,55 @@ decided you were sure about"). Rules adopted as a result:
 
 ## Open
 
-**Current list: `docs/07-open-questions.md`** (judgment register J1–J66, known
-gaps G1–G37 — all resolved 2026-12-19 — and the forks). The bullets below are an older snapshot; where they disagree,
-the docs file wins.
+**The current list is `docs/07-open-questions.md`** (judgment register J1–J78;
+known gaps G1–G37, all resolved 2026-12-19; the forks, all decided). Only what
+is truly open is listed here; everything resolved is in the "Decided" section
+above and in that file's history.
 
-- ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
-  Follow-ups: G16 (Postgres placement and durability).
-- **Agent runtime abstraction** — D-rt, `docs/decisions/D-rt-agent-runtime.md`:
-  v1 includes `claude -p`; the local-model runtime on the Windows desktop is
-  pending the setup survey; jobs run via host agent daemons. Open: G2 per-runtime budgets, G17 daemon protocol, G18
-  local-model harness (Qwen setup survey pending).
-- **Flow 1 is not final**: Q1–Q5, the 2026-12-19 answers and the round-4 audit
-  are applied in `docs/flows/flow-01-task-lifecycle.md`; the judgment audit is
-  done. Flow 1 awaits the user's review of the revised doc + the judgment
-  register (`docs/07-open-questions.md`, J1–J17; reversible judgments apply as
-  defaults meanwhile and do not block).
-- **Opened by the 2026-12-19 revision** (all in `docs/07-open-questions.md`
-  "Known gaps", G1–G14; G15 closed in round 4):
-  host reservation mechanics (expiry, accounting, waiting, task class,
-  exclusivity via tags); reserve share size (form settled in round 3, value
-  open); per-runtime usage budgets (D-rt); class-scoped usage exemptions;
-  `light_ci` toggle; malformed typed results;
-  GitHub as merge source of truth; orchestrator `do:` surface → core
-  actions/job kinds; no multi-writer git state; relaunch-cap backoff schedule
-  (the original row's end state was settled in round 5: `done` with
-  `finished_by`); what triggers
-  the fixer-ladder redesign escalation (Q4); upstream autonomy (G13). Resolved
-  by round 3 and folded into the glossary at the split: outward-action
-  allow-list (§1.6 + user contract), time-boxed STOP (§1.6 `stop`: hard + scoped),
-  briefs in core store (§1.15).
-- **Reversible judgments applied as defaults** (for the user's review, not
-  blocking; `docs/07-open-questions.md` "Reversible judgments applied as
-  defaults"): J3 (`cap` removed, load ceiling per host), J4 firing rule + P3,
-  J7 (ANSWER_STALE_MIN alert, engine-side turn counting), J10 (follow-up
-  inherits priority + milestone), J11 (core counts fix rounds), J12 (UI per
-  state), J13 (unprecedented refusals; BRIEF_MAX_LINES = warning), J14
-  (per-source priorities), J15 (rollback command, credentials), J16
-  (STALE_BLOCKED_H 72 h), J17 (decision deferral = `held`); round 5: J18
-  (`focus` = eligibility filter), J19 (generator filler band), J20 (held
-  decision returns to `open` when its trigger row is dropped), J21
-  (DEFAULT_AFTER_H 24 h), J22 (user pause reason + resume), J23 (`redesign`
-  blocked reason), J24 (task-id last key), J25 (`late_red_of`); round 7: J26
-  (goal states), J28 (planner decomposes goals), J29 (`ingest` job kind,
-  `complex`), J30 (import maps phases/roadmap rows to goals), J31 (milestone
-  progress from goals), J32 (goal-link refusals), J33 (upkeep generator rows in
-  the filler band), J34 (spec-status mechanics; `spec-claims.py` reference only).
-  J27 (failed exit check → goal reopens + task) is a proposal, **not** applied.
-- **Goals (round 7), open:** G20 failed exit check; G21 goals without an exit
-  check; G22 approval of planner/ingested goals; G23 reopening a closed goal on
-  regression (e.g. a late red on its PR); G24 goal WIP preference in
-  scheduling; G25 agent exit check tier/rubric and static check shape
-  (`docs/07-open-questions.md` "Known gaps"). Flow 11 now covers goals (no new
-  flow).
-
-The glossary (`docs/05-glossary.md`) is no longer free of open items: the
-2026-12-19 revision reopened the items listed above.
+- **Flow 1 is not final.** It awaits the user's review of the revised draft
+  (`docs/flows/flow-01-task-lifecycle.md`).
+- **Flows still to draw with the user** (design split "mix", round 10): 2, 4,
+  5, 6, 8 (minimal) and 11. The walking skeleton needs flow 5, flow 6 in a
+  minimal form, the event store and the daemon protocol (code gate, round 12).
+  Drafts of flows 5 and 6 are being written in a separate session.
+- **Proposals waiting for the user, not applied:** J52 (the remaining MWE cuts:
+  goals typed in, the daemon on the core host first, a single fixer round;
+  confirm when the MWE is scoped) and J70 (fold `release_go` into the GitHub
+  release-environment approval).
+- **Reversible judgments still unconfirmed** (applied as defaults; for the
+  user's information, not blocking): J42, J67, J68, J69, J71–J78.
+- **Contradictions to put to the user** (from applying round 9 and the review
+  fixes on 2026-12-19):
+  - J32: the defaults review accepted J32 as drafted, and the draft allowed a
+    user or imported row with a milestone and no goal. Round 9, recorded
+    earlier the same day, implies that such a row is not allowed. The docs
+    follow round 9.
+  - J67: round 2 confirmed that a task-caused relaunch cap creates the
+    follow-up task at once. The unified redesign shape creates it when the
+    redesign decision is answered.
+  - J77: round 8b put small work ahead of goal work without a goal condition.
+    Round 9 places the outranking set "inside" the maintenance lane, so
+    goal-linked small work no longer outranks.
+- **Skeleton setup checks:** whether the Postgres server's snapshots are atomic
+  (ZFS or btrfs), and if not, a nightly `pg_dump` (J64). The deliberate
+  usage-limit hit that captures the real error shape (G33).
 
 ## Pending work (the resume plan, in order)
 
-1. ~~Split `DESIGN.md` into the `docs/` tree above~~ — **done 2026-12-19** (see
-   session log). Flow 5 note → `docs/decisions/D-rt-agent-runtime.md`; §1.16 table
-   and §5 → `docs/03-context.md` only. Original mapping: §0 →
-   `01-introduction.md` (plus goals/user contract); §1 → `05-glossary.md` (keep
-   §1.16 dissolved-artifacts table or move to `03-context.md` with §5 — pick one,
-   don't duplicate); §2 flows table + flow-5 note → `docs/flows/README.md` (index)
-   + the flow-5 note into `04-strategy.md` or `decisions/D-rt`; §3/§4/§6 →
-   `docs/decisions/` ADR files (D-f1, D-f2, D-rt, D-seat, D-tier-resolved); §7
-   build order → `04-strategy.md`; §5 → `03-context.md`; §1 open-questions
-   section (all resolved) → `07-open-questions.md` as resolved history.
-   `02-constraints.md` and `06-building-blocks.md` are new short docs derived
-   from existing content — no invention. `DESIGN.md` becomes a ~40-line index.
-   Update `README.md` "how to continue".
-2. ~~**Fold the judgment audit into the split**~~ — **done 2026-12-19** (round 4;
-   see session log). Original plan: label every substantive decision
-   in `docs/05-glossary.md` + `docs/flows/flow-01-task-lifecycle.md`
-   (verified/confirmed/judgment). Register in `docs/07-open-questions.md`
-   "Judgment register" — seeded 2026-12-19 with the items below as J1–J15, each
-   `unclassified`. Seeds of suspected judgments to classify:
-   - `parked` row-state survival (Q1 sub-question, above) — *superseded: removed
-     in round 4 (J1)*;
-   - P0 membership (red-develop / red-PR fixers / auto-fixers) — user confirmed
-     the tier exists, the membership is ours;
-   - the six surviving knobs in §1.6 — user said orders "should all be absorbed";
-     the final six are our consolidation;
-   - generator default set (esp. the follow-up-harvest addition), firing rule,
-     P3 default — deferred to flow 11 anyway;
-   - job-kind → tier map (§1.10) — already flagged provisional;
-   - milestone migration mechanism (planner proposes + user confirms) — our
-     mechanism, user only said "needs to be migrated";
-   - thresholds NOT in the user-confirmed defaults list (round 1 confirmed only:
-     CAP 100, RADIUS_BUDGET 12 — superseded 2026-12-19, desktop 75 %, disk
-     25/60 GB, usage 90/70): STALE_BRIEF_H (3 h), IDLE_REASON_STALE_H (2 h),
-     ANSWER_STALE_MIN (60) — verify each against the evidence or mark judgment.
-     Done 2026-12-19 (verified against `fill-to-cap.py`/`health.sh` at
-     `816608f5f`): UNKNOWN_RADIUS and RADIUS_BUDGET removed; LOAD_BAND and BATCH
-     removed as never-live; SCRATCH 300/450; OPEN_PR_BACKPRESSURE 25 and BURN_HALF
-     85 (+ PACE_SLOW_ROWS 2) verified live;
-   - the new 2026-12-19 judgments listed under "Open";
-   - flow 1: the UI view per state, several refusal rules, creation-ladder
-     priority details;
-   - reversibility's three-value scale (easy/moderate/fundamental).
-3. ~~Apply the Q1–Q5 answers~~ — **done 2026-12-19** in `DESIGN.md` (§1.1,
-   §1.15, flow 1 §1–§8), before the split; the split carries them over as is.
-4. ~~**Q3 historical verification**~~ — **done 2026-12-19** (G15 closed; round 4
-   answer A).
-5. **Next steps** (round 5, 2026-12-19):
-   - (a) The user's review of the judgment register's reversible defaults
-     (J3–J25 as listed) is **informational, not blocking**: they apply as
-     defaults now. Flow 1 is still not marked final until the user has seen it.
-   - (b) **Flow 2 (decisions) can be drawn now.** It settles J17, J20 and J21
-     (deferral, trigger dropped, DEFAULT_AFTER_H) and the redesign decision's
-     shape (J23).
-   - (c) ~~The open forks **D-f1** (state store), **D-f2** (action layer) and
-     **D-rt** (agent runtime) are the next user decisions.~~ — **done**: D-f1
-     and D-f2 decided in round 5, D-rt decided for v1 by the gap closing
-     (2026-12-19).
-6. ~~**Close the known gaps** (G1–G37) and apply the answers to `docs/`~~ —
-   **done 2026-12-19** (gap closing batches 1–7; see session log). Shadow mode
-   is dropped everywhere; step 4 is the one-time import.
-7. **Next** (2026-12-19, after gap closing):
-   - (a) **Draw flow 5** (job / agent) with the user, on the decided daemon
-     protocol (G17), G7 result handling and G12 backoff; with flow 6 (minimal)
-     and the event store it gates the walking skeleton (code gate, round 12).
-   - (b) The user's review of the new reversible judgments **J55–J66** and the
-     updated J54 is informational, not blocking; the remaining **J52** MWE cuts
-     are confirmed when the MWE is scoped.
-   - (c) Skeleton setup item: check whether the Postgres server's snapshots are
-     atomic (ZFS/btrfs), else add a nightly `pg_dump` (J64).
-   - (d) Flow 1 still awaits the user's review before it is marked final.
+Done (details in the session log): the docs split and the judgment audit;
+the Q1–Q5 answers; the Q3 historical check (G15); closing every known gap
+(G1–G37); the review of the reversible defaults; applying round 9, the review
+fixes and the walking-skeleton points (2026-12-19).
+
+1. **Draw flow 5** (job / agent) and **a minimal flow 6** (landing) with the
+   user, on the decided daemon protocol (G17), G7 result handling, G12 backoff
+   and the walking-skeleton points. With the event store, they gate the walking
+   skeleton.
+2. **Draw flow 2** (decisions) with the user. It settles the redesign
+   decision's shape (J23, J67) and whether a `held` decision can default.
+3. **Put the open items above to the user:** the flow 1 review, J70, the three
+   contradictions, and J52 when the MWE is scoped.
+4. **Skeleton setup:** the Postgres snapshot check (J64).
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 
@@ -1173,3 +1097,62 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   updated, new J55–J66 in the register and the reversible-defaults list;
   history "Gap closing, 2026-12-19". Shadow mode removed everywhere except as
   marked history. Link checker: 798 links, 0 broken. No commit.
+- **2026-12-19 — round 9, the defaults review, the review fixes and the
+  walking-skeleton points applied to `docs/`.** Round 9 had been recorded but
+  not applied. Changes:
+  - **Round 9.** The **maintenance lane** replaces the "upkeep lane", which
+    is kept as a historical alias. There is no immediate tier. Non-maintenance
+    work, including the user's own requests, becomes or joins a goal.
+    Security findings outrank by severity.
+    Docs: glossary §1.2, §1.5, §1.17, §1.18, §1.19; flow 1 creation table,
+    fields and refusals 21 and 28; `01-introduction.md` user contract;
+    `flows/README.md`. J32 revised, J37 replaced, J39 resolved.
+  - **Defaults review.** The accepted judgments are marked `confirmed
+    2026-12-19 (defaults review)` in the register and inline. J15: a structured
+    undo plan replaces the rollback command (§1.8). J64: the core waits while
+    Postgres is down. J4: a cadence per generator. J61: no daily cap, and one
+    batch ingest per day.
+  - **Walking-skeleton points.** New section "GitHub credentials" in
+    `02-constraints.md`: a user-owned GitHub App and per-job tokens. In
+    `06-building-blocks.md`: the core opens the PRs, the minimal lander uses
+    the merge queue, and tasks go in through `core task add`. Also applied in
+    D-rt, `04-strategy.md` step 1 and the `03-context.md` rows.
+  - **Review fixes 1–21**, all applied:
+    - Knob writers are the user and the driver.
+    - Driver PRs go through the lander.
+    - Reservations are released on host loss (J69).
+    - Unknown-cause deaths count, and the cause comes from structured signals
+      (J78).
+    - The daemon normalises `structured_output` and `submit_result` into one
+      result message.
+    - `decay_flag_n` is 5.
+    - The introduction states the code gate per build step.
+    - The release gate is defined once (`06-building-blocks.md#release-gate`).
+    - Briefs are updated in the store, and BRIEF_COMMIT_MIN becomes
+      BRIEF_UPDATE_MIN.
+    - "heartbeat poll" becomes "heartbeat", and J49's text now reads
+      superseded.
+    - STATUS "Open" and "Pending work" are rewritten to list only open items.
+    - A core-restart kill counts as an infrastructure death.
+    - One redesign shape (J67).
+    - One row for a late red on a closed goal's PR (J68).
+    - Jobs are keyed by `job_id` (J69).
+    - Pacing is separated from the per-pool stop line.
+    - Backoff applies on every infrastructure requeue.
+    - Driver bounds and its override right (J75).
+    - A proposal to fold `release_go` into the environment approval (J70, not
+      applied).
+    - Unnumbered judgments are registered (J71–J74), and the J3 and J10
+      resolution texts are fixed.
+    - The bounded result resume is named wherever "never resumed" appears.
+  - **Register.** New judgments J67–J78. "Reversible judgments applied as
+    defaults" now lists only J42 and J67–J78 (J70 is a proposal). New history
+    section "Round 9, the defaults review, the review fixes and the skeleton
+    points".
+  - **Contradictions** are listed under "Open": J32, J67 and J77.
+  - **Not touched:** `docs/flows/flow-05-*` and `flow-06-*`, which another
+    session is writing.
+  - **Checks.** Link checker: 927 links, 0 broken before this entry. Grep for
+    "immediate tier", "upkeep lane", "rollback command", "brief commit",
+    "brief on disk" and "heartbeat poll": only history, alias and negation
+    mentions remain. No commit.

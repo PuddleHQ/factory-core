@@ -1,0 +1,383 @@
+# Flow 6 — Landing (draft, minimal)
+
+*Draft, 2026-12-19, minimal scope for the walking skeleton and the cut-down MWE
+([04-strategy.md — Steps](../04-strategy.md#steps): the skeleton needs "flow 6
+(landing) in a minimal form", round 12). v1-only parts are marked. Sources:
+`STATUS.md` "Decided" (rounds 3, 11, 12; gap closing batches 3, 4, 7; the
+walking-skeleton design points), [flow 1](flow-01-task-lifecycle.md) (detection
+rules, the fixer ladder, done), [flow 5](flow-05-jobs-and-runtimes.md) (the
+branch attestation, tokens, cleanup messages), [06-building-blocks.md —
+Lander](../06-building-blocks.md#lander) and [Spec
+status](../06-building-blocks.md#spec-status), and the experiment's machinery
+inventory (`PuddleDarkFactory/03-machinery/inventory.md`). Not final: awaits the
+user's review (flow 6 is drawn with the user, round 10).*
+
+**Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
+`confirmed`, `judgment`; new judgments are numbered F6-J*n* and listed in
+[§13](#13-judgments-introduced-by-this-flow). **Scope tags:** **[S]** walking
+skeleton, **[MWE]**, **[v1]**.
+
+## 0. The flow in one paragraph
+
+A worker's applied result names a branch whose remote head the daemon attested.
+The core, through its GitHub App, opens (or updates) the PR against the
+integration branch and links it in the task's `prs` column. The task stays
+`running` (`waiting-on-pr`). The core reads the PR's state from GitHub on a
+cadence, through one cached and rate-aware reader, and records every
+observation as an event. When every required check is green on the attested
+head and the pre-check passes, the core enables auto-merge pinned to that head,
+and the GitHub merge queue merges it. The merge, read back from GitHub, is the
+truth: the task closes `done` by flow 1's computed path, and the core asks the
+daemons to remove the task's worktrees. A red or conflicting PR becomes a P0
+fixer per flow 1's ladder [MWE].
+
+## 1. Objects
+
+**PR link** — the task's structured `prs` column holds `{repo, number}`; never
+prose (confirmed 2026-12-13, Q2). A PR is linked only by the core, from the
+attested branch of the task's own attempt (§2).
+
+**Landing record** — one per linked PR, the core's view of where the PR is.
+Its state is computed from the latest recorded GitHub observation plus the
+core's own arm events (**judgment**, F6-J1):
+
+| landing state | meaning |
+|---|---|
+| `open` | PR exists; required checks pending on the head |
+| `green` | every required check passed on the head |
+| `refused` | the pre-check refused the head (§4); holds until the head changes |
+| `armed` | auto-merge enabled, pinned to `armed_head_sha` |
+| `queued` | in the merge queue |
+| `merged` | GitHub reports it merged, with the merge commit |
+| `red` | a required check failed on the head |
+| `queue-failed` | removed from the merge queue |
+| `conflict` | GitHub reports a merge conflict with the base |
+| `closed` | closed without merging |
+
+**GitHub observation** — `{repo, pr, head_sha, base, state, mergeable,
+checks[{name, required, conclusion, run_id}], auto_merge{enabled,
+expected_head}, queue_entry{state}, merge_commit_sha?, observed_at}`, recorded as
+an event before any rule reads it (confirmed: merges reconciled from GitHub as
+recorded events, G9; J47).
+
+**Develop run observation** — the newest completed run of each required
+workflow on the integration branch's head (`develop` in puddle and
+factory-core): `{repo, branch, head_sha, workflow, conclusion, run_id}`.
+
+## 2. PR creation from the branch report [S]
+
+(Confirmed 2026-12-19, walking-skeleton design points: the core opens and
+updates the PR from the daemon's branch report; hosts hold no long-lived GitHub
+credentials.)
+
+1. **Trigger:** flow 5 applies a worker result with `outcome: finish` and a
+   `branch` whose `head_sha` equals the daemon's attested remote head
+   ([flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload)).
+2. **Intent:** the core appends `pr.open_requested {task_id, job_id, attempt,
+   repo, branch, head_sha}`.
+3. **Idempotent call:** the core first looks up an open PR whose head is
+   `branch`. If one exists, it updates title and body; otherwise it creates one
+   with base = the repo's configured integration branch, title `T-<id>: <task
+   name>`, and a body rendered from the result's `pr` text, the brief's
+   `Verified` list and the task id. The core uses its own installation token
+   with the permissions this call needs (**judgment**, F6-J2).
+4. **Read-back:** the response is recorded as `pr.opened` or `pr.updated
+   {task_id, repo, number, head_sha}`, and the core appends the PR to `prs`.
+5. **Crash between 3 and 4:** on restart the core finds the open intent with no
+   read-back, repeats step 3 (the lookup finds the PR), and records it. Every
+   GitHub write follows this pattern — recorded intent, idempotent call,
+   recorded read-back — so a `kill -9` at any point gives one PR, never two
+   (**judgment**, F6-J3; the skeleton's no-duplicate measure, round 11).
+
+A fixer [MWE] pushes to the existing PR branch; no new PR is opened. The core
+records the new head from the fixer's attestation and re-evaluates the landing
+record.
+
+## 3. Required checks and the merge queue [S]
+
+- **The merge queue lands; the core arms** (confirmed 2026-12-19,
+  walking-skeleton points: the minimal lander merges through the GitHub merge
+  queue, and the core enables auto-merge once the PR is green).
+- **Repo setup** (**judgment**, F6-J4): the integration branch has a ruleset
+  with the merge queue on, the required status checks listed, and no direct
+  pushes; the required workflows run on both `pull_request` and `merge_group`,
+  since the queue runs them again on the merge group commit; the repo deletes
+  head branches automatically after merge. The factory may set rulesets,
+  variables and workflow permissions on its own repos without asking (confirmed
+  2026-12-19, round 3), so this setup is a core action at repo enrolment, with
+  a recorded read-back.
+- **Which checks are required** is read from GitHub's ruleset and recorded; the
+  core keeps no list of its own (**judgment**, F6-J4).
+- **Green** = every required check on the head has a passing conclusion
+  (success; skipped and neutral count as passing, following GitHub's own rule
+  for required checks) (**judgment**, F6-J4).
+- Light CI is the product repo's own policy, not a core knob; the core offers a
+  per-repo full-CI dispatch schedule as an action, whose reds become fixer rows
+  [v1] (confirmed, G6).
+- The experiment ran its gates on GitHub first and kept only the pre-flight
+  locally (verified, `land.sh` "GitHub-first (T-2142): pre-flight only, no host
+  lane"). The core has no remote-check lane: GitHub CI is the remote check.
+
+## 4. Lander pre-check
+
+Run by the core on the PR's head **before arming**, from recorded observations
+only (no live read inside the decision, J47). Each refusal names its binding
+fact and leaves the PR unarmed (**judgment** unless labelled, F6-J5):
+
+| # | check | refuses when | label |
+|---|---|---|---|
+| P1 | head-sha fence | the PR head ≠ the `reported_head_sha` of the **current** attempt of the job that owns the branch | J57 ([flow 5 §3.7](flow-05-jobs-and-runtimes.md#37-the-head-sha-fence)) |
+| P2 | base | the base is not the repo's integration branch | judgment |
+| P3 | spec-id deletion | the diff deletes a spec requirement id that any goal cites | confirmed (G31, batch 4) |
+| P4 | ownership | the PR is not in the `prs` of a `running` task, or the task is dropped | confirmed (structured linkage, Q2) |
+| P5 | landing hold | the lander's off-switch is on ([§1.6](../05-glossary.md#16-knobs)) | confirmed (a landing hold is the lander's off-switch) |
+| P6 | draft | the PR is a draft | judgment |
+| P7 | own repo | the repo is not configured as own | confirmed (G28: autonomous posts only to own repos) |
+
+**P3 in detail** (confirmed 2026-12-19, gap closing batch 4, G31; mechanics
+**judgment**, F6-J6). The ids present in the repo's spec files at the merge
+base and absent at the head, intersected with the ids cited by any goal (open
+or closed), must be empty. Ids are parsed with the spec-status parser
+([06-building-blocks.md — Spec status](../06-building-blocks.md#spec-status),
+J34), which reads the spec's id syntax, never row prose. On a refusal the core
+creates a P0 fixer row on the PR with the refused ids as a structured field;
+the fixer marks each id `(withdrawn: …)` instead of deleting it (confirmed,
+G31). In the skeleton there are no goals, so P3 passes trivially; it is built
+in the MWE.
+
+A refused head stays `refused` until the PR's head changes; a new head is
+pre-checked again.
+
+## 5. Arming and the merge queue
+
+- **[S] Arm.** When the landing record is `green` and the pre-check passes, the
+  core appends `lander.arm_requested`, enables auto-merge pinned to the head
+  (GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`), and records the
+  read-back as `lander.armed {pr, armed_head_sha}`. Pinning to the head is the
+  experiment's rule (verified: `land.sh` armed with `gh pr merge --auto --squash
+  --match-head-commit`); the merge method is the queue's configured one. GitHub
+  then queues the PR and merges it after the merge-group checks pass.
+- **A new head disarms.** GitHub drops auto-merge when the head changes; the
+  core re-runs the pre-check on the new head and re-arms when it is green
+  (**judgment**, F6-J7).
+- **No other merge path.** The core never calls a direct merge and never
+  force-pushes (verified: no force-push, D-229; confirmed: merges through the
+  queue).
+- **Queue depth is no throttle** (verified, flow 1 refusal 5).
+- **[MWE] Queue removal.** A `queue-failed` PR whose head is still green is
+  re-armed; a head is re-armed at most after 2 identical queue removals, then
+  it is a fixer round (verified, T-2870; flow 1 §4 step 4). A red head after
+  removal is a fixer round.
+
+## 6. Reading GitHub: the truth, the cadence, the rate limit [S]
+
+**GitHub is the truth for merges** (confirmed and verified, G9: the
+experiment's trail missed 16 % of merges, about 74 % after 12-16). The core
+never infers a merge from a worker's word, a brief or its own arm call; it
+records what GitHub reports (J47).
+
+**One reader, cached, rate-aware.** The evidence (verified,
+`PuddleDarkFactory/03-machinery/inventory.md`, `gh-cached.sh`, T-2078,
+2026-11-18): "every worker and tick phase shares one answer (2026-11-18: 14 bare
+pollers took the API budget to 0)"; the fix was a shared answer cache with a
+60 s TTL and per-call flock and a 120 s backoff on 403/429, and it refused every
+write. `pr-status.sh` read all open task PRs with one GraphQL call plus one
+rules call (verified, same inventory, T-419). The core makes this structural:
+
+- **The core is the only GitHub client.** Workers have no `gh` and a token that
+  can only push their branch ([flow 5 §3.9](flow-05-jobs-and-runtimes.md#39-github-tokens-per-attempt)),
+  so there are no bare pollers to add up (confirmed: hosts hold no long-lived
+  credentials; the single reader **judgment**, F6-J8).
+- **One query per repo per poll** reads every open factory PR (head, checks
+  with their required flag, mergeability, auto-merge, queue entry, merge
+  commit), plus the integration branch's head runs (**judgment**, F6-J8).
+- **Cadence** (**judgment**, F6-J8): every 60 s per repo while any of its PRs is
+  `open`, `green`, `armed` or `queued`, or a fix row waits on a develop run
+  (§7); every 5 min otherwise. 60 s is the experiment's TTL (verified). There
+  are no webhooks: the core sits behind the internal traefik with no inbound
+  route from GitHub.
+- **Rate limit** (**judgment**, F6-J8): the reader tracks the remaining budget
+  from the response headers. On a 403 or 429 it honours `Retry-After` or the
+  reset header; without one it backs off 120 s (verified, `gh-cached.sh`),
+  doubling to a 15 min cap. Under 20 % of the hourly budget left, the cadence
+  drops to every 5 min for all repos. REST reads use conditional requests
+  (`If-None-Match`).
+- **While backing off,** rules use the last recorded observation, and the UI
+  shows "GitHub stale since <UTC>". Arming is safe on a stale observation
+  because the arm call is pinned to the head; a merge is never assumed from a
+  stale one (**judgment**, F6-J8).
+- **Recorded on change.** An observation is recorded as `gh.pr_observed` only
+  when it differs from the last recorded one for that PR; a poll with no change
+  records one `gh.poll` event per repo with the time and the rate budget. Rules
+  read only recorded observations, so a replay reaches the same verdicts
+  (**judgment**, F6-J9; J47).
+
+## 7. Done semantics
+
+- **A task's PR work is done when GitHub says merged.** A `running` row whose
+  every PR in `prs` is `merged` and with no landing in progress closes `done` by
+  the computed path, provided its brief validates (confirmed, flow 1 §2:
+  "computed: every PR in `prs` merged and no land process"; brief, T-3029). A
+  worker's `finish` result alone never closes a row that has a PR (refusal 6).
+- **[MWE] A fix counts only when develop is green.** A fix row closes `done`
+  only when the first completed run of each required workflow on an
+  integration-branch commit that contains the fix's merge commit is green. If
+  the workflow only runs on dispatch or schedule, the core dispatches it
+  (verified, the `ci-fix` trap; flow 1 §4 step 5). Until then the row stays
+  `running`, holding no reservation (**judgment** for "first run containing the
+  merge commit", F6-J10).
+- **A closed-unmerged PR** leaves the row `running` with an alert; only the
+  user (drop) or a later attempt's new PR moves it on (**judgment**, F6-J10).
+
+## 8. Cleanup
+
+(Flow 1 §6: build output leaves the same tick a row becomes `done` or
+`dropped`, never at `blocked`; merged tasks' worktrees are reaped, never a
+running or queued row's directory, a directory in use, or a landing in
+progress.)
+
+- **[S]** On a task's `done` or `dropped`, the core appends `cleanup.requested
+  {task_id, host_id, paths[]}` for every host that held one of the task's
+  attempts, with the worktree paths from the attempts' `Started` events, and
+  sends `Cleanup` on that host's stream ([flow 5 §3.1](flow-05-jobs-and-runtimes.md#31-service-definition))
+  (**judgment**, F6-J11).
+- The daemon removes a worktree only if no process has its cwd under it and no
+  attempt of the task is running on the host; it removes the local branch and
+  prunes the worktree list, then reports `CleanupDone {task_id, removed[],
+  kept[{path, reason}]}` (the experiment's `task-cleanup-merged.sh` keep rules,
+  verified: unpushed commits, dirty tree, live process, running row). A kept
+  path raises an alert, never a forced delete (**judgment**, F6-J11).
+- A host that is offline gets the request when it re-registers (commands are
+  re-sent from `last_cmd_seq_applied`, flow 5 §3.2).
+- The remote branch is deleted by the repo's automatic head-branch deletion
+  (§3).
+
+## 9. Red, conflict and late red
+
+| signal | [S] | [MWE] | [v1] |
+|---|---|---|---|
+| `red` PR (a required check failed on the head, no live attempt on the PR) | an alert; the row stays `running` | a P0 fixer row, fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the number of rounds before the investigator is flow 1's, subject to J52's proposed single-round MWE cut (not confirmed) | the full ladder with the investigator and redesign escalation |
+| `conflict` | an alert | a fixer round (a conflict counts as a round, flow 1 §3) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
+| `queue-failed` | an alert | §5 | — |
+| precheck `refused` (P3) | — | a P0 fixer row (§4) | — |
+| red develop | an alert | an alert | a P0 red-develop fixer row at once (flow 1 §3) |
+| late red (a non-required check fails after merge) | — | — | a P1 row linked by `late_red_of` (J25) |
+
+"No live attempt on the PR" replaces the experiment's attended predicate
+(`lib-attended.sh`: a process, a brief commit, a launch stamp) with a
+structured fact: no attempt of a job whose `pr` or task `prs` holds the PR is
+`assigned`, `accepted` or `running` (**judgment**, F6-J13).
+
+## 10. Transitions of the landing record
+
+| from → to | trigger | guard | action | label |
+|---|---|---|---|---|
+| — → `open` | `pr.opened` | attested head (§2) | add to `prs`; task `waiting-on-pr` | confirmed |
+| `open` → `green` | observation | all required checks pass on the head | pre-check | judgment (F6-J1) |
+| `open`/`green` → `red` | observation | a required check failed on the head | §9 | verified (flow 1 §3) |
+| `green` → `refused` | pre-check | a P-rule fails | §4 | per row of §4 |
+| `green` → `armed` | `lander.armed` | pre-check passed; no hold | auto-merge pinned to head | confirmed |
+| `armed` → `queued` | observation | queue entry present | — | judgment |
+| `queued` → `merged` | observation | `merged` with a merge commit | flow 1 computed `done`; cleanup | confirmed (G9) |
+| `queued` → `queue-failed` | observation | removed from the queue | §5 | verified (T-2870) |
+| any open state → `conflict` | observation | mergeability `conflicting` | §9 | verified (flow 1 §3) |
+| any non-merged → `open` | observation | the head changed | re-run checks and pre-check | judgment (F6-J7) |
+| any → `closed` | observation | closed unmerged | alert | judgment (F6-J10) |
+
+## 11. Event catalogue
+
+Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue)
+(**judgment**, F6-J9).
+
+| event | type | producer | fields |
+|---|---|---|---|
+| `repo.enrolled` | input | user / driver | `repo`, `integration_branch`, `spec_paths[]`, `own: true` |
+| `repo.settings_applied` | decision + read-back | core | `repo`, `ruleset`, `required_checks[]`, `auto_delete_branches` |
+| `pr.open_requested` | decision | core | `task_id`, `job_id`, `attempt`, `repo`, `branch`, `head_sha` |
+| `pr.opened` / `pr.updated` | input (read-back) | GitHub via core | `task_id`, `repo`, `number`, `head_sha` |
+| `task.pr_linked` | decision | core | `task_id`, `repo`, `number` |
+| `gh.pr_observed` | input | GitHub via core | the observation of §1 |
+| `gh.develop_run_observed` | input | GitHub via core | `repo`, `branch`, `head_sha`, `workflow`, `conclusion`, `run_id` |
+| `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
+| `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
+| `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P7), `binding_fact` (e.g. the deleted ids) |
+| `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
+| `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
+| `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
+| `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]` |
+| `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]` |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-closed`, `cleanup-kept`, `github-stale`), `subject` |
+
+Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
+are flow 1's events, appended in the same transaction as the observation that
+caused them.
+
+## 12. Refusals
+
+1. **Opening a PR from an unattested head** — refused (confirmed: the core
+   opens PRs from the daemon's branch report; the attestation judgment, F5-J13).
+2. **Arming a head that the current attempt did not attest** — refused, P1
+   (J57).
+3. **A PR deleting a spec id a goal cites** — refused, P3 (confirmed, G31).
+4. **Arming with a required check not passing, under a landing hold, on a
+   draft, or on a repo not configured as own** — refused (P2, P5–P7).
+5. **A direct merge, or any force-push** — no code path (verified, D-229;
+   confirmed, merge queue).
+6. **`done` for a row with a PR before GitHub reports the PR merged** — refused;
+   done is computed from recorded observations (confirmed, G9; flow 1 §2).
+7. **A fix row `done` before the next develop run is green** — refused
+   (verified, `ci-fix` trap; flow 1 refusal 14).
+8. **Re-arming a head after 2 identical queue removals; re-landing a head
+   twice** — refused (verified, T-2870, T-2134; flow 1 refusal 16).
+9. **A GitHub write by a worker** — no code path: its token can only push its
+   branch (confirmed, walking-skeleton points).
+10. **A rule reading GitHub live inside a decision** — no code path; only
+    recorded observations are read (J47).
+11. **Deleting a worktree with a live process, of a running or queued row, or
+    of a `blocked` row** — refused (verified, T-1021, T-1161 keep rules; flow 1
+    §6).
+12. **Merge-queue depth as a launch throttle** — no code path (verified, flow 1
+    refusal 5).
+
+## 13. Judgments introduced by this flow
+
+- **F6-J1** — the landing record and its states.
+- **F6-J2** — PR title, body and the core's own token per call.
+- **F6-J3** — every GitHub write as recorded intent → idempotent call →
+  recorded read-back.
+- **F6-J4** — repo setup (ruleset, `merge_group` triggers, automatic branch
+  deletion) as a core action; required checks read from GitHub; the green
+  rule.
+- **F6-J5** — pre-check rules P2, P4, P6 and the refusal holding until the head
+  changes.
+- **F6-J6** — spec-id deletion check against base, cited by any goal; refusal
+  → P0 fixer row with the ids.
+- **F6-J7** — a new head is pre-checked and re-armed.
+- **F6-J8** — the single GitHub reader: one query per repo, 60 s / 5 min
+  cadence, 120 s → 15 min backoff, 20 % budget floor, conditional REST reads,
+  stale-observation rules.
+- **F6-J9** — observations recorded on change, plus a `gh.poll` heartbeat.
+- **F6-J10** — "first run containing the merge commit" for fix-done; a
+  closed-unmerged PR is an alert.
+- **F6-J11** — cleanup per host from the attempts' worktree paths, keep rules,
+  kept → alert.
+- **F6-J12** — [v1] conflict re-land as a mechanical daemon action job.
+- **F6-J13** — "no live attempt on the PR" as the unattended predicate.
+
+## 14. UI view
+
+Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
+
+| where | the user sees | the user can do |
+|---|---|---|
+| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact | read the PR; drop the task |
+| Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | the landing hold (flow 3) |
+| Alerts | red, conflict and closed PRs (skeleton), cleanup kept paths, GitHub stale | acknowledge |
+
+## Open questions
+
+None for the skeleton and the MWE. The red-develop fixer, late red and conflict
+re-land are [v1] and follow flow 1's rules, marked in §9. The skeleton setup
+checks that GitHub installation tokens expire as assumed in
+[flow 5 §3.9](flow-05-jobs-and-runtimes.md#39-github-tokens-per-attempt); that
+is a verification, not a design question.
