@@ -1012,7 +1012,7 @@ list. Every task no rule assigns goes to an **unassigned** list in the
 UI, where the user assigns milestones in bulk. An unassigned task is **not
 launched** — it is ineligible until assigned. No task loses its milestone by
 accident. This runs as part of the shadow-mode cutover
-([04-strategy.md](04-strategy.md#build-order), stage A): the unassigned list is
+([04-strategy.md](04-strategy.md#steps), step 4): the unassigned list is
 emptied before the core acts.
 
 **How the factory uses it:** work is ordered so the nearest milestone advances —

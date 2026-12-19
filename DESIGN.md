@@ -8,16 +8,18 @@ held the whole design; it is now split into per-topic docs under `docs/`
 index.
 
 **Status: design phase. No implementation yet.** The glossary was revised
-2026-12-19; flow 1 is drafted, not final; forks D-f1, D-f2 and D-rt are open.
-Implementation starts only after the glossary and the flows are fully drawn and
-reviewed.
+2026-12-19; flow 1 is drafted, not final; D-f1 and D-f2 are decided, D-rt is
+partly decided. Build order (confirmed 2026-12-19, round 11): walking skeleton →
+cut-down MWE → self-hosting factory-factory builds the rest → shadow mode →
+puddle cutover, in Rust. Each step's code starts once the flows it needs are
+drawn with the user (judgment, J53; [docs/04-strategy.md](docs/04-strategy.md#build-order)).
 
 | Doc | What it holds |
 |---|---|
 | [docs/01-introduction.md](docs/01-introduction.md) | Status and origin, goals, the seven principles, the user contract and autonomy boundary |
-| [docs/02-constraints.md](docs/02-constraints.md) | Runtime-agnostic, resilience, replayable core (pure function of recorded events), separate builder and pinned versions, no hand-edits, knob discipline |
+| [docs/02-constraints.md](docs/02-constraints.md) | Implementation language (Rust), auth and terms (subscription, accepted risk), runtime-agnostic, resilience (fault-injection tests), replayable core (pure function of recorded events), separate builder and pinned versions, no hand-edits, knob discipline |
 | [docs/03-context.md](docs/03-context.md) | System boundary (incl. the factory-factory instance), external systems, what dissolves (incl. the dissolved-artifacts table) |
-| [docs/04-strategy.md](docs/04-strategy.md) | Deterministic core + typed jobs, the key forks, build order |
+| [docs/04-strategy.md](docs/04-strategy.md) | Deterministic core + typed jobs, the key forks, build order (skeleton → MWE → self-hosting → shadow → cutover; stages A–D superseded), complexity and risks |
 | [docs/05-glossary.md](docs/05-glossary.md) | Formal vocabulary 1.1–1.19 (1.19 `goal`, round 7; the outranking set in 1.2, rounds 7b–8d), one definition per term |
 | [docs/06-building-blocks.md](docs/06-building-blocks.md) | Scheduler, job runner, action layer, lander, state store, watchdog, web UI, generators and planner, goals and exit checks, spec status (judged / verified built), the factory-factory and release path, upstream tracking |
 | [docs/flows/README.md](docs/flows/README.md) | The eleven flows and what each must cover |

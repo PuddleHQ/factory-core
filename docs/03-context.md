@@ -20,8 +20,9 @@
   and state DB; the two instances share one account's usage windows and are
   unaware of each other (confirmed 2026-12-19, rounds 8c and 8d;
   [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path)).
-  Until it exists, the user builds factory-core with interactive agent sessions
-  outside the puddle factory (confirmed, round 8).
+  Until it exists, the user builds the walking skeleton and the cut-down MWE
+  with interactive agent sessions outside the puddle factory (confirmed,
+  rounds 8 and 11).
 
 ## External systems
 
@@ -31,9 +32,9 @@
 | Agent runtimes | run jobs: local `claude -p` first, hybrid remote/local wanted | [D-rt](decisions/D-rt-agent-runtime.md) |
 | Hosts | build boxes, a Windows host, remote workspaces — register with tags | [§1.3](05-glossary.md#13-host_tags) |
 | Usage feed and limit errors | 5 h / 7 d usage samples; a limit error outranks the feed | [§1.14](05-glossary.md#114-usage_state) |
-| puddle-workspace | the live experiment; read in shadow mode before cutover | [04-strategy.md — Build order](04-strategy.md#build-order) |
+| puddle-workspace | the experiment; read in shadow mode (build step 4) before cutover; not running at present (user, round 11), so shadow mode may replay its recorded trail and git history (G32) | [04-strategy.md — Build order](04-strategy.md#build-order) |
 | Product spec | `docs/arch/spec/*.md` (in puddle-workspace), 768 requirement ids such as `PX-12`; goals cite them, and their status is generated from goal closes | [§1.19](05-glossary.md#119-goal), [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) |
-| factory-core releases | pinned released versions of this core; each running factory upgrades only through the release gate (regression tests) with one-step rollback; the factory-factory's own upgrade is user-approved | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path), [02-constraints.md](02-constraints.md#separate-builder-and-pinned-versions), [known gap G28](07-open-questions.md#known-gaps) |
+| factory-core releases | pinned released versions of this core; each running factory upgrades only through the release gate (regression tests) with one-step rollback; the factory-factory auto-deploys its own versions with automatic rollback; the puddle factory gets a version only through the release gate with the user's approval (confirmed, round 10) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path), [02-constraints.md](02-constraints.md#separate-builder-and-pinned-versions), [known gap G28](07-open-questions.md#known-gaps) |
 | Usage feed (account-wide) | both core instances pace on the same account's 5 h / 7 d usage; where a separate-VM instance reads it is open | [§1.14](05-glossary.md#114-usage_state), [known gap G30](07-open-questions.md#known-gaps) |
 | Upstream projects | forks of dependencies, upstream issues — not designed | [06-building-blocks.md](06-building-blocks.md#upstream--dependency-fork-tracking-not-designed) |
 

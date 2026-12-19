@@ -2,8 +2,31 @@
 
 Hard constraints on the design, collected from the principles, the glossary and
 the user's decisions. Each one links to where it is defined; nothing here is new,
-except the replayable-core constraint (confirmed 2026-12-19, round 8d), which is
-defined here.
+except the replayable-core constraint (confirmed 2026-12-19, round 8d), the
+implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
+11), which are defined here.
+
+## Implementation language
+
+- **Rust** (confirmed 2026-12-19, round 11).
+- The minimal decision page of the MWE ([04-strategy.md](04-strategy.md#steps),
+  step 2) is server-rendered HTML from the Rust core, so there is no second UI
+  language (**judgment**, reversible default, J49 — a proposal for the user,
+  not settled).
+
+## Auth and terms
+
+- **Auth stays on the Claude subscription** (confirmed 2026-12-19, round 10),
+  as an **accepted risk**. The terms (verified, Claude Code docs:
+  legal-and-compliance, 2026-12-19): subscription OAuth is "designed to support
+  ordinary use of Claude Code"; services built on it "should use API key
+  authentication". The 5 h / 7 d pacing design stays
+  ([§1.14](05-glossary.md#114-usage_state)).
+- Not documented (verified absent, Claude Code docs: headless, cli-reference,
+  errors, 2026-12-19): the exit code of `claude -p` on a usage stop, and any
+  headless usage API. The skeleton captures the real error shape with one
+  deliberate limit hit (G33); where an instance reads account usage stays open
+  (G30).
 
 ## Runtime-agnostic
 
@@ -30,6 +53,11 @@ defined here.
   error and resumes automatically (confirmed 2026-12-19, [§1.14](05-glossary.md#114-usage_state)).
 - Resilience constrains every state-store option
   ([D-f1](decisions/D-f1-state-store.md)).
+- **Crash consistency between the core, the host daemon and GitHub is proven
+  by fault-injection tests** (for example `kill -9` at each step of dispatch and
+  merge), not argued (**judgment**, J50, from the Fable risk ranking of
+  2026-12-19, [04-strategy.md](04-strategy.md#complexity-and-risks)). The
+  walking skeleton's `kill -9` measure is the first such test.
 
 ## Replayable core
 
@@ -43,19 +71,22 @@ defined here.
   on is recorded as an event before it is used — GitHub state, usage samples and
   limit errors, host registrations and resource samples, job results, user
   events, and the tick's clock reading. Nothing is read live inside a decision.
-  The shadow-mode diff of build stage A ([04-strategy.md](04-strategy.md#build-order))
+  The shadow-mode diff of build step 4 ([04-strategy.md](04-strategy.md#steps))
   is the same idea applied to the experiment.
 
 ## Separate builder and pinned versions
 
-- factory-core is built by the user with interactive agent sessions in its own
-  repo, outside the puddle factory; the puddle factory keeps running unchanged
-  until shadow mode proves the core (confirmed 2026-12-19, round 8;
+- The user builds the walking skeleton and the cut-down MWE with interactive
+  agent sessions in this repo, outside the puddle factory; the MWE then runs as
+  the factory-factory and builds the rest; the puddle factory is untouched
+  until shadow mode and cutover (confirmed 2026-12-19, rounds 8 and 11;
   [04-strategy.md](04-strategy.md#build-order)).
 - A factory never runs the code it changes: the factory-factory runs a pinned
-  released version, its own upgrade is a step the user approves, and new
-  versions reach running factories only through the release gate, with one-step
-  rollback (confirmed 2026-12-19, rounds 8c and 8d;
+  released version and new versions reach the puddle factory only through the
+  release gate with the user's approval, with one-step rollback (confirmed
+  2026-12-19, rounds 8c, 8d and 10). The factory-factory **auto-deploys its own
+  versions with automatic rollback** (confirmed, round 10; this supersedes
+  round 8c's user-approved upgrade step;
   [06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
 
 ## No hand-edits

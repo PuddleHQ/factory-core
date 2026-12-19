@@ -28,6 +28,39 @@ relaunch-not-resume, the job-kind → tier map and turn/token counting are core
 policy — the core counts turns and tokens from the runtime stream. The adapter
 only reports that stream and maps tier → concrete model from the user's config.
 
+## Research, round 10 (2026-12-19)
+
+Sources: Claude Code docs: headless, cli-reference, errors,
+legal-and-compliance (2026-12-19); opencode.ai docs: cli, server, permissions,
+agents, custom-tools. STATUS records the findings (round 10) without page URLs.
+
+**`claude -p` supports the job contract natively** (verified):
+
+- `--json-schema` returns a typed result in `structured_output`;
+- `--output-format stream-json` carries `num_turns`, `usage` and
+  `total_cost_usd` (the cost is a client-side estimate) — the stream the core
+  counts turns and tokens from ([§1.11](../05-glossary.md#111-turn_budget));
+- `--max-turns` and `--max-budget-usd` cap a run;
+- `--mcp-config --strict-mcp-config` and `--permission-mode dontAsk` let it run
+  unattended;
+- usage-limit messages carry the reset time ([§1.14](../05-glossary.md#114-usage_state));
+- SIGTERM exits 143.
+
+Not documented (verified absent): the exit code for a usage stop, and any
+headless usage API. The skeleton captures the real usage-stop shape (G33).
+
+**OpenCode** (verified): driven through its server API — session prompt, wait,
+message read, interrupt. A typed result goes through an MCP `submit_result`
+tool the job calls.
+
+**Local Qwen** (verified): the model has known tool-call parsing failures in
+llama.cpp, so a `submit_result` call can be lost or malformed. Consequence: a
+run that ends without a valid typed result counts as a **failed run**, for both
+runtimes (**judgment**, J51; [G7](../07-open-questions.md#known-gaps)).
+
+**Auth** (confirmed 2026-12-19, round 10): stay on the subscription, an
+accepted risk ([D-seat](D-seat.md), [02-constraints.md](../02-constraints.md#auth-and-terms)).
+
 ## Options
 
 No options with effort and reversibility recorded yet. Runtimes in scope: local

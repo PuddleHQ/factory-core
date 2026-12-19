@@ -13,7 +13,7 @@ pass was completed 2026-12-19 (round 4): every item below carries its final
 status, and the change is applied inline next to the decision. Citations are at
 workspace HEAD `27b7887b1` unless a commit is named. Items still `judgment` are
 reversible and apply as defaults ([below](#reversible-judgments-applied-as-defaults)),
-except those marked as a proposal not applied (J44) or withdrawn/superseded
+except those marked as a proposal not applied (J44, J52) or withdrawn/superseded
 (J21, J27).
 
 | # | Item | Where | Status | Resolution | Evidence |
@@ -65,6 +65,11 @@ except those marked as a proposal not applied (J44) or withdrawn/superseded
 | J45 | Release-path mechanics (new, round 8d) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path) | `judgment` — default applied | A version switch happens at a tick boundary through boot reconciliation; no version writes an event or schema the previous pinned version cannot read, so rollback stays one step | — |
 | J46 | Damped pacing per instance (new, round 8d) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path), [§1.14](05-glossary.md#114-usage_state) | `judgment` — default applied (account-level pacing and the accepted risk `confirmed`, round 8d) | Each instance paces conservatively and damps its reaction to the shared account numbers | Named as the mitigation in round 8d |
 | J47 | Every input recorded as an event before use (new, round 8d) | [02-constraints.md](02-constraints.md#replayable-core) | `judgment` — default applied (the pure-function constraint `confirmed`, round 8d) | GitHub state, usage, host samples, job results, user events and the tick's clock are recorded first; nothing is read live inside a decision | Follows from the constraint |
+| J49 | MWE decision page server-rendered from the Rust core (new, round 11) | [02-constraints.md](02-constraints.md#implementation-language), [06-building-blocks.md — Web UI](06-building-blocks.md#web-ui) | `judgment` — default applied, a proposal for the user (Rust `confirmed` 2026-12-19, round 11) | The MWE's minimal decision page is HTML rendered by the core; no second UI language | Keeps the MWE to one language; flow 10 is drafted later by the self-hosting factory |
+| J50 | Crash consistency proven by fault-injection tests (new, round 10) | [02-constraints.md — Resilience](02-constraints.md#resilience) | `judgment` — default applied | `kill -9` and similar faults injected at each step of dispatch and merge across core, daemon and GitHub; the skeleton's `kill -9` measure is the first test | Fable risk ranking 2026-12-19, risk 2 ([04-strategy.md](04-strategy.md#complexity-and-risks)) |
+| J51 | A run without a valid typed result is a failed run (new, round 10) | [D-rt](decisions/D-rt-agent-runtime.md#research-round-10-2026-12-19), G7 | `judgment` — default applied (the Qwen failure mode `verified`) | Both runtimes: no `structured_output` (`claude -p`) or no valid `submit_result` call (OpenCode) → the run failed; no partial result is applied | llama.cpp tool-call parsing failures with Qwen (round 10 research) |
+| J52 | MWE cuts (new, round 10) | [04-strategy.md — Steps](04-strategy.md#steps) | `judgment` (Fable, 2026-12-19) — **proposal, not applied**; confirm when the MWE is scoped | Fixed concurrency instead of reservations; no job adoption (kill and relaunch fresh); goals typed in, not ingested; daemon on the core host at first; a single fixer round | Fable complexity judgment, round 10 |
+| J53 | "Implementation after the flows are drawn" applies per build step (new, round 11) | [04-strategy.md — Which flows](04-strategy.md#which-flows-are-drawn-with-the-user) | `judgment` — default applied | A step's code starts once the user-drawn flows it needs are drawn and reviewed; flows 3, 7, 9, 10 (drafted by the factory) do not block steps 1–2 | Reconciles the 2026-12-13 rule with the confirmed build order and design split |
 | J48 | Ingest-flow checks (new, round 8b) | [§1.19](05-glossary.md#119-goal), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the ingest flow and the never-propose rule `confirmed`, rounds 7b and 8b) | "Clear" is a field of the job's typed result; the core refuses a proposed goal covered by a user-paused row or a `held` decision | `parked` no longer exists (J1); the user's "paused or parked" is read as user-paused rows and held decisions |
 
 ### Reversible judgments applied as defaults
@@ -114,11 +119,17 @@ section.
 - **J46** — conservative, damped usage pacing per core instance.
 - **J47** — every input is recorded as an event before the core uses it.
 - **J48** — "clear" is a typed-result field; the core refuses a proposed goal covered by a user-paused row or a held decision.
+- **J49** — the MWE's minimal decision page is server-rendered from the Rust core (proposal for the user).
+- **J50** — crash consistency is proven by fault-injection tests.
+- **J51** — a run without a valid typed result is a failed run, on both runtimes.
+- **J53** — the "flows before code" rule applies per build step.
 
 Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
 round 8: reversible decisions default straight away) and **J27** (superseded,
 round 7b: the planner re-plans a failed goal). **J44** (refuse deleting a cited
 spec id) is a proposal and is **not** applied: it waits for the user (G31).
+**J52** (the MWE cuts) is a proposal and is **not** applied: it is confirmed
+with the user when the MWE is scoped.
 
 ## Open forks
 
@@ -126,9 +137,9 @@ spec id) is a proposal and is **not** applied: it waits for the user (G31).
 |---|---|---|
 | [D-f1](decisions/D-f1-state-store.md) | State store | Decided 2026-12-19 — Postgres |
 | [D-f2](decisions/D-f2-action-layer.md) | Action layer | Decided 2026-12-19 — reimplement everything |
-| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Partly decided 2026-12-19 — v1 includes `claude -p`; a local-model runtime on the Windows desktop is wanted, its shape pending the setup survey (G18); jobs via host agent daemons |
+| [D-rt](decisions/D-rt-agent-runtime.md) | Agent runtime abstraction | Partly decided 2026-12-19 — v1 includes `claude -p`; local Qwen via OpenCode on the Windows desktop (G18); jobs via host agent daemons; round-10 contract research recorded |
 
-Deferred: [D-seat](decisions/D-seat.md). Resolved: [D-tier](decisions/D-tier-resolved.md).
+[D-seat](decisions/D-seat.md): subscription kept as an accepted risk (confirmed 2026-12-19, round 10). Resolved: [D-tier](decisions/D-tier-resolved.md).
 
 ## Known gaps
 
@@ -140,7 +151,10 @@ the round-3 answers and `STATUS.md`; G15 was closed in round 4
 ([below](#round-4-answers-2026-12-19)); G20–G25 come from the round-7 goal answers
 ([below](#round-7-answers-goals-2026-12-19)); G26–G30 were opened in rounds 8–8c
 and mostly closed in rounds 8b–8d, and G31 comes from the round-8 spec evidence
-([below](#rounds-7b-to-8d-answers-2026-12-19)). Closed gaps keep their numbers.
+([below](#rounds-7b-to-8d-answers-2026-12-19)); G32 and G33 come from rounds 10
+and 11 ([below](#rounds-10-and-11-answers-2026-12-19)); the proposed G34
+(malformed or absent typed result) was the same gap as G7 and is merged into
+it. Closed gaps keep their numbers.
 
 - **G1.** **Reserve share size** for the user's interactive use and P0 fixers ([§1.14](05-glossary.md#114-usage_state)),
    and how the reserve relates to the `stop` line.
@@ -155,8 +169,16 @@ and mostly closed in rounds 8b–8d, and G31 comes from the round-8 spec evidenc
    STOP forms are hard and scoped (confirmed 2026-12-19, [§1.6](05-glossary.md#16-knobs) `stop`).
 - **G6.** **`light_ci` toggle** — the experiment's light-CI mode changed several gates at
    once (host load, red develop); whether it is one knob or several is open.
-- **G7.** **Malformed typed-result handling** — what the core does with a job result that
-   fails its schema.
+- **G7.** **Malformed or absent typed-result handling, both runtimes** — what
+   the core does with a job result that fails its schema or never arrives
+   (round 10 merged the proposed G34 here). Settled as judgment (J51): a run
+   without a valid typed result is a failed run. The evidence (verified, round
+   10): `claude -p --json-schema` returns `structured_output`; OpenCode returns
+   it through an MCP `submit_result` tool, and the local Qwen has known
+   tool-call parsing failures in llama.cpp. **Open:** whether a failed run
+   counts toward RELAUNCH_MAX like a death, whether a retry gets a repair hint,
+   and whether a schema-invalid result is kept for the investigator
+   ([D-rt](decisions/D-rt-agent-runtime.md#research-round-10-2026-12-19)).
 - **G9.** **GitHub is the source of truth for merges.** The trail missed 16 % of merges
    overall and ~74 % after 12-16 (1,590 merged on develop vs 1,342 logged;
    validation §C); the core reconciles merges from GitHub, not from its own log.
@@ -195,13 +217,18 @@ and mostly closed in rounds 8b–8d, and G31 comes from the round-8 spec evidenc
 - **G17.** **Host agent daemon protocol**: registration, auth, job pull, stream
    format, re-attach after a core restart, and how a desktop host going offline
    is handled ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
+   The walking skeleton needs it (build step 1,
+   [04-strategy.md](04-strategy.md#steps)).
 - **G18.** **Local-model runtime mechanics.** Harness = OpenCode (confirmed
    2026-12-19); the server is user-started only. Open: how the daemon detects
    availability (e.g. `/health` probe → capability present/absent), how a sudden drop is
    detected (confirmed handling: infrastructure death, not counted, fresh relaunch
    on any runner of the same tier with worktree state in the brief),
    how the single slot is reserved, and how its budget is counted (no
-   subscription windows) ([D-rt](decisions/D-rt-agent-runtime.md)).
+   subscription windows) ([D-rt](decisions/D-rt-agent-runtime.md)). Round 10
+   (verified): OpenCode is driven through its server API (session prompt, wait,
+   message read, interrupt) and returns typed results through an MCP
+   `submit_result` tool.
 - **G19.** **Comparison mode** (user idea, confirmed concept 2026-12-19): run one
   task on two runners at once and have a higher-tier judge compare them, so that
   promoting a model to a tier is gated on evidence. Confirmed: the judge's pick
@@ -259,29 +286,34 @@ and mostly closed in rounds 8b–8d, and G31 comes from the round-8 spec evidenc
 - **G28.** **Factory-factory — what remains** ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
   Settled (confirmed, rounds 8c/8d): a second core instance on a pinned
   released version with its own state DB, working on the factory-core repo,
-  never running the code it changes; its own upgrade is a user-approved step;
-  new versions reach running factories through a release gate with regression
-  tests and one-step rollback. **Open:** who carries out the factory-factory's
-  own upgrade once the user approves it, since it cannot upgrade itself without
-  running code it changed; which repo and which instance own release builds
-  (the factory-factory, a CI workflow on factory-core, or the user); whether
-  the release gate to the puddle factory needs the user's approval or is
-  automatic — the autonomy boundary says the only owner-gated release step is
-  the GitHub release-environment approval ([user contract](01-introduction.md#user-contract));
-  how the puddle factory's input reaches the factory-factory while the two are
-  "unaware of each other"; and when the factory-factory takes over from the
-  user's interactive build sessions (round 8).
+  never running the code it changes; new versions reach running factories
+  through a release gate with regression tests and one-step rollback.
+  **Narrowed 2026-12-19** (rounds 10 and 11, confirmed): the factory-factory
+  auto-deploys its own versions with automatic rollback (this supersedes round
+  8c's user-approved upgrade step and answers who carries it out); a version
+  reaches the puddle factory only through the release gate **with the user's
+  approval**; the factory-factory takes over after the cut-down MWE
+  ([04-strategy.md](04-strategy.md#steps), step 3). **Open:** which repo and
+  which instance own release builds (the factory-factory, a CI workflow on
+  factory-core, or the user); whether the user's approval at the puddle release
+  gate is the GitHub release-environment approval the autonomy boundary already
+  names ([user contract](01-introduction.md#user-contract)) or a separate step;
+  and how the puddle factory's input reaches the factory-factory while the two
+  are "unaware of each other".
 - ~~**G29.** **Canary mechanism**~~ — **resolved 2026-12-19** apart from the later
   tool (round 8d, confirmed: "replayable, build the diff later"). v1 = regression
   tests, the release gate and one-step rollback; the core is a pure function of
   recorded events ([02-constraints.md](02-constraints.md#replayable-core)) so a replay diff
-  can be added later. **Open:** the replay-diff tool itself.
+  can be added later. **Open:** the replay-diff tool itself, and — since round
+  10 made the factory-factory's own rollback automatic — the signal that
+  triggers an automatic rollback.
 - **G30.** **Usage coupling between core instances** (round 8c opened it; round
   8d, confirmed): both instances pace on the account-wide usage and are unaware
   of each other. **Accepted risk:** overshoot or oscillation, because both react
   to the same numbers; mitigation is conservative, damped pacing per instance
   (judgment, J46). **Open:** where an instance on a separate VM reads the
-  account's usage; a usage broker was offered and declined. (`STATUS.md` filed
+  account's usage; a usage broker was offered and declined. Round 10 (verified,
+  Claude Code docs, 2026-12-19): no headless usage API is documented. (`STATUS.md` filed
   this under G5, whose text is class-scoped usage exemptions; it is recorded
   here instead.)
 - **G31.** **Goals citing spec ids that get deleted** ([§1.19](05-glossary.md#119-goal)). The spec's
@@ -289,6 +321,18 @@ and mostly closed in rounds 8b–8d, and G31 comes from the round-8 spec evidenc
   workspace `cf1f06efc`). Proposal (judgment, J44, not applied): the core
   refuses or flags deleting an id a goal cites — the lander's pre-check rejects
   such a product PR — and the spec must mark it `(withdrawn: …)` instead.
+- **G32.** **Shadow mode needs puddle activity to compare against** (round 11).
+  The puddle factory is not running at present (user: "Puddle development is
+  not even running right now (just a one off security review today)"). Shadow
+  mode (build step 4, [04-strategy.md](04-strategy.md#steps)) therefore needs
+  either a running puddle factory or a replay of the experiment's recorded
+  trail and git history. Which, and how the replay is fed as events, is open.
+- **G33.** **Usage-stop error shape of `claude -p`** (round 10). The exit code
+  for a usage stop is not documented, and no headless usage API is (verified
+  absent, Claude Code docs: headless, cli-reference, errors, 2026-12-19); the
+  limit message carries the reset time. The walking skeleton must capture the
+  real shape with one deliberate usage-limit hit (build step 1), and
+  [§1.14](05-glossary.md#114-usage_state)'s detection is written against it.
 
 ## Resolved history
 
@@ -494,3 +538,27 @@ in the glossary, flow 1, the building blocks, the constraints and the context:
 New judgments J35–J48 (J44 a proposal, not applied); J21 withdrawn; J27
 superseded; new gaps G26–G31 (G26, G27, G29 closed apart from a value or a
 later tool).
+
+### Rounds 10 and 11 answers, 2026-12-19
+
+Confirmed by the user (full wording in `STATUS.md`); applied in the strategy,
+the constraints, D-rt, D-seat and the building blocks:
+
+- **10.** Research on the `claude -p` and OpenCode contracts recorded as
+  verified evidence in [D-rt](decisions/D-rt-agent-runtime.md#research-round-10-2026-12-19).
+  Auth stays on the subscription, an accepted risk ([D-seat](decisions/D-seat.md)).
+  Design split "mix": flows 2, 4, 5, 6, 8 (minimal) and 11 drawn with the user;
+  flows 3, 7, 9, 10 drafted by the self-hosting factory through research →
+  decisions, never applied before the user reviews them. Rollout: the
+  factory-factory auto-deploys its own versions with automatic rollback; the
+  puddle factory gets a version only through the release gate with the user's
+  approval (G28 narrowed). The Fable complexity judgment and MWE cuts recorded
+  as judgment ([04-strategy.md](04-strategy.md#complexity-and-risks), J52).
+- **11.** First milestone: the walking skeleton. Build order: skeleton →
+  cut-down MWE → self-hosting factory-factory builds the rest → shadow mode
+  against puddle → puddle cutover through the release gate; stages A–D
+  superseded. Implementation language: Rust. No usage contention with puddle
+  during the build (G32 opened).
+
+New judgments J49–J53 (J52 a proposal, not applied); new gaps G32, G33; the
+proposed G34 merged into G7; G18, G28, G29, G30 updated.

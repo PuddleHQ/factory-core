@@ -22,7 +22,7 @@ The deterministic core that replaces the dark-factory orchestrator: a single
 opinionated harness for one workflow — tasks → agent jobs → PRs → decisions —
 owned by a deterministic service and steered through a web UI. There is no
 persistent LLM orchestrator session; the orchestrator is replaced by the core
-(`README.md`). The build stages and the measure each one must meet are in
+(`README.md`). The build steps and the measure each one must meet are in
 [04-strategy.md — Build order](04-strategy.md#build-order).
 
 ## Principles

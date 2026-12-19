@@ -52,8 +52,8 @@ Pre-check → lander queue → remote check → merge → cleanup → archive; r
 fixer; merge-queue awareness; no force-push ([§2 flow 6](flows/README.md)). Re-lands a conflict PR
 it landed itself, one try per head
 ([flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules)). A landing hold
-is the lander's off-switch ([§1.6](05-glossary.md#16-knobs)). Built in build stage C
-([04-strategy.md](04-strategy.md#build-order)).
+is the lander's off-switch ([§1.6](05-glossary.md#16-knobs)). A minimal lander is part of the walking
+skeleton (build step 1, [04-strategy.md](04-strategy.md#steps)).
 
 ## State store
 
@@ -74,7 +74,10 @@ jobs and automatic resume at the usage reset belong to recovery
 The only human surface: blocked-on-you, one-by-one decisions, approvals, feed,
 Pause, knobs with value and effect visible, milestone and goal progress; everything
 rendered from state, never hand-edited; every user action is an event ([§2 flow 10](flows/README.md),
-[§1.6](05-glossary.md#16-knobs), [flow 1 §7](flows/flow-01-task-lifecycle.md#7-the-ui-view-of-this-flow)).
+[§1.6](05-glossary.md#16-knobs), [flow 1 §7](flows/flow-01-task-lifecycle.md#7-the-ui-view-of-this-flow)). The MWE ships only a minimal decision page
+([04-strategy.md](04-strategy.md#steps), step 2), server-rendered from the Rust
+core (**judgment**, J49, [02-constraints.md](02-constraints.md#implementation-language)); flow 10 is drafted by
+the self-hosting factory and reviewed by the user.
 
 ## Generators
 
@@ -153,15 +156,21 @@ During shadow mode it remains useful as a one-off comparison for the import
 puddle factory can give it input. It is **a second instance of the core on a
 pinned released version, with its own state DB**, working on the factory-core
 repo. It **never runs the code it changes**: it builds the next version while
-running a released one. **Its own upgrade is a deliberate step the user
-approves.** New versions reach the running factories through a **release gate**
-(all confirmed 2026-12-19, round 8c).
+running a released one. New versions reach the running factories through a
+**release gate** (confirmed 2026-12-19, round 8c).
 
-**Before it exists** (confirmed 2026-12-19, round 8): factory-core is built by
-the user with interactive agent sessions in its own repo, outside the puddle
-factory; the puddle factory keeps running unchanged until shadow mode proves the
-core ([04-strategy.md — Build order](04-strategy.md#build-order)). When the
-factory-factory takes over from those sessions is open (G28).
+**Rollout** (confirmed 2026-12-19, round 10). The factory-factory
+**auto-deploys its own versions, with automatic rollback**. A version reaches
+the **puddle factory only through the release gate with the user's approval**.
+This supersedes round 8c's "its own upgrade is a deliberate step the user
+approves" for the factory-factory itself. What triggers the automatic rollback
+is open (G29).
+
+**Before it exists** (confirmed 2026-12-19, rounds 8 and 11): the user builds
+the walking skeleton and the cut-down MWE with interactive agent sessions in
+this repo, outside the puddle factory. The MWE then runs as the factory-factory
+and builds the rest; shadow mode against puddle and the puddle cutover come
+last ([04-strategy.md — Build order](04-strategy.md#build-order)).
 
 **Release gate, canary v1** (confirmed 2026-12-19, round 8d: "replayable, build
 the diff later"). v1 ships three things: **regression tests** (the experiment's
@@ -194,10 +203,8 @@ LLM orchestrator (inference, **judgment**; not counted row by row): the
 failure classes the deterministic core removes by design. The
 count is therefore an upper bound on the factory-factory's load, not a forecast.
 
-What stays open — who carries out the user-approved upgrade of the
-factory-factory itself, which repo and instance own release builds, how the
-puddle factory's input reaches it, and whether the release gate to the puddle
-factory needs the user — is G28 ([07-open-questions.md](07-open-questions.md#known-gaps)).
+What stays open — which repo and instance own release builds, and how the
+puddle factory's input reaches it — is G28 ([07-open-questions.md](07-open-questions.md#known-gaps)).
 
 ## Upstream / dependency-fork tracking (not designed)
 

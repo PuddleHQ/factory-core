@@ -17,6 +17,12 @@ that make it deterministic. Reviewed one at a time.*
 | 10 | User surface | Blocked-on-you, one-by-one decisions, approvals, feed, Pause, knobs with value and effect visible ([§1.6](../05-glossary.md#16-knobs)), milestone progress ([§1.18](../05-glossary.md#118-milestone)); everything rendered from state, never hand-edited |
 | 11 | Generators, milestones and goals | Generator **config shape** and firing when the queue runs dry ([§1.17](../05-glossary.md#117-generator)); emitted-task lifecycle; milestone linear sequence, no-milestone rows (the former immediate tier, J39), auto-proceed conditions ([§1.18](../05-glossary.md#118-milestone)); **goals** ([§1.19](../05-glossary.md#119-goal), round 7): creation by the user, the planner and `ingest`, the planner's decomposition of goals into tasks, the upkeep lane and generator goal links, the ingest flow for planner and ingested goals (clear → goal, unclear → research → decision; rounds 7b/8b), the exit check (static or agent) and the `open → closing → closed` lifecycle, a failed check → planner re-plan and a regression → upkeep fix row (round 7b), spec status *judged built* / *verified built* (round 8) and the drift check, spec-id deletion (G31); milestone progress computed from goal states. Goals were folded into this row rather than a new flow 12, the smaller change (round 7) |
 
+**Who draws which flow** (confirmed 2026-12-19, round 10, design split "mix"):
+flows 2, 4, 5, 6, 8 (minimal) and 11 are drawn with the user; flows 3, 7, 9 and
+10 are drafted by the self-hosting factory-factory through research → decisions
+and never applied before the user reviews them. Which build step needs which
+flow: [04-strategy.md — Steps](../04-strategy.md#steps).
+
 One file per flow: `flow-NN-<name>.md`. Only flow 1 is drawn so far:
 [flow-01-task-lifecycle.md](flow-01-task-lifecycle.md). The flow 5 note lives with
 its decision: [D-rt — Note on flow 5](../decisions/D-rt-agent-runtime.md#note-on-flow-5--agent-runtimes).

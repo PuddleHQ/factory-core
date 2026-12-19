@@ -449,7 +449,7 @@ decided you were sure about"). Rules adopted as a result:
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
-G1–G31, open forks). The bullets below are an older snapshot; where they disagree,
+G1–G33, open forks). The bullets below are an older snapshot; where they disagree,
 the docs file wins.
 
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
@@ -832,3 +832,27 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   as G30 (G5 is class-scoped exemptions). The "Open" section above still lists
   G20–G24 as open; `docs/07-open-questions.md` is current. Link checker: 685
   links, 0 broken. No commit.
+- **2026-12-19 — rounds 10 and 11 applied to `docs/`.** `04-strategy.md`:
+  build order rewritten to the confirmed steps (walking skeleton → cut-down MWE
+  → self-hosting factory-factory → shadow mode → puddle cutover), the flows each
+  step needs, the "mix" design split, the Fable complexity judgment and risk
+  ranking (judgment), the proposed MWE cuts (J52, proposal, not applied);
+  stages A–D kept as a superseded history line; forks table D-rt/D-seat.
+  `02-constraints.md`: new "Implementation language" (Rust; decision page
+  server-rendered, J49) and "Auth and terms" (subscription, accepted risk,
+  terms text, undocumented usage-stop exit code and usage API); fault-injection
+  tests (J50); builder/rollout text. D-rt: round-10 research section (cited as
+  Claude Code docs and opencode.ai docs, no URLs in STATUS); J51. D-seat:
+  subscription kept. `06-building-blocks.md`: rollout (auto-deploy with
+  automatic rollback; puddle only through the release gate with approval),
+  lander and web UI step references. `03-context.md`, glossary §1.18 import
+  reference (stage A → step 4), `01-introduction.md`, `flows/README.md`,
+  `DESIGN.md`, `README.md`. `07-open-questions.md`: J49–J53; G32, G33; the
+  proposed G34 merged into G7 (same gap); G17, G18, G28 (narrowed), G29
+  (rollback trigger open), G30 updated; history "Rounds 10 and 11".
+  Contradictions recorded: round 10's auto-deploy supersedes round 8c's
+  user-approved factory-factory upgrade; the 2026-12-13 "implementation only
+  after all flows are drawn" rule conflicts with the confirmed order and split
+  (read per step, J53); the MWE cuts (fixed concurrency, no job adoption)
+  run against J3 (no hard cap) and the confirmed daemon re-attach. Link
+  checker: 725 links, 0 broken. No commit.
