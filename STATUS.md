@@ -347,6 +347,14 @@ decided you were sure about"). Rules adopted as a result:
   - **Self-improvement: the user's idea is a "factory-factory"**, a factory whose
     product is factory-core, which the puddle factory can give input to. It is
     under analysis (G28) and not decided.
+  - **Factory-factory (round 8c):** **two core instances on pinned versions**
+    (confirmed). The factory-factory is a separate instance with its own state
+    DB that works on the factory-core repo and never runs the code it changes.
+    Its own upgrade is a deliberate step the user approves. New versions
+    reach the running factories through a **release gate** (confirmed). The
+    canary mechanism is unclear to the user and open (G29). **Usage: the two
+    factories "should be unaware of each other"** (user). Open conflict: they
+    share one account's windows (G30).
 
 ## Open
 
