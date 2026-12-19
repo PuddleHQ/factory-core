@@ -702,6 +702,24 @@ decided you were sure about"). Rules adopted as a result:
     tier, security by severity; J37 and J39). It was recorded but never applied.
     Also the consistency review's fixes (same day).
 
+- **2026-12-19** — **Walking-skeleton design points (user via cards):**
+  - **The core opens PRs; hosts get short-lived tokens** (confirmed). A GitHub
+    App owned by the user is installed on the factory's repos. For each job the
+    core mints a short-lived installation token, limited to that repo with
+    contents:write, which the run uses only to push its branch. The core opens
+    and updates the PR from the daemon's branch report. Hosts hold no long-lived
+    GitHub credentials.
+  - **The minimal lander merges through the GitHub merge queue** (confirmed).
+    The core enables auto-merge once the PR is green. Merges are read back from
+    GitHub as the truth (G9).
+  - **Tasks are inserted with a core CLI** (confirmed). User: "The agent running
+    the factory-factory will do it so a core cli will be easiest". `core task
+    add …` sends a command to the core, which records it as an event.
+  - **Unknown-cause deaths count toward the relaunch cap** (confirmed). Only an
+    attested infrastructure cause does not count: usage limit, host lost,
+    runtime dropped or network. Until G33 is captured, an unrecognised exit is
+    first checked against the usage feed.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register J1–J66, known
