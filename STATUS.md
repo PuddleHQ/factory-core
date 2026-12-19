@@ -723,6 +723,15 @@ decided you were sure about"). Rules adopted as a result:
     runtime dropped or network. Until G33 is captured, an unrecognised exit is
     first checked against the usage feed.
 
+- **2026-12-20** — **Conflicts from the 12-19 pass (user via cards):**
+  - **Redesign: follow-ups are created when the decision is answered**
+    (confirmed). This supersedes round 2's "follow-up at once" and confirms J67.
+  - **Only maintenance-lane tasks outrank goal work** (confirmed J77). A small
+    task that is linked to a goal sorts by the normal order inside its goal.
+  - **`release_go` is folded into the GitHub environment approval** (confirmed
+    J70). The knob is dropped. The factory prepares releases whenever the
+    release conditions hold.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J78;
