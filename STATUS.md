@@ -1,8 +1,9 @@
 # STATUS
 
-**Current phase: design.** No code yet. Implementation starts only after the
-glossary (`docs/05-glossary.md`, formerly `DESIGN.md` §1) and the flows
-(`docs/flows/`, formerly §2) are fully drawn out and reviewed. The glossary was
+**Current phase: design.** No code yet. **Code gate (round 12, 2026-12-19):** each build
+step starts once the flows it needs are drawn and reviewed. This replaces the
+12-13 rule that every flow had to be drawn first. Next step: draw flow 5 and the
+daemon protocol (G17) for the walking skeleton (`docs/04-strategy.md`). The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
 and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
