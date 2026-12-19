@@ -577,6 +577,30 @@ decided you were sure about"). Rules adopted as a result:
       one. Agent checks run at the complex tier and return evidence for each
       spec id; the core refuses a pass that lacks evidence for any cited id.
 
+  - **Batch 4 (user via cards):**
+    - **G31: the lander pre-check refuses a PR that deletes a spec id a goal
+      cites** (confirmed). The fixer then marks the id `(withdrawn: …)` instead.
+    - **G13: upstream filings get their own UI tab, separate from decisions**
+      (confirmed). User: "Upstream filings are a separate tab from the decisions
+      (as they have their own flow and semantics). This will allow us to keep it
+      separate, while still allowing us to keep track of the changes we apply in
+      our forks". The tab links filings to the patches carried in our forks.
+      Whether each filing needs the user's approval in that tab is still open.
+    - **G28 input path: GitHub issues on factory-core**, read by a generator in
+      the factory-factory (confirmed). User conditions:
+      - "Quality before opening one needs to be taken into consideration
+        though, opening an issue is not just fire and forget". The quality bar
+        is still open.
+      - "this needs boundary considerations to make sure no auto posts are made
+        to other public repos". Autonomous issue posting is limited to repos
+        explicitly configured as own. The core refuses any post elsewhere.
+    - **G32 / shadow mode: in question** (user). User: "it'd require us to make a
+      full interpreter for the orchestrator notes and take into account all the
+      faults that slipped in... I'm starting to feel a single cutover with a
+      replay of the recorded history would be for the best". Still open:
+      replaying the recorded history needs the same interpreter, because board
+      rows are prose and the trail is partial.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
