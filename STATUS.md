@@ -355,6 +355,17 @@ decided you were sure about"). Rules adopted as a result:
     canary mechanism is unclear to the user and open (G29). **Usage: the two
     factories "should be unaware of each other"** (user). Open conflict: they
     share one account's windows (G30).
+  - **Round 8d:**
+    - **Canary v1: "replayable, build the diff later"** (confirmed). v1 ships
+      regression tests (incidents as tests), the release gate and one-step
+      rollback. The core must be a **pure function of recorded events**, so a
+      replay diff can be added later (G29 resolved apart from the later tool).
+    - **Usage across instances: account-level pacing** (confirmed). Each
+      factory paces on the account-wide usage and is unaware of the other.
+      Accepted risk: overshoot or oscillation, because both react to the same
+      numbers. Mitigation (judgment): conservative, damped pacing per instance.
+      Still open: where each instance gets account usage on a separate VM
+      (G5; a usage broker was offered and declined).
 
 ## Open
 
