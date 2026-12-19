@@ -284,8 +284,15 @@ decided you were sure about"). Rules adopted as a result:
     goals already in progress sort before tasks of goals not yet started. A knob
     caps how many goals may be in progress at once; it defaults to unlimited
     until measured.
-  - **Approval of planner and ingested goals: still open.** The user asked for a
-    practical example of what the planner does before deciding (G22).
+  - **Ingest flow** (confirmed, user's words): "if its 100% clear just do it
+    (most items do NOT fall into this category), if its not clear, research and
+    if multiple solutions are possible make a decision (this is where most ingest
+    flows should end up, with the decisions following the normal reversibility
+    rules)". So ingested input becomes a goal directly only when it is clear;
+    otherwise it goes to a research task, and that task may create a decision
+    under the normal reversibility rules (§1.8).
+  - **Approval of planner-proposed goals: still open.** The user first wants to
+    know what a "designed" spec item actually is; that is being researched (G22).
 
 ## Open
 
