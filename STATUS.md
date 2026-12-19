@@ -525,6 +525,37 @@ decided you were sure about"). Rules adopted as a result:
     - **MWE: the ledger is built into the MWE** (confirmed). This overrides the
       proposed cut to fixed concurrency (J52 item).
 
+  - **Batch 2 (user via cards):**
+    - **G17 transport: a gRPC bidirectional stream** (tonic), one outbound HTTP/2
+      stream per daemon, with protobuf messages as the typed, versioned contract
+      (confirmed). The user challenged the long-poll draft as "very janky".
+      Sequence numbers, acks, a local disk spool and reconnect still apply,
+      because any connection can drop. Kill commands arrive instantly. traefik
+      needs h2c on the route. The rest of the draft protocol carries over:
+      per-host token enrolment, registration with tags, resources and running
+      jobs, claim at most once per (job, attempt), daemon-local MCP for
+      brief_update and submit_result, re-attach after a core restart, and a
+      host silent for 10 min → infrastructure death.
+    - **G7: results are repaired inside the live run** (confirmed, refined from
+      the user's challenge). Refusal 9 was about resuming long checkpointed
+      sessions; fixing a result in the same live run is different. Inside the
+      run, `claude -p --json-schema` retries on its own, and OpenCode's
+      `submit_result` tool returns the validation errors to the agent, which
+      resubmits. If a run still ENDS without a valid result: when the session is
+      under a token-threshold knob, the daemon resumes it once with only "submit
+      your result: <errors>" and a 3-turn cap. Otherwise, or if that fails, it is
+      a death (`invalid-result`) and the task relaunches fresh with the errors as
+      a hint. Refusal 9 is narrowed to allow this one bounded resume.
+    - **G12 backoff: by cause** (confirmed): usage → the reset time; network →
+      5/15/45/120 min, capped at 6 h; lost host or runtime → no timer, eligible
+      once one is available again; unknown → the network schedule. Jitter comes
+      from the task id. After 5 infrastructure requeues in a row → an alert.
+    - **G18: probe every heartbeat** (confirmed). The daemon probes llama-server
+      `/health` and may start OpenCode's server, never the model server. One
+      runtime slot is in the ledger. On a drop, the work in progress is pushed to
+      the PR branch and its sha recorded in the brief; the death is
+      infrastructure and does not count. Availability is the budget.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
