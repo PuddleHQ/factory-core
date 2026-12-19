@@ -12,6 +12,7 @@ G20–G25). The docs split
 and the judgment audit are **done**; flow 1 is **not final** — it awaits the
 user's review together with the judgment register. See "Pending work".
 `DESIGN.md` is now the index of the `docs/` tree.
+**Code gate (2026-12-19, round 12):** per build step: a step starts once the flows it needs are drawn and reviewed. This supersedes the 12-13 all-flows rule. Next step: draw flow 5 and the daemon protocol for the walking skeleton.
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -445,6 +446,23 @@ decided you were sure about"). Rules adopted as a result:
       with the puddle factory now. Open follow-up: shadow mode needs puddle
       activity to compare against, so it needs either a running puddle factory
       or a replay of the experiment's recorded trail and git history (G32).
+
+- **2026-12-19** — **Round 12 (user via cards):**
+  - **The factory-factory upgrades itself automatically** after the regression
+    suite, with automatic rollback when health checks fail within N ticks of a
+    deploy. Round 10 overrides round 8c (confirmed). The value of N is open
+    (G29).
+  - **Code gate per build step** (confirmed). This replaces the 12-13 "no
+    implementation until all flows are drawn" rule. Each step starts only once
+    the flows it needs are drawn and reviewed:
+    - the skeleton needs flow 5, a minimal flow 6, the event store and the
+      daemon protocol (G17);
+    - the MWE needs flows 1, 2, 4, 5, 6, 8 and 11 at minimal scope.
+    J53 is now confirmed.
+  - **The puddle release gate is the GitHub release-environment approval** on
+    the factory-core repo (confirmed). A version is a GitHub release, and
+    deploying it to the puddle factory waits on that environment approval
+    (G28 narrowed).
 
 ## Open
 
