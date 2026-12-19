@@ -271,6 +271,22 @@ decided you were sure about"). Rules adopted as a result:
   duplicate ids UI-145 ×3); ~29 rows rebuilt merged work; operations work
   ≈ 44 % of rows. New judgments J26–J34 (J27 a proposal only); new gaps G20–G25.
 
+- **2026-12-19** — **Goals, round 7b (user via cards):**
+  - **Failed exit check → the planner re-plans the goal** (confirmed). The goal
+    goes back to the planner, which reads the failure and proposes the missing
+    tasks. This supersedes the J27 proposal.
+  - **Regression of a closed goal → a fix task; the goal stays closed**
+    (confirmed). A regression (a late red on one of its PRs, or its static check
+    failing again on develop) is operations work: a P0/P1 fix task in the upkeep
+    lane, linked to the goal for traceability. The goal and its spec ids' built
+    status reopen only if the fix fails to restore the exit check.
+  - **Prefer started goals** (confirmed). Within the milestone band, tasks of
+    goals already in progress sort before tasks of goals not yet started. A knob
+    caps how many goals may be in progress at once; it defaults to unlimited
+    until measured.
+  - **Approval of planner and ingested goals: still open.** The user asked for a
+    practical example of what the planner does before deciding (G22).
+
 ## Open
 
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
