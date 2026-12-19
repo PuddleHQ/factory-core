@@ -675,6 +675,33 @@ decided you were sure about"). Rules adopted as a result:
       There is no time limit, so a factory that runs no jobs never counts as
       trusted.
 
+- **2026-12-19** — **Review of the reversible defaults (user via cards).**
+  - **Accepted as-is (now confirmed 2026-12-19):**
+    - task lifecycle: J10–J14, J17–J20, J22–J25, J33, J35, J36, J38, J40;
+    - goals: J26, J28–J31, J34, J43, J48, J63;
+    - infrastructure: J7, J46, J51, J55–J59;
+    - driver and knobs: J3, J54, J65, J66;
+    - the parts of the discussed groups the user did not tick: J41, the
+      credentials part of J15, J32, J45, J47, J50, J60, J62.
+  - **Changed after discussion:**
+    - **J15: a structured undo plan replaces the "rollback command".** The
+      drafter records the PRs, config and knobs a revert touches, plus the
+      tasks that would undo it. If the user later overrides the default, the
+      core creates those revert tasks.
+    - **J64: the core waits while Postgres is down** (confirmed as drafted). No
+      launches or state changes; daemons spool; boot reconciliation catches up;
+      the user gets an alert.
+    - **J4: each generator has its own cadence and priority** (e.g. security
+      weekly, quality daily, planner whenever a milestone has no open goal), and
+      also runs when the queue is dry. Its output sorts in the filler band unless
+      the outranking set or the user raises it.
+    - **J61: no daily issue cap; ingest runs as a daily batch.** The quality bar
+      is the only limit. The factory-factory ingests new feedback issues in one
+      batch job per day, so that related issues become one goal.
+  - **Still to apply to docs/:** round 9 (the maintenance lane, no immediate
+    tier, security by severity; J37 and J39). It was recorded but never applied.
+    Also the consistency review's fixes (same day).
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register J1–J66, known
