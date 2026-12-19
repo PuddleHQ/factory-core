@@ -369,6 +369,10 @@ decided you were sure about"). Rules adopted as a result:
 
 ## Open
 
+**Current list: `docs/07-open-questions.md`** (judgment register, known gaps
+G1–G31, open forks). The bullets below are an older snapshot; where they disagree,
+the docs file wins.
+
 - ~~Fork 1, fork 2~~ — decided 2026-12-19 (Postgres; reimplement everything).
   Follow-ups: G16 (Postgres placement and durability).
 - **Agent runtime abstraction** — D-rt, `docs/decisions/D-rt-agent-runtime.md`:
@@ -712,3 +716,40 @@ The glossary (`docs/05-glossary.md`) is no longer free of open items: the
   J26–J34, G20–G25, round-7 history. `flows/README.md`: flow 11 row extended to
   goals (chosen over a new flow 12 as the smaller change). `DESIGN.md` index.
   Link checker run. No commit.
+- **2026-12-19 — rounds 7b–8d applied to `docs/`.** The "Decided" entries for
+  rounds 7b, 8, 8b, 8c and 8d were recorded here but not yet in the docs; now
+  applied inline with labels. Glossary: header; summary table; §1.2 order
+  rewritten — P0 → **outranking set** (failing signals, security findings, small
+  work; J35, J37) → milestone band with other upkeep alongside goal work (J36) →
+  priority → **started goals first** (J38) → overlap → age → id, then the filler
+  band, narrowed so outranking rows and the planner's rows are not filler (J19,
+  J40); `goal_wip` eligibility filter; the **immediate tier** loses its place in
+  the order and is put to the user as a judgment, not deleted (J39); §1.5 order,
+  sources, regression fix row priority (J42); §1.6 knobs `goal_wip`,
+  `small_task_min`, `decay_flag_n`; §1.7/§1.8 reversible defaults straight away
+  (J21 withdrawn) and the decay guard (J41); §1.14 two instances on one account
+  (J46); §1.17 exceptions to the filler band, planner goals via the ingest flow,
+  re-plan; §1.18 no-milestone rows and the former immediate tier; §1.19 failed
+  check → planner re-plan (J27 superseded, J43), regression of a closed goal
+  (`regression_of`, J42), ingest flow in the user's words and the never-propose
+  rule (J48; "paused or parked" read as user-paused rows and held decisions),
+  designed-spec evidence (`cf1f06efc`), *judged built* vs *verified built*,
+  spec-id deletion proposal (J44, not applied), started goals. New
+  `02-constraints.md` sections "Replayable core" (pure function of recorded
+  events, confirmed 8d; J47) and "Separate builder and pinned versions";
+  `03-context.md` factory-factory in the boundary, releases and account-wide
+  usage as external systems; `04-strategy.md` who builds it and the release
+  path; `06-building-blocks.md` scheduler order, planner/ingest flow, goals
+  (re-plan, regression), spec status, new block "Factory-factory and the release
+  path" (J45, J46; ~676 of 3,669 rows self-improvement, PuddleDarkFactory survey
+  2026-12-19 — the number is not yet in a PuddleDarkFactory file; "mostly
+  orchestrator failure-mode patches" labelled inference); `01-introduction.md`
+  user contract; flow 1 creation (outranking reasons, regression row, ingest
+  flow, no-milestone bullet, refusal 28 note); `flows/README.md` flows 2, 4, 11;
+  `07-open-questions.md` J19/J21/J26/J27/J29/J34 updated, J35–J48 added,
+  reversible-defaults list, G20/G22/G24 resolved, G23 narrowed, G26/G27/G29
+  added as resolved apart from a value or tool, G28/G30/G31 added, history
+  "Rounds 7b to 8d". The usage-feed question STATUS filed under G5 is recorded
+  as G30 (G5 is class-scoped exemptions). The "Open" section above still lists
+  G20–G24 as open; `docs/07-open-questions.md` is current. Link checker: 685
+  links, 0 broken. No commit.

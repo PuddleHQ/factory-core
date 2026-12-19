@@ -76,9 +76,12 @@ knobs as single-purpose data. A deterministic program changes *who* ticks, not
 *what the user owes or receives*. **Goals** (confirmed 2026-12-19, round 7): the
 user creates goals (features) and assigns them to milestones, and can hand in
 new input documents to be ingested as goals; the planner proposes goals too.
-Whether planner and ingested goals need the user's approval is open (G22,
-[07-open-questions.md](07-open-questions.md#known-gaps)); see
-[§1.19](05-glossary.md#119-goal).
+Planner and ingested goals need no approval: they follow the ingest flow — clear
+input becomes a goal, unclear input goes to research and then a decision under
+the normal reversibility rules, and items the user paused or that wait on held
+decisions are never proposed (confirmed 2026-12-19, rounds 7b and 8b; see
+[§1.19](05-glossary.md#119-goal)). **Broken and small work comes before new feature
+work** (confirmed 2026-12-19, round 8b; [§1.2](05-glossary.md#12-launch_queue)).
 
 **Autonomy boundary** (verified, workspace
 `work/memory/feedback_orchestrator_merges_every_pr.md` at `816608f5f`, user
@@ -88,7 +91,10 @@ only for decisions that cannot be derived; the only owner-gated step of a
 release is the final publish approval in the GitHub release environment.
 **Hands-off is permanent** (confirmed 2026-12-19): there is no present/away
 switch; reversible decisions always default and log, and the user corrects
-afterwards.
+afterwards. The default applies **straight away**, with no waiting period
+(confirmed 2026-12-19, round 8); a default that much merged work builds on is
+flagged to the top of the user's list, and nothing pauses (confirmed, round 8b;
+[§1.8](05-glossary.md#18-reversibility)).
 
 **Outward actions** (confirmed 2026-12-19): the factory may take a short, fixed
 list of outward actions alone — releases up to the release-environment approval,

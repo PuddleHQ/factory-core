@@ -22,11 +22,11 @@ This session is ephemeral; everything a new agent needs is in this folder.
 
 - `DESIGN.md` — index of the design docs.
 - `docs/01-introduction.md` — principles, user contract, goals.
-- `docs/02-constraints.md` — runtime-agnostic, resilience, no hand-edits, knob discipline.
+- `docs/02-constraints.md` — runtime-agnostic, resilience, replayable core, separate builder, no hand-edits, knob discipline.
 - `docs/03-context.md` — system boundary, external systems, what dissolves.
 - `docs/04-strategy.md` — deterministic core + typed jobs, the key forks, build order.
 - `docs/05-glossary.md` — formal vocabulary, one definition per term.
-- `docs/06-building-blocks.md` — scheduler, job runner, lander, state store, UI, generators.
+- `docs/06-building-blocks.md` — scheduler, job runner, lander, state store, UI, generators, goals, factory-factory and release path.
 - `docs/flows/` — `README.md` (flow index) and one file per drawn flow.
 - `docs/decisions/` — ADRs: D-f1, D-f2, D-rt, D-seat, D-tier (resolved).
 - `docs/07-open-questions.md` — judgment register, open forks, known gaps, resolved history.

@@ -12,7 +12,9 @@ labelled `verified` (evidence settles it), `confirmed` (the user decided it) or
 pass was completed 2026-12-19 (round 4): every item below carries its final
 status, and the change is applied inline next to the decision. Citations are at
 workspace HEAD `27b7887b1` unless a commit is named. Items still `judgment` are
-reversible and apply as defaults ([below](#reversible-judgments-applied-as-defaults)).
+reversible and apply as defaults ([below](#reversible-judgments-applied-as-defaults)),
+except those marked as a proposal not applied (J44) or withdrawn/superseded
+(J21, J27).
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -34,22 +36,36 @@ reversible and apply as defaults ([below](#reversible-judgments-applied-as-defau
 | J16 | STALE_BLOCKED_H threshold (new, round 4) | [§1.1](05-glossary.md#11-taskstate) | `judgment` — default applied | 72 h, a threshold config; the check itself is confirmed | No precedent: the experiment had 33 zombie `blocked` rows at HEAD |
 | J17 | Decision deferral without a `parked` decision state (new, round 4) | [§1.7](05-glossary.md#17-decisionhold) | `judgment` — default applied; settled with flow 2 | `open → held` (user event naming the trigger task) replaces `open → parked` | `decisions.md` had a `## Parked` section; J1 removed the row state |
 | J18 | `focus` meaning (new, round 5) | [§1.6](05-glossary.md#16-knobs), [§1.2](05-glossary.md#12-launch_queue), [flow 1 refusal 13](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `judgment` — default applied | An eligibility filter only: rows in a focused-away area stay `queued`, ineligible, binding reason `focus`; new rows there are accepted; no queued → paused by focus; refusal 13 removed | The experiment's order 13 refused new rows in a paused area |
-| J19 | Generator filler band (new, round 5) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | `judgment` — default applied | Generator-origin rows sort after every non-generator eligible row, ordered among themselves by milestone band, priority, overlap, age, id | Carries out the confirmed (2026-12-19) intent that generated work never pre-empts real work |
+| J19 | Generator filler band (new, round 5) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | `judgment` — default applied | Generator-origin rows sort after every other eligible row, ordered among themselves by milestone band, priority, started goals, overlap, age, id. Narrowed in round 8b: outranking rows (J37) and the planner's rows (J40) are not filler | Carries out the confirmed (2026-12-19) intent that generated work never pre-empts real work |
 | J20 | Held decision whose trigger row is dropped (new, round 5) | [§1.7](05-glossary.md#17-decisionhold) | `judgment` — default applied; settled with flow 2 | Returns to `open` | No precedent |
-| J21 | DEFAULT_AFTER_H (new, round 5) | [§1.7](05-glossary.md#17-decisionhold), [§1.8](05-glossary.md#18-reversibility) | `judgment` — default applied; exact rule is flow 2's | A reversible `open` decision defaults after 24 h | Experiment answers in its UI: median ~7 h; all answers: median ~27 h (`PuddleDarkFactory/05-steering/decisions-and-steering.md`) |
+| J21 | DEFAULT_AFTER_H (new, round 5) | [§1.7](05-glossary.md#17-decisionhold), [§1.8](05-glossary.md#18-reversibility) | **withdrawn** 2026-12-19 (round 8) | Withdrawn: a reversible decision defaults **straight away** (confirmed, round 8: "The proposed default for tasks that are somewhat easy to undo should just be implemented straight away, no waiting 24 hours"). J21 had contradicted §1.8, where the default applied with no wait. The decay it ignored is handled by the decay guard (J41, G27) | Experiment answers in its UI: median ~7 h; all answers: median ~27 h (`PuddleDarkFactory/05-steering/decisions-and-steering.md`) |
 | J22 | User pause and resume (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), refusal 27 | `judgment` — default applied | A user pause carries a free-text reason (refused without one); a user `resume` event moves paused → queued | No precedent in the core's UI |
 | J23 | `redesign` blocked reason (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder) | `judgment` — default applied (the escalation itself `confirmed` 2026-12-13, Q4) | A fixer-ladder escalation holds the row `blocked`/`redesign`; exit = the decision's answer or default → follow-ups, original `done` with `finished_by`; stale-blocked does not fire while the decision is `open`/`held` | Trigger still open (G14) |
 | J24 | Last ordering key: task id ascending (new, round 5) | [§1.2](05-glossary.md#12-launch_queue) | `judgment` — default applied | Kept as the final key so the order is total | `fill-to-cap.py:508` sorts by (priority, table order) only |
 | J25 | `late_red_of` link (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules) | `judgment` — default applied | A late-red row links its merged PR through `late_red_of`, not `prs`, so `waiting-on-pr` does not hold it | The experiment used a `late red #<pr>` text marker |
-| J26 | Goal states and the close trigger (new, round 7) | [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (the close rule itself `confirmed` 2026-12-19, round 7) | States `open` / `closing` (exit check running) / `closed`; `closing` is entered when the goal has ≥ 1 task and every linked task is `done` or `dropped` with at least one `done`; reopen not included (G23) | Phases sat at "built, exit check pending" for weeks (`phases.md:3`; v0.1 checklist 10/26 gates on 12-03) |
-| J27 | Failed exit check (new, round 7) | [§1.19](05-glossary.md#119-goal) | `judgment` — **proposal, not applied** (G20) | Proposal: the goal returns to `open` and the core creates a task from the failure, linked to the goal | The user did not decide this in round 7 |
+| J26 | Goal states and the close trigger (new, round 7) | [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (the close rule itself `confirmed` 2026-12-19, round 7) | States `open` / `closing` (exit check running) / `closed`; `closing` is entered when the goal has ≥ 1 task and every linked task is `done` or `dropped` with at least one `done`; round 7b added `closing → open` (failed check, re-plan) and `closed → open` (failed regression fix), both confirmed; no state before `open` (G22 resolved) | Phases sat at "built, exit check pending" for weeks (`phases.md:3`; v0.1 checklist 10/26 gates on 12-03) |
+| J27 | Failed exit check (new, round 7) | [§1.19](05-glossary.md#119-goal) | **superseded** 2026-12-19 (round 7b) | The proposal (goal returns to `open`, the core creates a task from the failure) was never applied; the user chose instead: the planner re-plans the goal (confirmed, round 7b; mechanics J43) | — |
 | J28 | Planner decomposes goals and may add tasks to an open goal (new, round 7) | [§1.17](05-glossary.md#117-generator), [§1.19](05-glossary.md#119-goal), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied | The planner breaks goals into tasks; its rows always link a goal; it may add tasks to an `open` goal | Taken from the recommended option of a different round-7 choice, not the user's own wording |
-| J29 | `ingest` job kind (new, round 7) | [§1.10](05-glossary.md#110-model_tier), [§1.19](05-glossary.md#119-goal), [03-context.md](03-context.md#system-boundary) | `judgment` — default applied (the ingest path itself `confirmed` 2026-12-19, round 7) | An input document → proposed goals; tier `complex`; ingest is the document-sized form of the confirmed "feedback" steering form (12-13, Q3) | The user's feedback documents were fed to the orchestrator by hand; no job kind existed |
+| J29 | `ingest` job kind (new, round 7) | [§1.10](05-glossary.md#110-model_tier), [§1.19](05-glossary.md#119-goal), [03-context.md](03-context.md#system-boundary) | `judgment` — default applied (the ingest path itself `confirmed` 2026-12-19, round 7; the ingest flow `confirmed`, round 7b) | An input document → proposed goals (when clear) or a research task (when not); tier `complex`; ingest is the document-sized form of the confirmed "feedback" steering form (12-13, Q3) | The user's feedback documents were fed to the orchestrator by hand; no job kind existed |
 | J30 | Import maps phases and roadmap rows to goals (new, round 7) | [§1.18](05-glossary.md#118-milestone) | `judgment` — default applied | MWE phases W1–W10 and `roadmap.md` rows become goals where the source names a feature unit; plan-table tasks link them; prose spec-id citations are not mapped (Q2) | `phases.md` (Status text, exit check, board tasks); `roadmap.md` rows have no ids; `roadmap.py` plan tables (447 T-ids) |
 | J31 | Milestone progress from goal states (new, round 7) | [§1.18](05-glossary.md#118-milestone) | `judgment` — default applied | Progress = goals `closed` / `closing` / `open`, and within open goals what is done, open or waiting | Follows from the confirmed "a milestone consists of goals" |
 | J32 | Goal-link refusals at creation (new, round 7) | [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation), [refusals 21, 28](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic), [§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone) | `judgment` — default applied (the milestone derivation is `confirmed`, round 7) | Refused: an unknown or non-`open` goal; a milestone different from the goal's; a generator row declaring a milestone without a goal. Allowed: a user or imported row with a milestone and no goal | ~29 rows rebuilt already-merged work; spec ids cited only in prose (265 of 3,669 rows) |
 | J33 | Upkeep generator rows in the filler band (new, round 7) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | `judgment` — default applied | A generated row with no goal sorts in the filler band (J19), first within it (no milestone sorts first, as in the main order) | Operations work ≈ 44 % of the experiment's rows by keyword union |
-| J34 | Spec-status mechanics and the `spec-claims.py` checker (new, round 7) | [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status), [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (generated status and computed drift `confirmed`, round 7) | Status per spec id is core data; spec `Status:` lines become a generated view written by a core PR; disagreement = drift report; a goal cites only existing, unique ids; `spec-claims.py` (T-3004) is reference only — its prose-scanning suspect rule is not ported | ~6 drift sweeps (T-817/T-819, T-849, T-1038/T-1062, T-3003, T-3027, T-3175); duplicate ids (UI-145 ×3, T-3499 → `next-spec-id.sh`); D-329 bar text never updated |
+| J34 | Spec-status mechanics and the `spec-claims.py` checker (new, round 7) | [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status), [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (generated status and computed drift `confirmed`, round 7; *judged built* vs *verified built* `confirmed`, round 8) | Status per spec id is core data; spec `Status:` lines become a generated view written by a core PR; disagreement = drift report; a goal cites only existing, unique ids; `spec-claims.py` (T-3004) is reference only — its prose-scanning suspect rule is not ported | ~6 drift sweeps (T-817/T-819, T-849, T-1038/T-1062, T-3003, T-3027, T-3175); duplicate ids (UI-145 ×3, T-3499 → `next-spec-id.sh`); D-329 bar text never updated |
+| J35 | Outranking-set membership computed at creation (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the set itself `confirmed` 2026-12-19, round 8b) | An `outranks` reason (`failing-signal` / `security` / `small`) set from structured fields: source, task class, footprint, Dependabot's semver level; a task class with < 5 measured runs is not small | No string-scanning (Q2); the 5-sample floor is §1.3's reservation floor |
+| J36 | No-milestone rows outside the outranking set sort in the nearest active milestone's band (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority) | `judgment` — default applied | Carries out "other upkeep sorts by priority together with goal work" (confirmed, round 8b), which names no milestone band | — |
+| J37 | The outranking set applies whatever the row's origin (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator) | `judgment` — default applied; **needs the user's check** | A security-review generator's finding outranks goal work. This narrows the confirmed intent that generated work never pre-empts real work | Round 8b lists security findings without naming a source; the security-review generator is their main source (round 4) |
+| J38 | Started-goal key and the `goal_wip` filter (new, round 7b) | [§1.2](05-glossary.md#12-launch_queue), [§1.6](05-glossary.md#16-knobs), [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (preference and knob `confirmed` 2026-12-19, round 7b, default unlimited) | Key placed after priority; no-goal rows rank with started goals; *in progress* = `open` with ≥ 1 linked task launched at least once; the cap is an eligibility filter, binding reason `goal_wip` | — |
+| J39 | The immediate tier (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.18](05-glossary.md#118-milestone) | `judgment` — default applied; **question for the user** | The order has no immediate tier (follows from round 8b); "immediate" kept only as a historical name. For the user: retire the term outright? Should a user's own ad-hoc row still jump goal work, as round 2 promised? | Round 2 (2026-12-13) confirmed no-milestone rows first after P0 |
+| J40 | The planner's rows are not filler (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator) | `judgment` — default applied | The planner's rows sort in the milestone band as goal work, not in the filler band | With J19 as it stood, nearly all goal work sat behind every non-generator upkeep row, against round 8b |
+| J41 | Decay guard's built-on count (new, round 8b) | [§1.8](05-glossary.md#18-reversibility) | `judgment` — default applied (the guard `confirmed` 2026-12-19, round 8b) | Built on = `done` rows whose `needs` names the decision plus their `done` dependents through `deps`, each counted once; a user review (keep or reverse) clears the flag | — |
+| J42 | Regression fix row mechanics (new, round 7b) | [§1.19](05-glossary.md#119-goal), [§1.5](05-glossary.md#15-priority), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the fix row, the goal staying closed and the reopen-on-failed-fix rule `confirmed`, round 7b) | Linked through `regression_of`, not `goal` (no milestone; J32 not tripped); P0 if develop is red, else P1; at `done` the exit check re-runs; "fix fails" = that re-run fails or the fix row is dropped | Same pattern as `late_red_of` (J25) |
+| J43 | Re-plan mechanics (new, round 7b) | [§1.19](05-glossary.md#119-goal) | `judgment` — default applied (re-plan `confirmed`, round 7b) | `closing → open`; a planner job for the goal with the check's output; if it proposes no task, a redesign decision — never a hard stop | Q4 (2026-12-13) |
+| J44 | Spec-id deletion (new, round 8) | [§1.19](05-glossary.md#119-goal), [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) | `judgment` — **proposal, not applied** (G31) | The lander's pre-check refuses a product PR that deletes a spec id a goal cites; the spec marks it `(withdrawn: …)` instead | `(withdrawn: …)` never used; dropped ids were deleted (workspace `cf1f06efc`) |
+| J45 | Release-path mechanics (new, round 8d) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path) | `judgment` — default applied | A version switch happens at a tick boundary through boot reconciliation; no version writes an event or schema the previous pinned version cannot read, so rollback stays one step | — |
+| J46 | Damped pacing per instance (new, round 8d) | [06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path), [§1.14](05-glossary.md#114-usage_state) | `judgment` — default applied (account-level pacing and the accepted risk `confirmed`, round 8d) | Each instance paces conservatively and damps its reaction to the shared account numbers | Named as the mitigation in round 8d |
+| J47 | Every input recorded as an event before use (new, round 8d) | [02-constraints.md](02-constraints.md#replayable-core) | `judgment` — default applied (the pure-function constraint `confirmed`, round 8d) | GitHub state, usage, host samples, job results, user events and the tick's clock are recorded first; nothing is read live inside a decision | Follows from the constraint |
+| J48 | Ingest-flow checks (new, round 8b) | [§1.19](05-glossary.md#119-goal), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the ingest flow and the never-propose rule `confirmed`, rounds 7b and 8b) | "Clear" is a field of the job's typed result; the core refuses a proposed goal covered by a user-paused row or a `held` decision | `parked` no longer exists (J1); the user's "paused or parked" is read as user-paused rows and held decisions |
 
 ### Reversible judgments applied as defaults
 
@@ -71,9 +87,8 @@ section.
 - **J16** — STALE_BLOCKED_H = 72 h.
 - **J17** — a deferred decision goes `held` with exactly one trigger task.
 - **J18** — `focus` is an eligibility filter only; new rows in a focused-away area are accepted (the experiment's order 13 refused them).
-- **J19** — generator-origin rows sort last, in a filler band after every non-generator eligible row.
+- **J19** — generator-origin rows sort last, in a filler band after every other eligible row (except J37, J40).
 - **J20** — a held decision whose trigger row is dropped returns to `open`.
-- **J21** — DEFAULT_AFTER_H = 24 h for a reversible `open` decision (flow 2 finalises the rule).
 - **J22** — a user pause carries a free-text reason; a user `resume` event moves paused → queued.
 - **J23** — a fixer-ladder escalation holds the row `blocked` with reason `redesign` until its decision is answered or defaulted.
 - **J24** — task id ascending as the last ordering key.
@@ -86,9 +101,24 @@ section.
 - **J32** — goal-link creation refusals (unknown / non-open goal, mismatched milestone, generator row with a milestone and no goal).
 - **J33** — a generated row with no goal sorts first within the filler band.
 - **J34** — spec status as core data rendered into the spec pages by a core PR; `spec-claims.py` is reference only.
+- **J35** — outranking-set membership is an `outranks` reason computed at creation from structured fields; a class with < 5 runs is not small.
+- **J36** — a no-milestone row outside the outranking set sorts in the nearest active milestone's band.
+- **J37** — the outranking set applies whatever the origin (a security-review finding outranks goal work) — needs the user's check.
+- **J38** — started goals first is a key after priority; no-goal rows rank as started; `goal_wip` is an eligibility filter.
+- **J39** — the order has no immediate tier; the term and the user's ad-hoc rows are a question for the user.
+- **J40** — the planner's rows sort as goal work, not filler.
+- **J41** — built-on count for the decay guard: `done` rows needing the decision plus their `done` dependents.
+- **J42** — a regression fix row links its goal through `regression_of`; P0 if develop is red, else P1; "fix fails" = the exit check re-run fails or the row is dropped.
+- **J43** — a failed exit check dispatches a planner job for the goal; no task proposed → a redesign decision.
+- **J45** — version switch at a tick boundary via boot reconciliation; no version writes what the previous one cannot read.
+- **J46** — conservative, damped usage pacing per core instance.
+- **J47** — every input is recorded as an event before the core uses it.
+- **J48** — "clear" is a typed-result field; the core refuses a proposed goal covered by a user-paused row or a held decision.
 
-J27 (failed exit check → goal reopens + task from the failure) is a proposal and
-is **not** applied: it waits for the user (G20).
+Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
+round 8: reversible decisions default straight away) and **J27** (superseded,
+round 7b: the planner re-plans a failed goal). **J44** (refuse deleting a cited
+spec id) is a proposal and is **not** applied: it waits for the user (G31).
 
 ## Open forks
 
@@ -108,7 +138,9 @@ Numbers G1–G12 are kept from the pre-split list; G4 and G8 and half of G5 were
 resolved in round 3 ([below](#round-3-answers-2026-12-19)); G13–G15 are added from
 the round-3 answers and `STATUS.md`; G15 was closed in round 4
 ([below](#round-4-answers-2026-12-19)); G20–G25 come from the round-7 goal answers
-([below](#round-7-answers-goals-2026-12-19)).
+([below](#round-7-answers-goals-2026-12-19)); G26–G30 were opened in rounds 8–8c
+and mostly closed in rounds 8b–8d, and G31 comes from the round-8 spec evidence
+([below](#rounds-7b-to-8d-answers-2026-12-19)). Closed gaps keep their numbers.
 
 - **G1.** **Reserve share size** for the user's interactive use and P0 fixers ([§1.14](05-glossary.md#114-usage_state)),
    and how the reserve relates to the `stop` line.
@@ -177,28 +209,86 @@ the round-3 answers and `STATUS.md`; G15 was closed in round 4
   model with a configurable share until 5 samples per cell. Open: what follows a
   double block, the judge's tier and rubric, cost accounting, and how the two
   runs' footprints and reservations interact ([§1.10](05-glossary.md#110-model_tier)).
-- **G20.** **Failed goal exit check** ([§1.19](05-glossary.md#119-goal)). What happens when a goal's exit
-  check fails is not decided (round 7). Proposal (judgment, J27, not applied):
-  the goal returns to `open` and the core creates a task from the failure,
-  linked to the goal.
+- ~~**G20.** **Failed goal exit check**~~ — **resolved 2026-12-19** (round 7b,
+  confirmed): the goal goes back to the planner, which reads the failure and
+  proposes the missing tasks; this supersedes J27 ([§1.19](05-glossary.md#119-goal)). Mechanics
+  (no task proposed → a redesign decision) are judgment, J43.
 - **G21.** **Goals without an exit check** ([§1.19](05-glossary.md#119-goal)): whether a goal may have
   none (and then closes when its last task finishes) is open.
-- **G22.** **Approval of planner and ingested goals** ([§1.19](05-glossary.md#119-goal)). The user answered
-  "Both, with an option for ingesting new input that gets put as a goal" against
-  an option labelled "Both, with approval" (planner goals need user approval);
-  whether planner-proposed and ingested goals need approval was not restated.
-  Open; if they do, a goal needs a state before `open`.
-- **G23.** **Reopening a closed goal on regression** ([§1.19](05-glossary.md#119-goal)): e.g. a late red on
-  one of the goal's PRs, or a drift check finding a built spec id broken. Whether
-  a `closed` goal reopens, or a new goal or upkeep row is created instead, and
-  what happens to its spec status, is open.
-- **G24.** **Goal WIP preference in scheduling** ([§1.2](05-glossary.md#12-launch_queue), [§1.19](05-glossary.md#119-goal)): whether the
-  scheduler prefers finishing started goals over starting new ones (and how,
-  without breaking the fill mandate) is open. Until decided, a goal adds nothing
-  to the order beyond its milestone.
+- ~~**G22.** **Approval of planner and ingested goals**~~ — **resolved
+  2026-12-19** (rounds 7b and 8b, confirmed): no approval step. Ingested input
+  follows the ingest flow (user: "if its 100% clear just do it … if its not
+  clear, research and if multiple solutions are possible make a decision"), and
+  planner-proposed goals follow the same flow; items paused by the user, or
+  waiting on held decisions, are never proposed. The user first asked what a
+  "designed" spec item is; that evidence is in [§1.19](05-glossary.md#119-goal). No state before
+  `open` is needed. Checks: judgment, J48.
+- **G23.** **Regression of a closed goal** ([§1.19](05-glossary.md#119-goal)) — **narrowed 2026-12-19**
+  (round 7b, confirmed): a regression is a P0/P1 fix task in the upkeep lane,
+  linked to the goal; the goal stays closed, and the goal and its spec ids'
+  built status reopen only if the fix fails to restore the exit check (link and
+  "fails" rule: judgment, J42). **Still open:** when a static exit check is
+  re-run on develop to detect a regression (every merge, a schedule, or only on
+  a late red), and how a goal closed by an agent check — which has no
+  deterministic re-run — is found to have regressed.
+- ~~**G24.** **Goal WIP preference in scheduling**~~ — **resolved 2026-12-19**
+  (round 7b, confirmed): within the milestone band, tasks of goals in progress
+  sort before tasks of goals not started; the `goal_wip` knob caps goals in
+  progress and defaults to unlimited until measured ([§1.2](05-glossary.md#12-launch_queue), [§1.6](05-glossary.md#16-knobs)).
+  Key placement, the meaning of *in progress* and the filter mechanism are
+  judgment (J38); the knob's measured value is open.
 - **G25.** **Exit-check mechanics** ([§1.19](05-glossary.md#119-goal), [§1.10](05-glossary.md#110-model_tier)): the agent exit check's
   tier and rubric; the config shape of a static check and where it runs (core
   or a host with tags).
+- ~~**G26.** **What "broken" means**~~ — **resolved 2026-12-19** apart from one
+  value (round 8 opened it: "if its broken... that has priority over new feature
+  work", but operations work is not all broken; round 8b, confirmed, defined
+  it). The **outranking set** sorts before goal work: failing signals (red
+  develop, red or conflicting PRs, flaky tests, a regressed exit check, a
+  failing health probe), security findings, and small work (a Dependabot patch
+  or minor bump, or a one-area task of a class with a measured median run time
+  under `small_task_min`; major bumps are not small). Other upkeep sorts by
+  priority with goal work ([§1.2](05-glossary.md#12-launch_queue)). **Open:** the value of
+  `small_task_min`. Consequences settled as judgment: J35–J37, J39, J40.
+- ~~**G27.** **Reversibility decays as work builds on a default**~~ — **resolved
+  2026-12-19** apart from one value (round 8 opened it; round 8b, confirmed): the
+  core counts the merged tasks built on each defaulted decision and, past
+  `decay_flag_n`, moves an unreviewed default to the top of the user's list as
+  "getting expensive to undo"; nothing pauses ([§1.8](05-glossary.md#18-reversibility)). **Open:** N.
+  Count definition: judgment, J41.
+- **G28.** **Factory-factory — what remains** ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
+  Settled (confirmed, rounds 8c/8d): a second core instance on a pinned
+  released version with its own state DB, working on the factory-core repo,
+  never running the code it changes; its own upgrade is a user-approved step;
+  new versions reach running factories through a release gate with regression
+  tests and one-step rollback. **Open:** who carries out the factory-factory's
+  own upgrade once the user approves it, since it cannot upgrade itself without
+  running code it changed; which repo and which instance own release builds
+  (the factory-factory, a CI workflow on factory-core, or the user); whether
+  the release gate to the puddle factory needs the user's approval or is
+  automatic — the autonomy boundary says the only owner-gated release step is
+  the GitHub release-environment approval ([user contract](01-introduction.md#user-contract));
+  how the puddle factory's input reaches the factory-factory while the two are
+  "unaware of each other"; and when the factory-factory takes over from the
+  user's interactive build sessions (round 8).
+- ~~**G29.** **Canary mechanism**~~ — **resolved 2026-12-19** apart from the later
+  tool (round 8d, confirmed: "replayable, build the diff later"). v1 = regression
+  tests, the release gate and one-step rollback; the core is a pure function of
+  recorded events ([02-constraints.md](02-constraints.md#replayable-core)) so a replay diff
+  can be added later. **Open:** the replay-diff tool itself.
+- **G30.** **Usage coupling between core instances** (round 8c opened it; round
+  8d, confirmed): both instances pace on the account-wide usage and are unaware
+  of each other. **Accepted risk:** overshoot or oscillation, because both react
+  to the same numbers; mitigation is conservative, damped pacing per instance
+  (judgment, J46). **Open:** where an instance on a separate VM reads the
+  account's usage; a usage broker was offered and declined. (`STATUS.md` filed
+  this under G5, whose text is class-scoped usage exemptions; it is recorded
+  here instead.)
+- **G31.** **Goals citing spec ids that get deleted** ([§1.19](05-glossary.md#119-goal)). The spec's
+  `(withdrawn: …)` marker was never used; dropped ids were deleted (verified,
+  workspace `cf1f06efc`). Proposal (judgment, J44, not applied): the core
+  refuses or flags deleting an id a goal cites — the lander's pre-check rejects
+  such a product PR — and the spec must mark it `(withdrawn: …)` instead.
 
 ## Resolved history
 
@@ -215,7 +305,8 @@ Resolved in review round 2 (2026-12-13): generators are **config, not code** —
 the exact config shape is settled when [§2 flow 11](flows/README.md) is drawn ([§1.17](05-glossary.md#117-generator)); milestones
 are a **linear sequence** with optional cosmetic grouping and auto-proceed
 conditions (`release` / `hard-stop` / `continue`), and tasks declaring no
-milestone form the **immediate tier** that sorts first after P0, with a
+milestone form the **immediate tier** that sorts first after P0 (its place in
+the order was replaced in round 8b by the outranking set; J39), with a
 migration rule at import ([§1.18](05-glossary.md#118-milestone), [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority)); the tier → model mapping is
 **user-managed runtime config** that evolves over the factory's life, and Fable
 is an Anthropic model tier above Opus ([§1.10](05-glossary.md#110-model_tier)).
@@ -359,3 +450,47 @@ Confirmed by the user (user's idea: "goals/features"); applied in
    of planner/ingested goals is open (G22).
 
 New judgments J26–J34 (J27 a proposal, not applied); new gaps G20–G25.
+
+### Rounds 7b to 8d answers, 2026-12-19
+
+Confirmed by the user (full wording in `STATUS.md`); applied inline with labels
+in the glossary, flow 1, the building blocks, the constraints and the context:
+
+- **7b.** A failed exit check sends the goal back to the planner, which
+  re-plans it (G20 resolved; J27 superseded). A regression of a closed goal is a
+  P0/P1 fix task in the upkeep lane linked to the goal; the goal stays closed
+  unless the fix fails to restore the exit check (G23 narrowed). Started goals
+  sort first within the milestone band; a `goal_wip` knob caps goals in
+  progress, default unlimited (G24 resolved). The ingest flow: "if its 100%
+  clear just do it (most items do NOT fall into this category), if its not
+  clear, research and if multiple solutions are possible make a decision (this
+  is where most ingest flows should end up, with the decisions following the
+  normal reversibility rules)".
+- **8.** factory-core is built by the user with interactive agent sessions,
+  outside the puddle factory, which keeps running unchanged until shadow mode
+  proves the core. "If its broken... that has priority over new feature work"
+  (G26 opened). An agent exit check marks spec ids *judged built*; a static one
+  *verified built*; a later static check can upgrade. Reversible defaults apply
+  straight away: J21 withdrawn. Reversibility decays as work builds on a
+  default (G27 opened). Evidence on "designed" spec items (workspace
+  `cf1f06efc`) recorded in [§1.19](05-glossary.md#119-goal); `(withdrawn: …)` never used
+  (G31).
+- **8b.** The outranking set — failing signals, security findings, small work —
+  sorts before goal work; other upkeep sorts by priority with goal work (G26
+  resolved apart from `small_task_min`). Planner-proposed goals follow the
+  ingest flow; items paused by the user or waiting on held decisions are never
+  proposed (G22 resolved). The decay guard flags at `decay_flag_n`, nothing
+  pauses (G27 resolved apart from N). The factory-factory idea (G28).
+- **8c.** Two core instances on pinned versions; the factory-factory has its own
+  DB, never runs the code it changes, and is upgraded by a user-approved step;
+  new versions pass a release gate (G28 narrowed). The two factories "should be
+  unaware of each other" (G30).
+- **8d.** Canary v1 = regression tests + release gate + one-step rollback, and
+  the core must be a pure function of recorded events (G29 resolved apart from
+  the replay-diff tool; [02-constraints.md](02-constraints.md#replayable-core)).
+  Usage across instances: account-level pacing, accepted risk of overshoot or
+  oscillation (G30).
+
+New judgments J35–J48 (J44 a proposal, not applied); J21 withdrawn; J27
+superseded; new gaps G26–G31 (G26, G27, G29 closed apart from a value or a
+later tool).

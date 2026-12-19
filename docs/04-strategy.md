@@ -32,6 +32,15 @@ Everything else that is open — the judgment register and the known gaps — is
 *Implementation starts only after [§1](05-glossary.md) and [§2](flows/README.md) are fully drawn and reviewed. Stages,
 each useful alone, with a measure:*
 
+**Who builds it** (confirmed 2026-12-19, round 8): factory-core is built by the
+user with interactive agent sessions in its own repo, outside the puddle
+factory. The puddle factory keeps running unchanged until shadow mode (stage A)
+proves the core. Later, a second core instance — the **factory-factory** — works
+on this repo on a pinned released version, and new versions reach running
+factories through a release gate with one-step rollback (confirmed, rounds 8c
+and 8d; [06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
+When the factory-factory takes over from the user's sessions is open (G28).
+
 - **A. State + vocabulary, in shadow mode** (confirmed 2026-12-19). Event log /
   projection / rendered state. The core reads the **live** workspace (board,
   trail, GitHub) — it is not frozen (restarted 12-16, v0.3.0 on 12-18) — and each
@@ -43,6 +52,11 @@ each useful alone, with a measure:*
   no idle with eligible work; no wrong stop.
 - **C. Landing + cleanup.** Pre-check → merge → cleanup → archive; red fixers.
   Measure: zero hand PR actions for a week.
+- **Release path (rounds 8c/8d).** Regression tests from the incidents, the
+  release gate and one-step rollback ship with v1; the core is a pure function
+  of recorded events from stage A onward, so a replay diff can be added later
+  ([02-constraints.md](02-constraints.md#replayable-core)). Where in A–D this lands
+  is not decided; the replayable-core constraint binds from A.
 - **D. Judgment jobs + UI + retrospective.** Decision drafting, steering,
   approvals, the web surface, the daily retro. Measure: the user stops opening
   files and sessions.

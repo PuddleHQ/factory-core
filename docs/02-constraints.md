@@ -1,7 +1,9 @@
 # Constraints
 
 Hard constraints on the design, collected from the principles, the glossary and
-the user's decisions. Each one links to where it is defined; nothing here is new.
+the user's decisions. Each one links to where it is defined; nothing here is new,
+except the replayable-core constraint (confirmed 2026-12-19, round 8d), which is
+defined here.
 
 ## Runtime-agnostic
 
@@ -28,6 +30,33 @@ the user's decisions. Each one links to where it is defined; nothing here is new
   error and resumes automatically (confirmed 2026-12-19, [§1.14](05-glossary.md#114-usage_state)).
 - Resilience constrains every state-store option
   ([D-f1](decisions/D-f1-state-store.md)).
+
+## Replayable core
+
+- **The core must be a pure function of recorded events** (confirmed 2026-12-19,
+  round 8d): given the same recorded event log, a version of the core produces
+  the same actions, jobs and state. This is what lets a replay diff — a new
+  version replayed over a factory's recorded events, its outputs diffed against
+  the old version's — be added later as the canary
+  ([06-building-blocks.md — Factory-factory](06-building-blocks.md#factory-factory-and-the-release-path); G29).
+- Consequence (**judgment**, reversible default, J47): every input the core acts
+  on is recorded as an event before it is used — GitHub state, usage samples and
+  limit errors, host registrations and resource samples, job results, user
+  events, and the tick's clock reading. Nothing is read live inside a decision.
+  The shadow-mode diff of build stage A ([04-strategy.md](04-strategy.md#build-order))
+  is the same idea applied to the experiment.
+
+## Separate builder and pinned versions
+
+- factory-core is built by the user with interactive agent sessions in its own
+  repo, outside the puddle factory; the puddle factory keeps running unchanged
+  until shadow mode proves the core (confirmed 2026-12-19, round 8;
+  [04-strategy.md](04-strategy.md#build-order)).
+- A factory never runs the code it changes: the factory-factory runs a pinned
+  released version, its own upgrade is a step the user approves, and new
+  versions reach running factories only through the release gate, with one-step
+  rollback (confirmed 2026-12-19, rounds 8c and 8d;
+  [06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
 
 ## No hand-edits
 
