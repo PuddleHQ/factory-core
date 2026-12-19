@@ -641,6 +641,32 @@ decided you were sure about"). Rules adopted as a result:
       Rust core serves the build output, a typed JSON API and server-sent
       events. No Node at runtime. Login is handled at the traefik layer.
 
+  - **Batch 7 (user via cards):**
+    - **G19: a double block goes straight to an investigator** (confirmed). The
+      user picked the option that named only the double-block path. The rest of
+      the comparison bundle stays as judgments (reversible defaults), not
+      confirmed:
+      - a run with red CI or an invalid result loses without a judge;
+      - the judge runs blind, one tier above the higher runner;
+      - the rubric covers correctness, scope, tests and the brief;
+      - comparison runs only while the subscription pool is `ok`;
+      - the pair is admitted as a unit, and neither PR is armed until the
+        pick.
+    - **G6: light CI is the product repo's own CI policy, not a core knob**
+      (confirmed). The core offers a per-repo full-CI dispatch schedule as an
+      action, and its reds become fixer tasks. Whether puddle keeps light CI is
+      a separate puddle decision; 7+ failures slipped through since it was
+      switched on.
+    - **MWE conflict 2: re-attach is in the protocol from the start; the MWE
+      kills and relaunches** (confirmed). On re-register, the MWE kills running
+      jobs and relaunches them fresh from the brief. Adoption is switched on
+      later without changing the protocol.
+    - **Defaults accepted** (confirmed, runtime config): `small_task_min` 30 min
+      (needs 5 runs first); `decay_flag_n` 5; STALE_BLOCKED_H per reason
+      (`relaunch-cap` 24 h, `not-reproducible` 14 d, `redesign` exempt while its
+      decision is open). **Rollback window: the user unticked it**, so it is
+      under discussion.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
