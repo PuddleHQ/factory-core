@@ -621,6 +621,26 @@ decided you were sure about"). Rules adopted as a result:
       against "recovery needs no human step", and whether the factory-factory's
       database lives there too.
 
+  - **Batch 6 (user via cards):**
+    - **G16 follow-up: the server's existing backups** (confirmed).
+      Verification item, judgment: a snapshot of a running Postgres is
+      crash-consistent only if it is atomic (ZFS or btrfs). Otherwise a nightly
+      `pg_dump` is needed. The skeleton setup must check this. Both instances use
+      separate databases and roles on that server (judgment, reversible default).
+    - **G35 handover: a 7-day unattended run** (confirmed). Over 7 consecutive
+      days: at least 10 factory-core PRs merged with no human action, at least
+      one goal closed by its exit check, at least one usage stop with an
+      automatic resume at the reset, and zero driver `unstick` actions. Driver
+      bug-fix PRs do not reset the count.
+    - **G36: a driver bounds table, and the driver counts as the user**
+      (confirmed). Stop, usage, reserve and `release_go` are user-only. The
+      driver has its own token, so its events carry `actor=driver` and a class
+      (`tune`, `unstick`, `feed` or `fix`). Its usage counts as the user's own,
+      inside the reserve.
+    - **G37: SvelteKit with the static adapter in SPA mode** (confirmed). The
+      Rust core serves the build output, a typed JSON API and server-sent
+      events. No Node at runtime. Login is handled at the traefik layer.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
