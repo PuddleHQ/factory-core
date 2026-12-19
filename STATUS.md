@@ -2,8 +2,10 @@
 
 **Current phase: design.** No code yet. Implementation starts only after
 `DESIGN.md` §1 (formal vocabulary) and §2 (flows) are fully drawn out and reviewed.
-§1 is final. Flow 1 is drafted and its review answers are captured below but
-**not yet applied** — see "Pending work".
+§1 was final 2026-12-13 and was **reopened and revised 2026-12-19** after the
+validation pass. Flow 1 is drafted; the Q1–Q5 answers and the 2026-12-19 answers
+are applied (2026-12-19) but flow 1 is **not final** — the split and the judgment
+audit are still pending. See "Pending work".
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -88,6 +90,62 @@ decided you were sure about"). Rules adopted as a result:
   verified / confirmed / judgment; the register lives in `docs/07-open-questions.md`;
   the judgment list goes to the user for review; nothing stays silently decided;
   flow 1 is not marked final until the user has reviewed it.
+- **2026-12-19** — **Validation of the research artifacts** (see
+  `PuddleDarkFactory/07-validation-2026-12-19.md`): the experiment did not end
+  12-12 (weekly-limit stop, restarted 12-16, v0.3.0 on 12-18); dominant downtime
+  cause is usage exhaustion + no restart after reset, not session death;
+  RADIUS_BUDGET 12, LOAD_BAND 70–85, BATCH 6, SCRATCH_CAP_GB 150 and
+  `weekly_ignore` in §1.3/§1.4/§1.6 were copied from stale docs and are wrong
+  vs. the code at HEAD (verified: file-level overlap + per-area cap 2; host load
+  ignored since 11-25; scratch 300/450 GB; weekly pacing on since D-418).
+  User answers (confirmed, via cards):
+  - **Usage: pace + reserve.** Pace across the window from burn rate, and hold
+    back a fixed share for the user's own interactive use and P0 fixers. Limit
+    hit → read the reset time, resume automatically. `weekly_ignore` dropped.
+  - **Hands-off stays permanent.** No present/away switch; reversible decisions
+    always default and log; the user corrects afterwards.
+  - **Core host: a separate small always-on VM/cloud box.** Connections to
+    remote workspaces/hosts are configurable and **tag-based, dynamic** — hosts
+    register with tags, tasks declare the tags they need (this replaces the
+    hard-coded slot classes of §1.3).
+  - **Host admission: resource reservation is the direction, not settled.**
+    User: per-task load is hard to estimate; reservations sound best but need a
+    hard look, since the core now owns resources. Open design item.
+  Second round (same day):
+  - **Reservation size: measured per task class.** The core records each run's
+    peak cores/RAM/disk on its host; reservation = p90 per task class/tag set,
+    conservative default until ~5 samples. No LLM estimates in admission.
+  - **Relaunch cap: classify, then route.** At RELAUNCH_MAX an investigator job
+    classifies the deaths: infrastructure causes (network, host, usage limit)
+    requeue with backoff and don't count; task-caused deaths escalate to a
+    redesign decision + follow-up task carrying context. Replaces
+    blocked/drop-only for this case.
+  - **Generated and harvest tasks must target a milestone** (default: the
+    active one); the core refuses them otherwise. "Immediate" is therefore only
+    reachable by user, alert and decision sources.
+  - **Cutover: shadow mode first.** The core reads the live workspace (board,
+    trail, GitHub) and computes launch/merge/flag outputs each tick without
+    acting, diffed against what the orchestrator did; cut over once the
+    differences are explained. Replaces build stage A's "import frozen state".
+  Third round (same day):
+  - **Reserve = fixed % per window** (a knob, e.g. 15 % of each 5 h and 7 d
+    window) usable only by P0 fixers and the user's own use. Exact value open.
+  - **Outward actions the factory may take alone:** tag + build releases up to
+    the release-environment approval (incl. patch retries); repo settings
+    (rulesets, variables, workflow permissions) on its own repos; **creating new
+    repos**; scaling up **free** resources (open-source free tiers). **Paid
+    resources are never autonomous**; any other outward action is a decision.
+  - **Upstream work becomes a first-class subsystem** (user idea, not designed):
+    a part of the factory that tracks forks of dependencies, links upstream
+    issues to local patches, and monitors upstream for updates. Whether filing
+    upstream issues/PRs is autonomous is not yet settled.
+  - **Briefs live in the core store.** Workers update their brief through a
+    core API/tool; git holds only code; workers push only PR branches.
+  - **STOP forms: hard STOP and scoped STOP** (one host tag, area or task class,
+    e.g. the Windows host when the user wants to use it). Time-boxed wind-downs
+    are dropped: they existed because the factory ran on the user's desktop;
+    on a server with the web UI behind the user's internal traefik that need
+    disappears.
 
 ## Open
 
@@ -97,9 +155,23 @@ decided you were sure about"). Rules adopted as a result:
   reuse the proven scripts as the action layer.
 - **Agent runtime abstraction** — D-rt (moves to `docs/decisions/`): which
   runtimes first, remote auth/model/budget handling, runtime-neutral job spec.
-- **Flow 1 is not final**: review answers are captured below but not yet applied;
-  the judgment audit is not yet done; flow 1 awaits the user's review of the
-  revised doc + the judgment list.
+- **Flow 1 is not final**: Q1–Q5 and the 2026-12-19 answers are applied in
+  `DESIGN.md` (2026-12-19); the judgment audit is not yet done; flow 1 awaits the
+  user's review of the revised doc + the judgment list.
+- **Opened by the 2026-12-19 revision** (all in `DESIGN.md` §6 "Known gaps"):
+  host reservation mechanics (expiry, accounting, waiting, task class,
+  exclusivity via tags); reserve share size; per-runtime usage budgets (D-rt);
+  outward-action allow-list; time-boxed STOP + class-scoped usage exemptions;
+  `light_ci` toggle; malformed typed results; briefs in core store vs git;
+  GitHub as merge source of truth; orchestrator `do:` surface → core
+  actions/job kinds; no multi-writer git state; relaunch-cap backoff schedule
+  and the original row's end state after a task-caused escalation; what triggers
+  the fixer-ladder redesign escalation (Q4).
+- **New judgments flagged inline 2026-12-19** (go into the audit register):
+  dropping the `user` class under permanent hands-off (§1.3); keeping
+  red-develop-does-not-hold-builds (§1.3); follow-up task priority (flow 1
+  creation table); fix-round counting by core counter instead of brief headings
+  (flow 1 §4.2).
 - **Q3 verification pending**: what happened to `blocked` rows in the experiment
   (dropped? steered? recreated?) — grep `puddle-workspace\work\board-archive.md`
   before settling "drop + recreate as universal recovery".
@@ -107,7 +179,8 @@ decided you were sure about"). Rules adopted as a result:
   at all, or does a task needing a held decision just go `blocked` + follow-up
   task? Judgment — goes in the audit register, not decided silently.
 
-Nothing else: all §1 open questions are resolved; §1 is final.
+§1 is no longer free of open items: the 2026-12-19 revision reopened the
+items listed above.
 
 ## Pending work (the resume plan, in order)
 
@@ -136,18 +209,19 @@ Nothing else: all §1 open questions are resolved; §1 is final.
    - milestone migration mechanism (planner proposes + user confirms) — our
      mechanism, user only said "needs to be migrated";
    - thresholds NOT in the user-confirmed defaults list (round 1 confirmed only:
-     CAP 100, RADIUS_BUDGET 12, desktop 75 %, disk 25/60 GB, usage 90/70):
-     STALE_BRIEF_H (3 h), IDLE_REASON_STALE_H (2 h), UNKNOWN_RADIUS (3),
-     ANSWER_STALE_MIN (60), sandbox LOAD_BAND (70–85), SCRATCH_CAP_GB (150),
-     BATCH (6), OPEN_PR_BACKPRESSURE (25), BURN_HALF (85) — verify each against
-     the evidence or mark judgment;
+     CAP 100, RADIUS_BUDGET 12 — superseded 2026-12-19, desktop 75 %, disk
+     25/60 GB, usage 90/70): STALE_BRIEF_H (3 h), IDLE_REASON_STALE_H (2 h),
+     ANSWER_STALE_MIN (60) — verify each against the evidence or mark judgment.
+     Done 2026-12-19 (verified against `fill-to-cap.py`/`health.sh` at
+     `816608f5f`): UNKNOWN_RADIUS and RADIUS_BUDGET removed; LOAD_BAND and BATCH
+     removed as never-live; SCRATCH 300/450; OPEN_PR_BACKPRESSURE 25 and BURN_HALF
+     85 (+ PACE_SLOW_ROWS 2) verified live;
+   - the new 2026-12-19 judgments listed under "Open";
    - flow 1: the UI view per state, several refusal rules, creation-ladder
      priority details;
    - reversibility's three-value scale (easy/moderate/fundamental).
-3. **Apply the Q1–Q5 answers** (detail below) to the flow-1 doc after the split
-   (`docs/flows/flow-01-task-lifecycle.md`). Q2 also rewords §1.1's detection
-   bullets (glossary): `waiting-on-pr` reads the row's structured `prs` field; a
-   stale brief is an alert, never a relaunch ground; no string-scanning anywhere.
+3. ~~Apply the Q1–Q5 answers~~ — **done 2026-12-19** in `DESIGN.md` (§1.1,
+   §1.15, flow 1 §1–§8), before the split; the split carries them over as is.
 4. **Q3 historical verification**: grep `board-archive.md` for blocked-row
    outcomes before settling the drop-and-recreate proposal.
 5. **Bring the judgment list + revised flow 1 to the user** for review; do NOT
@@ -265,3 +339,29 @@ Nothing else: all §1 open questions are resolved; §1 is final.
   history was verified (user's memory confirmed). No document changes were made
   after `f35fde6` — the split, the audit and the Q1–Q5 application are all still
   pending; the resume plan is "Pending work" above. Last commit: `f35fde6`.
+- **2026-12-19 — `DESIGN.md` corrected after validation (no split yet).** Applied
+  the 2026-12-19 validation findings and user answers, and the 2026-12-13 Q1–Q5
+  answers, in place. Verified against puddle-workspace at `816608f5f` (read-only;
+  `git show`, the checkout itself had moved on to `27b7887b1`, with no change to
+  `fill-to-cap.py`/`health.sh`): radius budget off since 12-01 (`44b8ac66f`),
+  `FILL_AREA_CAP` 2 (`dd33402d6`, T-3628), `FILL_HOST_LOAD=ignore` (`1b4bb55ed`),
+  `FILL_BATCH` 1000, scratch 300/450 GB (`52d3a8dac`), weekly pacing on
+  (`fe3ea9421`), autonomy boundary (`work/memory/feedback_orchestrator_merges_every_pr.md`).
+  Changed: Origin line and every "frozen" (the workspace is live); §0 principle 4
+  (core on a separate always-on VM, with evidence); user contract (autonomy
+  boundary, hands-off permanent); §1 header (reopened 2026-12-19, list of changed
+  subsections); §1.1 (structured `prs`, stale brief = alert, relaunch-cap
+  investigator classification, `parked` judgment); §1.2/§1.5/§1.17/§1.18
+  (generator/harvest rows must target a milestone; immediate tier only from
+  user/alert/decision sources; fixes the §1.17 "never preempt" contradiction);
+  §1.3 rewritten (host tags, measured p90 reservation, live limits table, `user`
+  class judgment); §1.4 rewritten (file overlap + area cap; radius budget as
+  rejected history); §1.6 (`weekly_ignore` dropped, `release_go` boundary,
+  hands-off permanent); §1.14 (pace + reserve, reset from the limit error, feed
+  never trusted over an error, D-rt tension); §1.15; §2 flows table (flows 1, 4,
+  8); flow 1 throughout (creation, state machine, detection, ladder Q4/Q5,
+  relaunch cap, UI, refusals 7/20 revised and 21–24 added, questions section
+  rewritten as answered/open); §6 D-rt + new "Known gaps" list; §7 stage A
+  shadow mode. Left open: everything under "Open" above. Not verified in the
+  trail: the 12-13 PC power-off (taken from the user's answer). `README.md`
+  still says the workspace is "frozen" (not touched — out of scope). No commit.

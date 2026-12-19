@@ -24,7 +24,7 @@ This session is ephemeral; everything a new agent needs is in this folder.
 
 ## Where the evidence lives
 
-- **puddle-workspace** (the experiment, frozen):
+- **puddle-workspace** (the experiment; still running — restarted 2026-12-16, v0.3.0 on 12-18; treat it as a live baseline):
   `\\wsl.localhost\DebianRecovered\home\Tijs\repos\puddle-workspace`.
   Key files: `docs/research/2026-11-orchestrator-application.md` (the old proposal
   this design supersedes), `work/README.md`, `work/decisions-log.md`,
