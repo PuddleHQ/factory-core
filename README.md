@@ -12,14 +12,24 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core.
 This session is ephemeral; everything a new agent needs is in this folder.
 
 1. Read `STATUS.md` — current phase, what is decided, what is open, and the next steps.
-2. Read `DESIGN.md` — the design; §6 lists the open decisions.
+2. Read `DESIGN.md` — the index of the design docs under `docs/`. Start with
+   `docs/01-introduction.md` and `docs/05-glossary.md`; everything open is in
+   `docs/07-open-questions.md`.
 3. Continue from the next steps in `STATUS.md`. Commit often. Keep every piece of
    information a new agent needs **in this folder, not in chat context**.
 
 ## Layout
 
-- `DESIGN.md` — the design: principles, formal vocabulary, flows, state, action
-  layer, dissolutions, open decisions, build order.
+- `DESIGN.md` — index of the design docs.
+- `docs/01-introduction.md` — principles, user contract, goals.
+- `docs/02-constraints.md` — runtime-agnostic, resilience, no hand-edits, knob discipline.
+- `docs/03-context.md` — system boundary, external systems, what dissolves.
+- `docs/04-strategy.md` — deterministic core + typed jobs, the key forks, build order.
+- `docs/05-glossary.md` — formal vocabulary, one definition per term.
+- `docs/06-building-blocks.md` — scheduler, job runner, lander, state store, UI, generators.
+- `docs/flows/` — `README.md` (flow index) and one file per drawn flow.
+- `docs/decisions/` — ADRs: D-f1, D-f2, D-rt, D-seat, D-tier (resolved).
+- `docs/07-open-questions.md` — judgment register, open forks, known gaps, resolved history.
 - `STATUS.md` — living state, decided/open items, session log.
 
 ## Where the evidence lives

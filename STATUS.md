@@ -1,11 +1,13 @@
 # STATUS
 
-**Current phase: design.** No code yet. Implementation starts only after
-`DESIGN.md` §1 (formal vocabulary) and §2 (flows) are fully drawn out and reviewed.
-§1 was final 2026-12-13 and was **reopened and revised 2026-12-19** after the
+**Current phase: design.** No code yet. Implementation starts only after the
+glossary (`docs/05-glossary.md`, formerly `DESIGN.md` §1) and the flows
+(`docs/flows/`, formerly §2) are fully drawn out and reviewed. The glossary was
+final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers and the 2026-12-19 answers
-are applied (2026-12-19) but flow 1 is **not final** — the split and the judgment
-audit are still pending. See "Pending work".
+are applied (2026-12-19) but flow 1 is **not final** — the docs split is done
+(2026-12-19); the judgment audit is still pending. See "Pending work".
+`DESIGN.md` is now the index of the `docs/` tree.
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -149,42 +151,50 @@ decided you were sure about"). Rules adopted as a result:
 
 ## Open
 
-- **Fork 1 (state store)** — `DESIGN.md` §3 (moves to `docs/decisions/`). Rec:
+- **Fork 1 (state store)** — `docs/decisions/D-f1-state-store.md`. Rec:
   SQLite live + JSONL snapshots.
-- **Fork 2 (action layer)** — `DESIGN.md` §4 (moves to `docs/decisions/`). Rec:
+- **Fork 2 (action layer)** — `docs/decisions/D-f2-action-layer.md`. Rec:
   reuse the proven scripts as the action layer.
-- **Agent runtime abstraction** — D-rt (moves to `docs/decisions/`): which
-  runtimes first, remote auth/model/budget handling, runtime-neutral job spec.
+- **Agent runtime abstraction** — D-rt, `docs/decisions/D-rt-agent-runtime.md`:
+  which runtimes first, remote auth/model/budget handling, runtime-neutral job spec.
 - **Flow 1 is not final**: Q1–Q5 and the 2026-12-19 answers are applied in
-  `DESIGN.md` (2026-12-19); the judgment audit is not yet done; flow 1 awaits the
-  user's review of the revised doc + the judgment list.
-- **Opened by the 2026-12-19 revision** (all in `DESIGN.md` §6 "Known gaps"):
+  `docs/flows/flow-01-task-lifecycle.md` (2026-12-19); the judgment audit is not
+  yet done; flow 1 awaits the user's review of the revised doc + the judgment list.
+- **Opened by the 2026-12-19 revision** (all in `docs/07-open-questions.md`
+  "Known gaps", G1–G15):
   host reservation mechanics (expiry, accounting, waiting, task class,
-  exclusivity via tags); reserve share size; per-runtime usage budgets (D-rt);
-  outward-action allow-list; time-boxed STOP + class-scoped usage exemptions;
-  `light_ci` toggle; malformed typed results; briefs in core store vs git;
+  exclusivity via tags); reserve share size (form settled in round 3, value
+  open); per-runtime usage budgets (D-rt); class-scoped usage exemptions;
+  `light_ci` toggle; malformed typed results;
   GitHub as merge source of truth; orchestrator `do:` surface → core
   actions/job kinds; no multi-writer git state; relaunch-cap backoff schedule
   and the original row's end state after a task-caused escalation; what triggers
-  the fixer-ladder redesign escalation (Q4).
-- **New judgments flagged inline 2026-12-19** (go into the audit register):
-  dropping the `user` class under permanent hands-off (§1.3); keeping
-  red-develop-does-not-hold-builds (§1.3); follow-up task priority (flow 1
+  the fixer-ladder redesign escalation (Q4); upstream autonomy (G13). Resolved
+  by round 3 and folded into the glossary at the split: outward-action
+  allow-list (§1.6 + user contract), time-boxed STOP (§1.6 `stop`: hard + scoped),
+  briefs in core store (§1.15).
+- **New judgments flagged inline 2026-12-19** (in the register,
+  `docs/07-open-questions.md` J8–J11): dropping the `user` class under permanent
+  hands-off (`docs/05-glossary.md` §1.3); keeping red-develop-does-not-hold-builds
+  (§1.3); follow-up task priority (`docs/flows/flow-01-task-lifecycle.md`
   creation table); fix-round counting by core counter instead of brief headings
   (flow 1 §4.2).
-- **Q3 verification pending**: what happened to `blocked` rows in the experiment
+- **Q3 verification pending** (`docs/07-open-questions.md` G15): what happened to `blocked` rows in the experiment
   (dropped? steered? recreated?) — grep `puddle-workspace\work\board-archive.md`
   before settling "drop + recreate as universal recovery".
 - **`parked` survival** (sub-question of Q1): does the `parked` row state survive
   at all, or does a task needing a held decision just go `blocked` + follow-up
-  task? Judgment — goes in the audit register, not decided silently.
+  task? Judgment — in the audit register (`docs/07-open-questions.md` J1), not
+  decided silently.
 
-§1 is no longer free of open items: the 2026-12-19 revision reopened the
-items listed above.
+The glossary (`docs/05-glossary.md`) is no longer free of open items: the
+2026-12-19 revision reopened the items listed above.
 
 ## Pending work (the resume plan, in order)
 
-1. **Split `DESIGN.md` into the `docs/` tree above.** Content mapping: §0 →
+1. ~~Split `DESIGN.md` into the `docs/` tree above~~ — **done 2026-12-19** (see
+   session log). Flow 5 note → `docs/decisions/D-rt-agent-runtime.md`; §1.16 table
+   and §5 → `docs/03-context.md` only. Original mapping: §0 →
    `01-introduction.md` (plus goals/user contract); §1 → `05-glossary.md` (keep
    §1.16 dissolved-artifacts table or move to `03-context.md` with §5 — pick one,
    don't duplicate); §2 flows table + flow-5 note → `docs/flows/README.md` (index)
@@ -196,8 +206,10 @@ items listed above.
    from existing content — no invention. `DESIGN.md` becomes a ~40-line index.
    Update `README.md` "how to continue".
 2. **Fold the judgment audit into the split**: label every substantive decision
-   in §1 + flow 1 (verified/confirmed/judgment). Register in
-   `docs/07-open-questions.md`. Seeds of suspected judgments to classify:
+   in `docs/05-glossary.md` + `docs/flows/flow-01-task-lifecycle.md`
+   (verified/confirmed/judgment). Register in `docs/07-open-questions.md`
+   "Judgment register" — seeded 2026-12-19 with the items below as J1–J15, each
+   `unclassified`. Seeds of suspected judgments to classify:
    - `parked` row-state survival (Q1 sub-question, above);
    - P0 membership (red-develop / red-PR fixers / auto-fixers) — user confirmed
      the tier exists, the membership is ours;
@@ -222,7 +234,7 @@ items listed above.
    - reversibility's three-value scale (easy/moderate/fundamental).
 3. ~~Apply the Q1–Q5 answers~~ — **done 2026-12-19** in `DESIGN.md` (§1.1,
    §1.15, flow 1 §1–§8), before the split; the split carries them over as is.
-4. **Q3 historical verification**: grep `board-archive.md` for blocked-row
+4. **Q3 historical verification** (`docs/07-open-questions.md` G15): grep `board-archive.md` for blocked-row
    outcomes before settling the drop-and-recreate proposal.
 5. **Bring the judgment list + revised flow 1 to the user** for review; do NOT
    mark flow 1 final until they have reviewed it. Then draw flow 2 (decision).
@@ -365,3 +377,27 @@ items listed above.
   shadow mode. Left open: everything under "Open" above. Not verified in the
   trail: the 12-13 PC power-off (taken from the user's answer). `README.md`
   still says the workspace is "frozen" (not touched — out of scope). No commit.
+- **2026-12-19 — design docs split (pending item 1 done).** `DESIGN.md` split into
+  the `docs/` tree as a pure restructure (built by a script from `DESIGN.md` at
+  `513f199`): `01-introduction.md` (status/origin, goals, principles, user
+  contract), `02-constraints.md` and `06-building-blocks.md` (new, derived only
+  from existing content), `03-context.md` (system boundary, external systems, §5
+  + the §1.16 dissolved-artifacts table — one place only; the glossary links to
+  it), `04-strategy.md` (core + typed jobs, the §6 forks table, §7 build order),
+  `05-glossary.md` (§1.1–§1.18, one H2 per term with stable anchors such as
+  `#114-usage_state`), `flows/README.md` + `flows/flow-01-task-lifecycle.md`,
+  `decisions/` (D-f1, D-f2, D-rt with the flow-5 note, D-seat, D-tier-resolved),
+  `07-open-questions.md` (judgment register seeded J1–J15 `unclassified`, open
+  forks, known gaps G1–G15, resolved history: §1 open questions, flow 1 Q1–Q5,
+  round 3). Round-3 answers folded into the glossary, each `confirmed
+  2026-12-19`: reserve → §1.14 + §1.6 `usage`; outward-action allow-list → §1.6
+  (after `release_go`) + user contract; STOP forms hard + scoped → §1.6 `stop`;
+  briefs in core store → §1.15; upstream tracking → `06-building-blocks.md`
+  (not designed) + G13. Removed from known gaps: G4, G8 and the time-boxed half
+  of G5. Every cross-reference is a relative link; a link checker found all
+  resolve. A lost-line check against `git show HEAD:DESIGN.md` found every
+  non-blank line in `docs/` except 39 reworded headings, 16 rewritten
+  pointers/links and the two §1.6 knob rows extended with round-3 answers.
+  `DESIGN.md` is now a ~40-line index; README "How to continue" and "Layout"
+  updated. Noted, not changed: §1.8 still lists "new public repos" as
+  irreversible, while round 3 lets the factory create new repos alone.

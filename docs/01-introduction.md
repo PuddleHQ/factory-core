@@ -1,0 +1,93 @@
+# Introduction
+
+## Status and origin
+
+**Status: design phase. No implementation yet.** This design (the `docs/` tree) is the single
+reference the build starts from. It is a living document; [07-open-questions.md](07-open-questions.md) lists what is open.
+Implementation starts only after [§1](05-glossary.md) (formal vocabulary) and [§2](flows/README.md) (flows) are fully
+drawn out and reviewed.
+
+Origin: the puddle-workspace dark-factory experiment (2026-08-18 → still running
+at 2026-12-18: a weekly-limit stop on 12-12, restarted by the user 12-16, v0.3.0
+published 12-18 — `PuddleDarkFactory/07-validation-2026-12-19.md` §E), distilled
+into the `PuddleDarkFactory` research artifacts. The workspace is **not frozen**;
+evidence cited here names the commit it was read at. The orchestrator — a
+long-lived LLM chat session that ran ticks, judged, spawned workers and carried
+state — is replaced entirely by this deterministic core. See `STATUS.md` for what
+is decided and open, and `README.md` for where the evidence lives.
+
+## Goals
+
+The deterministic core that replaces the dark-factory orchestrator: a single
+opinionated harness for one workflow — tasks → agent jobs → PRs → decisions —
+owned by a deterministic service and steered through a web UI. There is no
+persistent LLM orchestrator session; the orchestrator is replaced by the core
+(`README.md`). The build stages and the measure each one must meet are in
+[04-strategy.md — Build order](04-strategy.md#build-order).
+
+## Principles
+
+1. **One opinionated harness, for exactly this workflow.** No platform surface, no
+   speculative generality — but the axes that genuinely changed during the
+   experiment (thresholds, prompts, model tiers, priorities) are knobs; the
+   structural axes (flows, state machines) are code, changed by PR, which the
+   retrospective workflow proposes. Opinionated means no bells and whistles we do
+   not need, not inflexible.
+2. **Same objects, owned by a program.** Tasks, decisions, queue, PRs, generators
+   and milestones stay. Every rule that was prose becomes a check with an owning
+   action. The controls are single-purpose knobs the gates read every tick;
+   changing one is an event, effective next tick.
+3. **Deterministic where it matters.** Transitions, scheduling, gates, stops and
+   routing are code with refusals and tests. A wrong stop becomes impossible
+   because the gate table is code, and every stop names its binding constraint
+   (the fill-to-cap pattern, generalized).
+4. **The loop is resilient, not just session-independent.** It survives power loss
+   and crashes: crash-consistent state, idempotent transitions, boot
+   reconciliation, jobs in separate process groups, an external watchdog. Coming
+   back from a dead machine needs no human step. **The core runs on a separate
+   small always-on VM / cloud box, not on the user's desktop or WSL** (confirmed
+   2026-12-19). Evidence: 2026-12-01 the WSL user slice closed and systemd
+   SIGKILLed `user@1000.service`, taking the lander, pr-watch, heartbeat and the
+   agents with it; the user's PC was powered off on 12-13 and on 12-18 (~18:40Z,
+   with uncommitted briefs and 2,045 unpushed trail lines); and after every
+   weekly-limit stop nothing restarted the loop when the window reset (12-05: reset
+   6.75 h before anyone restarted) (validation §A.2, §A.8, §E; the 12-13 power-off
+   is from the user's 2026-12-19 answer, not re-checked in the trail).
+5. **Decisions gate work; the loop never stalls.** Blocking is a real property of
+   the task graph — a design decision gates the UI, and that is correct. What must
+   never happen is the *loop* stalling: the scheduler routes around blocked items
+   and fills everything unblocked, and easily reversible decisions proceed on a
+   default with correction later. "Never block" becomes "never stall."
+6. **The factory never stops.** As long as nothing blocks it, the run continues —
+   hands-off is the default operating mode, not a knob. When the queue runs dry,
+   generators ([§1.17](05-glossary.md#117-generator)) produce new work (more e2e tests, quality review, security
+   review) instead of idling, and milestones ([§1.18](05-glossary.md#118-milestone)) give the work a roadmap.
+7. **Single-purpose knobs.** Every knob has exactly one clear purpose and no vague
+   interactions with the others — the failure mode of non-deterministic
+   orchestration was vague, overlapping rules. "Standing orders" is not a settings
+   section: each one is absorbed into a default mode, a single-purpose knob, a
+   generator, or a milestone.
+
+## User contract
+
+**User contract (preserved).** One-by-one decisions with effort and reversibility;
+a priority-sorted Open list; async wherever possible; IDs with names everywhere;
+knobs as single-purpose data. A deterministic program changes *who* ticks, not
+*what the user owes or receives*.
+
+**Autonomy boundary** (verified, workspace
+`work/memory/feedback_orchestrator_merges_every_pr.md` at `816608f5f`, user
+2026-12-17: "Owner merges is the anti-thesis of this whole dark factory"): the
+factory merges every PR, including product PRs into `main`. The user is asked
+only for decisions that cannot be derived; the only owner-gated step of a
+release is the final publish approval in the GitHub release environment.
+**Hands-off is permanent** (confirmed 2026-12-19): there is no present/away
+switch; reversible decisions always default and log, and the user corrects
+afterwards.
+
+**Outward actions** (confirmed 2026-12-19): the factory may take a short, fixed
+list of outward actions alone — releases up to the release-environment approval,
+repo settings on its own repos, creating new repos, scaling up free resources —
+recorded with the `release_go` knob in
+[05-glossary.md — 1.6 `knobs`](05-glossary.md#16-knobs).
+**Paid resources are never autonomous**; any other outward action is a decision.

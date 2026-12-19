@@ -1,0 +1,47 @@
+# D-rt — Agent runtime abstraction
+
+## Status
+
+Open — user wants hybrid remote/local, not pinned to claude.
+
+## Context
+
+Agent runtime abstraction: which runtimes first, remote auth/model/budget
+handling, runtime-neutral job spec (flow 5 note below); per-runtime usage budgets
+vs the Anthropic-specific 5 h / 7 d windows of [§1.14](../05-glossary.md#114-usage_state).
+
+Decided 2026-12-13 (`STATUS.md`): flow 5 (jobs/agents) is not pinned to claude;
+hybrid remote/local agent runtimes are wanted; the job runner talks to a runtime
+interface.
+
+### Note on flow 5 — agent runtimes
+
+The core is not pinned to claude. The job runner talks to a **runtime interface**;
+a runtime is an adapter that takes a runtime-neutral job spec (brief in, typed
+result out) and runs it. Runtimes in scope: local `claude -p` (validated on the
+Team seat), and **hybrid remote/local** execution the user is actively interested
+in. Which remote runtimes, their auth, model and budget handling, and how budgets
+are counted uniformly across runtimes are open (this decision). The artifacts'
+"agent-adapter layer" (lessons-learned §14.2) is this: brief-as-durable-state,
+relaunch-not-resume, model tiers and turn budgets live in the adapter, not the
+core's policy.
+
+## Options
+
+No options with effort and reversibility recorded yet. Runtimes in scope: local
+`claude -p` (the first validated local runtime) and hybrid remote/local
+execution.
+
+## Recommendation
+
+None recorded.
+
+## Consequences
+
+- Usage pacing: the 5 h / 7 d windows are Anthropic-subscription specific
+  ([§1.14](../05-glossary.md#114-usage_state), "Tension with D-rt"; [known gap G2](../07-open-questions.md#known-gaps)).
+- The tier → model mapping is runtime config, not core vocabulary ([§1.10](../05-glossary.md#110-model_tier),
+  [D-tier](D-tier-resolved.md)).
+- A runtime that cannot count turns is budgeted on tokens only ([§1.11](../05-glossary.md#111-turn_budget)).
+- SendMessage-style resumes are a runtime concern the adapter does not expose
+  ([flow 1 refusal 9](../flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic)).
