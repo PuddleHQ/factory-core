@@ -367,6 +367,25 @@ decided you were sure about"). Rules adopted as a result:
       Still open: where each instance gets account usage on a separate VM
       (G5; a usage broker was offered and declined).
 
+- **2026-12-19** — **Round 9 (user via cards):**
+  - **No ad-hoc tier.** User: "There was talk about a maintenance lane for
+    those unlinked tasks? Non-maintenance tasks that pop up and should be fixed
+    before the next milestone should be a goal i think". Tasks without a goal
+    go in the maintenance lane (the former upkeep lane). Inside it, broken work,
+    high-severity security findings and small work outrank goal work, and the
+    rest sorts by priority alongside goal work. Any non-maintenance work,
+    including the user's own requests, becomes a goal, or joins one, in the
+    current or next milestone. This resolves J39: the immediate tier is removed
+    (confirmed, user hedged "i think").
+  - **Security: severity decides** (confirmed). A finding with a failing signal
+    or high/critical severity outranks goal work; low and medium generated
+    findings stay in the filler band.
+  - **Handover idea (user, not decided):** "It would be fun if we can have a MWE
+    working on the full fleshing out of the factory instead... but idk if thats
+    realistic". That is a self-hosting minimal factory-core, built by the user,
+    which then builds the rest of itself as the factory-factory. Under analysis
+    (G28).
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
