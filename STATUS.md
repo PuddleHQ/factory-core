@@ -601,6 +601,26 @@ decided you were sure about"). Rules adopted as a result:
       replaying the recorded history needs the same interpreter, because board
       rows are prose and the trail is partial.
 
+  - **Batch 5 (user via cards):**
+    - **G32 cutover: import the open state, then cut over once** (confirmed).
+      Shadow mode and the replay of history are dropped. Open tasks, decisions
+      and spec status are mapped by the confirmed rules; anything ambiguous goes
+      to the unassigned list. The core is validated by its own regression and
+      replay tests. The experiment's history stays a read-only archive. This
+      supersedes step 4 (shadow) of `04-strategy.md`.
+    - **G13: the user approves each upstream filing** in the upstream tab
+      (confirmed). Drafts are linked to the fork patch they concern. Fork
+      patches and rebases proceed without approval.
+    - **G28 issue bar: evidence + dedupe + cap** (confirmed). A feedback issue
+      is opened only from a closed retro or incident finding that cites events
+      and metrics. It needs a reproduction or a measured effect and a proposed
+      acceptance check. It is checked against open issues first; a duplicate
+      only adds evidence to the existing issue. At most N issues per day (knob).
+    - **G16: Postgres on the user's NAS or existing server** (confirmed). The
+      core VM stays stateless. Open: backups and availability of that server
+      against "recovery needs no human step", and whether the factory-factory's
+      database lives there too.
+
 ## Open
 
 **Current list: `docs/07-open-questions.md`** (judgment register, known gaps
