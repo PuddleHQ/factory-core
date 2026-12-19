@@ -666,6 +666,12 @@ decided you were sure about"). Rules adopted as a result:
       (`relaunch-cap` 24 h, `not-reproducible` 14 d, `redesign` exempt while its
       decision is open). **Rollback window: the user unticked it**, so it is
       under discussion.
+    - **Rollback: probation until N jobs succeed** (confirmed). A new
+      factory-factory version stays on probation until N job results have been
+      applied and one PR has landed (N default 3, a reversible default). Any
+      health failure or failed reconciliation during probation rolls it back.
+      There is no time limit, so a factory that runs no jobs never counts as
+      trusted.
 
 ## Open
 
