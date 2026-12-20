@@ -3,8 +3,9 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -56,31 +57,72 @@ fn a_reading_is_sent_only_when_it_raises_the_peak() {
     );
 }
 
+/// The CPU seconds in what a shell's `times` prints: `0m0.94s`, four times.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+fn cpu_seconds(times: &str) -> f64 {
+    times
+        .split_whitespace()
+        .map(|t| {
+            let (min, sec) = t.trim_end_matches('s').split_once('m').unwrap();
+            min.parse::<f64>().unwrap() * 60.0 + sec.parse::<f64>().unwrap()
+        })
+        .sum()
+}
+
 #[test]
-fn a_busy_process_group_reads_as_about_one_core() {
+fn a_busy_process_group_reads_as_the_cpu_time_it_used() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("f"), vec![7u8; 1 << 20]).unwrap();
+    // The subshell spins until the kernel ends it at one CPU-second, however
+    // long that takes on a busy machine. The shell then prints the CPU time
+    // of the two by its own account, and stays alive on `read`.
     let mut child = Command::new("sh")
-        .args(["-c", "while :; do :; done"])
+        .args([
+            "-c",
+            "(ulimit -t 1; while :; do :; done); times; echo done; read _",
+        ])
+        .env("LC_ALL", "C")
         .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let pgid = i32::try_from(child.id()).unwrap();
     let mut sampler = Sampler::default();
-    sampler.begin(Instant::now());
+    let begun = Instant::now();
+    sampler.begin(begun);
 
-    // The measurement window: the sampler reads CPU time spent over it.
-    std::thread::sleep(Duration::from_millis(1_000));
+    let times: Vec<String> = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|l| l != "done")
+        .collect();
+    let before = Instant::now();
     let sample = sampler.sample(pgid, dir.path());
+    let after = Instant::now();
     // Only the process group's end matters here, not how kill and wait report it.
     child.kill().ok();
     child.wait().ok();
 
-    let sample = sample.expect("the first reading raises the peak");
+    let used = cpu_seconds(&times.join(" "));
     assert!(
-        (0.7..=1.3).contains(&sample.cores),
-        "one spinning shell is about one core, got {}",
-        sample.cores
+        (0.5..=1.5).contains(&used),
+        "the subshell spun for its CPU-second: {times:?}"
+    );
+    let sample = sample.expect("the first reading raises the peak");
+    // The reading is a rate over a window that ended between `before` and
+    // `after`, so rate × window brackets the CPU seconds it stands for. Each
+    // of the four `times` values is cut to a 10 ms tick.
+    let cores = f64::from(sample.cores);
+    let least = cores * before.duration_since(begun).as_secs_f64();
+    let most = cores * after.duration_since(begun).as_secs_f64();
+    assert!(
+        least <= used + 0.05 && used - 0.05 <= most,
+        "the group used {used} CPU-seconds, read as {least} to {most}"
     );
     assert!(sample.rss_gb > 0.0, "the shell has resident pages");
     assert!(
