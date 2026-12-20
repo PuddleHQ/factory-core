@@ -55,10 +55,14 @@ fn dispatch(state: &State, task: &Task, placement: Placement, unstick: bool) -> 
         .filter(|job| job.state == JobState::Active && !unstick);
     let mut out = Vec::new();
     let (at, reason) = if let Some(job) = active {
+        // A job past `u32::MAX` attempts has no next attempt to number.
+        let Ok(attempt) = u32::try_from(job.attempts.len() + 1) else {
+            return out;
+        };
         (
             AttemptRef {
                 job_id: job.job_id,
-                attempt: job.attempts.len() as u32 + 1,
+                attempt,
             },
             relaunch_reason(job),
         )

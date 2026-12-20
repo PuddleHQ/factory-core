@@ -34,22 +34,30 @@ pub enum Binding {
 /// them, else the per-kind default. Measured, never estimated.
 #[must_use]
 pub fn class_size(state: &State, class: &TaskClass) -> Size {
-    let peaks = state.peaks_of(class);
+    measured_size(state.peaks_of(class)).unwrap_or(match class.kind {
+        JobKind::Worker => knobs::WORKER_SIZE,
+    })
+}
+
+/// The nearest-rank percentile of each dimension, or `None` below
+/// `CLASS_PEAKS_MIN` peaks.
+fn measured_size(peaks: &[Size]) -> Option<Size> {
     if peaks.len() < knobs::CLASS_PEAKS_MIN {
-        return match class.kind {
-            JobKind::Worker => knobs::WORKER_SIZE,
-        };
+        return None;
     }
-    let rank = (peaks.len() * knobs::CLASS_SIZE_PCT).div_ceil(100) - 1;
-    let nth = |mut values: Vec<u64>| {
-        values.sort_unstable();
-        values[rank]
-    };
-    Size {
-        cores_milli: nth(peaks.iter().map(|p| u64::from(p.cores_milli)).collect()) as u32,
-        ram_mb: nth(peaks.iter().map(|p| p.ram_mb).collect()),
-        disk_mb: nth(peaks.iter().map(|p| p.disk_mb).collect()),
-    }
+    let rank = (peaks.len() * knobs::CLASS_SIZE_PCT)
+        .div_ceil(100)
+        .checked_sub(1)?;
+    Some(Size {
+        cores_milli: nearest_rank(peaks.iter().map(|p| p.cores_milli).collect(), rank)?,
+        ram_mb: nearest_rank(peaks.iter().map(|p| p.ram_mb).collect(), rank)?,
+        disk_mb: nearest_rank(peaks.iter().map(|p| p.disk_mb).collect(), rank)?,
+    })
+}
+
+fn nearest_rank<T: Ord + Copy>(mut values: Vec<T>, rank: usize) -> Option<T> {
+    values.sort_unstable();
+    values.get(rank).copied()
 }
 
 /// §1.2, cut to the skeleton: `queued`, out of backoff, every dep `done`, no

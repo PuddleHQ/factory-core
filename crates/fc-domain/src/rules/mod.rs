@@ -84,7 +84,7 @@ fn release(job: &Job, attempt: &Attempt, cause: ReleaseCause) -> Option<EventBod
 
 /// Jitter from the task id, so a replay gives the same time (G12).
 fn jitter(task_id: TaskId) -> Span {
-    Span::secs((task_id.0 % 60) as i64)
+    Span::secs((task_id.0 % 60).cast_signed())
 }
 
 /// Ends an attempt as dead and decides what its task does next (flow 5
@@ -155,10 +155,20 @@ fn death(
     let not_before = match cause {
         Cause::Usage => usage_reset,
         Cause::Network | Cause::Unknown => {
-            let step = (task.backoff_step as usize).min(knobs::BACKOFF.len() - 1);
-            Some(state.now + knobs::BACKOFF[step] + jitter(task.task_id))
+            let [.., longest] = knobs::BACKOFF;
+            let backoff = usize::try_from(task.backoff_step)
+                .ok()
+                .and_then(|step| knobs::BACKOFF.get(step).copied())
+                .unwrap_or(longest);
+            Some(state.now + backoff + jitter(task.task_id))
         }
-        _ => None,
+        Cause::HostLost
+        | Cause::RuntimeDropped
+        | Cause::CoreRestart
+        | Cause::Cancelled
+        | Cause::Checkpoint
+        | Cause::InvalidResult
+        | Cause::BudgetExceeded => None,
     };
     out.push(transition(
         TaskState::Queued { not_before },
