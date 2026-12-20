@@ -1,0 +1,411 @@
+//! The test harness: a stand-in core serving HostLink over TLS, and a host
+//! with a local bare repo as the remote and a config for the daemon.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use fc_proto::hostlink::v1::{
+    Assign, CoreMsg, DaemonMsg, RegisterReply, RegisterRequest, TokenGrant, Worktree, core_msg,
+    daemon_msg::Body,
+    host_link_server::{HostLink, HostLinkServer},
+    runtime_event::Kind,
+};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, mpsc};
+use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tonic::transport::{Identity, Server, ServerTlsConfig};
+use tonic::{Request, Response, Status, Streaming};
+
+pub const WAIT: Duration = Duration::from_secs(30);
+
+// ---------- the stand-in core ----------
+
+pub struct Link {
+    pub inbound: Streaming<DaemonMsg>,
+    pub out: mpsc::Sender<Result<CoreMsg, Status>>,
+    pub epoch: String,
+}
+
+pub struct Stub {
+    pub registers: mpsc::UnboundedSender<(RegisterRequest, String)>,
+    pub replies: Mutex<mpsc::UnboundedReceiver<RegisterReply>>,
+    pub links: mpsc::UnboundedSender<Link>,
+}
+
+#[tonic::codegen::async_trait]
+impl HostLink for Stub {
+    async fn register(
+        &self,
+        req: Request<RegisterRequest>,
+    ) -> Result<Response<RegisterReply>, Status> {
+        let auth = req
+            .metadata()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        self.registers
+            .send((req.into_inner(), auth))
+            .map_err(|_| Status::unavailable("test gone"))?;
+        let reply = self
+            .replies
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(|| Status::unavailable("test gone"))?;
+        Ok(Response::new(reply))
+    }
+
+    type LinkStream = ReceiverStream<Result<CoreMsg, Status>>;
+
+    async fn link(
+        &self,
+        req: Request<Streaming<DaemonMsg>>,
+    ) -> Result<Response<Self::LinkStream>, Status> {
+        let epoch = req
+            .metadata()
+            .get("x-session-epoch")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let (out, rx) = mpsc::channel(64);
+        self.links
+            .send(Link {
+                inbound: req.into_inner(),
+                out,
+                epoch,
+            })
+            .map_err(|_| Status::unavailable("test gone"))?;
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+}
+
+pub struct Core {
+    pub registers: mpsc::UnboundedReceiver<(RegisterRequest, String)>,
+    pub replies: mpsc::UnboundedSender<RegisterReply>,
+    pub links: mpsc::UnboundedReceiver<Link>,
+    pub port: u16,
+    pub ca_pem: String,
+}
+
+impl Core {
+    pub async fn start() -> Core {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let (cert_pem, key_pem) = (cert.cert.pem(), cert.signing_key.serialize_pem());
+        let (reg_tx, registers) = mpsc::unbounded_channel();
+        let (replies, reply_rx) = mpsc::unbounded_channel();
+        let (link_tx, links) = mpsc::unbounded_channel();
+        let stub = Stub {
+            registers: reg_tx,
+            replies: Mutex::new(reply_rx),
+            links: link_tx,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let tls = ServerTlsConfig::new().identity(Identity::from_pem(&cert_pem, &key_pem));
+        let server = Server::builder()
+            .tls_config(tls)
+            .unwrap()
+            .add_service(HostLinkServer::new(stub));
+        tokio::spawn(server.serve_with_incoming(TcpListenerStream::new(listener)));
+        Core {
+            registers,
+            replies,
+            links,
+            port,
+            ca_pem: cert_pem,
+        }
+    }
+
+    pub async fn register(&mut self) -> (RegisterRequest, String) {
+        tokio::time::timeout(WAIT, self.registers.recv())
+            .await
+            .expect("Register in time")
+            .unwrap()
+    }
+
+    pub async fn reply(&mut self, reply: RegisterReply) -> Link {
+        self.replies.send(reply).unwrap();
+        tokio::time::timeout(WAIT, self.links.recv())
+            .await
+            .expect("Link in time")
+            .unwrap()
+    }
+}
+
+impl Link {
+    pub async fn send(&self, cmd_seq: u64, body: core_msg::Body) {
+        self.out
+            .send(Ok(CoreMsg {
+                cmd_seq,
+                body: Some(body),
+            }))
+            .await
+            .unwrap();
+    }
+
+    pub async fn next(&mut self) -> Option<DaemonMsg> {
+        tokio::time::timeout(WAIT, self.inbound.message())
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .flatten()
+    }
+
+    /// Every message up to and including the first that `stop` accepts.
+    pub async fn until(&mut self, stop: impl Fn(&Body) -> bool) -> Vec<DaemonMsg> {
+        let mut got = Vec::new();
+        loop {
+            let m = self
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("stream ended or stalled after {got:#?}"));
+            let done = stop(m.body.as_ref().unwrap());
+            got.push(m);
+            if done {
+                return got;
+            }
+        }
+    }
+
+    /// Messages that arrive within `d`.
+    pub async fn quiet_for(&mut self, d: Duration) -> Vec<DaemonMsg> {
+        let mut got = Vec::new();
+        while let Ok(Ok(Some(m))) = tokio::time::timeout(d, self.inbound.message()).await {
+            got.push(m);
+        }
+        got
+    }
+}
+
+pub fn register_reply(epoch: u64) -> RegisterReply {
+    RegisterReply {
+        session_epoch: epoch,
+        heartbeat_s: 3600,
+        lease_ttl_s: 30,
+        ..RegisterReply::default()
+    }
+}
+
+// ---------- the host ----------
+
+pub struct Host {
+    pub dir: tempfile::TempDir,
+    pub remote: PathBuf,
+    pub base_sha: String,
+    pub config: PathBuf,
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+impl Host {
+    pub fn new(core: &Core) -> Host {
+        let fake = format!(
+            "[runtimes.fake]\nbin = \"{}\"\nslots = 2\n",
+            env!("CARGO_BIN_EXE_fc-fake-runtime")
+        );
+        Host::with_config(core, &fake)
+    }
+
+    /// `extra` is appended to the daemon config: its `[runtimes.*]` and any
+    /// other table.
+    pub fn with_config(core: &Core, extra: &str) -> Host {
+        let mut dir = tempfile::tempdir().unwrap();
+        if std::env::var_os("FC_KEEP_TEST_DIRS").is_some() {
+            dir.disable_cleanup(true);
+            eprintln!("test dir {}", dir.path().display());
+        }
+        let remote = dir.path().join("remote.git");
+        git(
+            dir.path(),
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                &remote.to_string_lossy(),
+            ],
+        );
+        let seed = dir.path().join("seed");
+        git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                &remote.to_string_lossy(),
+                &seed.to_string_lossy(),
+            ],
+        );
+        std::fs::write(seed.join("README"), "seed\n").unwrap();
+        git(&seed, &["add", "README"]);
+        git(&seed, &["commit", "-q", "-m", "seed"]);
+        git(&seed, &["push", "-q", "origin", "HEAD:main"]);
+        let base_sha = git(&seed, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.path().join("ca.pem"), &core.ca_pem).unwrap();
+        std::fs::write(dir.path().join("host.token"), "host-token-1\n").unwrap();
+        let config = dir.path().join("daemon.toml");
+        let p = |name: &str| dir.path().join(name).display().to_string();
+        std::fs::write(
+            &config,
+            format!(
+                r#"core_url = "https://localhost:{port}"
+ca_cert = "{ca}"
+host_id = "h-test"
+host_token_file = "{token}"
+tags = ["linux"]
+state_dir = "{state}"
+work_root = "{work}"
+mirror_root = "{mirrors}"
+max_jobs = 2
+[resources]
+cores = 4
+ram_mb = 8192
+disk_gb_free = 50
+disk_gb_total = 100
+{extra}"#,
+                port = core.port,
+                ca = p("ca.pem"),
+                token = p("host.token"),
+                state = p("state"),
+                work = p("work"),
+                mirrors = p("mirrors"),
+            ),
+        )
+        .unwrap();
+        Host {
+            dir,
+            remote,
+            base_sha,
+            config,
+        }
+    }
+
+    pub fn spawn_daemon(&self, n: u32) -> Child {
+        let log = std::fs::File::create(self.dir.path().join(format!("daemon-{n}.log"))).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
+            .args(["run", "--config", &self.config.to_string_lossy()])
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap()
+    }
+
+    pub fn assign(&self, job: &str, task: &str, script: Value) -> core_msg::Body {
+        core_msg::Body::Assign(Assign {
+            job_id: job.into(),
+            attempt: 1,
+            kind: "worker".into(),
+            runtime: "fake".into(),
+            model: "fake-model".into(),
+            rendered_prompt: script.to_string(),
+            result_schema_json: r#"{"type":"object"}"#.into(),
+            worktree: Some(Worktree {
+                repo: self.remote.display().to_string(),
+                base_sha: self.base_sha.clone(),
+                branch: format!("task/{task}"),
+                start_from_sha: String::new(),
+                task_id: task.into(),
+            }),
+            token: Some(TokenGrant {
+                job_id: job.into(),
+                attempt: 1,
+                token: "ghs-secret-token".into(),
+                expires_at: None,
+            }),
+            ..Assign::default()
+        })
+    }
+
+    pub fn remote_head(&self, branch: &str) -> String {
+        git(&self.remote, &["rev-parse", branch])
+    }
+
+    pub fn spawns(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("spawns.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+pub struct Daemon(pub Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn alive(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| !s.split_whitespace().nth(2).is_some_and(|st| st == "Z"))
+}
+
+pub fn init(session: &str) -> Value {
+    json!({"emit": {"type": "system", "subtype": "init", "session_id": session, "model": "fake-model", "tools": ["Bash"]}})
+}
+
+pub fn assistant(id: &str, tool: &str, tool_id: &str) -> Value {
+    json!({"emit": {"type": "assistant", "message": {"id": id, "usage": {"input_tokens": 3, "output_tokens": 7,
+        "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20},
+        "content": [{"type": "tool_use", "id": tool_id, "name": tool, "input": {}}]}}})
+}
+
+pub fn tool_result(tool_id: &str) -> Value {
+    json!({"emit": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tool_id}]}}})
+}
+
+pub fn result(structured: Value) -> Value {
+    json!({"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": structured,
+        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20},
+        "total_cost_usd": 0.01}})
+}
+
+pub fn is_terminal(b: &Body) -> bool {
+    matches!(b, Body::Result(_) | Body::Death(_))
+}
+
+/// A short name per message, enough to read a sequence in a failure.
+pub fn shape(m: &DaemonMsg) -> String {
+    match m.body.as_ref().unwrap() {
+        Body::CmdAck(c) => format!("cmd_ack {}", c.cmd_seq),
+        Body::Accept(a) => format!("accept {}", a.job_id),
+        Body::Started(s) => format!("started {}", s.job_id),
+        Body::RuntimeEvent(e) => match e.kind.as_ref().unwrap() {
+            Kind::Init(i) => format!("init {}", i.session_ref),
+            Kind::Turn(t) => format!("turn {} ctx {}", t.turn_no, t.context_tokens),
+            Kind::ToolUse(t) => format!("tool_use {} {}", t.tool, t.tool_use_id),
+            Kind::ToolResult(t) => format!("tool_result {}", t.tool_use_id),
+            Kind::ResultResume(r) => format!("result_resume {:?}", r.errors),
+            other => format!("{other:?}"),
+        },
+        Body::UsageSample(u) => format!("usage {} {}", u.five_h_pct, u.seven_d_pct),
+        Body::Result(r) => format!("result {}", r.job_id),
+        Body::Death(d) => format!("death {} {:?}", d.job_id, d.cause()),
+        other => format!("{other:?}"),
+    }
+}
+
+pub fn shapes(ms: &[DaemonMsg]) -> Vec<String> {
+    ms.iter().map(shape).collect()
+}

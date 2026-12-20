@@ -1,0 +1,161 @@
+//! The daemon's TOML config, parsed and checked once at start.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// `https://host:port` of the core's HostLink service.
+    pub core_url: String,
+    /// The PEM CA (or self-signed cert) the core's TLS cert must chain to.
+    pub ca_cert: PathBuf,
+    /// The TLS name to check; defaults to the host of `core_url`.
+    pub tls_domain: Option<String>,
+    pub host_id: String,
+    /// A file holding the bearer host token from `core host add`.
+    pub host_token_file: PathBuf,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Spool, attempt records, sockets and per-attempt files.
+    pub state_dir: PathBuf,
+    /// Worktrees: `<work_root>/<task_id>/a<attempt>` (§3.10).
+    pub work_root: PathBuf,
+    /// One bare mirror clone per repo.
+    pub mirror_root: PathBuf,
+    /// `{repo}` is replaced by `Worktree.repo`. A repo that is a path or a
+    /// URL is used as it is.
+    #[serde(default = "default_repo_url")]
+    pub repo_url_template: String,
+    pub max_jobs: Option<u32>,
+    pub load_ceiling_pct: Option<u32>,
+    #[serde(default)]
+    pub resources: ResourceOverrides,
+    #[serde(default)]
+    pub runtimes: BTreeMap<String, RuntimeConfig>,
+    #[serde(default)]
+    pub probe: ProbeConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceOverrides {
+    pub cores: Option<u32>,
+    pub ram_mb: Option<u64>,
+    pub disk_gb_free: Option<u64>,
+    pub disk_gb_total: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConfig {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// `claude-cli`: the `claude` binary (a mise shim is resolved); default
+    /// from `PATH`. `fake`: the `fc-fake-runtime` binary, required.
+    pub bin: Option<PathBuf>,
+    #[serde(default = "one")]
+    pub slots: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeConfig {
+    /// USAGE_PROBE_MIN in seconds (default 10 min, §1.6).
+    #[serde(default = "default_probe_interval")]
+    pub interval_s: u64,
+    /// The cap of the restart backoff 1, 2, 4 … (default 10 min).
+    #[serde(default = "default_probe_restart_max")]
+    pub restart_max_s: u64,
+    /// The unit of the restart backoff (default 60 s: 1, 2, 4 … minutes).
+    #[serde(default = "default_probe_restart_unit")]
+    pub restart_unit_s: u64,
+    #[serde(default = "default_tmux_session")]
+    pub tmux_session: String,
+    /// The program run in tmux; default the resolved `claude` binary.
+    pub command: Option<PathBuf>,
+    /// The prompt sent each interval.
+    #[serde(default = "default_probe_prompt")]
+    pub prompt: String,
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        toml::from_str("").expect("every probe field has a default")
+    }
+}
+
+fn default_repo_url() -> String {
+    "https://github.com/{repo}.git".to_owned()
+}
+fn yes() -> bool {
+    true
+}
+fn one() -> u32 {
+    1
+}
+fn default_probe_interval() -> u64 {
+    600
+}
+fn default_probe_restart_max() -> u64 {
+    600
+}
+fn default_probe_restart_unit() -> u64 {
+    60
+}
+fn default_tmux_session() -> String {
+    "fc-usage-probe".to_owned()
+}
+fn default_probe_prompt() -> String {
+    "Reply with the single word ok.".to_owned()
+}
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Config> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let cfg: Config =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        if !cfg.core_url.starts_with("https://") {
+            bail!("core_url must be https:// (the stream carries tokens, J91)");
+        }
+        for (name, rt) in &cfg.runtimes {
+            match name.as_str() {
+                "claude-cli" => {}
+                "fake" if rt.bin.is_some() => {}
+                "fake" => bail!("runtimes.fake needs `bin`"),
+                other => bail!("unknown runtime `{other}`"),
+            }
+        }
+        Ok(cfg)
+    }
+
+    pub fn tls_domain(&self) -> String {
+        self.tls_domain.clone().unwrap_or_else(|| {
+            let rest = self.core_url.trim_start_matches("https://");
+            let host = rest.split(['/', ':']).next().unwrap_or(rest);
+            host.to_owned()
+        })
+    }
+
+    pub fn repo_url(&self, repo: &str) -> String {
+        if repo.starts_with('/') || repo.contains("://") {
+            repo.to_owned()
+        } else {
+            self.repo_url_template.replace("{repo}", repo)
+        }
+    }
+
+    pub fn host_token(&self) -> anyhow::Result<String> {
+        let t = std::fs::read_to_string(&self.host_token_file)
+            .with_context(|| format!("reading {}", self.host_token_file.display()))?;
+        Ok(t.trim().to_owned())
+    }
+
+    pub fn cred_socket(&self) -> PathBuf {
+        self.state_dir.join("cred.sock")
+    }
+}
