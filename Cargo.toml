@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+fc-domain = { path = "crates/fc-domain" }
+fc-store = { path = "crates/fc-store" }
+fc-proto = { path = "crates/fc-proto" }
+fc-testkit = { path = "crates/fc-testkit" }
+
+postgresql_embedded = { version = "=0.22.0", features = ["bundled"] }
+prost = "=0.14.6"
+prost-types = "=0.14.6"
+protoc-bin-vendored = "=3.3.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "sync"] }
+tokio-postgres = { version = "=0.7.19", features = ["with-serde_json-1"] }
+tonic = "=0.14.11"
+tonic-prost = "=0.14.11"
+tonic-prost-build = "=0.14.11"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

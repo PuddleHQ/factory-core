@@ -1,0 +1,88 @@
+// Operator v1: the API behind the `core` CLI (04-strategy.md, Skeleton
+// specification, J86).
+syntax = "proto3";
+package factory.operator.v1;
+
+// Auth on every RPC: gRPC metadata "authorization: Bearer <operator token>".
+// The token decides the recorded event's actor (user or driver).
+//
+// Every command carries an idempotency key and is recorded as an event before
+// it takes effect. A retry with the same key returns the first result, with
+// `duplicate` set, and records nothing.
+service Operator {
+  rpc RepoAdd(RepoAddRequest) returns (RepoAddReply);
+  rpc HostAdd(HostAddRequest) returns (HostAddReply);
+  rpc TaskAdd(TaskAddRequest) returns (TaskAddReply);
+  rpc TaskUnstick(TaskUnstickRequest) returns (TaskUnstickReply);
+  rpc Status(StatusRequest) returns (StatusReply);
+}
+
+message RepoAddRequest {
+  string idempotency_key = 1;
+  string repo = 2;                     // owner/repo
+  string integration_branch = 3;       // no branch name is assumed (J93)
+  optional uint64 installation_id = 4; // absent in the dev credential mode (J105)
+  repeated string spec_paths = 5;
+}
+message RepoAddReply { uint64 event_seq = 1; bool duplicate = 2; }
+
+message HostAddRequest {
+  string idempotency_key = 1;
+  string name = 2;
+  repeated string tags = 3;
+  optional uint32 load_ceiling_pct = 4;
+  optional uint32 max_jobs = 5;
+  string usage_probe_pool = 6;         // set: this host runs that pool's probe (J97)
+}
+message HostAddReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string host_id = 3;
+  string enrolment_token = 4;          // shown once; empty on a duplicate (J57)
+}
+
+message TaskAddRequest {
+  string idempotency_key = 1;
+  string repo = 2;
+  string title = 3;
+  string kind = 4;                     // "worker"
+  oneof lane { string goal = 5; bool maintenance = 6; }
+  string priority = 7;                 // P0..P3
+  repeated string footprint_files = 8;
+  string footprint_area = 9;
+  repeated string tags = 10;
+  repeated string deps = 11;
+  string text = 12;                    // the contents of --text-file
+}
+message TaskAddReply { uint64 event_seq = 1; bool duplicate = 2; string task_id = 3; }
+
+message TaskUnstickRequest {
+  string idempotency_key = 1;
+  string task_id = 2;
+  string reason = 3;
+}
+message TaskUnstickReply { uint64 event_seq = 1; bool duplicate = 2; }
+
+message StatusRequest {}
+message StatusReply {
+  uint64 last_event_seq = 1;
+  repeated TaskStatus tasks = 2;
+  repeated HostStatus hosts = 3;
+  repeated PoolStatus pools = 4;
+  repeated AlertStatus alerts = 5;
+}
+message TaskStatus {
+  string task_id = 1; string title = 2; string priority = 3;
+  string state = 4;                    // queued, running, paused, blocked, done, dropped
+  string blocked_reason = 5;
+  string wait = 6;                     // the binding wait of a queued row
+  string current_job = 7; uint32 attempt = 8; string attempt_state = 9;
+  string host_id = 10; uint32 counted_deaths = 11;
+  repeated PrStatus prs = 12;
+}
+message PrStatus { string repo = 1; uint64 number = 2; string landing_state = 3;
+                   string head_sha = 4; }
+message HostStatus { string host_id = 1; string name = 2; string state = 3;
+                     uint32 live_attempts = 4; }
+message PoolStatus { string pool = 1; string state = 2; float five_h_pct = 3;
+                     float seven_d_pct = 4; }
+message AlertStatus { string kind = 1; string subject = 2; string detail = 3; }
