@@ -6,7 +6,8 @@ Usage:
   python3 -I scripts/mutants-exclusions.py --check-stale   (runs `cargo mutants --list`)
   python3 -I scripts/mutants-exclusions.py --self-test
 
-A regex that matches no mutant any more hides nothing and rots; delete it. A regex that names a
+A regex that matches no mutant any more hides nothing and rots; delete it. One that matches
+mutants in several files hides more than the one function its comment argues for. A regex that names a
 line number breaks on the next edit above it and then excludes a different mutant; key it by the
 function and the replacement instead. scripts/reasons.py checks each entry's comment and the cap.
 """
@@ -21,8 +22,13 @@ def problems(patterns, names):
     for p in patterns:
         if re.search(r":\d+(:\d+)?:", p) or re.search(r"\\d|\[0-9\]", p) and ":" in p:
             out.append(f"{p!r} names a line number: key it by the function and the replacement")
-        elif not any(re.search(p, n) for n in names):
-            out.append(f"{p!r} matches no mutant: delete it")
+        else:
+            hits = [n for n in names if re.search(p, n)]
+            files = {n.split(":", 1)[0] for n in hits}
+            if not hits:
+                out.append(f"{p!r} matches no mutant: delete it")
+            elif len(files) > 1:
+                out.append(f"{p!r} matches mutants in {len(files)} files: narrow it to the one function")
     return out
 
 
@@ -44,12 +50,14 @@ def self_test():
     names = [
         "crates/a/src/x.rs:10:5: replace Foo::log -> () with ()",
         "crates/a/src/x.rs:20:9: replace < with <= in Foo::tick",
+        "crates/a/src/y.rs:3:1: replace Bar::go -> bool with true",
     ]
     cases = [
         (["Foo::log -> \\(\\) with \\(\\)"], 0),
         (["replace < with <= in Foo::tick"], 0),
         (["Bar::gone"], 1),
         (["x.rs:20:9: replace"], 1),
+        (["replace"], 1),
     ]
     failures = [f"{p}: wanted {want} problem(s)" for p, want in cases if len(problems(p, names)) != want]
     for f in failures:
