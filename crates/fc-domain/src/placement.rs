@@ -1,0 +1,177 @@
+//! The minimal flow 4 of the skeleton (J87) and the placement rule of
+//! flow 5 §2.1: which rows are eligible, in what order, and on which host a
+//! row's next attempt fits.
+
+use crate::ids::*;
+use crate::knobs;
+use crate::model::*;
+use crate::state::{Host, State, Task};
+use std::cmp::Reverse;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub host_id: HostId,
+    pub runtime: RuntimeName,
+    pub model: String,
+    pub class: TaskClass,
+    pub size: Size,
+}
+
+/// Why a row has no placement now: the binding constraint of the first
+/// (runtime, model) choice of its tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// The runtime's pool is in `stop` or `stale`.
+    Usage,
+    /// No online host with the required tags offers the runtime with a free slot.
+    Runtime,
+    /// A host qualifies, but the reservation does not fit beside the ledger.
+    Reservation,
+}
+
+/// The per-kind default until a class has 5 measured peaks (§1.3). The
+/// skeleton records peaks; the MWE admits on them.
+pub fn class_size(kind: JobKind) -> Size {
+    match kind {
+        JobKind::Worker => knobs::WORKER_SIZE,
+    }
+}
+
+/// §1.2, cut to the skeleton: `queued`, out of backoff, every dep `done`, no
+/// decision awaited. A decision cannot be answered in the skeleton, so a row
+/// with `needs` waits.
+pub fn is_eligible(state: &State, task: &Task) -> bool {
+    let TaskState::Queued { not_before } = task.state else {
+        return false;
+    };
+    let done = |dep: &TaskId| {
+        state
+            .tasks
+            .get(dep)
+            .is_some_and(|t| matches!(t.state, TaskState::Done { .. }))
+    };
+    not_before.is_none_or(|t| state.now >= t) && task.needs.is_empty() && task.deps.iter().all(done)
+}
+
+/// The computed launch queue: eligible rows by priority, then creation order.
+pub fn launch_queue(state: &State) -> Vec<&Task> {
+    let mut queue: Vec<&Task> = state
+        .tasks
+        .values()
+        .filter(|task| is_eligible(state, task))
+        .collect();
+    queue.sort_by_key(|task| (task.priority, task.task_id));
+    queue
+}
+
+fn accepts_placements(state: &State, host: &Host) -> bool {
+    // A host from before a core restart is not placed on until it
+    // re-registers (J88 step 4).
+    host.state == HostState::Online && host.session_boot == state.boot_count
+}
+
+fn has_free_slot(state: &State, host: &Host, runtime: &RuntimeName) -> bool {
+    let Some(registration) = &host.registration else {
+        return false;
+    };
+    let on_host = || {
+        state
+            .live_attempts()
+            .filter(|(_, a)| a.host_id == host.host_id)
+    };
+    let Some(info) = registration
+        .runtimes
+        .iter()
+        .find(|i| i.runtime == *runtime && i.available)
+    else {
+        return false;
+    };
+    let in_use = on_host().filter(|(_, a)| a.runtime == *runtime).count();
+    let jobs = on_host().count();
+    in_use < info.slots as usize && host.max_jobs().is_none_or(|max| jobs < max as usize)
+}
+
+fn free_after(state: &State, host: &Host, size: Size) -> Option<Size> {
+    let capacity = host
+        .registration
+        .as_ref()?
+        .resources
+        .capacity()
+        .scaled(host.load_ceiling_pct());
+    let charged = state.reserved_on(&host.host_id).plus(size);
+    charged.fits_within(capacity).then(|| Size {
+        cores_milli: capacity.cores_milli - charged.cores_milli,
+        ram_mb: capacity.ram_mb - charged.ram_mb,
+        disk_mb: capacity.disk_mb - charged.disk_mb,
+    })
+}
+
+/// Flow 5 §2.1: the host for the row's next attempt. Among the hosts that
+/// qualify and fit, the one with the most free cores after placement; ties
+/// by `host_id`. The tier's choices are tried in the user's order.
+pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
+    let size = class_size(task.kind);
+    let choices = state
+        .config
+        .tiers
+        .get(&task.kind.tier())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut binding = None;
+    for choice in choices {
+        let pool = choice.pool.as_ref().map(|id| state.pools.get(id));
+        if let Some(pool) = pool
+            && !pool.is_some_and(|pool| pool.state(state.now).admits())
+        {
+            binding.get_or_insert(Binding::Usage);
+            continue;
+        }
+        let qualifying: Vec<&Host> = state
+            .hosts
+            .values()
+            .filter(|host| accepts_placements(state, host))
+            .filter(|host| {
+                host.registration
+                    .as_ref()
+                    .is_some_and(|r| r.tags.is_superset(&task.required_tags))
+            })
+            .filter(|host| has_free_slot(state, host, &choice.runtime))
+            .collect();
+        if qualifying.is_empty() {
+            binding.get_or_insert(Binding::Runtime);
+            continue;
+        }
+        let best = qualifying
+            .into_iter()
+            .filter_map(|host| free_after(state, host, size).map(|free| (host, free)))
+            .max_by_key(|(host, free)| (free.cores_milli, Reverse(host.host_id.clone())));
+        match best {
+            Some((host, _)) => {
+                return Ok(Placement {
+                    host_id: host.host_id.clone(),
+                    runtime: choice.runtime.clone(),
+                    model: choice.model.clone(),
+                    class: task.class(),
+                    size,
+                });
+            }
+            None => {
+                binding.get_or_insert(Binding::Reservation);
+            }
+        }
+    }
+    Err(binding.unwrap_or(Binding::Runtime))
+}
+
+/// Whether any registered host could hold the row at all: its tags cover the
+/// row's and the reservation fits an empty host. A row no host could ever fit
+/// raises an alert instead of waiting silently (J56).
+pub fn could_ever_fit(state: &State, task: &Task) -> bool {
+    let size = class_size(task.kind);
+    state.hosts.values().any(|host| {
+        host.registration.as_ref().is_some_and(|r| {
+            r.tags.is_superset(&task.required_tags)
+                && size.fits_within(r.resources.capacity().scaled(host.load_ceiling_pct()))
+        })
+    })
+}

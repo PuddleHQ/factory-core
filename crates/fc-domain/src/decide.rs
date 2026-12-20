@@ -1,0 +1,50 @@
+//! The core's one function: decisions from state.
+
+use crate::event::EventBody;
+use crate::rules::RULES;
+use crate::state::State;
+
+/// A pass that would not settle is a rule that keeps firing on its own
+/// output. No real pass comes near this many decisions.
+const MAX_DECISIONS: usize = 10_000;
+
+/// Applies rule batches to `state` until no rule has anything to add, and
+/// returns every decision in order.
+fn settle(state: &mut State) -> Vec<EventBody> {
+    let mut decisions = Vec::new();
+    while let Some(batch) = RULES
+        .iter()
+        .map(|rule| rule(state))
+        .find(|batch| !batch.is_empty())
+    {
+        for body in &batch {
+            state.apply_next(body);
+        }
+        decisions.extend(batch);
+        if decisions.len() > MAX_DECISIONS {
+            debug_assert!(false, "decide did not reach a fixpoint");
+            break;
+        }
+    }
+    decisions
+}
+
+/// The decisions for the state as it stands. It reaches a fixpoint: on the
+/// state with these decisions applied, it returns nothing.
+///
+/// Pure: no IO, no clock, no randomness. Time is `state.now`, and ids come
+/// from the state's sequence and counters.
+pub fn decide(state: &State) -> Vec<EventBody> {
+    settle(&mut state.clone())
+}
+
+/// One pass of the core: folds `input` as the next event, decides, and folds
+/// the decisions. Returns the decisions, to append with the input in one
+/// transaction.
+///
+/// The writer records a `tick.clock` before every other input, so `state.now`
+/// is the time of the pass.
+pub fn step(state: &mut State, input: &EventBody) -> Vec<EventBody> {
+    state.apply_next(input);
+    settle(state)
+}

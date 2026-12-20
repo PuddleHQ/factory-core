@@ -1,0 +1,577 @@
+//! The folded state: what every event so far adds up to. It is plain data.
+//! `apply` (in `apply.rs`) is the only writer, and the rules read it.
+
+use crate::brief::Brief;
+use crate::ids::*;
+use crate::knobs;
+use crate::model::*;
+use crate::payload::PrObserved;
+use crate::result::WorkerResult;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    /// The sequence number of the last event applied.
+    pub last_seq: u64,
+    /// The latest `tick.clock`: the only clock the rules read.
+    pub now: Timestamp,
+    pub tick_no: u64,
+    pub boot: Option<Boot>,
+    /// How many times the core booted; a host session belongs to one boot.
+    pub boot_count: u64,
+    pub config: CoreConfig,
+    pub next_task_no: u64,
+    pub repos: BTreeMap<RepoName, Repo>,
+    pub hosts: BTreeMap<HostId, Host>,
+    pub pools: BTreeMap<PoolId, Pool>,
+    pub tasks: BTreeMap<TaskId, Task>,
+    pub jobs: BTreeMap<JobId, Job>,
+    pub landings: Vec<LandingRecord>,
+    pub stops: Vec<Stop>,
+    pub alerts: Vec<Alert>,
+    /// Answers from a host for an attempt it does not hold, each waiting for
+    /// its `Kill` (refusal 2).
+    pub strays: Vec<Stray>,
+    /// Refused `brief_update` calls waiting for `brief.update_refused`.
+    pub brief_refusals: Vec<BriefRefusal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Boot {
+    pub core_version: String,
+    pub boot_id: String,
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repo {
+    pub repo: RepoName,
+    pub integration_branch: String,
+    pub installation_id: Option<u64>,
+    pub spec_paths: Vec<String>,
+    pub own: bool,
+    /// `None` until the repo settings were applied and read back.
+    pub settings: Option<RepoSettings>,
+    /// The newest completed run per required workflow on the integration branch.
+    pub branch_runs: BTreeMap<String, BranchRun>,
+    pub last_poll: Option<Poll>,
+    pub rate_limited_until: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSettings {
+    pub ruleset: String,
+    pub required_checks: Vec<String>,
+    pub auto_delete_branches: bool,
+    pub merge_queue: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchRun {
+    pub head_sha: String,
+    pub conclusion: Conclusion,
+    pub run_id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poll {
+    pub polled_at: Timestamp,
+    pub rate_remaining: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    pub host_id: HostId,
+    pub name: String,
+    pub enrolled_tags: Tags,
+    pub token_hash: String,
+    pub usage_probe_pool: Option<PoolId>,
+    /// The operator's values from `core host add`; they outrank the daemon's.
+    pub enrolled: HostProperties,
+    pub state: HostState,
+    pub session_epoch: u64,
+    /// The core boot in which the session was opened; 0 before the first.
+    pub session_boot: u64,
+    pub registration: Option<Registration>,
+    /// The running attempts of a `Register` the core has not answered yet.
+    pub pending_register: Option<Vec<RunningAttempt>>,
+    pub last_seen: Option<Timestamp>,
+    pub last_cmd_acked: u64,
+    pub load: Option<HostLoad>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registration {
+    pub boot_id: String,
+    pub daemon_version: String,
+    pub protocol: Protocol,
+    pub tags: Tags,
+    pub resources: Resources,
+    pub properties: HostProperties,
+    pub runtimes: Vec<RuntimeInfo>,
+}
+
+impl Host {
+    pub fn load_ceiling_pct(&self) -> u32 {
+        let registered = self
+            .registration
+            .as_ref()
+            .and_then(|r| r.properties.load_ceiling_pct);
+        self.enrolled.load_ceiling_pct.or(registered).unwrap_or(100)
+    }
+
+    pub fn max_jobs(&self) -> Option<u32> {
+        let registered = self
+            .registration
+            .as_ref()
+            .and_then(|r| r.properties.max_jobs);
+        self.enrolled.max_jobs.or(registered)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pool {
+    pub last_sample: Option<Sample>,
+    /// A limit in force: the pool is in `stop` until `reset_at`.
+    pub limit: Option<LimitHit>,
+    pub probe: ProbeHealth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sample {
+    pub five_h: UsageWindow,
+    pub seven_d: UsageWindow,
+    pub sampled_at: Timestamp,
+    pub source: SampleSource,
+    /// The sequence number of its `usage.sampled`, to order it against a death.
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitHit {
+    pub reset_at: Timestamp,
+    pub source: LimitSource,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ProbeHealth {
+    #[default]
+    Unreported,
+    Down {
+        reason: ProbeDownReason,
+        detail: String,
+    },
+    Restarted {
+        detail: String,
+    },
+}
+
+impl Pool {
+    /// §1.14, in its order: `stop`, then `stale`, then `judge`, then `ok`.
+    pub fn state(&self, now: Timestamp) -> PoolState {
+        let over = |w: UsageWindow| {
+            w.used >= knobs::USAGE_STOP && w.resets_at.is_none_or(|resets| now < resets)
+        };
+        if self
+            .limit
+            .as_ref()
+            .is_some_and(|limit| now < limit.reset_at)
+        {
+            return PoolState::Stop;
+        }
+        match &self.last_sample {
+            Some(sample) if over(sample.five_h) || over(sample.seven_d) => PoolState::Stop,
+            Some(sample) if now - sample.sampled_at > knobs::USAGE_FRESH => PoolState::Stale,
+            Some(sample) if sample.five_h.used >= knobs::USAGE_JUDGE => PoolState::Judge,
+            Some(_) => PoolState::Ok,
+            None => PoolState::Stale,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub task_id: TaskId,
+    pub repo: RepoName,
+    pub title: String,
+    pub text: String,
+    pub kind: JobKind,
+    pub goal: Option<GoalId>,
+    pub priority: Priority,
+    pub footprint: Footprint,
+    pub required_tags: Tags,
+    pub deps: Vec<TaskId>,
+    pub needs: Vec<DecisionId>,
+    pub source: TaskSource,
+    pub state: TaskState,
+    /// J101: the task's newest job. "The task's current attempt" is this
+    /// job's newest attempt.
+    pub current_job: Option<JobId>,
+    pub jobs: Vec<JobId>,
+    /// The structured PR column (Q2). Only `task.pr_linked` adds to it.
+    pub prs: Vec<PrRef>,
+    /// A `pr.open_requested` with no `task.pr_linked` or `pr.updated` yet.
+    pub pr_intent: Option<PrIntent>,
+    /// The reason of an `unstick` whose job is not placed yet (J98).
+    pub unstick: Option<String>,
+    /// How many deaths in a row took a timed backoff; indexes the schedule.
+    pub backoff_step: u32,
+    /// Infrastructure requeues in a row (G12).
+    pub infra_streak: u32,
+    pub brief: Brief,
+    pub cleanups: Vec<Cleanup>,
+}
+
+impl Task {
+    /// F5-J16: one branch per task, whichever job writes it.
+    pub fn branch(&self) -> String {
+        format!("task/{}", self.task_id)
+    }
+
+    pub fn class(&self) -> TaskClass {
+        TaskClass {
+            kind: self.kind,
+            area: self.footprint.area.clone(),
+            tags: self.required_tags.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrIntent {
+    pub at: AttemptRef,
+    pub repo: RepoName,
+    pub branch: String,
+    pub head_sha: String,
+    /// The PR number once GitHub's answer is read back.
+    pub number: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cleanup {
+    pub host_id: HostId,
+    pub paths: Vec<String>,
+    /// `None` until the daemon's `CleanupDone`.
+    pub kept: Option<Vec<KeptPath>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    pub job_id: JobId,
+    pub kind: JobKind,
+    pub tier: Tier,
+    pub task_id: TaskId,
+    pub limits: Limits,
+    pub schema: String,
+    pub state: JobState,
+    pub counted_deaths: u32,
+    /// Attempt `n` is at index `n - 1`; the last is the current attempt.
+    pub attempts: Vec<Attempt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum AttemptState {
+    Assigned,
+    Accepted,
+    Running,
+    /// Not a death: no cause, no count (J81).
+    Rejected {
+        reason: RejectReason,
+    },
+    Ended,
+    Dead {
+        cause: Cause,
+        counted: bool,
+    },
+}
+
+impl AttemptState {
+    /// §1.3 capacity detection: `assigned`, `accepted` or `running`.
+    pub fn is_live(&self) -> bool {
+        matches!(
+            self,
+            AttemptState::Assigned | AttemptState::Accepted | AttemptState::Running
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub no: u32,
+    pub host_id: HostId,
+    pub runtime: RuntimeName,
+    pub model: String,
+    /// The usage pool of the runtime, from the config in force at dispatch.
+    pub pool: Option<PoolId>,
+    pub reason: AttemptReason,
+    pub state: AttemptState,
+    pub created_at: Timestamp,
+    pub reservation: Option<Reservation>,
+    pub accepted_boot_id: Option<String>,
+    pub run: Option<Run>,
+    pub session_ref: Option<String>,
+    /// The time of the last runtime event; the idle clock runs from it.
+    pub last_activity: Option<Timestamp>,
+    /// `tool_use_id`s with no `tool_result` yet: the idle clock is paused
+    /// while any is open (J89).
+    pub open_tool_calls: BTreeSet<String>,
+    pub turns: u32,
+    pub context_tokens: u64,
+    pub total_tokens: u64,
+    pub peaks: Size,
+    /// The first typed limit signal of the attempt (J103).
+    pub limit: Option<LimitSignal>,
+    pub kill_ordered: Option<KillReason>,
+    /// A `Result` the core has not applied or refused yet.
+    pub result: Option<ReceivedResult>,
+    /// A `Death` the core has not classified yet.
+    pub death_report: Option<DeathReport>,
+    /// The remote head the daemon attested at the end of the run. The lander
+    /// lands only this sha (§3.7).
+    pub reported_head_sha: Option<String>,
+    pub tokens: Vec<Token>,
+    pub mint_pending: bool,
+    pub token_requested: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub started_at: Timestamp,
+    pub pgid: i32,
+    pub pid: i32,
+    pub worktree_path: String,
+    pub branch: String,
+    pub base_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reservation {
+    pub host_id: HostId,
+    pub class: TaskClass,
+    pub size: Size,
+    pub charged_at: Timestamp,
+    pub released: Option<Release>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub at: Timestamp,
+    pub cause: ReleaseCause,
+    pub peaks: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitSignal {
+    pub reset_at: Timestamp,
+    /// Whether `usage.limit_hit` recorded it on the pool.
+    pub hit_recorded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedResult {
+    /// The core's validation of the payload: the typed result or the error.
+    pub parsed: Result<WorkerResult, String>,
+    pub attestation: Option<BranchAttestation>,
+    pub totals: Totals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeathReport {
+    pub cause: Cause,
+    pub limit_reset_at: Option<Timestamp>,
+    pub schema_errors: Vec<String>,
+    pub at: Timestamp,
+    /// The sequence number of the `death.reported`, to find the first usage
+    /// sample recorded after it (§7.2).
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Token {
+    pub fingerprint: String,
+    pub permissions: Vec<String>,
+    pub expires_at: Option<Timestamp>,
+    pub revoke: Option<Revoke>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Revoke {
+    Ordered,
+    ReadBack { outcome: RevokeOutcome },
+}
+
+/// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
+/// newest observed head; the fields after `observation` hold for that head
+/// only and reset when it changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandingRecord {
+    pub pr: PrRef,
+    pub task_id: TaskId,
+    pub head_sha: String,
+    pub state: LandingState,
+    pub observation: Option<PrObserved>,
+    pub arm_requested: bool,
+    pub armed: bool,
+    pub was_queued: bool,
+    pub refusal: Option<Refusal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub rule: PrecheckRule,
+    pub binding_fact: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stop {
+    pub scope: StopScope,
+    pub until: Timestamp,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stray {
+    pub at: AttemptRef,
+    pub host_id: HostId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefRefusal {
+    pub at: AttemptRef,
+    pub brief_key: String,
+    pub request_id: String,
+    pub errors: Vec<String>,
+}
+
+/// Why an operator command is refused before it is recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl State {
+    pub fn next_task_id(&self) -> TaskId {
+        TaskId(self.next_task_no.max(1))
+    }
+
+    pub fn attempt(&self, at: AttemptRef) -> Option<&Attempt> {
+        let index = (at.attempt as usize).checked_sub(1)?;
+        self.jobs.get(&at.job_id)?.attempts.get(index)
+    }
+
+    pub(crate) fn attempt_mut(&mut self, at: AttemptRef) -> Option<&mut Attempt> {
+        let index = (at.attempt as usize).checked_sub(1)?;
+        self.jobs.get_mut(&at.job_id)?.attempts.get_mut(index)
+    }
+
+    /// J101: an attempt is current when it is the newest attempt of its
+    /// task's current job. Anything else is recorded, never applied.
+    pub fn is_current(&self, at: AttemptRef) -> bool {
+        self.jobs.get(&at.job_id).is_some_and(|job| {
+            job.attempts.len() == at.attempt as usize
+                && self
+                    .tasks
+                    .get(&job.task_id)
+                    .is_some_and(|t| t.current_job == Some(at.job_id))
+        })
+    }
+
+    /// The task's current attempt, with its job.
+    pub fn current_attempt(&self, task: &Task) -> Option<(&Job, &Attempt)> {
+        let job = self.jobs.get(&task.current_job?)?;
+        Some((job, job.attempts.last()?))
+    }
+
+    /// Every live attempt. Only a task's current attempt can be live: a new
+    /// attempt or job is created only after the previous one ended (G17).
+    pub fn live_attempts(&self) -> impl Iterator<Item = (&Job, &Attempt)> {
+        self.tasks
+            .values()
+            .filter_map(|task| self.current_attempt(task))
+            .filter(|(_, attempt)| attempt.state.is_live())
+    }
+
+    pub fn has_live_attempt(&self, task: &Task) -> bool {
+        self.current_attempt(task)
+            .is_some_and(|(_, attempt)| attempt.state.is_live())
+    }
+
+    /// The ledger of one host: the sum of its unreleased reservations.
+    pub fn reserved_on(&self, host_id: &HostId) -> Size {
+        self.tasks
+            .values()
+            .filter_map(|task| self.current_attempt(task))
+            .filter_map(|(_, attempt)| attempt.reservation.as_ref())
+            .filter(|r| r.released.is_none() && r.host_id == *host_id)
+            .fold(Size::default(), |sum, r| sum.plus(r.size))
+    }
+
+    pub fn landing(&self, pr: &PrRef) -> Option<&LandingRecord> {
+        self.landings.iter().find(|landing| landing.pr == *pr)
+    }
+
+    pub fn stop_is_on(&self, scope: StopScope) -> bool {
+        self.stops
+            .iter()
+            .any(|stop| stop.scope == scope && self.now < stop.until)
+    }
+
+    /// Silence counts only the core's uptime since its current boot: it runs
+    /// from the later of the latest `core.booted` and the host's last
+    /// message (F5-J6, J88).
+    pub fn silence(&self, host: &Host) -> Span {
+        let booted = self.boot.as_ref().map(|boot| boot.at);
+        match booted.max(host.last_seen) {
+            Some(since) => self.now - since,
+            None => Span(0),
+        }
+    }
+
+    /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
+    /// row whose PR is red, conflicting or queue-failed. It needs a task with
+    /// no live attempt, since the new job writes the task's branch (G11).
+    pub fn can_unstick(&self, task_id: TaskId) -> Result<(), Refused> {
+        let Some(task) = self.tasks.get(&task_id) else {
+            return Err(Refused(format!("{task_id} is not a task")));
+        };
+        if task.unstick.is_some() {
+            return Err(Refused(format!(
+                "{task_id} already has an unstick waiting for a host"
+            )));
+        }
+        if self.has_live_attempt(task) {
+            return Err(Refused(format!("{task_id} has a live attempt")));
+        }
+        let stuck_pr = || {
+            task.prs
+                .iter()
+                .filter_map(|pr| self.landing(pr))
+                .any(|landing| {
+                    matches!(
+                        landing.state,
+                        LandingState::Red | LandingState::Conflict | LandingState::QueueFailed
+                    )
+                })
+        };
+        match &task.state {
+            TaskState::Blocked {
+                reason: BlockedReason::RelaunchCap,
+            } => Ok(()),
+            TaskState::Running if stuck_pr() => Ok(()),
+            other => Err(Refused(format!(
+                "{task_id} is {other:?}: unstick needs blocked relaunch-cap, or running with a \
+                 red, conflicting or queue-failed PR"
+            ))),
+        }
+    }
+}

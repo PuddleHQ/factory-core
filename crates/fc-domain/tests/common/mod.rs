@@ -1,0 +1,618 @@
+//! A simulated writer for rule tests: it records a `tick.clock` before each
+//! input, as the real writer does, and returns the decisions of the pass.
+
+#![allow(dead_code)]
+
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::*;
+use serde_json::{Value, json};
+
+pub const T0: Timestamp = Timestamp(1_797_000_000_000);
+pub const POOL: &str = "subscription:acct";
+pub const REPO: &str = "acme/widgets";
+pub const HEAD: &str = "1111111111111111111111111111111111111111";
+pub const HEAD2: &str = "2222222222222222222222222222222222222222";
+
+pub struct Sim {
+    pub state: State,
+    pub clock: Timestamp,
+}
+
+impl Sim {
+    pub fn new() -> Sim {
+        Sim {
+            state: State::default(),
+            clock: T0,
+        }
+    }
+
+    /// A booted core with one enrolled repo and one registered host, `h1`,
+    /// with 16 cores. The standard tier maps to a runtime with no usage pool.
+    pub fn ready() -> Sim {
+        Sim::ready_with(config(None))
+    }
+
+    /// As `ready`, with the standard tier on the subscription pool.
+    pub fn ready_on_subscription() -> Sim {
+        Sim::ready_with(config(Some(POOL)))
+    }
+
+    fn ready_with(config: CoreConfig) -> Sim {
+        let mut sim = Sim::new();
+        sim.input(boot(config));
+        sim.input(enrol_repo());
+        sim.input(settings_applied());
+        sim.input(enrol_host("h1"));
+        sim.input(register("h1", 16, &[]));
+        sim
+    }
+
+    /// `ready`, plus task T-1 dispatched as J-14 attempt 1, its token minted,
+    /// accepted and started on `h1`.
+    pub fn running() -> (Sim, AttemptRef) {
+        let mut sim = Sim::ready();
+        let at = sim.start_task(1);
+        (sim, at)
+    }
+
+    /// Adds task `n` and drives its first attempt to `running`.
+    pub fn start_task(&mut self, n: u64) -> AttemptRef {
+        self.input(add_task(n, Priority::P2));
+        let at = self.current(n);
+        self.start(at);
+        at
+    }
+
+    /// Drives an assigned attempt on `h1` to `running`.
+    pub fn start(&mut self, at: AttemptRef) {
+        self.input(minted(at));
+        self.input(accept("h1", at));
+        self.input(started("h1", at));
+    }
+
+    pub fn advance(&mut self, span: Span) -> &mut Sim {
+        self.clock = self.clock + span;
+        self
+    }
+
+    /// Records a tick and then `body`. Returns the decisions of both passes.
+    pub fn input(&mut self, body: EventBody) -> Vec<EventBody> {
+        let mut decisions = self.pass(tick(self.state.tick_no + 1, self.clock, TickTrigger::Input));
+        decisions.extend(self.pass(body));
+        decisions
+    }
+
+    /// The periodic tick.
+    pub fn tick(&mut self) -> Vec<EventBody> {
+        self.pass(tick(
+            self.state.tick_no + 1,
+            self.clock,
+            TickTrigger::Periodic,
+        ))
+    }
+
+    fn pass(&mut self, body: EventBody) -> Vec<EventBody> {
+        let decisions = step(&mut self.state, &body);
+        assert_eq!(
+            decide(&self.state),
+            vec![],
+            "decide reaches a fixpoint after {body:?}"
+        );
+        decisions
+    }
+
+    /// The current attempt of task `n`.
+    pub fn current(&self, n: u64) -> AttemptRef {
+        let task = &self.state.tasks[&TaskId(n)];
+        let (job, attempt) = self
+            .state
+            .current_attempt(task)
+            .expect("the task has an attempt");
+        AttemptRef {
+            job_id: job.job_id,
+            attempt: attempt.no,
+        }
+    }
+
+    pub fn task_state(&self, n: u64) -> TaskState {
+        self.state.tasks[&TaskId(n)].state.clone()
+    }
+
+    pub fn attempt_state(&self, at: AttemptRef) -> state::AttemptState {
+        self.state
+            .attempt(at)
+            .expect("the attempt exists")
+            .state
+            .clone()
+    }
+}
+
+// ---------- inputs ----------
+
+pub fn tick(tick_no: u64, now: Timestamp, trigger: TickTrigger) -> EventBody {
+    EventBody::TickClock(TickClock {
+        tick_no,
+        now,
+        trigger,
+    })
+}
+
+pub fn config(pool: Option<&str>) -> CoreConfig {
+    let choice = RuntimeChoice {
+        runtime: "claude-cli".into(),
+        model: "sonnet".into(),
+        pool: pool.map(PoolId::from),
+    };
+    CoreConfig {
+        tiers: [(Tier::Standard, vec![choice])].into(),
+    }
+}
+
+pub fn boot(config: CoreConfig) -> EventBody {
+    EventBody::CoreBooted(CoreBooted {
+        core_version: "0.1.0".into(),
+        boot_id: "core-boot".into(),
+        config,
+    })
+}
+
+pub fn enrol_repo() -> EventBody {
+    EventBody::RepoEnrolled(RepoEnrolled {
+        repo: REPO.into(),
+        integration_branch: "main".into(),
+        installation_id: None,
+        spec_paths: vec![],
+        own: true,
+    })
+}
+
+pub fn settings_applied() -> EventBody {
+    EventBody::RepoSettingsApplied(RepoSettingsApplied {
+        repo: REPO.into(),
+        ruleset: "factory".into(),
+        required_checks: vec!["ci".into()],
+        auto_delete_branches: true,
+        merge_queue: true,
+    })
+}
+
+pub fn enrol_host(id: &str) -> EventBody {
+    EventBody::HostEnrolled(HostEnrolled {
+        host_id: id.into(),
+        name: id.into(),
+        tags: ["linux".to_owned()].into(),
+        token_hash: format!("sha256:{id}"),
+        usage_probe_pool: None,
+        load_ceiling_pct: None,
+        max_jobs: None,
+    })
+}
+
+pub fn registration(id: &str, cores: u32, running: &[AttemptRef]) -> HostRegistered {
+    HostRegistered {
+        host_id: id.into(),
+        boot_id: format!("{id}-boot"),
+        daemon_version: "0.1.0".into(),
+        protocol: Protocol { major: 1, minor: 0 },
+        tags: ["linux".to_owned()].into(),
+        resources: Resources {
+            cores,
+            ram_mb: 65_536,
+            disk_gb_free: 500,
+            disk_gb_total: 1_000,
+        },
+        properties: HostProperties::default(),
+        runtimes: vec![runtime(true, 4)],
+        running: running
+            .iter()
+            .map(|at| RunningAttempt {
+                at: *at,
+                pgid: 4242,
+                started_at: T0,
+            })
+            .collect(),
+        spool: vec![],
+        last_cmd_seq_applied: 0,
+    }
+}
+
+pub fn register(id: &str, cores: u32, running: &[AttemptRef]) -> EventBody {
+    EventBody::HostRegistered(registration(id, cores, running))
+}
+
+pub fn runtime(available: bool, slots: u32) -> RuntimeInfo {
+    RuntimeInfo {
+        runtime: "claude-cli".into(),
+        version: "2.1.353".into(),
+        available,
+        slots,
+        probe_detail: String::new(),
+    }
+}
+
+pub fn heartbeat(id: &str) -> EventBody {
+    EventBody::HostHeartbeat(HostHeartbeat {
+        host_id: id.into(),
+        load: HostLoad::default(),
+        runtimes: vec![runtime(true, 4)],
+    })
+}
+
+pub fn task(n: u64, priority: Priority) -> TaskCreated {
+    TaskCreated {
+        task_id: TaskId(n),
+        repo: REPO.into(),
+        title: format!("task {n}"),
+        text: "do the thing".into(),
+        kind: JobKind::Worker,
+        goal: None,
+        priority,
+        footprint: Footprint {
+            files: vec!["src/**".into()],
+            area: "core".into(),
+        },
+        required_tags: ["linux".to_owned()].into(),
+        deps: vec![],
+        needs: vec![],
+        source: TaskSource::Cli,
+    }
+}
+
+pub fn add_task(n: u64, priority: Priority) -> EventBody {
+    EventBody::TaskCreated(task(n, priority))
+}
+
+pub fn sample(pct_5h: u32, pct_7d: u32, sampled_at: Timestamp) -> EventBody {
+    EventBody::UsageSampled(UsageSampled {
+        host_id: "h1".into(),
+        pool: POOL.into(),
+        source: SampleSource::Probe,
+        five_h: UsageWindow {
+            used: Bp::pct(pct_5h),
+            resets_at: Some(T0 + Span::hours(5)),
+        },
+        seven_d: UsageWindow {
+            used: Bp::pct(pct_7d),
+            resets_at: Some(T0 + Span::hours(100)),
+        },
+        sampled_at,
+    })
+}
+
+pub fn minted(at: AttemptRef) -> EventBody {
+    EventBody::TokenMinted(TokenMinted {
+        at,
+        repo: REPO.into(),
+        permissions: vec!["contents:write".into()],
+        expires_at: None,
+        fingerprint: format!("fp-{at}"),
+    })
+}
+
+pub fn accept(host: &str, at: AttemptRef) -> EventBody {
+    EventBody::AttemptAccepted(AttemptAccepted {
+        host_id: host.into(),
+        at,
+        boot_id: format!("{host}-boot"),
+    })
+}
+
+pub fn started(host: &str, at: AttemptRef) -> EventBody {
+    EventBody::AttemptStarted(AttemptStarted {
+        host_id: host.into(),
+        at,
+        pgid: 4242,
+        pid: 4243,
+        worktree_path: format!("/work/{}/a{}", at.job_id, at.attempt),
+        branch: "task/T-1".into(),
+        base_sha: "0000000000000000000000000000000000000000".into(),
+    })
+}
+
+pub fn turn(at: AttemptRef, turn_no: u32) -> EventBody {
+    EventBody::RuntimeTurn(RuntimeTurn {
+        host_id: "h1".into(),
+        at,
+        job_seq: u64::from(turn_no),
+        turn_no,
+        input_tokens: 100,
+        output_tokens: 20,
+        cache_read_tokens: 1_000,
+        cache_write_tokens: 50,
+        context_tokens: 1_150,
+    })
+}
+
+pub fn tool_use(at: AttemptRef, id: &str) -> EventBody {
+    EventBody::RuntimeToolUse(RuntimeToolUse {
+        host_id: "h1".into(),
+        at,
+        tool: "Bash".into(),
+        tool_use_id: id.into(),
+    })
+}
+
+pub fn tool_result(at: AttemptRef, id: &str) -> EventBody {
+    EventBody::RuntimeToolResult(RuntimeToolResult {
+        host_id: "h1".into(),
+        at,
+        tool_use_id: id.into(),
+    })
+}
+
+pub fn limit_error(at: AttemptRef, reset_at: Timestamp) -> EventBody {
+    EventBody::RuntimeLimitError(RuntimeLimitError {
+        host_id: "h1".into(),
+        at,
+        window: "seven_day".into(),
+        reset_at,
+    })
+}
+
+pub fn brief_final() -> Value {
+    json!({
+        "finished": "implemented the thing",
+        "done": ["step one"],
+        "verified": [{"claim": "tests pass", "command": "cargo test"}],
+        "decisions": [],
+        "dead_ends": [],
+        "next_step": "none"
+    })
+}
+
+pub fn worker_payload(payload: Value) -> Value {
+    json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": payload,
+        "brief_final": brief_final()
+    })
+}
+
+pub fn attestation(branch: &str, sha: &str) -> BranchAttestation {
+    BranchAttestation {
+        repo: REPO.into(),
+        branch: branch.into(),
+        remote_head_sha: sha.into(),
+        read_at: T0,
+    }
+}
+
+pub fn result(at: AttemptRef, payload: Value, attested: Option<BranchAttestation>) -> EventBody {
+    EventBody::ResultReceived(ResultReceived {
+        host_id: "h1".into(),
+        at,
+        payload,
+        exit: Exit {
+            code: Some(0),
+            signal: None,
+            runtime_subtype: "success".into(),
+        },
+        totals: Totals::default(),
+        branch_attestation: attested,
+        result_resumed: false,
+        raw_tail_ref: None,
+    })
+}
+
+/// A `finish` result naming the task's branch at `sha`, attested at `sha`.
+pub fn finish_with_branch(at: AttemptRef, sha: &str) -> EventBody {
+    let payload = worker_payload(json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-1", "head_sha": sha},
+        "pr": {"title": "do the thing", "body_md": "done"}
+    }));
+    result(at, payload, Some(attestation("task/T-1", sha)))
+}
+
+pub fn death(at: AttemptRef, cause: Cause) -> EventBody {
+    EventBody::DeathReported(DeathReported {
+        host_id: "h1".into(),
+        at,
+        cause,
+        exit: Exit {
+            code: Some(1),
+            signal: None,
+            runtime_subtype: String::new(),
+        },
+        limit_reset_at: None,
+        schema_errors: vec![],
+        wip_push: None,
+        raw_tail_ref: None,
+    })
+}
+
+pub fn pr_opened(number: u64, sha: &str) -> EventBody {
+    EventBody::PrOpened(PrReadBack {
+        task_id: TaskId(1),
+        repo: REPO.into(),
+        number,
+        head_sha: sha.into(),
+    })
+}
+
+pub fn pr(number: u64) -> PrRef {
+    PrRef {
+        repo: REPO.into(),
+        number,
+    }
+}
+
+pub fn check(conclusion: Option<Conclusion>) -> Check {
+    Check {
+        name: "ci".into(),
+        required: true,
+        conclusion,
+        run_id: Some(900),
+    }
+}
+
+/// An open, mergeable PR 7 at `sha` with the required check `ci` at `ci`.
+pub fn observation(sha: &str, ci: Option<Conclusion>) -> PrObserved {
+    PrObserved {
+        repo: REPO.into(),
+        pr: 7,
+        head_sha: sha.into(),
+        base: "main".into(),
+        state: PrState::Open,
+        draft: false,
+        mergeable: Mergeable::Mergeable,
+        checks: vec![check(ci)],
+        auto_merge: None,
+        queue_entry: None,
+        merge_commit_sha: None,
+        observed_at: T0,
+    }
+}
+
+pub fn observed(observation: PrObserved) -> EventBody {
+    EventBody::GhPrObserved(observation)
+}
+
+pub fn green(sha: &str) -> EventBody {
+    observed(observation(sha, Some(Conclusion::Success)))
+}
+
+// ---------- expected decisions ----------
+
+pub fn at(job: u64, attempt: u32) -> AttemptRef {
+    AttemptRef {
+        job_id: JobId(job),
+        attempt,
+    }
+}
+
+pub fn worker_class() -> TaskClass {
+    TaskClass {
+        kind: JobKind::Worker,
+        area: "core".into(),
+        tags: ["linux".to_owned()].into(),
+    }
+}
+
+pub const WORKER_SIZE: Size = Size {
+    cores_milli: 4_000,
+    ram_mb: 8_192,
+    disk_mb: 20_480,
+};
+
+pub fn job_created(job: u64, task: u64) -> EventBody {
+    EventBody::JobCreated(JobCreated {
+        job_id: JobId(job),
+        kind: JobKind::Worker,
+        tier: Tier::Standard,
+        task_id: TaskId(task),
+        limits: Limits {
+            turn_budget: 75,
+            turn_ceiling: 150,
+            token_budget: 250_000,
+            token_ceiling: 375_000,
+            result_resume_max_tokens: 100_000,
+        },
+        schema: "worker/1".into(),
+    })
+}
+
+pub fn attempt_created(at: AttemptRef, host: &str, reason: AttemptReason) -> EventBody {
+    EventBody::AttemptCreated(AttemptCreated {
+        at,
+        host_id: host.into(),
+        runtime: "claude-cli".into(),
+        model: "sonnet".into(),
+        reason,
+    })
+}
+
+pub fn charged(at: AttemptRef, task: u64, host: &str) -> EventBody {
+    EventBody::ReservationCharged(ReservationCharged {
+        at,
+        task_id: TaskId(task),
+        host_id: host.into(),
+        class: worker_class(),
+        size: WORKER_SIZE,
+    })
+}
+
+pub fn changed(task: u64, from: TaskState, to: TaskState, cause: TransitionCause) -> EventBody {
+    EventBody::TaskStateChanged(TaskStateChanged {
+        task_id: TaskId(task),
+        from,
+        to,
+        cause,
+    })
+}
+
+pub fn assign_pending(at: AttemptRef, host: &str) -> EventBody {
+    EventBody::JobAssignPending(JobAssignPending {
+        at,
+        host_id: host.into(),
+    })
+}
+
+pub fn mint_ordered(at: AttemptRef) -> EventBody {
+    EventBody::TokenMintOrdered(TokenMintOrdered {
+        at,
+        repo: REPO.into(),
+        permissions: vec!["contents:write".into()],
+    })
+}
+
+pub fn revoke_ordered(at: AttemptRef) -> EventBody {
+    EventBody::TokenRevokeOrdered(TokenRevokeOrdered {
+        at,
+        fingerprint: format!("fp-{at}"),
+    })
+}
+
+pub fn released(at: AttemptRef, cause: ReleaseCause) -> EventBody {
+    EventBody::ReservationReleased(ReservationReleased {
+        at,
+        cause,
+        peaks: Size::default(),
+    })
+}
+
+pub fn classified(at: AttemptRef, cause: Cause, by: AttestedBy, counted: bool) -> EventBody {
+    EventBody::DeathClassified(DeathClassified {
+        at,
+        cause,
+        attested_by: by,
+        counted,
+    })
+}
+
+pub fn job_finished(job: u64, outcome: JobOutcome) -> EventBody {
+    EventBody::JobFinished(JobFinished {
+        job_id: JobId(job),
+        outcome,
+    })
+}
+
+pub fn alert(kind: AlertKind, subject: Subject, detail: &str) -> EventBody {
+    EventBody::AlertRaised(Alert {
+        kind,
+        subject,
+        detail: detail.into(),
+    })
+}
+
+pub fn queued(not_before: Option<Timestamp>) -> TaskState {
+    TaskState::Queued { not_before }
+}
+
+/// The dispatch transaction of a relaunch: a new attempt of the same job.
+pub fn redispatch(
+    at: AttemptRef,
+    task: u64,
+    from: TaskState,
+    reason: AttemptReason,
+) -> Vec<EventBody> {
+    vec![
+        attempt_created(at, "h1", reason),
+        charged(at, task, "h1"),
+        changed(task, from, TaskState::Running, TransitionCause::Dispatch),
+        assign_pending(at, "h1"),
+        mint_ordered(at),
+    ]
+}

@@ -1,15 +1,39 @@
 //! The deterministic core of the factory: a pure function from input events
 //! to decision events (ARCHITECTURE.md, "The one rule").
 //!
-//! No IO, no async, no clock and no randomness live here.
+//! No IO, no async, no clock and no randomness live here. Every input is an
+//! event before anything reads it; [`State::apply`] folds events into the
+//! state and [`decide`] returns the decisions for the state as it stands.
+//! Effects happen outside: a decision that is an intent shows up in
+//! [`State::outbox`], and its outcome comes back as a new input.
+//!
+//! The contract with the writer around this crate:
+//!
+//! - One pass per input: [`step`], then append the input and the decisions
+//!   it returned in one transaction.
+//! - A `tick.clock` is recorded before every other input, so `state.now` is
+//!   the time of the pass.
+//! - An operator command is checked with [`State::admit`] before it is
+//!   recorded.
 
+mod apply;
 pub mod brief;
+mod decide;
 pub mod event;
 pub mod ids;
 pub mod knobs;
+mod landing;
 pub mod model;
 pub mod payload;
+pub mod placement;
+pub mod replay;
 pub mod result;
+mod rules;
+pub mod state;
+mod views;
 
+pub use decide::{decide, step};
 pub use event::{DecodeError, Envelope, Event, EventBody, Kind};
 pub use ids::*;
+pub use state::State;
+pub use views::Intent;

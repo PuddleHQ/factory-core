@@ -1,0 +1,513 @@
+//! What the core decides about an attempt's own stream: rejects, results,
+//! deaths, hung runs, limits and tokens (flow 5 §5, §7, §3.9).
+
+use super::dispatch::token_permissions;
+use super::{Batch, at, death, name, release};
+use crate::event::EventBody;
+use crate::ids::*;
+use crate::knobs;
+use crate::model::*;
+use crate::payload::*;
+use crate::result::{FollowUp, Hold, Outcome};
+use crate::state::{Attempt, AttemptState, DeathReport, Job, ReceivedResult, State, Task};
+
+pub(crate) fn brief_refusals(state: &State) -> Batch {
+    state
+        .brief_refusals
+        .first()
+        .map(|refusal| {
+            EventBody::BriefUpdateRefused(BriefUpdateRefused {
+                at: refusal.at,
+                brief_key: refusal.brief_key.clone(),
+                request_id: refusal.request_id.clone(),
+                errors: refusal.errors.clone(),
+            })
+        })
+        .into_iter()
+        .collect()
+}
+
+/// J103: on the first typed limit signal of an attempt the pool enters
+/// `stop` until the reset time and the run, which would wait on the limit,
+/// is killed.
+pub(crate) fn limit_signals(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        let Some(limit) = &attempt.limit else {
+            continue;
+        };
+        let mut out = Vec::new();
+        if let Some(pool) = attempt.pool.as_ref().filter(|_| !limit.hit_recorded) {
+            out.push(EventBody::UsageLimitHit(UsageLimitHit {
+                pool: pool.clone(),
+                reset_at: limit.reset_at,
+                source: LimitSource::Runtime,
+                at: at(job, attempt),
+            }));
+        }
+        let ending = attempt.kill_ordered.is_some()
+            || attempt.death_report.is_some()
+            || attempt.result.is_some();
+        if !ending {
+            out.push(EventBody::AttemptKillOrdered(AttemptKillOrdered {
+                at: at(job, attempt),
+                host_id: attempt.host_id.clone(),
+                reason: KillReason::UsageLimit,
+            }));
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// J81: a `Reject` is not a death. The reservation is released, an alert is
+/// raised, and the job is placed again on the next tick.
+pub(crate) fn rejects(state: &State) -> Batch {
+    for task in state
+        .tasks
+        .values()
+        .filter(|t| t.state == TaskState::Running)
+    {
+        let Some((job, attempt)) = state.current_attempt(task) else {
+            continue;
+        };
+        let AttemptState::Rejected { reason } = attempt.state else {
+            continue;
+        };
+        let mut out: Batch = release(job, attempt, ReleaseCause::Rejected)
+            .into_iter()
+            .collect();
+        out.push(EventBody::AlertRaised(Alert {
+            kind: AlertKind::HostRejected,
+            subject: Subject::Host {
+                host_id: attempt.host_id.clone(),
+            },
+            detail: format!("{}: {}", at(job, attempt), name(reason)),
+        }));
+        out.push(EventBody::TaskStateChanged(TaskStateChanged {
+            task_id: task.task_id,
+            from: TaskState::Running,
+            to: TaskState::Queued {
+                not_before: Some(state.now + knobs::TICK),
+            },
+            cause: TransitionCause::Rejected,
+        }));
+        return out;
+    }
+    Vec::new()
+}
+
+/// Applies or refuses a received result (flow 5 §5.2). A result only
+/// proposes: the core applies it after its own checks.
+pub(crate) fn results(state: &State) -> Batch {
+    state
+        .live_attempts()
+        .find_map(|(job, attempt)| {
+            let received = attempt.result.as_ref()?;
+            let task = state.tasks.get(&job.task_id)?;
+            Some(apply_result(state, task, job, attempt, received))
+        })
+        .unwrap_or_default()
+}
+
+fn apply_result(
+    state: &State,
+    task: &Task,
+    job: &Job,
+    attempt: &Attempt,
+    received: &ReceivedResult,
+) -> Batch {
+    let at = at(job, attempt);
+    let refuse = |refusal, reason: String| {
+        let mut out = vec![EventBody::ResultRefused(ResultRefused {
+            at,
+            refusal,
+            reason,
+        })];
+        out.extend(death(
+            state,
+            job,
+            attempt,
+            Cause::InvalidResult,
+            AttestedBy::Core,
+            None,
+        ));
+        out
+    };
+    let result = match &received.parsed {
+        Ok(result) => result,
+        Err(reason) => return refuse(ResultRefusal::Schema, reason.clone()),
+    };
+    let known = |id: &TaskId| state.tasks.contains_key(id);
+    if let Some(dep) = result
+        .follow_ups
+        .iter()
+        .flat_map(|f| &f.deps)
+        .find(|dep| !known(dep))
+    {
+        return refuse(
+            ResultRefusal::UnknownTask,
+            format!("follow-up dep {dep} is not a task"),
+        );
+    }
+
+    let applied = EventBody::ResultApplied(ResultApplied {
+        at,
+        outcome: result.outcome.kind(),
+    });
+    let transition = |to, cause| {
+        EventBody::TaskStateChanged(TaskStateChanged {
+            task_id: task.task_id,
+            from: task.state.clone(),
+            to,
+            cause,
+        })
+    };
+    let follow_ups = follow_up_rows(state, task, &result.follow_ups);
+    let next_id = TaskId(state.next_task_id().0 + follow_ups.len() as u64);
+
+    let mut out = vec![applied];
+    if result.outcome != Outcome::Checkpoint {
+        out.extend(release(job, attempt, ReleaseCause::Ended));
+        out.push(EventBody::JobFinished(JobFinished {
+            job_id: job.job_id,
+            outcome: JobOutcome::Succeeded,
+        }));
+    }
+    let last = match &result.outcome {
+        // A planned death: the job goes on with a fresh attempt from the brief.
+        Outcome::Checkpoint => {
+            out.extend(follow_ups);
+            out.extend(death(
+                state,
+                job,
+                attempt,
+                Cause::Checkpoint,
+                AttestedBy::Result,
+                None,
+            ));
+            return out;
+        }
+        Outcome::Finish {
+            branch: Some(claim),
+        } => {
+            // The sha comes from the daemon's read of the remote, never from
+            // the payload's word alone (§3.7).
+            let attested = received.attestation.as_ref().filter(|a| {
+                a.remote_head_sha == claim.head_sha
+                    && a.repo == task.repo
+                    && a.branch == task.branch()
+                    && claim.name == task.branch()
+            });
+            if attested.is_none() {
+                let seen = received
+                    .attestation
+                    .as_ref()
+                    .map_or("nothing".to_owned(), |a| {
+                        format!("{} at {}", a.branch, a.remote_head_sha)
+                    });
+                return refuse(
+                    ResultRefusal::UnattestedHead,
+                    format!(
+                        "result names {} at {}, the daemon attested {seen}",
+                        claim.name, claim.head_sha
+                    ),
+                );
+            }
+            Some(EventBody::PrOpenRequested(PrOpenRequested {
+                task_id: task.task_id,
+                at,
+                repo: task.repo.clone(),
+                branch: claim.name.clone(),
+                head_sha: claim.head_sha.clone(),
+            }))
+        }
+        // A finish alone never closes a row that has a PR (flow 6 refusal 6).
+        Outcome::Finish { branch: None } => {
+            (task.prs.is_empty() && task.pr_intent.is_none()).then(|| {
+                transition(
+                    TaskState::Done { finished_by: None },
+                    TransitionCause::Finish,
+                )
+            })
+        }
+        Outcome::Hold(Hold::NotReproducible { check }) => Some(transition(
+            TaskState::Blocked {
+                reason: BlockedReason::NotReproducible {
+                    check: check.clone(),
+                },
+            },
+            TransitionCause::Hold,
+        )),
+        Outcome::Hold(Hold::Duplicate { of_task }) => {
+            if !known(of_task) || *of_task == task.task_id {
+                return refuse(
+                    ResultRefusal::UnknownTask,
+                    format!("duplicate of {of_task}, which is not another task"),
+                );
+            }
+            Some(transition(
+                TaskState::Blocked {
+                    reason: BlockedReason::Duplicate { of: *of_task },
+                },
+                TransitionCause::Hold,
+            ))
+        }
+        Outcome::FinishNeedsDecision { decision } => {
+            // Q1: a follow-up carries the context and waits on the decision;
+            // the original closes `done`, finished by it.
+            out.extend(follow_ups.iter().cloned());
+            out.push(EventBody::TaskCreated(TaskCreated {
+                task_id: next_id,
+                repo: task.repo.clone(),
+                title: task.title.clone(),
+                text: task.text.clone(),
+                kind: task.kind,
+                goal: task.goal.clone(),
+                priority: task.priority,
+                footprint: task.footprint.clone(),
+                required_tags: task.required_tags.clone(),
+                deps: Vec::new(),
+                needs: vec![decision.clone()],
+                source: TaskSource::NeedsDecision {
+                    parent: task.task_id,
+                },
+            }));
+            out.push(transition(
+                TaskState::Done {
+                    finished_by: Some(next_id),
+                },
+                TransitionCause::FinishedBy,
+            ));
+            return out;
+        }
+    };
+    out.extend(follow_ups);
+    out.extend(last);
+    out
+}
+
+/// One row per entry of the result's `follow_ups`, inheriting the parent's
+/// priority and goal (J10).
+fn follow_up_rows(state: &State, parent: &Task, entries: &[FollowUp]) -> Batch {
+    let first = state.next_task_id().0;
+    entries
+        .iter()
+        .zip(first..)
+        .map(|(entry, number)| {
+            EventBody::TaskCreated(TaskCreated {
+                task_id: TaskId(number),
+                repo: parent.repo.clone(),
+                title: entry.name.clone(),
+                text: entry.text.clone(),
+                kind: JobKind::Worker,
+                goal: parent.goal.clone(),
+                priority: parent.priority,
+                footprint: entry.footprint.clone(),
+                required_tags: entry.required_tags.clone(),
+                deps: entry.deps.clone(),
+                needs: Vec::new(),
+                source: TaskSource::FollowUp {
+                    parent: parent.task_id,
+                },
+            })
+        })
+        .collect()
+}
+
+/// Classifies a reported death (flow 5 §7.1–7.2). An `unknown` death of a
+/// subscription job waits for the usage-feed check before it is classified.
+pub(crate) fn deaths(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        let Some(report) = &attempt.death_report else {
+            continue;
+        };
+        let Some(verdict) = classify(state, attempt, report) else {
+            continue;
+        };
+        let mut out = Vec::new();
+        if let (Some(pool), Some(reset_at), Some(source)) =
+            (&attempt.pool, verdict.reset_at, verdict.limit_hit)
+        {
+            out.push(EventBody::UsageLimitHit(UsageLimitHit {
+                pool: pool.clone(),
+                reset_at,
+                source,
+                at: at(job, attempt),
+            }));
+        }
+        out.extend(death(
+            state,
+            job,
+            attempt,
+            verdict.cause,
+            verdict.attested_by,
+            verdict.reset_at,
+        ));
+        return out;
+    }
+    Vec::new()
+}
+
+struct Verdict {
+    cause: Cause,
+    attested_by: AttestedBy,
+    reset_at: Option<Timestamp>,
+    /// Set when this verdict is what puts the pool in `stop`.
+    limit_hit: Option<LimitSource>,
+}
+
+fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Verdict> {
+    let plain = |cause, attested_by| Verdict {
+        cause,
+        attested_by,
+        reset_at: None,
+        limit_hit: None,
+    };
+    // A typed limit signal in the stream explains the death, whatever the
+    // daemon mapped the exit to. Its `usage.limit_hit` is recorded already.
+    if let Some(limit) = &attempt.limit {
+        return Some(Verdict {
+            cause: Cause::Usage,
+            attested_by: AttestedBy::Runtime,
+            reset_at: Some(limit.reset_at),
+            limit_hit: None,
+        });
+    }
+    let core_ordered = |reason| attempt.kill_ordered == Some(reason);
+    match report.cause {
+        Cause::Usage if report.limit_reset_at.is_some() => {
+            return Some(Verdict {
+                cause: Cause::Usage,
+                attested_by: AttestedBy::Daemon,
+                reset_at: report.limit_reset_at,
+                limit_hit: Some(LimitSource::Runtime),
+            });
+        }
+        cause @ (Cause::Network | Cause::RuntimeDropped | Cause::InvalidResult) => {
+            return Some(plain(cause, AttestedBy::Daemon));
+        }
+        // The daemon echoes the reason of a kill the core ordered (§3.8).
+        Cause::CoreRestart if core_ordered(KillReason::CoreRestart) => {
+            return Some(plain(Cause::CoreRestart, AttestedBy::Core));
+        }
+        Cause::Cancelled if core_ordered(KillReason::Cancelled) => {
+            return Some(plain(Cause::Cancelled, AttestedBy::Core));
+        }
+        Cause::BudgetExceeded if core_ordered(KillReason::BudgetExceeded) => {
+            return Some(plain(Cause::BudgetExceeded, AttestedBy::Core));
+        }
+        // Refusal 11: an infrastructure cause that is not attested counts.
+        _ => {}
+    }
+
+    // §7.2: the first sample of the pool recorded after the death decides,
+    // and only ever turns `unknown` into `usage`.
+    let Some(pool) = attempt.pool.as_ref().and_then(|id| state.pools.get(id)) else {
+        return Some(plain(Cause::Unknown, AttestedBy::Daemon));
+    };
+    match pool
+        .last_sample
+        .as_ref()
+        .filter(|sample| sample.seq > report.seq)
+    {
+        Some(sample) => {
+            let at_the_line = [sample.five_h, sample.seven_d]
+                .into_iter()
+                .filter(|w| w.used >= knobs::USAGE_STOP)
+                .filter_map(|w| w.resets_at)
+                .max();
+            Some(match at_the_line {
+                Some(reset_at) => Verdict {
+                    cause: Cause::Usage,
+                    attested_by: AttestedBy::FeedCheck,
+                    reset_at: Some(reset_at),
+                    limit_hit: Some(LimitSource::FeedCheck),
+                },
+                None => plain(Cause::Unknown, AttestedBy::FeedCheck),
+            })
+        }
+        None if state.now - report.at >= knobs::USAGE_FRESH => {
+            Some(plain(Cause::Unknown, AttestedBy::FeedCheck))
+        }
+        None => None,
+    }
+}
+
+/// §7.5: a run that stopped producing events is killed. The idle clock does
+/// not run while a tool call is open; the wall cap always does.
+pub(crate) fn hung(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        let Some(run) = attempt
+            .run
+            .as_ref()
+            .filter(|_| attempt.state == AttemptState::Running)
+        else {
+            continue;
+        };
+        let ending = attempt.kill_ordered.is_some()
+            || attempt.death_report.is_some()
+            || attempt.result.is_some();
+        let host_online = state
+            .hosts
+            .get(&attempt.host_id)
+            .is_some_and(|h| h.state == HostState::Online);
+        if ending || !host_online {
+            continue;
+        }
+        let idle_since = attempt.last_activity.unwrap_or(run.started_at);
+        let reason = if state.now - run.started_at >= knobs::WALL_CAP_WORKER {
+            KillReason::HungWall
+        } else if attempt.open_tool_calls.is_empty() && state.now - idle_since >= knobs::RUN_IDLE {
+            KillReason::HungIdle
+        } else {
+            continue;
+        };
+        return vec![EventBody::AttemptKillOrdered(AttemptKillOrdered {
+            at: at(job, attempt),
+            host_id: attempt.host_id.clone(),
+            reason,
+        })];
+    }
+    Vec::new()
+}
+
+/// A refresh after a `TokenRequest` is a new mint intent for the same
+/// attempt, and only for a current, live one (refusal 13).
+pub(crate) fn token_requests(state: &State) -> Batch {
+    state
+        .live_attempts()
+        .filter(|(_, attempt)| attempt.token_requested && !attempt.mint_pending)
+        .filter_map(|(job, attempt)| {
+            let task = state.tasks.get(&job.task_id)?;
+            Some(EventBody::TokenMintOrdered(TokenMintOrdered {
+                at: at(job, attempt),
+                repo: task.repo.clone(),
+                permissions: token_permissions(task),
+            }))
+        })
+        .take(1)
+        .collect()
+}
+
+/// On the attempt's end or death the core orders its tokens revoked. Best
+/// effort: the head-sha fence is the guarantee (F5-J13).
+pub(crate) fn token_revokes(state: &State) -> Batch {
+    for job in state.jobs.values() {
+        for attempt in job.attempts.iter().filter(|a| !a.state.is_live()) {
+            let usable = |expires: Option<Timestamp>| expires.is_none_or(|t| state.now < t);
+            if let Some(token) = attempt
+                .tokens
+                .iter()
+                .find(|t| t.revoke.is_none() && usable(t.expires_at))
+            {
+                return vec![EventBody::TokenRevokeOrdered(TokenRevokeOrdered {
+                    at: at(job, attempt),
+                    fingerprint: token.fingerprint.clone(),
+                })];
+            }
+        }
+    }
+    Vec::new()
+}
