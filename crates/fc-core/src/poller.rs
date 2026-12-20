@@ -6,7 +6,7 @@
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
 use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved};
-use fc_domain::state::{BranchRun, State};
+use fc_domain::state::{BranchRun, Repo, State};
 use fc_domain::{Actor, EventBody, RepoName};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};
 use fc_store::NewEvent;
@@ -31,13 +31,13 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
     let mut idle: HashSet<RepoName> = HashSet::new();
     loop {
         let state = watch.borrow_and_update().clone();
-        for repo in state.repos.keys() {
+        for (repo, record) in &state.repos {
             let waiting = due.get(repo).is_some_and(|at| Instant::now() < *at);
             let woken = idle.contains(repo) && landing_active(&state, repo);
             if waiting && !woken {
                 continue;
             }
-            let wait = poll(&*gh, &writer, &state, repo, &cadence).await;
+            let wait = poll(&*gh, &writer, &state, repo, record, &cadence).await;
             due.insert(repo.clone(), Instant::now() + wait);
             if landing_active(&writer.state(), repo) {
                 idle.remove(repo);
@@ -78,9 +78,10 @@ async fn poll<G: GitHub>(
     writer: &Writer,
     state: &State,
     repo: &RepoName,
+    record: &Repo,
     cadence: &Cadence,
 ) -> Duration {
-    let branch = state.repos[repo].integration_branch.clone();
+    let branch = record.integration_branch.clone();
     let tracked: Vec<u64> = state
         .landings
         .iter()
@@ -101,15 +102,20 @@ async fn poll<G: GitHub>(
                 retry_after_s,
                 until,
             });
-            let _ = writer.submit(NewEvent::new(Actor::Core, limited)).await;
-            return Duration::from_millis((until.0 - now().0).max(0) as u64).max(cadence.fast);
+            // submit fails only when the writer stopped, which ends the process.
+            writer
+                .submit(NewEvent::new(Actor::Core, limited))
+                .await
+                .ok();
+            let ms = u64::try_from(until.0 - now().0).unwrap_or(0);
+            return Duration::from_millis(ms).max(cadence.fast);
         }
         Err(error) => {
-            eprintln!("factory-core: polling {repo}: {error}");
+            crate::diag(format_args!("polling {repo}: {error}"));
             return cadence.fast;
         }
     };
-    let changes = changes(state, repo, &snapshot);
+    let changes = changes(state, record, &snapshot);
     let quiet = changes.is_empty();
     for change in changes {
         if writer
@@ -126,7 +132,8 @@ async fn poll<G: GitHub>(
             polled_at: now(),
             rate_remaining: snapshot.rate_remaining,
         });
-        let _ = writer.submit(NewEvent::new(Actor::Core, poll)).await;
+        // submit fails only when the writer stopped, which ends the process.
+        writer.submit(NewEvent::new(Actor::Core, poll)).await.ok();
     }
     let state = writer.state();
     if landing_active(&state, repo) && snapshot.rate_remaining >= LOW_BUDGET {
@@ -138,7 +145,7 @@ async fn poll<G: GitHub>(
 
 /// The observations that differ from the last recorded ones (F6-J9): a PR
 /// the core tracks, and the newest run per workflow on the integration branch.
-fn changes(state: &State, repo: &RepoName, snapshot: &RepoSnapshot) -> Vec<EventBody> {
+fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBody> {
     let at = now();
     let mut out = Vec::new();
     for seen in &snapshot.prs {
@@ -159,7 +166,7 @@ fn changes(state: &State, repo: &RepoName, snapshot: &RepoSnapshot) -> Vec<Event
             }));
         }
     }
-    let known = &state.repos[repo].branch_runs;
+    let known = &record.branch_runs;
     for run in &snapshot.branch_runs {
         let recorded = BranchRun {
             head_sha: run.head_sha.clone(),

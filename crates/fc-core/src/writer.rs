@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub fn now() -> Timestamp {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     Timestamp(ms)
 }
 
@@ -80,7 +80,7 @@ impl Writer {
         // from the store (J88).
         tokio::spawn(async move {
             if let Err(error) = task.await {
-                eprintln!("factory-core: the writer stopped, stopping: {error}");
+                crate::diag(format_args!("the writer stopped, stopping: {error}"));
                 std::process::exit(70);
             }
         });
@@ -149,8 +149,12 @@ impl Writer {
 
 /// A store failure leaves the writer's state unknown against the log, so
 /// the core stops and its restart rebuilds from the store (J88).
-fn fatal(error: StoreError) -> ! {
-    eprintln!("factory-core: the event store failed, stopping: {error}");
+#[expect(
+    clippy::exit,
+    reason = "J88: a store failure ends the process and the restart rebuilds from the store"
+)]
+fn fatal(error: &StoreError) -> ! {
+    crate::diag(format_args!("the event store failed, stopping: {error}"));
     std::process::exit(70)
 }
 
@@ -165,14 +169,14 @@ async fn run(
         // J87: the earliest due time in the state, TICK_S as the backstop.
         let backstop = now() + knobs::TICK;
         let due = state.next_due().map_or(backstop, |due| due.min(backstop));
-        let wait = Duration::from_millis((due - now()).0.max(0) as u64);
+        let wait = Duration::from_millis(u64::try_from((due - now()).0).unwrap_or(0));
         let request = tokio::select! {
             request = inbox.recv() => match request {
                 Some(request) => request,
                 None => return,
             },
             () = tokio::time::sleep(wait) => {
-                let recorded = store.tick(&mut state, now()).await.unwrap_or_else(|e| fatal(e));
+                let recorded = store.tick(&mut state, now()).await.unwrap_or_else(|e| fatal(&e));
                 publish(&state, recorded, &state_tx, &events);
                 continue;
             }
@@ -182,9 +186,10 @@ async fn run(
                 let appended = store
                     .submit(&mut state, now(), *input)
                     .await
-                    .unwrap_or_else(|e| fatal(e));
+                    .unwrap_or_else(|e| fatal(&e));
                 publish(&state, appended.events().to_vec(), &state_tx, &events);
-                let _ = reply.send(appended);
+                // A submitter that hung up no longer wants the answer.
+                reply.send(appended).ok();
             }
             Request::Command {
                 key,
@@ -196,14 +201,16 @@ async fn run(
                 if let Ok(Appended::New(recorded)) = &answer {
                     publish(&state, recorded.clone(), &state_tx, &events);
                 }
-                let _ = reply.send(answer);
+                // A caller that hung up no longer wants the answer.
+                reply.send(answer).ok();
             }
             Request::LastKeyNumber { prefix, reply } => {
                 let n = store
                     .last_key_number(&prefix)
                     .await
-                    .unwrap_or_else(|e| fatal(e));
-                let _ = reply.send(n);
+                    .unwrap_or_else(|e| fatal(&e));
+                // A caller that hung up no longer wants the answer.
+                reply.send(n).ok();
             }
         }
     }
@@ -216,7 +223,7 @@ async fn command(
     actor: Actor,
     build: Build,
 ) -> Result<Appended, WriteError> {
-    if let Some(first) = store.find_key(&key).await.unwrap_or_else(|e| fatal(e)) {
+    if let Some(first) = store.find_key(&key).await.unwrap_or_else(|e| fatal(&e)) {
         return Ok(Appended::Duplicate(first));
     }
     let body = build(state).map_err(WriteError::Refused)?;
@@ -227,7 +234,7 @@ async fn command(
     Ok(store
         .submit(state, now(), input)
         .await
-        .unwrap_or_else(|e| fatal(e)))
+        .unwrap_or_else(|e| fatal(&e)))
 }
 
 fn publish(
@@ -238,7 +245,8 @@ fn publish(
 ) {
     state_tx.send_replace(Arc::new(state.clone()));
     if !recorded.is_empty() {
-        let _ = events.send(recorded.into());
+        // With no subscriber the events go nowhere, which is fine.
+        events.send(recorded.into()).ok();
     }
 }
 

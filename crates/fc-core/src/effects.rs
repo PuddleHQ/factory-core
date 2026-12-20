@@ -58,16 +58,19 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
                     }
                 }
                 Err(error) => {
-                    eprintln!("factory-core: effect {id} failed: {error}");
+                    crate::diag(format_args!("effect {id} failed: {error}"));
                     let wait = retry
                         .get(&id)
                         .map_or(FIRST_RETRY, |(_, last)| (*last * 2).min(MAX_RETRY));
                     let wait = match &error {
                         GitHubError::RateLimited { until, .. } => {
-                            let ms = (until.0 - crate::writer::now().0).max(0) as u64;
+                            let ms = u64::try_from(until.0 - crate::writer::now().0).unwrap_or(0);
                             wait.max(Duration::from_millis(ms))
                         }
-                        _ => wait,
+                        GitHubError::Api { .. }
+                        | GitHubError::Transport(_)
+                        | GitHubError::Unsupported(_)
+                        | GitHubError::Fake(_) => wait,
                     };
                     retry.insert(id, (Instant::now() + wait, wait));
                 }
@@ -224,9 +227,11 @@ fn pr_text(state: &State, task_id: TaskId) -> (String, String) {
                 .get("command")
                 .and_then(|c| c.as_str())
                 .unwrap_or_default();
-            body.push_str(&format!("\n- {claim} (`{command}`)"));
+            body.extend(["\n- ", claim, " (`", command, "`)"]);
         }
     }
-    body.push_str(&format!("\n\nTask: {task_id}\n"));
-    (format!("{task_id}: {}", task.title), body)
+    (
+        format!("{task_id}: {}", task.title),
+        format!("{body}\n\nTask: {task_id}\n"),
+    )
 }

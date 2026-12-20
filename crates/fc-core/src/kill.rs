@@ -37,7 +37,7 @@ pub fn armed(point: &str) -> bool {
 /// Aborts the process if `point` is the armed kill point.
 pub fn at(point: &str) {
     if armed(point) {
-        eprintln!("factory-core: kill point {point}");
+        crate::diag(format_args!("kill point {point}"));
         std::process::abort();
     }
 }
