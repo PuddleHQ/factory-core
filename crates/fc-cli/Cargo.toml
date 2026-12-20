@@ -1,0 +1,20 @@
+[package]
+name = "fc-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "core"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+fc-github.workspace = true
+fc-proto.workspace = true
+tokio.workspace = true
+tonic = { workspace = true, features = ["tls-ring"] }
+
+[lints]
+workspace = true
