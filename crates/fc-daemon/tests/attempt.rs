@@ -960,16 +960,23 @@ fn pid_of(child: &tokio::process::Child) -> i32 {
     i32::try_from(child.id().unwrap()).unwrap()
 }
 
+/// An orphan's job id, unique to this test process: the marker sweep of a
+/// test in another process must not kill its processes.
+fn orphan_job() -> String {
+    format!("O-{}", std::process::id())
+}
+
 #[tokio::test]
 async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
     let rig = Rig::new(vec![]);
+    let job = &orphan_job();
     let mut child = orphan(
         "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
-        "O1/a1",
+        &format!("{job}/a1"),
         true,
     )
     .await;
-    let rec = orphan_record(&rig, "O1", started_phase(&rig, "O1", pid_of(&child)));
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
     let at = Instant::now();
     let (status, ()) = tokio::join!(
         child.wait(),
@@ -981,11 +988,11 @@ async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
         "took {:?}",
         at.elapsed()
     );
-    assert_eq!(rig.bodies(), [orphan_death("O1", Cause::CoreRestart)]);
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
     assert_eq!(
-        rig.record("O1").unwrap().phase,
+        rig.record(job).unwrap().phase,
         Phase::Ended {
-            placed: Some(rig.placed("O1"))
+            placed: Some(rig.placed(job))
         }
     );
 }
@@ -993,13 +1000,14 @@ async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
 #[tokio::test]
 async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
     let rig = Rig::new(vec![]);
+    let job = &orphan_job();
     let mut child = orphan(
         "trap '' TERM; echo ready; while :; do sleep 0.05; done",
-        "O2/a1",
+        &format!("{job}/a1"),
         true,
     )
     .await;
-    let rec = orphan_record(&rig, "O2", started_phase(&rig, "O2", pid_of(&child)));
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
     let at = Instant::now();
     let (status, ()) = tokio::join!(
         child.wait(),
@@ -1007,42 +1015,57 @@ async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
     );
     assert_eq!(status.unwrap().signal(), Some(9));
     assert!(at.elapsed() >= Duration::from_millis(300));
-    assert_eq!(rig.bodies(), [orphan_death("O2", Cause::Cancelled)]);
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::Cancelled)]);
 }
 
 #[tokio::test]
 async fn the_marker_sweep_kills_the_attempts_processes_and_no_others() {
     let rig = Rig::new(vec![]);
-    let mut marked = orphan("echo ready; while :; do sleep 0.05; done", "O3/a1", true).await;
-    let mut other = orphan("echo ready; while :; do sleep 0.05; done", "O3/a11", false).await;
+    let job = &orphan_job();
+    let mut marked = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &format!("{job}/a1"),
+        true,
+    )
+    .await;
+    let mut other = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &format!("{job}/a11"),
+        false,
+    )
+    .await;
     let rec = orphan_record(
         &rig,
-        "O3",
+        job,
         Phase::Accepted {
-            placed: rig.placed("O3"),
+            placed: rig.placed(job),
         },
     );
     attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
-    assert_eq!(marked.wait().await.unwrap().signal(), Some(9));
+    let swept = tokio::time::timeout(Duration::from_secs(10), marked.wait())
+        .await
+        .expect("the marked process is gone");
+    assert_eq!(swept.unwrap().signal(), Some(9));
     assert_eq!(
         other.try_wait().unwrap(),
         None,
         "another attempt's process lives"
     );
-    assert_eq!(rig.bodies(), [orphan_death("O3", Cause::CoreRestart)]);
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
 }
 
 #[tokio::test]
 async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
     let rig = Rig::new(vec![]);
-    let mut gone = orphan("echo ready", "O4/a1", true).await;
+    let job = &orphan_job();
+    let mut gone = orphan("echo ready", &format!("{job}/a1"), true).await;
     let pgid = pid_of(&gone);
     gone.wait().await.unwrap();
-    let rec = orphan_record(&rig, "O4", started_phase(&rig, "O4", pgid));
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pgid));
     let at = Instant::now();
     attempt::kill_orphan(&rig.ctx, rec, Cause::HostLost, Duration::from_secs(20)).await;
     assert!(at.elapsed() < Duration::from_secs(10));
-    assert_eq!(rig.bodies(), [orphan_death("O4", Cause::HostLost)]);
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::HostLost)]);
 }
 
 #[test]
