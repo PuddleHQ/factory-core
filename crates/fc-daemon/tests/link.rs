@@ -80,30 +80,30 @@ async fn commands_apply_once_in_order_and_a_gap_ends_the_session() {
         }))
         .await
         .unwrap();
-    link.send(1, grant("J-7", "tok-1")).await;
+    link.send(1, grant("J-607", "tok-1")).await;
     link.ack(1).await;
-    assert_eq!(credential(&host, "J-7"), password("tok-1"));
+    assert_eq!(credential(&host, "J-607"), password("tok-1"));
 
     // A command applied before is acked again and not applied again.
-    link.send(1, grant("J-7", "tok-2")).await;
+    link.send(1, grant("J-607", "tok-2")).await;
     link.send(
         2,
         core_msg::Body::Interrupt(Interrupt {
-            job_id: "J-7".into(),
+            job_id: "J-607".into(),
             attempt: 1,
         }),
     )
     .await;
     link.ack(2).await;
     assert_eq!(shapes(&link.acks), ["cmd_ack 1", "cmd_ack 1", "cmd_ack 2"]);
-    assert_eq!(credential(&host, "J-7"), password("tok-1"));
+    assert_eq!(credential(&host, "J-607"), password("tok-1"));
 
     // Command 4 after 2: the daemon drops the session and registers again
     // with the last command it applied.
-    link.send(4, grant("J-7", "tok-4")).await;
+    link.send(4, grant("J-607", "tok-4")).await;
     let (reg, _) = core.register().await;
     assert_eq!(reg.last_cmd_seq_applied, 2);
-    assert_eq!(credential(&host, "J-7"), password("tok-1"));
+    assert_eq!(credential(&host, "J-607"), password("tok-1"));
     // Each credential asked for spools a token request; the old link got
     // the two asked before the gap.
     let asked: Vec<Body> = link
@@ -113,7 +113,7 @@ async fn commands_apply_once_in_order_and_a_gap_ends_the_session() {
         .map(|m| m.body.unwrap())
         .collect();
     let request = Body::TokenRequest(TokenRequest {
-        job_id: "J-7".into(),
+        job_id: "J-607".into(),
         attempt: 1,
     });
     assert_eq!(asked, [request.clone(), request]);
@@ -125,25 +125,25 @@ async fn a_held_pair_is_answered_with_its_recorded_status_and_never_runs_again()
     let host = Host::new(&core);
     record(
         &host,
-        "J-10",
+        "J-610",
         "T-10",
         &json!({"phase": "rejected", "reason": Reason::DiskFull as i32, "detail": "disk full"}),
     );
     record(
         &host,
-        "J-11",
+        "J-611",
         "T-11",
         &json!({"phase": "ended", "placed": null}),
     );
     record(
         &host,
-        "J-12",
+        "J-612",
         "T-12",
         &json!({"phase": "accepted", "placed": placed(&host, "T-12")}),
     );
     record(
         &host,
-        "J-13",
+        "J-613",
         "T-13",
         &json!({"phase": "started", "placed": placed(&host, "T-13"),
             "pgid": 999_999, "pid": 999_999, "started_at_ms": 1_797_000_000_250u64}),
@@ -155,13 +155,13 @@ async fn a_held_pair_is_answered_with_its_recorded_status_and_never_runs_again()
         reg.running,
         vec![
             RunningAttempt {
-                job_id: "J-12".into(),
+                job_id: "J-612".into(),
                 attempt: 1,
                 pgid: 0,
                 started_at: None,
             },
             RunningAttempt {
-                job_id: "J-13".into(),
+                job_id: "J-613".into(),
                 attempt: 1,
                 pgid: 999_999,
                 started_at: Some(prost_types::Timestamp {
@@ -173,12 +173,12 @@ async fn a_held_pair_is_answered_with_its_recorded_status_and_never_runs_again()
     );
     let mut link = core.reply(register_reply(1)).await;
 
-    link.send(1, grant("J-11", "tok-old")).await;
-    link.send(2, host.assign("J-10", "T-10", &hang("s-10")))
+    link.send(1, grant("J-611", "tok-old")).await;
+    link.send(2, host.assign("J-610", "T-10", &hang("s-10")))
         .await;
-    link.send(3, host.assign("J-11", "T-11", &hang("s-11")))
+    link.send(3, host.assign("J-611", "T-11", &hang("s-11")))
         .await;
-    link.send(4, host.assign("J-12", "T-12", &hang("s-12")))
+    link.send(4, host.assign("J-612", "T-12", &hang("s-12")))
         .await;
     link.ack(4).await;
     let msgs = link.quiet_for(Duration::from_secs(2)).await;
@@ -188,20 +188,20 @@ async fn a_held_pair_is_answered_with_its_recorded_status_and_never_runs_again()
             .collect::<Vec<_>>(),
         vec![
             Body::Reject(Reject {
-                job_id: "J-10".into(),
+                job_id: "J-610".into(),
                 attempt: 1,
                 reason: Reason::DiskFull as i32,
                 detail: "disk full".into(),
             }),
             Body::Accept(Accept {
-                job_id: "J-12".into(),
+                job_id: "J-612".into(),
                 attempt: 1,
             }),
         ]
     );
     // The Assign's token reaches a live pair, not an ended one.
-    assert_eq!(credential(&host, "J-12"), password("ghs-secret-token"));
-    assert_eq!(credential(&host, "J-11"), password("tok-old"));
+    assert_eq!(credential(&host, "J-612"), password("ghs-secret-token"));
+    assert_eq!(credential(&host, "J-611"), password("tok-old"));
     assert_eq!(host.spawns(), Vec::<String>::new());
 }
 
@@ -213,26 +213,30 @@ async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directive
     core.register().await;
     let mut link = core.reply(register_reply(1)).await;
 
-    link.send(1, host.assign("J-1", "T-1", &hang("s-1"))).await;
+    link.send(1, host.assign("J-601", "T-1", &hang("s-1")))
+        .await;
     link.until(|b| matches!(b, Body::RuntimeEvent(_))).await;
-    link.send(2, host.assign("J-2", "T-2", &hang("s-2"))).await;
+    link.send(2, host.assign("J-602", "T-2", &hang("s-2")))
+        .await;
     let second = link.until(|b| matches!(b, Body::RuntimeEvent(_))).await;
-    link.send(3, host.assign("J-3", "T-3", &hang("s-3"))).await;
+    link.send(3, host.assign("J-603", "T-3", &hang("s-3")))
+        .await;
     assert_eq!(
         link.next().await.unwrap().body.unwrap(),
         Body::Reject(Reject {
-            job_id: "J-3".into(),
+            job_id: "J-603".into(),
             attempt: 1,
             reason: Reason::Capacity as i32,
             detail: "2 of 2 jobs running".into(),
         })
     );
     // The rejected pair got no token.
-    link.send(4, grant("J-9", "tok-9")).await;
+    link.send(4, grant("J-609", "tok-9")).await;
     link.ack(4).await;
 
     // A running pair re-assigned is answered Accept and Started again.
-    link.send(5, host.assign("J-2", "T-2", &hang("s-2"))).await;
+    link.send(5, host.assign("J-602", "T-2", &hang("s-2")))
+        .await;
     let bodies = |ms: &[fc_proto::hostlink::v1::DaemonMsg]| -> Vec<Body> {
         ms.iter().map(|m| m.body.clone().unwrap()).collect()
     };
@@ -242,7 +246,7 @@ async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directive
     link.send(
         6,
         core_msg::Body::Directive(Directive {
-            job_id: "J-1".into(),
+            job_id: "J-601".into(),
             attempt: 1,
             text: "stop and commit".into(),
             ..Directive::default()
@@ -259,7 +263,7 @@ async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directive
     link.send(
         7,
         core_msg::Body::Kill(Kill {
-            job_id: "J-1".into(),
+            job_id: "J-601".into(),
             attempt: 1,
             reason: "superseded".into(),
             grace_s: 0,
@@ -272,14 +276,14 @@ async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directive
     };
     assert_eq!(
         (d.job_id.as_str(), d.cause(), d.exit.clone().unwrap().signal),
-        ("J-1", fc_proto::hostlink::v1::Cause::Cancelled, Some(15))
+        ("J-601", fc_proto::hostlink::v1::Cause::Cancelled, Some(15))
     );
     // The directive and the kill of a pair this daemon does not run do nothing.
     for (seq, body) in [
         (
             8,
             core_msg::Body::Directive(Directive {
-                job_id: "J-1".into(),
+                job_id: "J-601".into(),
                 attempt: 1,
                 text: "too late".into(),
                 ..Directive::default()
@@ -288,7 +292,7 @@ async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directive
         (
             9,
             core_msg::Body::Kill(Kill {
-                job_id: "J-404".into(),
+                job_id: "J-699".into(),
                 attempt: 1,
                 reason: "cancelled".into(),
                 grace_s: 1,
@@ -324,7 +328,7 @@ async fn an_adopt_disposition_kills_the_orphan_as_a_kill_does() {
     let host = Host::new(&core);
     record(
         &host,
-        "J-20",
+        "J-620",
         "T-20",
         &json!({"phase": "accepted", "placed": placed(&host, "T-20")}),
     );
@@ -332,16 +336,16 @@ async fn an_adopt_disposition_kills_the_orphan_as_a_kill_does() {
     core.register().await;
     let mut reply = register_reply(1);
     reply.dispositions = vec![Disposition {
-        job_id: "J-20".into(),
+        job_id: "J-620".into(),
         attempt: 1,
         action: Action::Adopt as i32,
     }];
     let mut link = core.reply(reply).await;
     let end = link.until(is_terminal).await;
-    assert_eq!(shapes(&end), ["death J-20 CoreRestart"]);
+    assert_eq!(shapes(&end), ["death J-620 CoreRestart"]);
     let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
     assert!(
-        log.contains("ADOPT of J-20/a1 is not supported; killing"),
+        log.contains("ADOPT of J-620/a1 is not supported; killing"),
         "{log}"
     );
 }
@@ -359,7 +363,7 @@ async fn a_cleanup_keeps_what_is_outside_the_work_root_or_still_running() {
     let host = Host::new(&core);
     record(
         &host,
-        "J-30",
+        "J-630",
         "T-30",
         &json!({"phase": "accepted", "placed": placed(&host, "T-30")}),
     );
@@ -428,7 +432,7 @@ async fn a_cleanup_whose_ledger_is_unreadable_reports_nothing() {
     core.register().await;
     let mut link = core.reply(register_reply(1)).await;
     let attempts = host.dir.path().join("state/attempts");
-    std::fs::write(attempts.join("J-40.a1.json"), "not json").unwrap();
+    std::fs::write(attempts.join("J-640.a1.json"), "not json").unwrap();
     let cleanup = core_msg::Body::Cleanup(Cleanup {
         task_id: "T-40".into(),
         paths: vec![],
@@ -437,7 +441,7 @@ async fn a_cleanup_whose_ledger_is_unreadable_reports_nothing() {
     link.ack(1).await;
     assert_eq!(link.quiet_for(Duration::from_secs(1)).await, vec![]);
 
-    std::fs::remove_file(attempts.join("J-40.a1.json")).unwrap();
+    std::fs::remove_file(attempts.join("J-640.a1.json")).unwrap();
     link.send(2, cleanup).await;
     let Some(Body::CleanupDone(c)) = link.next().await.unwrap().body else {
         panic!("a CleanupDone")
@@ -499,7 +503,7 @@ async fn a_socket_path_that_is_taken_is_logged_and_the_link_still_runs() {
     let _daemon = Daemon(host.spawn_daemon(1));
     core.register().await;
     let mut link = core.reply(register_reply(1)).await;
-    link.send(1, grant("J-1", "tok-1")).await;
+    link.send(1, grant("J-601", "tok-1")).await;
     link.ack(1).await;
 
     let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
