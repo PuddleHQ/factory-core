@@ -10,7 +10,7 @@ use fc_domain::state::{BranchRun, State};
 use fc_domain::{Actor, EventBody, RepoName};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};
 use fc_store::NewEvent;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -26,14 +26,24 @@ pub struct Cadence {
 pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
     let mut watch = writer.watch();
     let mut due: HashMap<RepoName, Instant> = HashMap::new();
+    // Repos whose last poll found nothing landing. The first landing of
+    // such a repo is polled at once, not when its slow wait ends.
+    let mut idle: HashSet<RepoName> = HashSet::new();
     loop {
         let state = watch.borrow_and_update().clone();
         for repo in state.repos.keys() {
-            if due.get(repo).is_some_and(|at| Instant::now() < *at) {
+            let waiting = due.get(repo).is_some_and(|at| Instant::now() < *at);
+            let woken = idle.contains(repo) && landing_active(&state, repo);
+            if waiting && !woken {
                 continue;
             }
             let wait = poll(&*gh, &writer, &state, repo, &cadence).await;
             due.insert(repo.clone(), Instant::now() + wait);
+            if landing_active(&writer.state(), repo) {
+                idle.remove(repo);
+            } else {
+                idle.insert(repo.clone());
+            }
         }
         let wake = due
             .values()
@@ -41,7 +51,8 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
             .copied()
             .unwrap_or_else(|| Instant::now() + cadence.slow);
         tokio::select! {
-            // A new repo is polled at once; other changes wait for the cadence.
+            // A new repo and a repo's first landing are polled at once;
+            // other changes wait for the cadence.
             changed = watch.changed() => if changed.is_err() { return },
             _ = tokio::time::sleep_until(wake) => {}
         }

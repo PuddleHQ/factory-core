@@ -73,7 +73,10 @@ async fn enrol(h: &mut Harness) -> StubDaemon {
 /// Runs one task to `done` and its cleanup, restarting the core whenever it
 /// dies. With `kill_at`, the first core process is armed to die there.
 async fn task_to_done(kill_at: Option<&str>) -> (Harness, StubDaemon) {
-    let mut h = Harness::new().await;
+    task_to_done_on(Harness::new().await, kill_at).await
+}
+
+async fn task_to_done_on(mut h: Harness, kill_at: Option<&str>) -> (Harness, StubDaemon) {
     h.start(kill_at).await;
     let daemon = enrol(&mut h).await;
     if let Err(lost) = h.cli(TASK_ADD).await {
@@ -313,6 +316,15 @@ async fn a_worker_is_assigned_the_tools_and_the_result_schema_of_flow_5() {
     );
     assert_eq!(fullest.brief_final.decisions.len(), 1);
     assert_eq!(fullest.brief_final.dead_ends.len(), 1);
+}
+
+/// The repo's idle cadence is far longer than the test's deadline, and its
+/// last idle poll was at enrolment: the PR is still observed as it lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pr_opened_between_two_idle_polls_is_observed_at_once() {
+    let h = Harness::with_slow_poll(600_000).await;
+    let (h, daemon) = task_to_done_on(h, None).await;
+    assert_converged(h, daemon, None, 1).await;
 }
 
 fn job_seq(events: &[fc_domain::Event]) -> u64 {

@@ -35,6 +35,16 @@ impl Harness {
 
     /// A harness whose core config ends with `extra`.
     pub async fn with_config(extra: &str) -> Harness {
+        Harness::build(100, extra).await
+    }
+
+    /// A harness whose core polls a repo with nothing landing every
+    /// `poll_slow_ms`.
+    pub async fn with_slow_poll(poll_slow_ms: u64) -> Harness {
+        Harness::build(poll_slow_ms, "").await
+    }
+
+    async fn build(poll_slow_ms: u64, extra: &str) -> Harness {
         let db = fc_testkit::test_db().await;
         let dir = tempfile::tempdir().unwrap();
         let fake = FileFake::open(dir.path().join("github.json"));
@@ -47,7 +57,7 @@ impl Harness {
 database_url = "{url}"
 tls_dir = "{dir}/tls"
 poll_fast_ms = 100
-poll_slow_ms = 100
+poll_slow_ms = {poll_slow_ms}
 required_checks = ["ci"]
 
 [github]
