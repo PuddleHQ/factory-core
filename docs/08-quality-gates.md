@@ -173,7 +173,9 @@ keyed so they cannot drift, and fail when stale.
   `file<TAB>line text<TAB>reason`, or `*` in place of the text for a whole
   file. A row keyed by text survives edits above the line. A row that matches
   no uncovered line any more fails the gate, so the list shrinks as tests
-  grow.
+  grow. A row whose reason starts with `racy: ` is never stale: it names a
+  line that runs or not by a race at process exit, so the same commit can
+  cover it in one run and not in the next.
 - **Mutants.** `.cargo/mutants.toml` `exclude_re` holds one regex per line,
   each under a comment that argues why no test can tell the mutant from the
   original. A regex keyed to a line number, or one that matches no mutant,

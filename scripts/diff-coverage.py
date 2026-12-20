@@ -13,7 +13,9 @@ An uncovered line passes only when the exclusions file names it: one row per lin
 `file<TAB>trimmed line text<TAB>reason`, or `file<TAB>*<TAB>reason` for a whole file. A row is
 keyed by text, not by line number, so it survives edits above it. A row that matches no uncovered
 line of the report any more is stale and fails, so the list shrinks as tests grow
-(scripts/reasons.py checks each row's reason and the cap).
+(scripts/reasons.py checks each row's reason and the cap). The one exception is a row whose reason
+starts with `racy: `: a line that runs or not depending on a race at process exit, so a run may
+cover it; such a row is never stale.
 """
 import os
 import re
@@ -63,7 +65,8 @@ def load_exclusions(path):
                 line = line.rstrip("\n")
                 if line.strip() and not line.startswith("#"):
                     cols = line.split("\t")
-                    rows.append((ln, cols[0], cols[1].strip() if len(cols) > 1 else ""))
+                    reason = cols[2].strip() if len(cols) > 2 else ""
+                    rows.append((ln, cols[0], cols[1].strip() if len(cols) > 1 else "", reason.startswith("racy: ")))
     return rows
 
 
@@ -99,7 +102,7 @@ def check(base, lcov_path, exclusions_path, root="."):
             measured += 1
             if counts[n] == 0 and not excluded(path, n):
                 uncovered.append(f"{path}:{n}: {text(path, n)}")
-    stale = [f"{exclusions_path}:{ln}: {p}\t{t}" for ln, p, t in rows if ln not in used]
+    stale = [f"{exclusions_path}:{ln}: {p}\t{t}" for ln, p, t, racy in rows if ln not in used and not racy]
     return uncovered, stale, total, measured
 
 
@@ -142,6 +145,10 @@ def self_test():
         uncovered, stale, _, _ = check(base, lcov, exc, root)
         if len(stale) != 1 or "covered();" not in stale[0]:
             failures.append(f"a row for a covered line was not stale: {stale}")
+        open(exc, "w").write("src/a.rs\tglue();\tthe binary's main glue\nsrc/a.rs\tcovered();\tracy: runs at exit\n")
+        uncovered, stale, _, _ = check(base, lcov, exc, root)
+        if uncovered != ["src/a.rs:5: missed();"] or stale:
+            failures.append(f"a racy row for a covered line was stale: {stale}")
         open(exc, "w").write("src/a.rs\t*\tall of it\n")
         uncovered, stale, _, _ = check(base, lcov, exc, root)
         if uncovered or stale:
