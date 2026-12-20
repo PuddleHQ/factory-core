@@ -174,15 +174,36 @@ async fn open(client: &mut HostLinkClient<Channel>, token: &str, epoch: u64) -> 
     Session { out, inbound }
 }
 
+/// Enrols one more host and links a session of it.
+async fn other_host(h: &Harness, client: &mut HostLinkClient<Channel>, name: &str) -> Session {
+    let out = h
+        .cli(&["host", "add", name, "--tags", "linux"])
+        .await
+        .unwrap();
+    let token = out
+        .lines()
+        .find_map(|l| l.strip_prefix("token (shown once): "))
+        .expect("host add prints the token");
+    let request = pb::RegisterRequest {
+        host_id: name.into(),
+        ..register_request()
+    };
+    link(client, token, request).await.1
+}
+
 fn heartbeat() -> Body {
     Body::Heartbeat(pb::Heartbeat::default())
 }
 
 fn ack(seq: u64) -> pb::CoreMsg {
+    ack_as(BOOT, seq)
+}
+
+fn ack_as(boot_id: &str, seq: u64) -> pb::CoreMsg {
     pb::CoreMsg {
         cmd_seq: 0,
         body: Some(Cmd::Ack(pb::Ack {
-            boot_id: BOOT.into(),
+            boot_id: boot_id.into(),
             seq,
         })),
     }
@@ -509,10 +530,15 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
     let github = std::fs::read(h.fake.path()).unwrap();
     std::fs::write(h.fake.path(), "not json").unwrap();
     let mut session = open(&mut client, &token, first.session_epoch).await;
+    session.send_as("boot-0", 1, Some(heartbeat())).await;
     let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
-        panic!("the session opens with the Assign")
+        panic!("the session opens with the Assign, before it reads anything")
     };
     std::fs::write(h.fake.path(), &github).unwrap();
+    // The state changes with each heartbeat; the Assign is not sent again.
+    assert_eq!(session.take(1).await, [ack_as("boot-0", 1)]);
+    session.send_as("boot-0", 2, Some(heartbeat())).await;
+    assert_eq!(session.take(1).await, [ack_as("boot-0", 2)]);
     let worktree = assign.worktree.clone().unwrap();
     assert_eq!(
         (
@@ -589,6 +615,10 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
         session.take(2).await,
         sorted(vec![ack(4), cmd(3, kill(job, "usage-limit"))])
     );
+    // Another host's session is not sent this host's Kill.
+    let mut other = other_host(&h, &mut client, "work-2").await;
+    other.send(1, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(1)]);
     // An Accept for an attempt this host does not hold is answered Kill.
     session
         .send(
@@ -735,4 +765,26 @@ async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
             ("J-73/1".to_owned(), REPO.to_owned()),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_not_sent_the_cleanup_of_another_host() {
+    let (mut h, token) = enrolled(&[]).await;
+    let daemon =
+        daemon::StubDaemon::spawn(h.endpoint(), h.ca(), HOST, &token, h.fake.path().into());
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "result.received").await;
+    // The host that ran the task goes away, so its cleanup stays owed.
+    drop(daemon);
+    wait_for_event(&h, "cleanup.requested").await;
+    assert!(
+        !types(&h.events().await).contains(&"cleanup.done"),
+        "the cleanup is still owed"
+    );
+
+    let mut client = client(&h).await;
+    let mut other = other_host(&h, &mut client, "work-2").await;
+    other.send(1, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(1)]);
+    assert!(!h.exited(), "the core runs on");
 }
