@@ -13,6 +13,11 @@
 //! calls the tool and appends the tool's text to `log`). Like `claude -p`,
 //! after it emits a `result` it waits for stdin to close before exiting 0.
 //! Run with `--resume <session>`, it plays `resume_steps` of the saved script.
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
 
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
@@ -55,7 +60,7 @@ fn main() {
     }
     let mut out = std::io::stdout().lock();
     let mut emitted_result = false;
-    let mut emit = |line: &str, out: &mut std::io::StdoutLock| {
+    let mut emit = |line: &str, out: &mut std::io::StdoutLock<'_>| {
         if serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "result") {
             emitted_result = true;
         }
@@ -112,12 +117,13 @@ fn main() {
                 std::thread::sleep(Duration::from_secs(3600));
             }
         } else if let Some(code) = step["exit"].as_i64() {
-            std::process::exit(code as i32);
+            std::process::exit(i32::try_from(code).expect("an i32 exit code"));
         }
     }
     if emitted_result {
         let mut rest = Vec::new();
-        let _ = stdin.read_to_end(&mut rest);
+        // Only the close matters, not what arrives or how the read ends.
+        stdin.read_to_end(&mut rest).ok();
     }
 }
 
@@ -161,8 +167,9 @@ fn mcp_call(config: &std::path::Path, call: &Value) -> String {
         "params": {"name": call["tool"], "arguments": call["arguments"]}}),
     );
     drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    // The server may have exited already; either way it is gone after wait.
+    child.kill().ok();
+    child.wait().ok();
     reply["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("no text")
