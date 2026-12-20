@@ -247,15 +247,15 @@ async fn a_session_that_keeps_dying_is_restarted_with_a_doubling_capped_backoff(
     );
 }
 
-/// Answers each prompt line two seconds late: after the half interval the
-/// probe waits for a refresh.
+/// Answers each prompt line 2.5 s late, after the 1 s (half the 2 s
+/// interval) the probe waits for a refresh.
 const SLOW: &str = r#"#!/bin/bash
 dir=$(dirname "$2"); n=0
 echo "slow claude ready"
 while IFS= read -r line; do
   case "$line" in
     /clear) ;;
-    *) n=$((n+1)); sleep 2
+    *) n=$((n+1)); sleep 2.5
        printf '{"cost":{"total_api_duration_ms":%d},"rate_limits":{"five_hour":{"used_percentage":5,"resets_at":1797790800},"seven_day":{"used_percentage":6,"resets_at":1797955200}}}' $((n*100)) | "$dir/statusline.sh" >/dev/null ;;
   esac
 done
