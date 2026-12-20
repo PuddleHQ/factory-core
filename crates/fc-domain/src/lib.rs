@@ -3,7 +3,7 @@
 //!
 //! No IO, no async, no clock and no randomness live here. Every input is an
 //! event before anything reads it; [`State::apply`] folds events into the
-//! state and [`decide`] returns the decisions for the state as it stands.
+//! state and [`decide()`] returns the decisions for the state as it stands.
 //! Effects happen outside: a decision that is an intent shows up in
 //! [`State::outbox`], and its outcome comes back as a new input.
 //!

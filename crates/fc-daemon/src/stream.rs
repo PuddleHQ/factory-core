@@ -226,7 +226,7 @@ pub enum Verdict {
     Valid {
         payload: Value,
     },
-    /// §7.4: resume once with "submit your result: <errors>".
+    /// §7.4: resume once with `submit your result: <errors>`.
     Resume {
         errors: Vec<String>,
         context_tokens: u64,

@@ -3,7 +3,7 @@
 syntax = "proto3";
 package factory.operator.v1;
 
-// Auth on every RPC: gRPC metadata "authorization: Bearer <operator token>".
+// Auth on every RPC: gRPC metadata `authorization: Bearer <operator token>`.
 // The token decides the recorded event's actor (user or driver).
 //
 // Every command carries an idempotency key and is recorded as an event before

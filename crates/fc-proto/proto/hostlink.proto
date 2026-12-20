@@ -10,7 +10,7 @@ package factory.hostlink.v1;
 
 import "google/protobuf/timestamp.proto";
 
-// Auth on both RPCs: gRPC metadata "authorization: Bearer <host token>".
+// Auth on both RPCs: gRPC metadata `authorization: Bearer <host token>`.
 // The core stores only the token's hash (J57).
 service HostLink {
   // Unary. Must succeed before Link; returns the session epoch.
@@ -225,7 +225,7 @@ message KeptPath { string path = 1; string reason = 2; }
 
 message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
                  uint64 token_ceiling = 3; uint64 result_resume_max_tokens = 4; }
-// task_id names the worktree directory <root>/<task_id>/a<attempt> (§3.10).
+// task_id names the worktree directory `<root>/<task_id>/a<attempt>` (§3.10).
 message Worktree { string repo = 1; string base_sha = 2; string branch = 3;
                    string start_from_sha = 4; string task_id = 5; }
 message ToolProfile { repeated string tools = 1; repeated string allow = 2;

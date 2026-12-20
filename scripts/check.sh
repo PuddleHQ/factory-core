@@ -24,11 +24,11 @@ cd "$(dirname "$0")/.."
 root=$PWD
 self=$root/scripts/check.sh
 
-all_gates=(selftest fmt reasons links shellcheck secrets deny)
+all_gates=(selftest fmt reasons links shellcheck secrets deny rustdoc)
 fast_gates=(selftest fmt reasons links shellcheck)
 # The CI `checks` job runs every gate but mutants, which runs in shard jobs
 # beside it (.github/workflows/ci.yml); `gates` requires both.
-ci_gates=(selftest fmt reasons links shellcheck secrets deny)
+ci_gates=(selftest fmt reasons links shellcheck secrets deny rustdoc)
 
 # Coverage floors (percent). The ratchet baseline is scripts/coverage-baseline.json.
 cov_floor_lines=90
