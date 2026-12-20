@@ -174,8 +174,13 @@ async fn open(client: &mut HostLinkClient<Channel>, token: &str, epoch: u64) -> 
     Session { out, inbound }
 }
 
-/// Enrols one more host and links a session of it.
-async fn other_host(h: &Harness, client: &mut HostLinkClient<Channel>, name: &str) -> Session {
+/// Enrols one more host and links a session of it; also returns the
+/// host's token and the session's epoch.
+async fn other_host_linked(
+    h: &Harness,
+    client: &mut HostLinkClient<Channel>,
+    name: &str,
+) -> (Session, String, u64) {
     let out = h
         .cli(&["host", "add", name, "--tags", "linux"])
         .await
@@ -188,7 +193,12 @@ async fn other_host(h: &Harness, client: &mut HostLinkClient<Channel>, name: &st
         host_id: name.into(),
         ..register_request()
     };
-    link(client, token, request).await.1
+    let (reply, session) = link(client, token, request).await;
+    (session, token.to_owned(), reply.session_epoch)
+}
+
+async fn other_host(h: &Harness, client: &mut HostLinkClient<Channel>, name: &str) -> Session {
+    other_host_linked(h, client, name).await.0
 }
 
 fn heartbeat() -> Body {
@@ -524,6 +534,10 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
         .into_inner();
     h.cli(TASK_ADD).await.unwrap();
     wait_for_event(&h, "token.minted").await;
+    // Another host's session is not sent this host's Assign.
+    let (mut other, other_token, other_epoch) = other_host_linked(&h, &mut client, "work-2").await;
+    other.send(1, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(1)]);
 
     // GitHub cannot be read when the session opens: the Assign goes without
     // a token and without a base.
@@ -615,10 +629,10 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
         session.take(2).await,
         sorted(vec![ack(4), cmd(3, kill(job, "usage-limit"))])
     );
-    // Another host's session is not sent this host's Kill.
-    let mut other = other_host(&h, &mut client, "work-2").await;
-    other.send(1, Some(heartbeat())).await;
-    assert_eq!(other.take(1).await, [ack(1)]);
+    // Nor, in a new session, this host's Kill or its refreshed token.
+    let mut other = open(&mut client, &other_token, other_epoch).await;
+    other.send(2, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(2)]);
     // An Accept for an attempt this host does not hold is answered Kill.
     session
         .send(
