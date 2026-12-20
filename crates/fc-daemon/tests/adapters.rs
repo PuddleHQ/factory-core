@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use fc_daemon::cred::Creds;
 use fc_daemon::ledger::AttemptKey;
-use fc_daemon::runtime::{claude_args, parse_version};
+use fc_daemon::runtime::{ancestor_memory_excludes, claude_args, parse_version};
 use fc_daemon::spool::{Outbox, Spool};
 use fc_proto::hostlink::v1::{
     Assign, Limits, TokenGrant, TokenRequest, ToolProfile, daemon_msg::Body,
@@ -28,15 +28,21 @@ fn the_claude_argv_follows_flow_5_section_4_1() {
         ..Assign::default()
     };
     let dir = std::path::Path::new("/s/runs/J-1.a1");
-    let run = claude_args(&assign, dir, None);
+    let worktree = std::path::Path::new("/w/T-1/a1");
+    let run = claude_args(&assign, dir, worktree, None);
     assert_eq!(
         run.join(" "),
         "-p --input-format stream-json --output-format stream-json --verbose --model claude-haiku-5-5 \
          --json-schema {\"type\":\"object\"} --max-turns 150 --setting-sources project,local \
+         --settings {\"claudeMdExcludes\":[\
+         \"/w/T-1/CLAUDE.md\",\"/w/T-1/CLAUDE.local.md\",\"/w/T-1/.claude/CLAUDE.md\",\
+         \"/w/T-1/.claude/rules/**\",\"/w/T-1/AGENTS.md\",\"/w/T-1/.claude/AGENTS.md\",\
+         \"/w/CLAUDE.md\",\"/w/CLAUDE.local.md\",\"/w/.claude/CLAUDE.md\",\
+         \"/w/.claude/rules/**\",\"/w/AGENTS.md\",\"/w/.claude/AGENTS.md\"]} \
          --mcp-config /s/runs/J-1.a1/mcp.json --strict-mcp-config --permission-mode dontAsk --tools Read,Bash \
          --allowedTools Read,mcp__factory__brief_update --disallowedTools WebFetch,Bash(gh *)"
     );
-    let resume = claude_args(&assign, dir, Some("sess-1"));
+    let resume = claude_args(&assign, dir, worktree, Some("sess-1"));
     assert_eq!(resume[10..12], ["--max-turns".to_owned(), "3".to_owned()]);
     assert_eq!(
         resume[resume.len() - 2..],
@@ -45,8 +51,34 @@ fn the_claude_argv_follows_flow_5_section_4_1() {
 }
 
 #[test]
+fn a_worktree_under_home_excludes_the_home_claude_md_and_nothing_inside_the_worktree() {
+    let excludes = ancestor_memory_excludes(std::path::Path::new("/home/op/work/T-1/a1"));
+
+    assert!(excludes.contains(&"/home/op/.claude/CLAUDE.md".to_owned()));
+    assert!(excludes.contains(&"/home/op/CLAUDE.md".to_owned()));
+    assert!(excludes.contains(&"/home/CLAUDE.md".to_owned()));
+    assert_eq!(excludes.len(), 4 * 6, "four ancestors below the root");
+    assert!(
+        excludes
+            .iter()
+            .all(|e| !e.starts_with("/home/op/work/T-1/a1/")),
+        "the repo's own CLAUDE.md still loads: {excludes:?}"
+    );
+    assert!(
+        excludes
+            .iter()
+            .all(|e| !e.starts_with("/CLAUDE") && !e.starts_with("/.claude"))
+    );
+}
+
+#[test]
 fn no_tools_is_an_empty_tools_flag() {
-    let args = claude_args(&Assign::default(), std::path::Path::new("/d"), None);
+    let args = claude_args(
+        &Assign::default(),
+        std::path::Path::new("/d"),
+        std::path::Path::new("/w"),
+        None,
+    );
     assert_eq!(
         args[args.len() - 2..],
         ["--tools".to_owned(), String::new()]

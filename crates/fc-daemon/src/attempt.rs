@@ -381,7 +381,9 @@ impl Run<'_> {
             .create(true)
             .append(true)
             .open(self.dir.join("stderr.log"))?;
-        let mut cmd = self.rt.command(self.assign, self.dir, resume);
+        let mut cmd = self
+            .rt
+            .command(self.assign, self.dir, &self.placed.worktree, resume);
         cmd.current_dir(&self.placed.worktree)
             .process_group(0)
             .env_clear()

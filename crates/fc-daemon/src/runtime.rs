@@ -18,10 +18,16 @@ pub const RESUME_MAX_TURNS: u32 = 3;
 
 pub trait Runtime: Send + Sync {
     fn info(&self) -> &RuntimeInfo;
-    /// The process for `assign`, or for its bounded result resume when
-    /// `resume_session` is set. The caller sets cwd, env and stdio.
-    fn command(&self, assign: &Assign, attempt_dir: &Path, resume_session: Option<&str>)
-    -> Command;
+    /// The process for `assign` in `worktree`, or for its bounded result
+    /// resume when `resume_session` is set. The caller sets cwd, env and
+    /// stdio.
+    fn command(
+        &self,
+        assign: &Assign,
+        attempt_dir: &Path,
+        worktree: &Path,
+        resume_session: Option<&str>,
+    ) -> Command;
     /// Extra environment for the runtime, on top of the allowlist.
     fn env(&self) -> &[(&'static str, &'static str)] {
         &[]
@@ -74,12 +80,38 @@ impl ClaudeCli {
     }
 }
 
+/// The instruction files `claude` would load from the directories above
+/// `dir`, as `claudeMdExcludes` globs. `claude` reads `CLAUDE.md`,
+/// `CLAUDE.local.md`, `.claude/CLAUDE.md`, `.claude/rules/` and `AGENTS.md`
+/// of every ancestor but the root, whatever `--setting-sources` says, so a
+/// worktree under the daemon user's home would read that user's
+/// `~/.claude/CLAUDE.md` as a project file (J110).
+pub fn ancestor_memory_excludes(dir: &Path) -> Vec<String> {
+    const FILES: [&str; 6] = [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        ".claude/CLAUDE.md",
+        ".claude/rules/**",
+        "AGENTS.md",
+        ".claude/AGENTS.md",
+    ];
+    dir.ancestors()
+        .skip(1)
+        .filter(|a| a.parent().is_some())
+        .flat_map(|a| FILES.map(|f| a.join(f).display().to_string()))
+        .collect()
+}
+
 /// The `claude -p` argv of flow 5 §4.1, as corrected by the 2026-12-20 checks.
 pub fn claude_args(
     assign: &Assign,
     attempt_dir: &Path,
+    worktree: &Path,
     resume_session: Option<&str>,
 ) -> Vec<String> {
+    let settings = serde_json::json!({
+        "claudeMdExcludes": ancestor_memory_excludes(worktree),
+    });
     let limits = assign.limits.unwrap_or_default();
     let tools = assign.tools.clone().unwrap_or_default();
     let max_turns = match resume_session {
@@ -101,6 +133,8 @@ pub fn claude_args(
         &max_turns.to_string(),
         "--setting-sources",
         "project,local",
+        "--settings",
+        &settings.to_string(),
         "--mcp-config",
         &attempt_dir.join("mcp.json").to_string_lossy(),
         "--strict-mcp-config",
@@ -132,10 +166,11 @@ impl Runtime for ClaudeCli {
         &self,
         assign: &Assign,
         attempt_dir: &Path,
+        worktree: &Path,
         resume_session: Option<&str>,
     ) -> Command {
         let mut c = Command::new(&self.bin);
-        c.args(claude_args(assign, attempt_dir, resume_session));
+        c.args(claude_args(assign, attempt_dir, worktree, resume_session));
         c
     }
     fn env(&self) -> &[(&'static str, &'static str)] {
@@ -174,6 +209,7 @@ impl Runtime for Fake {
         &self,
         _assign: &Assign,
         attempt_dir: &Path,
+        _worktree: &Path,
         resume_session: Option<&str>,
     ) -> Command {
         let mut c = Command::new(&self.bin);

@@ -192,7 +192,8 @@ impl Probe {
         )?;
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         let settings = serde_json::json!({
-            "statusLine": {"type": "command", "command": script, "refreshInterval": 60}
+            "statusLine": {"type": "command", "command": script, "refreshInterval": 60},
+            "claudeMdExcludes": crate::runtime::ancestor_memory_excludes(&self.dir),
         });
         std::fs::write(self.dir.join("settings.json"), settings.to_string())
     }

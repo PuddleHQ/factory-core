@@ -91,7 +91,8 @@ decision, compare with the recorded ones byte for byte.
 - `claude-cli` adapter: per flow 5 §4.1 **as corrected by the 2026-12-20
   checks** (STATUS): stdin message carries `parent_tool_use_id: null`; stdin
   is closed after the `result`; `--tools` sets the built-in tool set;
-  `--setting-sources project,local`; the resolved binary path is exec'd; a
+  `--setting-sources project,local`; `claudeMdExcludes` for the instruction
+  files above the worktree (J110); the resolved binary path is exec'd; a
   missing `structured_output` is no valid result whatever the subtype;
   `rate_limit_event` windows become a `UsageSample` (source `job-stream`);
   `system/api_retry` `usage_limit` becomes a `LimitError`.

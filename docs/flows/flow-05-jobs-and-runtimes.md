@@ -759,6 +759,7 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   --json-schema "$RESULT_SCHEMA_JSON" \ # typed result in structured_output
   --max-turns "$TURN_CEILING" \         # 150, the hard ceiling (§8)
   --setting-sources project,local \     # no user hooks, plugins or skills
+  --settings '{"claudeMdExcludes":[…]}' \ # no instruction files above the worktree
   --mcp-config "$ATTEMPT_DIR/mcp.json" --strict-mcp-config \
   --permission-mode dontAsk \           # anything not pre-approved is denied
   --tools "$PROFILE_TOOLS" \            # the built-in tools that exist at all
@@ -777,6 +778,20 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   subscription login. `--bare` would leave them out too, but it refuses the
   subscription login and needs an API key (verified, docs, 2026-12-20). The
   target repo's own project settings still apply.
+- **Instruction files above the worktree.** `claude` loads `CLAUDE.md`,
+  `CLAUDE.local.md`, `.claude/CLAUDE.md`, `.claude/rules/` and `AGENTS.md`
+  from the working directory and every directory above it but the root, and
+  `--setting-sources` does not stop that (verified: Claude Code docs,
+  "How CLAUDE.md files load", 2026-12-20; the live run of 2026-12-20, where
+  the probe under `$HOME` asked to approve the external imports of
+  `~/.claude/CLAUDE.md`, a dialog the docs show only for a project-level
+  file). The daemon passes `--settings` with `claudeMdExcludes`, the
+  documented setting that skips files by absolute glob, naming those files in
+  each ancestor of the worktree; the usage probe's `settings.json` does the
+  same for its folder. The repo's own files, in the worktree, still load
+  (**judgment**, J110). `--bare` and `--safe-mode` were rejected: the first
+  refuses the subscription login, the second drops the repo's own
+  `CLAUDE.md` too.
 - **Stdin.** Each message the daemon writes is one stream-json line,
   `{"type":"user","message":{"role":"user","content":"…"},"parent_tool_use_id":null}`
   (verified, docs, 2026-12-20: the SDK user message carries
