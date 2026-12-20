@@ -778,19 +778,19 @@ mod tests {
             let limited = gh.rate_limited(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "");
             let after = now();
 
-            let Some(GitHubError::RateLimited {
-                status: 429,
-                retry_after_s: None,
-                until,
-            }) = limited
-            else {
-                panic!("a 429 is a rate limit, got {limited:?}")
-            };
+            let until = gh.budget().until.unwrap();
+            assert_eq!(
+                limited,
+                Some(GitHubError::RateLimited {
+                    status: 429,
+                    retry_after_s: None,
+                    until,
+                })
+            );
             assert!(
                 before + Span::secs(secs) <= until && until <= after + Span::secs(secs),
                 "{secs} s: {before:?} <= {until:?} - {secs} s <= {after:?}"
             );
-            assert_eq!(gh.budget().until, Some(until));
         }
     }
 }
