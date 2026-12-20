@@ -1,7 +1,8 @@
 # STATUS
 
 **Current phase: build step 1, the walking skeleton** (code gate passed
-2026-12-20; the code contract is `ARCHITECTURE.md`). **Code gate (round 12, 2026-12-19):** each build
+2026-12-20; the code contract is `ARCHITECTURE.md`; first live run
+2026-12-20, `docs/skeleton-run-2026-12-20.md`). **Code gate (round 12, 2026-12-19):** each build
 step starts once the flows it needs are drawn and reviewed. This replaces the
 12-13 rule that every flow had to be drawn first. **All known gaps G1–G37 were
 closed on 2026-12-19** (gap closing, batches 1–7; applied to `docs/` the same
@@ -965,18 +966,40 @@ above and in that file's history.
   J95–J99 and J100–J105 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
   proposed under decision B.
 - **Skeleton setup verifications** (the checklist in `docs/04-strategy.md`
-  "Skeleton specification", J92). Done 2026-12-20: item 1 (org and public
-  repo: `PuddleHQ/factory-core`, integration branch `master`), item 7 (the
-  usage probe, except whether an idle refresh sees usage spent elsewhere),
-  item 8 (the stream-json mid-run input), and item 6 for the user's account
-  (Claude Code 2.1.353, subscription login). Still to do: merge-queue
-  eligibility and the `merge_group` trigger; the GitHub App, and that the
-  core token's permissions suffice for arming and the fallback merge (J95;
-  the skeleton runs in the `dev` credential mode until then, J105); the
-  Postgres snapshot check (J64); the TLS route; the 1 h token expiry with
-  refresh before each push and whenever under 10 min remain (App mode only);
-  the deliberate usage-limit hit (G33, confirming the `system/api_retry`
-  `usage_limit` shape).
+  "Skeleton specification", J92). Results, with the live run of 2026-12-20
+  recorded in `docs/skeleton-run-2026-12-20.md`:
+  - **Item 1, done 2026-12-20.** The org and the public repo:
+    `PuddleHQ/factory-core`, integration branch `master`.
+  - **Item 2, done 2026-12-20** (verified, live run). `core repo add` created
+    the ruleset `factory` (id 30055378) on `master` with the merge queue and
+    the required check `checks`, and turned on auto-merge and the deletion of
+    merged branches. `ci.yml` runs on `pull_request` and on `merge_group`.
+    Pull requests 2 and 3 merged through the queue. The fallback merge of J84
+    did not run.
+  - **Item 3, dev mode only, 2026-12-20.** No GitHub App exists. The live run
+    used the `dev` credential mode (J105) with the user's `gh` token (scopes
+    `repo` and `workflow`). That token sufficed to create the ruleset, set the
+    repo settings, open pull requests and enable auto-merge. Whether the
+    App's permissions suffice (J95) is still unverified.
+  - **Item 4, skipped for the local run, 2026-12-20.** The run's Postgres was
+    the bundled 19.0.0 with its data in `.local/live/pg`, without a snapshot
+    or a dump. The check (J64) waits for the user's server.
+  - **Item 5, local TLS only, 2026-12-20.** The daemon and the CLI reached the
+    core on `127.0.0.1:7443` over TLS with the development CA that the core
+    generates. No traefik route exists, and no gRPC health call ran from
+    another host.
+  - **Item 6, verified 2026-12-20** for the user's account. The daemon
+    reported `claude-cli` 2.1.353 as available, and three `claude -p`
+    attempts ran on the subscription login.
+  - **Item 7, verified 2026-12-20**, except whether an idle refresh sees usage
+    spent elsewhere. The live run adds one condition: the probe's directory
+    must be outside a git repository.
+  - **Item 8, verified 2026-12-20** (the stream-json mid-run input).
+  - **Item 9, not applicable in the dev mode, 2026-12-20.** The dev token has
+    no expiry (`token.minted {expires_at: null}`). The request for a fresh
+    token before a push ran twice. The 1 h expiry and the refresh when under
+    10 min remain are App mode only.
+  - **Item 10, not done.** The deliberate usage-limit hit (G33, J90).
 
 ## Pending work (the resume plan, in order)
 
@@ -990,9 +1013,14 @@ the usage probe and the final-review fixes (2026-12-20); the user's review of
 flows 1, 5 and 6, which passed the code gate, and applying its decisions
 (2026-12-20).
 
-1. **Build the walking skeleton** against `ARCHITECTURE.md` (in progress
-   2026-12-20, in the factory-core repo).
-2. **Skeleton setup** per the checklist (J92), recording each result here.
+1. **Build the walking skeleton** against `ARCHITECTURE.md`. The skeleton ran
+   live on 2026-12-20 (`docs/skeleton-run-2026-12-20.md`): two tasks landed
+   through the merge queue, one of them across a `kill -9` of the core, and
+   the replay check passed on the live database. Still open for step 1: the
+   GitHub App mode, the deliberate usage-limit hit, and the open items of the
+   run record. The code is on branch `skeleton`.
+2. **Skeleton setup** per the checklist (J92), recording each result under
+   "Open". Items 3, 4, 5, 9 and 10 are not done in full.
 3. **Draw flow 2** (decisions) with the user. It settles the redesign
    decision's shape (J23, J67) and whether a `held` decision can default.
 4. **Put J52 to the user** when the MWE is scoped.
@@ -1502,3 +1530,25 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
     Postgres for tests and local development), J105 (`dev` mode details),
     with a history section.
   - **Checks.** `python3 tools/check-links.py`: 1057 links, 0 broken.
+- **2026-12-20 — the first live run of the walking skeleton.** Record:
+  `docs/skeleton-run-2026-12-20.md`. A local instance (`tools/dev-live.sh`:
+  bundled Postgres, `factory-core` in the `dev` credential mode,
+  `factory-daemon` with `claude -p` on sonnet) ran against
+  `PuddleHQ/factory-core`.
+  - **Landed.** T-1 as pull request 2 (merge commit `425c1e4`) and T-2 as
+    pull request 3 (merge commit `f29b616`), both through the merge queue.
+  - **Fault run.** `kill -9` of the core 19 s after T-2's attempt started.
+    After the restart the attempt was killed and relaunched as `core-restart`,
+    not counted. One job, one process per attempt, one pull request, one
+    merge.
+  - **Replay.** `replay_check_store` passed on the live database, 542 events
+    over 5 boots.
+  - **Defects fixed** (7, each with its commit in the record): the worker's
+    empty tool profile, the loose result schema, the probe's repository trust
+    dialog, the twice-minted token that made `decide` loop, the core that
+    kept running without its writer, the slow first poll of a new pull
+    request, and the alternating branch runs.
+  - **Setup checklist.** Items 2 and 6 verified; items 3, 5 and 9 recorded
+    for the dev mode and local TLS; item 4 skipped; item 10 not done ("Open").
+  - **Not measured.** The GitHub App token and the deliberate usage-limit
+    hit.
