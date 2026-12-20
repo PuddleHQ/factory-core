@@ -85,3 +85,44 @@ fn map_strings(value: Value, map: fn(&str) -> Cow<'_, str>) -> Value {
         other @ (Value::Null | Value::Bool(_) | Value::Number(_)) => other,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn plain_text_is_stored_as_it_is() {
+        assert!(matches!(escape("plain"), Cow::Borrowed("plain")));
+        assert!(matches!(unescape("plain"), Cow::Borrowed("plain")));
+    }
+
+    #[test]
+    fn a_nul_and_the_escape_round_trip() {
+        let text = "a\0b\u{E000}c";
+
+        let stored = escape(text);
+
+        assert_eq!(stored, "a\u{E000}0b\u{E000}\u{E000}c");
+        assert_eq!(unescape(&stored), text);
+    }
+
+    #[test]
+    fn an_escape_that_escape_never_writes_is_kept_as_found() {
+        assert_eq!(unescape("a\u{E000}x"), "a\u{E000}x");
+        assert_eq!(unescape("a\u{E000}"), "a\u{E000}");
+    }
+
+    #[test]
+    fn every_string_of_a_json_value_is_escaped_keys_included() {
+        let value = json!({"k\0": ["v\0", 1, null, true, {"n": "\u{E000}"}]});
+
+        let stored = escape_json(value.clone());
+
+        assert_eq!(
+            stored,
+            json!({"k\u{E000}0": ["v\u{E000}0", 1, null, true, {"n": "\u{E000}\u{E000}"}]})
+        );
+        assert_eq!(unescape_json(stored), value);
+    }
+}
