@@ -196,9 +196,12 @@ async fn a_worktree_starts_from_the_remote_branch_else_the_start_sha_else_the_ba
     // The remote has the branch now: the next attempt starts from its head,
     // and the earlier attempt lets go of the branch.
     let pushed = rig.push("task/T-1", "one");
+    let stray = rig.dir.path().join("work/T-1/notes");
+    std::fs::create_dir(&stray).unwrap();
     let second = rig.place("T-1", 2, "").await;
     assert_eq!(second, placed(&rig, "T-1", 2, &pushed));
     assert_eq!(git(wt, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+    assert_eq!(std::fs::read_dir(&stray).unwrap().count(), 0);
     assert_eq!(
         git(&second.worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
         "task/T-1"

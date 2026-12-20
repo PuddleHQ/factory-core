@@ -115,7 +115,8 @@ fn main() {
             loop {
                 std::thread::sleep(Duration::from_secs(3600));
             }
-        } else if let Some(code) = step["exit"].as_i64() {
+        } else {
+            let code = step["exit"].as_i64().expect("a known step");
             std::process::exit(i32::try_from(code).expect("an i32 exit code"));
         }
     }
