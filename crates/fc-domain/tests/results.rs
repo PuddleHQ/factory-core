@@ -75,3 +75,37 @@ fn a_finish_without_a_branch_does_not_close_a_task_that_has_a_pr() {
     assert_eq!(sim.state.tasks[&TaskId(1)].pr_intent, None);
     assert_eq!(sim.task_state(1), TaskState::Running);
 }
+
+#[test]
+fn a_pr_closed_while_a_live_attempt_holds_the_task_only_unlinks_it() {
+    let (mut sim, at) = Sim::running();
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    let fix = sim.current(1);
+    sim.start(fix);
+    let mut closed = observation(HEAD, Some(Conclusion::Failure));
+    closed.state = PrState::Closed;
+
+    let decisions = sim.input(observed(closed));
+
+    let transitions: Vec<&EventBody> = decisions
+        .iter()
+        .filter(|d| matches!(d, EventBody::TaskStateChanged(_)))
+        .collect();
+    assert!(
+        decisions.contains(&EventBody::TaskPrUnlinked(TaskPrUnlinked {
+            task_id: TaskId(1),
+            repo: REPO.into(),
+            number: 7,
+            reason: UnlinkReason::ClosedUnmerged,
+        }))
+    );
+    assert_eq!(transitions, Vec::<&EventBody>::new());
+    assert_eq!(sim.attempt_state(fix), state::AttemptState::Running);
+    assert_eq!(sim.task_state(1), TaskState::Running);
+}
