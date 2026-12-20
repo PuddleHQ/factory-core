@@ -19,7 +19,7 @@ use fc_domain::model::{
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
-    GhRateLimited, HostEnrolled, HostRegistered, LanderArm, PrReadBack, RepoEnrolled,
+    GhRateLimited, HostEnrolled, HostRegistered, LanderArm, PrObserved, PrReadBack, RepoEnrolled,
     RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::Revoke;
@@ -51,6 +51,8 @@ struct Scripted {
     /// Calls whose next answer is lost after GitHub did the write.
     lost: Mutex<Vec<&'static str>>,
     calls: Mutex<Vec<(&'static str, Instant)>>,
+    /// Each observation's time and the PRs it was asked to track.
+    observed: Mutex<Vec<(Instant, Vec<u64>)>>,
 }
 
 impl Scripted {
@@ -64,6 +66,7 @@ impl Scripted {
             failures: Mutex::new(VecDeque::new()),
             lost: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
+            observed: Mutex::new(Vec::new()),
         })
     }
 
@@ -165,6 +168,10 @@ impl GitHub for Scripted {
         tracked: &[u64],
     ) -> fc_github::Result<RepoSnapshot> {
         self.enter("observe")?;
+        self.observed
+            .lock()
+            .unwrap()
+            .push((Instant::now(), tracked.to_vec()));
         self.fake.observe(repo, integration_branch, tracked).await
     }
 
@@ -179,8 +186,7 @@ impl GitHub for Scripted {
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
         self.enter("enable_auto_merge")?;
-        let enabled = self.fake.enable_auto_merge(pr, expected_head).await;
-        self.answer("enable_auto_merge", enabled)
+        self.fake.enable_auto_merge(pr, expected_head).await
     }
 
     async fn disable_auto_merge(&self, pr: &PrRef) -> fc_github::Result<()> {
@@ -377,15 +383,21 @@ const FAST: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(10);
 
 fn spawn_poller(gh: &Arc<Scripted>, writer: &Writer) {
+    spawn_poller_with(gh, writer, FAST, SLOW);
+}
+
+fn spawn_poller_with(gh: &Arc<Scripted>, writer: &Writer, fast: Duration, slow: Duration) {
     tokio::spawn(poller::run(
         gh.clone(),
         writer.clone(),
-        Cadence {
-            fast: FAST,
-            slow: SLOW,
-        },
+        Cadence { fast, slow },
     ));
 }
+
+/// The cadence of a landing on the real clock: the runner's idle wait would
+/// fire during every store round trip on a paused one.
+const LANDING_FAST: Duration = Duration::from_millis(100);
+const LANDING_SLOW: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn a_quiet_repo_is_polled_at_the_slow_cadence_and_records_each_poll() {
@@ -684,10 +696,14 @@ fn standard_tier() -> CoreConfig {
 
 /// Runs T-1 to a `finish` result whose brief verified `verified`, with the
 /// effect runner and the poller on `gh`, and waits until its PR is armed.
-async fn finish_and_arm(db: &TestDb, gh: &Arc<Scripted>, verified: serde_json::Value) -> Writer {
+async fn finish_and_arm(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    verified: serde_json::Value,
+) -> (Writer, tokio::task::JoinHandle<()>) {
     let writer = start_with(db, standard_tier()).await;
-    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
-    spawn_poller(gh, &writer);
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    spawn_poller_with(gh, &writer, LANDING_FAST, LANDING_SLOW);
     enrol(&writer).await;
     until(&writer, settings_applied).await;
     let at = dispatch_one(&writer).await;
@@ -754,13 +770,12 @@ async fn finish_and_arm(db: &TestDb, gh: &Arc<Scripted>, verified: serde_json::V
         }),
     )
     .await;
-    tokio::time::pause();
     let mut armed = Vec::new();
     while armed.is_empty() {
         writer.watch().changed().await.unwrap();
         armed = recorded(db, |b| matches!(b, EventBody::LanderArmed(_))).await;
     }
-    writer
+    (writer, runner)
 }
 
 fn pr() -> PrRef {
@@ -827,11 +842,10 @@ async fn a_finished_task_gets_its_pr_opened_with_the_verified_claims_and_armed()
 }
 
 #[tokio::test]
-async fn a_lost_answer_to_a_pr_write_is_read_back_and_not_written_again() {
+async fn a_lost_answer_to_the_pr_create_is_read_back_and_not_created_again() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     gh.lose("create_pr");
-    gh.lose("enable_auto_merge");
     finish_and_arm(&db, &gh, serde_json::json!([])).await;
     assert_eq!(the_pr(&gh).body, "Adds GET /health.\n\nTask: T-1\n");
     let pr_events = recorded(&db, |b| {
@@ -864,4 +878,87 @@ async fn a_lost_answer_to_a_pr_write_is_read_back_and_not_written_again() {
         ),
         (1, 1, 1)
     );
+}
+
+#[tokio::test]
+async fn a_landing_pr_is_tracked_and_polled_fast_until_it_merges() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish_and_arm(&db, &gh, serde_json::json!([])).await;
+    until(&writer, |state| {
+        matches!(
+            state.tasks[&TaskId(1)].state,
+            fc_domain::model::TaskState::Done { .. }
+        )
+    })
+    .await;
+    let merged_at = gh.observed.lock().unwrap().len();
+    until(&writer, |_| gh.observed.lock().unwrap().len() > merged_at).await;
+    let observed = gh.observed.lock().unwrap().clone();
+    let landing: Vec<usize> = (0..observed.len())
+        .filter(|i| observed[*i].1 == [1])
+        .collect();
+    let (first, last) = (landing[0], landing[landing.len() - 1]);
+    let gaps = |from: usize, to: usize| -> Vec<u128> {
+        observed[from..=to]
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).as_millis())
+            .collect()
+    };
+    assert!(
+        observed[..first].iter().all(|(_, t)| t.is_empty())
+            && observed[last + 1..].iter().all(|(_, t)| t.is_empty())
+            && last + 1 < observed.len(),
+        "the merged PR is tracked only while it lands: {observed:?}"
+    );
+    assert!(
+        gaps(first, last).iter().all(|ms| *ms < 2_500),
+        "fast while landing: {:?}",
+        gaps(first, last)
+    );
+    let after = gaps(last, last + 1);
+    assert!(after[0] >= 5_000, "slow once merged: {after:?}");
+    let seen = recorded(&db, |b| matches!(b, EventBody::GhPrObserved(_))).await;
+    let seen: Vec<&PrObserved> = seen
+        .iter()
+        .filter_map(|e| {
+            let EventBody::GhPrObserved(seen) = &e.body else {
+                return None;
+            };
+            Some(seen)
+        })
+        .collect();
+    assert!(seen.len() >= 2, "{seen:?}");
+    for pair in seen.windows(2) {
+        assert_ne!(
+            PrObserved {
+                observed_at: Timestamp(0),
+                ..pair[0].clone()
+            },
+            PrObserved {
+                observed_at: Timestamp(0),
+                ..pair[1].clone()
+            },
+            "only a change is recorded"
+        );
+    }
+    let now = now().0;
+    assert!(
+        seen.iter()
+            .all(|s| (now - 600_000..=now).contains(&s.observed_at.0)),
+        "stamped with the poll's time: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_poller_with_no_repo_waits() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    // On the paused clock this passes at once, but only while the poller
+    // waits rather than spins.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(gh.count("observe"), 0);
 }
