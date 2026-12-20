@@ -136,9 +136,17 @@ pub fn mcp_config(ctx: &Ctx, key: &AttemptKey) -> serde_json::Value {
     }}})
 }
 
+/// The value of the attempt's `FC_ATTEMPT`: its work root and its key. The
+/// work root names the daemon, so a daemon's sweep never reaches the
+/// processes of another daemon's attempt with the same key.
 #[must_use]
-pub fn marker(key: &AttemptKey) -> String {
-    format!("{}/a{}", key.job_id, key.attempt)
+pub fn marker(ctx: &Ctx, key: &AttemptKey) -> String {
+    format!(
+        "{}:{}/a{}",
+        ctx.cfg.work_root.display(),
+        key.job_id,
+        key.attempt
+    )
 }
 
 /// Drives an attempt whose `Assigned` record is already durable.
@@ -544,7 +552,7 @@ impl Run<'_> {
                     .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
             )
             .envs(self.rt.env())
-            .env(MARKER_VAR, marker(self.key))
+            .env(MARKER_VAR, marker(self.ctx, self.key))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr);
@@ -631,7 +639,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
             signal_group(pg, Signal::SIGKILL);
         }
     }
-    sweep_marked(&marker(&rec.key));
+    sweep_marked(&marker(ctx, &rec.key));
     let death = Body::Death(Death {
         job_id: rec.key.job_id.clone(),
         attempt: rec.key.attempt,

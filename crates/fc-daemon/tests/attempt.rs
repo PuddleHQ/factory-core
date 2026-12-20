@@ -854,6 +854,25 @@ async fn a_directive_goes_to_stdin_until_the_result_closes_it() {
     );
 }
 
+#[tokio::test]
+async fn a_runtime_carries_its_attempts_marker_and_only_the_allowed_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("env");
+    let script = format!(
+        "env > {}; echo {}",
+        seen.display(),
+        sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap())
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    rig.run(rig.assign("A16-1", "sh", &json!({}))).await;
+    let env = std::fs::read_to_string(&seen).unwrap();
+    let marker = format!("FC_ATTEMPT={}", attempt::marker(&rig.ctx, &key("A16-1")));
+    assert!(env.lines().any(|l| l == marker), "{env}");
+    // The test runner's own variables stay behind.
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    assert!(!env.contains("CARGO_PKG_NAME="), "{env}");
+}
+
 #[test]
 fn a_user_line_is_one_stream_json_user_message() {
     assert_eq!(
@@ -960,19 +979,18 @@ fn pid_of(child: &tokio::process::Child) -> i32 {
     i32::try_from(child.id().unwrap()).unwrap()
 }
 
-/// An orphan's job id, unique to this test process: the marker sweep of a
-/// test in another process must not kill its processes.
-fn orphan_job() -> String {
-    format!("O-{}", std::process::id())
+/// The marker `rig`'s daemon gives attempt 1 of `job`.
+fn marker_of(rig: &Rig, job: &str) -> String {
+    attempt::marker(&rig.ctx, &key(job))
 }
 
 #[tokio::test]
 async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
     let rig = Rig::new(vec![]);
-    let job = &orphan_job();
+    let job = "O1";
     let mut child = orphan(
         "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
-        &format!("{job}/a1"),
+        &marker_of(&rig, job),
         true,
     )
     .await;
@@ -1000,10 +1018,10 @@ async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
 #[tokio::test]
 async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
     let rig = Rig::new(vec![]);
-    let job = &orphan_job();
+    let job = "O2";
     let mut child = orphan(
         "trap '' TERM; echo ready; while :; do sleep 0.05; done",
-        &format!("{job}/a1"),
+        &marker_of(&rig, job),
         true,
     )
     .await;
@@ -1019,18 +1037,33 @@ async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
 }
 
 #[tokio::test]
-async fn the_marker_sweep_kills_the_attempts_processes_and_no_others() {
+async fn the_marker_sweep_kills_the_attempts_processes_and_not_another_attempts_or_daemons() {
     let rig = Rig::new(vec![]);
-    let job = &orphan_job();
+    let job = "O3";
     let mut marked = orphan(
         "echo ready; while :; do sleep 0.05; done",
-        &format!("{job}/a1"),
+        &marker_of(&rig, job),
         true,
     )
     .await;
-    let mut other = orphan(
+    // Attempt 11 of the same job, and attempt 1 of the same job under a
+    // second daemon.
+    let mut other_attempt = orphan(
         "echo ready; while :; do sleep 0.05; done",
-        &format!("{job}/a11"),
+        &attempt::marker(
+            &rig.ctx,
+            &AttemptKey {
+                job_id: job.into(),
+                attempt: 11,
+            },
+        ),
+        false,
+    )
+    .await;
+    let other_rig = Rig::new(vec![]);
+    let mut other_daemon = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &marker_of(&other_rig, job),
         false,
     )
     .await;
@@ -1047,9 +1080,12 @@ async fn the_marker_sweep_kills_the_attempts_processes_and_no_others() {
         .expect("the marked process is gone");
     assert_eq!(swept.unwrap().signal(), Some(9));
     assert_eq!(
-        other.try_wait().unwrap(),
-        None,
-        "another attempt's process lives"
+        (
+            other_attempt.try_wait().unwrap(),
+            other_daemon.try_wait().unwrap()
+        ),
+        (None, None),
+        "the other attempt's and the other daemon's processes live"
     );
     assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
 }
@@ -1057,8 +1093,8 @@ async fn the_marker_sweep_kills_the_attempts_processes_and_no_others() {
 #[tokio::test]
 async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
     let rig = Rig::new(vec![]);
-    let job = &orphan_job();
-    let mut gone = orphan("echo ready", &format!("{job}/a1"), true).await;
+    let job = "O4";
+    let mut gone = orphan("echo ready", &marker_of(&rig, job), true).await;
     let pgid = pid_of(&gone);
     gone.wait().await.unwrap();
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pgid));
@@ -1072,7 +1108,10 @@ async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
 fn an_attempts_marker_and_mcp_config_name_it() {
     let rig = Rig::new(vec![]);
     let k = key("J-1");
-    assert_eq!(attempt::marker(&k), "J-1/a1");
+    assert_eq!(
+        attempt::marker(&rig.ctx, &k),
+        format!("{}:J-1/a1", rig.dir.path().join("work").display())
+    );
     assert_eq!(
         attempt::mcp_config(&rig.ctx, &k),
         json!({"mcpServers": {"factory": {
