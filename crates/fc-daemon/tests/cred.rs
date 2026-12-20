@@ -148,6 +148,19 @@ async fn an_expired_token_or_none_is_no_credential_once_the_wait_is_over() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_token_far_from_expiry_is_served_without_waiting() {
+    let rig = Rig::serving().await;
+    rig.grant("J-1", "tok-1", Some(in_minutes(60)));
+    let asked_at = tokio::time::Instant::now();
+    let reply = rig.ask("J-1").await.await.unwrap();
+    // The clock is paused and moves only when every task waits on a timer.
+    assert_eq!(
+        (reply, asked_at.elapsed()),
+        (credentials("tok-1"), Duration::ZERO)
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_forgotten_attempt_gets_no_credential() {
     let rig = Rig::serving().await;
     rig.grant("J-1", "tok-1", Some(in_minutes(60)));
