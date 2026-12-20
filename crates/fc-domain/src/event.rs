@@ -1,0 +1,360 @@
+//! The event envelope and the catalogue of event types.
+//!
+//! An event serialises as `{type, version, payload}`. A changed type gets a
+//! new version and an upcaster per step, so stored payloads are never
+//! rewritten (D-f1, J85).
+
+use crate::ids::{Actor, Timestamp};
+use crate::model::Alert;
+use crate::payload::*;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use std::fmt;
+
+/// One row of the event log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// Global and gap-free: the replay order.
+    pub seq: u64,
+    /// The core's clock at the append. Rules never read it; they read the
+    /// latest `tick.clock`.
+    pub recorded_at: Timestamp,
+    pub actor: Actor,
+    pub idem_key: Option<String>,
+    pub body: EventBody,
+}
+
+/// Whether an event records something from outside the core or something the
+/// core decided. A replay refolds the inputs and recomputes the decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Input,
+    Decision,
+}
+
+/// The stored shape of an event body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub version: u32,
+    pub payload: Value,
+}
+
+#[derive(Debug)]
+pub enum DecodeError {
+    UnknownType(String),
+    /// The stored version is newer than this code knows.
+    FutureVersion {
+        event_type: String,
+        version: u32,
+        current: u32,
+    },
+    /// No upcaster leads from the stored version to the next.
+    NoUpcaster {
+        event_type: String,
+        from_version: u32,
+    },
+    Payload {
+        event_type: String,
+        source: serde_json::Error,
+    },
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DecodeError::UnknownType(t) => write!(f, "unknown event type {t:?}"),
+            DecodeError::FutureVersion {
+                event_type,
+                version,
+                current,
+            } => {
+                write!(
+                    f,
+                    "{event_type} v{version} is newer than this code's v{current}"
+                )
+            }
+            DecodeError::NoUpcaster {
+                event_type,
+                from_version,
+            } => {
+                write!(f, "no upcaster for {event_type} from v{from_version}")
+            }
+            DecodeError::Payload { event_type, source } => {
+                write!(f, "{event_type} payload does not decode: {source}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// One version step of one event type: the older payload in, the next
+/// version's payload out.
+pub struct Upcaster {
+    pub event_type: &'static str,
+    pub from_version: u32,
+    pub apply: fn(Value) -> Value,
+}
+
+/// The upcasters in force. Empty while every type is at its first version.
+const UPCASTERS: &[Upcaster] = &[];
+
+macro_rules! catalogue {
+    ($( $kind:ident $name:literal v $version:literal => $variant:ident($payload:ty), )*) => {
+        /// Every event type of the skeleton.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum EventBody {
+            $( $variant($payload), )*
+        }
+
+        impl EventBody {
+            /// `(type, current version, kind)` of every event type.
+            pub const CATALOGUE: &'static [(&'static str, u32, Kind)] =
+                &[ $( ($name, $version, Kind::$kind), )* ];
+
+            pub fn type_name(&self) -> &'static str {
+                match self { $( EventBody::$variant(_) => $name, )* }
+            }
+
+            pub fn version(&self) -> u32 {
+                match self { $( EventBody::$variant(_) => $version, )* }
+            }
+
+            fn catalogue_kind(&self) -> Kind {
+                match self { $( EventBody::$variant(_) => Kind::$kind, )* }
+            }
+
+            fn payload(&self) -> Result<Value, serde_json::Error> {
+                match self { $( EventBody::$variant(p) => serde_json::to_value(p), )* }
+            }
+
+            fn decode_current(event_type: &str, payload: Value) -> Result<EventBody, DecodeError> {
+                let decoded = match event_type {
+                    $( $name => serde_json::from_value(payload).map(EventBody::$variant), )*
+                    other => return Err(DecodeError::UnknownType(other.to_owned())),
+                };
+                decoded.map_err(|source| DecodeError::Payload {
+                    event_type: event_type.to_owned(),
+                    source,
+                })
+            }
+        }
+    };
+}
+
+catalogue! {
+    Input    "core.booted"             v 1 => CoreBooted(CoreBooted),
+    Input    "tick.clock"              v 1 => TickClock(TickClock),
+
+    Input    "repo.enrolled"           v 1 => RepoEnrolled(RepoEnrolled),
+    Input    "host.enrolled"           v 1 => HostEnrolled(HostEnrolled),
+    Input    "task.created"            v 1 => TaskCreated(TaskCreated),
+    Input    "task.unstuck"            v 1 => TaskUnstuck(TaskUnstuck),
+    Input    "stop.set"                v 1 => StopSet(StopSet),
+    Input    "stop.cleared"            v 1 => StopCleared(StopCleared),
+
+    Input    "host.registered"         v 1 => HostRegistered(HostRegistered),
+    Decision "host.session_opened"     v 1 => HostSessionOpened(HostSessionOpened),
+    Input    "host.heartbeat"          v 1 => HostHeartbeat(HostHeartbeat),
+    Input    "host.cmd_acked"          v 1 => HostCmdAcked(HostCmdAcked),
+    Decision "host.suspect"            v 1 => HostSuspect(HostSilence),
+    Decision "host.lost"               v 1 => HostLost(HostSilence),
+    Decision "host.recovered"          v 1 => HostRecovered(HostSilence),
+
+    Input    "usage.sampled"           v 1 => UsageSampled(UsageSampled),
+    Input    "usage.probe_down"        v 1 => UsageProbeDown(UsageProbeDown),
+    Input    "usage.probe_restarted"   v 1 => UsageProbeRestarted(UsageProbeRestarted),
+    Decision "usage.limit_hit"         v 1 => UsageLimitHit(UsageLimitHit),
+
+    Decision "job.created"             v 1 => JobCreated(JobCreated),
+    Decision "attempt.created"         v 1 => AttemptCreated(AttemptCreated),
+    Decision "reservation.charged"     v 1 => ReservationCharged(ReservationCharged),
+    Decision "job.assign_pending"      v 1 => JobAssignPending(JobAssignPending),
+    Decision "reservation.released"    v 1 => ReservationReleased(ReservationReleased),
+    Decision "job.finished"            v 1 => JobFinished(JobFinished),
+
+    Decision "token.mint_ordered"      v 1 => TokenMintOrdered(TokenMintOrdered),
+    Input    "token.minted"            v 1 => TokenMinted(TokenMinted),
+    Decision "token.revoke_ordered"    v 1 => TokenRevokeOrdered(TokenRevokeOrdered),
+    Input    "token.revoked"           v 1 => TokenRevoked(TokenRevoked),
+    Input    "token.requested"         v 1 => TokenRequested(TokenRequested),
+
+    Input    "attempt.accepted"        v 1 => AttemptAccepted(AttemptAccepted),
+    Input    "attempt.rejected"        v 1 => AttemptRejected(AttemptRejected),
+    Input    "attempt.started"         v 1 => AttemptStarted(AttemptStarted),
+    Input    "runtime.session_init"    v 1 => RuntimeSessionInit(RuntimeSessionInit),
+    Input    "runtime.turn"            v 1 => RuntimeTurn(RuntimeTurn),
+    Input    "runtime.tool_use"        v 1 => RuntimeToolUse(RuntimeToolUse),
+    Input    "runtime.tool_result"     v 1 => RuntimeToolResult(RuntimeToolResult),
+    Input    "runtime.api_error"       v 1 => RuntimeApiError(RuntimeApiError),
+    Input    "runtime.limit_error"     v 1 => RuntimeLimitError(RuntimeLimitError),
+    Input    "resource.sampled"        v 1 => ResourceSampled(ResourceSampled),
+    Input    "brief.updated"           v 1 => BriefUpdated(BriefUpdated),
+    Decision "brief.update_refused"    v 1 => BriefUpdateRefused(BriefUpdateRefused),
+    Input    "directive.delivered"     v 1 => DirectiveDelivered(DirectiveDelivered),
+    Input    "attempt.result_resumed"  v 1 => AttemptResultResumed(AttemptResultResumed),
+    Input    "attachment.stored"       v 1 => AttachmentStored(AttachmentStored),
+    Input    "result.received"         v 1 => ResultReceived(ResultReceived),
+    Decision "result.applied"          v 1 => ResultApplied(ResultApplied),
+    Decision "result.refused"          v 1 => ResultRefused(ResultRefused),
+    Input    "death.reported"          v 1 => DeathReported(DeathReported),
+    Decision "attempt.kill_ordered"    v 1 => AttemptKillOrdered(AttemptKillOrdered),
+    Decision "death.classified"        v 1 => DeathClassified(DeathClassified),
+
+    Decision "task.state_changed"      v 1 => TaskStateChanged(TaskStateChanged),
+    Decision "task.pr_linked"          v 1 => TaskPrLinked(TaskPrLinked),
+    Decision "task.pr_unlinked"        v 1 => TaskPrUnlinked(TaskPrUnlinked),
+
+    Input    "repo.settings_applied"   v 1 => RepoSettingsApplied(RepoSettingsApplied),
+    Decision "pr.open_requested"       v 1 => PrOpenRequested(PrOpenRequested),
+    Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
+    Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
+    Input    "gh.pr_observed"          v 1 => GhPrObserved(PrObserved),
+    Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
+    Input    "gh.poll"                 v 1 => GhPoll(GhPoll),
+    Input    "gh.rate_limited"         v 1 => GhRateLimited(GhRateLimited),
+    Decision "lander.precheck_refused" v 1 => LanderPrecheckRefused(LanderPrecheckRefused),
+    Decision "lander.arm_requested"    v 1 => LanderArmRequested(LanderArm),
+    Input    "lander.armed"            v 1 => LanderArmed(LanderArm),
+    Decision "cleanup.requested"       v 1 => CleanupRequested(CleanupRequested),
+    Input    "cleanup.done"            v 1 => CleanupDone(CleanupDone),
+
+    Decision "alert.raised"            v 1 => AlertRaised(Alert),
+}
+
+impl EventBody {
+    /// Input or decision. `task.created` is the one type that is both: an
+    /// input from the CLI, a decision when the core creates a follow-up.
+    pub fn kind(&self) -> Kind {
+        match self {
+            EventBody::TaskCreated(task) if task.source != crate::model::TaskSource::Cli => {
+                Kind::Decision
+            }
+            other => other.catalogue_kind(),
+        }
+    }
+
+    pub fn to_envelope(&self) -> Envelope {
+        Envelope {
+            event_type: self.type_name().to_owned(),
+            version: self.version(),
+            // Payloads are plain data with string map keys, which always serialise.
+            payload: self.payload().expect("an event payload serialises to JSON"),
+        }
+    }
+
+    /// Decodes a stored event, upcasting an older version to the current one.
+    pub fn from_envelope(envelope: Envelope) -> Result<EventBody, DecodeError> {
+        decode_with(UPCASTERS, envelope)
+    }
+}
+
+fn decode_with(upcasters: &[Upcaster], envelope: Envelope) -> Result<EventBody, DecodeError> {
+    let Envelope {
+        event_type,
+        mut version,
+        mut payload,
+    } = envelope;
+    let current = EventBody::CATALOGUE
+        .iter()
+        .find(|(name, _, _)| *name == event_type)
+        .map(|(_, current, _)| *current)
+        .ok_or_else(|| DecodeError::UnknownType(event_type.clone()))?;
+    if version > current {
+        return Err(DecodeError::FutureVersion {
+            event_type,
+            version,
+            current,
+        });
+    }
+    while version < current {
+        let step = upcasters
+            .iter()
+            .find(|u| u.event_type == event_type && u.from_version == version)
+            .ok_or_else(|| DecodeError::NoUpcaster {
+                event_type: event_type.clone(),
+                from_version: version,
+            })?;
+        payload = (step.apply)(payload);
+        version += 1;
+    }
+    EventBody::decode_current(&event_type, payload)
+}
+
+impl Serialize for EventBody {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_envelope().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EventBody {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let envelope = Envelope::deserialize(deserializer)?;
+        EventBody::from_envelope(envelope).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::TaskId;
+    use serde_json::json;
+
+    /// `task.unstuck` v1 has no older version, so the hook is driven with a
+    /// table of its own: a v0 that named the fields `task` and `why`.
+    const TEST_UPCASTERS: &[Upcaster] = &[Upcaster {
+        event_type: "task.unstuck",
+        from_version: 0,
+        apply: |old| json!({"task_id": old["task"], "reason": old["why"]}),
+    }];
+
+    #[test]
+    fn an_older_version_is_upcast_to_the_current_shape() {
+        let stored = Envelope {
+            event_type: "task.unstuck".into(),
+            version: 0,
+            payload: json!({"task": "T-7", "why": "red PR"}),
+        };
+
+        let body = decode_with(TEST_UPCASTERS, stored).unwrap();
+
+        assert_eq!(
+            body,
+            EventBody::TaskUnstuck(TaskUnstuck {
+                task_id: TaskId(7),
+                reason: "red PR".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_version_with_no_upcaster_is_refused() {
+        let stored = Envelope {
+            event_type: "task.unstuck".into(),
+            version: 0,
+            payload: json!({"task": "T-7", "why": "red PR"}),
+        };
+
+        let error = EventBody::from_envelope(stored).unwrap_err();
+
+        assert_eq!(error.to_string(), "no upcaster for task.unstuck from v0");
+    }
+
+    #[test]
+    fn a_version_from_newer_code_is_refused() {
+        let stored = Envelope {
+            event_type: "task.unstuck".into(),
+            version: 2,
+            payload: json!({"task_id": "T-7", "reason": "red PR"}),
+        };
+
+        let error = EventBody::from_envelope(stored).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "task.unstuck v2 is newer than this code's v1"
+        );
+    }
+}
