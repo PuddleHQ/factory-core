@@ -16,5 +16,11 @@ fc-proto.workspace = true
 tokio.workspace = true
 tonic = { workspace = true, features = ["tls-ring"] }
 
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tokio-stream = { workspace = true, features = ["net"] }
+
 [lints]
 workspace = true

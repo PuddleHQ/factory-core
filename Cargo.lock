@@ -548,7 +548,10 @@ dependencies = [
  "clap",
  "fc-github",
  "fc-proto",
+ "rcgen",
+ "tempfile",
  "tokio",
+ "tokio-stream",
  "tonic",
 ]
 
