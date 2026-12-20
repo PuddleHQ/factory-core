@@ -675,7 +675,7 @@ pub fn token_grant(at: AttemptRef, token: &str, expires_at: Option<Timestamp>) -
 /// A span in whole seconds for a `u32` wire field, saturated at its ends.
 #[must_use]
 pub fn whole_secs(span: Span) -> u32 {
-    u32::try_from(span.as_secs()).unwrap_or(if span.0 < 0 { 0 } else { u32::MAX })
+    u32::try_from(span.as_secs().max(0)).unwrap_or(u32::MAX)
 }
 
 #[must_use]
