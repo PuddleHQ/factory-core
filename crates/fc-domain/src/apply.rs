@@ -91,6 +91,8 @@ impl State {
                     session_boot: 0,
                     registration: None,
                     pending_register: None,
+                    finished: Vec::new(),
+                    spool_acked: Default::default(),
                     last_seen: None,
                     last_cmd_acked: 0,
                     load: None,
@@ -135,6 +137,7 @@ impl State {
                     host.last_seen = Some(now);
                     host.last_cmd_acked = e.last_cmd_seq_applied;
                     host.pending_register = Some(e.running.clone());
+                    host.finished = e.finished.clone();
                 }
             }
             EventBody::HostSessionOpened(e) => {
@@ -143,6 +146,12 @@ impl State {
                     host.session_epoch = e.session_epoch;
                     host.session_boot = boot_count;
                     host.pending_register = None;
+                }
+            }
+            EventBody::HostSpoolAcked(e) => {
+                if let Some(host) = self.hosts.get_mut(&e.host_id) {
+                    let acked = host.spool_acked.entry(e.boot_id.clone()).or_default();
+                    *acked = (*acked).max(e.seq);
                 }
             }
             EventBody::HostHeartbeat(e) => {

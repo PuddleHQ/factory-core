@@ -98,8 +98,20 @@ pub struct Upcaster {
     pub apply: fn(Value) -> Value,
 }
 
-/// The upcasters in force. Empty while every type is at its first version.
-const UPCASTERS: &[Upcaster] = &[];
+/// The upcasters in force.
+const UPCASTERS: &[Upcaster] = &[
+    // J106: a v1 `Register` could not name a finished attempt.
+    Upcaster {
+        event_type: "host.registered",
+        from_version: 1,
+        apply: |mut old| {
+            if let Value::Object(fields) = &mut old {
+                fields.insert("finished".into(), Value::Array(Vec::new()));
+            }
+            old
+        },
+    },
+];
 
 macro_rules! catalogue {
     ($( $kind:ident $name:literal v $version:literal => $variant:ident($payload:ty), )*) => {
@@ -156,8 +168,9 @@ catalogue! {
     Input    "stop.set"                v 1 => StopSet(StopSet),
     Input    "stop.cleared"            v 1 => StopCleared(StopCleared),
 
-    Input    "host.registered"         v 1 => HostRegistered(HostRegistered),
+    Input    "host.registered"         v 2 => HostRegistered(HostRegistered),
     Decision "host.session_opened"     v 1 => HostSessionOpened(HostSessionOpened),
+    Input    "host.spool_acked"        v 1 => HostSpoolAcked(HostSpoolAcked),
     Input    "host.heartbeat"          v 1 => HostHeartbeat(HostHeartbeat),
     Input    "host.cmd_acked"          v 1 => HostCmdAcked(HostCmdAcked),
     Decision "host.suspect"            v 1 => HostSuspect(HostSilence),

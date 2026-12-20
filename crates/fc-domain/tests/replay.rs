@@ -228,7 +228,12 @@ fn detours() -> Vec<Sim> {
     }));
     overtaken.input(green(HEAD));
 
-    vec![rejected, limited, stuck, overtaken]
+    // A finished attempt whose `Result` never comes (J106).
+    let (mut undelivered, first) = Sim::running();
+    undelivered.input(register_finished("h1-boot", first));
+    undelivered.input(spool_acked(9));
+
+    vec![rejected, limited, stuck, overtaken, undelivered]
 }
 
 fn every_run() -> Vec<Sim> {
@@ -340,6 +345,17 @@ fn an_event_is_stored_as_type_version_and_payload() {
         })
     );
     assert_eq!(body.kind(), Kind::Input);
+}
+
+#[test]
+fn a_register_stored_before_it_could_name_finished_attempts_names_none() {
+    let body = register("h1", 16, &[]);
+    let mut stored = body.to_envelope();
+    assert_eq!(stored.version, 2);
+    stored.version = 1;
+    stored.payload.as_object_mut().unwrap().remove("finished");
+
+    assert_eq!(EventBody::from_envelope(stored).unwrap(), body);
 }
 
 #[test]

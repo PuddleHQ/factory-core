@@ -5,6 +5,7 @@ use crate::event::EventBody;
 use crate::ids::*;
 use crate::knobs;
 use crate::model::*;
+use crate::payload::HostSpoolAcked;
 use crate::rules::dispatch::token_permissions;
 use crate::state::{AttemptState, Refused, State};
 
@@ -52,6 +53,30 @@ pub enum Intent {
 }
 
 impl State {
+    /// J106: what the writer records once the host's spool of `boot_id` is
+    /// committed through `seq`, at a `Register` and before each ack. `Some`
+    /// when the host reported an attempt finished at or below `seq` and no
+    /// `Result` or `Death` came for it: the attempt then dies `core-restart`.
+    pub fn spool_acked(&self, host_id: &HostId, boot_id: &str, seq: u64) -> Option<EventBody> {
+        let host = self.hosts.get(host_id)?;
+        let settles = |claim: &FinishedAttempt| {
+            claim.boot_id == boot_id
+                && claim.seq <= seq
+                && self.attempt(claim.at).is_some_and(|attempt| {
+                    attempt.host_id == *host_id
+                        && attempt.state.is_live()
+                        && !attempt.end_received()
+                })
+        };
+        host.finished.iter().any(settles).then(|| {
+            EventBody::HostSpoolAcked(HostSpoolAcked {
+                host_id: host_id.clone(),
+                boot_id: boot_id.to_owned(),
+                seq,
+            })
+        })
+    }
+
     /// The outbox: every intent with no read-back, in a stable order.
     pub fn outbox(&self) -> Vec<Intent> {
         let mut out = Vec::new();

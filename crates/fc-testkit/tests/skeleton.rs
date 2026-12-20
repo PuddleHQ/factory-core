@@ -172,6 +172,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
                 probe_detail: String::new(),
             }],
             running: vec![],
+            finished: vec![],
             spool: vec![],
             last_cmd_seq_applied: 0,
         }))

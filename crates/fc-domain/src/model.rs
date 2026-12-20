@@ -405,6 +405,16 @@ pub struct SpoolCursor {
     pub last_seq: u64,
 }
 
+/// An attempt whose process has ended and whose `Result` or `Death` is in
+/// the daemon's spool at `(boot_id, seq)`, not yet acked (J106).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishedAttempt {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub boot_id: String,
+    pub seq: u64,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostLoad {
     pub cores_used_milli: u32,

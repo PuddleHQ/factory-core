@@ -301,3 +301,180 @@ fn an_accept_replayed_from_a_daemon_boot_that_is_gone_relaunches_the_attempt() {
     assert_eq!(on_accept_of_the_new_boot, vec![]);
     assert_eq!(sim.attempt_state(second), AttemptState::Accepted);
 }
+
+// ---------- J106: an attempt that ended while the stream was down ----------
+
+/// The decisions of an applied `finish` with an attested branch.
+fn finished_with_a_pr_intent(at: AttemptRef) -> Vec<EventBody> {
+    vec![
+        EventBody::ResultApplied(ResultApplied {
+            at,
+            outcome: WorkerOutcome::Finish,
+        }),
+        released(at, ReleaseCause::Ended),
+        job_finished(13, JobOutcome::Succeeded),
+        EventBody::PrOpenRequested(PrOpenRequested {
+            task_id: TaskId(1),
+            at,
+            repo: REPO.into(),
+            branch: "task/T-1".into(),
+            head_sha: HEAD.into(),
+        }),
+        revoke_ordered(at),
+    ]
+}
+
+#[test]
+fn an_attempt_reported_finished_at_register_waits_for_its_spooled_result() {
+    let (mut sim, at) = Sim::running();
+
+    let on_register = sim.input(register_finished("h1-boot", at));
+    // The `Link` replays the spool after the `Register` (§3.2).
+    let on_replayed_result = sim.input(finish_with_branch(at, HEAD));
+
+    assert_eq!(on_register, vec![session_opened(2)]);
+    assert_eq!(on_replayed_result, finished_with_a_pr_intent(at));
+    assert_eq!(sim.attempt_state(at), AttemptState::Ended);
+    assert_eq!(sim.current(1), at);
+    // The writer has nothing to record when it acks the `Result`.
+    assert_eq!(sim.state.spool_acked(&"h1".into(), "h1-boot", 9), None);
+}
+
+#[test]
+fn a_finished_attempt_whose_result_never_comes_is_relaunched_once_the_spool_is_acked_past_it() {
+    let (mut sim, at) = Sim::running();
+    sim.input(register_finished("h1-boot", at));
+    let h1 = HostId::from("h1");
+
+    // The writer asks before each ack. Seq 8 settles nothing, and neither
+    // does the spool of another boot; seq 9 was to be the `Result`.
+    let below = sim.state.spool_acked(&h1, "h1-boot", 8);
+    let another_boot = sim.state.spool_acked(&h1, "h1-boot-2", 9);
+    let reached = sim.state.spool_acked(&h1, "h1-boot", 9);
+    let decisions = sim.input(spool_acked(9));
+    let after = sim.state.spool_acked(&h1, "h1-boot", 10);
+
+    assert_eq!((below, another_boot), (None, None));
+    assert_eq!(reached, Some(spool_acked(9)));
+    assert_eq!(decisions, relaunched_uncounted(at));
+    assert_eq!(after, None);
+}
+
+#[test]
+fn a_register_that_repeats_a_finished_attempt_the_spool_is_acked_past_relaunches_it() {
+    let (mut sim, at) = Sim::running();
+    sim.input(register_finished("h1-boot", at));
+    sim.input(spool_acked(9));
+    let second = common::at(13, 2);
+    sim.start(second);
+
+    // Seq 9 of this boot is acked: no `Result` can still come at it.
+    let decisions = sim.input(register_finished("h1-boot", second));
+
+    assert_eq!(decisions[0], session_opened(3));
+    assert_eq!(
+        decisions[1],
+        classified(second, Cause::CoreRestart, AttestedBy::Core, false)
+    );
+}
+
+#[test]
+fn a_spooled_death_that_waits_for_the_usage_feed_is_not_overdue() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+    let at = sim.start_task(1);
+    sim.input(register_finished("h1-boot", at));
+
+    // An `unknown` death of a subscription job is classified by the next
+    // usage sample (§7.2). The attempt is live until then.
+    let on_replayed_death = sim.input(death(at, Cause::Unknown));
+    let to_record = sim.state.spool_acked(&"h1".into(), "h1-boot", 9);
+    let on_a_later_ack = sim.input(spool_acked(12));
+
+    assert_eq!(on_replayed_death, vec![]);
+    assert_eq!(to_record, None);
+    assert_eq!(on_a_later_ack, vec![]);
+    assert_eq!(sim.attempt_state(at), AttemptState::Running);
+}
+
+#[test]
+fn a_finished_attempt_of_a_daemon_boot_that_is_gone_waits_for_its_spooled_result() {
+    let (mut sim, at) = Sim::running();
+
+    // The daemon restarted after the run ended: the first boot accepted the
+    // attempt, and its spool holds the `Result`.
+    let on_register = sim.input(register_finished("h1-boot-2", at));
+    let on_replayed_result = sim.input(finish_with_branch(at, HEAD));
+
+    assert_eq!(on_register, vec![session_opened(2)]);
+    assert_eq!(on_replayed_result, finished_with_a_pr_intent(at));
+}
+
+#[test]
+fn a_spooled_death_of_a_finished_attempt_is_classified_with_its_own_cause() {
+    let (mut sim, at) = Sim::running();
+
+    let on_register = sim.input(register_finished("h1-boot", at));
+    let on_replayed_death = sim.input(death(at, Cause::Network));
+
+    assert_eq!(on_register, vec![session_opened(2)]);
+    assert_eq!(
+        on_replayed_death[0],
+        classified(at, Cause::Network, AttestedBy::Daemon, false)
+    );
+}
+
+#[test]
+fn a_register_that_repeats_a_finished_attempt_keeps_waiting_for_its_result() {
+    let (mut sim, at) = Sim::running();
+    sim.input(register_finished("h1-boot", at));
+
+    // The stream dropped again before the replay reached the `Result`.
+    let on_second_register = sim.input(register_finished("h1-boot", at));
+    let on_replayed_result = sim.input(finish_with_branch(at, HEAD));
+
+    assert_eq!(on_second_register, vec![session_opened(3)]);
+    assert_eq!(on_replayed_result, finished_with_a_pr_intent(at));
+}
+
+#[test]
+fn the_next_register_relaunches_a_finished_attempt_it_no_longer_reports() {
+    let (mut sim, at) = Sim::running();
+    sim.input(register_finished("h1-boot", at));
+
+    let decisions = sim.input(register_as("h1-boot"));
+
+    let mut expected = vec![session_opened(3)];
+    expected.extend(relaunched_uncounted(at));
+    assert_eq!(decisions, expected);
+}
+
+#[test]
+fn an_attempt_reported_both_running_and_finished_is_killed_on_the_host_and_waits() {
+    let (mut sim, at) = Sim::running();
+    // A daemon killed between spooling the `Result` and recording the end.
+    let EventBody::HostRegistered(mut registration) = register("h1", 16, &[at]) else {
+        unreachable!()
+    };
+    registration.finished = vec![FinishedAttempt {
+        at,
+        boot_id: "h1-boot".into(),
+        seq: 9,
+    }];
+
+    let on_register = sim.input(EventBody::HostRegistered(registration));
+    let on_replayed_result = sim.input(finish_with_branch(at, HEAD));
+
+    assert_eq!(
+        on_register,
+        vec![EventBody::HostSessionOpened(HostSessionOpened {
+            host_id: "h1".into(),
+            session_epoch: 2,
+            dispositions: vec![Disposition {
+                at,
+                action: DispositionAction::Kill,
+            }],
+        })]
+    );
+    assert_eq!(on_replayed_result, finished_with_a_pr_intent(at));
+}

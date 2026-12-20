@@ -248,6 +248,7 @@ pub fn registration(id: &str, cores: u32, running: &[AttemptRef]) -> HostRegiste
                 started_at: T0,
             })
             .collect(),
+        finished: vec![],
         spool: vec![],
         last_cmd_seq_applied: 0,
     }
@@ -255,6 +256,28 @@ pub fn registration(id: &str, cores: u32, running: &[AttemptRef]) -> HostRegiste
 
 pub fn register(id: &str, cores: u32, running: &[AttemptRef]) -> EventBody {
     EventBody::HostRegistered(registration(id, cores, running))
+}
+
+/// A `Register` of `h1` under `boot_id` that reports nothing running and
+/// `at` ended, with its terminal message at seq 9 of the spool of `h1-boot`.
+pub fn register_finished(boot_id: &str, at: AttemptRef) -> EventBody {
+    let mut registration = registration("h1", 16, &[]);
+    registration.boot_id = boot_id.into();
+    registration.finished = vec![FinishedAttempt {
+        at,
+        boot_id: "h1-boot".into(),
+        seq: 9,
+    }];
+    EventBody::HostRegistered(registration)
+}
+
+/// The spool of `h1-boot` is committed through `seq`.
+pub fn spool_acked(seq: u64) -> EventBody {
+    EventBody::HostSpoolAcked(HostSpoolAcked {
+        host_id: "h1".into(),
+        boot_id: "h1-boot".into(),
+        seq,
+    })
 }
 
 pub fn runtime(available: bool, slots: u32) -> RuntimeInfo {

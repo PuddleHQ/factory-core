@@ -25,6 +25,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 pub(crate) const RULES: &[Rule] = &[
     hosts::sessions,
     hosts::orphans,
+    hosts::undelivered,
     hosts::strays,
     attempts::brief_refusals,
     hosts::liveness,

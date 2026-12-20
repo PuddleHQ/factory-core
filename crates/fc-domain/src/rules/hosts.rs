@@ -5,7 +5,7 @@ use crate::event::EventBody;
 use crate::knobs;
 use crate::model::*;
 use crate::payload::*;
-use crate::state::{AttemptState, Host, State};
+use crate::state::{AttemptState, FinishedClaim, Host, State};
 
 /// Answers a `Register`: a new session epoch and a disposition per running
 /// attempt. The skeleton's policy is kill and relaunch: every attempt the
@@ -14,6 +14,9 @@ use crate::state::{AttemptState, Host, State};
 /// An `accepted` or `running` attempt the daemon does not report has no
 /// process left to end it, so it dies the same way. Only an `assigned`
 /// attempt stays: its `Assign` is sent again (§2.2).
+///
+/// J106: an attempt the daemon reports finished ended on its own, and its
+/// `Result` or `Death` comes with the spool replay. It stays until then.
 pub(crate) fn sessions(state: &State) -> Batch {
     let Some((host, running)) = state
         .hosts
@@ -37,7 +40,11 @@ pub(crate) fn sessions(state: &State) -> Batch {
         .live_attempts()
         .filter(|(_, a)| a.host_id == host.host_id)
     {
-        let reported = running.iter().any(|r| r.at == at(job, attempt));
+        let at = at(job, attempt);
+        if host.finished_claim(at) == Some(FinishedClaim::Awaited) {
+            continue;
+        }
+        let reported = running.iter().any(|r| r.at == at);
         if reported || attempt.state != AttemptState::Assigned {
             out.extend(death(
                 state,
@@ -56,16 +63,42 @@ pub(crate) fn sessions(state: &State) -> Batch {
 /// replay from the spool of a daemon that is gone (§3.2). Its successor did
 /// not report the attempt running and never spawns a pair it holds (§2.3),
 /// so the attempt would stay `accepted` for ever: it dies `core-restart`.
+///
+/// J106: unless the successor reports that the attempt ran to its end.
 pub(crate) fn orphans(state: &State) -> Batch {
     for (job, attempt) in state.live_attempts() {
-        let registered = state
-            .hosts
-            .get(&attempt.host_id)
-            .and_then(|host| host.registration.as_ref());
-        let (Some(accepted_by), Some(registered)) = (&attempt.accepted_boot_id, registered) else {
+        let Some(host) = state.hosts.get(&attempt.host_id) else {
             continue;
         };
-        if *accepted_by != registered.boot_id {
+        let (Some(accepted_by), Some(registered)) = (&attempt.accepted_boot_id, &host.registration)
+        else {
+            continue;
+        };
+        let awaited = host.finished_claim(at(job, attempt)) == Some(FinishedClaim::Awaited);
+        if *accepted_by != registered.boot_id && !awaited {
+            return death(
+                state,
+                job,
+                attempt,
+                Cause::CoreRestart,
+                AttestedBy::Core,
+                None,
+            );
+        }
+    }
+    Vec::new()
+}
+
+/// J106: the daemon reported the attempt finished, and the spool is acked
+/// past the seq it named with no `Result` or `Death` for the attempt.
+/// Nothing is left to end it, so it dies `core-restart`.
+pub(crate) fn undelivered(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        let claim = state
+            .hosts
+            .get(&attempt.host_id)
+            .and_then(|host| host.finished_claim(at(job, attempt)));
+        if claim == Some(FinishedClaim::Overdue) && !attempt.end_received() {
             return death(
                 state,
                 job,

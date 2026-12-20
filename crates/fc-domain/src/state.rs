@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 2;
+pub const STATE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -101,6 +101,11 @@ pub struct Host {
     pub registration: Option<Registration>,
     /// The running attempts of a `Register` the core has not answered yet.
     pub pending_register: Option<Vec<RunningAttempt>>,
+    /// The attempts the latest `Register` reported ended, each with the
+    /// place of its terminal message in the daemon's spool (J106).
+    pub finished: Vec<FinishedAttempt>,
+    /// Per daemon boot, the highest spool seq a `host.spool_acked` named.
+    pub spool_acked: BTreeMap<String, u64>,
     pub last_seen: Option<Timestamp>,
     pub last_cmd_acked: u64,
     pub load: Option<HostLoad>,
@@ -117,7 +122,27 @@ pub struct Registration {
     pub runtimes: Vec<RuntimeInfo>,
 }
 
+/// Where the core stands on an attempt its host reported finished (J106).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishedClaim {
+    /// The spool is not acked up to the terminal message: it is still to come.
+    Awaited,
+    /// The spool is acked past the seq the daemon named.
+    Overdue,
+}
+
 impl Host {
+    /// `None` when the latest `Register` did not report `at` finished.
+    pub fn finished_claim(&self, at: AttemptRef) -> Option<FinishedClaim> {
+        let claim = self.finished.iter().find(|claim| claim.at == at)?;
+        let acked = self.spool_acked.get(&claim.boot_id).copied().unwrap_or(0);
+        Some(if claim.seq > acked {
+            FinishedClaim::Awaited
+        } else {
+            FinishedClaim::Overdue
+        })
+    }
+
     pub fn load_ceiling_pct(&self) -> u32 {
         let registered = self
             .registration
@@ -343,6 +368,13 @@ pub struct Attempt {
     pub tokens: Vec<Token>,
     pub mint_pending: bool,
     pub token_requested: bool,
+}
+
+impl Attempt {
+    /// Whether the daemon's `Result` or `Death` for the attempt is recorded.
+    pub fn end_received(&self) -> bool {
+        self.result.is_some() || self.death_report.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

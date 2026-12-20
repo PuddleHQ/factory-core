@@ -117,6 +117,7 @@ pub struct HostRegistered {
     pub properties: HostProperties,
     pub runtimes: Vec<RuntimeInfo>,
     pub running: Vec<RunningAttempt>,
+    pub finished: Vec<FinishedAttempt>,
     pub spool: Vec<SpoolCursor>,
     pub last_cmd_seq_applied: u64,
 }
@@ -126,6 +127,16 @@ pub struct HostSessionOpened {
     pub host_id: HostId,
     pub session_epoch: u64,
     pub dispositions: Vec<Disposition>,
+}
+
+/// J106: the writer has committed the host's spool of `boot_id` through
+/// `seq`. Recorded only when it settles a finished attempt that is still
+/// waited for ([`crate::State::spool_acked`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSpoolAcked {
+    pub host_id: HostId,
+    pub boot_id: String,
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
