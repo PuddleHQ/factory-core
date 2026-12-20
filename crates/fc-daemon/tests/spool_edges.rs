@@ -11,8 +11,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use fc_daemon::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
 use fc_daemon::spool::Spool;
-use fc_daemon::stream::{StreamParser, Verdict, verdict};
-use fc_proto::hostlink::v1::{Accept, Cause, SpoolCursor, daemon_msg::Body};
+use fc_daemon::stream::{Out, StreamParser, Verdict, verdict};
+use fc_proto::hostlink::v1::{
+    Accept, Cause, SpoolCursor, Turn, daemon_msg::Body, runtime_event::Kind,
+};
 use serde_json::json;
 
 fn accept(n: u32) -> Body {
@@ -176,5 +178,50 @@ fn the_errors_a_result_names_are_the_ones_the_resume_carries() {
             limit_reset_at: None,
             errors: vec!["the tool failed".into()]
         }
+    );
+}
+
+#[test]
+fn a_resumed_parser_continues_the_session_lines_and_turns_but_not_the_result() {
+    let mut p = StreamParser::default();
+    let now = UNIX_EPOCH + Duration::from_secs(1);
+    let turn = |id: &str| {
+        json!({"type": "assistant", "message": {"id": id, "usage": {"input_tokens": 1}}})
+            .to_string()
+    };
+    p.feed(
+        &json!({"type": "system", "subtype": "init", "session_id": "s-1"}).to_string(),
+        now,
+    );
+    p.feed(&turn("m-1"), now);
+    p.feed(
+        &json!({"type": "result", "subtype": "success"}).to_string(),
+        now,
+    );
+
+    let mut next = StreamParser::continuing(&p);
+
+    assert_eq!(
+        (
+            next.session_ref.as_deref(),
+            next.next_line(),
+            next.result.is_none()
+        ),
+        (Some("s-1"), 3, true)
+    );
+    let Some(Out::Event { job_seq, kind }) = next.feed(&turn("m-2"), now).pop() else {
+        panic!("a turn")
+    };
+    assert_eq!(
+        (job_seq, kind),
+        (
+            3,
+            Kind::Turn(Turn {
+                turn_no: 2,
+                input_tokens: 1,
+                context_tokens: 1,
+                ..Turn::default()
+            })
+        )
     );
 }
