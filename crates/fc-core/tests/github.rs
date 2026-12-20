@@ -186,7 +186,8 @@ impl GitHub for Scripted {
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
         self.enter("enable_auto_merge")?;
-        self.fake.enable_auto_merge(pr, expected_head).await
+        let enabled = self.fake.enable_auto_merge(pr, expected_head).await;
+        self.answer("enable_auto_merge", enabled)
     }
 
     async fn disable_auto_merge(&self, pr: &PrRef) -> fc_github::Result<()> {
@@ -695,15 +696,18 @@ fn standard_tier() -> CoreConfig {
 }
 
 /// Runs T-1 to a `finish` result whose brief verified `verified`, with the
-/// effect runner and the poller on `gh`, and waits until its PR is armed.
-async fn finish_and_arm(
+/// effect runner on `gh` and, with a `(fast, slow)` cadence, the poller.
+async fn finish(
     db: &TestDb,
     gh: &Arc<Scripted>,
     verified: serde_json::Value,
+    cadence: Option<(Duration, Duration)>,
 ) -> (Writer, tokio::task::JoinHandle<()>) {
     let writer = start_with(db, standard_tier()).await;
     let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
-    spawn_poller_with(gh, &writer, LANDING_FAST, LANDING_SLOW);
+    if let Some((fast, slow)) = cadence {
+        spawn_poller_with(gh, &writer, fast, slow);
+    }
     enrol(&writer).await;
     until(&writer, settings_applied).await;
     let at = dispatch_one(&writer).await;
@@ -770,11 +774,25 @@ async fn finish_and_arm(
         }),
     )
     .await;
-    let mut armed = Vec::new();
-    while armed.is_empty() {
-        writer.watch().changed().await.unwrap();
-        armed = recorded(db, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    (writer, runner)
+}
+
+/// Waits until the core recorded an event `pick` matches.
+async fn recorded_once(db: &TestDb, writer: &Writer, pick: impl Fn(&EventBody) -> bool) {
+    let mut watch = writer.watch();
+    while recorded(db, &pick).await.is_empty() {
+        watch.changed().await.unwrap();
     }
+}
+
+/// `finish`, with the poller on the landing cadence, until the PR is armed.
+async fn finish_and_arm(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    verified: serde_json::Value,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let (writer, runner) = finish(db, gh, verified, Some((LANDING_FAST, LANDING_SLOW))).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
     (writer, runner)
 }
 
@@ -961,4 +979,86 @@ async fn a_poller_with_no_repo_waits() {
     // waits rather than spins.
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(gh.count("observe"), 0);
+}
+
+/// The repo's PR as the poller would record it after its checks ran.
+async fn observed_green(gh: &Scripted) -> EventBody {
+    let tracked = [1];
+    gh.fake.observe(&repo(), "main", &tracked).await.unwrap();
+    let snapshot = gh.fake.observe(&repo(), "main", &tracked).await.unwrap();
+    EventBody::GhPrObserved(PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    })
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_arm_is_read_back_and_not_enabled_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.lose("enable_auto_merge");
+    // Without a merge queue the armed PR stays as the lost write left it:
+    // auto-merge on, neither queued nor merged. No poller runs, so the
+    // runner's retry is the only read.
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    gh.fake
+        .with_world(|world| {
+            if let Some(ruleset) = &mut world.repos.get_mut(&repo()).unwrap().ruleset {
+                ruleset.merge_queue = false;
+            }
+        })
+        .unwrap();
+    writer
+        .submit(NewEvent::new(Actor::Core, observed_green(&gh).await))
+        .await
+        .unwrap();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    assert_eq!(
+        (
+            gh.count("enable_auto_merge"),
+            the_pr(&gh).auto_merge.as_deref()
+        ),
+        (1, Some(TASK_HEAD))
+    );
+}
+
+#[tokio::test]
+async fn an_unchanged_red_pr_is_recorded_once() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.fake
+        .with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().ci = fc_github::CiScript {
+                checks: vec![("ci".into(), Conclusion::Failure)],
+                polls: 1,
+            };
+        })
+        .unwrap();
+    let fast = Duration::from_millis(50);
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), Some((fast, fast))).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    let opened_at = gh.count("observe");
+    until(&writer, |_| gh.count("observe") >= opened_at + 6).await;
+    let seen = recorded(&db, |b| matches!(b, EventBody::GhPrObserved(_))).await;
+    let checks: Vec<Vec<Conclusion>> = seen
+        .iter()
+        .filter_map(|e| {
+            let EventBody::GhPrObserved(seen) = &e.body else {
+                return None;
+            };
+            Some(seen.checks.iter().filter_map(|c| c.conclusion).collect())
+        })
+        .collect();
+    // The first poll may see the checks still running; the red result
+    // seen on every poll after it is recorded once.
+    let red = checks
+        .iter()
+        .filter(|c| **c == [Conclusion::Failure])
+        .count();
+    assert_eq!(
+        (red, checks.last()),
+        (1, Some(&vec![Conclusion::Failure])),
+        "{checks:?}"
+    );
 }
