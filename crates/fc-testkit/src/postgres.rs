@@ -8,11 +8,18 @@
 )]
 
 use fc_store::Store;
-use postgresql_embedded::PostgreSQL;
+use postgresql_embedded::{PostgreSQL, Settings};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::OnceCell;
 use tokio_postgres::NoTls;
+
+/// Names the socket file, `.s.PGSQL.<port>`, and nothing else: the server
+/// takes no TCP port, so every server can use the same number.
+const SOCKET_PORT: u16 = 5432;
 
 /// The server of this test binary. It is started by the first test that asks
 /// for a database and outlives every test.
@@ -20,6 +27,35 @@ struct Server {
     /// Kept so that its settings stay readable; a static is never dropped,
     /// so stopping the server is the watchdog's job.
     postgres: PostgreSQL,
+}
+
+impl Server {
+    /// The URL of a database on this server. The host is the directory of
+    /// the server's socket.
+    fn url(&self, database: &str) -> String {
+        let settings = self.postgres.settings();
+        format!(
+            "postgresql://{}:{}@{}:{SOCKET_PORT}/{database}",
+            settings.username,
+            settings.password,
+            url_host(&settings.data_dir),
+        )
+    }
+}
+
+/// A directory as the host of a connection URL: `/` and every other byte
+/// that is not an unreserved URL character is percent-encoded.
+fn url_host(dir: &Path) -> String {
+    let mut host = String::new();
+    for &byte in dir.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            host.push(char::from(byte));
+        } else {
+            // Writing to a String cannot fail.
+            write!(host, "%{byte:02X}").ok();
+        }
+    }
+    host
 }
 
 static SERVER: OnceCell<Server> = OnceCell::const_new();
@@ -57,8 +93,22 @@ fn spawn_watchdog(postgres: &PostgreSQL) {
     assert!(launched.success(), "the Postgres watchdog starts");
 }
 
+/// A server that listens on a Unix socket in its own data directory and on
+/// no TCP port. A TCP port has to be chosen before the server binds it, and
+/// another process can take it in between; the server then does not start.
+/// A path in a directory that only this server has cannot be taken.
+fn settings() -> Settings {
+    let defaults = Settings::default();
+    Settings {
+        socket_dir: Some(defaults.data_dir.clone()),
+        port: SOCKET_PORT,
+        configuration: HashMap::from([("listen_addresses".to_owned(), String::new())]),
+        ..defaults
+    }
+}
+
 async fn start() -> Server {
-    let mut postgres = PostgreSQL::default();
+    let mut postgres = PostgreSQL::new(settings());
     // Before anything exists on disk, so a kill during startup is covered too.
     spawn_watchdog(&postgres);
     postgres
@@ -93,10 +143,9 @@ impl TestDb {
 /// Creates a fresh database and migrates it.
 pub async fn test_db() -> TestDb {
     let server = SERVER.get_or_init(start).await;
-    let settings = server.postgres.settings();
     let name = format!("fc_test_{}", NEXT_DB.fetch_add(1, Ordering::Relaxed));
 
-    let (admin, connection) = tokio_postgres::connect(&settings.url("postgres"), NoTls)
+    let (admin, connection) = tokio_postgres::connect(&server.url("postgres"), NoTls)
         .await
         .expect("the embedded Postgres accepts connections");
     tokio::spawn(connection);
@@ -106,7 +155,7 @@ pub async fn test_db() -> TestDb {
         .expect("a test database can be created");
 
     let db = TestDb {
-        url: settings.url(&name),
+        url: server.url(&name),
         name,
     };
     db.store()
