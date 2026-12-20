@@ -316,6 +316,33 @@ fn a_death_the_daemon_attests_as_usage_stops_the_pool_until_its_reset() {
 }
 
 #[test]
+fn a_run_ended_at_the_turn_ceiling_dies_budget_exceeded_with_no_feed_check_and_no_backoff() {
+    let (mut sim, at) = running_on_subscription();
+
+    // `--max-turns` ended the run, and the adapter mapped the exit (§7.4).
+    let decisions = sim.input(death(at, Cause::BudgetExceeded));
+
+    let second = AttemptRef {
+        job_id: at.job_id,
+        attempt: 2,
+    };
+    let mut expected = vec![
+        classified(at, Cause::BudgetExceeded, AttestedBy::Daemon, true),
+        released(at, ReleaseCause::Dead),
+        changed(
+            1,
+            TaskState::Running,
+            queued(None),
+            TransitionCause::Relaunch,
+        ),
+        revoke_ordered(at),
+    ];
+    expected.extend(redispatch(second, 1, queued(None), AttemptReason::Relaunch));
+    assert_eq!(decisions, expected);
+    assert_eq!(sim.state.jobs[&at.job_id].counted_deaths, 1);
+}
+
+#[test]
 fn an_unknown_death_on_the_subscription_waits_for_the_next_usage_sample() {
     let (mut sim, at) = running_on_subscription();
 
