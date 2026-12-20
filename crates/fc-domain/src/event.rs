@@ -363,6 +363,43 @@ mod tests {
     }
 
     #[test]
+    fn the_upcaster_is_the_one_for_the_type_and_the_version() {
+        let wrong_payload = |_| json!({"task_id": "T-1", "reason": "wrong upcaster"});
+        let upcasters = [
+            Upcaster {
+                event_type: "task.created",
+                from_version: 0,
+                apply: wrong_payload,
+            },
+            Upcaster {
+                event_type: "task.unstuck",
+                from_version: 1,
+                apply: wrong_payload,
+            },
+            Upcaster {
+                event_type: "task.unstuck",
+                from_version: 0,
+                apply: TEST_UPCASTERS[0].apply,
+            },
+        ];
+        let stored = Envelope {
+            event_type: "task.unstuck".into(),
+            version: 0,
+            payload: json!({"task": "T-7", "why": "red PR"}),
+        };
+
+        let body = decode_with(&upcasters, stored).unwrap();
+
+        assert_eq!(
+            body,
+            EventBody::TaskUnstuck(TaskUnstuck {
+                task_id: TaskId(7),
+                reason: "red PR".into()
+            })
+        );
+    }
+
+    #[test]
     fn a_version_with_no_upcaster_is_refused() {
         let stored = Envelope {
             event_type: "task.unstuck".into(),
