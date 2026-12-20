@@ -377,14 +377,11 @@ fn status(state: &State) -> pb::StatusReply {
 
 /// The tag of an internally tagged enum (`state` or `kind`).
 fn wire_tag<T: serde::Serialize>(value: &T) -> String {
-    match serde_json::to_value(value) {
-        Ok(serde_json::Value::Object(map)) => map
-            .get("state")
-            .or_else(|| map.get("kind"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_owned(),
-        Ok(serde_json::Value::String(name)) => name,
-        _ => String::new(),
-    }
+    let value = serde_json::to_value(value).unwrap_or_default();
+    value
+        .get("state")
+        .or_else(|| value.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
