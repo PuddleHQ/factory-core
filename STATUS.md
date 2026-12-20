@@ -940,6 +940,28 @@ decided you were sure about"). Rules adopted as a result:
   it). Verified: the work host runs 2.1.353 (user updated it).
   Docker is not reachable in the WSL distro (Docker Desktop integration off),
   so local Postgres comes from downloaded binaries (judgment, below).
+- **2026-12-20 — Hand-back of the build run** (driver session). Build step 1,
+  the walking skeleton, is built, ran live and met its measures except the two
+  this run excluded (record: `docs/skeleton-run-2026-12-20.md`). Branch
+  `skeleton` (pushed; draft PR to `master`) holds the Rust workspace
+  (`fc-domain`, `fc-store`, `fc-proto`, `fc-github`, `fc-core`, `fc-daemon`,
+  `fc-cli`, `fc-testkit`; contract `ARCHITECTURE.md`), 244 tests passing,
+  clippy clean, 1108 doc links 0 broken. Live: PR #2 and #3 landed through
+  the merge queue (ruleset `factory`, applied by `core repo add`), one across
+  a `kill -9` of the core; replay verified on 542 live events. Independent
+  review of the foundation: 6 findings, all fixed with regression tests.
+  MWE prep done: admission on measured peaks (J107, J108), alert clearing
+  (J109), no ancestor `CLAUDE.md` (J110), start deadline (J111),
+  `factory-mcp` `brief_update` (J112, J113); J106 keeps a spooled result
+  across a re-register. Decision trail: `.audit/skeleton.tsv`.
+  **Not verified yet:** the GitHub App token path (dev mode only); the
+  deliberate usage-limit hit (J90); J110 and J112 in a real `claude -p` run;
+  setup items 4 (backups), 5 (traefik TLS route), 9 (token expiry).
+  **Next for the user:** review and merge `skeleton` (through the merge queue:
+  `master` now has the `factory` ruleset); create the GitHub App (setup item
+  3); answer the flow 2/4/8/11 batches in
+  `docs/flows/questions-flows-02-04-08-11.md` (the MWE needs those flows);
+  pick a time for the limit hit.
 
 ## Open
 
