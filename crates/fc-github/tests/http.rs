@@ -1,10 +1,17 @@
 //! `HttpGitHub` against a scripted HTTP server on localhost: the rate-limit
 //! backoff, conditional reads and the GraphQL observation.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
 use fc_domain::model::*;
 use fc_domain::{RepoName, Timestamp};
 use fc_github::*;
 use serde_json::json;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -49,7 +56,7 @@ async fn serve(answers: Vec<Answer>) -> (String, Arc<Mutex<Vec<String>>>) {
                 body.len()
             );
             for (name, value) in headers {
-                response.push_str(&format!("{name}: {value}\r\n"));
+                write!(response, "{name}: {value}\r\n").unwrap();
             }
             response.push_str("\r\n");
             response.push_str(&body);

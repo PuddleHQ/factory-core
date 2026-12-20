@@ -2,6 +2,11 @@
 //! queue to merged, and a second handle on the file sees the same world, as
 //! a restarted core does.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
 use fc_domain::model::*;
 use fc_domain::payload::BranchRunObserved;
 use fc_domain::{PrRef, RepoName};
