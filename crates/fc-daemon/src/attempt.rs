@@ -329,7 +329,7 @@ async fn drive(
             }
         }
     }
-    match v {
+    let (cause, errors) = match v {
         Verdict::Valid { payload } => {
             let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
                 .await
@@ -337,7 +337,7 @@ async fn drive(
                     crate::log(&format!("ls-remote for {key:?}: {e:#}"));
                     String::new()
                 });
-            End::Terminal(Box::new(Body::Result(RunResultMsg {
+            return End::Terminal(Box::new(Body::Result(RunResultMsg {
                 job_id: key.job_id.clone(),
                 attempt: key.attempt,
                 payload_json: serde_json::to_vec(&payload).unwrap_or_default(),
@@ -355,21 +355,18 @@ async fn drive(
                 }),
                 result_resumed: resumed,
                 raw_tail_ref: String::new(),
-            })))
+            })));
         }
-        Verdict::Death { cause, errors, .. } => End::Terminal(Box::new(death(
-            cause,
-            Some(last.exit.clone()),
-            Some(&last.parser),
-            errors,
-        ))),
-        Verdict::Resume { errors, .. } => End::Terminal(Box::new(death(
-            Cause::InvalidResult,
-            Some(last.exit.clone()),
-            Some(&last.parser),
-            errors,
-        ))),
-    }
+        Verdict::Death { cause, errors, .. } => (cause, errors),
+        // `verdict` never asks to resume the resume run.
+        Verdict::Resume { errors, .. } => (Cause::InvalidResult, errors),
+    };
+    End::Terminal(Box::new(death(
+        cause,
+        Some(last.exit.clone()),
+        Some(&last.parser),
+        errors,
+    )))
 }
 
 struct RunEnd {
