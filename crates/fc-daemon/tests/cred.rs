@@ -224,8 +224,16 @@ async fn the_helper_socket_stops_with_the_error_that_ends_its_accepts() {
     // accept it with.
     let _call = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
-    let open = std::fs::read_dir("/proc/self/fd").unwrap().count() - 1;
-    setrlimit(Resource::RLIMIT_NOFILE, open as u64, hard).unwrap();
+    // The limit bounds descriptor numbers, not their count, and the kernel
+    // hands out the lowest free number, which a probe file shows. A count of
+    // /proc/self/fd misses gaps, such as an inherited descriptor 255 on a CI
+    // runner, and then the accept still succeeds.
+    let lowest_free = {
+        use std::os::fd::AsRawFd;
+        let probe = std::fs::File::open("/dev/null").unwrap();
+        u64::try_from(probe.as_raw_fd()).unwrap()
+    };
+    setrlimit(Resource::RLIMIT_NOFILE, lowest_free, hard).unwrap();
     let ended = serving.await.unwrap();
     setrlimit(Resource::RLIMIT_NOFILE, soft, hard).unwrap();
     assert_eq!(
