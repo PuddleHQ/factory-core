@@ -204,10 +204,11 @@ pub trait GitHub: Send + Sync + 'static {
     /// `sha`. Returns the merge commit.
     fn merge(&self, pr: &PrRef, sha: &str) -> impl Future<Output = Result<String>> + Send;
 
-    /// Ensures the integration branch's ruleset has the merge queue and the
-    /// repo deletes head branches on merge, then reads the settings back.
-    /// `required_checks` seeds a ruleset the call creates; an existing
-    /// ruleset keeps its own list, which is what the read-back reports.
+    /// Ensures the integration branch's ruleset has the merge queue, requires
+    /// every check in `required_checks` and blocks on CodeQL alerts of high
+    /// severity or above, and that the repo deletes head branches on merge;
+    /// then reads the settings back. Checks an existing ruleset already
+    /// requires stay required, so the read-back may list more.
     fn apply_settings(
         &self,
         repo: &RepoName,

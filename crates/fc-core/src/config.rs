@@ -38,8 +38,10 @@ struct File {
     poll_fast_ms: u64,
     #[serde(default = "default_poll_slow_ms")]
     poll_slow_ms: u64,
-    /// Seeds the ruleset the core creates on an enrolled repo (flow 6 §3).
-    #[serde(default)]
+    /// The status checks the ruleset of an enrolled repo requires (flow 6 §3):
+    /// by default the aggregate CI job `gates` and the agent review's status
+    /// `review` (docs/08-quality-gates.md).
+    #[serde(default = "default_required_checks")]
     required_checks: Vec<String>,
     github: GitHubFile,
     #[serde(default)]
@@ -55,6 +57,10 @@ struct File {
 
 fn default_tls_names() -> Vec<String> {
     vec!["localhost".into(), "127.0.0.1".into()]
+}
+
+fn default_required_checks() -> Vec<String> {
+    vec!["gates".into(), "review".into()]
 }
 
 fn default_poll_fast_ms() -> u64 {
@@ -255,4 +261,31 @@ pub fn token_hash(token: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(token.trim().as_bytes());
     format!("sha256:{}", crate::hex(&digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(text: &str) -> Config {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("core.toml");
+        std::fs::write(&path, text).unwrap();
+        Config::load(&path).unwrap()
+    }
+
+    const BASE: &str =
+        "listen = \"127.0.0.1:0\"\ndatabase_url = \"postgres://x\"\ntls_dir = \"/t\"\n";
+
+    #[test]
+    fn an_enrolled_repo_requires_gates_and_review_unless_the_config_names_its_checks() {
+        let default = load(&format!(
+            "{BASE}[github]\nbackend = \"fake\"\npath = \"/g\"\n"
+        ));
+        assert_eq!(default.required_checks, ["gates", "review"]);
+        let named = load(&format!(
+            "{BASE}required_checks = [\"ci\"]\n[github]\nbackend = \"fake\"\npath = \"/g\"\n"
+        ));
+        assert_eq!(named.required_checks, ["ci"]);
+    }
 }

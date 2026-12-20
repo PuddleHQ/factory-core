@@ -545,10 +545,15 @@ impl GitHub for FileFake {
         self.call(|world| {
             let fake = world.repos.entry(repo.clone()).or_default();
             let ruleset = fake.ruleset.get_or_insert_with(|| FakeRuleset {
-                required_checks: required_checks.to_vec(),
+                required_checks: Vec::new(),
                 merge_queue: true,
             });
             ruleset.merge_queue = true;
+            for check in required_checks {
+                if !ruleset.required_checks.iter().any(|c| c == check) {
+                    ruleset.required_checks.push(check.to_owned());
+                }
+            }
             let required_checks = ruleset.required_checks.clone();
             fake.delete_branch_on_merge = true;
             Ok(AppliedSettings {

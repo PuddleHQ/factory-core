@@ -290,6 +290,79 @@ impl HttpGitHub {
     }
 }
 
+/// The ruleset rules the factory requires on an integration branch, merged
+/// into `current`: no deletion, no force push, a pull request with no
+/// required approval, the merge queue, the required status checks (the
+/// current ones and `required`), and CodeQL alerts of high severity or above
+/// blocking the merge. A rule the factory does not own is
+/// kept as it is, so a second call returns its input unchanged.
+fn converge_rules(current: &[Value], required: &[String]) -> Vec<Value> {
+    let mut rules = current.to_vec();
+    let has = |rules: &[Value], kind: &str| rules.iter().any(|r| str_at(r, "/type") == Some(kind));
+    for (kind, rule) in [
+        ("deletion", json!({"type": "deletion"})),
+        ("non_fast_forward", json!({"type": "non_fast_forward"})),
+        (
+            "pull_request",
+            json!({"type": "pull_request", "parameters": {
+            "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false, "require_last_push_approval": false,
+            "required_review_thread_resolution": false}}),
+        ),
+        (
+            "merge_queue",
+            json!({"type": "merge_queue", "parameters": {
+            "check_response_timeout_minutes": 60, "grouping_strategy": "ALLGREEN",
+            "max_entries_to_build": 5, "max_entries_to_merge": 5, "merge_method": "SQUASH",
+            "min_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0}}),
+        ),
+        (
+            "required_status_checks",
+            json!({"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": false, "required_status_checks": []}}),
+        ),
+        (
+            "code_scanning",
+            json!({"type": "code_scanning", "parameters": {"code_scanning_tools": []}}),
+        ),
+    ] {
+        if !has(&rules, kind) {
+            rules.push(rule);
+        }
+    }
+    for rule in &mut rules {
+        match str_at(rule, "/type") {
+            Some("required_status_checks") => {
+                if let Some(checks) = rule
+                    .pointer_mut("/parameters/required_status_checks")
+                    .and_then(Value::as_array_mut)
+                {
+                    for context in required {
+                        if !checks
+                            .iter()
+                            .any(|c| str_at(c, "/context") == Some(context.as_str()))
+                        {
+                            checks.push(json!({"context": context}));
+                        }
+                    }
+                }
+            }
+            Some("code_scanning") => {
+                if let Some(tools) = rule
+                    .pointer_mut("/parameters/code_scanning_tools")
+                    .and_then(Value::as_array_mut)
+                    && !tools.iter().any(|t| str_at(t, "/tool") == Some("CodeQL"))
+                {
+                    tools.push(json!({"tool": "CodeQL",
+                        "security_alerts_threshold": "high_or_higher", "alerts_threshold": "errors"}));
+                }
+            }
+            _ => {}
+        }
+    }
+    rules
+}
+
 const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable \
     autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid } \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
@@ -608,33 +681,11 @@ impl GitHub for HttpGitHub {
             .flatten()
             .find(|r| str_at(r, "/name") == Some(RULESET))
             .and_then(|r| r.get("id").and_then(Value::as_u64));
-        let merge_queue = json!({"type": "merge_queue", "parameters": {
-            "check_response_timeout_minutes": 60, "grouping_strategy": "ALLGREEN",
-            "max_entries_to_build": 5, "max_entries_to_merge": 5, "merge_method": "SQUASH",
-            "min_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0}});
         match existing {
             None => {
-                let mut rules = vec![
-                    json!({"type": "deletion"}),
-                    json!({"type": "non_fast_forward"}),
-                    json!({"type": "pull_request", "parameters": {
-                        "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
-                        "require_code_owner_review": false, "require_last_push_approval": false,
-                        "required_review_thread_resolution": false}}),
-                    merge_queue,
-                ];
-                if !required_checks.is_empty() {
-                    let checks: Vec<Value> = required_checks
-                        .iter()
-                        .map(|c| json!({"context": c}))
-                        .collect();
-                    rules.push(json!({"type": "required_status_checks", "parameters": {
-                        "strict_required_status_checks_policy": false,
-                        "required_status_checks": checks}}));
-                }
                 let ruleset = json!({"name": RULESET, "target": "branch", "enforcement": "active",
                     "conditions": {"ref_name": {"include": [format!("refs/heads/{integration_branch}")], "exclude": []}},
-                    "rules": rules});
+                    "rules": converge_rules(&[], required_checks)});
                 self.call(
                     Method::POST,
                     &format!("/repos/{repo}/rulesets"),
@@ -645,17 +696,14 @@ impl GitHub for HttpGitHub {
             Some(id) => {
                 let path = format!("/repos/{repo}/rulesets/{id}");
                 let current = self.call(Method::GET, &path, None).await?;
-                let mut rules = current
+                let rules = current
                     .get("rules")
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                if !rules
-                    .iter()
-                    .any(|r| str_at(r, "/type") == Some("merge_queue"))
-                {
-                    rules.push(merge_queue);
-                    self.call(Method::PUT, &path, Some(&json!({"rules": rules})))
+                let wanted = converge_rules(&rules, required_checks);
+                if wanted != rules {
+                    self.call(Method::PUT, &path, Some(&json!({"rules": wanted})))
                         .await?;
                 }
             }
