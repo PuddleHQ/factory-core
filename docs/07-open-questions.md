@@ -1,8 +1,9 @@
 # Open questions
 
 Everything open in the design, in one place: the judgment register, the open
-forks and the known gaps, followed by the record of what was resolved. Flow 1 is
-not final until the user has reviewed it together with the judgment register.
+forks and the known gaps, followed by the record of what was resolved. The user
+reviewed flows 1, 5 and 6 with the register on 2026-12-20 (the code gate
+passed).
 
 ## Judgment register
 

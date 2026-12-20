@@ -9,7 +9,8 @@ upstream, the factory-feedback path, the driver's bounds), and the
 walking-skeleton design points of 2026-12-19 (GitHub App tokens, the minimal
 lander, the core CLI), and the flow 5/6 cross-check of 2026-12-20 (decisions
 A–F, secrets, the skeleton holes as judgments J79–J94), and the usage probe
-and the final-review fixes of 2026-12-20 (J97–J99), labelled per item.
+and the final-review fixes of 2026-12-20 (J97–J99), and the user's flow
+review of 2026-12-20 (J100–J105), labelled per item.
 
 ## Scheduler
 

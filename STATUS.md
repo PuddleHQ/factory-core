@@ -1,21 +1,22 @@
 # STATUS
 
-**Current phase: design.** No code yet. **Code gate (round 12, 2026-12-19):** each build
+**Current phase: build step 1, the walking skeleton** (code gate passed
+2026-12-20; the code contract is `ARCHITECTURE.md`). **Code gate (round 12, 2026-12-19):** each build
 step starts once the flows it needs are drawn and reviewed. This replaces the
 12-13 rule that every flow had to be drawn first. **All known gaps G1–G37 were
 closed on 2026-12-19** (gap closing, batches 1–7; applied to `docs/` the same
-day). **Next step (2026-12-20): flows 1, 5 and 6 are drawn, cross-checked
-and through the final review; they are ready for the user's review, which
-comes before any skeleton code** (the skeleton holes are closed as judgments
-J79–J94; the usage probe and the final-review fixes add J97–J99; see "Open"). The glossary was
+day). **Flows 1, 5 and 6 were reviewed by the user on 2026-12-20 and the code
+gate is passed** ("yes, pin 2.1.348 or newer, flows are review so proceed");
+the review decisions are applied as J89 revised, F5-J18 revised and
+J100–J105 (see "Open"). The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
 and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
 round-5 review fixes (same day; new reversible judgments J18–J25), and round 7
 adds the **goal** concept (same day; glossary §1.19, judgments J26–J34, gaps
 G20–G25). The docs split
-and the judgment audit are **done**; flow 1 is **not final** — it awaits the
-user's review together with the judgment register. See "Pending work".
+and the judgment audit are **done**; flow 1 was reviewed with flows 5 and 6
+on 2026-12-20. See "Pending work".
 `DESIGN.md` is now the index of the `docs/` tree. **Round 9, the review of the
 reversible defaults, the consistency-review fixes and the walking-skeleton
 design points are applied to `docs/`** (2026-12-19; new judgments J67–J78; see
@@ -941,23 +942,18 @@ decided you were sure about"). Rules adopted as a result:
 
 ## Open
 
-**The current list is `docs/07-open-questions.md`** (judgment register J1–J99;
+**The current list is `docs/07-open-questions.md`** (judgment register J1–J105;
 known gaps G1–G37, all resolved 2026-12-19; the forks, all decided). Only what
 is truly open is listed here; everything resolved is in the "Decided" section
 above and in that file's history.
 
-- **Code gate (2026-12-20): flows 1, 5 and 6 are ready for the user's
-  review** — drawn, cross-checked, and through the final review (its
-  contradictions fixed, the usage probe applied). Skeleton code starts after
-  the review. Flow 5
-  (`docs/flows/flow-05-jobs-and-runtimes.md`) and minimal flow 6
-  (`docs/flows/flow-06-landing.md`) are drafts with their own judgments
-  (F5-J1–J29, F6-J1–J13); flow 1 (`docs/flows/flow-01-task-lifecycle.md`) is
-  not final. The skeleton's remaining holes are closed as reversible defaults
-  in `docs/04-strategy.md` "Skeleton specification" and D-f1 "Event store
-  shape" (J85–J92); the review covers them too, and J97–J99 (the usage
-  probe's daemon side, the `unstick` job and the skeleton's relaunch cap,
-  `dead` from the structured death signal).
+- **Code gate passed (2026-12-20).** The user reviewed flows 1, 5 and 6 with
+  J79–J99 and the flows' own judgments (F5-J1–J29, F6-J1–J13) and opened the
+  gate. The review decisions are applied to `docs/`: J89 revised (the idle
+  clock pauses during tool calls), the `claude -p` adapter corrected and
+  F5-J18 revised, J97 revised (job streams as a second usage source), and
+  new judgments J100–J105. The skeleton is being built against
+  `ARCHITECTURE.md`.
 - **Flows still to draw with the user** (design split "mix", round 10): 2, 4,
   8 (minimal) and 11. The skeleton uses minimal flows 4 and 8 written as
   judgments (J87, J88); the MWE needs them drawn.
@@ -965,20 +961,22 @@ above and in that file's history.
   goals typed in, the daemon on the core host first, a single fixer round;
   confirm when the MWE is scoped).
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
-  user's information, not blocking): J42, J68, J69, J71–J76, J78, J79–J94
-  and J95–J99 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
+  user's information, not blocking): J42, J68, J69, J71–J76, J78, J79–J94,
+  J95–J99 and J100–J105 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
   proposed under decision B.
-- **Skeleton setup verifications still to do** (the checklist in
-  `docs/04-strategy.md` "Skeleton specification", J92; none done yet): org
-  and public repo; merge-queue eligibility and the `merge_group` trigger; the
-  GitHub App, and that the core token's permissions suffice for arming and
-  the fallback merge (J95); the Postgres snapshot check (J64); the TLS route;
-  `claude` login on the host; **the usage probe** — the plan is Pro, Max or
-  Ultra, tmux on the probe host, the status-line file and `refreshInterval`,
-  and that the status line refreshes `rate_limits` after the probe's prompt
-  (if it does not, the pool stays `stale`; J97); the stream-json mid-run input
-  check; the 1 h token expiry with refresh before each push and whenever under
-  10 min remain; the deliberate usage-limit hit (G33).
+- **Skeleton setup verifications** (the checklist in `docs/04-strategy.md`
+  "Skeleton specification", J92). Done 2026-12-20: item 1 (org and public
+  repo: `PuddleHQ/factory-core`, integration branch `master`), item 7 (the
+  usage probe, except whether an idle refresh sees usage spent elsewhere),
+  item 8 (the stream-json mid-run input), and item 6 for the user's account
+  (Claude Code 2.1.353, subscription login). Still to do: merge-queue
+  eligibility and the `merge_group` trigger; the GitHub App, and that the
+  core token's permissions suffice for arming and the fallback merge (J95;
+  the skeleton runs in the `dev` credential mode until then, J105); the
+  Postgres snapshot check (J64); the TLS route; the 1 h token expiry with
+  refresh before each push and whenever under 10 min remain (App mode only);
+  the deliberate usage-limit hit (G33, confirming the `system/api_retry`
+  `usage_limit` shape).
 
 ## Pending work (the resume plan, in order)
 
@@ -988,10 +986,12 @@ the Q1–Q5 answers; the Q3 historical check (G15); closing every known gap
 fixes and the walking-skeleton points (2026-12-19); drafting flows 5 and 6
 (2026-12-19); the flow 5/6 cross-check and the skeleton specification
 (2026-12-20); applying the 2026-12-20 "Conflicts" answers and J32 (2026-12-20);
-the usage probe and the final-review fixes (2026-12-20).
+the usage probe and the final-review fixes (2026-12-20); the user's review of
+flows 1, 5 and 6, which passed the code gate, and applying its decisions
+(2026-12-20).
 
-1. **The user reviews flows 1, 5 and 6** with J79–J99 and the flows' own
-   judgments. Skeleton code starts after this review (code gate, round 12).
+1. **Build the walking skeleton** against `ARCHITECTURE.md` (in progress
+   2026-12-20, in the factory-core repo).
 2. **Skeleton setup** per the checklist (J92), recording each result here.
 3. **Draw flow 2** (decisions) with the user. It settles the redesign
    decision's shape (J23, J67) and whether a `held` decision can default.

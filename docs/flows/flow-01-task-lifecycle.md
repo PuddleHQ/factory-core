@@ -29,7 +29,8 @@ cross-check applied 2026-12-20** — each fixer a separate P0 row linked by
 cap, the conflict re-land in v1 (decision F), stuck PRs cleared by the factory
 (decision B; J80). **"develop" in this flow means the repo's configured
 integration branch** (`core repo add … --integration-branch`; no branch name
-is assumed, J93). Not final: awaits the user's review. Consistent
+is assumed, J93). **Reviewed by the user 2026-12-20** (the code gate for the
+walking skeleton passed; J101 added after the review). Consistent
 with [§1](../05-glossary.md) (revised 2026-12-19): the state
 set and transition table are [§1.1](../05-glossary.md#11-taskstate)'s, the ordering is [§1.2](../05-glossary.md#12-launch_queue)'s, the gates are [§1.3](../05-glossary.md#13-host_tags)'s and [§1.4](../05-glossary.md#14-footprint)'s,
 the budget rules are [§1.11](../05-glossary.md#111-turn_budget)'s. Grounded in the experiment: README steps 2/4/4a/4b/4c/7

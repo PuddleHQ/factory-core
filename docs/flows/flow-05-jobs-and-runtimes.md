@@ -15,8 +15,10 @@ the glossary ([§1.1](../05-glossary.md#11-taskstate), [§1.3](../05-glossary.md
 daemon](../06-building-blocks.md#host-agent-daemon) and
 [D-rt](../decisions/D-rt-agent-runtime.md). The G17 protocol sketch, the G3
 ledger and G7 in `.drafts/gap-options-2026-12-19.md` are used only where STATUS
-confirms them; everything beyond is labelled **judgment**. Not final: awaits the
-user's review (flow 5 is drawn with the user, round 10).*
+confirms them; everything beyond is labelled **judgment**. **Reviewed by the
+user 2026-12-20** (flow 5 is drawn with the user, round 10; the code gate
+passed); the review's decisions are applied: J89 revised, the `claude -p`
+adapter corrected (F5-J18 revised), job-stream usage samples, and J100–J105.*
 
 **Labels** (working agreement, 2026-12-13): `verified` (evidence settles it,
 cited), `confirmed` (the user decided it, dated), `judgment` (a proposal and a

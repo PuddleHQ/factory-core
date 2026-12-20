@@ -73,8 +73,8 @@ The puddle factory is not touched until steps 4 and 5.
    and 6 are drafted ([flow 5](flows/flow-05-jobs-and-runtimes.md),
    [flow 6](flows/flow-06-landing.md)); the remaining holes are closed as
    reversible defaults in the [skeleton specification](#skeleton-specification)
-   below. Skeleton code waits for the user's review of flows 1, 5 and 6 (code
-   gate, round 12). The replayable-core constraint and the regression tests of
+   below. The user reviewed flows 1, 5 and 6 on 2026-12-20, which passed the
+   code gate (round 12). The replayable-core constraint and the regression tests of
    the [release gate](06-building-blocks.md#release-gate) bind from this step on.
 2. **Cut-down MWE** (confirmed 2026-12-19, round 11): the smallest factory-core
    that can run the factory-factory on itself. Needs: flows 1, 2 (minimal), 4
@@ -292,7 +292,8 @@ drafted by the self-hosting factory (step 3) through research → decisions, and
 no agent-drafted design is applied before the user reviews it. Evidence cited
 for the split: architecture and process recommendations were taken 6 % of the
 time in the experiment and 45 % in this design's rounds (STATUS, round 10).
-Flow 1 is drafted and awaits review ([flows/README.md](flows/README.md)).
+Flows 1, 5 and 6 are drafted and were reviewed by the user on 2026-12-20
+([flows/README.md](flows/README.md)).
 
 Driver (confirmed 2026-12-19, round 13): a dedicated local agent session builds
 steps 1–2 and then operates the MWE until the factory-factory handover (step 3).

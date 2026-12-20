@@ -11,8 +11,9 @@ rules, the fixer ladder, done), [flow 5](flow-05-jobs-and-runtimes.md) (the
 branch attestation, tokens, cleanup messages), [06-building-blocks.md —
 Lander](../06-building-blocks.md#lander) and [Spec
 status](../06-building-blocks.md#spec-status), and the experiment's machinery
-inventory (`PuddleDarkFactory/03-machinery/inventory.md`). Not final: awaits the
-user's review (flow 6 is drawn with the user, round 10).*
+inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the
+user 2026-12-20** (flow 6 is drawn with the user, round 10; the code gate
+passed).*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`; new judgments are numbered F6-J*n* and listed in
