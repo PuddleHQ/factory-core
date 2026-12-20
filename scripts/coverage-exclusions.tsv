@@ -1,0 +1,2 @@
+# Lines no test can run, each with its reason (scripts/diff-coverage.py; docs/08-quality-gates.md, "Exclusions").
+# file	line text, trimmed, or * for the whole file	reason
