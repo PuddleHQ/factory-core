@@ -147,7 +147,7 @@ pub async fn prepare(
     }
     git(&mirror, &["worktree", "prune"]).await?;
     let task_dir = path.parent().context("worktree path has a parent")?;
-    detach_siblings(task_dir, &path).await;
+    detach_siblings(task_dir).await;
 
     let remote_ref = format!("refs/remotes/origin/{}^{{commit}}", wt.branch);
     let start = match git(&mirror, &["rev-parse", "--verify", "--quiet", &remote_ref]).await {
@@ -208,14 +208,15 @@ pub async fn prepare(
 
 /// An earlier attempt's worktree of the same task still has the branch
 /// checked out; detaching it lets the new attempt take the branch. Its
-/// commits stay reachable from its HEAD until cleanup.
-async fn detach_siblings(task_dir: &Path, path: &Path) {
+/// commits stay reachable from its HEAD until cleanup. `prepare` has
+/// removed the new attempt's own directory before.
+async fn detach_siblings(task_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(task_dir) else {
         return;
     };
     for e in entries.flatten() {
         let p = e.path();
-        if p != path && p.join(".git").exists() {
+        if p.join(".git").exists() {
             // Best effort: a sibling that keeps the branch fails `worktree add -B` loudly.
             git(&p, &["checkout", "--quiet", "--detach"]).await.ok();
         }
