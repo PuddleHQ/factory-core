@@ -50,7 +50,13 @@ fn wanted(state: &State) -> Vec<Alert> {
             LandingState::Red => AlertKind::PrRed,
             LandingState::Conflict => AlertKind::PrConflict,
             LandingState::QueueFailed => AlertKind::PrQueueFailed,
-            _ => continue,
+            LandingState::Open
+            | LandingState::Green
+            | LandingState::Refused
+            | LandingState::Armed
+            | LandingState::Queued
+            | LandingState::Merged
+            | LandingState::Closed => continue,
         };
         let held = state
             .tasks

@@ -178,7 +178,7 @@ impl State {
             match host.state {
                 HostState::Online => due.push(since + knobs::LEASE_TTL),
                 HostState::Suspect => due.push(since + knobs::HOST_LOST),
-                _ => {}
+                HostState::Enrolled | HostState::Lost | HostState::Revoked => {}
             }
         }
         for task in self.tasks.values() {
@@ -248,7 +248,75 @@ impl State {
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
-            _ => Ok(()),
+            EventBody::CoreBooted(_)
+            | EventBody::TickClock(_)
+            | EventBody::RepoEnrolled(_)
+            | EventBody::HostEnrolled(_)
+            | EventBody::TaskUnstickCancelled(_)
+            | EventBody::StopSet(_)
+            | EventBody::StopCleared(_)
+            | EventBody::HostRegistered(_)
+            | EventBody::HostSessionOpened(_)
+            | EventBody::HostSpoolAcked(_)
+            | EventBody::HostHeartbeat(_)
+            | EventBody::HostCmdAcked(_)
+            | EventBody::HostSuspect(_)
+            | EventBody::HostLost(_)
+            | EventBody::HostRecovered(_)
+            | EventBody::UsageSampled(_)
+            | EventBody::UsageProbeDown(_)
+            | EventBody::UsageProbeRestarted(_)
+            | EventBody::UsageLimitHit(_)
+            | EventBody::JobCreated(_)
+            | EventBody::AttemptCreated(_)
+            | EventBody::ReservationCharged(_)
+            | EventBody::JobAssignPending(_)
+            | EventBody::ReservationReleased(_)
+            | EventBody::JobFinished(_)
+            | EventBody::TokenMintOrdered(_)
+            | EventBody::TokenMinted(_)
+            | EventBody::TokenRevokeOrdered(_)
+            | EventBody::TokenRevoked(_)
+            | EventBody::TokenRequested(_)
+            | EventBody::AttemptAccepted(_)
+            | EventBody::AttemptRejected(_)
+            | EventBody::AttemptStarted(_)
+            | EventBody::RuntimeSessionInit(_)
+            | EventBody::RuntimeTurn(_)
+            | EventBody::RuntimeToolUse(_)
+            | EventBody::RuntimeToolResult(_)
+            | EventBody::RuntimeApiError(_)
+            | EventBody::RuntimeLimitError(_)
+            | EventBody::ResourceSampled(_)
+            | EventBody::BriefUpdated(_)
+            | EventBody::BriefUpdateRefused(_)
+            | EventBody::DirectiveDelivered(_)
+            | EventBody::AttemptResultResumed(_)
+            | EventBody::AttachmentStored(_)
+            | EventBody::ResultReceived(_)
+            | EventBody::ResultApplied(_)
+            | EventBody::ResultRefused(_)
+            | EventBody::DeathReported(_)
+            | EventBody::AttemptKillOrdered(_)
+            | EventBody::DeathClassified(_)
+            | EventBody::TaskStateChanged(_)
+            | EventBody::TaskPrLinked(_)
+            | EventBody::TaskPrUnlinked(_)
+            | EventBody::RepoSettingsApplied(_)
+            | EventBody::PrOpenRequested(_)
+            | EventBody::PrOpened(_)
+            | EventBody::PrUpdated(_)
+            | EventBody::GhPrObserved(_)
+            | EventBody::GhBranchRunObserved(_)
+            | EventBody::GhPoll(_)
+            | EventBody::GhRateLimited(_)
+            | EventBody::LanderPrecheckRefused(_)
+            | EventBody::LanderArmRequested(_)
+            | EventBody::LanderArmed(_)
+            | EventBody::CleanupRequested(_)
+            | EventBody::CleanupDone(_)
+            | EventBody::AlertRaised(_)
+            | EventBody::AlertCleared(_) => Ok(()),
         }
     }
 }

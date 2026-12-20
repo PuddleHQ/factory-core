@@ -698,7 +698,12 @@ impl State {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
             TaskState::Running if stuck_pr() => Ok(()),
-            other => Err(Refused(format!(
+            other @ (TaskState::Queued { .. }
+            | TaskState::Running
+            | TaskState::Paused { .. }
+            | TaskState::Blocked { .. }
+            | TaskState::Done { .. }
+            | TaskState::Dropped { .. }) => Err(Refused(format!(
                 "{task_id} is {other:?}: unstick needs blocked relaunch-cap, or running with a \
                  red, conflicting or queue-failed PR"
             ))),

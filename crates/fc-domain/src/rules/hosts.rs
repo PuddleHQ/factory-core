@@ -172,7 +172,11 @@ pub(crate) fn liveness(state: &State) -> Batch {
                 }
                 return out;
             }
-            _ => {}
+            HostState::Enrolled
+            | HostState::Online
+            | HostState::Suspect
+            | HostState::Lost
+            | HostState::Revoked => {}
         }
     }
     Vec::new()

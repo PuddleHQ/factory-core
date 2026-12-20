@@ -38,7 +38,12 @@ pub(crate) fn duplicates(state: &State) -> Batch {
                 },
                 TransitionCause::Duplicate,
             )),
-            _ => None,
+            TaskState::Queued { .. }
+            | TaskState::Running
+            | TaskState::Paused { .. }
+            | TaskState::Blocked { .. }
+            | TaskState::Done { .. }
+            | TaskState::Dropped { .. } => None,
         })
         .into_iter()
         .collect()
