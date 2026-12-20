@@ -9,7 +9,9 @@ use crate::writer::{Build, Writer, keyed};
 use fc_domain::model::{Footprint, JobKind, Priority, TaskSource, TaskState};
 use fc_domain::payload::{HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
 use fc_domain::state::State;
-use fc_domain::{Actor, Event, EventBody, GoalId, HostId, ParseIdError, PoolId, RepoName, TaskId};
+use fc_domain::{
+    Actor, Bp, Event, EventBody, GoalId, HostId, ParseIdError, PoolId, RepoName, TaskId,
+};
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
 use fc_store::Appended;
@@ -95,10 +97,7 @@ fn new_token() -> Result<String, Status> {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .map_err(|e| Status::internal(format!("reading /dev/urandom: {e}")))?;
-    Ok(format!(
-        "fch_{}",
-        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ))
+    Ok(format!("fch_{}", crate::hex(&bytes)))
 }
 
 #[tonic::async_trait]
@@ -156,9 +155,10 @@ impl Operator for OperatorService {
         let (input, duplicate) = self
             .record(&r.idempotency_key, actor, Box::new(move |_| Ok(enrolled)))
             .await?;
-        let host_id = match &input.body {
-            EventBody::HostEnrolled(e) => e.host_id.clone(),
-            _ => host_id,
+        let host_id = if let EventBody::HostEnrolled(e) = &input.body {
+            e.host_id.clone()
+        } else {
+            host_id
         };
         Ok(Response::new(pb::HostAddReply {
             event_seq: input.seq,
@@ -218,9 +218,10 @@ impl Operator for OperatorService {
             }))
         });
         let (input, duplicate) = self.record(&r.idempotency_key, actor, build).await?;
-        let task_id = match &input.body {
-            EventBody::TaskCreated(e) => e.task_id.to_string(),
-            _ => String::new(),
+        let task_id = if let EventBody::TaskCreated(e) = &input.body {
+            e.task_id.to_string()
+        } else {
+            String::new()
         };
         Ok(Response::new(pb::TaskAddReply {
             event_seq: input.seq,
@@ -264,6 +265,14 @@ impl Operator for OperatorService {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a usage share in basis points stays far below 2^24, where f32 is exact"
+)]
+fn percent(share: Bp) -> f32 {
+    share.0 as f32 / 100.0
+}
+
 fn status(state: &State) -> pb::StatusReply {
     let tasks = state
         .tasks
@@ -272,7 +281,11 @@ fn status(state: &State) -> pb::StatusReply {
             let current = state.current_attempt(task);
             let (state_name, blocked_reason) = match &task.state {
                 TaskState::Blocked { reason } => ("blocked".to_owned(), wire_tag(reason)),
-                other => (wire_tag(other), String::new()),
+                other @ (TaskState::Queued { .. }
+                | TaskState::Running
+                | TaskState::Paused { .. }
+                | TaskState::Done { .. }
+                | TaskState::Dropped { .. }) => (wire_tag(other), String::new()),
             };
             pb::TaskStatus {
                 task_id: task.task_id.to_string(),
@@ -284,7 +297,12 @@ fn status(state: &State) -> pb::StatusReply {
                     TaskState::Queued {
                         not_before: Some(t),
                     } if t > state.now => format!("backoff until {} ms", t.0),
-                    _ => String::new(),
+                    TaskState::Queued { .. }
+                    | TaskState::Running
+                    | TaskState::Paused { .. }
+                    | TaskState::Blocked { .. }
+                    | TaskState::Done { .. }
+                    | TaskState::Dropped { .. } => String::new(),
                 },
                 current_job: current.map_or_else(String::new, |(job, _)| job.job_id.to_string()),
                 attempt: current.map_or(0, |(_, a)| a.no),
@@ -314,10 +332,13 @@ fn status(state: &State) -> pb::StatusReply {
             host_id: host.host_id.0.clone(),
             name: host.name.clone(),
             state: wire_name(host.state),
-            live_attempts: state
-                .live_attempts()
-                .filter(|(_, a)| a.host_id == host.host_id)
-                .count() as u32,
+            live_attempts: u32::try_from(
+                state
+                    .live_attempts()
+                    .filter(|(_, a)| a.host_id == host.host_id)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
         })
         .collect();
     let pools = state
@@ -329,11 +350,11 @@ fn status(state: &State) -> pb::StatusReply {
             five_h_pct: pool
                 .last_sample
                 .as_ref()
-                .map_or(0.0, |s| s.five_h.used.0 as f32 / 100.0),
+                .map_or(0.0, |s| percent(s.five_h.used)),
             seven_d_pct: pool
                 .last_sample
                 .as_ref()
-                .map_or(0.0, |s| s.seven_d.used.0 as f32 / 100.0),
+                .map_or(0.0, |s| percent(s.seven_d.used)),
         })
         .collect();
     let alerts = state

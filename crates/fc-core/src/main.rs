@@ -32,12 +32,18 @@ async fn main() -> std::process::ExitCode {
             let mut token = String::new();
             std::io::stdin()
                 .read_to_string(&mut token)
-                .map(|_| println!("{}", fc_core::config::token_hash(&token)))
+                .map(|_| {
+                    #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+                    {
+                        println!("{}", fc_core::config::token_hash(&token));
+                    }
+                })
                 .map_err(Into::into)
         }
     };
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        #[expect(clippy::print_stderr, reason = "a CLI reports its failure on stderr")]
         Err(e) => {
             eprintln!("factory-core: {e}");
             std::process::ExitCode::FAILURE

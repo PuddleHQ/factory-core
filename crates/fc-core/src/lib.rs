@@ -27,6 +27,24 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
+/// Writes one diagnostic line to stderr, prefixed with the process name.
+#[expect(
+    clippy::print_stderr,
+    reason = "the core's diagnostics are its stderr, which its supervisor keeps"
+)]
+pub(crate) fn diag(message: std::fmt::Arguments<'_>) {
+    eprintln!("factory-core: {message}");
+}
+
+/// Lowercase hex, two digits per byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .flat_map(|b| [b >> 4, b & 0xf])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect()
+}
+
 /// A boot id: the boot's start time and process id, unique per boot.
 fn boot_id() -> String {
     format!("{}-{}", writer::now().0, std::process::id())
@@ -88,10 +106,14 @@ async fn serve<G: GitHub>(
         config.dev_mode(),
     );
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
-    println!(
-        "factory-core {VERSION} listening on {}",
-        listener.local_addr()?
-    );
+    let local_addr = listener.local_addr()?;
+    #[expect(
+        clippy::print_stdout,
+        reason = "the listening line on stdout tells a supervisor the bound address"
+    )]
+    {
+        println!("factory-core {VERSION} listening on {local_addr}");
+    }
     let server = Server::builder()
         .tls_config(ServerTlsConfig::new().identity(identity))?
         .add_service(HostLinkServer::new(hostlink))

@@ -254,6 +254,5 @@ fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError
 pub fn token_hash(token: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(token.trim().as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("sha256:{hex}")
+    format!("sha256:{}", crate::hex(&digest))
 }
