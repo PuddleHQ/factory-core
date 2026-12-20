@@ -32,9 +32,15 @@ exclude_re = [
     # they differ only in the one millisecond when the real clock equals the
     # backoff deadline, and the client reads the system clock, which no test
     # controls.
-    "replace < with <= in HttpGitHub::call",
+    "replace < with <= in HttpGitHub::call$",
     # `sample.seq > report.seq` against `>=` in the usage classifier: the two
     # are the sequence numbers of two different events in a gap-free log, so
     # they are never equal.
-    "replace > with >= in classify",
+    "replace > with >= in classify$",
+    # A backoff that ends on exactly the tick's millisecond: the status reads
+    # the writer's wall clock, which no test controls.
+    "replace > with >= in status$",
+    # The poller waking exactly at its deadline: timers fire after it, never
+    # on it, so `<` and `<=` behave the same.
+    "replace < with <= in run$",
 ]

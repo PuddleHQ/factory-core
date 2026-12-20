@@ -1,3 +1,8 @@
 # Lines no test can run, each with its reason (scripts/diff-coverage.py; docs/08-quality-gates.md, "Exclusions").
 # file	line text, trimmed, or * for the whole file	reason
 crates/fc-domain/src/rules/dispatch.rs	return out;	runs only after a job has u32::MAX attempts; each attempt is an event and an Attempt in memory, so no test can build that state
+crates/fc-core/src/effects.rs	}	the end of run: its loop leaves only once the writer has stopped, and the runner holds a writer handle while it runs
+crates/fc-core/src/poller.rs	}	the end of run: its loop leaves only once the writer has stopped, and the poller holds a writer handle while it runs
+crates/fc-core/src/lib.rs	}	the end of serve: the server future never finishes without an error, which returns early
+crates/fc-core/src/effects.rs	unreachable!("filtered by is_github")	the is_github filter in front of the match keeps these intents out
+crates/fc-core/src/effects.rs	return (task_id.to_string(), String::new());	an OpenPr intent comes from a task in the same state, so the task is never missing
