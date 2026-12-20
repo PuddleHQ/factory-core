@@ -143,6 +143,7 @@ their §13, as reversible defaults that come up with the flow review.
 | J102 | Job-stream usage samples (new, 2026-12-20) | [flow 5 §1.6, §3.1, §4.1, §7.1, §9](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime), [§1.14](05-glossary.md#114-usage_state) | `judgment` — default applied (job streams as a second source `confirmed` 2026-12-20) | The adapter parses a `rate_limit_event` at the boundary into `UsageSample {source: JOB_STREAM, job_id, attempt}`; fixtures pin the parser per CLI version, since the `unifiedWindows` fields are undocumented; an event without both windows yields no sample, never an estimate; a job-stream sample renews freshness like a probe sample, and the probe stays; a window `status` other than `allowed` is an attested `usage` signal with its `resetsAt`, reported as a `LimitError` | Fixtures 2026-12-20 (claude 2.1.326): one `rate_limit_event` per run with both windows; the SDK types document only `status`, `resetsAt?`, `utilization?` |
 | J103 | The CLI version floor and a run that waits on a limit (new, 2026-12-20) | [flow 5 §3.8, §4.1, §7.2, §9](flows/flow-05-jobs-and-runtimes.md#41-claude--p-s), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied (the pin `confirmed` 2026-12-20) | The daemon reports `claude-cli` unavailable below 2.1.348; the adapter sets `CLAUDE_CODE_RETRY_WATCHDOG` and parses `system/api_retry` `usage_limit` into a `LimitError`; on the first `LimitError` the core records `usage.limit_hit` and kills the attempt (`attempt.kill_ordered {reason: usage-limit}`), cause `usage`, not counted, next attempt after the reset | A run waiting on a limit would hold its slot for up to a weekly window, and its `api_retry` events would keep the idle clock (J89) from firing |
 | J104 | Embedded Postgres for tests and local development (new, 2026-12-20) | [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification), [D-f1 — Consequences](decisions/D-f1-state-store.md#consequences) | `judgment` — default applied | Tests and local development run Postgres from `postgresql_embedded` with bundled binaries, the server's major version, started by the test kit; production stays on the user's server (`confirmed`, G16) | Docker is not reachable in the WSL distro (Docker Desktop integration off; verified 2026-12-20), so the kickoff's "Postgres in Docker" cannot run |
+| J105 | The `dev` credential mode (new, 2026-12-20) | [02-constraints.md — GitHub credentials](02-constraints.md#github-credentials), [flow 5 §3.9](flows/flow-05-jobs-and-runtimes.md#39-github-tokens-per-job) | `judgment` — default applied (the `dev` mode itself `confirmed` 2026-12-20, "gh token stand-in, App later") | In `dev` every mint records the user's `gh` token fingerprint, no expiry, permissions `dev`; the daemon serves it through the credential helper as in `app`; revocation reads back `skipped`; `core repo add` takes no installation id; the switch to `app` is an event. The per-job scope and 1 h expiry do not hold; the head-sha fence and the protected integration branch still apply | The confirmed answer names the two modes and the token's users; how mint, revoke and enrolment behave in `dev` follows from the token being the user's own |
 
 ### Reversible judgments applied as defaults
 
@@ -191,6 +192,7 @@ confirmed except J42; J67 and J77 were confirmed on 2026-12-20. The list is now:
 - **J102** — job-stream `rate_limit_event` windows become `usage.sampled` (source `job-stream`), renew freshness, and a window not `allowed` is a `LimitError`.
 - **J103** — `claude-cli` is unavailable below 2.1.348; a run that waits on a limit is killed with cause `usage`.
 - **J104** — embedded Postgres (`postgresql_embedded`, bundled) for tests and local development; production on the user's server.
+- **J105** — the `dev` credential mode: the user's `gh` token for every mint, no expiry, revocation skipped, no installation id; the head-sha fence still applies.
 
 Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
 round 8: reversible decisions default straight away), **J27** (superseded,
@@ -816,3 +818,7 @@ opened"). Applied with labels:
   `usage`.
 - **J104:** Docker is not reachable on the work host, so tests and local
   development run embedded Postgres; production stays on the user's server.
+- **The `dev` credential mode** (confirmed, "gh token stand-in, App later"):
+  the user's `gh` token for the core and, through the credential helper, the
+  local daemon, only until the App exists. How mint, revoke and enrolment
+  behave in `dev` is **J105**.

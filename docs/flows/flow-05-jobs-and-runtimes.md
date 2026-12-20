@@ -634,6 +634,18 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
   1 h and can be scoped to one repository. The daemon sends `TokenRequest`
   **before each push, and whenever under 10 min remain**; the core mints a
   fresh one only for a current attempt (refusal 13) (**judgment**, F5-J15).
+- **The `dev` mode** (confirmed 2026-12-20, "gh token stand-in, App later";
+  the details **judgment**, J105). Until the user creates the App, the core
+  runs with the user's `gh` OAuth token. Every `token.mint_ordered` then
+  reads back a `token.minted` with that token's fingerprint, no
+  `expires_at` and permissions `dev`, and the daemon serves it through the same credential helper, so it
+  still never lands in the worktree, the agent's environment or the spool
+  (F5-J11). `token.revoke_ordered` reads back `outcome: skipped`, since
+  revoking would log the user out. The per-job scoping and the 1 h expiry do
+  not hold in `dev`; the head-sha fence (§3.7) and the protected integration
+  branch still keep a stray push from landing. `core repo add` takes no
+  `--installation-id` in `dev`. Switching to `app` is a config change
+  recorded as an event; tokens minted after it are App tokens.
 - On the attempt's end or death the core revokes the token. **Revocation is
   best effort**: the revoke call can fail or come after a push, and a token the
   core could not revoke still expires within the hour. The head-sha fence
@@ -645,7 +657,8 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
   The core decides `token.mint_ordered` or `token.revoke_ordered`; the effect
   runner calls GitHub and records the outcome as an input:
   `token.minted {job_id, attempt, repo, permissions, expires_at, fingerprint}`
-  or `token.revoked {job_id, attempt, fingerprint, outcome: revoked | failed}`.
+  or `token.revoked {job_id, attempt, fingerprint, outcome: revoked | failed
+  | skipped}` (`skipped` in the `dev` mode, J105).
   `token.minted` cannot be a decision: the token is random, so a replay cannot
   recompute its fingerprint or expiry. It records a fingerprint, never the
   token (**judgment**, F5-J11). A refresh after a `TokenRequest` is a new
@@ -1288,7 +1301,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `job.assign_pending` | decision | core | `job_id`, `attempt`, `host_id` | outbox |
 | `token.mint_ordered` / `token.revoke_ordered` | decision | core | `job_id`, `attempt`, `repo`, `permissions` (mint); `fingerprint` (revoke) | outbox: the effect runner calls GitHub (§3.9, J100) |
 | `token.minted` | input | core (effect runner read-back) | `job_id`, `attempt`, `repo`, `permissions`, `expires_at`, `fingerprint` | the attempt's current token; `Assign` can go out (§2.2, J100) |
-| `token.revoked` | input | core (effect runner read-back) | `job_id`, `attempt`, `fingerprint`, `outcome` (`revoked` \| `failed`) | — (best effort, F5-J13; J100) |
+| `token.revoked` | input | core (effect runner read-back) | `job_id`, `attempt`, `fingerprint`, `outcome` (`revoked` \| `failed` \| `skipped`) | — (best effort, F5-J13; J100) |
 | `attempt.accepted` | input | daemon | `job_id`, `attempt`, `boot_id` | attempt `accepted` |
 | `attempt.rejected` | input | daemon | `job_id`, `attempt`, `reason`, `detail` | attempt `rejected` (not a death, J81); reservation released; `host-rejected` alert; the job is placed again |
 | `attempt.started` | input | daemon | `job_id`, `attempt`, `pgid`, `pid`, `worktree_path`, `branch`, `base_sha` | attempt `running` |
@@ -1475,6 +1488,7 @@ comparison-mode briefs), J83 (one spool per daemon; one token per job), J85–J9
 (the usage probe's daemon side), J98 (the `unstick` job and the skeleton's
 relaunch cap) and J99 (`dead` from the structured death signal); in the flow
 review J100 (token mint and revoke as intents with read-backs), J101 (the
-`task.current_job` pointer), J102 (job-stream usage samples) and J103 (the
-CLI version floor and killing a run that waits on a limit); see
+`task.current_job` pointer), J102 (job-stream usage samples), J103 (the
+CLI version floor and killing a run that waits on a limit) and J105 (the
+`dev` credential mode); see
 [07-open-questions.md](../07-open-questions.md#judgment-register).
