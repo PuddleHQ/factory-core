@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fc_proto::hostlink::v1::{
@@ -152,7 +152,10 @@ pub async fn run(ctx: Arc<Ctx>, assign: Assign, mut ctl: mpsc::UnboundedReceiver
         }
     }
     ctx.creds.forget(&key);
-    ctx.live.lock().expect("live").remove(&key);
+    ctx.live
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&key);
 }
 
 enum End {
@@ -160,6 +163,10 @@ enum End {
     Terminal(Box<Body>),
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one attempt's whole protocol in order: place, accept, run, resume, verdict"
+)]
 async fn drive(
     ctx: &Ctx,
     assign: &Assign,
@@ -395,58 +402,28 @@ impl Run<'_> {
         sampler: &mut Sampler,
         started: Option<&mut AttemptRecord>,
     ) -> std::io::Result<RunEnd> {
-        let stderr = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("stderr.log"))?;
-        let mut cmd = self
-            .rt
-            .command(self.assign, self.dir, &self.placed.worktree, resume);
-        cmd.current_dir(&self.placed.worktree)
-            .process_group(0)
-            .env_clear()
-            .envs(
-                ENV_ALLOW
-                    .iter()
-                    .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
-            )
-            .envs(self.rt.env().iter().copied())
-            .env(MARKER_VAR, marker(self.key))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(stderr);
-        let mut child = cmd.spawn()?;
-        let pid = child.id().unwrap_or_default() as i32;
-        let pgid = Pid::from_raw(pid);
+        let mut child = self.spawn(resume)?;
+        let pid = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or_default();
+        let group = Pid::from_raw(pid);
         sampler.begin(std::time::Instant::now());
         let every = Duration::from_millis(self.ctx.cfg.resource_sample_ms.max(100));
         let mut sample_tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         if let Some(rec) = started {
-            rec.phase = Phase::Started {
-                placed: self.placed.clone(),
-                pgid: pid,
-                pid,
-                started_at_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-            };
-            self.ctx.put(rec);
-            self.ctx.send(Body::Started(Started {
-                job_id: self.key.job_id.clone(),
-                attempt: self.key.attempt,
-                pgid: pid,
-                pid,
-                worktree_path: self.placed.worktree.display().to_string(),
-                branch: self.placed.branch.clone(),
-                base_sha: self.placed.base_sha.clone(),
-            }));
+            self.mark_started(rec, pid);
         }
         let mut stdin = child.stdin.take();
         if let Some(w) = stdin.as_mut() {
-            let _ = w.write_all(user_line(prompt).as_bytes()).await;
+            // A runtime that cannot read its prompt shows that in its exit.
+            w.write_all(user_line(prompt).as_bytes()).await.ok();
         }
-        let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("the runtime's stdout is not piped"))?;
+        let mut lines = BufReader::new(stdout).lines();
         let mut ordered: Option<Cause> = None;
         let mut sigkill_at: Option<tokio::time::Instant> = None;
         let mut ctl_open = true;
@@ -463,12 +440,12 @@ impl Run<'_> {
                             stdin = None;
                         }
                     }
-                    _ => break self.wait(&mut child, pgid, sigkill_at).await?,
+                    _ => break self.wait(&mut child, group, sigkill_at).await?,
                 },
                 c = ctl.recv(), if ctl_open => match c {
                     Some(Control::Kill { cause, grace }) if ordered.is_none() => {
                         ordered = Some(cause);
-                        let _ = killpg(pgid, Signal::SIGTERM);
+                        signal_group(group, Signal::SIGTERM);
                         sigkill_at = Some(tokio::time::Instant::now() + grace);
                     }
                     Some(Control::Directive(text)) => {
@@ -482,12 +459,12 @@ impl Run<'_> {
                     None => ctl_open = false,
                 },
                 () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
-                    let _ = killpg(pgid, Signal::SIGKILL);
+                    signal_group(group, Signal::SIGKILL);
                     sigkill_at = None;
                 }
                 _ = sample_tick.tick() => {
                     if let Some(mut sample) = sampler.sample(pid, &self.placed.worktree) {
-                        sample.job_id = self.key.job_id.clone();
+                        sample.job_id.clone_from(&self.key.job_id);
                         sample.attempt = self.key.attempt;
                         self.ctx.send(Body::ResourceSample(sample));
                     }
@@ -495,7 +472,7 @@ impl Run<'_> {
             }
         };
         // Nothing of the attempt outlives its runtime process.
-        let _ = killpg(pgid, Signal::SIGKILL);
+        signal_group(group, Signal::SIGKILL);
         let exit = Exit {
             code: status.code(),
             signal: std::os::unix::process::ExitStatusExt::signal(&status),
@@ -522,11 +499,62 @@ impl Run<'_> {
             tokio::select! {
                 s = child.wait() => return s,
                 () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
-                    let _ = killpg(pgid, Signal::SIGKILL);
+                    signal_group(pgid, Signal::SIGKILL);
                     sigkill_at = None;
                 }
             }
         }
+    }
+
+    /// Spawns the runtime in the worktree, in its own process group, with
+    /// only the allowed environment and the attempt's marker.
+    fn spawn(&self, resume: Option<&str>) -> std::io::Result<tokio::process::Child> {
+        let stderr = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("stderr.log"))?;
+        let mut cmd = self
+            .rt
+            .command(self.assign, self.dir, &self.placed.worktree, resume);
+        cmd.current_dir(&self.placed.worktree)
+            .process_group(0)
+            .env_clear()
+            .envs(
+                ENV_ALLOW
+                    .iter()
+                    .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
+            )
+            .envs(self.rt.env().iter().copied())
+            .env(MARKER_VAR, marker(self.key))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(stderr);
+        cmd.spawn()
+    }
+
+    /// Moves `rec` to `Started` and reports it.
+    fn mark_started(&self, rec: &mut AttemptRecord, pid: i32) {
+        rec.phase = Phase::Started {
+            placed: self.placed.clone(),
+            pgid: pid,
+            pid,
+            started_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .try_into()
+                .unwrap_or(u64::MAX),
+        };
+        self.ctx.put(rec);
+        self.ctx.send(Body::Started(Started {
+            job_id: self.key.job_id.clone(),
+            attempt: self.key.attempt,
+            pgid: pid,
+            pid,
+            worktree_path: self.placed.worktree.display().to_string(),
+            branch: self.placed.branch.clone(),
+            base_sha: self.placed.base_sha.clone(),
+        }));
     }
 
     fn emit(&self, out: Out) {
@@ -538,13 +566,19 @@ impl Run<'_> {
                 kind: Some(kind),
             }),
             Out::Usage(mut s) => {
-                s.job_id = self.key.job_id.clone();
+                s.job_id.clone_from(&self.key.job_id);
                 s.attempt = self.key.attempt;
                 Body::UsageSample(s)
             }
         };
         self.ctx.send(body);
     }
+}
+
+/// Signals a process group that may have exited already; a gone group needs
+/// no signal.
+fn signal_group(group: Pid, signal: Signal) {
+    killpg(group, signal).ok();
 }
 
 async fn sleep_until(at: Option<tokio::time::Instant>) {
@@ -576,7 +610,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
             while killpg(pg, None).is_ok() && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            let _ = killpg(pg, Signal::SIGKILL);
+            signal_group(pg, Signal::SIGKILL);
         }
     }
     sweep_marked(&marker(&rec.key));
@@ -606,7 +640,8 @@ fn sweep_marked(marker: &str) {
             continue;
         };
         if env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()) {
-            let _ = nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGKILL);
+            // The process may have exited since /proc was read.
+            nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGKILL).ok();
         }
     }
 }
