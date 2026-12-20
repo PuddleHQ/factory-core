@@ -237,10 +237,8 @@ impl FakeRepo {
                 String::from_utf8_lossy(&out.stderr).into_owned(),
             ));
         }
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let Some((branch, sha)) = line.split_once(' ') else {
-                continue;
-            };
+        let refs = String::from_utf8_lossy(&out.stdout);
+        for (branch, sha) in refs.lines().filter_map(|line| line.split_once(' ')) {
             if self.git_seen.get(branch).map(String::as_str) != Some(sha) {
                 self.git_seen.insert(branch.to_owned(), sha.to_owned());
                 self.push(branch, sha);
@@ -283,37 +281,38 @@ impl FakeRepo {
 
     /// One step of CI and the queue for every open PR.
     fn step(&mut self) {
+        for index in 0..self.prs.len() {
+            self.step_pr(index);
+        }
+    }
+
+    /// One step of CI and the queue for the PR at `index`, or nothing when it
+    /// is not open.
+    fn step_pr(&mut self, index: usize) -> Option<()> {
         let merge_queue = self.ruleset.as_ref().is_some_and(|r| r.merge_queue);
         let check_count = self.ci.checks.len();
-        for index in 0..self.prs.len() {
-            let Some(pr) = self.prs.get_mut(index) else {
-                break;
-            };
-            if pr.state != PrState::Open {
-                continue;
-            }
-            if pr.run_ids.len() < check_count {
-                let start = self.next_run + 1;
-                self.next_run += check_count as u64;
-                pr.run_ids = (start..=self.next_run).collect();
-            }
-            if pr.queued {
-                self.merge_now(index);
-                continue;
-            }
-            let Some(pr) = self.prs.get(index) else {
-                break;
-            };
-            let pinned = pr.auto_merge.as_deref() == Some(&pr.head_sha);
-            let enqueue = pinned && merge_queue && self.required_pass(pr);
-            let Some(pr) = self.prs.get_mut(index) else {
-                break;
-            };
-            if enqueue {
-                pr.queued = true;
-            }
-            pr.polls_on_head += 1;
+        let pr = self
+            .prs
+            .get_mut(index)
+            .filter(|pr| pr.state == PrState::Open)?;
+        if pr.run_ids.len() < check_count {
+            let start = self.next_run + 1;
+            self.next_run += check_count as u64;
+            pr.run_ids = (start..=self.next_run).collect();
         }
+        if pr.queued {
+            self.merge_now(index);
+            return Some(());
+        }
+        let pr = self.prs.get(index)?;
+        let pinned = pr.auto_merge.as_deref() == Some(&pr.head_sha);
+        let enqueue = pinned && merge_queue && self.required_pass(pr);
+        let pr = self.prs.get_mut(index)?;
+        if enqueue {
+            pr.queued = true;
+        }
+        pr.polls_on_head += 1;
+        Some(())
     }
 
     /// Merges the PR at `index`, or nothing when there is none.
