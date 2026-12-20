@@ -164,13 +164,24 @@ impl State {
 
             EventBody::UsageSampled(e) => {
                 self.touch(&e.host_id);
-                self.pools.entry(e.pool.clone()).or_default().last_sample = Some(Sample {
-                    five_h: e.five_h,
-                    seven_d: e.seven_d,
-                    sampled_at: e.sampled_at,
-                    source: e.source,
-                    seq,
-                });
+                // The daemon's clock is not the core's: a sample is never
+                // newer than the tick it was recorded at.
+                let sampled_at = e.sampled_at.min(self.now);
+                let pool = self.pools.entry(e.pool.clone()).or_default();
+                // A spool replay can deliver an older sample after a newer one.
+                let is_newest = pool
+                    .last_sample
+                    .as_ref()
+                    .is_none_or(|last| last.sampled_at <= sampled_at);
+                if is_newest {
+                    pool.last_sample = Some(Sample {
+                        five_h: e.five_h,
+                        seven_d: e.seven_d,
+                        sampled_at,
+                        source: e.source,
+                        seq,
+                    });
+                }
             }
             EventBody::UsageProbeDown(e) => {
                 self.touch(&e.host_id);

@@ -143,10 +143,13 @@ pub struct Pool {
     pub probe: ProbeHealth,
 }
 
+/// The newest sample of a pool, by `sampled_at`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     pub five_h: UsageWindow,
     pub seven_d: UsageWindow,
+    /// The daemon's time for the sample, or the `tick.clock` it was recorded
+    /// at when the daemon's time is later. Freshness counts from it.
     pub sampled_at: Timestamp,
     pub source: SampleSource,
     /// The sequence number of its `usage.sampled`, to order it against a death.

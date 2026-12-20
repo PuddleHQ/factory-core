@@ -63,6 +63,41 @@ fn a_sample_older_than_the_freshness_window_makes_the_pool_stale() {
 }
 
 #[test]
+fn a_sample_dated_in_the_future_is_fresh_only_from_its_receipt() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0 + Span::hours(24)));
+    let on_receipt = pool_state(&sim);
+
+    let early = sim.wait(Span::secs(1_180));
+    let at_the_window = sim.wait(Span::secs(20));
+    let placed = sim.input(add_task(1, Priority::P0));
+
+    assert_eq!(on_receipt, PoolState::Ok);
+    assert_eq!(early, vec![]);
+    // The daemon's clock said T0 + 24 h; the core received it at T0.
+    assert_eq!(
+        at_the_window,
+        vec![stale_alert("last sample at 1797000000000")]
+    );
+    assert_eq!(placed, vec![]);
+    assert_eq!(pool_state(&sim), PoolState::Stale);
+}
+
+#[test]
+fn an_older_sample_recorded_after_a_newer_one_does_not_replace_it() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+
+    // A spool replay delivers a sample taken 30 minutes earlier, at the line.
+    let decisions = sim.input(sample(95, 95, Timestamp(T0.0 - 1_800_000)));
+
+    assert_eq!(decisions, vec![]);
+    assert_eq!(pool_state(&sim), PoolState::Ok);
+    let kept = sim.state.pools[&pool()].last_sample.as_ref().unwrap();
+    assert_eq!((kept.five_h.used, kept.sampled_at), (Bp::pct(10), T0));
+}
+
+#[test]
 fn running_jobs_continue_while_the_pool_is_stale() {
     let mut sim = Sim::ready_on_subscription();
     sim.input(sample(10, 10, T0));
