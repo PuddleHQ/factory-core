@@ -1,0 +1,520 @@
+//! A GitHub in one JSON file, for tests. Every call takes an exclusive lock
+//! on `<file>.lock`, reads the world, changes it and replaces the file by a
+//! rename, so a test and a core that is killed with `kill -9` and restarted
+//! share one consistent world.
+//!
+//! The world moves only when it is observed: each [`GitHub::observe`] of a
+//! repo is one step of its CI and its merge queue. A new head's checks report
+//! after `CiScript::polls` observations; an armed head whose required checks
+//! pass enters the queue on the next step and merges on the one after.
+
+use crate::*;
+use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEntry};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct World {
+    pub repos: BTreeMap<RepoName, FakeRepo>,
+    /// Minted tokens by fingerprint.
+    pub tokens: BTreeMap<String, String>,
+    pub revoked: Vec<String>,
+    pub next_token: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FakeRepo {
+    pub branches: BTreeMap<String, String>,
+    pub prs: Vec<FakePr>,
+    pub ruleset: Option<FakeRuleset>,
+    pub delete_branch_on_merge: bool,
+    pub ci: CiScript,
+    /// Completed runs on the integration branch, oldest first.
+    pub branch_runs: Vec<BranchRunObserved>,
+    pub next_run: u64,
+    /// Every merge, by PR number: a test asserts there is one per task.
+    pub merged: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FakeRuleset {
+    pub required_checks: Vec<String>,
+    pub merge_queue: bool,
+}
+
+/// What CI reports for every head: each named check, pending for the first
+/// `polls` observations of the head and concluded after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiScript {
+    pub checks: Vec<(String, Conclusion)>,
+    pub polls: u32,
+}
+
+impl Default for CiScript {
+    fn default() -> CiScript {
+        CiScript {
+            checks: vec![("ci".into(), Conclusion::Success)],
+            polls: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FakePr {
+    pub number: u64,
+    pub head: String,
+    pub head_sha: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub state: PrState,
+    pub draft: bool,
+    /// The head auto-merge is pinned to.
+    pub auto_merge: Option<String>,
+    pub queued: bool,
+    pub merge_commit: Option<String>,
+    /// Observations since the head last changed.
+    pub polls_on_head: u32,
+    pub run_ids: Vec<u64>,
+}
+
+pub struct FileFake {
+    path: PathBuf,
+    lock_path: PathBuf,
+}
+
+fn fake_err(e: impl fmt::Display) -> GitHubError {
+    GitHubError::Fake(e.to_string())
+}
+
+fn not_found(what: String) -> GitHubError {
+    GitHubError::Api {
+        status: 404,
+        message: what,
+    }
+}
+
+impl FileFake {
+    /// A fake over `path`. The world is empty until something is written.
+    pub fn open(path: impl Into<PathBuf>) -> FileFake {
+        let path = path.into();
+        let mut lock_path = path.clone().into_os_string();
+        lock_path.push(".lock");
+        FileFake {
+            path,
+            lock_path: lock_path.into(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Runs `f` on the world under the file lock and writes the result back.
+    pub fn with_world<R>(&self, f: impl FnOnce(&mut World) -> R) -> std::io::Result<R> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock_path)?;
+        lock.lock()?;
+        let mut world: World = match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => World::default(),
+            Err(e) => return Err(e),
+        };
+        let before = world.clone();
+        let out = f(&mut world);
+        if world != before {
+            let mut tmp = self.path.clone().into_os_string();
+            tmp.push(".tmp");
+            let mut file = File::create(&tmp)?;
+            file.write_all(&serde_json::to_vec_pretty(&world).map_err(std::io::Error::other)?)?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, &self.path)?;
+        }
+        drop(lock);
+        Ok(out)
+    }
+
+    pub fn world(&self) -> std::io::Result<World> {
+        self.with_world(|world| world.clone())
+    }
+
+    /// A push to `branch`: an open PR with that head moves to the new head,
+    /// its checks start again and auto-merge drops, as on GitHub.
+    pub fn push(&self, repo: &RepoName, branch: &str, sha: &str) -> std::io::Result<()> {
+        self.with_world(|world| {
+            let repo = world.repos.entry(repo.clone()).or_default();
+            repo.branches.insert(branch.to_owned(), sha.to_owned());
+            for pr in repo
+                .prs
+                .iter_mut()
+                .filter(|pr| pr.head == branch && pr.state == PrState::Open)
+            {
+                if pr.head_sha != sha {
+                    pr.head_sha = sha.to_owned();
+                    pr.polls_on_head = 0;
+                    pr.auto_merge = None;
+                    pr.queued = false;
+                }
+            }
+        })
+    }
+
+    fn call<R>(&self, f: impl FnOnce(&mut World) -> Result<R>) -> Result<R> {
+        self.with_world(f).map_err(fake_err)?
+    }
+}
+
+fn repo_mut<'w>(world: &'w mut World, repo: &RepoName) -> Result<&'w mut FakeRepo> {
+    world
+        .repos
+        .get_mut(repo)
+        .ok_or_else(|| not_found(format!("repo {repo}")))
+}
+
+fn pr_mut(repo: &mut FakeRepo, number: u64) -> Result<&mut FakePr> {
+    repo.prs
+        .iter_mut()
+        .find(|pr| pr.number == number)
+        .ok_or_else(|| not_found(format!("PR #{number}")))
+}
+
+/// A sha that is the same for the same input, so runs are reproducible.
+fn derived_sha(seed: &str) -> String {
+    let digest = Sha256::digest(seed.as_bytes());
+    digest[..20].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl FakeRepo {
+    fn required(&self) -> Vec<String> {
+        self.ruleset
+            .as_ref()
+            .map(|r| r.required_checks.clone())
+            .unwrap_or_default()
+    }
+
+    fn checks(&self, pr: &FakePr) -> Vec<Check> {
+        let required = self.required();
+        let done = pr.polls_on_head > self.ci.polls;
+        self.ci
+            .checks
+            .iter()
+            .zip(&pr.run_ids)
+            .map(|((name, conclusion), run_id)| Check {
+                name: name.clone(),
+                required: required.contains(name),
+                conclusion: done.then_some(*conclusion),
+                run_id: Some(*run_id),
+            })
+            .collect()
+    }
+
+    fn required_pass(&self, pr: &FakePr) -> bool {
+        let checks = self.checks(pr);
+        self.required().iter().all(|name| {
+            checks
+                .iter()
+                .any(|c| c.name == *name && c.conclusion.is_some_and(Conclusion::passes))
+        })
+    }
+
+    /// One step of CI and the queue for every open PR.
+    fn step(&mut self) {
+        let merge_queue = self.ruleset.as_ref().is_some_and(|r| r.merge_queue);
+        for index in 0..self.prs.len() {
+            if self.prs[index].state != PrState::Open {
+                continue;
+            }
+            if self.prs[index].run_ids.len() < self.ci.checks.len() {
+                let start = self.next_run + 1;
+                self.next_run += self.ci.checks.len() as u64;
+                self.prs[index].run_ids = (start..=self.next_run).collect();
+            }
+            if self.prs[index].queued {
+                self.merge_now(index);
+                continue;
+            }
+            let pinned = self.prs[index].auto_merge.as_deref() == Some(&self.prs[index].head_sha);
+            if pinned && merge_queue && self.required_pass(&self.prs[index]) {
+                self.prs[index].queued = true;
+            }
+            self.prs[index].polls_on_head += 1;
+        }
+    }
+
+    fn merge_now(&mut self, index: usize) -> String {
+        let pr = &mut self.prs[index];
+        let merge = derived_sha(&format!("merge {} {}", pr.number, pr.head_sha));
+        pr.state = PrState::Merged;
+        pr.queued = false;
+        pr.auto_merge = None;
+        pr.merge_commit = Some(merge.clone());
+        let (base, head, number) = (pr.base.clone(), pr.head.clone(), pr.number);
+        self.branches.insert(base.clone(), merge.clone());
+        if self.delete_branch_on_merge {
+            self.branches.remove(&head);
+        }
+        self.merged.push(number);
+        for (name, conclusion) in self.ci.checks.clone() {
+            self.next_run += 1;
+            self.branch_runs.push(BranchRunObserved {
+                // Stored under the repo's key; `observe` fills it in.
+                repo: RepoName(String::new()),
+                branch: base.clone(),
+                head_sha: merge.clone(),
+                workflow: name,
+                conclusion,
+                run_id: self.next_run,
+            });
+        }
+        merge
+    }
+
+    fn observed(&self, repo: &RepoName, pr: &FakePr) -> PrObserved {
+        let checks = self.checks(pr);
+        PrObserved {
+            repo: repo.clone(),
+            pr: pr.number,
+            head_sha: pr.head_sha.clone(),
+            base: pr.base.clone(),
+            state: pr.state,
+            draft: pr.draft,
+            mergeable: Mergeable::Mergeable,
+            checks,
+            auto_merge: pr.auto_merge.as_ref().map(|head| AutoMerge {
+                expected_head: head.clone(),
+            }),
+            queue_entry: pr.queued.then(|| QueueEntry {
+                state: "QUEUED".into(),
+            }),
+            merge_commit_sha: pr.merge_commit.clone(),
+            observed_at: Timestamp(0),
+        }
+    }
+}
+
+impl GitHub for FileFake {
+    async fn find_open_pr(&self, repo: &RepoName, head: &str) -> Result<Option<PrHandle>> {
+        self.call(|world| {
+            Ok(repo_mut(world, repo)?
+                .prs
+                .iter()
+                .find(|pr| pr.head == head && pr.state == PrState::Open)
+                .map(|pr| PrHandle {
+                    number: pr.number,
+                    head_sha: pr.head_sha.clone(),
+                }))
+        })
+    }
+
+    async fn create_pr(&self, new: &NewPr) -> Result<PrHandle> {
+        self.call(|world| {
+            let repo = repo_mut(world, &new.repo)?;
+            let head_sha = repo
+                .branches
+                .get(&new.head)
+                .cloned()
+                .ok_or_else(|| not_found(format!("branch {}", new.head)))?;
+            if repo
+                .prs
+                .iter()
+                .any(|pr| pr.head == new.head && pr.state == PrState::Open)
+            {
+                return Err(GitHubError::Api {
+                    status: 422,
+                    message: format!("a pull request already exists for {}", new.head),
+                });
+            }
+            let number = repo.prs.len() as u64 + 1;
+            repo.prs.push(FakePr {
+                number,
+                head: new.head.clone(),
+                head_sha: head_sha.clone(),
+                base: new.base.clone(),
+                title: new.title.clone(),
+                body: new.body.clone(),
+                state: PrState::Open,
+                draft: false,
+                auto_merge: None,
+                queued: false,
+                merge_commit: None,
+                polls_on_head: 0,
+                run_ids: Vec::new(),
+            });
+            Ok(PrHandle { number, head_sha })
+        })
+    }
+
+    async fn update_pr(
+        &self,
+        repo: &RepoName,
+        number: u64,
+        title: &str,
+        body: &str,
+    ) -> Result<PrHandle> {
+        self.call(|world| {
+            let pr = pr_mut(repo_mut(world, repo)?, number)?;
+            pr.title = title.to_owned();
+            pr.body = body.to_owned();
+            Ok(PrHandle {
+                number,
+                head_sha: pr.head_sha.clone(),
+            })
+        })
+    }
+
+    async fn observe(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        tracked: &[u64],
+    ) -> Result<RepoSnapshot> {
+        self.call(|world| {
+            let fake = repo_mut(world, repo)?;
+            fake.step();
+            let prs = fake
+                .prs
+                .iter()
+                .filter(|pr| {
+                    (pr.state == PrState::Open && is_factory_branch(&pr.head))
+                        || tracked.contains(&pr.number)
+                })
+                .map(|pr| fake.observed(repo, pr))
+                .collect();
+            let head = fake.branches.get(integration_branch);
+            let mut newest: BTreeMap<&str, &BranchRunObserved> = BTreeMap::new();
+            for run in fake
+                .branch_runs
+                .iter()
+                .filter(|r| r.branch == integration_branch && Some(&r.head_sha) == head)
+            {
+                newest.insert(&run.workflow, run);
+            }
+            let branch_runs = newest
+                .into_values()
+                .map(|run| BranchRunObserved {
+                    repo: repo.clone(),
+                    ..run.clone()
+                })
+                .collect();
+            Ok(RepoSnapshot {
+                prs,
+                branch_runs,
+                rate_remaining: 5_000,
+            })
+        })
+    }
+
+    async fn branch_head(&self, repo: &RepoName, branch: &str) -> Result<Option<String>> {
+        self.call(|world| Ok(repo_mut(world, repo)?.branches.get(branch).cloned()))
+    }
+
+    async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {
+        self.call(|world| {
+            let fake = pr_mut(repo_mut(world, &pr.repo)?, pr.number)?;
+            if fake.state != PrState::Open || fake.head_sha != expected_head {
+                return Err(GitHubError::Api {
+                    status: 422,
+                    message: format!("head is {}, expected {expected_head}", fake.head_sha),
+                });
+            }
+            fake.auto_merge = Some(expected_head.to_owned());
+            Ok(())
+        })
+    }
+
+    async fn disable_auto_merge(&self, pr: &PrRef) -> Result<()> {
+        self.call(|world| {
+            pr_mut(repo_mut(world, &pr.repo)?, pr.number)?.auto_merge = None;
+            Ok(())
+        })
+    }
+
+    async fn dequeue(&self, pr: &PrRef) -> Result<()> {
+        self.call(|world| {
+            pr_mut(repo_mut(world, &pr.repo)?, pr.number)?.queued = false;
+            Ok(())
+        })
+    }
+
+    async fn merge(&self, pr: &PrRef, sha: &str) -> Result<String> {
+        self.call(|world| {
+            let fake = repo_mut(world, &pr.repo)?;
+            let index = fake
+                .prs
+                .iter()
+                .position(|p| p.number == pr.number)
+                .ok_or_else(|| not_found(format!("PR #{}", pr.number)))?;
+            if fake.prs[index].head_sha != sha || fake.prs[index].state != PrState::Open {
+                return Err(GitHubError::Api {
+                    status: 409,
+                    message: "head moved or PR not open".into(),
+                });
+            }
+            Ok(fake.merge_now(index))
+        })
+    }
+
+    async fn apply_settings(
+        &self,
+        repo: &RepoName,
+        _integration_branch: &str,
+        required_checks: &[String],
+    ) -> Result<AppliedSettings> {
+        self.call(|world| {
+            let fake = world.repos.entry(repo.clone()).or_default();
+            let ruleset = fake.ruleset.get_or_insert_with(|| FakeRuleset {
+                required_checks: required_checks.to_vec(),
+                merge_queue: true,
+            });
+            ruleset.merge_queue = true;
+            let required_checks = ruleset.required_checks.clone();
+            fake.delete_branch_on_merge = true;
+            Ok(AppliedSettings {
+                ruleset: RULESET.into(),
+                required_checks,
+                auto_delete_branches: true,
+                merge_queue: true,
+            })
+        })
+    }
+
+    async fn mint_token(&self, _repo: &RepoName, permissions: &[String]) -> Result<MintedToken> {
+        self.call(|world| {
+            world.next_token += 1;
+            let token = Secret::new(format!("fake-token-{}", world.next_token));
+            world
+                .tokens
+                .insert(token.fingerprint(), token.expose().to_owned());
+            Ok(MintedToken {
+                token,
+                permissions: permissions.to_vec(),
+                expires_at: None,
+            })
+        })
+    }
+
+    async fn revoke_token(&self, fingerprint: &str) -> Result<RevokeOutcome> {
+        self.call(|world| {
+            if !world.tokens.contains_key(fingerprint) {
+                return Ok(RevokeOutcome::Failed);
+            }
+            if !world.revoked.iter().any(|f| f == fingerprint) {
+                world.revoked.push(fingerprint.to_owned());
+            }
+            Ok(RevokeOutcome::Revoked)
+        })
+    }
+
+    fn token(&self, fingerprint: &str) -> Option<Secret> {
+        self.with_world(|world| world.tokens.get(fingerprint).cloned())
+            .ok()
+            .flatten()
+            .map(Secret::new)
+    }
+}

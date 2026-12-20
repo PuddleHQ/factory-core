@@ -1,0 +1,225 @@
+//! The core's one GitHub client (flow 6 §6): the [`GitHub`] trait the effect
+//! runner and the poller call, [`HttpGitHub`] for the real API and
+//! [`FileFake`], a JSON-file GitHub that a test and a killed and restarted
+//! core share.
+//!
+//! Every write the core makes follows one pattern: a recorded intent, an
+//! idempotent call that reads first, and a recorded read-back (flow 6 §2
+//! step 5). This crate only makes the calls; the core records.
+
+mod fake;
+mod http;
+
+pub use fake::{CiScript, FakePr, FakeRepo, FakeRuleset, FileFake, World};
+pub use http::{HttpGitHub, install_crypto_provider};
+
+use fc_domain::model::RevokeOutcome;
+use fc_domain::payload::{BranchRunObserved, PrObserved};
+use fc_domain::{PrRef, RepoName, Span, Timestamp};
+use sha2::{Digest, Sha256};
+use std::fmt;
+use std::future::Future;
+
+/// A secret: a token that never reaches an event, a log line or the spool.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Secret {
+        Secret(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// What events record in place of the token (F5-J11).
+    pub fn fingerprint(&self) -> String {
+        fingerprint(&self.0)
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Secret({})", self.fingerprint())
+    }
+}
+
+/// `sha256:` and the first 16 hex digits of the token's SHA-256.
+pub fn fingerprint(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+/// How the core authenticates to GitHub (J105).
+#[derive(Clone)]
+pub enum Credentials {
+    /// The user's `gh` OAuth token. Job tokens are this token: no expiry, and
+    /// revoking it would log the user out, so revocation is `skipped`.
+    Dev { token: Secret },
+    /// The user-owned GitHub App. Not built yet: every call that needs an
+    /// installation token fails with [`GitHubError::Unsupported`].
+    App { app_id: u64, key: Secret },
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Credentials::Dev { token } => write!(f, "Dev({})", token.fingerprint()),
+            Credentials::App { app_id, .. } => write!(f, "App({app_id})"),
+        }
+    }
+}
+
+/// An open PR as the lookup or a write returns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrHandle {
+    pub number: u64,
+    pub head_sha: String,
+}
+
+/// A PR to create: head branch into base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPr {
+    pub repo: RepoName,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// One poll of one repo: every open factory PR and every PR the caller still
+/// tracks, the newest completed run per workflow on the integration branch's
+/// head, and the rate budget left. `observed_at` is left at zero: the poller
+/// stamps the time it records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSnapshot {
+    pub prs: Vec<PrObserved>,
+    pub branch_runs: Vec<BranchRunObserved>,
+    pub rate_remaining: u32,
+}
+
+/// The repo settings as read back after applying them (flow 6 §3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedSettings {
+    pub ruleset: String,
+    pub required_checks: Vec<String>,
+    pub auto_delete_branches: bool,
+    pub merge_queue: bool,
+}
+
+/// A job token. Only the fingerprint is recorded (J100).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintedToken {
+    pub token: Secret,
+    pub permissions: Vec<String>,
+    pub expires_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GitHubError {
+    /// A 403 or 429 with a rate-limit signal; no call before `until`.
+    #[error("rate limited ({status}) until {until:?}")]
+    RateLimited {
+        status: u16,
+        retry_after_s: Option<u32>,
+        until: Timestamp,
+    },
+    #[error("GitHub answered {status}: {message}")]
+    Api { status: u16, message: String },
+    #[error("transport: {0}")]
+    Transport(String),
+    #[error("not supported: {0}")]
+    Unsupported(String),
+    #[error("the fake GitHub: {0}")]
+    Fake(String),
+}
+
+pub type Result<T> = std::result::Result<T, GitHubError>;
+
+/// The ruleset name the core creates and reads on an enrolled repo.
+pub const RULESET: &str = "factory";
+
+/// What flow 6 needs from GitHub. Reads are safe to repeat; each write is
+/// preceded by a read in the caller, so a repeat after a crash is a no-op.
+pub trait GitHub: Send + Sync + 'static {
+    /// The open PR whose head is `head`, if any.
+    fn find_open_pr(
+        &self,
+        repo: &RepoName,
+        head: &str,
+    ) -> impl Future<Output = Result<Option<PrHandle>>> + Send;
+
+    fn create_pr(&self, pr: &NewPr) -> impl Future<Output = Result<PrHandle>> + Send;
+
+    fn update_pr(
+        &self,
+        repo: &RepoName,
+        number: u64,
+        title: &str,
+        body: &str,
+    ) -> impl Future<Output = Result<PrHandle>> + Send;
+
+    /// One query per repo (F6-J8): every open PR whose head starts with
+    /// `task/`, each PR in `tracked` whatever its state, and the integration
+    /// branch's head runs.
+    fn observe(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        tracked: &[u64],
+    ) -> impl Future<Output = Result<RepoSnapshot>> + Send;
+
+    /// The head of `branch`, `None` when it does not exist.
+    fn branch_head(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send;
+
+    /// Auto-merge pinned to `expected_head` (GraphQL
+    /// `enablePullRequestAutoMerge` with `expectedHeadOid`).
+    fn enable_auto_merge(
+        &self,
+        pr: &PrRef,
+        expected_head: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    fn disable_auto_merge(&self, pr: &PrRef) -> impl Future<Output = Result<()>> + Send;
+
+    fn dequeue(&self, pr: &PrRef) -> impl Future<Output = Result<()>> + Send;
+
+    /// The fallback direct merge of a repo without a queue (J84), pinned to
+    /// `sha`. Returns the merge commit.
+    fn merge(&self, pr: &PrRef, sha: &str) -> impl Future<Output = Result<String>> + Send;
+
+    /// Ensures the integration branch's ruleset has the merge queue and the
+    /// repo deletes head branches on merge, then reads the settings back.
+    /// `required_checks` seeds a ruleset the call creates; an existing
+    /// ruleset keeps its own list, which is what the read-back reports.
+    fn apply_settings(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        required_checks: &[String],
+    ) -> impl Future<Output = Result<AppliedSettings>> + Send;
+
+    fn mint_token(
+        &self,
+        repo: &RepoName,
+        permissions: &[String],
+    ) -> impl Future<Output = Result<MintedToken>> + Send;
+
+    fn revoke_token(&self, fingerprint: &str)
+    -> impl Future<Output = Result<RevokeOutcome>> + Send;
+
+    /// The secret behind a fingerprint this client minted, for `Assign` and
+    /// `TokenGrant`. `None` when it is not known, e.g. after a restart.
+    fn token(&self, fingerprint: &str) -> Option<Secret>;
+}
+
+/// True for a PR the factory opened: its head is a task branch (F5-J16).
+pub fn is_factory_branch(head: &str) -> bool {
+    head.starts_with("task/")
+}
