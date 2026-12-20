@@ -132,6 +132,14 @@ the same transaction, versioned event types with upcasters, idempotency keys:
 [D-f1 — Event store shape](decisions/D-f1-state-store.md#event-store-shape)
 (**judgment**, J85).
 
+**Local Postgres** (**judgment**, J104). Tests and local development run
+Postgres from embedded binaries (`postgresql_embedded`, with the binaries
+bundled into the build), started and stopped by the test kit. Docker is not
+reachable on the work host (verified 2026-12-20: Docker Desktop's WSL
+integration is off), so the kickoff's "Postgres in Docker" is replaced. The
+embedded major version matches the server's. Production stays on the user's
+server ([D-f1](decisions/D-f1-state-store.md#recommendation); confirmed, G16).
+
 **Core CLI** (**judgment**, J86; the CLI itself confirmed 2026-12-19,
 walking-skeleton design points). The `core` binary talks to the core's API
 over TLS with an **operator token** (the user's or the driver's; the token
