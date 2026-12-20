@@ -71,3 +71,30 @@ fn an_attempt_not_yet_started_is_due_at_its_start_deadline_under_the_lease() {
     assert_eq!(sim.attempt_state(at), state::AttemptState::Assigned);
     assert_eq!(sim.state.next_due(), Some(T0 + Span::secs(30)));
 }
+
+#[test]
+fn a_due_time_that_is_now_is_not_due_again() {
+    let mut sim = Sim::new();
+    sim.boot(config(None));
+    sim.input(enrol_repo());
+    sim.input(add_task(1, Priority::P2));
+    let backoff = |not_before| {
+        let mut state = sim.state.clone();
+        state.apply(&Event {
+            seq: state.last_seq + 1,
+            recorded_at: T0,
+            actor: Actor::Core,
+            idem_key: None,
+            body: changed(
+                1,
+                queued(None),
+                queued(Some(not_before)),
+                TransitionCause::Relaunch,
+            ),
+        });
+        state.next_due()
+    };
+
+    assert_eq!(backoff(T0), None);
+    assert_eq!(backoff(T0 + Span(1)), Some(T0 + Span(1)));
+}
