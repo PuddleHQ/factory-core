@@ -24,3 +24,10 @@ failure-output = "immediate-final"
 retries = 0
 fail-fast = true
 slow-timeout = { period = "30s", terminate-after = 2, grace-period = "2s" }
+
+# The daemon end-to-end test builds the daemon's binaries itself when the
+# package under test did not (fc-core's mutants build only fc-core). That
+# first build takes minutes on a CI runner, so the test gets 5 minutes here.
+[[profile.mutants.overrides]]
+filter = "binary(daemon_e2e)"
+slow-timeout = { period = "60s", terminate-after = 5, grace-period = "2s" }
