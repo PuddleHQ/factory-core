@@ -5,7 +5,7 @@
 use crate::ids::{HostId, RuntimeName, Size, TaskId};
 use crate::knobs;
 use crate::model::{HostState, JobKind, TaskClass, TaskState};
-use crate::state::{Host, State, Task};
+use crate::state::{Host, Registration, State, Task};
 use std::cmp::Reverse;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,10 +95,12 @@ fn accepts_placements(state: &State, host: &Host) -> bool {
     host.state == HostState::Online && host.session_boot == state.boot_count
 }
 
-fn has_free_slot(state: &State, host: &Host, runtime: &RuntimeName) -> bool {
-    let Some(registration) = &host.registration else {
-        return false;
-    };
+fn has_free_slot(
+    state: &State,
+    host: &Host,
+    registration: &Registration,
+    runtime: &RuntimeName,
+) -> bool {
     let on_host = || {
         state
             .live_attempts()
@@ -116,19 +118,22 @@ fn has_free_slot(state: &State, host: &Host, runtime: &RuntimeName) -> bool {
     in_use < info.slots as usize && host.max_jobs().is_none_or(|max| jobs < max as usize)
 }
 
-fn free_after(state: &State, host: &Host, size: Size) -> Option<Size> {
-    let capacity = host
-        .registration
-        .as_ref()?
+/// The free cores, in millicores, left on the host once `size` is charged
+/// beside its ledger, or `None` when `size` does not fit.
+fn free_cores_after(
+    state: &State,
+    host: &Host,
+    registration: &Registration,
+    size: Size,
+) -> Option<u32> {
+    let capacity = registration
         .resources
         .capacity()
         .scaled(host.load_ceiling_pct());
     let charged = state.reserved_on(&host.host_id).plus(size);
-    charged.fits_within(capacity).then(|| Size {
-        cores_milli: capacity.cores_milli - charged.cores_milli,
-        ram_mb: capacity.ram_mb - charged.ram_mb,
-        disk_mb: capacity.disk_mb - charged.disk_mb,
-    })
+    charged
+        .fits_within(capacity)
+        .then(|| capacity.cores_milli - charged.cores_milli)
 }
 
 /// Flow 5 §2.1: the host for the row's next attempt. Among the hosts that
@@ -152,16 +157,17 @@ pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
             binding.get_or_insert(Binding::Usage);
             continue;
         }
-        let qualifying: Vec<&Host> = state
+        let qualifying: Vec<(&Host, &Registration)> = state
             .hosts
             .values()
             .filter(|host| accepts_placements(state, host))
-            .filter(|host| {
+            .filter_map(|host| {
                 host.registration
                     .as_ref()
-                    .is_some_and(|r| r.tags.is_superset(&task.required_tags))
+                    .filter(|r| r.tags.is_superset(&task.required_tags))
+                    .map(|r| (host, r))
             })
-            .filter(|host| has_free_slot(state, host, &choice.runtime))
+            .filter(|(host, r)| has_free_slot(state, host, r, &choice.runtime))
             .collect();
         if qualifying.is_empty() {
             binding.get_or_insert(Binding::Runtime);
@@ -169,8 +175,8 @@ pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
         }
         let best = qualifying
             .into_iter()
-            .filter_map(|host| free_after(state, host, size).map(|free| (host, free)))
-            .max_by_key(|(host, free)| (free.cores_milli, Reverse(host.host_id.clone())));
+            .filter_map(|(host, r)| free_cores_after(state, host, r, size).map(|free| (host, free)))
+            .max_by_key(|(host, free)| (*free, Reverse(host.host_id.clone())));
         match best {
             Some((host, _)) => {
                 return Ok(Placement {
