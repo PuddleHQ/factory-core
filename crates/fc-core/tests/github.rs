@@ -13,12 +13,14 @@ use fc_core::effects;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Conclusion, CoreConfig, Footprint, HostProperties, JobKind, Priority, Protocol, RejectReason,
-    Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier,
+    BranchAttestation, Conclusion, CoreConfig, Exit, Footprint, HostProperties, JobKind, Priority,
+    Protocol, RejectReason, Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier,
+    Totals,
 };
 use fc_domain::payload::{
-    AttemptRejected, BranchRunObserved, CoreBooted, GhPoll, GhRateLimited, HostEnrolled,
-    HostRegistered, RepoEnrolled, RepoSettingsApplied, TaskCreated, TokenMinted, TokenRevoked,
+    AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
+    GhRateLimited, HostEnrolled, HostRegistered, LanderArm, PrReadBack, RepoEnrolled,
+    RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::Revoke;
 use fc_domain::{
@@ -46,6 +48,8 @@ struct Scripted {
     fake: FileFake,
     _dir: tempfile::TempDir,
     failures: Mutex<VecDeque<(&'static str, GitHubError)>>,
+    /// Calls whose next answer is lost after GitHub did the write.
+    lost: Mutex<Vec<&'static str>>,
     calls: Mutex<Vec<(&'static str, Instant)>>,
 }
 
@@ -58,6 +62,7 @@ impl Scripted {
             fake,
             _dir: dir,
             failures: Mutex::new(VecDeque::new()),
+            lost: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
         })
     }
@@ -72,6 +77,22 @@ impl Scripted {
         match failures.front() {
             Some((next, _)) if *next == call => Err(failures.pop_front().unwrap().1),
             _ => Ok(()),
+        }
+    }
+
+    fn lose(&self, call: &'static str) {
+        self.lost.lock().unwrap().push(call);
+    }
+
+    /// The answer of a write GitHub did, unless its answer is to be lost.
+    fn answer<T>(&self, call: &'static str, answer: fc_github::Result<T>) -> fc_github::Result<T> {
+        let mut lost = self.lost.lock().unwrap();
+        match lost.iter().position(|c| *c == call) {
+            Some(at) if answer.is_ok() => {
+                lost.remove(at);
+                Err(GitHubError::Transport("connection reset".into()))
+            }
+            _ => answer,
         }
     }
 
@@ -122,7 +143,8 @@ impl GitHub for Scripted {
 
     async fn create_pr(&self, pr: &NewPr) -> fc_github::Result<PrHandle> {
         self.enter("create_pr")?;
-        self.fake.create_pr(pr).await
+        let created = self.fake.create_pr(pr).await;
+        self.answer("create_pr", created)
     }
 
     async fn update_pr(
@@ -157,7 +179,8 @@ impl GitHub for Scripted {
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
         self.enter("enable_auto_merge")?;
-        self.fake.enable_auto_merge(pr, expected_head).await
+        let enabled = self.fake.enable_auto_merge(pr, expected_head).await;
+        self.answer("enable_auto_merge", enabled)
     }
 
     async fn disable_auto_merge(&self, pr: &PrRef) -> fc_github::Result<()> {
@@ -316,12 +339,14 @@ async fn a_failed_effect_is_retried_with_a_wait_doubling_to_five_minutes() {
     tokio::time::pause();
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     until(&writer, settings_applied).await;
-    let seconds: Vec<u128> = gh
-        .gaps("apply_settings")
-        .iter()
-        .map(|ms| ms / 1_000)
-        .collect();
-    assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]);
+    assert_eq!(
+        gh.gap_secs("apply_settings"),
+        [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]
+    );
+    // Ten minutes on the paused clock pass at once when the runner is idle:
+    // an applied intent is not tried again.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(gh.count("apply_settings"), 11);
 }
 
 #[tokio::test]
@@ -638,5 +663,205 @@ async fn a_dispatched_attempt_gets_a_token_and_its_end_revokes_it() {
             fingerprint,
             outcome: RevokeOutcome::Revoked,
         })
+    );
+}
+
+const TASK_HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn standard_tier() -> CoreConfig {
+    CoreConfig {
+        tiers: [(
+            Tier::Standard,
+            vec![RuntimeChoice {
+                runtime: RuntimeName("claude-cli".into()),
+                model: "sonnet".into(),
+                pool: None,
+            }],
+        )]
+        .into(),
+    }
+}
+
+/// Runs T-1 to a `finish` result whose brief verified `verified`, with the
+/// effect runner and the poller on `gh`, and waits until its PR is armed.
+async fn finish_and_arm(db: &TestDb, gh: &Arc<Scripted>, verified: serde_json::Value) -> Writer {
+    let writer = start_with(db, standard_tier()).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    spawn_poller(gh, &writer);
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let at = dispatch_one(&writer).await;
+    until(&writer, |state| {
+        state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
+    })
+    .await;
+    gh.fake.push(&repo(), "task/T-1", TASK_HEAD).unwrap();
+    input(
+        &writer,
+        EventBody::AttemptAccepted(AttemptAccepted {
+            host_id: HostId("h1".into()),
+            at,
+            boot_id: "h1-boot".into(),
+        }),
+    )
+    .await;
+    input(
+        &writer,
+        EventBody::AttemptStarted(AttemptStarted {
+            host_id: HostId("h1".into()),
+            at,
+            pgid: 1,
+            pid: 2,
+            worktree_path: "/w/T-1".into(),
+            branch: "task/T-1".into(),
+            base_sha: MAIN_HEAD.into(),
+        }),
+    )
+    .await;
+    let payload = serde_json::json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": {
+            "outcome": "finish",
+            "branch": {"name": "task/T-1", "head_sha": TASK_HEAD},
+            "pr": {"title": "ignored", "body_md": "Adds GET /health."}
+        },
+        "brief_final": {
+            "finished": "the endpoint serves",
+            "done": ["the route"],
+            "verified": verified,
+            "decisions": [],
+            "dead_ends": [],
+            "next_step": "none"
+        }
+    });
+    input(
+        &writer,
+        EventBody::ResultReceived(ResultReceived {
+            host_id: HostId("h1".into()),
+            at,
+            payload,
+            exit: Exit::default(),
+            totals: Totals::default(),
+            branch_attestation: Some(BranchAttestation {
+                repo: repo(),
+                branch: "task/T-1".into(),
+                remote_head_sha: TASK_HEAD.into(),
+                read_at: now(),
+            }),
+            result_resumed: false,
+            raw_tail_ref: None,
+        }),
+    )
+    .await;
+    tokio::time::pause();
+    let mut armed = Vec::new();
+    while armed.is_empty() {
+        writer.watch().changed().await.unwrap();
+        armed = recorded(db, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    }
+    writer
+}
+
+fn pr() -> PrRef {
+    PrRef {
+        repo: repo(),
+        number: 1,
+    }
+}
+
+fn the_pr(gh: &Scripted) -> fc_github::FakePr {
+    gh.fake.world().unwrap().repos[&repo()].prs[0].clone()
+}
+
+#[tokio::test]
+async fn a_finished_task_gets_its_pr_opened_with_the_verified_claims_and_armed() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let verified = serde_json::json!([
+        {"claim": "GET /health answers 200", "command": "cargo test health"},
+        {"claim": "it builds", "command": "cargo build"}
+    ]);
+    finish_and_arm(&db, &gh, verified).await;
+    let opened = the_pr(&gh);
+    assert_eq!(
+        (
+            opened.title.as_str(),
+            opened.body.as_str(),
+            opened.base.as_str(),
+            opened.head.as_str()
+        ),
+        (
+            "T-1: add a health endpoint",
+            "Adds GET /health.\n\n## Verified\n\n- GET /health answers 200 (`cargo test health`)\n- it builds (`cargo build`)\n\nTask: T-1\n",
+            "main",
+            "task/T-1"
+        )
+    );
+    let pr_events = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::PrOpened(_) | EventBody::PrUpdated(_) | EventBody::LanderArmed(_)
+        )
+    })
+    .await;
+    assert_eq!(
+        pr_events.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::PrOpened(PrReadBack {
+                task_id: TaskId(1),
+                repo: repo(),
+                number: 1,
+                head_sha: TASK_HEAD.into(),
+            }),
+            &EventBody::LanderArmed(LanderArm {
+                pr: pr(),
+                head_sha: TASK_HEAD.into(),
+            }),
+        ]
+    );
+    assert_eq!(
+        (gh.count("create_pr"), gh.count("enable_auto_merge")),
+        (1, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_a_pr_write_is_read_back_and_not_written_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.lose("create_pr");
+    gh.lose("enable_auto_merge");
+    finish_and_arm(&db, &gh, serde_json::json!([])).await;
+    assert_eq!(the_pr(&gh).body, "Adds GET /health.\n\nTask: T-1\n");
+    let pr_events = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::PrOpened(_) | EventBody::PrUpdated(_) | EventBody::LanderArmed(_)
+        )
+    })
+    .await;
+    assert_eq!(
+        pr_events.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::PrUpdated(PrReadBack {
+                task_id: TaskId(1),
+                repo: repo(),
+                number: 1,
+                head_sha: TASK_HEAD.into(),
+            }),
+            &EventBody::LanderArmed(LanderArm {
+                pr: pr(),
+                head_sha: TASK_HEAD.into(),
+            }),
+        ]
+    );
+    assert_eq!(
+        (
+            gh.count("create_pr"),
+            gh.count("update_pr"),
+            gh.count("enable_auto_merge")
+        ),
+        (1, 1, 1)
     );
 }
