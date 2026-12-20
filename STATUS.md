@@ -847,6 +847,45 @@ decided you were sure about"). Rules adopted as a result:
   host (verified: tmux 3.5a). "you can run claude -p tests (have a subagent do
   that)": real `claude -p` runs are allowed for the setup checks, run by a
   subagent. The deliberate usage-limit hit (J90) is not part of this.
+- **2026-12-20 — `claude -p` setup checks** (verified, subagent run on
+  claude 2.1.326, haiku, 12 `-p` runs + one tmux probe session; raw fixtures in
+  `.local/claude-p-checks/`, gitignored until scrubbed for the public repo):
+  - **Item 8 (mid-run input): PASS.** A stream-json user message
+    `{"type":"user","message":{"role":"user","content":"…"}}` written mid-run
+    is applied at the next tool-result boundary in the same run. **With stdin
+    open the process never exits after `result`**; a message after `result`
+    starts a new turn (`result_index` 1). The adapter must close stdin once the
+    wanted `result` arrives.
+  - **`--json-schema`: PASS with a trap.** The result carries
+    `structured_output`; but after 3 failed schema attempts the run ends
+    `subtype: success`, `is_error: false`, exit 0, with **no
+    `structured_output`**. The adapter treats a missing `structured_output` as
+    no valid result (§7.4), whatever the subtype.
+  - **Exits:** SIGTERM to the group → 143, no `result` line;
+    `--max-turns` hit → exit 1, `subtype: error_max_turns`.
+  - **Per-turn usage: PARTIAL.** `message.usage` repeats across events of one
+    `message.id` (dedupe by id); per-event `output_tokens` is an early snapshot
+    (26 vs 447 in `result`). Input/cache fields after dedupe match the totals,
+    so context-token counting (F5-J26) works; output totals come from `result`.
+  - **Tool profiles:** `--allowedTools` only grants; it does not restrict the
+    tool list (Task, Edit, Write, Workflow stayed), and read-only Bash outside
+    it still ran under `dontAsk`. Restriction needs `--disallowedTools`
+    (revises F5-J18's profile shape).
+  - **User settings leak into `-p`:** the user's hooks, plugins and skills load.
+    `--setting-sources project,local` removes them and keeps the subscription
+    login; `--bare` needs an API key. Exec the resolved binary, not the mise
+    shim.
+  - **Item 7 (usage probe): PASS.** The status-line JSON has
+    `rate_limits.five_hour` / `seven_day` (`used_percentage` integer,
+    `resets_at` epoch s), present before the first prompt; the script reruns
+    about 1 s after each response and every `refreshInterval` (setting exists,
+    seconds); `/clear` triggers a call. Open: whether an idle refresh sees usage
+    spent elsewhere (1 % resolution too coarse to tell).
+  - **New fact against flow 5 §1.6:** the `-p` stream emits
+    `rate_limit_event` with `unifiedWindows.five_hour` / `seven_day`
+    (`utilization` fraction, `resetsAt`, `status: allowed`). "Job runs carry no
+    usage" (verified from docs 2026-12-20) is wrong for this version. Put to
+    the user; not applied.
 
 ## Open
 
