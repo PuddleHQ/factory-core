@@ -29,8 +29,10 @@ struct BootLog {
 
 pub struct Spool {
     dir: PathBuf,
-    /// Oldest series first; the last one is this boot's.
-    logs: Vec<BootLog>,
+    /// Earlier boots' series with entries left, oldest first.
+    earlier: Vec<BootLog>,
+    /// This boot's series.
+    current: BootLog,
     dirty: bool,
 }
 
@@ -47,6 +49,11 @@ fn durable(body: &Body) -> bool {
 }
 
 impl Spool {
+    /// Every series, oldest first; this boot's is last.
+    fn series(&self) -> impl Iterator<Item = &BootLog> {
+        self.earlier.iter().chain(std::iter::once(&self.current))
+    }
+
     /// Loads every earlier series under `dir` and starts a new one for `boot_id`.
     pub fn open(dir: &Path, boot_id: &str) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
@@ -55,7 +62,7 @@ impl Spool {
             .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
             .collect();
         names.sort();
-        let mut logs = Vec::new();
+        let mut earlier = Vec::new();
         for path in names {
             let Some(old_boot) = path
                 .file_stem()
@@ -72,7 +79,7 @@ impl Spool {
             }
             let last_seq = pending.back().map_or(0, |m| m.seq);
             let file = OpenOptions::new().append(true).open(&path)?;
-            logs.push(BootLog {
+            earlier.push(BootLog {
                 boot_id: old_boot,
                 path,
                 file,
@@ -87,16 +94,16 @@ impl Spool {
         let path = dir.join(format!("{started_ms:020}-{boot_id}.jsonl"));
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         sync_dir(dir)?;
-        logs.push(BootLog {
-            boot_id: boot_id.to_owned(),
-            path,
-            file,
-            pending: VecDeque::new(),
-            last_seq: 0,
-        });
         Ok(Self {
             dir: dir.to_owned(),
-            logs,
+            earlier,
+            current: BootLog {
+                boot_id: boot_id.to_owned(),
+                path,
+                file,
+                pending: VecDeque::new(),
+                last_seq: 0,
+            },
             dirty: false,
         })
     }
@@ -105,10 +112,7 @@ impl Spool {
     /// one of the durable kinds. Returns the seq.
     pub fn append(&mut self, body: Body) -> io::Result<u64> {
         let fsync = durable(&body);
-        let log = self
-            .logs
-            .last_mut()
-            .expect("the current series always exists");
+        let log = &mut self.current;
         let msg = DaemonMsg {
             boot_id: log.boot_id.clone(),
             seq: log.last_seq + 1,
@@ -133,7 +137,7 @@ impl Spool {
     /// The 100 ms batch sync of the non-durable kinds.
     pub fn flush(&mut self) -> io::Result<()> {
         if self.dirty {
-            self.logs.last().expect("current series").file.sync_data()?;
+            self.current.file.sync_data()?;
             self.dirty = false;
         }
         Ok(())
@@ -142,11 +146,15 @@ impl Spool {
     /// Drops the entries of `boot_id` up to `seq`. An earlier boot's series
     /// with nothing left is deleted.
     pub fn ack(&mut self, boot_id: &str, seq: u64) -> io::Result<()> {
-        let Some(i) = self.logs.iter().position(|l| l.boot_id == boot_id) else {
+        let earlier = self.earlier.iter().position(|l| l.boot_id == boot_id);
+        let log = match earlier {
+            Some(i) => self.earlier.get_mut(i),
+            None if self.current.boot_id == boot_id => Some(&mut self.current),
+            None => None,
+        };
+        let Some(log) = log else {
             return Ok(());
         };
-        let is_current = i + 1 == self.logs.len();
-        let log = &mut self.logs[i];
         let before = log.pending.len();
         while log.pending.front().is_some_and(|m| m.seq <= seq) {
             log.pending.pop_front();
@@ -154,9 +162,11 @@ impl Spool {
         if log.pending.len() == before {
             return Ok(());
         }
-        if !is_current && log.pending.is_empty() {
+        if let Some(i) = earlier
+            && log.pending.is_empty()
+        {
             fs::remove_file(&log.path)?;
-            self.logs.remove(i);
+            self.earlier.remove(i);
             return sync_dir(&self.dir);
         }
         let tmp = log.path.with_extension("tmp");
@@ -172,7 +182,7 @@ impl Spool {
         fs::rename(&tmp, &log.path)?;
         sync_dir(&self.dir)?;
         log.file = OpenOptions::new().append(true).open(&log.path)?;
-        if is_current {
+        if earlier.is_none() {
             self.dirty = false;
         }
         Ok(())
@@ -181,8 +191,7 @@ impl Spool {
     /// Per series: the highest seq spooled (`RegisterRequest.spool`).
     #[must_use]
     pub fn cursors(&self) -> Vec<SpoolCursor> {
-        self.logs
-            .iter()
+        self.series()
             .map(|l| SpoolCursor {
                 boot_id: l.boot_id.clone(),
                 last_seq: l.last_seq,
@@ -195,14 +204,25 @@ impl Spool {
     /// has not yet committed how.
     #[must_use]
     pub fn finished(&self) -> Vec<FinishedAttempt> {
-        self.logs
-            .iter()
+        self.series()
             .flat_map(|l| &l.pending)
             .filter_map(|m| {
                 let (job_id, attempt) = match m.body.as_ref()? {
                     Body::Result(r) => (&r.job_id, r.attempt),
                     Body::Death(d) => (&d.job_id, d.attempt),
-                    _ => return None,
+                    Body::Accept(_)
+                    | Body::Reject(_)
+                    | Body::Started(_)
+                    | Body::RuntimeEvent(_)
+                    | Body::ResourceSample(_)
+                    | Body::BriefUpdate(_)
+                    | Body::Heartbeat(_)
+                    | Body::UsageSample(_)
+                    | Body::TokenRequest(_)
+                    | Body::Attachment(_)
+                    | Body::CleanupDone(_)
+                    | Body::CmdAck(_)
+                    | Body::UsageProbe(_) => return None,
                 };
                 Some(FinishedAttempt {
                     job_id: job_id.clone(),
@@ -216,8 +236,7 @@ impl Spool {
 
     /// Unacked entries after the given per-boot cursors, oldest series first.
     pub fn after(&self, sent: &dyn Fn(&str) -> u64) -> Vec<DaemonMsg> {
-        self.logs
-            .iter()
+        self.series()
             .flat_map(|l| {
                 let from = sent(&l.boot_id);
                 l.pending.iter().filter(move |m| m.seq > from).cloned()
@@ -247,7 +266,11 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes
+        .iter()
+        .flat_map(|b| [b >> 4, b & 0xf])
+        .filter_map(|n| char::from_digit(n.into(), 16))
+        .collect()
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -270,7 +293,7 @@ impl Outbox {
     pub fn new(spool: Spool) -> Self {
         Self {
             spool: std::sync::Arc::new(std::sync::Mutex::new(spool)),
-            notify: Default::default(),
+            notify: std::sync::Arc::default(),
         }
     }
 
@@ -280,6 +303,10 @@ impl Outbox {
         Ok(seq)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a panic mid-append can leave last_seq behind the file; spooling on would reuse a seq"
+    )]
     pub fn spool(&self) -> std::sync::MutexGuard<'_, Spool> {
         self.spool.lock().expect("spool lock")
     }
