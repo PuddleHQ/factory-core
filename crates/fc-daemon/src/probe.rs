@@ -41,6 +41,10 @@ pub struct Reading {
 pub fn parse_status(v: &Value, written: SystemTime) -> Reading {
     let r = &v["rate_limits"];
     let (five, seven) = (&r["five_hour"], &r["seven_day"]);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the wire type of a percentage is f32"
+    )]
     let sample = match (
         five["used_percentage"].as_f64(),
         seven["used_percentage"].as_f64(),
@@ -58,7 +62,10 @@ pub fn parse_status(v: &Value, written: SystemTime) -> Reading {
     };
     Reading {
         written,
-        api_ms: v["cost"]["total_api_duration_ms"].as_u64().unwrap_or(0),
+        api_ms: v
+            .pointer("/cost/total_api_duration_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         sample,
     }
 }
@@ -129,7 +136,7 @@ pub async fn run(ctx: Arc<Ctx>, pool: String) {
             continue;
         }
         if let Some(mut sample) = p.refresh(interval).await {
-            sample.pool = pool.clone();
+            sample.pool.clone_from(&pool);
             ctx.send(Body::UsageSample(sample));
             misses = 0;
             restarts = 0;

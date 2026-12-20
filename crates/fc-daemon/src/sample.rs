@@ -24,8 +24,10 @@ pub fn parse_stat(stat: &str) -> Option<(i32, u64, u64)> {
         .collect();
     let num = |i: usize| fields.get(i)?.parse::<i64>().ok();
     let pgrp = i32::try_from(num(2)?).ok()?;
-    let ticks = (11..=14).try_fold(0u64, |sum, i| Some(sum + num(i)?.max(0) as u64))?;
-    let rss = num(21)?.max(0) as u64;
+    let ticks = (11..=14).try_fold(0u64, |sum, i| {
+        Some(sum + u64::try_from(num(i)?).unwrap_or(0))
+    })?;
+    let rss = u64::try_from(num(21)?).unwrap_or(0);
     Some((pgrp, ticks, rss))
 }
 
@@ -81,11 +83,14 @@ impl Sampler {
     /// Reads the group and the worktree now.
     pub fn sample(&mut self, pgid: i32, worktree: &Path) -> Option<ResourceSample> {
         let (ticks, pages) = group_usage(Path::new("/proc"), pgid);
-        let tick_hz = sysconf(SysconfVar::CLK_TCK).ok().flatten().unwrap_or(100) as u64;
-        let page = sysconf(SysconfVar::PAGE_SIZE)
-            .ok()
-            .flatten()
-            .unwrap_or(4096) as u64;
+        let sysconf_u64 = |var| {
+            sysconf(var)
+                .ok()
+                .flatten()
+                .and_then(|n| u64::try_from(n).ok())
+        };
+        let tick_hz = sysconf_u64(SysconfVar::CLK_TCK).unwrap_or(100);
+        let page = sysconf_u64(SysconfVar::PAGE_SIZE).unwrap_or(4096);
         self.observe(
             Instant::now(),
             ticks,
@@ -96,6 +101,12 @@ impl Sampler {
     }
 
     /// The sample to send for a reading, if it raises the peak sent so far.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "unit conversion of non-negative counters: f64 precision and saturating float casts suffice"
+    )]
     pub fn observe(
         &mut self,
         at: Instant,

@@ -75,9 +75,13 @@ impl StreamParser {
         let event = |kind| Out::Event { job_seq, kind };
         match (str_at(&v, "type"), str_at(&v, "subtype")) {
             ("system", "init") => {
-                self.session_ref = v["session_id"].as_str().map(str::to_owned);
-                let tools = v["tools"]
-                    .as_array()
+                self.session_ref = v
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let tools = v
+                    .get("tools")
+                    .and_then(Value::as_array)
                     .map(|a| {
                         a.iter()
                             .filter_map(|t| t.as_str().map(str::to_owned))
@@ -90,7 +94,7 @@ impl StreamParser {
                     tools,
                 }))]
             }
-            ("system", "api_retry") => self.api_retry(&v).into_iter().map(event).collect(),
+            ("system", "api_retry") => vec![event(self.api_retry(&v))],
             ("assistant", _) => self.assistant(&v).into_iter().map(event).collect(),
             ("user", _) => content_blocks(&v)
                 .filter(|b| str_at(b, "type") == "tool_result")
@@ -102,11 +106,13 @@ impl StreamParser {
                 .collect(),
             ("rate_limit_event", _) => self.rate_limit(&v, now, job_seq),
             ("result", subtype) => {
+                let usage = v.get("usage").unwrap_or(&Value::Null);
                 self.result = Some(RunResult {
                     subtype: subtype.to_owned(),
                     structured_output: v.get("structured_output").filter(|s| !s.is_null()).cloned(),
-                    errors: v["errors"]
-                        .as_array()
+                    errors: v
+                        .get("errors")
+                        .and_then(Value::as_array)
                         .map(|a| {
                             a.iter()
                                 .filter_map(|e| e.as_str().map(str::to_owned))
@@ -115,11 +121,14 @@ impl StreamParser {
                         .unwrap_or_default(),
                     totals: Totals {
                         turns: u32_at(&v, "num_turns"),
-                        input_tokens: u64_at(&v["usage"], "input_tokens"),
-                        output_tokens: u64_at(&v["usage"], "output_tokens"),
-                        cache_read_tokens: u64_at(&v["usage"], "cache_read_input_tokens"),
-                        cache_write_tokens: u64_at(&v["usage"], "cache_creation_input_tokens"),
-                        cost_usd_estimate: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+                        input_tokens: u64_at(usage, "input_tokens"),
+                        output_tokens: u64_at(usage, "output_tokens"),
+                        cache_read_tokens: u64_at(usage, "cache_read_input_tokens"),
+                        cache_write_tokens: u64_at(usage, "cache_creation_input_tokens"),
+                        cost_usd_estimate: v
+                            .get("total_cost_usd")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0),
                     },
                 });
                 Vec::new()
@@ -163,31 +172,37 @@ impl StreamParser {
 
     /// `usage_limit` present: the documented limit shape (G33, v2.1.348 with
     /// `CLAUDE_CODE_RETRY_WATCHDOG`). Otherwise a structured API error.
-    fn api_retry(&mut self, v: &Value) -> Option<Kind> {
+    fn api_retry(&mut self, v: &Value) -> Kind {
         if let Some(limit) = v.get("usage_limit").filter(|l| l.is_object()) {
             let err = LimitError {
                 window: str_at(limit, "rate_limit_type").to_owned(),
                 reset_at: limit["resets_at"].as_u64().map(epoch_ts),
             };
             self.limit.get_or_insert_with(|| err.clone());
-            return Some(Kind::LimitError(err));
+            return Kind::LimitError(err);
         }
-        Some(Kind::ApiError(ApiError {
+        Kind::ApiError(ApiError {
             r#type: str_at(v, "error").to_owned(),
-            status: v["error_status"].as_u64().unwrap_or(0) as u32,
-        }))
+            status: u32_at(v, "error_status"),
+        })
     }
 
     /// `unifiedWindows` with both windows → one sample (J102); a window whose
     /// status is `rejected` → a `LimitError` too. No windows → nothing.
     fn rate_limit(&mut self, v: &Value, now: SystemTime, job_seq: u64) -> Vec<Out> {
-        let w = &v["rate_limit_info"]["unifiedWindows"];
+        let w = v
+            .pointer("/rate_limit_info/unifiedWindows")
+            .unwrap_or(&Value::Null);
         let (five, seven) = (&w["five_hour"], &w["seven_day"]);
         let (Some(five_u), Some(seven_u)) =
             (five["utilization"].as_f64(), seven["utilization"].as_f64())
         else {
             return Vec::new();
         };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the wire type of a percentage is f32"
+        )]
         let mut out = vec![Out::Usage(UsageSample {
             five_h_pct: (five_u * 100.0) as f32,
             seven_d_pct: (seven_u * 100.0) as f32,
@@ -302,7 +317,10 @@ pub fn cause_of_kill_reason(reason: &str) -> Cause {
 }
 
 fn content_blocks(v: &Value) -> impl Iterator<Item = &Value> {
-    v["message"]["content"].as_array().into_iter().flatten()
+    v.pointer("/message/content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
 }
 
 fn str_at<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -314,7 +332,10 @@ fn u64_at(v: &Value, key: &str) -> u64 {
 }
 
 fn u32_at(v: &Value, key: &str) -> u32 {
-    v[key].as_u64().unwrap_or(0) as u32
+    v[key]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 #[must_use]
