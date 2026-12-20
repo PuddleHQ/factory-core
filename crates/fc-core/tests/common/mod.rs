@@ -30,6 +30,11 @@ pub struct Harness {
 
 impl Harness {
     pub async fn new() -> Harness {
+        Harness::with_config("").await
+    }
+
+    /// A harness whose core config ends with `extra`.
+    pub async fn with_config(extra: &str) -> Harness {
         let db = fc_testkit::test_db().await;
         let dir = tempfile::tempdir().unwrap();
         let fake = FileFake::open(dir.path().join("github.json"));
@@ -56,6 +61,7 @@ hash = "{hash}"
 [[tiers.standard]]
 runtime = "fake"
 model = "scripted"
+{extra}
 "#,
             port = port,
             url = db.url,
