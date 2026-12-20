@@ -93,7 +93,8 @@ immediate tier (confirmed 2026-12-19, round 9; [§1.18](05-glossary.md#118-miles
 2026-12-17: "Owner merges is the anti-thesis of this whole dark factory"): the
 factory merges every PR, including product PRs into `main`. The user is asked
 only for decisions that cannot be derived; the only owner-gated step of a
-release is the final publish approval in the GitHub release environment.
+release is the final publish approval in the GitHub release environment; it
+is the only go (no `release_go` knob, confirmed 2026-12-20, J70).
 **Hands-off is permanent** (confirmed 2026-12-19): there is no present/away
 switch; reversible decisions always default and log, and the user corrects
 afterwards. The default applies **straight away**, with no waiting period
@@ -107,8 +108,10 @@ repo settings on its own repos, creating new repos, scaling up free resources,
 and opening issues on repos explicitly configured as its own (confirmed
 2026-12-19, gap closing batch 4, G28; the core refuses any other autonomous
 post) —
-recorded with the `release_go` knob in
-[05-glossary.md — 1.6 `knobs`](05-glossary.md#16-knobs).
+recorded in
+[05-glossary.md — 1.6 `knobs`](05-glossary.md#16-knobs). The
+release-environment approval is the only go: the factory prepares a release
+whenever the release conditions hold (confirmed 2026-12-20, J70).
 **Paid resources are never autonomous**. Each **upstream filing** waits for the
 user's approval in its own UI tab, while fork patches and rebases proceed
 (confirmed 2026-12-19, batches 4 and 5, G13). Any other outward action is a

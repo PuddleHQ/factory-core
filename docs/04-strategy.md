@@ -65,7 +65,12 @@ The puddle factory is not touched until steps 4 and 5.
    setup checks the Postgres server's backups, J64), flow 5 (job / agent), flow
    6 (landing) in a minimal form, and the host agent daemon protocol (decided
    2026-12-19, G17:
-   [06-building-blocks.md](06-building-blocks.md#host-agent-daemon)). The replayable-core constraint and the regression tests of
+   [06-building-blocks.md](06-building-blocks.md#host-agent-daemon)). Flows 5
+   and 6 are drafted ([flow 5](flows/flow-05-jobs-and-runtimes.md),
+   [flow 6](flows/flow-06-landing.md)); the remaining holes are closed as
+   reversible defaults in the [skeleton specification](#skeleton-specification)
+   below. Skeleton code waits for the user's review of flows 1, 5 and 6 (code
+   gate, round 12). The replayable-core constraint and the regression tests of
    the [release gate](06-building-blocks.md#release-gate) bind from this step on.
 2. **Cut-down MWE** (confirmed 2026-12-19, round 11): the smallest factory-core
    that can run the factory-factory on itself. Needs: flows 1, 2 (minimal), 4
@@ -110,6 +115,113 @@ The puddle factory is not touched until steps 4 and 5.
    factory only through the [release gate](06-building-blocks.md#release-gate) — the GitHub release-environment
    approval (round 12)
    ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path)).
+
+### Skeleton specification
+
+*Added 2026-12-20. The holes that stood between the drafted flows and skeleton
+code, each closed as a **judgment** — a reversible default, registered in
+[07-open-questions.md](07-open-questions.md#judgment-register) (J85–J92) and
+shown to the user with the flow review. Confirmed items are labelled.*
+
+**Event store** — one append-only `events` table, projections maintained in
+the same transaction, versioned event types with upcasters, idempotency keys:
+[D-f1 — Event store shape](decisions/D-f1-state-store.md#event-store-shape)
+(**judgment**, J85).
+
+**Core CLI** (**judgment**, J86; the CLI itself confirmed 2026-12-19,
+walking-skeleton design points). The `core` binary talks to the core's API
+over TLS with an **operator token** (the user's or the driver's; the token
+decides the event's `actor`). Every command carries an idempotency key and is
+recorded as an event before it takes effect; a retried command with the same
+key returns the first result. The skeleton needs:
+
+| command | records | notes |
+|---|---|---|
+| `core repo add <owner/repo> --integration-branch <branch> --installation-id <id>` | `repo.enrolled {repo, integration_branch, installation_id, spec_paths[], own: true}` | the GitHub App installation id; the core then applies the repo settings and checks merge-queue eligibility ([flow 6 §3](flows/flow-06-landing.md#3-required-checks-and-the-merge-queue-s)); no branch name is assumed (J93) |
+| `core host add <name> --tags <t,…> [--load-ceiling-pct <n>] [--max-jobs <n>]` | `host.enrolled {host_id, name, tags, token_hash}` | prints the enrolment token once; the core keeps only its hash (J57) |
+| `core task add --repo <owner/repo> --title <text> --kind worker (--goal <id> \| --maintenance) --priority <P0–P3> --footprint-files <glob,…> --footprint-area <area> [--tags <t,…>] [--deps <id,…>] [--text-file <path>]` | `task.created {task_id, repo, title, text, kind, goal \| maintenance: true, priority, footprint {files[], area}, required_tags[], deps[], source: cli, actor}` | flow 1's creation checks and refusals apply; the skeleton has no goals, so its tasks are `--maintenance` |
+| `core task unstick <task> --reason <text>` | `task.unstuck {task_id, reason, actor: driver, class: unstick}` | the skeleton's way to clear a red, conflicting or queue-failed PR (J80; [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red)) |
+
+**Tick** (**judgment**, J87). The core reconciles **on every recorded input
+event** (a daemon message, a CLI command, a GitHub observation) and on a
+**periodic tick every 15 s** (TICK_S) as the backstop. Each pass first appends
+`tick.clock {tick_no, now, trigger}`, so decisions read only recorded time.
+Placement walks the computed launch queue ([flow 5 §2.1](flows/flow-05-jobs-and-runtimes.md#21-placement)).
+**Minimal flow 4 for the skeleton:** the eligible set is `queued` rows with
+their deps `done`, not in backoff and with no STOP applying; the order is
+priority, then creation order (FIFO); admission is the reservation fit of
+[§1.3](05-glossary.md#13-host_tags); a row that does not fit does not block a smaller row behind it.
+
+**Core restart order — minimal flow 8** (**judgment**, J88):
+
+1. Load the projections (rebuild one from the events when its stored version
+   is behind the code's), and append `core.booted`.
+2. Accept daemon re-registrations. Skeleton and MWE policy: every running
+   attempt a daemon reports is killed and relaunched fresh, cause
+   `core-restart`, not counted (confirmed, batch 7; J78).
+3. Resume open GitHub intents idempotently: for each intent with no read-back,
+   **read GitHub first** (does the PR exist, is auto-merge on, is it merged),
+   record the read-back, and repeat the call only if the read shows it did not
+   happen ([flow 6 §2](flows/flow-06-landing.md#2-pr-creation-from-the-branch-report-s)).
+4. Start ticking. Hosts that have not re-registered are not placed on.
+   **Host-lost timers start only after the core has been up HOST_LOST_MIN**
+   (10 min), which is the core-up counting of
+   [flow 5 §1.4](flows/flow-05-jobs-and-runtimes.md#14-host).
+
+**Hung runs** (**judgment**, J89): an attempt with no runtime event for
+RUN_IDLE_MIN (default 20 min), or past a wall-clock cap per kind (default 3 h
+for a worker), is killed; the cause is `unknown`, which counts, unless a usage
+signal explains it
+([flow 5 §7.5](flows/flow-05-jobs-and-runtimes.md#75-hung-runs)).
+
+**The deliberate usage-limit hit** (the measure confirmed, round 11, G33; the
+procedure **judgment**, J90). At a time the user chooses, the skeleton runs
+cheap jobs back to back on the subscription until the 5 h window's limit hits.
+The daemon records the exit code and signal, the stderr tail, the stream-json
+tail with the last `result` or error event, and the timing against the
+`usage.sampled` events around it (when the feed showed the limit versus when
+the run stopped). The captured shape is stored as a test fixture for the
+adapter's limit parser
+([flow 5 §4.1](flows/flow-05-jobs-and-runtimes.md#41-claude--p-s)). Until it is
+captured, an unrecognised exit is checked against the usage feed
+([flow 5 §7.2](flows/flow-05-jobs-and-runtimes.md#72-an-unrecognised-exit-before-g33-is-captured)),
+keeping in mind that the feed can lag the real limit by hours (on 12-12 by
+about 5.5 h; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey).
+
+**Transport security** (**judgment**, J91). The daemon's gRPC stream is TLS
+end to end: traefik terminates TLS and speaks h2 on the route, or passes TLS
+through to the core. Never plaintext h2c with bearer tokens.
+
+**Setup checklist** (**judgment**, J92: the list; items confirmed where
+labelled). Each item is done once and its result recorded in `STATUS.md`:
+
+1. An organization the user owns, with the factory-core repo in it as a
+   public repo (confirmed 2026-12-20).
+2. The merge queue enabled on the integration branch's ruleset, and every
+   required workflow triggered on `merge_group` as well as `pull_request`
+   (F6-J4). If the queue cannot be enabled, the fallback merge applies (J84).
+3. The GitHub App created by the user and installed on the repo, with the
+   permissions of decision D (confirmed 2026-12-20): job tokens
+   `contents:write`, plus `workflows` for a footprint that declares
+   `.github/workflows`; the core's token `pull_requests:write`,
+   `administration`, `actions:write`, `checks:read`, plus `contents:write`
+   for enabling auto-merge and the fallback merge (**judgment**, J95: verify
+   here that these suffice). Its private key stored
+   encrypted in Postgres, the key a systemd credential on the core VM
+   (confirmed 2026-12-20).
+4. The Postgres snapshot atomicity check (ZFS or btrfs), else a nightly
+   `pg_dump` (J64); a separate database and role for this instance.
+5. The TLS route for the daemon's gRPC stream on traefik, checked with a gRPC
+   health call from the host.
+6. `claude` logged in on the work host under the daemon's user, and
+   `claude --version` answering.
+7. The stream-json mid-run input check: `claude -p --input-format
+   stream-json` accepts a user message mid-run
+   ([flow 5 §8.2](flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe)).
+8. Token expiry: installation tokens last 1 h (verified, GitHub docs); a job
+   that runs past an hour still pushes, because the daemon refreshes the
+   token before each push.
+9. The deliberate usage-limit hit (above).
 
 ### Which flows are drawn with the user
 

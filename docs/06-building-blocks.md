@@ -7,7 +7,8 @@ factory-factory and release path (rounds 8b–8d), and the gap-closing decisions
 2026-12-19 (batches 1–7: the daemon protocol, result handling, exit checks,
 upstream, the factory-feedback path, the driver's bounds), and the
 walking-skeleton design points of 2026-12-19 (GitHub App tokens, the minimal
-lander, the core CLI), labelled per item.
+lander, the core CLI), and the flow 5/6 cross-check of 2026-12-20 (decisions
+A–F, secrets, the skeleton holes as judgments J79–J94), labelled per item.
 
 ## Scheduler
 
@@ -52,7 +53,12 @@ cause ([§1.1](05-glossary.md#11-taskstate); G12).
 points). A **GitHub App owned by the user** is installed on the factory's repos.
 For each job the core mints a **short-lived installation token**, limited to
 that one repo with contents:write, and passes it to the run only to push its
-branch. **The core opens and updates the PR** from the daemon's branch report
+branch. The token gets `workflows` too only when the task's declared footprint
+includes `.github/workflows`; the core's own token, which no host sees, has
+pull_requests:write, administration (rulesets), actions:write and checks:read
+(confirmed 2026-12-20, decision D), plus contents:write for enabling auto-merge and the fallback direct API merge (**judgment**, J95: verify at setup). A token lasts 1 h and is scoped to one
+repository (verified, GitHub docs). It is minted for the job's current attempt
+and revoked when that attempt ends (**judgment**, J83). **The core opens and updates the PR** from the daemon's branch report
 and sets `prs` ([§1.1](05-glossary.md#11-taskstate)). Hosts hold no long-lived GitHub credentials
 ([02-constraints.md — GitHub credentials](02-constraints.md#github-credentials)). Flow:
 [§2 flow 5](flows/README.md); runtimes: [D-rt](decisions/D-rt-agent-runtime.md).
@@ -71,11 +77,13 @@ a long-poll draft as "very janky"):
 
 - **Transport: one gRPC bidirectional stream per daemon** (tonic), an outbound
   HTTP/2 stream with **protobuf messages as the typed, versioned contract**.
-  Kill commands reach the daemon at once. The internal traefik needs h2c on the
-  route.
+  Kill commands reach the daemon at once. **The stream is TLS end to end**:
+  traefik terminates TLS with h2 on the route, or passes TLS through; never
+  plaintext h2c, since the messages carry bearer tokens (**judgment**, J91).
 - **Any connection can drop**, so messages carry **sequence numbers and acks**;
-  the daemon keeps a **local disk spool** per job until the core acks it, and
-  **reconnects** with backoff.
+  the daemon keeps **one local disk spool**, with one sequence per `boot_id`
+  across all its jobs, until the core acks each message, and **reconnects**
+  with backoff (**judgment**, J83).
 - **Enrolment:** a per-host token. **Registration** reports tags, resources and
   the jobs still running.
 - **Claim at most once per (job, attempt).** The tick has already placed and
@@ -105,7 +113,7 @@ a long-poll draft as "very janky"):
 host add <name>`) mints the token and stores only its hash, and enrolment and
 revocation are events; mTLS can come later. Registration carries
 `daemon_version`, a `boot_id` that is new on every daemon start, and optional
-host properties (`load_ceiling`, `max_jobs`, J56); the reply sets a session
+host properties (`load_ceiling_pct`, `max_jobs`, J56); the reply sets a session
 epoch, a 10 s heartbeat and a 30 s lease. A heartbeat renews every lease on the
 host and carries resource and runtime-availability samples and the usage sample
 ([§1.14](05-glossary.md#114-usage_state)). After the lease with no heartbeat the host is `suspect`:
@@ -136,7 +144,12 @@ the part of J58 that counted an unrecognised exit as infrastructure). Until the
 shape is known, an unrecognised exit is first checked against the usage feed,
 and counts only if the feed shows no limit (confirmed, same points). The cause
 comes from these structured signals, never from scanning the stored tail
-(Q2; the signal set is **judgment**, J78).
+(Q2; the signal set is **judgment**, J78). A daemon `Reject` before the runtime
+starts is not a death: the job is placed again and an alert is raised
+(**judgment**, J81). A run with no runtime event for RUN_IDLE_MIN (20 min) or
+past its kind's wall-clock cap (3 h for a worker) is killed as hung, cause
+`unknown` (**judgment**, J89;
+[flow 5 §7.5](flows/flow-05-jobs-and-runtimes.md#75-hung-runs)).
 
 ## Action layer
 
@@ -150,15 +163,32 @@ inserted with `core task add …`, which sends a command to the core; the core
 records it as an event and applies it like a UI event. User: "The agent running
 the factory-factory will do it so a core cli will be easiest": the driver uses
 it to feed tasks, as does the user. The CLI is a second front end to the same
-event API as the web UI, not a way around it.
+event API as the web UI, not a way around it. It talks to the core's API with
+an operator token; every command is recorded as an event with an idempotency
+key. The skeleton's commands — `core repo add`, `core host add`, `core task
+add`, and the driver's `core task unstick` — are specified in
+[04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
+(**judgment**, J86).
 
 ## Lander
 
-Pre-check → lander queue → remote check → merge → cleanup → archive; red-develop
-fixer; merge-queue awareness; no force-push ([§2 flow 6](flows/README.md)). Re-lands a conflict PR
-it landed itself, one try per head
-([flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules)). A landing hold
-is the lander's off-switch ([§1.6](05-glossary.md#16-knobs)). A minimal lander is part of the walking
+Pre-check → arm (auto-merge pinned to the attested head) → the required GitHub
+checks and the merge queue → merge, read back from GitHub → cleanup → archive;
+red-develop fixer; no force-push
+([flow 6](flows/flow-06-landing.md)). The core has no check lane of its own:
+the required GitHub checks are the gate. A red PR with no live attempt on it
+gets a P0 fixer row linked by `fix_of` (MWE; confirmed 2026-12-20, decisions A
+and E); in the MWE a conflict is a fixer round, and **[v1]** the lander first
+re-lands a conflict PR it landed itself, one try per head (confirmed
+2026-12-20, decision F;
+[flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules)). A landing hold
+is a STOP with scope `landing`, which pauses arming and merging while jobs keep
+running (confirmed 2026-12-20, decision C; [§1.6](05-glossary.md#16-knobs)).
+It holds all arming and merging, P0 fixer PRs included: fixer jobs keep running, their PRs wait (**judgment**, J96, reversible default).
+**Merge-queue eligibility** is checked at repo enrolment (the factory-core repo
+is public in a user-owned organization, confirmed 2026-12-20); on a repo
+without a queue the core merges a green, up-to-date head through the API,
+pinned to the attested sha (**judgment**, J84). A minimal lander is part of the walking
 skeleton (build step 1, [04-strategy.md](04-strategy.md#steps)): **it merges through the GitHub
 merge queue**, enabling auto-merge once the PR is green, and **reads merges back
 from GitHub as the truth** (confirmed 2026-12-19, walking-skeleton design
@@ -185,7 +215,13 @@ closing batch 5, G16). **While Postgres is down, the core waits** (confirmed
 2026-12-19, defaults review, J64): no launches and no state changes; the
 daemons spool; boot reconciliation catches up when the server returns; the user
 gets an alert. The event log is an append-only table and the board, queue and
-decision views are projections of it ([D-f1](decisions/D-f1-state-store.md); **judgment**, J71).
+decision views are projections of it ([D-f1](decisions/D-f1-state-store.md); **judgment**, J71;
+the table shape, versioning and idempotency keys **judgment**, J85).
+**Secrets are stored encrypted in Postgres** (confirmed 2026-12-20): the GitHub
+App private key and the host enrolment secrets, in a secrets table outside the
+event log. The encryption key is a systemd credential on the core VM, so the
+database alone does not reveal them. Rotations are events that record the
+fact and a fingerprint, never the secret.
 Briefs live in the core store (confirmed 2026-12-19, [§1.15](05-glossary.md#115-brief)).
 Every git branch has one writer (G11 closed, confirmed): a PR branch is written
 only by the attempt that holds it, develop and main change only through GitHub
@@ -197,6 +233,10 @@ worktree.
 Restarts the core and notifies after a crash or power loss; adoption of running
 jobs (after the MWE, which kills and relaunches them; G17) and automatic resume at the usage reset belong to recovery
 ([principle 4](01-introduction.md#principles), [§2 flow 8](flows/README.md), [§1.14](05-glossary.md#114-usage_state)).
+The skeleton's restart order — projections, then daemon re-registrations, then
+GitHub intents, then host-lost timers — is in
+[04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
+(**judgment**, J88).
 
 ## Web UI
 
@@ -313,7 +353,10 @@ The one definition of the term; every other doc links here.
   12).
 - **For a version to reach the puddle factory, it also needs the GitHub
   release-environment approval** on the factory-core repo, given by the user
-  (confirmed 2026-12-19, rounds 10 and 12).
+  (confirmed 2026-12-19, rounds 10 and 12). This approval is the only go: the
+  factory prepares a release whenever the release conditions hold, and there
+  is no `release_go` knob (confirmed 2026-12-20, J70;
+  [§1.6](05-glossary.md#16-knobs)).
 - **The factory-factory self-deploys** a version that passed the regression
   suite, with no approval, **under probation**: it stays on probation until N
   job results have been applied and one PR has landed, and any health failure
@@ -444,7 +487,11 @@ handover (confirmed 2026-12-19, round 13).
 **What it does:**
 - feeds goals and tasks from reviewed design docs, inserting tasks with the
   core CLI (`core task add`, [Action layer](#action-layer));
-- watches the MWE and diagnoses stuck work;
+- watches the MWE and diagnoses stuck work. The factory clears stuck tasks
+  itself, with no user in the loop (confirmed principle 2026-12-20, decision
+  B); in the skeleton, which has no fixer, the driver clears a red,
+  conflicting or queue-failed PR with a logged `unstick` (**judgment**, J80;
+  [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red));
 - fixes the core through PRs, which need no human approval: after CI and the
   regression suite they **land through the lander like every PR** (the GitHub
   merge queue), so develop keeps one writer (review fix 2026-12-19; round 13's
@@ -481,7 +528,7 @@ summoned only for incidents.
 **Bounds and identity** (confirmed 2026-12-19, batch 6, G36). A **bounds table**
 in config gives the driver a min and max per value it may tune; it is the one
 list of what the driver may change, covering §1.6 knobs and threshold config
-alike. `stop`, `usage`, the reserve and `release_go` are **user-only**
+alike. `stop`, `usage` and the reserve are **user-only**
 (confirmed, G36), and so is `focus` (**judgment**, J75: it steers what the
 factory works on). The driver has **its own
 token**, so every event it causes carries `actor=driver` and a class: `tune`,
@@ -495,7 +542,7 @@ token**, so every event it causes carries `actor=driver` and a class: `tune`,
 | STALE_BLOCKED_H, each reason | threshold config ([§1.1](05-glossary.md#11-taskstate)) | 24 h–14 d | confirmed 2026-12-19 (defaults review), J65 |
 | TURN_BUDGET | threshold config ([§1.11](05-glossary.md#111-turn_budget)) | 50–100 turns, always below TURN_CEILING | **judgment**, J75 |
 | RESULT_RESUME_MAX_TOKENS | threshold config ([§1.11](05-glossary.md#111-turn_budget)) | 50k–200k tokens | **judgment**, J75 |
-| `focus`, `stop`, `usage` (with the reserve), `release_go` | §1.6 knobs | user-only | confirmed (G36); `focus` **judgment**, J75 |
+| `focus`, `stop`, `usage` (with the reserve) | §1.6 knobs | user-only | confirmed (G36); `focus` **judgment**, J75 (`release_go` removed 2026-12-20, J70) |
 
 There is no daily issue cap to bound: it was removed in the defaults review
 (J61). `unstick` = a manual state change, kill or relaunch (confirmed

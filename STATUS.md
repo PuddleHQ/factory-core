@@ -4,8 +4,9 @@
 step starts once the flows it needs are drawn and reviewed. This replaces the
 12-13 rule that every flow had to be drawn first. **All known gaps G1–G37 were
 closed on 2026-12-19** (gap closing, batches 1–7; applied to `docs/` the same
-day). Next step: draw flow 5 with the user, on the decided daemon protocol
-(G17), for the walking skeleton (`docs/04-strategy.md`). The glossary was
+day). **Next step (2026-12-20): flows 1, 5 and 6 are drawn and
+cross-checked; the user reviews them before any skeleton code** (the skeleton
+holes are closed as judgments J79–J94; see "Open"). The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
 and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
@@ -731,6 +732,19 @@ decided you were sure about"). Rules adopted as a result:
   - **`release_go` is folded into the GitHub environment approval** (confirmed
     J70). The knob is dropped. The factory prepares releases whenever the
     release conditions hold.
+  - **J32 resolved: round 9 governs** (confirmed). No user or imported row may
+    declare a milestone without a goal; non-maintenance work must link a goal.
+    The defaults-review acceptance covered only the refusal list shown
+    (unknown or closed goal, mismatched milestone, generator row with a
+    milestone and no goal), which is compatible.
+  - **Follow-ups (applied 2026-12-20):** the core's own token also gets
+    contents:write, for enabling auto-merge and the fallback direct API merge
+    (judgment J95, verify at setup); the landing STOP holds all arming and
+    merging, P0 fixer PRs included, while fixer jobs keep running (judgment
+    J96, reversible default); J11 reworded (rounds counted per PR across all
+    its heads, from the core's own store); the 12-12 feed lag is ~5.5 h, cited
+    to puddle-workspace `.scratch/watchdog/log` and `headless.log` (verified
+    in the 2026-12-19 survey).
 
 - **2026-12-20** — **Flow 5/6 cross-check decisions (user via cards):**
   - **A: each fixer is a separate P0 task row** linked by `fix_of` (confirmed).
@@ -763,55 +777,52 @@ decided you were sure about"). Rules adopted as a result:
 
 ## Open
 
-**The current list is `docs/07-open-questions.md`** (judgment register J1–J78;
+**The current list is `docs/07-open-questions.md`** (judgment register J1–J96;
 known gaps G1–G37, all resolved 2026-12-19; the forks, all decided). Only what
 is truly open is listed here; everything resolved is in the "Decided" section
 above and in that file's history.
 
-- **Flow 1 is not final.** It awaits the user's review of the revised draft
-  (`docs/flows/flow-01-task-lifecycle.md`).
+- **Code gate (2026-12-20): flows 1, 5 and 6 are drawn and cross-checked —
+  awaiting the user's review before any skeleton code.** Flow 5
+  (`docs/flows/flow-05-jobs-and-runtimes.md`) and minimal flow 6
+  (`docs/flows/flow-06-landing.md`) are drafts with their own judgments
+  (F5-J1–J29, F6-J1–J13); flow 1 (`docs/flows/flow-01-task-lifecycle.md`) is
+  not final. The skeleton's remaining holes are closed as reversible defaults
+  in `docs/04-strategy.md` "Skeleton specification" and D-f1 "Event store
+  shape" (J85–J92); the review covers them too.
 - **Flows still to draw with the user** (design split "mix", round 10): 2, 4,
-  5, 6, 8 (minimal) and 11. The walking skeleton needs flow 5, flow 6 in a
-  minimal form, the event store and the daemon protocol (code gate, round 12).
-  Drafts of flows 5 and 6 are being written in a separate session.
+  8 (minimal) and 11. The skeleton uses minimal flows 4 and 8 written as
+  judgments (J87, J88); the MWE needs them drawn.
 - **Proposals waiting for the user, not applied:** J52 (the remaining MWE cuts:
   goals typed in, the daemon on the core host first, a single fixer round;
-  confirm when the MWE is scoped) and J70 (fold `release_go` into the GitHub
-  release-environment approval).
+  confirm when the MWE is scoped).
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
-  user's information, not blocking): J42, J67, J68, J69, J71–J78.
-- **Contradictions to put to the user** (from applying round 9 and the review
-  fixes on 2026-12-19):
-  - J32: the defaults review accepted J32 as drafted, and the draft allowed a
-    user or imported row with a milestone and no goal. Round 9, recorded
-    earlier the same day, implies that such a row is not allowed. The docs
-    follow round 9.
-  - J67: round 2 confirmed that a task-caused relaunch cap creates the
-    follow-up task at once. The unified redesign shape creates it when the
-    redesign decision is answered.
-  - J77: round 8b put small work ahead of goal work without a goal condition.
-    Round 9 places the outranking set "inside" the maintenance lane, so
-    goal-linked small work no longer outranks.
-- **Skeleton setup checks:** whether the Postgres server's snapshots are atomic
-  (ZFS or btrfs), and if not, a nightly `pg_dump` (J64). The deliberate
-  usage-limit hit that captures the real error shape (G33).
+  user's information, not blocking): J42, J68, J69, J71–J76, J78, J79–J94
+  and J95–J96 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
+  proposed under decision B.
+- **Skeleton setup checks:** the checklist in `docs/04-strategy.md`
+  "Skeleton specification" (J92): org and public repo, merge queue with a
+  `merge_group` trigger (eligibility unverified), the GitHub App, the Postgres
+  snapshot check (J64), the TLS route, `claude` login on the host, the
+  stream-json mid-run input check, the 1 h token refresh, the deliberate
+  usage-limit hit (G33), and that the core token's permissions suffice for
+  arming and the fallback merge (J95).
 
 ## Pending work (the resume plan, in order)
 
 Done (details in the session log): the docs split and the judgment audit;
 the Q1–Q5 answers; the Q3 historical check (G15); closing every known gap
 (G1–G37); the review of the reversible defaults; applying round 9, the review
-fixes and the walking-skeleton points (2026-12-19).
+fixes and the walking-skeleton points (2026-12-19); drafting flows 5 and 6
+(2026-12-19); the flow 5/6 cross-check and the skeleton specification
+(2026-12-20); applying the 2026-12-20 "Conflicts" answers and J32 (2026-12-20).
 
-1. **Draw flow 5** (job / agent) and **a minimal flow 6** (landing) with the
-   user, on the decided daemon protocol (G17), G7 result handling, G12 backoff
-   and the walking-skeleton points. With the event store, they gate the walking
-   skeleton.
-2. **Draw flow 2** (decisions) with the user. It settles the redesign
+1. **The user reviews flows 1, 5 and 6** with J79–J94 and the flows' own
+   judgments. Skeleton code starts after this review (code gate, round 12).
+2. **Skeleton setup** per the checklist (J92), recording each result here.
+3. **Draw flow 2** (decisions) with the user. It settles the redesign
    decision's shape (J23, J67) and whether a `held` decision can default.
-3. **Put the open items above to the user:** the flow 1 review, J70, the three
-   contradictions, and J52 when the MWE is scoped.
-4. **Skeleton setup:** the Postgres snapshot check (J64).
+4. **Put J52 to the user** when the MWE is scoped.
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 
@@ -1194,3 +1205,56 @@ fixes and the walking-skeleton points (2026-12-19).
     "immediate tier", "upkeep lane", "rollback command", "brief commit",
     "brief on disk" and "heartbeat poll": only history, alias and negation
     mentions remain. No commit.
+- **2026-12-20 — flow 5/6 cross-check and the skeleton specification
+  applied to `docs/`.** Inputs: the 2026-12-20 entries "Conflicts from the
+  12-19 pass" and "Flow 5/6 cross-check decisions" and the 2026-12-19
+  "Walking-skeleton design points". Changes:
+  - **Mechanical fixes.** Flow 5's "STATUS wins" notes removed. Death causes
+    use J78's names (`usage`, `host-lost`, `runtime-dropped`, `network`,
+    `core-restart`, `invalid-result`, `unknown`); `host-rejected` and
+    `runtime-parse` are gone, and a daemon `Reject` re-places the attempt and
+    alerts (J81). The relaunch cap is the third counted death in the glossary
+    and flows 1 and 5. The core stamps a brief's system fields (§1.15,
+    02-constraints, flow 5 §6; J82). The checkpoint is the typed `outcome:
+    checkpoint` (§1.11, flow 1). `waiting-on-pr` holds for any PR in `prs`
+    (J94). The landing hold is a STOP with scope `landing` (§1.6, flow 6 P5).
+    The unattended red PR is "no live attempt holds the PR" (flow 1, flow 6),
+    and the UNATTENDED_* knobs are kept only as history. The conflict re-land
+    is [v1] in flow 1 and the building blocks; in the MWE a conflict is a
+    fixer round. "Remote check" removed from the lander (building blocks,
+    flows README). Token scopes per decision D (flow 5 §3.9, now "per job",
+    02-constraints, building blocks, §1.13). `attempt.died` replaced by
+    `death.classified`; `task.pr_linked` is the one event that adds to `prs`;
+    `pr.head_attested` records a fixer's new head (J93). `load_ceiling_pct`
+    everywhere. One spool per daemon, sequenced per `boot_id`; one token per
+    job, minted per attempt (J83). No assumed `develop`: the integration
+    branch comes from `core repo add --integration-branch` (J93).
+  - **Decisions applied.** A: fixers are `fix_of` rows in flows 1, 5, 6 and
+    the glossary (J79). B: stuck tasks per J80 (a judgment, since STATUS
+    records the rules as proposed). C, D, E, F as above. Secrets encrypted in
+    Postgres with the key as a systemd credential (building blocks, D-f1,
+    02-constraints). The public repo in a user-owned org; merge-queue
+    eligibility checked at setup, fallback a direct API merge of an
+    up-to-date head (J84). F5-J22: per-job briefs in comparison mode, the
+    winner adopted (J82); the `red`-mode investigator writes the PR branch
+    when it fixes itself (J79).
+  - **Skeleton holes as judgments.** `docs/04-strategy.md` gains "Skeleton
+    specification": the CLI (J86), the tick and minimal flow 4 (J87), the
+    restart order as minimal flow 8 (J88), hung runs (J89, flow 5 §7.5), the
+    limit-hit procedure (J90), TLS on the daemon stream (J91; replaces "h2c on
+    the route" in the building blocks, flow 5 and D-rt), and the setup
+    checklist (J92). D-f1 gains "Event store shape" (J85).
+  - **Register.** J79–J94 added to `docs/07-open-questions.md` with a history
+    section. `DESIGN.md` and `docs/flows/README.md` list flows 5 and 6.
+  - **Checks.** `python3 tools/check-links.py .`: 0 broken. Grep for
+    `core-kill`, `usage-limit`, `runtime-unavailable`, `runtime-parse`,
+    `attempt.died`, `checkpoint:`, "STATUS wins", "remote check" and "h2c on
+    the route": only history and negation mentions remain. No commit.
+- **2026-12-20 — "Conflicts" answers, J32 and follow-ups applied to `docs/`.**
+  J67, J77 labelled confirmed; J70 applied (`release_go` removed from §1.6,
+  the bounds table, the user contract and the release gate; the environment
+  approval is the only go; the condition list kept); J32 resolved (round 9
+  governs); feed lag "~5.5 h" cited in the glossary, strategy, flow 5 and 07;
+  J11 reworded; new judgments J95 (core token contents:write) and J96
+  (landing STOP holds fixer PRs). `python3 tools/check-links.py .`: 0 broken.
+  No commit.

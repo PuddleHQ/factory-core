@@ -35,6 +35,33 @@ Postgres (confirmed 2026-12-19). The core is the only writer. No state lives in 
 
 **Placement and durability** (confirmed 2026-12-19, gap closing batches 5 and 6, G16): Postgres runs on **the user's NAS or existing server**, and **the core VM stays stateless**. Durability rests on **that server's existing backups**. Verification item (confirmed 2026-12-19 (defaults review), J64): a snapshot of a running Postgres is crash-consistent only if it is atomic (ZFS or btrfs); otherwise a nightly `pg_dump` is needed; the walking skeleton's setup checks which applies. Both core instances (the puddle factory and the factory-factory) use **separate databases and roles** on that server (confirmed 2026-12-19 (defaults review), J64). While the server is down the core cannot tick; it resumes through boot reconciliation when the server returns ([02-constraints.md — Resilience](../02-constraints.md#resilience)). The event log is an append-only table; projections such as the board, the queue and the decisions views are rebuilt from it or kept up to date in the same transaction (**judgment**, J71).
 
+## Event store shape
+
+*Added 2026-12-20 for the walking skeleton. **Judgment** (J85): a reversible
+default, registered in [07-open-questions.md](../07-open-questions.md#judgment-register);
+it extends J71.*
+
+- **One append-only `events` table**: `seq` (a global, gap-free `bigint`
+  sequence, the replay order), `type` (e.g. `task.created`), `version` (the
+  type's schema version), `payload` (`jsonb`), `actor` (`core`,
+  `daemon:<host>`, `user`, `driver`), `idempotency_key` (unique, nullable),
+  `recorded_at` (the core's clock). Rows are never updated or deleted.
+- **Projections** — tasks, jobs, attempts, reservations, hosts, briefs,
+  landing records — are tables maintained **in the same transaction** as the
+  events that change them, and can be dropped and **rebuilt from the events**
+  at any time; a rebuild that differs from the maintained projection is a
+  failed replay test ([02-constraints.md — Replayable core](../02-constraints.md#replayable-core)).
+- **Versioning:** a changed event type gets a new `version`; an **upcaster**
+  per step turns an older payload into the current shape when it is read, so
+  the previous version stays readable (J45). Stored payloads are never
+  rewritten.
+- **Idempotency keys:** every CLI command and every daemon message carries
+  one — a client-generated key for a command, `(host_id, boot_id, seq)` for a
+  daemon message ([flow 5 §3.2](../flows/flow-05-jobs-and-runtimes.md#32-sequence-numbers-acks-and-the-spool)).
+  A duplicate hits the unique index and returns the first result.
+- Secrets are not events: they live encrypted in a separate table (confirmed
+  2026-12-20, [06-building-blocks.md — State store](../06-building-blocks.md#state-store)).
+
 ## Consequences
 
 Not drawn yet. Items that depend on this fork:

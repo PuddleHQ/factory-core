@@ -76,7 +76,9 @@ the option texts are in `.drafts/gap-options-2026-12-19.md`.
   stream per daemon, with protobuf messages as the typed, versioned contract
   (G17). The user rejected the long-poll draft ("very janky"). Sequence
   numbers, acks, a local disk spool and reconnect still apply; kill commands
-  arrive at once; traefik needs h2c on the route. Per-host token enrolment;
+  arrive at once; the stream is TLS end to end through traefik (h2 with TLS,
+  or TLS passthrough), never plaintext h2c (**judgment**, J91, 2026-12-20).
+  Per-host token enrolment;
   registration with tags, resources and running jobs; claim at most once per
   (job, attempt); a daemon-local MCP server for `brief_update` (every runtime)
   and `submit_result` (OpenCode); re-attach in the protocol (the MWE kills and relaunches,

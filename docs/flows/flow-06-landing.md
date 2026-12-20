@@ -1,6 +1,8 @@
 # Flow 6 — Landing (draft, minimal)
 
-*Draft, 2026-12-19, minimal scope for the walking skeleton and the cut-down MWE
+*Draft, 2026-12-19, **revised 2026-12-20** (the flow 5/6 cross-check:
+decisions A–F, the landing STOP, the merge path, stuck PRs; `STATUS.md`
+2026-12-20), minimal scope for the walking skeleton and the cut-down MWE
 ([04-strategy.md — Steps](../04-strategy.md#steps): the skeleton needs "flow 6
 (landing) in a minimal form", round 12). v1-only parts are marked. Sources:
 `STATUS.md` "Decided" (rounds 3, 11, 12; gap closing batches 3, 4, 7; the
@@ -29,7 +31,8 @@ head and the pre-check passes, the core enables auto-merge pinned to that head,
 and the GitHub merge queue merges it. The merge, read back from GitHub, is the
 truth: the task closes `done` by flow 1's computed path, and the core asks the
 daemons to remove the task's worktrees. A red or conflicting PR becomes a P0
-fixer per flow 1's ladder [MWE].
+fixer row (`fix_of`) per flow 1's ladder [MWE]; in the skeleton, which has
+no fixer, the driver clears it (§9).
 
 ## 1. Objects
 
@@ -60,9 +63,12 @@ expected_head}, queue_entry{state}, merge_commit_sha?, observed_at}`, recorded a
 an event before any rule reads it (confirmed: merges reconciled from GitHub as
 recorded events, G9; J47).
 
-**Develop run observation** — the newest completed run of each required
-workflow on the integration branch's head (`develop` in puddle and
-factory-core): `{repo, branch, head_sha, workflow, conclusion, run_id}`.
+**Integration-branch run observation** — the newest completed run of each
+required workflow on the head of the repo's integration branch, the branch
+configured for the repo at `core repo add … --integration-branch`; the core
+assumes no branch name such as `develop` (**judgment**, J93): `{repo, branch,
+head_sha, workflow, conclusion, run_id}`. Flow 1's "red develop" means a red
+run on this branch.
 
 ## 2. PR creation from the branch report [S]
 
@@ -82,16 +88,22 @@ credentials.)
    `Verified` list and the task id. The core uses its own installation token
    with the permissions this call needs (**judgment**, F6-J2).
 4. **Read-back:** the response is recorded as `pr.opened` or `pr.updated
-   {task_id, repo, number, head_sha}`, and the core appends the PR to `prs`.
+   {task_id, repo, number, head_sha}`. Then `task.pr_linked {task_id, repo,
+   number}` adds the PR to `prs`; it is the one event that does (**judgment**,
+   J93).
 5. **Crash between 3 and 4:** on restart the core finds the open intent with no
    read-back, repeats step 3 (the lookup finds the PR), and records it. Every
    GitHub write follows this pattern — recorded intent, idempotent call,
    recorded read-back — so a `kill -9` at any point gives one PR, never two
    (**judgment**, F6-J3; the skeleton's no-duplicate measure, round 11).
 
-A fixer [MWE] pushes to the existing PR branch; no new PR is opened. The core
-records the new head from the fixer's attestation and re-evaluates the landing
-record.
+A fixer [MWE] is a separate P0 task row linked by `fix_of` to the task and PR
+it fixes (confirmed 2026-12-20, decision A). Its job pushes to the existing PR
+branch; no new PR is opened, and the PR stays in the `prs` of the task that
+owns it. The core records the new head from the fixer's attestation as
+`pr.head_attested {repo, number, head_sha, job_id, attempt}` (**judgment**,
+J93) and re-evaluates the landing record. The fence of §4 P1 then accepts the
+head the fixer's current attempt attested (J79).
 
 ## 3. Required checks and the merge queue [S]
 
@@ -116,7 +128,18 @@ record.
   [v1] (confirmed, G6).
 - The experiment ran its gates on GitHub first and kept only the pre-flight
   locally (verified, `land.sh` "GitHub-first (T-2142): pre-flight only, no host
-  lane"). The core has no remote-check lane: GitHub CI is the remote check.
+  lane"). The core has no check lane of its own: the required GitHub checks are
+  the gate.
+- **Merge-queue eligibility** (confirmed 2026-12-20: the factory-core repo
+  lives in an organization the user owns, as a public repo, so the merge queue
+  is available). Whether the queue can be enabled on each enrolled repo is
+  checked at repo enrolment and recorded in `repo.settings_applied`; it is
+  unverified until the skeleton setup does it. **Fallback** (**judgment**,
+  J84): on a repo without a merge queue, the ruleset requires branches to be
+  up to date before merging, and the core merges a green, pre-checked head
+  through the API (`PUT /repos/{repo}/pulls/{n}/merge` with `sha` = the attested
+  head). A stale branch is updated through the API and re-checked first; the
+  update makes a new head, which is pre-checked again (§4).
 
 ## 4. Lander pre-check
 
@@ -130,7 +153,7 @@ fact and leaves the PR unarmed (**judgment** unless labelled, F6-J5):
 | P2 | base | the base is not the repo's integration branch | judgment |
 | P3 | spec-id deletion | the diff deletes a spec requirement id that any goal cites | confirmed (G31, batch 4) |
 | P4 | ownership | the PR is not in the `prs` of a `running` task, or the task is dropped | confirmed (structured linkage, Q2) |
-| P5 | landing hold | the lander's off-switch is on ([§1.6](../05-glossary.md#16-knobs)) | confirmed (a landing hold is the lander's off-switch) |
+| P5 | landing hold | a STOP with scope `landing` is on ([§1.6](../05-glossary.md#16-knobs)), for every PR including a P0 fixer's | confirmed 2026-12-20 (decision C: a landing hold is a scoped STOP, scope `landing`; no new knob); no fixer exemption **judgment**, J96 |
 | P6 | draft | the PR is a draft | judgment |
 | P7 | own repo | the repo is not configured as own | confirmed (G28: autonomous posts only to own repos) |
 
@@ -160,9 +183,18 @@ pre-checked again.
 - **A new head disarms.** GitHub drops auto-merge when the head changes; the
   core re-runs the pre-check on the new head and re-arms when it is green
   (**judgment**, F6-J7).
-- **No other merge path.** The core never calls a direct merge and never
-  force-pushes (verified: no force-push, D-229; confirmed: merges through the
-  queue).
+- **No other merge path.** Where the merge queue is enabled, the core never
+  calls a direct merge; the direct API merge is only the fallback of §3 for a
+  repo without a queue (J84). The core never force-pushes (verified: no
+  force-push, D-229; confirmed: merges through the queue).
+- **A landing STOP** (confirmed 2026-12-20, decision C) pauses arming and
+  merging while jobs keep running. It holds every PR, P0 fixer PRs included:
+  fixer jobs keep running and their PRs wait (**judgment**, J96, reversible
+  default). When it starts, the core disables auto-merge
+  on every armed PR and removes queued PRs from the queue, each as a recorded
+  intent with a read-back; when it ends, the pre-check runs again and green
+  heads are re-armed. These removals are not queue failures and do not count
+  toward the re-arm limit (**judgment**, J84).
 - **Queue depth is no throttle** (verified, flow 1 refusal 5).
 - **[MWE] Queue removal.** A `queue-failed` PR whose head is still green is
   re-armed; a head is re-armed at most after 2 identical queue removals, then
@@ -185,14 +217,14 @@ write. `pr-status.sh` read all open task PRs with one GraphQL call plus one
 rules call (verified, same inventory, T-419). The core makes this structural:
 
 - **The core is the only GitHub client.** Workers have no `gh` and a token that
-  can only push their branch ([flow 5 §3.9](flow-05-jobs-and-runtimes.md#39-github-tokens-per-attempt)),
+  can only push their branch ([flow 5 §3.9](flow-05-jobs-and-runtimes.md#39-github-tokens-per-job)),
   so there are no bare pollers to add up (confirmed: hosts hold no long-lived
   credentials; the single reader **judgment**, F6-J8).
 - **One query per repo per poll** reads every open factory PR (head, checks
   with their required flag, mergeability, auto-merge, queue entry, merge
   commit), plus the integration branch's head runs (**judgment**, F6-J8).
 - **Cadence** (**judgment**, F6-J8): every 60 s per repo while any of its PRs is
-  `open`, `green`, `armed` or `queued`, or a fix row waits on a develop run
+  `open`, `green`, `armed` or `queued`, or a fix row waits on an integration-branch run
   (§7); every 5 min otherwise. 60 s is the experiment's TTL (verified). There
   are no webhooks: the core sits behind the internal traefik with no inbound
   route from GitHub.
@@ -219,15 +251,20 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   the computed path, provided its brief validates (confirmed, flow 1 §2:
   "computed: every PR in `prs` merged and no land process"; brief, T-3029). A
   worker's `finish` result alone never closes a row that has a PR (refusal 6).
-- **[MWE] A fix counts only when develop is green.** A fix row closes `done`
+- **[MWE] A fix counts only when the integration branch is green.** A fix row closes `done`
   only when the first completed run of each required workflow on an
   integration-branch commit that contains the fix's merge commit is green. If
   the workflow only runs on dispatch or schedule, the core dispatches it
   (verified, the `ci-fix` trap; flow 1 §4 step 5). Until then the row stays
   `running`, holding no reservation (**judgment** for "first run containing the
   merge commit", F6-J10).
-- **A closed-unmerged PR** leaves the row `running` with an alert; only the
-  user (drop) or a later attempt's new PR moves it on (**judgment**, F6-J10).
+- **A PR closed unmerged by an actor other than the core** (confirmed
+  principle 2026-12-20, decision B: the factory clears stuck tasks itself;
+  the rule **judgment**, J80): `task.pr_unlinked` removes it from `prs`, and the
+  task requeues fresh from its brief, so its next attempt opens a new PR. The
+  requeue does not count toward RELAUNCH_MAX and has no backoff. The core
+  never closes a factory PR itself, so a close it did not request is always
+  this case.
 
 ## 8. Cleanup
 
@@ -256,23 +293,35 @@ progress.)
 
 | signal | [S] | [MWE] | [v1] |
 |---|---|---|---|
-| `red` PR (a required check failed on the head, no live attempt on the PR) | an alert; the row stays `running` | a P0 fixer row, fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the number of rounds before the investigator is flow 1's, subject to J52's proposed single-round MWE cut (not confirmed) | the full ladder with the investigator and redesign escalation |
-| `conflict` | an alert | a fixer round (a conflict counts as a round, flow 1 §3) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
-| `queue-failed` | an alert | §5 | — |
+| `red` PR (a required check failed on the head, no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the number of rounds before the investigator is flow 1's, subject to J52's proposed single-round MWE cut (not confirmed) | the full ladder with the investigator and redesign escalation |
+| `conflict` | an alert; the driver's `unstick` (J80) | a fixer round: a `fix_of` row (a conflict counts as a round, flow 1 §3; confirmed 2026-12-20, decision F) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134; v1 confirmed 2026-12-20, decision F), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
+| `queue-failed` | an alert; the driver's `unstick` (J80) | §5 | — |
+| `closed` unmerged by a non-core actor | requeue fresh, not counted (§7; J80) | same | same |
 | precheck `refused` (P3) | — | a P0 fixer row (§4) | — |
 | red develop | an alert | an alert | a P0 red-develop fixer row at once (flow 1 §3) |
 | late red (a non-required check fails after merge) | — | — | a P1 row linked by `late_red_of` (J25) |
 
 "No live attempt on the PR" replaces the experiment's attended predicate
-(`lib-attended.sh`: a process, a brief commit, a launch stamp) with a
-structured fact: no attempt of a job whose `pr` or task `prs` holds the PR is
-`assigned`, `accepted` or `running` (**judgment**, F6-J13).
+(`lib-attended.sh`: a process, a brief commit, a launch stamp, with 60/90-minute
+windows) with a structured fact: no attempt of a job whose `pr` or task `prs`
+holds the PR is `assigned`, `accepted` or `running` (confirmed 2026-12-20,
+decision E; F6-J13). The time windows and their knobs are not ported. A new
+fixer row is not created while a non-terminal `fix_of` row for the same PR head
+exists (**judgment**, J79).
+
+**The skeleton's `unstick`** (**judgment**, J80, from decision B). The skeleton
+has no fixer, so the driver clears a red, conflicting or queue-failed PR with
+`core task unstick <task> --reason …`: the task's worker job gets a fresh
+attempt from its brief on the same PR branch, with the failing run in the
+prompt. It is an event with `actor=driver`, class `unstick`, and so counts
+against the handover
+([06-building-blocks.md — Driver](../06-building-blocks.md#driver-bootstrap-operator)).
 
 ## 10. Transitions of the landing record
 
 | from → to | trigger | guard | action | label |
 |---|---|---|---|---|
-| — → `open` | `pr.opened` | attested head (§2) | add to `prs`; task `waiting-on-pr` | confirmed |
+| — → `open` | `pr.opened` | attested head (§2) | `task.pr_linked`; task `waiting-on-pr` | confirmed |
 | `open` → `green` | observation | all required checks pass on the head | pre-check | judgment (F6-J1) |
 | `open`/`green` → `red` | observation | a required check failed on the head | §9 | verified (flow 1 §3) |
 | `green` → `refused` | pre-check | a P-rule fails | §4 | per row of §4 |
@@ -282,7 +331,7 @@ structured fact: no attempt of a job whose `pr` or task `prs` holds the PR is
 | `queued` → `queue-failed` | observation | removed from the queue | §5 | verified (T-2870) |
 | any open state → `conflict` | observation | mergeability `conflicting` | §9 | verified (flow 1 §3) |
 | any non-merged → `open` | observation | the head changed | re-run checks and pre-check | judgment (F6-J7) |
-| any → `closed` | observation | closed unmerged | alert | judgment (F6-J10) |
+| any → `closed` | observation | closed unmerged by a non-core actor | `task.pr_unlinked`; the task requeues fresh, not counted (§7) | judgment (J80) |
 
 ## 11. Event catalogue
 
@@ -295,14 +344,18 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `repo.settings_applied` | decision + read-back | core | `repo`, `ruleset`, `required_checks[]`, `auto_delete_branches` |
 | `pr.open_requested` | decision | core | `task_id`, `job_id`, `attempt`, `repo`, `branch`, `head_sha` |
 | `pr.opened` / `pr.updated` | input (read-back) | GitHub via core | `task_id`, `repo`, `number`, `head_sha` |
-| `task.pr_linked` | decision | core | `task_id`, `repo`, `number` |
+| `task.pr_linked` | decision | core | `task_id`, `repo`, `number` — the one event that adds a PR to `prs` (J93) |
+| `task.pr_unlinked` | decision | core | `task_id`, `repo`, `number`, `reason` (`closed-unmerged`) (J80) |
+| `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
 | `gh.pr_observed` | input | GitHub via core | the observation of §1 |
-| `gh.develop_run_observed` | input | GitHub via core | `repo`, `branch`, `head_sha`, `workflow`, `conclusion`, `run_id` |
+| `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
 | `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
 | `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P7), `binding_fact` (e.g. the deleted ids) |
 | `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
 | `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
+| `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason` (`landing-stop`) (J84) |
+| `lander.merge_requested` / `lander.merged` | decision / read-back | core | `pr`, `head_sha` — the fallback direct merge on a repo without a queue (J84) |
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]` |
 | `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]` |
@@ -319,13 +372,15 @@ caused them.
 2. **Arming a head that the current attempt did not attest** — refused, P1
    (J57).
 3. **A PR deleting a spec id a goal cites** — refused, P3 (confirmed, G31).
-4. **Arming with a required check not passing, under a landing hold, on a
-   draft, or on a repo not configured as own** — refused (P2, P5–P7).
-5. **A direct merge, or any force-push** — no code path (verified, D-229;
-   confirmed, merge queue).
+4. **Arming with a required check not passing, under a STOP scoped to
+   `landing`, on a draft, or on a repo not configured as own** — refused (P2,
+   P5–P7).
+5. **A direct merge on a repo with the merge queue, or any force-push** — no
+   code path (verified, D-229; confirmed, merge queue; the fallback merge of §3
+   only where the queue is not available, J84).
 6. **`done` for a row with a PR before GitHub reports the PR merged** — refused;
    done is computed from recorded observations (confirmed, G9; flow 1 §2).
-7. **A fix row `done` before the next develop run is green** — refused
+7. **A fix row `done` before the next integration-branch run is green** — refused
    (verified, `ci-fix` trap; flow 1 refusal 14).
 8. **Re-arming a head after 2 identical queue removals; re-landing a head
    twice** — refused (verified, T-2870, T-2134; flow 1 refusal 16).
@@ -357,12 +412,20 @@ caused them.
   cadence, 120 s → 15 min backoff, 20 % budget floor, conditional REST reads,
   stale-observation rules.
 - **F6-J9** — observations recorded on change, plus a `gh.poll` heartbeat.
-- **F6-J10** — "first run containing the merge commit" for fix-done; a
-  closed-unmerged PR is an alert.
+- **F6-J10** — "first run containing the merge commit" for fix-done. (A
+  closed-unmerged PR requeues the task fresh: J80, replacing this flow's
+  earlier alert.)
 - **F6-J11** — cleanup per host from the attempts' worktree paths, keep rules,
   kept → alert.
-- **F6-J12** — [v1] conflict re-land as a mechanical daemon action job.
-- **F6-J13** — "no live attempt on the PR" as the unattended predicate.
+- **F6-J12** — [v1] conflict re-land as a mechanical daemon action job (the
+  v1 placement is confirmed, decision F).
+- **F6-J13** — "no live attempt on the PR" as the unattended predicate
+  (confirmed 2026-12-20, decision E).
+
+Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
+skeleton's `unstick`), J84 (the merge path: queue fallback and the landing
+STOP's disarm), J93 (event and branch naming); J96 (the landing STOP holds P0
+fixer PRs too).
 
 ## 14. UI view
 
@@ -371,13 +434,14 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 | where | the user sees | the user can do |
 |---|---|---|
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact | read the PR; drop the task |
-| Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | the landing hold (flow 3) |
+| Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
 | Alerts | red, conflict and closed PRs (skeleton), cleanup kept paths, GitHub stale | acknowledge |
 
 ## Open questions
 
 None for the skeleton and the MWE. The red-develop fixer, late red and conflict
-re-land are [v1] and follow flow 1's rules, marked in §9. The skeleton setup
-checks that GitHub installation tokens expire as assumed in
-[flow 5 §3.9](flow-05-jobs-and-runtimes.md#39-github-tokens-per-attempt); that
-is a verification, not a design question.
+re-land are [v1] and follow flow 1's rules, marked in §9. The installation
+token's 1 h expiry is verified (GitHub docs, decision D;
+[flow 5 §3.9](flow-05-jobs-and-runtimes.md#39-github-tokens-per-job)); the
+skeleton setup checks the refresh per push and the merge-queue eligibility
+([04-strategy.md — Skeleton specification](../04-strategy.md#skeleton-specification)).

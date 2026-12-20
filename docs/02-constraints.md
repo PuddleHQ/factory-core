@@ -39,7 +39,12 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   (confirmed 2026-12-19, walking-skeleton design points).
 - **The core mints a short-lived installation token per job**, limited to the
   job's one repo with contents:write, and passes it to the run only to push its
-  branch. **The core opens and updates the PR** from the daemon's branch report
+  branch. It gets `workflows` too only when the task's declared footprint
+  includes `.github/workflows`. The core's own token has pull_requests:write,
+  administration (rulesets), actions:write and checks:read (confirmed
+  2026-12-20, decision D), plus contents:write for enabling auto-merge and the fallback direct API merge (**judgment**, J95: verify at setup). Installation tokens last 1 h and are scoped to one
+  repository (verified, GitHub docs); the daemon asks for a fresh one before
+  each push when less than 10 min remain (**judgment**, F5-J15). **The core opens and updates the PR** from the daemon's branch report
   (confirmed, same points;
   [06-building-blocks.md — Job runner](06-building-blocks.md#job-runner)).
 - **Hosts hold no long-lived GitHub credentials** (confirmed, same points). A
@@ -49,6 +54,15 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   are what keep such a push off them).
 - The minimal lander merges through the GitHub merge queue with auto-merge and
   reads merges back from GitHub as the truth (confirmed, same points; G9).
+- **The factory-core repo lives in an organization the user owns, as a public
+  repo**, so the merge queue is available (confirmed 2026-12-20). Eligibility
+  is checked at setup; on a repo without a queue the core merges a green,
+  up-to-date head through the API (**judgment**, J84).
+- **Secrets** (confirmed 2026-12-20): the GitHub App private key and the host
+  enrolment secrets are stored encrypted in Postgres, outside the event log;
+  the key is a systemd credential on the core VM; rotations are events.
+- **Transport:** the daemon's gRPC stream is TLS end to end, never plaintext
+  h2c with bearer tokens (**judgment**, J91).
 
 ## Runtime-agnostic
 
@@ -130,8 +144,8 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 
 - The core owns every write: nothing is hand-edited. The user writes only through
   the web UI or the core CLI (`core task add …`; confirmed 2026-12-19,
-  walking-skeleton design points), both of which emit events the core applies; a job writes only its own
-  brief ([§1.15](05-glossary.md#115-brief)) and changes state only by a typed result the core checks ([§1.1](05-glossary.md#11-taskstate),
+  walking-skeleton design points), both of which emit events the core applies; a job writes only the
+  content fields of its own brief, and the core stamps its system fields ([§1.15](05-glossary.md#115-brief); J82) and changes state only by a typed result the core checks ([§1.1](05-glossary.md#11-taskstate),
   [§1.13](05-glossary.md#113-dispatch)).
 - Hand edits are impossible because there is no file to edit; every write is an
   append-only event ([§1.16](03-context.md#dissolved-artifacts)).

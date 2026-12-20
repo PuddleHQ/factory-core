@@ -7,7 +7,7 @@ from code. Changed on 2026-12-19: [§1.1](#11-taskstate) (relaunch-cap classific
 `prs` column, stale brief = alert), [§1.2](#12-launch_queue) (who may create immediate-tier
 rows), [§1.3](#13-host_tags) (host tags + measured reservation replace slot classes; live values),
 [§1.4](#14-footprint) (file overlap + area cap replace the radius budget), [§1.5](#15-priority) (creation sources
-and milestones), [§1.6](#16-knobs) (`weekly_ignore` dropped, `release_go`, hands-off
+and milestones), [§1.6](#16-knobs) (`weekly_ignore` dropped, `release_go` (removed 2026-12-20, J70), hands-off
 permanent), [§1.14](#114-usage_state) (pace + reserve, reset from the limit error), [§1.15](#115-brief) (stale
 brief), [§1.17](#117-generator) and [§1.18](#118-milestone) (generated rows must target a milestone — revised in
 round 7, below).
@@ -62,6 +62,13 @@ toward the relaunch cap and only attested infrastructure causes do not
 are keyed by job and released on host loss ([§1.3](#13-host_tags), J69); `claude -p` returns
 its result as structured output ([§1.13](#113-dispatch)); briefs are updated in the store,
 not committed ([§1.1](#11-taskstate), [§1.15](#115-brief)). New judgments J67–J78.
+**Flow 5/6 cross-check, 2026-12-20:** each fixer is a separate P0 row with
+`fix_of` (decision A); `waiting-on-pr` holds for any PR in `prs` (J94); the cap
+is the third counted death; the checkpoint is the typed `outcome: checkpoint`;
+a PR closed unmerged by a non-core actor requeues the task (J80); a landing
+hold is a STOP scoped to `landing` (decision C); the core stamps a brief's
+system fields (J82); the host property is `load_ceiling_pct`
+([§1.1](#11-taskstate), [§1.3](#13-host_tags), [§1.6](#16-knobs), [§1.11](#111-turn_budget), [§1.15](#115-brief)).
 Each decision is labelled inline: **verified** (evidence, with file and
 commit), **confirmed** (the user, with date) or **judgment** (a proposal, not
 settled; reversible judgments apply as defaults —
@@ -136,7 +143,7 @@ each with its exit:
 | `relaunch-cap` | the investigator route (classify the deaths; below; confirmed 2026-12-19, round 2) |
 | `not-reproducible` | reopens (→ `queued`) on the next failure of the check or test the row records in a structured field — never matched from prose |
 | `duplicate` | closed as duplicate (→ `dropped`, terminal), naming the original's id |
-| `redesign` | entered when work escalates to a redesign decision, in either of two cases: the fixer ladder escalates (confirmed 2026-12-13, Q4; trigger confirmed 2026-12-19, G14: the investigator's verdict `needs-redesign`, or 2 investigator cycles with no merge — [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)); the row blocked is the task row whose `prs` holds the PR (**judgment**, J67); or the investigator classifies a relaunch cap as task-caused (confirmed 2026-12-19, round 2). **One shape for both** (**judgment**, J67): the core creates the redesign decision, the row goes `blocked` with reason `redesign` and `needs` on that decision; exit: the decision's answer (or default) — its `carried_by` rows are created as follow-ups per the answer, and the original closes `done` with `finished_by` (below). While the decision is `open` or `held`, the stale-blocked check does not fire on the row: the decision is what waits (confirmed 2026-12-19 (defaults review), J23) |
+| `redesign` | entered when work escalates to a redesign decision, in either of two cases: the fixer ladder escalates (confirmed 2026-12-13, Q4; trigger confirmed 2026-12-19, G14: the investigator's verdict `needs-redesign`, or 2 investigator cycles with no merge — [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)); the row blocked is the task row whose `prs` holds the PR (confirmed 2026-12-20, J67); or the investigator classifies a relaunch cap as task-caused (confirmed 2026-12-19, round 2). **One shape for both** (confirmed 2026-12-20, J67): the core creates the redesign decision, the row goes `blocked` with reason `redesign` and `needs` on that decision; exit: the decision's answer (or default) — its `carried_by` rows are created as follow-ups per the answer, and the original closes `done` with `finished_by` (below). While the decision is `open` or `held`, the stale-blocked check does not fire on the row: the decision is what waits (confirmed 2026-12-19 (defaults review), J23) |
 
 The user may drop any `blocked` row (UI event). **Stale-blocked check:** a
 `blocked` row whose exit has not fired within STALE_BLOCKED_H is surfaced as a
@@ -177,10 +184,11 @@ ever-blocked rows, round-4 board count), never dropped them.
 | queued → paused | user event | the user pauses the row through the UI with a free-text reason (refused without one) and optionally a wait condition (confirmed 2026-12-19 (defaults review), J22). `focus` never pauses a row: a focused-away row stays `queued`, not eligible ([§1.2](#12-launch_queue); J18) |
 | paused → queued | computed | its wait condition ended — a dep `done`, a decision `answered` or `defaulted`, a PR in `prs` merged; read the PR, never the row's prose |
 | paused → queued | user `resume` event | via the UI (confirmed 2026-12-19 (defaults review), J22) |
-| running → queued | relaunch | worker dead ([§1.1](#11-taskstate)) and relaunches < RELAUNCH_MAX (2); stamps `relaunched <UTC>`. A planned `checkpoint:` death ([§1.11](#111-turn_budget)) does not count. RELAUNCH_MAX 2: verified (`find-dead.sh:138`) and confirmed by the user (D-150, 2026-10-13). **Only an attested infrastructure death does not count** (confirmed 2026-12-19, walking-skeleton design points; gap closing batch 2, G17/G18): a usage limit, the host lost (silent past HOST_LOST_MIN, 10 min), the local runtime dropped, or a network failure, each attested by a structured daemon or runtime signal, never by scanning a log (Q2; the signals are **judgment**, J78); it requeues with the backoff for its cause (below). The MWE's kill-and-relaunch after a core restart is an infrastructure death too (**judgment**, J78). **A death of unknown cause counts** (confirmed, same points); until the skeleton captures the usage-stop shape (G33), an unrecognised exit is first checked against the usage feed, and counts only if the feed shows no limit (confirmed, same points). A run that ends without a valid typed result is a death with cause `invalid-result`, which counts ([§1.13](#113-dispatch); confirmed, G7) |
-| running → blocked | relaunch cap reached, a typed hold, or a redesign escalation | relaunch count = RELAUNCH_MAX → reason `relaunch-cap`, and an **investigator job is dispatched to classify the deaths** (confirmed 2026-12-19); or a job's typed result proposes `not-reproducible` or `duplicate` (confirmed 2026-12-19, round 4); or the fixer ladder escalates → reason `redesign` (Q4; J23). A `blocked` with no reason from the closed set is refused |
+| running → queued | relaunch | worker dead ([§1.1](#11-taskstate)) and relaunches < RELAUNCH_MAX (2); stamps `relaunched <UTC>`. A planned death by the typed result `outcome: checkpoint` ([§1.11](#111-turn_budget)) does not count. RELAUNCH_MAX 2: verified (`find-dead.sh:138`) and confirmed by the user (D-150, 2026-10-13). **Only an attested infrastructure death does not count** (confirmed 2026-12-19, walking-skeleton design points; gap closing batch 2, G17/G18): a usage limit, the host lost (silent past HOST_LOST_MIN, 10 min), the local runtime dropped, or a network failure, each attested by a structured daemon or runtime signal, never by scanning a log (Q2; the signals are **judgment**, J78); it requeues with the backoff for its cause (below). The MWE's kill-and-relaunch after a core restart is an infrastructure death too (**judgment**, J78). **A death of unknown cause counts** (confirmed, same points); until the skeleton captures the usage-stop shape (G33), an unrecognised exit is first checked against the usage feed, and counts only if the feed shows no limit (confirmed, same points). A run that ends without a valid typed result is a death with cause `invalid-result`, which counts ([§1.13](#113-dispatch); confirmed, G7) |
+| running → queued | a PR closed unmerged by a non-core actor | `task.pr_unlinked` removes it from `prs`; the row requeues fresh from its brief and its next attempt opens a new PR; not counted, no backoff (confirmed principle 2026-12-20, decision B: the factory clears stuck tasks itself; the rule **judgment**, J80) |
+| running → blocked | relaunch cap reached, a typed hold, or a redesign escalation | a counted death when the relaunch count already equals RELAUNCH_MAX, i.e. the third counted death (verified, `find-dead.sh`: "relaunched twice: set blocked") → reason `relaunch-cap`, and an **investigator job is dispatched to classify the deaths** (confirmed 2026-12-19); or a job's typed result proposes `not-reproducible` or `duplicate` (confirmed 2026-12-19, round 4); or the fixer ladder escalates → reason `redesign` (Q4; J23). A `blocked` with no reason from the closed set is refused |
 | blocked → queued | investigator result: infrastructure | the deaths were infrastructure (network, host, usage limit): requeue with backoff; these deaths do not count against RELAUNCH_MAX (confirmed 2026-12-19) |
-| blocked → blocked | investigator result: task-caused | escalate to a **redesign decision** (flow 2; confirmed 2026-12-19, round 2): the reason changes from `relaunch-cap` to `redesign` and the row gains `needs` on the decision; the follow-up task carrying the context is created when the decision is answered or defaulted (**judgment**, J67: one shape with the fixer ladder; until this pass the follow-up was created at once and the original closed `done` immediately) |
+| blocked → blocked | investigator result: task-caused | escalate to a **redesign decision** (flow 2; confirmed 2026-12-19, round 2): the reason changes from `relaunch-cap` to `redesign` and the row gains `needs` on the decision; the follow-up task carrying the context is created when the decision is answered or defaulted (confirmed 2026-12-20, J67: one shape with the fixer ladder; until this pass the follow-up was created at once and the original closed `done` immediately) |
 | blocked → done | `redesign`: the decision `answered` or `defaulted` | the answer's `carried_by` rows are created as follow-ups, carrying the original's context; the original closes `done` with `finished_by` (verified precedent, above; J23, J67) |
 | blocked → queued | `not-reproducible`: the next failure | the recorded check/test fails again (confirmed 2026-12-19, round 4) |
 | blocked → dropped | `duplicate` | the named original exists; reason `duplicate of T-N` (confirmed 2026-12-19, round 4) |
@@ -219,8 +227,10 @@ After 5 infrastructure requeues in a row the core raises an alert, never a stop.
   STALE_BLOCKED_H (per reason: `relaunch-cap` 24 h, `not-reproducible` 14 d;
   confirmed 2026-12-19, batch 7) raises a UI alert
   (above); not a `redesign` row while its decision is `open` or `held`.
-- `waiting-on-pr`: a row in state `running` whose `prs` holds an armed, queued or
-  merged PR. It stays `running` and holds no reservation ([§1.3](#13-host_tags) capacity); it is not
+- `waiting-on-pr`: a row in state `running` whose `prs` holds **any** PR
+  (**judgment**, J94; the experiment named armed, queued or merged PRs — a red
+  or conflicting PR now gets a separate fixer row with `fix_of`, decision A, so
+  its owner row waits as well). It stays `running` and holds no reservation ([§1.3](#13-host_tags) capacity); it is not
   dead and not launchable (verified, `work/README.md` step 4b: "a row that only
   waits on an armed, queued or merged PR holds no slot"). A late-red row is not
   held: its PR link is `late_red_of`, not `prs`.
@@ -256,7 +266,7 @@ emergency response first, pre-empting everything ([§1.5](#15-priority)).
 priority over new feature work"). The set sits **inside the maintenance lane**
 (confirmed 2026-12-19, round 9: "Inside it, broken work, high-severity security
 findings and small work outrank goal work"), so a row that links a goal is
-never in it (**judgment**, J77: the reading of "inside it"). A row is in the
+never in it (confirmed 2026-12-20, J77: only maintenance-lane tasks outrank goal work; a small task linked to a goal sorts by the normal order inside its goal). A row is in the
 outranking set iff it links no goal and is one of:
 - a **failing signal** — red develop, a red or conflicting PR, a flaky test, a
   regressed exit check ([§1.19](#119-goal)), a failing health probe;
@@ -466,12 +476,14 @@ The experiment's `desktop_load_pct` (75 %, `LOCAL_CEILING_X` 0.75) protected the
 user's desktop while it was both the orchestrator's host and a build host. The
 core runs on a server ([§0 principle 4](01-introduction.md#principles)) and hosts are tags, so a load
 ceiling becomes an optional property in a host's registration (e.g. a desktop
-host registers with a 75 % ceiling), not a global knob. It survives next to the
+host registers `load_ceiling_pct: 75`), not a global knob. The property's
+name is `load_ceiling_pct` everywhere (registration, placement, the building
+blocks). It survives next to the
 reservation ledger as the factor on a host's capacity in admission (confirmed 2026-12-19 (defaults review), J56).
 
 **Capacity detection.** A running row counts as live iff it has liveness
 evidence ([§1.1](#11-taskstate)); a row waiting on a PR or sitting in the lander holds no
-reservation until a fixer is stamped for it. The report copies the numbers from
+reservation; a fixer for it is a row of its own (`fix_of`). The report copies the numbers from
 the same computation: "N running, M eligible, K created; binding: <constraint>".
 
 **Write owner:** the core. Required tags are row data written at creation;
@@ -518,7 +530,9 @@ validates and writes. Admission reads metadata only.
 *Priority and the total order.*
 
 **Values:** P0, P1, P2, P3 — only these. P0 = emergency response: red-develop,
-red-PR fixers and auto-fixers, which the factory reacts to before anything else;
+red-PR fixers and auto-fixers, which the factory reacts to before anything else
+(each fixer a separate row linked by `fix_of` to the task and PR it fixes,
+confirmed 2026-12-20, decision A);
 P1 = finishing or answering it unblocks queued work or another P1 (most blocked
 tasks first, counting what follows); P2 = adds or changes core (MWE) work, nothing
 queued waits; P3 = nothing waits, including generator-produced filler. The board
@@ -598,19 +612,18 @@ STALE_BRIEF_H, …) are config with defaults, labelled where they are defined.
 
 | knob | was | semantics |
 |---|---|---|
-| `stop` | order 0 | `off` \| `on(reason, end)`. `end` is `checkable(<command or file condition>)` — the core lifts it on the first tick the condition holds — or `user(<why it cannot be checked>)`. A STOP with no end is refused. It blocks launching only: a row may launch only if no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue; queueing continues too (confirmed: 2026-12-13 "blocks launching only … fixers continue"; scoped STOP 2026-12-19, round 3). **Two forms** (confirmed 2026-12-19): a **hard STOP** and a **scoped STOP** — one host tag, area or task class (e.g. the Windows host when the user wants to use it). Time-boxed wind-downs are dropped: they existed because the factory ran on the user's desktop; on a server with the web UI behind the user's internal traefik that need disappears. |
+| `stop` | order 0 | `off` \| `on(reason, end)`. `end` is `checkable(<command or file condition>)` — the core lifts it on the first tick the condition holds — or `user(<why it cannot be checked>)`. A STOP with no end is refused. It blocks launching only: a row may launch only if no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue; queueing continues too (confirmed: 2026-12-13 "blocks launching only … fixers continue"; scoped STOP 2026-12-19, round 3). **Two forms** (confirmed 2026-12-19): a **hard STOP** and a **scoped STOP** — one host tag, area or task class (e.g. the Windows host when the user wants to use it), or the scope **`landing`**, the landing hold: it pauses arming and merging while jobs keep running and launching (confirmed 2026-12-20, decision C; no new knob; [flow 6 §5](flows/flow-06-landing.md#5-arming-and-the-merge-queue)). It holds all arming and merging, P0 fixer PRs included: fixer jobs keep running, their PRs wait (**judgment**, J96, reversible default). Time-boxed wind-downs are dropped: they existed because the factory ran on the user's desktop; on a server with the web UI behind the user's internal traefik that need disappears. |
 | `usage` | order 1 | thresholds of [§1.14](#114-usage_state) and the reserve share — a **fixed % per window**, usable only by P0 fixers and the user's own use (confirmed 2026-12-19); the value is **10 % below the stop, on both windows** (confirmed 2026-12-19, gap closing batch 1, G1): non-P0 work paces to 80 %, P0 to 90 %. User-only: the driver may not change it (confirmed, batch 6, G36). No `weekly_ignore`: dropped (confirmed 2026-12-19); it inherited a stale default — weekly pacing has been on in the experiment since D-418 (verified, `fill-to-cap.py` `FILL_USAGE_7D` default `enforce`, `fe3ea9421`, 2026-12-17) |
 | `focus` | order 13 | list of focused-away areas — an **eligibility filter** only ([§1.2](#12-launch_queue)): a row in a focused-away area stays `queued`, is not eligible, and shows `focus` as its binding reason; new rows in such an area are **accepted**, not refused, so ideas are not lost. Confirmed 2026-12-19 (defaults review; J3 keeps the knob, J18 fixes its meaning). The experiment's order 13 refused new rows in a paused area; the core does not |
-| `release_go` | order 11 | durable go per version, with patch-retry, and its condition list (feedback rows done/dropped/held-with-reason, develop green, no open task PR). The factory merges every PR, including into `main`; the **only owner-gated step is the GitHub release-environment approval**, which the loop never waits on (verified, workspace `work/memory/feedback_orchestrator_merges_every_pr.md` and `feedback_release_go_given.md` at `816608f5f`, user 2026-12-17). **What it still gates beyond that approval:** whether the core starts a release for a version at all (tag, build, patch retries) and the condition list it checks first. **Proposal, not applied** (**judgment**, J70): fold it into the environment approval — the condition list becomes a fixed precondition of the release action, patch retries are already on the allow-list below, and the user's go per version is the [release gate](06-building-blocks.md#release-gate)'s environment approval; the knob would then be removed. It is the user's own gate, so it waits for the user |
 | `goal_wip` | — (new, round 7b) | the maximum number of goals in progress at once ([§1.19](#119-goal)); a row of a goal not yet started is not eligible while the cap is reached, binding reason `goal_wip` ([§1.2](#12-launch_queue)). Default **unlimited** until measured (confirmed 2026-12-19, round 7b); the eligibility-filter mechanism is confirmed 2026-12-19 (defaults review; J38) |
 | `small_task_min` | — (new, round 8b) | the median run time under which a one-area task class counts as **small work** in the outranking set ([§1.2](#12-launch_queue)); the knob is confirmed 2026-12-19 (round 8b), default **30 min**, applied only once the class has 5 runs (confirmed 2026-12-19, gap closing batch 7, runtime config) |
 | `decay_flag_n` | — (new, round 8b) | the number of merged tasks built on an unreviewed defaulted decision at which it moves to the top of the user's list as "getting expensive to undo" ([§1.8](#18-reversibility)); the guard is confirmed 2026-12-19 (round 8b), default **5** (confirmed 2026-12-19, gap closing batch 7, runtime config) |
 
 Labels: `stop` (hard + scoped) and `usage` (pace + fixed-% reserve) confirmed
-2026-12-19; `release_go` verified (user 2026-12-17) with its outward-action
-allow-list confirmed 2026-12-19 (round 3); `goal_wip`, `small_task_min` and
+2026-12-19; the outward-action allow-list confirmed 2026-12-19 (round 3);
+`release_go` removed 2026-12-20 (confirmed, J70; below); `goal_wip`, `small_task_min` and
 `decay_flag_n` confirmed as knobs 2026-12-19 (rounds 7b and 8b), values as noted.
-`stop`, `usage` (with the reserve) and `release_go` are **user-only** (confirmed
+`stop` and `usage` (with the reserve) are **user-only** (confirmed
 2026-12-19, batch 6, G36), and so is `focus` (**judgment**, J75: it steers what
 the factory works on, which is the user's call, not tuning). The driver may tune
 `goal_wip`, `small_task_min` and `decay_flag_n`, and the threshold config values
@@ -621,7 +634,21 @@ the table is confirmed, G36; the threshold rows are **judgment**, J75).
 Threshold config is not a §1.6 knob; the bounds table is the one list of what
 the driver may change.
 
-**Removed knobs** (confirmed 2026-12-19 (defaults review), J3):
+**Removed knobs** (confirmed 2026-12-19 (defaults review), J3; `release_go`
+confirmed 2026-12-20, J70):
+
+- **`release_go`** (order 11: a durable go per version, with patch-retry, and a
+  condition list). Removed 2026-12-20 (confirmed, J70): **the GitHub
+  release-environment approval is the only go**. The factory merges every PR,
+  including into `main`, and the environment approval was already the only
+  owner-gated release step (verified, workspace
+  `work/memory/feedback_orchestrator_merges_every_pr.md` and
+  `feedback_release_go_given.md` at `816608f5f`, user 2026-12-17). **The
+  factory prepares a release (tag, build, patch retries) whenever the release
+  conditions hold**: every feedback row done, dropped or held with a reason;
+  the integration branch green; no open task PR. The conditions are a fixed
+  precondition of the release action, not a knob; the loop never waits on the
+  approval.
 
 - **`cap`** (order 3, nominal CAP 100). Verified dead: the user moved the cap 8
   times and then asked for load-based limits only (`PuddleDarkFactory/05-steering/decisions-and-steering.md`;
@@ -632,9 +659,10 @@ the driver may change.
   in the host's registration ([§1.3](#13-host_tags)), since the core runs on a server and hosts
   are tags; it is no longer a global knob.
 
-**Outward actions the factory may take alone** — the `release_go` boundary,
+**Outward actions the factory may take alone** — the release boundary,
 extended (confirmed 2026-12-19): tag + build releases
-up to the release-environment approval (incl. patch retries); repo settings
+up to the release-environment approval (incl. patch retries), whenever the
+release conditions hold (above; J70); repo settings
 (rulesets, variables, workflow permissions) on its own repos; **creating new
 repos**; scaling up **free** resources (open-source free tiers); and **opening
 issues on repos explicitly configured as the factory's own** (confirmed
@@ -660,7 +688,7 @@ are not tunable:
 
 Orders 2 (landing hold), 4 (short tasks only), 7 (no Windows interop) and 9 (the
 v0.1 night) were session-scoped and lifted; they do not become knobs. A landing
-hold is the lander's off-switch; an interop limit lives in host tags ([§1.3](#13-host_tags)); a
+hold is a STOP with scope `landing` (confirmed 2026-12-20, decision C); an interop limit lives in host tags ([§1.3](#13-host_tags)); a
 scope push is a retro proposal ([§2 flow 9](flows/README.md)).
 
 **The UI must make every knob's current value and its effect on state visible**,
@@ -858,15 +886,17 @@ issued on the token budget instead — the core stays runtime-agnostic ([§2 flo
 
 **Rules:** at TURN_BUDGET the core issues the checkpoint directive — finish the
 step in hand, write the brief, run the resume-readiness check (a `mechanical` job
-reading only the brief), end with a `checkpoint:` marker. The core treats
-`checkpoint:` as a *planned death*: a fresh relaunch from the brief, not counted
+reading only the brief), and end with the typed result `outcome: checkpoint`;
+there is no text marker (**judgment**, F5-J21). The core treats that result as
+a *planned death*: a fresh relaunch from the brief, not counted
 against RELAUNCH_MAX. Past TURN_CEILING or the token budget, the lander finishes
 the landing; no job is ever resumed ([flow 1 §5](flows/flow-01-task-lifecycle.md#5-relaunch-not-resume); verified, traps
 `resumed-checkpoint`), except the one bounded result resume below.
 
 **Detection:** the core counts from the runtime stream, which the adapter only
 reports ([D-rt](decisions/D-rt-agent-runtime.md)); a job past its budget
-that ends without a `checkpoint:` marker is dead ([§1.1](#11-taskstate)) and is relaunched fresh.
+that ends without `outcome: checkpoint` dies `budget-exceeded`, which counts
+([§1.1](#11-taskstate)), and is relaunched fresh.
 
 **The one bounded resume: a missing result** (confirmed 2026-12-19, gap closing
 batch 2, G7). The never-resume rule is about carrying a long, checkpointed
@@ -936,7 +966,9 @@ so the core sees one surface. A host silent for 10 min (HOST_LOST_MIN) is
 lost: its jobs die as infrastructure deaths ([§1.1](#11-taskstate)) and their reservations
 are released then, not at the 30 s lease ([§1.3](#13-host_tags)). The job's GitHub access is a
 short-lived installation token the core mints per job, limited to the one repo
-with contents:write, used only to push the job's branch; the core opens and
+with contents:write (plus `workflows` only when the task's declared footprint
+includes `.github/workflows`; confirmed 2026-12-20, decision D), used only to
+push the job's branch; the core opens and
 updates the PR from the daemon's branch report (confirmed 2026-12-19,
 walking-skeleton design points; [02-constraints.md](02-constraints.md#github-credentials)). The protocol is in
 [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon).
@@ -1004,7 +1036,7 @@ weekly reset: 78.5 h, 80.1 h and 103 h blackouts (11-28, 12-05, 12-12) were a
 weekly limit followed by no restart (verified, validation §A.1–A.2: 12-12 HTTP
 429 "You've hit your weekly limit · resets Dec 15, 5pm"). **A stale or lagging
 usage feed is never trusted over a limit error**: on 2026-12-12 the feed lagged
-about 6 h behind the real limit (confirmed 2026-12-19).
+about 5.5 h behind the real limit (confirmed 2026-12-19; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey).
 
 **One usage pool per runtime** (confirmed 2026-12-19, gap closing batch 1, G2;
 this narrows the global "launch no new task" of `stop` above). Usage state is
@@ -1071,8 +1103,13 @@ on every runtime ([§1.13](#113-dispatch)); git holds only code; workers push on
 branches. (In the experiment, workers pushed briefs to git themselves,
 `push-brief.sh`.)
 
-**Write owner:** the job writes its own brief; the core reads and validates it;
-nobody else writes it.
+**Write owner:** the core stamps the system fields — `Started`, `Updated`,
+`Worktree/branch`, the head sha in `State`, and `last_failure` — from recorded
+events; the job writes every other field of its own brief through
+`brief_update`; the core reads and validates it; nobody else writes it
+(**judgment**, J82; [flow 5 §6](flows/flow-05-jobs-and-runtimes.md#6-the-brief-api)).
+A brief is keyed by task; in comparison mode [v1] each runner job has its own
+brief and the judged winner's becomes the task's (J82).
 
 ## 1.16 dissolved artifacts
 
@@ -1175,7 +1212,8 @@ not declare a different one. A task with no goal is in the **maintenance lane**
 (below) and has no milestone. **No row declares a milestone without a goal**
 (round 9; J32 as confirmed 2026-12-19 (defaults review), revised by round 9): until
 round 9 a user row, or a row the import assigned by marker or decision label,
-could; now non-maintenance work must link a goal. The planner decomposes the active milestone's goals into
+could; now non-maintenance work must link a goal (resolved 2026-12-20: round 9
+governs, J32). The planner decomposes the active milestone's goals into
 tasks; the other generators link the goal their output concerns, or none
 ([§1.17](#117-generator)). Optionally a milestone carries:
 
