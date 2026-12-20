@@ -61,3 +61,13 @@ fn an_unclassified_death_waits_under_the_hosts_lease() {
     );
     assert_eq!(sim.state.next_due(), Some(T0 + Span::secs(35)));
 }
+
+#[test]
+fn an_attempt_not_yet_started_is_due_at_its_start_deadline_under_the_lease() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let at = sim.current(1);
+
+    assert_eq!(sim.attempt_state(at), state::AttemptState::Assigned);
+    assert_eq!(sim.state.next_due(), Some(T0 + Span::secs(30)));
+}

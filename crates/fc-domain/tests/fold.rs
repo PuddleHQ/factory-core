@@ -10,7 +10,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::state::{AttemptState, Pool, Stop, Stray};
+use fc_domain::state::{AttemptState, Pool, ReceivedResult, Stop, Stray};
 use fc_domain::*;
 use serde_json::json;
 
@@ -395,4 +395,37 @@ fn only_an_unstick_attempt_clears_the_waiting_unstick() {
 
     assert_eq!(unstick(AttemptReason::Relaunch), Some("red PR".into()));
     assert_eq!(unstick(AttemptReason::Unstick), None);
+}
+
+#[test]
+fn events_about_a_host_or_task_the_state_does_not_hold_change_nothing() {
+    let (sim, _) = Sim::running();
+    let mut unlink_unknown = unlinked(7);
+    if let EventBody::TaskPrUnlinked(e) = &mut unlink_unknown {
+        e.task_id = TaskId(9);
+    }
+    let mut opened_unknown = pr_opened(7, HEAD);
+    if let EventBody::PrOpened(e) = &mut opened_unknown {
+        e.task_id = TaskId(9);
+    }
+
+    assert_ignored(&sim.state, heartbeat("h9"));
+    assert_ignored(&sim.state, unlink_unknown);
+    assert_ignored(&sim.state, opened_unknown);
+}
+
+#[test]
+fn an_applied_finish_records_the_attested_head_even_when_the_task_is_gone() {
+    let (mut state, at) = orphan_job();
+    attempt_mut(&mut state, at).result = Some(ReceivedResult {
+        parsed: Err("no brief_final".into()),
+        attestation: Some(attestation("task/T-9", HEAD)),
+        totals: Totals::default(),
+    });
+    let mut expected = advanced(&state);
+    let attempt = attempt_mut(&mut expected, at);
+    attempt.state = AttemptState::Ended;
+    attempt.reported_head_sha = Some(HEAD.into());
+
+    assert_eq!(fold(&state, applied(at, WorkerOutcome::Finish)), expected);
 }

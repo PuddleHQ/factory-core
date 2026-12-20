@@ -157,3 +157,36 @@ fn a_worktree_two_attempts_shared_is_cleaned_once() {
         })]
     );
 }
+
+#[test]
+fn an_attempt_that_never_started_leaves_no_worktree_to_clean() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let first = sim.current(1);
+    sim.input(minted(first));
+    sim.input(EventBody::AttemptRejected(AttemptRejected {
+        host_id: "h1".into(),
+        at: first,
+        reason: RejectReason::Capacity,
+        detail: String::new(),
+    }));
+    sim.wait(Span::secs(20));
+    let second = sim.current(1);
+    sim.start(second);
+
+    let decisions = sim.input(result(
+        second,
+        worker_payload(&json!({"outcome": "finish"})),
+        None,
+    ));
+
+    assert_eq!(second, at(13, 2));
+    assert!(sim.state.attempt(first).is_some_and(|a| a.run.is_none()));
+    assert!(
+        decisions.contains(&EventBody::CleanupRequested(CleanupRequested {
+            task_id: TaskId(1),
+            host_id: "h1".into(),
+            paths: vec!["/work/J-13/a2".into()],
+        }))
+    );
+}
