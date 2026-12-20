@@ -5,7 +5,7 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::model::*;
-use crate::placement::{could_ever_fit, is_eligible, place};
+use crate::placement::{could_ever_fit, is_eligible};
 use crate::state::State;
 
 pub(crate) fn raise(state: &State) -> Batch {
@@ -62,7 +62,7 @@ fn wanted(state: &State) -> Vec<Alert> {
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     for task in state.tasks.values().filter(|task| is_eligible(state, task)) {
-        if any_registered && place(state, task).is_err() && !could_ever_fit(state, task) {
+        if any_registered && !could_ever_fit(state, task) {
             out.push(Alert {
                 kind: AlertKind::Unfittable,
                 subject: Subject::Task {

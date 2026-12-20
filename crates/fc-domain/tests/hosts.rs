@@ -113,6 +113,22 @@ fn host_silence_counts_only_the_cores_uptime_since_its_current_boot() {
 }
 
 #[test]
+fn a_core_boot_alone_does_not_recover_a_suspect_host() {
+    let mut sim = Sim::ready();
+    sim.advance(Span::secs(30)).tick();
+
+    sim.advance(Span::mins(5));
+    sim.boot(config(None));
+    let after_boot = sim.advance(Span::secs(1)).tick();
+
+    assert_eq!(after_boot, vec![]);
+    assert_eq!(
+        sim.state.hosts[&HostId::from("h1")].state,
+        HostState::Suspect
+    );
+}
+
+#[test]
 fn a_running_attempt_reported_at_register_is_killed_and_relaunched_uncounted() {
     let (mut sim, at) = Sim::running();
 

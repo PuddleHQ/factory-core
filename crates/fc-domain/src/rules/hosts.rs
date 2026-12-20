@@ -5,7 +5,7 @@ use crate::event::EventBody;
 use crate::knobs;
 use crate::model::*;
 use crate::payload::*;
-use crate::state::State;
+use crate::state::{Host, State};
 
 /// Answers a `Register`: a new session epoch and a disposition per running
 /// attempt. The skeleton's policy is kill and relaunch: every attempt the
@@ -64,6 +64,11 @@ pub(crate) fn strays(state: &State) -> Batch {
         .collect()
 }
 
+fn spoke_within_lease(state: &State, host: &Host) -> bool {
+    host.last_seen
+        .is_some_and(|seen| state.now - seen < knobs::LEASE_TTL)
+}
+
 /// `suspect` after the lease with no message, `lost` after HOST_LOST_MIN,
 /// `online` again when a suspect host speaks.
 pub(crate) fn liveness(state: &State) -> Batch {
@@ -79,7 +84,9 @@ pub(crate) fn liveness(state: &State) -> Batch {
             HostState::Online if silence >= knobs::LEASE_TTL => {
                 return vec![event(EventBody::HostSuspect)];
             }
-            HostState::Suspect if silence < knobs::LEASE_TTL => {
+            // Only a message recovers a host: a core boot restarts the
+            // silence count, and that alone is not a sign of life.
+            HostState::Suspect if spoke_within_lease(state, host) => {
                 return vec![event(EventBody::HostRecovered)];
             }
             HostState::Suspect if silence >= knobs::HOST_LOST => {
