@@ -69,6 +69,9 @@ pub struct Ctx {
     pub briefs: Arc<Desk>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime>>,
     pub live: Mutex<HashMap<AttemptKey, mpsc::UnboundedSender<Control>>>,
+    /// Held while an attempt ends: from its terminal message entering the
+    /// spool until its record says `Ended`.
+    pub ending: Mutex<()>,
 }
 
 impl Ctx {
@@ -85,6 +88,29 @@ impl Ctx {
                 rec.key
             ));
         }
+    }
+
+    /// Ends an attempt: spools its terminal message, then records it as
+    /// `Ended`. The spool comes first, so a `Register` in between names the
+    /// attempt running, finished or both (J106).
+    fn end(&self, rec: &mut AttemptRecord, terminal: Body) {
+        let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+        self.send(terminal);
+        rec.phase = Phase::Ended {
+            placed: rec.phase.placed().cloned(),
+        };
+        self.put(rec);
+    }
+
+    /// The records of one task. None of them is between its terminal
+    /// message and its `Ended` record: the core may ask for a cleanup as
+    /// soon as it has the message, and the attempt must not read as running
+    /// then.
+    pub fn task_records(&self, task_id: &str) -> std::io::Result<Vec<AttemptRecord>> {
+        let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut records = self.ledger.all()?;
+        records.retain(|r| r.task_id == task_id);
+        Ok(records)
     }
 
     fn run_dir(&self, key: &AttemptKey) -> PathBuf {
@@ -143,13 +169,7 @@ pub async fn run(ctx: Arc<Ctx>, assign: Assign, mut ctl: mpsc::UnboundedReceiver
                 detail,
             }));
         }
-        End::Terminal(body) => {
-            ctx.send(*body);
-            rec.phase = Phase::Ended {
-                placed: rec.phase.placed().cloned(),
-            };
-            ctx.put(&rec);
-        }
+        End::Terminal(body) => ctx.end(&mut rec, *body),
     }
     ctx.creds.forget(&key);
     ctx.live
@@ -614,16 +634,13 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
         }
     }
     sweep_marked(&marker(&rec.key));
-    ctx.send(Body::Death(Death {
+    let death = Body::Death(Death {
         job_id: rec.key.job_id.clone(),
         attempt: rec.key.attempt,
         cause: cause as i32,
         ..Death::default()
-    }));
-    rec.phase = Phase::Ended {
-        placed: rec.phase.placed().cloned(),
-    };
-    ctx.put(&rec);
+    });
+    ctx.end(&mut rec, death);
 }
 
 /// SIGKILLs every process whose environment carries `FC_ATTEMPT=<marker>`.

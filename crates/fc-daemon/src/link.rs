@@ -79,6 +79,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             briefs: briefs.clone(),
             runtimes,
             live: Mutex::default(),
+            ending: Mutex::default(),
         }),
         boot_id,
         probe_started: AtomicBool::new(false),
@@ -495,8 +496,8 @@ async fn pump(
 
 /// Flow 6 §8: remove each worktree of the task that passes the keep rules.
 async fn cleanup(ctx: Arc<Ctx>, task_id: String, paths: Vec<String>) {
-    let records: Vec<AttemptRecord> = match ctx.ledger.all() {
-        Ok(all) => all.into_iter().filter(|r| r.task_id == task_id).collect(),
+    let records = match ctx.task_records(&task_id) {
+        Ok(records) => records,
         Err(e) => {
             crate::log(&format!("cleanup of {task_id}: {e}"));
             return;
