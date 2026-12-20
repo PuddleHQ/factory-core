@@ -124,8 +124,14 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             Err(e) => crate::log(&format!("link: {e:#}")),
         }
         tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(BACKOFF_MAX);
+        backoff = next_backoff(backoff);
     }
+}
+
+/// The wait before the next reconnect: twice the last, at most
+/// `BACKOFF_MAX`.
+fn next_backoff(last: Duration) -> Duration {
+    (last * 2).min(BACKOFF_MAX)
 }
 
 impl Daemon {
@@ -545,4 +551,20 @@ async fn cleanup(ctx: Arc<Ctx>, task_id: String, paths: Vec<String>) {
         removed,
         kept,
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reconnect_wait_doubles_up_to_thirty_seconds() {
+        let mut wait = Duration::from_secs(1);
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            wait = next_backoff(wait);
+            seen.push(wait.as_secs());
+        }
+        assert_eq!(seen, [2, 4, 8, 16, 30, 30, 30]);
+    }
 }
