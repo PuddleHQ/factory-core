@@ -107,7 +107,7 @@ J66 rows were accepted as-is and are confirmed 2026-12-19 (defaults review).
 | c | sandbox-reap, local-reap | **Action on the daemon**, given the task → status list (D-f2 seam) | J66, confirmed 2026-12-19 (defaults review) |
 | c | `pr-status --dependabot` | **Action:** Dependabot PRs become rows; patch and minor bumps are small work | small work confirmed (round 8b) |
 | c | archive-split | **Action:** the archive step ([flow 1 §6](flows/flow-01-task-lifecycle.md#6-archive)) | J66, confirmed 2026-12-19 (defaults review) |
-| c | `usage.sh` before launch, judging exit 2 | **Action:** `usage.sampled` events from the usage probe a host daemon supervises, with the `stale` state ([§1.14](05-glossary.md#114-usage_state)) | confirmed (G30); the probe and the hard-fail stale rule confirmed 2026-12-20 (replaces J55) |
+| c | `usage.sh` before launch, judging exit 2 | **Action:** `usage.sampled` events from the usage probe a host daemon supervises and from the `claude -p` job streams, with the `stale` state ([§1.14](05-glossary.md#114-usage_state)) | confirmed (G30); the probe and the hard-fail stale rule confirmed 2026-12-20 (replaces J55); job streams as a second source confirmed 2026-12-20 (J102) |
 | c | lifting a STOP | **Action:** a `checkable` end is evaluated each tick; a `user(...)` end is lifted by a user event | confirmed ([§1.6](05-glossary.md#16-knobs)) |
 | c | `## Now`, idle reason, report prose | **Action:** views rendered from state; `idle_reason` is computed | confirmed ([§1.16](#dissolved-artifacts)) |
 | c | decision hygiene 5–5c | Detail docs go to **job: decision-drafter**; ordering and Open versus Held are an **action** | J66, confirmed 2026-12-19 (defaults review) |

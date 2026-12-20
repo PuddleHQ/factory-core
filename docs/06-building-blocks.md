@@ -129,10 +129,12 @@ cannot land stale work; the core tells it to kill those jobs. Each of these is a
 fault-injection case (J50).
 
 **Usage probe** (confirmed 2026-12-20, "probe only, hard fail"; the details
-**judgment**, J97). Job runs cannot report usage: `claude -p` has no
-per-response usage field and there is no headless usage command, and
-`rate_limits` reach only an interactive session's status line, on Pro, Max and
-Ultra plans, after its first API response (verified, docs, 2026-12-20). So the
+**judgment**, J97). There is no headless usage command, and `rate_limits`
+reach only an interactive session's status line, on Pro, Max and Ultra plans,
+after its first API response (verified, docs, 2026-12-20). Job runs report
+their windows once per run in a `rate_limit_event`, a second source the
+daemon ships beside the probe (confirmed 2026-12-20; details **judgment**,
+J102), but an idle pool has no runs. So the
 daemon of one host per subscription pool (enrolled with `--usage-probe`)
 supervises an interactive `claude` session in tmux whose status line writes
 `~/.claude/usage.json`. Every USAGE_PROBE_MIN (10 min) it clears the context

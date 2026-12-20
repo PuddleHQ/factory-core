@@ -191,12 +191,15 @@ keeping in mind that the feed can lag the real limit by hours (on 12-12 by
 about 5.5 h; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey).
 
 **The usage probe** (confirmed 2026-12-20, "probe only, hard fail"; the
-daemon side **judgment**, J97). The usage feed comes only from a probe: the
+daemon side **judgment**, J97; job streams as a second source confirmed
+2026-12-20, details **judgment**, J102). The usage feed comes from a probe: the
 daemon of the host enrolled with `--usage-probe` supervises an interactive
 `claude` session in tmux whose status line writes `~/.claude/usage.json`.
 Every USAGE_PROBE_MIN (10 min) it clears the context, sends a cheap prompt,
 and ships the refreshed sample as `usage.sampled`; it restarts a dead probe and
-reports `usage.probe_down` / `usage.probe_restarted`. No fresh sample within
+reports `usage.probe_down` / `usage.probe_restarted`. Each `claude -p` run
+also ships its `rate_limit_event` windows as `usage.sampled` with source
+`job-stream`. No fresh sample from either source within
 USAGE_FRESH_MIN (20 min) makes the subscription pool `stale`: no new launches
 in that pool, P0 included; running jobs continue; the user is alerted; local
 pools are unaffected; nothing is estimated

@@ -184,11 +184,33 @@ daemon may start OpenCode's server, never the model server (confirmed, round 6).
 One pool per runtime (confirmed 2026-12-19, G2): `subscription:<account>` is
 windowed (5 h / 7 d, [§1.14](../05-glossary.md#114-usage_state)), and
 `opencode-local:<host>` [v1] is availability with no window. Flow 5 feeds the
-pools: `UsageSample`s from the **usage probe** (below) and limit errors from
-job streams (§7.2). Job runs and heartbeats carry no usage: `claude -p` has no
-per-response usage field and there is no headless usage command (verified,
-docs, 2026-12-20). The pool *state machine* is §1.14's; admission against it
+pools: `UsageSample`s from two sources, the **usage probe** and the **job
+streams** (both below), and limit errors from job streams (§7.2). Heartbeats
+carry no usage. The pool *state machine* is §1.14's; admission against it
 is flow 4's. A subscription `stop` or `stale` blocks only subscription jobs.
+
+**Job-stream samples [S]** (confirmed 2026-12-20: "if the runs actually
+returned the windows we should just use them"; the details **judgment**,
+J102). A `claude -p` stream carries a `rate_limit_event` whose
+`rate_limit_info.unifiedWindows.five_hour` and `seven_day` hold
+`utilization` (a fraction), `resetsAt` and `status` (verified, fixtures,
+claude 2.1.326, 2026-12-20: once per run, even with 5 API messages, so it is
+a per-run sample, not a per-turn one). This replaces the earlier reading that
+job runs carry no usage (verified from the docs the same day, wrong for this
+version).
+
+- **Parse at the boundary.** The adapter turns the event into a typed
+  `UsageSample {source: JOB_STREAM, job_id, attempt}` (§4.1). The SDK types
+  document only `status`, `resetsAt?` and `utilization?`; the
+  `unifiedWindows` fields are undocumented, so fixtures pin the parser per
+  CLI version. An event without both windows yields no sample, never an
+  estimate (**judgment**, J102).
+- **Freshness.** A job-stream sample renews the pool's freshness like a probe
+  sample (**judgment**, J102). The probe stays: an idle pool has no job
+  streams, and the undocumented fields may go.
+- **A limit signal.** A window whose `status` is not `allowed` is an attested
+  `usage` signal with that window's `resetsAt`, the same as a typed
+  `LimitError`: the adapter also reports `LimitError` (**judgment**, J102).
 
 **The usage probe [S]** (confirmed 2026-12-20, "probe only, hard fail"; the
 daemon-side details **judgment**, J97). The status line of an interactive
@@ -434,7 +456,11 @@ message Death {
 message Heartbeat { HostLoad load = 1; repeated RuntimeInfo runtimes = 2; }
 message UsageSample { string pool = 1; float five_h_pct = 2; float seven_d_pct = 3;
                       Timestamp five_h_resets_at = 4; Timestamp seven_d_resets_at = 5;
-                      Timestamp sampled_at = 6; }  // the probe's usage.json (§1.6)
+                      Timestamp sampled_at = 6;
+                      enum Source { PROBE = 0; JOB_STREAM = 1; }
+                      Source source = 7;     // the probe's usage.json, or a
+                      string job_id = 8;     // job stream's rate_limit_event (§1.6);
+                      uint32 attempt = 9; }  // job_id and attempt for JOB_STREAM only
 message UsageProbe  { string pool = 1;
                       enum State { DOWN = 0; RESTARTED = 1; NO_REFRESH = 2; }
                       State state = 2; string detail = 3; }
@@ -744,6 +770,9 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   `claude -p` is `structured_output` (round 10, G7), and `submit_result` is left
   out of its MCP config so that there is one result source per run.
   `brief_update` is the shared surface (**judgment**, F5-J17).
+- **Usage windows.** The adapter parses each `rate_limit_event` into a
+  `UsageSample` with source `JOB_STREAM`, and into a `LimitError` when a
+  window's `status` is not `allowed` (§1.6; **judgment**, J102).
 - **Turns and tokens** come from the stream: each assistant message is a
   `Turn` with its usage; the `result` event's `num_turns` and `usage` are the
   totals, and `total_cost_usd` is recorded as an estimate only (verified, round
@@ -1032,7 +1061,7 @@ G12).
 
 | cause | attested by | counts toward RELAUNCH_MAX | backoff | label |
 |---|---|---|---|---|
-| `usage` | the adapter's typed `LimitError` (§4.1), or the usage-feed check of §7.2 | no | until the reset time | confirmed (walking-skeleton points; G12) |
+| `usage` | the adapter's typed `LimitError` (§4.1; a `rate_limit_event` window not `allowed` is one, J102), or the usage-feed check of §7.2 | no | until the reset time | confirmed (walking-skeleton points; G12) |
 | `host-lost` | the core: HOST_LOST_MIN of silence (§3.6) | no | none: eligible once a fitting host is online | confirmed (G12, G17) |
 | `runtime-dropped` | the daemon's probe or an OpenCode session error during the run [v1] | no | none: eligible once the runtime is available | confirmed (G18) |
 | `network` | the adapter's structured API-error event of a connection class, or the daemon's own failed reachability check of the runtime's endpoint at the time of death | no | 5, 15, 45, then 120 min, capped at 6 h | confirmed (cause and schedule, G12); the attestation rule **judgment** (F5-J23) |
@@ -1231,7 +1260,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `host.session_opened` | decision | core | `host_id`, `session_epoch`, `dispositions[]` | epoch; adopt or kill per attempt |
 | `host.heartbeat` | input | daemon | `host_id`, `load`, `runtimes[]` | lease renewed; availability |
 | `host.suspect` / `host.lost` / `host.recovered` | decision | core | `host_id`, `silence_s` | host state (§1.4) |
-| `usage.sampled` | input | daemon (the usage probe, §1.6) | `pool`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)); renews the pool's freshness |
+| `usage.sampled` | input | daemon (the usage probe or a job stream, §1.6) | `pool`, `source` (`probe` \| `job-stream`), `job_id?`, `attempt?`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)); renews the pool's freshness, whatever the source (J102) |
 | `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
 | `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
@@ -1427,6 +1456,6 @@ comparison-mode briefs), J83 (one spool per daemon; one token per job), J85–J9
 (the skeleton holes), J93 (event and branch naming); later the same day J97
 (the usage probe's daemon side), J98 (the `unstick` job and the skeleton's
 relaunch cap) and J99 (`dead` from the structured death signal); in the flow
-review J100 (token mint and revoke as intents with read-backs) and J101 (the
-`task.current_job` pointer); see
+review J100 (token mint and revoke as intents with read-backs), J101 (the
+`task.current_job` pointer) and J102 (job-stream usage samples); see
 [07-open-questions.md](../07-open-questions.md#judgment-register).

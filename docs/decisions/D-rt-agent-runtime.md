@@ -72,9 +72,9 @@ the option texts are in `.drafts/gap-options-2026-12-19.md`.
 - **Usage: one pool per runtime** (G2). The subscription pool is windowed
   (5 h / 7 d); the local Qwen pool is availability. A subscription `stop` blocks
   only subscription jobs ([§1.14](../05-glossary.md#114-usage_state)). Its feed
-  comes only from the usage probe, an interactive `claude` session a host
-  daemon supervises; a stale feed stops the pool, P0 included (confirmed
-  2026-12-20; [flow 5 §1.6](../flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime)).
+  comes from the usage probe, an interactive `claude` session a host daemon
+  supervises, and from the `rate_limit_event` windows of `claude -p` job
+  streams; a stale feed stops the pool, P0 included (confirmed 2026-12-20; [flow 5 §1.6](../flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime)).
 - **Transport: a gRPC bidirectional stream** (tonic), one outbound HTTP/2
   stream per daemon, with protobuf messages as the typed, versioned contract
   (G17). The user rejected the long-poll draft ("very janky"). Sequence
