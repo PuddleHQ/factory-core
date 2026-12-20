@@ -1,0 +1,163 @@
+//! The GitHub poller (flow 6 §6, F6-J8, F6-J9): one observation per repo per
+//! poll, fast while a PR of the repo is landing and slow otherwise or when
+//! the rate budget runs low. Only what changed is recorded; a poll that
+//! changed nothing records one `gh.poll`.
+
+use crate::writer::{Writer, now};
+use fc_domain::model::LandingState;
+use fc_domain::payload::*;
+use fc_domain::state::{BranchRun, State};
+use fc_domain::{Actor, EventBody, RepoName};
+use fc_github::{GitHub, GitHubError, RepoSnapshot};
+use fc_store::NewEvent;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// Under this share of the hourly budget the cadence drops to slow.
+const LOW_BUDGET: u32 = 1_000;
+
+pub struct Cadence {
+    pub fast: Duration,
+    pub slow: Duration,
+}
+
+pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
+    let mut watch = writer.watch();
+    let mut due: HashMap<RepoName, Instant> = HashMap::new();
+    loop {
+        let state = watch.borrow_and_update().clone();
+        for repo in state.repos.keys() {
+            if due.get(repo).is_some_and(|at| Instant::now() < *at) {
+                continue;
+            }
+            let wait = poll(&*gh, &writer, &state, repo, &cadence).await;
+            due.insert(repo.clone(), Instant::now() + wait);
+        }
+        let wake = due
+            .values()
+            .min()
+            .copied()
+            .unwrap_or_else(|| Instant::now() + cadence.slow);
+        tokio::select! {
+            // A new repo is polled at once; other changes wait for the cadence.
+            changed = watch.changed() => if changed.is_err() { return },
+            _ = tokio::time::sleep_until(wake) => {}
+        }
+    }
+}
+
+fn landing_active(state: &State, repo: &RepoName) -> bool {
+    state.landings.iter().any(|l| {
+        l.pr.repo == *repo
+            && matches!(
+                l.state,
+                LandingState::Open
+                    | LandingState::Green
+                    | LandingState::Armed
+                    | LandingState::Queued
+            )
+    })
+}
+
+/// Polls one repo and records what changed. Returns the wait until its next poll.
+async fn poll<G: GitHub>(
+    gh: &G,
+    writer: &Writer,
+    state: &State,
+    repo: &RepoName,
+    cadence: &Cadence,
+) -> Duration {
+    let branch = state.repos[repo].integration_branch.clone();
+    let tracked: Vec<u64> = state
+        .landings
+        .iter()
+        .filter(|l| l.pr.repo == *repo)
+        .filter(|l| !matches!(l.state, LandingState::Merged | LandingState::Closed))
+        .map(|l| l.pr.number)
+        .collect();
+    let snapshot = match gh.observe(repo, &branch, &tracked).await {
+        Ok(snapshot) => snapshot,
+        Err(GitHubError::RateLimited {
+            status,
+            retry_after_s,
+            until,
+        }) => {
+            let limited = EventBody::GhRateLimited(GhRateLimited {
+                repo: repo.clone(),
+                status: u32::from(status),
+                retry_after_s,
+                until,
+            });
+            let _ = writer.submit(NewEvent::new(Actor::Core, limited)).await;
+            return Duration::from_millis((until.0 - now().0).max(0) as u64).max(cadence.fast);
+        }
+        Err(error) => {
+            eprintln!("factory-core: polling {repo}: {error}");
+            return cadence.fast;
+        }
+    };
+    let changes = changes(state, repo, &snapshot);
+    let quiet = changes.is_empty();
+    for change in changes {
+        if writer
+            .submit(NewEvent::new(Actor::Core, change))
+            .await
+            .is_err()
+        {
+            return cadence.slow;
+        }
+    }
+    if quiet {
+        let poll = EventBody::GhPoll(GhPoll {
+            repo: repo.clone(),
+            polled_at: now(),
+            rate_remaining: snapshot.rate_remaining,
+        });
+        let _ = writer.submit(NewEvent::new(Actor::Core, poll)).await;
+    }
+    let state = writer.state();
+    if landing_active(&state, repo) && snapshot.rate_remaining >= LOW_BUDGET {
+        cadence.fast
+    } else {
+        cadence.slow
+    }
+}
+
+/// The observations that differ from the last recorded ones (F6-J9): a PR
+/// the core tracks, and the newest run per workflow on the integration branch.
+fn changes(state: &State, repo: &RepoName, snapshot: &RepoSnapshot) -> Vec<EventBody> {
+    let at = now();
+    let mut out = Vec::new();
+    for seen in &snapshot.prs {
+        let Some(record) = state.landing(&seen.pr_ref()) else {
+            continue;
+        };
+        let same = record.observation.as_ref().is_some_and(|last| {
+            *last
+                == PrObserved {
+                    observed_at: last.observed_at,
+                    ..seen.clone()
+                }
+        });
+        if !same {
+            out.push(EventBody::GhPrObserved(PrObserved {
+                observed_at: at,
+                ..seen.clone()
+            }));
+        }
+    }
+    let known = &state.repos[repo].branch_runs;
+    for run in &snapshot.branch_runs {
+        let recorded = BranchRun {
+            head_sha: run.head_sha.clone(),
+            conclusion: run.conclusion,
+            run_id: run.run_id,
+        };
+        if known.get(&run.workflow) != Some(&recorded) {
+            out.push(EventBody::GhBranchRunObserved(run.clone()));
+        }
+    }
+    out
+}

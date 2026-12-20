@@ -1,0 +1,208 @@
+//! The harness of the end-to-end tests: a `factory-core` process on an
+//! embedded Postgres and a file GitHub, the `core` CLI as a library, and a
+//! scripted daemon written against `fc-proto`.
+
+#![allow(dead_code)]
+
+pub mod daemon;
+
+use fc_domain::{Event, EventBody, RepoName};
+use fc_github::FileFake;
+use fc_testkit::TestDb;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::{Child, Command};
+
+pub const REPO: &str = "PuddleHQ/factory-core";
+pub const BASE: &str = "0000000000000000000000000000000000000000";
+pub const OPERATOR_TOKEN: &str = "fco_test_operator_token";
+
+pub struct Harness {
+    pub db: TestDb,
+    pub dir: tempfile::TempDir,
+    pub port: u16,
+    pub fake: FileFake,
+    core: Option<Child>,
+    /// How many core processes ended on their own (an armed kill point).
+    pub deaths: u32,
+}
+
+impl Harness {
+    pub async fn new() -> Harness {
+        let db = fc_testkit::test_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FileFake::open(dir.path().join("github.json"));
+        fake.push(&RepoName::from(REPO), "master", BASE).unwrap();
+        std::fs::write(dir.path().join("operator.token"), OPERATOR_TOKEN).unwrap();
+        // The first core binds a port of the OS's choosing; restarts reuse it.
+        let port = 0;
+        let config = format!(
+            r#"listen = "127.0.0.1:{port}"
+database_url = "{url}"
+tls_dir = "{dir}/tls"
+poll_fast_ms = 100
+poll_slow_ms = 100
+required_checks = ["ci"]
+
+[github]
+backend = "fake"
+path = "{fake}"
+
+[[operator_tokens]]
+actor = "driver"
+hash = "{hash}"
+
+[[tiers.standard]]
+runtime = "fake"
+model = "scripted"
+"#,
+            port = port,
+            url = db.url,
+            dir = dir.path().display(),
+            fake = fake.path().display(),
+            hash = fc_core::config::token_hash(OPERATOR_TOKEN),
+        );
+        std::fs::write(dir.path().join("core.toml"), config).unwrap();
+        Harness {
+            db,
+            dir,
+            port,
+            fake,
+            core: None,
+            deaths: 0,
+        }
+    }
+
+    pub fn ca(&self) -> PathBuf {
+        self.dir.path().join("tls/ca.pem")
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("https://127.0.0.1:{}", self.port)
+    }
+
+    /// Starts `factory-core`, with `kill_at` armed when given, and waits
+    /// until it answers.
+    pub async fn start(&mut self, kill_at: Option<&str>) {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.path().join("core.log"))
+            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_factory-core"));
+        command
+            .args(["run", "--config"])
+            .arg(self.dir.path().join("core.toml"))
+            .env_remove(fc_core::kill::ENV)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .kill_on_drop(true);
+        if let Some(point) = kill_at {
+            command.env(fc_core::kill::ENV, point);
+        }
+        let logged = self.log().len();
+        self.core = Some(command.spawn().expect("factory-core starts"));
+        for _ in 0..200 {
+            if self.port == 0 {
+                self.learn_port(logged);
+            }
+            if self.port != 0 && self.cli(&["status"]).await.is_ok() {
+                return;
+            }
+            if self.exited() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("factory-core did not come up:\n{}", self.log());
+    }
+
+    /// Reads the port the core logged after `from` and pins it in the
+    /// config, so a restarted core listens where the daemon and CLI connect.
+    fn learn_port(&mut self, from: usize) {
+        let log = self.log();
+        let Some(port) = log[from..]
+            .lines()
+            .find_map(|l| l.split(" listening on ").nth(1))
+            .and_then(|addr| addr.rsplit(':').next()?.trim().parse().ok())
+        else {
+            return;
+        };
+        self.port = port;
+        let path = self.dir.path().join("core.toml");
+        let config = std::fs::read_to_string(&path).unwrap();
+        let pinned = config.replacen("127.0.0.1:0\"", &format!("127.0.0.1:{port}\""), 1);
+        std::fs::write(path, pinned).unwrap();
+    }
+
+    /// Whether the core process has ended; counts an ending it was not asked for.
+    pub fn exited(&mut self) -> bool {
+        let Some(core) = &mut self.core else {
+            return true;
+        };
+        match core.try_wait().unwrap() {
+            Some(_) => {
+                self.core = None;
+                self.deaths += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub async fn wait_exit(&mut self) {
+        for _ in 0..400 {
+            if self.exited() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!(
+            "factory-core did not die at its kill point:\n{}",
+            self.log()
+        );
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(mut core) = self.core.take() {
+            core.kill().await.unwrap();
+        }
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("core.log")).unwrap_or_default()
+    }
+
+    /// Runs the `core` CLI against this core.
+    pub async fn cli(&self, args: &[&str]) -> Result<String, String> {
+        let token_file = self.dir.path().join("operator.token");
+        let ca = self.ca();
+        let endpoint = self.endpoint();
+        let mut argv = vec![
+            "core",
+            "--endpoint",
+            &endpoint,
+            "--ca",
+            ca.to_str().unwrap(),
+            "--token-file",
+            token_file.to_str().unwrap(),
+        ];
+        argv.extend_from_slice(args);
+        let cli = <fc_cli::Cli as clap::Parser>::try_parse_from(argv).map_err(|e| e.to_string())?;
+        fc_cli::run(cli).await.map_err(|e| e.to_string())
+    }
+
+    pub async fn events(&self) -> Vec<Event> {
+        self.db.store().await.load_events().await.unwrap()
+    }
+}
+
+pub fn types(events: &[Event]) -> Vec<&'static str> {
+    events.iter().map(|e| e.body.type_name()).collect()
+}
+
+pub fn count(events: &[Event], pred: impl Fn(&EventBody) -> bool) -> usize {
+    events.iter().filter(|e| pred(&e.body)).count()
+}
