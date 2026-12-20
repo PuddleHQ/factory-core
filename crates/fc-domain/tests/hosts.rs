@@ -183,19 +183,121 @@ fn a_zombie_attempt_reported_at_register_is_answered_with_kill_only() {
     );
 }
 
+/// A `Register` of `h1` under `boot_id` that reports nothing running.
+fn register_as(boot_id: &str) -> EventBody {
+    let mut registration = registration("h1", 16, &[]);
+    registration.boot_id = boot_id.into();
+    EventBody::HostRegistered(registration)
+}
+
+fn session_opened(session_epoch: u64) -> EventBody {
+    EventBody::HostSessionOpened(HostSessionOpened {
+        host_id: "h1".into(),
+        session_epoch,
+        dispositions: vec![],
+    })
+}
+
+/// The attempt dies `core-restart`, not counted, and the task's next attempt
+/// is placed in the same pass.
+fn relaunched_uncounted(at: AttemptRef) -> Vec<EventBody> {
+    let mut expected = vec![
+        classified(at, Cause::CoreRestart, AttestedBy::Core, false),
+        released(at, ReleaseCause::Dead),
+        changed(
+            1,
+            TaskState::Running,
+            queued(None),
+            TransitionCause::Relaunch,
+        ),
+        revoke_ordered(at),
+    ];
+    expected.extend(redispatch(
+        common::at(13, 2),
+        1,
+        queued(None),
+        AttemptReason::CoreRestart,
+    ));
+    expected
+}
+
+/// T-1 dispatched as J-13 attempt 1 with its token minted: `assigned`.
+fn assigned() -> (Sim, AttemptRef) {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let at = sim.current(1);
+    sim.input(minted(at));
+    (sim, at)
+}
+
 #[test]
-fn an_attempt_the_daemon_does_not_report_at_register_is_left_alone() {
+fn a_running_attempt_the_daemon_does_not_report_at_register_is_relaunched_uncounted() {
     let (mut sim, at) = Sim::running();
 
-    let decisions = sim.input(register("h1", 16, &[]));
+    let decisions = sim.input(register_as("h1-boot"));
 
+    let mut expected = vec![session_opened(2)];
+    expected.extend(relaunched_uncounted(at));
+    assert_eq!(decisions, expected);
     assert_eq!(
-        decisions,
-        vec![EventBody::HostSessionOpened(HostSessionOpened {
-            host_id: "h1".into(),
-            session_epoch: 2,
-            dispositions: vec![],
-        })]
+        sim.attempt_state(at),
+        AttemptState::Dead {
+            cause: Cause::CoreRestart,
+            counted: false
+        }
     );
-    assert_eq!(sim.attempt_state(at), AttemptState::Running);
+    assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 0);
+}
+
+#[test]
+fn an_accepted_attempt_of_a_daemon_killed_before_started_is_relaunched_uncounted() {
+    let (mut sim, at) = assigned();
+    sim.input(accept("h1", at));
+
+    // The daemon restarts before `Started` and holds no process.
+    let decisions = sim.input(register_as("h1-boot-2"));
+
+    let mut expected = vec![session_opened(2)];
+    expected.extend(relaunched_uncounted(at));
+    assert_eq!(decisions, expected);
+    assert_eq!(sim.state.reserved_on(&"h1".into()), WORKER_SIZE);
+    assert_eq!(sim.current(1), common::at(13, 2));
+}
+
+#[test]
+fn an_assigned_attempt_survives_a_register_and_its_assign_is_sent_again() {
+    let (mut sim, at) = assigned();
+
+    let decisions = sim.input(register_as("h1-boot-2"));
+
+    assert_eq!(decisions, vec![session_opened(2)]);
+    assert_eq!(sim.attempt_state(at), AttemptState::Assigned);
+    assert_eq!(
+        sim.state.outbox(),
+        vec![Intent::Assign {
+            at,
+            host_id: "h1".into()
+        }]
+    );
+}
+
+#[test]
+fn an_accept_replayed_from_a_daemon_boot_that_is_gone_relaunches_the_attempt() {
+    let (mut sim, at) = assigned();
+    sim.input(register_as("h1-boot-2"));
+
+    // The spool of the first boot is replayed after the `Register` (§3.2):
+    // that daemon accepted the pair, and its successor never spawns it.
+    let on_replayed_accept = sim.input(accept("h1", at));
+    let second = common::at(13, 2);
+    sim.input(minted(second));
+    let on_accept_of_the_new_boot = sim.input(EventBody::AttemptAccepted(AttemptAccepted {
+        host_id: "h1".into(),
+        at: second,
+        boot_id: "h1-boot-2".into(),
+    }));
+
+    assert_eq!(on_replayed_accept, relaunched_uncounted(at));
+    assert_eq!(on_accept_of_the_new_boot, vec![]);
+    assert_eq!(sim.attempt_state(second), AttemptState::Accepted);
 }
