@@ -139,6 +139,7 @@ their §13, as reversible defaults that come up with the flow review.
 | J98 | The `unstick` job and the skeleton's relaunch cap (new, 2026-12-20) | [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), [flow 5 §7.3, §9](flows/flow-05-jobs-and-runtimes.md#73-counting-rules), [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied | `core task unstick` creates a **new worker job** on the task's branch (its PR branch when it has one) whose first attempt has reason `unstick`; it is placed outside the launch-queue check (host placement and pool admission still apply) and is not counted; the skeleton has no investigator, so at the relaunch cap the task blocks and alerts, and the driver's `unstick` clears `blocked: relaunch-cap` (`blocked → running`), the new job starting with no counted deaths | The final review: J80's "fresh attempt of the task's worker job" would have inherited the job's death count, and the skeleton had no exit from the cap |
 | J99 | `dead` is read from the structured death signal (new, 2026-12-20) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules), [flow 5 §7](flows/flow-05-jobs-and-runtimes.md#7-deaths) | `judgment` — default applied | A `running` row is `dead` when its current attempt ended dead by a `death.classified` event; LIVE_STAMP_H and BRIEF_UPDATE_MIN are no death inputs (they existed because the experiment's orchestrator could not see its workers); the stale-brief alert stays; capacity counts a row live while its current attempt is `assigned`, `accepted` or `running` | The final review: flow 1's five-evidence test contradicted flow 5's death model |
 | J100 | Token mint and revoke are intents with read-backs (new, 2026-12-20) | [flow 5 §2.2, §3.6, §3.9, §9](flows/flow-05-jobs-and-runtimes.md#39-github-tokens-per-job) | `judgment` — default applied | The core decides `token.mint_ordered` and `token.revoke_ordered`; the effect runner calls GitHub and records `token.minted` (fingerprint, expiry) and `token.revoked` (`outcome: revoked \| failed`) as **input** read-backs. `token.mint_ordered` is the sixth event of the dispatch transaction; `Assign` goes out once `token.minted` is recorded; a refresh is a new mint intent | The flow review: a random token's fingerprint and expiry cannot be recomputed by a replay, so `token.minted` as a decision would fail the replay test |
+| J101 | The task's current job (new, 2026-12-20) | [flow 5 §1.1, §7.3, §10](flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules), [§1.1](05-glossary.md#11-taskstate) | `judgment` — default applied | The folded state keeps `task.current_job`, set by every `job.created` linked to the task except a `deaths`-mode investigator; "the task's current attempt" (the `dead` rule J99, capacity, the head-sha fence, the task view) means the current attempt of that job; an attempt of a job the pointer has left is not current, so its result or death is recorded, never applied | The flow review: after `unstick` (J98) a task has several jobs, and "the task's current attempt" had no single meaning |
 
 ### Reversible judgments applied as defaults
 
@@ -183,6 +184,7 @@ confirmed except J42; J67 and J77 were confirmed on 2026-12-20. The list is now:
 - **J98** — `unstick` creates a new worker job (attempt reason `unstick`, outside the launch-queue check, not counted); in the skeleton it also clears `blocked: relaunch-cap`.
 - **J99** — `dead` is read from the attempt's structured death signal; no stamp or brief-age death inputs.
 - **J100** — token mint and revoke are decision intents; `token.minted` and `token.revoked` are input read-backs.
+- **J101** — `task.current_job` points at the task's newest job (not a `deaths`-mode investigator); the task's current attempt is that job's current attempt.
 
 Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
 round 8: reversible decisions default straight away), **J27** (superseded,
@@ -780,3 +782,6 @@ opened"). Applied with labels:
 - **J100:** token mint and revoke are decision intents; `token.minted` and
   `token.revoked` are input read-backs, since a replay cannot recompute a
   random token's fingerprint.
+- **J101:** `task.current_job` points at the task's newest job, so "the
+  task's current attempt" in flow 1's `dead` rule (J99) and in flow 5 means
+  that job's current attempt.

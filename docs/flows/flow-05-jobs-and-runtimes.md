@@ -60,6 +60,19 @@ round is a separate P0 task row linked to that task and PR by `fix_of`, and
 that row's own job writes the PR's branch (confirmed 2026-12-20, decision A;
 details **judgment**, J79).
 
+**The task's current job** (**judgment**, J101). Because a task can own
+several jobs, the state keeps a pointer, `task.current_job`. The fold sets it
+from every `job.created` linked to the task, except an investigator in
+`deaths` mode, which runs beside the blocked task and does not replace its
+work. So the pointer moves on the task's first job and on each `unstick`
+(J98). It is a field of the folded state, not an event of its own; comparison
+mode [v1] sets it when its flow is drawn. A job's **current attempt** is its
+newest attempt (`attempt`). **The task's current attempt**, wherever the
+design says it (flow 1's `dead` rule, J99; capacity; the head-sha fence,
+§3.7; the task view, §11), is the current attempt of `task.current_job`. An
+attempt of a job the pointer has left is not current: its result or death is
+recorded, never applied (refusal 5).
+
 | field | meaning | label |
 |---|---|---|
 | `job_id` | `J-<n>`, allocated from the event log's sequence, so replay allocates the same ids | judgment (F5-J1) |
@@ -1023,8 +1036,8 @@ cap from the later samples (**judgment**, J90). The deliberate limit hit
 ### 7.3 Counting rules
 
 - The count lives on the job (`counted_deaths`); the task view shows the
-  count of its current job ("relaunch n of 2", flow 1 §7) (**judgment**,
-  F5-J1).
+  count of its current job, `task.current_job` (§1.1; "relaunch n of 2",
+  flow 1 §7) (**judgment**, F5-J1, J101).
 - Counted: `invalid-result`, `budget-exceeded`, `unknown`. Not counted: every
   attested infrastructure cause, including `core-restart`, and `checkpoint`
   (confirmed for infrastructure and checkpoint; `core-restart` **judgment**,
@@ -1219,7 +1232,8 @@ verified or confirmed; one that only follows from a definition is judgment.
    unsupported protocol major** — refused; the stream is closed and the daemon
    re-registers (judgment, F5-J10).
 5. **A result or death for a non-current attempt** — recorded, never applied
-   (judgment, F5-J3).
+   (judgment, F5-J3). An attempt of a job that `task.current_job` has left is
+   not current (judgment, J101).
 6. **A `brief_update` from a non-current attempt, or for another task's
    brief** — refused (confirmed: the job writes only its own brief, §1.15).
 7. **A result that fails its schema** — refused; the run goes to §7.4
@@ -1354,5 +1368,6 @@ comparison-mode briefs), J83 (one spool per daemon; one token per job), J85–J9
 (the skeleton holes), J93 (event and branch naming); later the same day J97
 (the usage probe's daemon side), J98 (the `unstick` job and the skeleton's
 relaunch cap) and J99 (`dead` from the structured death signal); in the flow
-review J100 (token mint and revoke as intents with read-backs); see
+review J100 (token mint and revoke as intents with read-backs) and J101 (the
+`task.current_job` pointer); see
 [07-open-questions.md](../07-open-questions.md#judgment-register).

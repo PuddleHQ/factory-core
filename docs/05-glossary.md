@@ -215,7 +215,8 @@ After 5 infrastructure requeues in a row the core raises an alert, never a stop.
 
 **Detection (computed, never stated):**
 
-- `dead`: a `running` row whose current attempt ended dead by a **structured
+- `dead`: a `running` row whose current attempt (that of its current job,
+  `task.current_job`; **judgment**, J101) ended dead by a **structured
   death signal** — a `death.classified` event with a cause from the closed set
   ([flow 5 §7](flows/flow-05-jobs-and-runtimes.md#7-deaths): a daemon `Death`, a
   host loss, a core kill, a hung-run kill, a refused result) (**judgment**,
@@ -492,8 +493,8 @@ blocks). It survives next to the
 reservation ledger as the factor on a host's capacity in admission (confirmed 2026-12-19 (defaults review), J56).
 
 **Capacity detection.** A running row counts as live iff its current attempt
-is `assigned`, `accepted` or `running` ([flow 5 §1.2](flows/flow-05-jobs-and-runtimes.md#12-attempt);
-J99); a row waiting on a PR or sitting in the lander holds no
+(that of `task.current_job`, J101) is `assigned`, `accepted` or `running`
+([flow 5 §1.2](flows/flow-05-jobs-and-runtimes.md#12-attempt); J99); a row waiting on a PR or sitting in the lander holds no
 reservation; a fixer for it is a row of its own (`fix_of`). The report copies the numbers from
 the same computation: "N running, M eligible, K created; binding: <constraint>".
 
