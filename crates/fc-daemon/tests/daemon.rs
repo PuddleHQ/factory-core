@@ -137,14 +137,16 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
         }),
     )
     .await;
+    // The daemon compacts the spool while this reads it: a file listed can
+    // be gone (removed, or replaced by a rename) by the time it is read, and
+    // then it holds no lines.
     let spool_lines = || -> usize {
         std::fs::read_dir(host.dir.path().join("state/spool"))
             .unwrap()
-            .map(|f| {
-                std::fs::read_to_string(f.unwrap().path())
-                    .unwrap()
-                    .lines()
-                    .count()
+            .map(|f| match std::fs::read_to_string(f.unwrap().path()) {
+                Ok(text) => text.lines().count(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(e) => panic!("the spool reads: {e}"),
             })
             .sum()
     };
@@ -458,11 +460,14 @@ async fn a_run_that_ends_while_the_core_is_unreachable_is_reported_finished_and_
     )
     .await;
     let spool = host.dir.path().join("state/spool");
+    // A file compaction removes between the listing and the read is empty.
     let spool_is_empty = || {
         std::fs::read_dir(&spool).unwrap().all(|f| {
-            std::fs::read_to_string(f.unwrap().path())
-                .unwrap()
-                .is_empty()
+            match std::fs::read_to_string(f.unwrap().path()) {
+                Ok(text) => text.is_empty(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => panic!("the spool reads: {e}"),
+            }
         })
     };
     assert!(
