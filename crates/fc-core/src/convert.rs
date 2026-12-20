@@ -34,6 +34,10 @@ pub fn timestamp(ts: Option<&prost_types::Timestamp>) -> Option<Timestamp> {
 }
 
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "rem_euclid(1_000) * 1_000_000 is below 10^9, which fits i32"
+)]
 pub fn proto_time(t: Timestamp) -> prost_types::Timestamp {
     prost_types::Timestamp {
         seconds: t.0.div_euclid(1_000),
@@ -50,7 +54,27 @@ fn attempt_ref(job_id: &str, attempt: u32) -> Parsed<AttemptRef> {
 }
 
 fn pct(value: f32) -> Bp {
-    Bp((value.max(0.0) * 100.0).round() as u32)
+    Bp(rounded_u32(value * 100.0))
+}
+
+/// A wire quantity that cannot be negative, rounded. A float `as` cast
+/// saturates and maps NaN to zero, which is the clamp these fields want.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a float-to-int `as` saturates, and the value is clamped at zero first"
+)]
+fn rounded_u32(value: f32) -> u32 {
+    value.max(0.0).round() as u32
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a float-to-int `as` saturates, and the value is clamped at zero first"
+)]
+fn rounded_u64(value: f64) -> u64 {
+    value.max(0.0).round() as u64
 }
 
 fn exit(e: Option<pb::Exit>) -> Exit {
@@ -173,6 +197,10 @@ pub fn registered(host_id: &HostId, r: pb::RegisterRequest) -> Parsed<HostRegist
 /// The event a daemon message records, or `None` for a message that records
 /// nothing (an attachment chunk before its last). `state` names the brief a
 /// `brief_update` writes: the task of its job (F5-J22).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the match covers the daemon's whole message protocol, one arm per message"
+)]
 pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<Option<EventBody>> {
     let host_id = host.clone();
     let ts_host = timestamp(msg.ts_host.as_ref()).unwrap_or_default();
@@ -269,9 +297,9 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             host_id,
             at: attempt_ref(&m.job_id, m.attempt)?,
             usage: Size {
-                cores_milli: (m.cores.max(0.0) * 1_000.0).round() as u32,
-                ram_mb: (m.rss_gb.max(0.0) * 1_024.0).round() as u64,
-                disk_mb: (m.disk_gb.max(0.0) * 1_024.0).round() as u64,
+                cores_milli: rounded_u32(m.cores * 1_000.0),
+                ram_mb: rounded_u64(f64::from(m.rss_gb * 1_024.0)),
+                disk_mb: rounded_u64(f64::from(m.disk_gb * 1_024.0)),
             },
         }),
         Body::BriefUpdate(m) => {
@@ -322,7 +350,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                     output_tokens: totals.output_tokens,
                     cache_read_tokens: totals.cache_read_tokens,
                     cache_write_tokens: totals.cache_write_tokens,
-                    cost_usd_micros: (totals.cost_usd_estimate.max(0.0) * 1e6).round() as u64,
+                    cost_usd_micros: rounded_u64(totals.cost_usd_estimate * 1e6),
                 },
                 branch_attestation: attestation(m.branch),
                 result_resumed: m.result_resumed,
@@ -347,7 +375,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             EventBody::HostHeartbeat(HostHeartbeat {
                 host_id,
                 load: HostLoad {
-                    cores_used_milli: (load.cores_used.max(0.0) * 1_000.0).round() as u32,
+                    cores_used_milli: rounded_u32(load.cores_used * 1_000.0),
                     ram_used_mb: load.ram_used_mb,
                     disk_gb_free: load.disk_gb_free,
                 },
@@ -421,24 +449,27 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             host_id,
             cmd_seq: m.cmd_seq,
         }),
-        Body::UsageProbe(m) => match m.state() {
-            pb::usage_probe::State::Restarted => {
-                EventBody::UsageProbeRestarted(UsageProbeRestarted {
+        Body::UsageProbe(m) => {
+            let reason = match m.state() {
+                pb::usage_probe::State::Restarted => None,
+                pb::usage_probe::State::NoRefresh => Some(ProbeDownReason::NoRefresh),
+                pb::usage_probe::State::Down => Some(ProbeDownReason::Gone),
+            };
+            let pool = PoolId(m.pool);
+            match reason {
+                None => EventBody::UsageProbeRestarted(UsageProbeRestarted {
                     host_id,
-                    pool: PoolId(m.pool),
+                    pool,
                     detail: m.detail,
-                })
+                }),
+                Some(reason) => EventBody::UsageProbeDown(UsageProbeDown {
+                    host_id,
+                    pool,
+                    reason,
+                    detail: m.detail,
+                }),
             }
-            down => EventBody::UsageProbeDown(UsageProbeDown {
-                host_id,
-                pool: PoolId(m.pool),
-                reason: match down {
-                    pb::usage_probe::State::NoRefresh => ProbeDownReason::NoRefresh,
-                    _ => ProbeDownReason::Gone,
-                },
-                detail: m.detail,
-            }),
-        },
+        }
     };
     Ok(Some(event))
 }
@@ -572,18 +603,18 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
 pub fn render_prompt(task: &Task, brief: &Brief) -> String {
     let brief = serde_json::to_string_pretty(brief).unwrap_or_default();
     let branch = task.branch();
-    let mut prompt = format!(
+    let unstick = task
+        .unstick
+        .as_ref()
+        .map_or_else(String::new, |reason| format!("\n## Unstick\n\n{reason}\n"));
+    format!(
         "# {}: {}\n\n{}\n\nWork on the branch {branch}, which is checked out here. Commit and push \
          after each verified step with `git push`. Do not open a pull request: the factory opens \
          it from the pushed branch.\n\nWhen the work is pushed, return the structured result: \
          `outcome` is `finish`, `branch.name` is {branch} and `branch.head_sha` is what \
-         `git rev-parse HEAD` prints.\n\n## Brief\n\n{brief}\n",
+         `git rev-parse HEAD` prints.\n\n## Brief\n\n{brief}\n{unstick}",
         task.task_id, task.title, task.text,
-    );
-    if let Some(reason) = &task.unstick {
-        prompt.push_str(&format!("\n## Unstick\n\n{reason}\n"));
-    }
-    prompt
+    )
 }
 
 /// The daemon's scripted runtime (`fc-fake-runtime`).
@@ -642,6 +673,11 @@ pub fn token_grant(at: AttemptRef, token: &str, expires_at: Option<Timestamp>) -
 }
 
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "KILL_GRACE is a 30 s constant, which fits u32"
+)]
 pub fn kill(at: AttemptRef, reason: KillReason) -> pb::Kill {
     pb::Kill {
         job_id: at.job_id.to_string(),
