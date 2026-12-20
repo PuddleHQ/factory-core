@@ -768,8 +768,8 @@ async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_is_not_sent_the_cleanup_of_another_host() {
-    let (mut h, token) = enrolled(&[]).await;
+async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
+    let (h, token) = enrolled(&[]).await;
     let daemon =
         daemon::StubDaemon::spawn(h.endpoint(), h.ca(), HOST, &token, h.fake.path().into());
     h.cli(TASK_ADD).await.unwrap();
@@ -786,5 +786,31 @@ async fn a_session_is_not_sent_the_cleanup_of_another_host() {
     let mut other = other_host(&h, &mut client, "work-2").await;
     other.send(1, Some(heartbeat())).await;
     assert_eq!(other.take(1).await, [ack(1)]);
-    assert!(!h.exited(), "the core runs on");
+
+    // The host's next session opens with the cleanup, and sends it once.
+    let worktrees: Vec<String> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let fc_domain::EventBody::AttemptStarted(s) = e.body {
+                Some(s.worktree_path)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    session.send(1, Some(heartbeat())).await;
+    let first = session.next().await.unwrap().unwrap();
+    assert_eq!(
+        first.body,
+        Some(Cmd::Cleanup(pb::Cleanup {
+            task_id: "T-1".into(),
+            paths: worktrees,
+        }))
+    );
+    assert_eq!(session.take(1).await, [ack(1)]);
+    session.send(2, Some(heartbeat())).await;
+    assert_eq!(session.take(1).await, [ack(2)]);
 }
