@@ -930,6 +930,14 @@ decided you were sure about"). Rules adopted as a result:
   - a window `status` other than `allowed` is an attested `usage` signal with
     its `resetsAt`, the same as a typed `LimitError`.
   Revises flow 5 §1.6 "job runs carry no usage" and J97's single source.
+- **2026-12-20 — Code gate opened** (user: "yes, pin 2.1.348 or newer, flows
+  are review so proceed"). Flows 1, 5 and 6 with J79–J99 are **reviewed** for
+  the skeleton; the build starts. **Claude Code is pinned at 2.1.348 or
+  newer** on work hosts (the documented `system/api_retry` `usage_limit`
+  event; G33's shape is read from it, and the deliberate limit hit confirms
+  it). Verified: the work host runs 2.1.353 (user updated it).
+  Docker is not reachable in the WSL distro (Docker Desktop integration off),
+  so local Postgres comes from downloaded binaries (judgment, below).
 
 ## Open
 
