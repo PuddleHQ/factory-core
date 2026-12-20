@@ -6,7 +6,20 @@
 
 use crate::ids::{Actor, Timestamp};
 use crate::model::Alert;
-use crate::payload::*;
+use crate::payload::{
+    AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
+    AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
+    CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
+    GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
+    HostSessionOpened, HostSilence, HostSpoolAcked, JobAssignPending, JobCreated, JobFinished,
+    LanderArm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack, RepoEnrolled,
+    RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied,
+    ResultReceived, ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
+    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated,
+    TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
+    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::fmt;
@@ -64,8 +77,8 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DecodeError::UnknownType(t) => write!(f, "unknown event type {t:?}"),
-            DecodeError::FutureVersion {
+            Self::UnknownType(t) => write!(f, "unknown event type {t:?}"),
+            Self::FutureVersion {
                 event_type,
                 version,
                 current,
@@ -75,13 +88,13 @@ impl fmt::Display for DecodeError {
                     "{event_type} v{version} is newer than this code's v{current}"
                 )
             }
-            DecodeError::NoUpcaster {
+            Self::NoUpcaster {
                 event_type,
                 from_version,
             } => {
                 write!(f, "no upcaster for {event_type} from v{from_version}")
             }
-            DecodeError::Payload { event_type, source } => {
+            Self::Payload { event_type, source } => {
                 write!(f, "{event_type} payload does not decode: {source}")
             }
         }
@@ -242,15 +255,17 @@ catalogue! {
 impl EventBody {
     /// Input or decision. `task.created` is the one type that is both: an
     /// input from the CLI, a decision when the core creates a follow-up.
+    #[must_use]
     pub fn kind(&self) -> Kind {
         match self {
-            EventBody::TaskCreated(task) if task.source != crate::model::TaskSource::Cli => {
+            Self::TaskCreated(task) if task.source != crate::model::TaskSource::Cli => {
                 Kind::Decision
             }
             other => other.catalogue_kind(),
         }
     }
 
+    #[must_use]
     pub fn to_envelope(&self) -> Envelope {
         Envelope {
             event_type: self.type_name().to_owned(),
@@ -261,7 +276,7 @@ impl EventBody {
     }
 
     /// Decodes a stored event, upcasting an older version to the current one.
-    pub fn from_envelope(envelope: Envelope) -> Result<EventBody, DecodeError> {
+    pub fn from_envelope(envelope: Envelope) -> Result<Self, DecodeError> {
         decode_with(UPCASTERS, envelope)
     }
 }
@@ -307,7 +322,7 @@ impl Serialize for EventBody {
 impl<'de> Deserialize<'de> for EventBody {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let envelope = Envelope::deserialize(deserializer)?;
-        EventBody::from_envelope(envelope).map_err(serde::de::Error::custom)
+        Self::from_envelope(envelope).map_err(serde::de::Error::custom)
     }
 }
 

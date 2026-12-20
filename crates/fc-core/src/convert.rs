@@ -1,4 +1,4 @@
-//! The HostLink boundary: daemon messages parsed into domain events, and
+//! The `HostLink` boundary: daemon messages parsed into domain events, and
 //! the core's commands rendered as protobuf. Nothing past this module sees
 //! a wire type.
 
@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 
 pub type Parsed<T> = Result<T, String>;
 
+#[must_use]
 pub fn timestamp(ts: Option<&prost_types::Timestamp>) -> Option<Timestamp> {
     ts.map(|t| Timestamp(t.seconds * 1_000 + i64::from(t.nanos) / 1_000_000))
 }
 
+#[must_use]
 pub fn proto_time(t: Timestamp) -> prost_types::Timestamp {
     prost_types::Timestamp {
         seconds: t.0.div_euclid(1_000),
@@ -515,7 +517,7 @@ fn worker_result_schema() -> String {
     object(
         &["schema", "kind", "payload", "brief_final"],
         json!({
-            "schema": {"enum": [fc_domain::knobs::WORKER_SCHEMA]},
+            "schema": {"enum": [knobs::WORKER_SCHEMA]},
             "kind": {"enum": ["worker"]},
             "payload": payload,
             "brief_final": brief_final,
@@ -552,6 +554,7 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
 
 /// The prompt of a worker attempt: the task, its brief so far and, for an
 /// unstick, the driver's reason.
+#[must_use]
 pub fn render_prompt(task: &Task, brief: &Brief) -> String {
     let brief = serde_json::to_string_pretty(brief).unwrap_or_default();
     let branch = task.branch();
@@ -574,6 +577,7 @@ pub const FAKE_RUNTIME: &str = "fake";
 
 /// `remote` is where the daemon clones and pushes: the repo name, or the
 /// path or URL the config maps it to.
+#[must_use]
 pub fn assign(
     task: &Task,
     at: AttemptRef,
@@ -582,7 +586,7 @@ pub fn assign(
     base_sha: String,
     token: Option<pb::TokenGrant>,
 ) -> pb::Assign {
-    let limits = fc_domain::knobs::WORKER_LIMITS;
+    let limits = knobs::WORKER_LIMITS;
     pb::Assign {
         job_id: at.job_id.to_string(),
         attempt: at.attempt,
@@ -623,15 +627,17 @@ pub fn token_grant(at: AttemptRef, token: &str, expires_at: Option<Timestamp>) -
     }
 }
 
+#[must_use]
 pub fn kill(at: AttemptRef, reason: KillReason) -> pb::Kill {
     pb::Kill {
         job_id: at.job_id.to_string(),
         attempt: at.attempt,
         reason: wire_name(reason),
-        grace_s: fc_domain::knobs::KILL_GRACE.as_secs() as u32,
+        grace_s: knobs::KILL_GRACE.as_secs() as u32,
     }
 }
 
+#[must_use]
 pub fn disposition(d: &Disposition) -> pb::Disposition {
     pb::Disposition {
         job_id: d.at.job_id.to_string(),

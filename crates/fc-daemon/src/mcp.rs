@@ -96,8 +96,9 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(outbox: Outbox, boot_id: &str) -> Desk {
-        Desk {
+    #[must_use]
+    pub fn new(outbox: Outbox, boot_id: &str) -> Self {
+        Self {
             outbox,
             request_prefix: boot_id.to_owned(),
             next: AtomicU64::new(1),
@@ -211,6 +212,7 @@ impl Desk {
 }
 
 /// The `brief_update` tool as `tools/list` shows it.
+#[must_use]
 pub fn brief_update_tool() -> Value {
     json!({
         "name": "brief_update",

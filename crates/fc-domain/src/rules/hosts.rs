@@ -3,8 +3,8 @@
 use super::{Batch, at, death};
 use crate::event::EventBody;
 use crate::knobs;
-use crate::model::*;
-use crate::payload::*;
+use crate::model::{AttestedBy, Cause, Disposition, DispositionAction, HostState, KillReason};
+use crate::payload::{AttemptKillOrdered, HostSessionOpened, HostSilence};
 use crate::state::{AttemptState, FinishedClaim, Host, State};
 
 /// Answers a `Register`: a new session epoch and a disposition per running
@@ -134,7 +134,7 @@ fn spoke_within_lease(state: &State, host: &Host) -> bool {
         .is_some_and(|seen| state.now - seen < knobs::LEASE_TTL)
 }
 
-/// `suspect` after the lease with no message, `lost` after HOST_LOST_MIN,
+/// `suspect` after the lease with no message, `lost` after `HOST_LOST_MIN`,
 /// `online` again when a suspect host speaks.
 pub(crate) fn liveness(state: &State) -> Batch {
     for host in state.hosts.values() {

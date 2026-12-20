@@ -164,15 +164,19 @@ pub struct Timestamp(pub i64);
 pub struct Span(pub i64);
 
 impl Span {
-    pub const fn secs(n: i64) -> Span {
-        Span(n * 1_000)
+    #[must_use]
+    pub const fn secs(n: i64) -> Self {
+        Self(n * 1_000)
     }
-    pub const fn mins(n: i64) -> Span {
-        Span(n * 60_000)
+    #[must_use]
+    pub const fn mins(n: i64) -> Self {
+        Self(n * 60_000)
     }
-    pub const fn hours(n: i64) -> Span {
-        Span(n * 3_600_000)
+    #[must_use]
+    pub const fn hours(n: i64) -> Self {
+        Self(n * 3_600_000)
     }
+    #[must_use]
     pub const fn as_secs(self) -> i64 {
         self.0 / 1_000
     }
@@ -181,23 +185,23 @@ impl Span {
 // Time arithmetic saturates: a time can come from a daemon, and no input
 // may panic or wrap the fold.
 impl Add<Span> for Timestamp {
-    type Output = Timestamp;
-    fn add(self, rhs: Span) -> Timestamp {
-        Timestamp(self.0.saturating_add(rhs.0))
+    type Output = Self;
+    fn add(self, rhs: Span) -> Self {
+        Self(self.0.saturating_add(rhs.0))
     }
 }
 
-impl Sub<Timestamp> for Timestamp {
+impl Sub<Self> for Timestamp {
     type Output = Span;
-    fn sub(self, rhs: Timestamp) -> Span {
+    fn sub(self, rhs: Self) -> Span {
         Span(self.0.saturating_sub(rhs.0))
     }
 }
 
-impl Add<Span> for Span {
-    type Output = Span;
-    fn add(self, rhs: Span) -> Span {
-        Span(self.0.saturating_add(rhs.0))
+impl Add<Self> for Span {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0.saturating_add(rhs.0))
     }
 }
 
@@ -210,8 +214,9 @@ impl Add<Span> for Span {
 pub struct Bp(pub u32);
 
 impl Bp {
-    pub const fn pct(n: u32) -> Bp {
-        Bp(n * 100)
+    #[must_use]
+    pub const fn pct(n: u32) -> Self {
+        Self(n * 100)
     }
 }
 
@@ -225,8 +230,9 @@ pub struct Size {
 
 impl Size {
     /// The sum, saturating: a host reports its own sizes.
-    pub fn plus(self, other: Size) -> Size {
-        Size {
+    #[must_use]
+    pub fn plus(self, other: Self) -> Self {
+        Self {
             cores_milli: self.cores_milli.saturating_add(other.cores_milli),
             ram_mb: self.ram_mb.saturating_add(other.ram_mb),
             disk_mb: self.disk_mb.saturating_add(other.disk_mb),
@@ -234,27 +240,30 @@ impl Size {
     }
 
     /// The larger value of each dimension: how peaks accumulate.
-    pub fn max(self, other: Size) -> Size {
-        Size {
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        Self {
             cores_milli: self.cores_milli.max(other.cores_milli),
             ram_mb: self.ram_mb.max(other.ram_mb),
             disk_mb: self.disk_mb.max(other.disk_mb),
         }
     }
 
-    pub fn fits_within(self, capacity: Size) -> bool {
+    #[must_use]
+    pub fn fits_within(self, capacity: Self) -> bool {
         self.cores_milli <= capacity.cores_milli
             && self.ram_mb <= capacity.ram_mb
             && self.disk_mb <= capacity.disk_mb
     }
 
     /// This amount times `pct` percent, rounded down and saturating.
-    pub fn scaled(self, pct: u32) -> Size {
+    #[must_use]
+    pub fn scaled(self, pct: u32) -> Self {
         let scale = |amount: u64| {
             let scaled = u128::from(amount) * u128::from(pct) / 100;
             u64::try_from(scaled).unwrap_or(u64::MAX)
         };
-        Size {
+        Self {
             cores_milli: u32::try_from(scale(u64::from(self.cores_milli))).unwrap_or(u32::MAX),
             ram_mb: scale(self.ram_mb),
             disk_mb: scale(self.disk_mb),
@@ -275,10 +284,10 @@ pub enum Actor {
 impl fmt::Display for Actor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Actor::Core => f.write_str("core"),
-            Actor::Daemon(host) => write!(f, "daemon:{host}"),
-            Actor::User => f.write_str("user"),
-            Actor::Driver => f.write_str("driver"),
+            Self::Core => f.write_str("core"),
+            Self::Daemon(host) => write!(f, "daemon:{host}"),
+            Self::User => f.write_str("user"),
+            Self::Driver => f.write_str("driver"),
         }
     }
 }
@@ -287,13 +296,13 @@ impl FromStr for Actor {
     type Err = ParseIdError;
     fn from_str(s: &str) -> Result<Self, ParseIdError> {
         match s {
-            "core" => Ok(Actor::Core),
-            "user" => Ok(Actor::User),
-            "driver" => Ok(Actor::Driver),
+            "core" => Ok(Self::Core),
+            "user" => Ok(Self::User),
+            "driver" => Ok(Self::Driver),
             other => other
                 .strip_prefix("daemon:")
                 .filter(|host| !host.is_empty())
-                .map(|host| Actor::Daemon(HostId::from(host)))
+                .map(|host| Self::Daemon(HostId::from(host)))
                 .ok_or_else(|| ParseIdError {
                     expected: "daemon:",
                     got: s.to_owned(),

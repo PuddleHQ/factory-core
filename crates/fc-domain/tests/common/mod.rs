@@ -22,8 +22,8 @@ pub struct Sim {
 }
 
 impl Sim {
-    pub fn new() -> Sim {
-        Sim {
+    pub fn new() -> Self {
+        Self {
             state: State::default(),
             clock: T0,
             log: Vec::new(),
@@ -32,17 +32,17 @@ impl Sim {
 
     /// A booted core with one enrolled repo and one registered host, `h1`,
     /// with 16 cores. The standard tier maps to a runtime with no usage pool.
-    pub fn ready() -> Sim {
-        Sim::ready_with(config(None))
+    pub fn ready() -> Self {
+        Self::ready_with(config(None))
     }
 
     /// As `ready`, with the standard tier on the subscription pool.
-    pub fn ready_on_subscription() -> Sim {
-        Sim::ready_with(config(Some(POOL)))
+    pub fn ready_on_subscription() -> Self {
+        Self::ready_with(config(Some(POOL)))
     }
 
-    fn ready_with(config: CoreConfig) -> Sim {
-        let mut sim = Sim::new();
+    fn ready_with(config: CoreConfig) -> Self {
+        let mut sim = Self::new();
         sim.boot(config);
         sim.input(enrol_repo());
         sim.input(settings_applied());
@@ -53,8 +53,8 @@ impl Sim {
 
     /// `ready`, plus task T-1 dispatched as J-13 attempt 1, its token minted,
     /// accepted and started on `h1`.
-    pub fn running() -> (Sim, AttemptRef) {
-        let mut sim = Sim::ready();
+    pub fn running() -> (Self, AttemptRef) {
+        let mut sim = Self::ready();
         let at = sim.start_task(1);
         (sim, at)
     }
@@ -74,7 +74,7 @@ impl Sim {
         self.input(started("h1", at));
     }
 
-    pub fn advance(&mut self, span: Span) -> &mut Sim {
+    pub fn advance(&mut self, span: Span) -> &mut Self {
         self.clock = self.clock + span;
         self
     }

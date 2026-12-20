@@ -32,7 +32,7 @@ done
 
 #[test]
 fn the_status_line_json_becomes_a_probe_sample() {
-    let written = UNIX_EPOCH + Duration::from_secs(1_797_780_000);
+    let written = UNIX_EPOCH + Duration::from_mins(29963000);
     let v: serde_json::Value = serde_json::json!({
         "cost": {"total_api_duration_ms": 443},
         "rate_limits": {"five_hour": {"used_percentage": 2, "resets_at": 1_797_790_800u64},

@@ -2,9 +2,9 @@
 //! operator command, which effects are still owed, and when to tick next.
 
 use crate::event::EventBody;
-use crate::ids::*;
+use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
-use crate::model::*;
+use crate::model::{FinishedAttempt, HostState, KillReason, LandingState, TaskState};
 use crate::payload::HostSpoolAcked;
 use crate::rules::dispatch::token_permissions;
 use crate::state::{AttemptState, Refused, State};
@@ -57,6 +57,7 @@ impl State {
     /// committed through `seq`, at a `Register` and before each ack. `Some`
     /// when the host reported an attempt finished at or below `seq` and no
     /// `Result` or `Death` came for it: the attempt then dies `core-restart`.
+    #[must_use]
     pub fn spool_acked(&self, host_id: &HostId, boot_id: &str, seq: u64) -> Option<EventBody> {
         let host = self.hosts.get(host_id)?;
         let settles = |claim: &FinishedAttempt| {
@@ -78,6 +79,7 @@ impl State {
     }
 
     /// The outbox: every intent with no read-back, in a stable order.
+    #[must_use]
     pub fn outbox(&self) -> Vec<Intent> {
         let mut out = Vec::new();
         for repo in self.repos.values().filter(|repo| repo.settings.is_none()) {
@@ -163,8 +165,9 @@ impl State {
     }
 
     /// The earliest time after `now` at which a rule may fire with no new
-    /// input: the writer sets its timer to it, with TICK_S as the backstop
+    /// input: the writer sets its timer to it, with `TICK_S` as the backstop
     /// (J87).
+    #[must_use]
     pub fn next_due(&self) -> Option<Timestamp> {
         let mut due: Vec<Timestamp> = Vec::new();
         let booted = self.boot.as_ref().map(|boot| boot.at);

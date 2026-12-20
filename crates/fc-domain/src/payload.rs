@@ -4,8 +4,19 @@
 //! Every event a daemon message causes carries `host_id`, so the fold never
 //! reads the event envelope: any such event is a sign of life (F5-J6).
 
-use crate::ids::*;
-use crate::model::*;
+use crate::ids::{
+    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
+    Tags, TaskId, Timestamp,
+};
+use crate::model::{
+    AttemptReason, AttestedBy, AutoMerge, BranchAttestation, BriefOp, Cause, Check, Conclusion,
+    CoreConfig, Disposition, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobKind,
+    JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState, PrecheckRule,
+    Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources,
+    ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
+    StopScope, TaskClass, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason,
+    UsageWindow, WorkerOutcome,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -578,6 +589,7 @@ pub struct PrObserved {
 }
 
 impl PrObserved {
+    #[must_use]
     pub fn pr_ref(&self) -> PrRef {
         PrRef {
             repo: self.repo.clone(),

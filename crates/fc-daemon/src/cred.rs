@@ -17,7 +17,7 @@ use crate::ledger::AttemptKey;
 use crate::spool::Outbox;
 
 /// Ask for a fresh token when less than this remains (§3.9).
-const REFRESH_BEFORE: Duration = Duration::from_secs(10 * 60);
+const REFRESH_BEFORE: Duration = Duration::from_mins(10);
 /// How long a helper call waits for a fresher grant.
 const GRANT_WAIT: Duration = Duration::from_secs(20);
 
@@ -45,8 +45,9 @@ pub struct Creds {
 }
 
 impl Creds {
-    pub fn new(outbox: Outbox) -> Arc<Creds> {
-        Arc::new(Creds {
+    #[must_use]
+    pub fn new(outbox: Outbox) -> Arc<Self> {
+        Arc::new(Self {
             grants: Default::default(),
             granted: Notify::new(),
             outbox,

@@ -5,7 +5,9 @@
 //! no rule that produces a variant: the daemon may report it, and the MWE adds
 //! the rules.
 
-use crate::ids::*;
+use crate::ids::{
+    AttemptRef, Bp, HostId, PoolId, PrRef, RepoName, RuntimeName, Size, Tags, TaskId, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -37,10 +39,11 @@ pub enum TaskState {
 }
 
 impl TaskState {
-    pub const QUEUED: TaskState = TaskState::Queued { not_before: None };
+    pub const QUEUED: Self = Self::Queued { not_before: None };
 
+    #[must_use]
     pub fn is_terminal(&self) -> bool {
-        matches!(self, TaskState::Done { .. } | TaskState::Dropped { .. })
+        matches!(self, Self::Done { .. } | Self::Dropped { .. })
     }
 }
 
@@ -139,9 +142,10 @@ pub enum Tier {
 
 impl JobKind {
     /// The fixed kind → tier map (J5).
+    #[must_use]
     pub fn tier(self) -> Tier {
         match self {
-            JobKind::Worker => Tier::Standard,
+            Self::Worker => Tier::Standard,
         }
     }
 }
@@ -219,23 +223,21 @@ pub enum Cause {
 }
 
 impl Cause {
-    /// §7.3: only these count toward RELAUNCH_MAX.
+    /// §7.3: only these count toward `RELAUNCH_MAX`.
+    #[must_use]
     pub fn counts(self) -> bool {
         matches!(
             self,
-            Cause::InvalidResult | Cause::BudgetExceeded | Cause::Unknown
+            Self::InvalidResult | Self::BudgetExceeded | Self::Unknown
         )
     }
 
     /// J78: the attested infrastructure causes.
+    #[must_use]
     pub fn is_infrastructure(self) -> bool {
         matches!(
             self,
-            Cause::Usage
-                | Cause::HostLost
-                | Cause::RuntimeDropped
-                | Cause::Network
-                | Cause::CoreRestart
+            Self::Usage | Self::HostLost | Self::RuntimeDropped | Self::Network | Self::CoreRestart
         )
     }
 }
@@ -367,6 +369,7 @@ pub struct Resources {
 impl Resources {
     /// What reservations are admitted against: all cores and RAM, and the
     /// disk that was free when the daemon registered.
+    #[must_use]
     pub fn capacity(self) -> Size {
         Size {
             cores_milli: self.cores.saturating_mul(1_000),
@@ -483,8 +486,9 @@ pub enum PoolState {
 impl PoolState {
     /// Whether the pool admits a new standard-tier job. `stale` is a hard
     /// fail for every priority, P0 included.
+    #[must_use]
     pub fn admits(self) -> bool {
-        matches!(self, PoolState::Ok | PoolState::Judge)
+        matches!(self, Self::Ok | Self::Judge)
     }
 }
 
@@ -561,11 +565,9 @@ pub enum Conclusion {
 impl Conclusion {
     /// Success, skipped and neutral pass, following GitHub's rule for
     /// required checks (F6-J4).
+    #[must_use]
     pub fn passes(self) -> bool {
-        matches!(
-            self,
-            Conclusion::Success | Conclusion::Skipped | Conclusion::Neutral
-        )
+        matches!(self, Self::Success | Self::Skipped | Self::Neutral)
     }
 }
 
@@ -645,20 +647,20 @@ impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
     /// occurrence and stay.
+    #[must_use]
     pub fn clears(self) -> bool {
         match self {
-            AlertKind::Unfittable
-            | AlertKind::UsageStale
-            | AlertKind::PrRed
-            | AlertKind::PrConflict
-            | AlertKind::PrQueueFailed
-            | AlertKind::IntegrationRed
-            | AlertKind::CleanupKept
-            | AlertKind::GithubStale => true,
-            AlertKind::InfraRequeues
-            | AlertKind::HostRejected
-            | AlertKind::RelaunchCap
-            | AlertKind::StartDeadline => false,
+            Self::Unfittable
+            | Self::UsageStale
+            | Self::PrRed
+            | Self::PrConflict
+            | Self::PrQueueFailed
+            | Self::IntegrationRed
+            | Self::CleanupKept
+            | Self::GithubStale => true,
+            Self::InfraRequeues | Self::HostRejected | Self::RelaunchCap | Self::StartDeadline => {
+                false
+            }
         }
     }
 }

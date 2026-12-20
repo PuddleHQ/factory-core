@@ -60,11 +60,11 @@ fn the_third_counted_death_blocks_the_task_at_the_relaunch_cap() {
     // Two relaunches, each a fresh attempt of the same job.
     assert_eq!(
         one[4],
-        attempt_created(common::at(13, 2), "h1", AttemptReason::Relaunch)
+        attempt_created(at(13, 2), "h1", AttemptReason::Relaunch)
     );
     assert_eq!(
         two[4],
-        attempt_created(common::at(13, 3), "h1", AttemptReason::Relaunch)
+        attempt_created(at(13, 3), "h1", AttemptReason::Relaunch)
     );
     assert_eq!(
         three,
@@ -195,7 +195,7 @@ fn five_infrastructure_requeues_in_a_row_raise_an_alert_and_never_a_stop() {
     );
     assert_eq!(
         fifth[5],
-        attempt_created(common::at(13, 6), "h1", AttemptReason::CoreRestart)
+        attempt_created(at(13, 6), "h1", AttemptReason::CoreRestart)
     );
 }
 

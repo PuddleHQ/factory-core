@@ -50,16 +50,18 @@ pub struct StreamParser {
 impl StreamParser {
     /// A parser whose turn and line counters continue from `prev`, for the
     /// bounded result resume (§7.4): one job's events stay one series.
-    pub fn continuing(prev: &StreamParser) -> Self {
-        StreamParser {
+    #[must_use]
+    pub fn continuing(prev: &Self) -> Self {
+        Self {
             line_no: prev.line_no,
             turn_no: prev.turn_no,
             session_ref: prev.session_ref.clone(),
-            ..StreamParser::default()
+            ..Self::default()
         }
     }
 
     /// The `job_seq` the next line will get.
+    #[must_use]
     pub fn next_line(&self) -> u64 {
         self.line_no
     }
@@ -238,6 +240,7 @@ pub enum Verdict {
 
 /// `ordered` is the cause the core named in a `Kill` this run received; it
 /// wins over the exit code (§3.8). `resumed` is true for the resume run.
+#[must_use]
 pub fn verdict(
     p: &StreamParser,
     ordered: Option<Cause>,
@@ -287,6 +290,7 @@ pub fn verdict(
 
 /// Maps a `Kill.reason` (fc-domain `KillReason`, kebab-case) to the death
 /// cause (§3.8, §7.1). An unknown reason is `unknown`.
+#[must_use]
 pub fn cause_of_kill_reason(reason: &str) -> Cause {
     match reason {
         "core-restart" => Cause::CoreRestart,
@@ -313,6 +317,7 @@ fn u32_at(v: &Value, key: &str) -> u32 {
     v[key].as_u64().unwrap_or(0) as u32
 }
 
+#[must_use]
 pub fn epoch_ts(secs: u64) -> prost_types::Timestamp {
     (UNIX_EPOCH + Duration::from_secs(secs)).into()
 }

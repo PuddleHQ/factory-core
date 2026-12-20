@@ -2,9 +2,9 @@
 //! flow 5 §2.1: which rows are eligible, in what order, and on which host a
 //! row's next attempt fits.
 
-use crate::ids::*;
+use crate::ids::{HostId, RuntimeName, Size, TaskId};
 use crate::knobs;
-use crate::model::*;
+use crate::model::{HostState, JobKind, TaskClass, TaskState};
 use crate::state::{Host, State, Task};
 use std::cmp::Reverse;
 
@@ -32,6 +32,7 @@ pub enum Binding {
 /// §1.3: the reservation of a row of `class`. The nearest-rank percentile
 /// of each dimension of the class's measured peaks once there are enough of
 /// them, else the per-kind default. Measured, never estimated.
+#[must_use]
 pub fn class_size(state: &State, class: &TaskClass) -> Size {
     let peaks = state.peaks_of(class);
     if peaks.len() < knobs::CLASS_PEAKS_MIN {
@@ -54,6 +55,7 @@ pub fn class_size(state: &State, class: &TaskClass) -> Size {
 /// §1.2, cut to the skeleton: `queued`, out of backoff, every dep `done`, no
 /// decision awaited. A decision cannot be answered in the skeleton, so a row
 /// with `needs` waits.
+#[must_use]
 pub fn is_eligible(state: &State, task: &Task) -> bool {
     let TaskState::Queued { not_before } = task.state else {
         return false;
@@ -68,6 +70,7 @@ pub fn is_eligible(state: &State, task: &Task) -> bool {
 }
 
 /// The computed launch queue: eligible rows by priority, then creation order.
+#[must_use]
 pub fn launch_queue(state: &State) -> Vec<&Task> {
     let mut queue: Vec<&Task> = state
         .tasks
@@ -181,6 +184,7 @@ pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
 /// Whether any registered host could hold the row at all: its tags cover the
 /// row's and the reservation fits an empty host. A row no host could ever fit
 /// raises an alert instead of waiting silently (J56).
+#[must_use]
 pub fn could_ever_fit(state: &State, task: &Task) -> bool {
     let size = class_size(state, &task.class());
     state.hosts.values().any(|host| {

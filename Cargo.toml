@@ -37,5 +37,50 @@ tonic = "=0.14.11"
 tonic-prost = "=0.14.11"
 tonic-prost-build = "=0.14.11"
 
+# scripts/check.sh `clippy` runs with -D warnings, so every "warn" here fails
+# the gates. Suppress one site with #[expect(lint, reason = "...")] only
+# (docs/08-quality-gates.md, gate `clippy`; scripts/reasons.py bans #[allow]).
 [workspace.lints.rust]
 unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+trivial_casts = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Internal crates (publish = false) whose errors are typed enums: an `# Errors`
+# section would repeat the enum's own docs. Panics are denied below instead of
+# documented.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Restriction lints, after puddle's set (research a4) for code that agents
+# write and no human reviews.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+exit = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+let_underscore_must_use = "warn"
+mem_forget = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+wildcard_dependencies = "warn"
+# A wildcard arm in a match over a domain enum hides the variant added next
+# (the T-1498 audit found 130 in puddle's decision code).
+wildcard_enum_match_arm = "warn"
+# Idiom lints from puddle's T-1498 audit.
+redundant_clone = "warn"
+or_fun_call = "warn"
+use_self = "warn"
+needless_raw_strings = "warn"
+str_to_string = "warn"
+string_add = "warn"
+needless_collect = "warn"
+significant_drop_in_scrutinee = "warn"

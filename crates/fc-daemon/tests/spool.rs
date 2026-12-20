@@ -14,7 +14,7 @@ fn accept(n: u32) -> Body {
     })
 }
 
-/// (boot_id, seq, job_id) of what a sender would send after the cursors.
+/// (`boot_id`, seq, `job_id`) of what a sender would send after the cursors.
 fn pending(s: &Spool, sent: &dyn Fn(&str) -> u64) -> Vec<(String, u64, String)> {
     s.after(sent)
         .into_iter()
@@ -96,7 +96,7 @@ fn a_restart_replays_the_old_series_first_under_its_own_boot_id() {
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     // A sender that already sent boot-b seq 1 has nothing left.
-    assert_eq!(pending(&s, &|b| if b == "boot-b" { 1 } else { 0 }), vec![]);
+    assert_eq!(pending(&s, &|b| u64::from(b == "boot-b")), vec![]);
 }
 
 #[test]

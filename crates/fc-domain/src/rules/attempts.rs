@@ -4,10 +4,17 @@
 use super::dispatch::token_permissions;
 use super::{Batch, at, death, name, release};
 use crate::event::EventBody;
-use crate::ids::*;
+use crate::ids::{TaskId, Timestamp};
 use crate::knobs;
-use crate::model::*;
-use crate::payload::*;
+use crate::model::{
+    Alert, AlertKind, AttestedBy, BlockedReason, Cause, HostState, JobKind, JobOutcome, KillReason,
+    LimitSource, ReleaseCause, ResultRefusal, Subject, TaskSource, TaskState, TransitionCause,
+};
+use crate::payload::{
+    AttemptKillOrdered, BriefUpdateRefused, JobFinished, PrOpenRequested, ResultApplied,
+    ResultRefused, TaskCreated, TaskStateChanged, TokenMintOrdered, TokenRevokeOrdered,
+    UsageLimitHit,
+};
 use crate::result::{FollowUp, Hold, Outcome};
 use crate::state::{Attempt, AttemptState, DeathReport, Job, ReceivedResult, State, Task};
 
@@ -446,7 +453,7 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
 ///
 /// Like host silence, the idle clock counts only the core's uptime since its
 /// current boot, and a kill needs a host session of this boot to travel on.
-/// Otherwise a core restart longer than RUN_IDLE_MIN would order a hung kill
+/// Otherwise a core restart longer than `RUN_IDLE_MIN` would order a hung kill
 /// for every running attempt before its daemon has re-registered.
 pub(crate) fn hung(state: &State) -> Batch {
     for (job, attempt) in state.live_attempts() {

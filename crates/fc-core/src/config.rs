@@ -104,10 +104,11 @@ pub enum OperatorActor {
 }
 
 impl OperatorActor {
+    #[must_use]
     pub fn actor(self) -> Actor {
         match self {
-            OperatorActor::User => Actor::User,
-            OperatorActor::Driver => Actor::Driver,
+            Self::User => Actor::User,
+            Self::Driver => Actor::Driver,
         }
     }
 }
@@ -142,7 +143,7 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_owned(),
             source,
@@ -180,7 +181,7 @@ impl Config {
                 (tier, choices)
             })
             .collect();
-        Ok(Config {
+        Ok(Self {
             listen: file.listen,
             database_url: file.database_url,
             tls_dir: file.tls_dir,
@@ -199,6 +200,7 @@ impl Config {
         })
     }
 
+    #[must_use]
     pub fn dev_mode(&self) -> bool {
         match &self.github {
             GitHubBackend::Http(Credentials::Dev { .. }) | GitHubBackend::Fake(_) => true,
@@ -248,6 +250,7 @@ fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError
 }
 
 /// The stored form of a token: `sha256:` and the hex of its SHA-256.
+#[must_use]
 pub fn token_hash(token: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(token.trim().as_bytes());

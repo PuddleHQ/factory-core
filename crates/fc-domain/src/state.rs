@@ -2,9 +2,19 @@
 //! `apply` (in `apply.rs`) is the only writer, and the rules read it.
 
 use crate::brief::Brief;
-use crate::ids::*;
+use crate::ids::{
+    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
+    Span, Tags, TaskId, Timestamp,
+};
 use crate::knobs;
-use crate::model::*;
+use crate::model::{
+    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig,
+    FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobKind, JobState, KeptPath,
+    KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
+    ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, RevokeOutcome,
+    RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskSource, TaskState, Tier,
+    Totals, UsageWindow,
+};
 use crate::payload::PrObserved;
 use crate::result::WorkerResult;
 use serde::{Deserialize, Serialize};
@@ -146,6 +156,7 @@ pub enum FinishedClaim {
 
 impl Host {
     /// `None` when the latest `Register` did not report `at` finished.
+    #[must_use]
     pub fn finished_claim(&self, at: AttemptRef) -> Option<FinishedClaim> {
         let claim = self.finished.iter().find(|claim| claim.at == at)?;
         let acked = self.spool_acked.get(&claim.boot_id).copied().unwrap_or(0);
@@ -156,6 +167,7 @@ impl Host {
         })
     }
 
+    #[must_use]
     pub fn load_ceiling_pct(&self) -> u32 {
         let registered = self
             .registration
@@ -164,6 +176,7 @@ impl Host {
         self.enrolled.load_ceiling_pct.or(registered).unwrap_or(100)
     }
 
+    #[must_use]
     pub fn max_jobs(&self) -> Option<u32> {
         let registered = self
             .registration
@@ -216,6 +229,7 @@ pub enum ProbeHealth {
 
 impl Pool {
     /// §1.14, in its order: `stop`, then `stale`, then `judge`, then `ok`.
+    #[must_use]
     pub fn state(&self, now: Timestamp) -> PoolState {
         let over = |w: UsageWindow| {
             w.used >= knobs::USAGE_STOP && w.resets_at.is_none_or(|resets| now < resets)
@@ -272,10 +286,12 @@ pub struct Task {
 
 impl Task {
     /// F5-J16: one branch per task, whichever job writes it.
+    #[must_use]
     pub fn branch(&self) -> String {
         format!("task/{}", self.task_id)
     }
 
+    #[must_use]
     pub fn class(&self) -> TaskClass {
         TaskClass {
             kind: self.kind,
@@ -336,11 +352,9 @@ pub enum AttemptState {
 
 impl AttemptState {
     /// §1.3 capacity detection: `assigned`, `accepted` or `running`.
+    #[must_use]
     pub fn is_live(&self) -> bool {
-        matches!(
-            self,
-            AttemptState::Assigned | AttemptState::Accepted | AttemptState::Running
-        )
+        matches!(self, Self::Assigned | Self::Accepted | Self::Running)
     }
 }
 
@@ -386,6 +400,7 @@ pub struct Attempt {
 
 impl Attempt {
     /// Whether the daemon's `Result` or `Death` for the attempt is recorded.
+    #[must_use]
     pub fn end_received(&self) -> bool {
         self.result.is_some() || self.death_report.is_some()
     }
@@ -514,10 +529,12 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 impl State {
+    #[must_use]
     pub fn next_task_id(&self) -> TaskId {
         TaskId(self.next_task_no.max(1))
     }
 
+    #[must_use]
     pub fn attempt(&self, at: AttemptRef) -> Option<&Attempt> {
         let index = (at.attempt as usize).checked_sub(1)?;
         self.jobs.get(&at.job_id)?.attempts.get(index)
@@ -530,6 +547,7 @@ impl State {
 
     /// J101: an attempt is current when it is the newest attempt of its
     /// task's current job. Anything else is recorded, never applied.
+    #[must_use]
     pub fn is_current(&self, at: AttemptRef) -> bool {
         self.jobs.get(&at.job_id).is_some_and(|job| {
             job.attempts.len() == at.attempt as usize
@@ -541,6 +559,7 @@ impl State {
     }
 
     /// The task's current attempt, with its job.
+    #[must_use]
     pub fn current_attempt(&self, task: &Task) -> Option<(&Job, &Attempt)> {
         let job = self.jobs.get(&task.current_job?)?;
         Some((job, job.attempts.last()?))
@@ -555,12 +574,14 @@ impl State {
             .filter(|(_, attempt)| attempt.state.is_live())
     }
 
+    #[must_use]
     pub fn has_live_attempt(&self, task: &Task) -> bool {
         self.current_attempt(task)
             .is_some_and(|(_, attempt)| attempt.state.is_live())
     }
 
     /// The measured peaks of `class`, oldest first.
+    #[must_use]
     pub fn peaks_of(&self, class: &TaskClass) -> &[Size] {
         self.class_peaks
             .iter()
@@ -569,6 +590,7 @@ impl State {
     }
 
     /// The ledger of one host: the sum of its unreleased reservations.
+    #[must_use]
     pub fn reserved_on(&self, host_id: &HostId) -> Size {
         self.tasks
             .values()
@@ -578,10 +600,12 @@ impl State {
             .fold(Size::default(), |sum, r| sum.plus(r.size))
     }
 
+    #[must_use]
     pub fn landing(&self, pr: &PrRef) -> Option<&LandingRecord> {
         self.landings.iter().find(|landing| landing.pr == *pr)
     }
 
+    #[must_use]
     pub fn stop_is_on(&self, scope: StopScope) -> bool {
         self.stops
             .iter()
@@ -591,6 +615,7 @@ impl State {
     /// Silence counts only the core's uptime since its current boot: it runs
     /// from the later of the latest `core.booted` and the host's last
     /// message (F5-J6, J88).
+    #[must_use]
     pub fn silence(&self, host: &Host) -> Span {
         let booted = self.boot.as_ref().map(|boot| boot.at);
         match booted.max(host.last_seen) {
@@ -602,6 +627,7 @@ impl State {
     /// Where a running attempt's idle clock runs from: its last runtime
     /// event, or the core's current boot when that is later. `None` when the
     /// attempt is not running.
+    #[must_use]
     pub fn idle_since(&self, attempt: &Attempt) -> Option<Timestamp> {
         let run = attempt
             .run
@@ -612,10 +638,11 @@ impl State {
     }
 
     /// When the start deadline of an `assigned` or `accepted` attempt falls
-    /// (J111): START_DEADLINE after its `Accept`, or after its dispatch
+    /// (J111): `START_DEADLINE` after its `Accept`, or after its dispatch
     /// before that, counted from no earlier than the opening of its host's
     /// session of this core boot. `None` while that host has no such session
     /// or is not `online`.
+    #[must_use]
     pub fn start_deadline(&self, attempt: &Attempt) -> Option<Timestamp> {
         if !matches!(
             attempt.state,

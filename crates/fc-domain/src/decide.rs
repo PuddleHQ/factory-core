@@ -37,6 +37,7 @@ fn settle(state: &mut State) -> Vec<EventBody> {
 ///
 /// Pure: no IO, no clock, no randomness. Time is `state.now`, and ids come
 /// from the state's sequence and counters.
+#[must_use]
 pub fn decide(state: &State) -> Vec<EventBody> {
     settle(&mut state.clone())
 }

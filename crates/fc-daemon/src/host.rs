@@ -28,6 +28,7 @@ fn disk_gb(path: &Path) -> (u64, u64) {
     })
 }
 
+#[must_use]
 pub fn resources(work_root: &Path, o: &ResourceOverrides) -> Resources {
     let (free, total) = disk_gb(work_root);
     Resources {
@@ -40,6 +41,7 @@ pub fn resources(work_root: &Path, o: &ResourceOverrides) -> Resources {
     }
 }
 
+#[must_use]
 pub fn load(work_root: &Path) -> HostLoad {
     let load1 = std::fs::read_to_string("/proc/loadavg")
         .ok()

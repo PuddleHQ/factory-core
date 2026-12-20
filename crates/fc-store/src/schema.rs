@@ -7,7 +7,7 @@ use tokio_postgres::Client;
 /// migration is never edited.
 const MIGRATIONS: &[&str] = &[
     // 1: the append-only event log and the projection snapshot.
-    r#"
+    "
     create table events (
         seq             bigint primary key,
         type            text        not null,
@@ -35,7 +35,7 @@ const MIGRATIONS: &[&str] = &[
         seq  bigint not null,
         data jsonb  not null
     );
-    "#,
+    ",
 ];
 
 /// An arbitrary constant: the advisory lock that serialises migrators.

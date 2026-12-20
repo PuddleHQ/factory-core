@@ -42,7 +42,8 @@ pub struct ClaudeCli {
 impl ClaudeCli {
     /// Resolves the binary once and asks it for its version (F5-J7: no auth
     /// probe). Unavailable when missing or older than 2.1.348.
-    pub fn detect(cfg: &RuntimeConfig) -> ClaudeCli {
+    #[must_use]
+    pub fn detect(cfg: &RuntimeConfig) -> Self {
         let unavailable = |detail: String| RuntimeInfo {
             runtime: "claude-cli".to_owned(),
             available: false,
@@ -51,7 +52,7 @@ impl ClaudeCli {
             ..RuntimeInfo::default()
         };
         let Some(bin) = resolve_claude(cfg.bin.as_deref()) else {
-            return ClaudeCli {
+            return Self {
                 bin: PathBuf::new(),
                 info: unavailable("claude not found".to_owned()),
             };
@@ -76,7 +77,7 @@ impl ClaudeCli {
             },
             None => unavailable(format!("{} --version answered {version:?}", bin.display())),
         };
-        ClaudeCli { bin, info }
+        Self { bin, info }
     }
 }
 
@@ -86,6 +87,7 @@ impl ClaudeCli {
 /// of every ancestor but the root, whatever `--setting-sources` says, so a
 /// worktree under the daemon user's home would read that user's
 /// `~/.claude/CLAUDE.md` as a project file (J110).
+#[must_use]
 pub fn ancestor_memory_excludes(dir: &Path) -> Vec<String> {
     const FILES: [&str; 6] = [
         "CLAUDE.md",
@@ -103,6 +105,7 @@ pub fn ancestor_memory_excludes(dir: &Path) -> Vec<String> {
 }
 
 /// The `claude -p` argv of flow 5 §4.1, as corrected by the 2026-12-20 checks.
+#[must_use]
 pub fn claude_args(
     assign: &Assign,
     attempt_dir: &Path,
@@ -144,7 +147,7 @@ pub fn claude_args(
         &tools.tools.join(","),
     ]
     .iter()
-    .map(|s| s.to_string())
+    .map(ToString::to_string)
     .collect();
     if !tools.allow.is_empty() {
         a.extend(["--allowedTools".to_owned(), tools.allow.join(",")]);
@@ -185,10 +188,11 @@ pub struct Fake {
 }
 
 impl Fake {
-    pub fn new(cfg: &RuntimeConfig) -> Fake {
+    #[must_use]
+    pub fn new(cfg: &RuntimeConfig) -> Self {
         let bin = cfg.bin.clone().expect("checked at config load");
         let available = bin.exists();
-        Fake {
+        Self {
             info: RuntimeInfo {
                 runtime: "fake".to_owned(),
                 version: "fake".to_owned(),
@@ -222,6 +226,7 @@ impl Runtime for Fake {
 }
 
 /// `claude --version` prints `2.1.353 (Claude Code)`.
+#[must_use]
 pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     let mut it = s
         .split_whitespace()
@@ -233,6 +238,7 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
 
 /// The real `claude` binary: the configured path or the first on `PATH`,
 /// with symlinks resolved and a mise shim replaced by `mise which claude`.
+#[must_use]
 pub fn resolve_claude(configured: Option<&Path>) -> Option<PathBuf> {
     let found = match configured {
         Some(p) => p.to_owned(),

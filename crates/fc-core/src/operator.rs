@@ -23,8 +23,9 @@ pub struct OperatorService {
 }
 
 impl OperatorService {
+    #[must_use]
     pub fn new(writer: Writer, tokens: Vec<OperatorToken>, dev_mode: bool) -> Self {
-        OperatorService {
+        Self {
             writer,
             tokens,
             dev_mode,

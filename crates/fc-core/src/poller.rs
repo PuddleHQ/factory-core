@@ -54,7 +54,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
             // A new repo and a repo's first landing are polled at once;
             // other changes wait for the cadence.
             changed = watch.changed() => if changed.is_err() { return },
-            _ = tokio::time::sleep_until(wake) => {}
+            () = tokio::time::sleep_until(wake) => {}
         }
     }
 }

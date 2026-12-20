@@ -1,5 +1,5 @@
 //! J111: an attempt its online host holds but never starts ends uncounted
-//! START_DEADLINE (10 min) after its `Accept`, or after its dispatch.
+//! `START_DEADLINE` (10 min) after its `Accept`, or after its dispatch.
 
 mod common;
 use common::*;
@@ -107,7 +107,7 @@ fn a_silent_host_is_left_to_host_loss() {
     assert_eq!(sim.state.hosts[&HostId::from("h1")].state, HostState::Lost);
     assert_eq!(
         sim.attempt_state(J),
-        fc_domain::state::AttemptState::Dead {
+        state::AttemptState::Dead {
             cause: Cause::HostLost,
             counted: false
         }

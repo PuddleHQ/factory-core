@@ -15,6 +15,7 @@ use crate::ledger::{AttemptKey, Placed};
 
 /// The `credential.helper` value for one attempt: the daemon binary in its
 /// helper mode, asking the daemon's socket for that attempt's token.
+#[must_use]
 pub fn helper_command(exe: &Path, socket: &Path, key: &AttemptKey) -> String {
     format!(
         "!'{}' git-credential --socket '{}' --job '{}' --attempt {}",
@@ -58,6 +59,7 @@ async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<S
 static MIRROR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
+#[must_use]
 pub fn mirror_path(cfg: &Config, repo: &str) -> PathBuf {
     let slug: String = repo
         .trim_end_matches(".git")
@@ -74,6 +76,7 @@ pub fn mirror_path(cfg: &Config, repo: &str) -> PathBuf {
         .join(format!("{}.git", slug.trim_start_matches('_')))
 }
 
+#[must_use]
 pub fn worktree_path(cfg: &Config, task_id: &str, attempt: u32) -> PathBuf {
     cfg.work_root.join(task_id).join(format!("a{attempt}"))
 }

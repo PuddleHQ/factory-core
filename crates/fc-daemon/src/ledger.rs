@@ -55,18 +55,20 @@ pub enum Phase {
 }
 
 impl Phase {
+    #[must_use]
     pub fn is_live(&self) -> bool {
         matches!(
             self,
-            Phase::Assigned | Phase::Accepted { .. } | Phase::Started { .. }
+            Self::Assigned | Self::Accepted { .. } | Self::Started { .. }
         )
     }
 
+    #[must_use]
     pub fn placed(&self) -> Option<&Placed> {
         match self {
-            Phase::Accepted { placed } | Phase::Started { placed, .. } => Some(placed),
-            Phase::Ended { placed } => placed.as_ref(),
-            Phase::Assigned | Phase::Rejected { .. } => None,
+            Self::Accepted { placed } | Self::Started { placed, .. } => Some(placed),
+            Self::Ended { placed } => placed.as_ref(),
+            Self::Assigned | Self::Rejected { .. } => None,
         }
     }
 }
@@ -84,9 +86,9 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    pub fn open(dir: &Path) -> io::Result<Ledger> {
+    pub fn open(dir: &Path) -> io::Result<Self> {
         fs::create_dir_all(dir.join("attempts"))?;
-        Ok(Ledger {
+        Ok(Self {
             dir: dir.to_owned(),
         })
     }

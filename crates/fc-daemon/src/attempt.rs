@@ -28,7 +28,7 @@ use crate::sample::Sampler;
 use crate::spool::Outbox;
 use crate::stream::{Out, StreamParser, Verdict, verdict};
 
-/// RESULT_RESUME_MAX_TOKENS when `Assign.limits` leaves it 0 (J58).
+/// `RESULT_RESUME_MAX_TOKENS` when `Assign.limits` leaves it 0 (J58).
 const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
 
 /// The environment a runtime inherits from the daemon; everything else,
@@ -110,6 +110,7 @@ pub fn mcp_config(ctx: &Ctx, key: &AttemptKey) -> serde_json::Value {
     }}})
 }
 
+#[must_use]
 pub fn marker(key: &AttemptKey) -> String {
     format!("{}/a{}", key.job_id, key.attempt)
 }
@@ -218,7 +219,7 @@ async fn drive(
 
     let dir = ctx.run_dir(&key);
     if let Err(e) = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::write(dir.join("mcp.json"), mcp_config(ctx, &key).to_string()))
+        .and_then(|()| std::fs::write(dir.join("mcp.json"), mcp_config(ctx, &key).to_string()))
     {
         return End::Terminal(Box::new(death(
             Cause::Unknown,
@@ -480,7 +481,7 @@ impl Run<'_> {
                     Some(Control::Kill { .. }) => {}
                     None => ctl_open = false,
                 },
-                _ = sleep_until(sigkill_at), if sigkill_at.is_some() => {
+                () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
                     let _ = killpg(pgid, Signal::SIGKILL);
                     sigkill_at = None;
                 }
@@ -520,7 +521,7 @@ impl Run<'_> {
         loop {
             tokio::select! {
                 s = child.wait() => return s,
-                _ = sleep_until(sigkill_at), if sigkill_at.is_some() => {
+                () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
                     let _ = killpg(pgid, Signal::SIGKILL);
                     sigkill_at = None;
                 }
@@ -554,6 +555,7 @@ async fn sleep_until(at: Option<tokio::time::Instant>) {
 }
 
 /// One stream-json user message (§4.1, corrected 2026-12-20).
+#[must_use]
 pub fn user_line(content: &str) -> String {
     let v = serde_json::json!({
         "type": "user",

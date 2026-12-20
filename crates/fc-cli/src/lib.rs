@@ -29,7 +29,7 @@ pub struct Cli {
     /// core writes to its TLS directory as ca.pem).
     #[arg(long, env = "FC_CA", global = true)]
     pub ca: Option<PathBuf>,
-    /// A file holding the operator token; else FC_OPERATOR_TOKEN.
+    /// A file holding the operator token; else `FC_OPERATOR_TOKEN`.
     #[arg(long, env = "FC_OPERATOR_TOKEN_FILE", global = true)]
     pub token_file: Option<PathBuf>,
     /// Retry a command under the key an earlier invocation printed.

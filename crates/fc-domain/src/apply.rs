@@ -3,13 +3,24 @@
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
 use crate::event::{Event, EventBody};
-use crate::ids::*;
+use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
 use crate::knobs;
 use crate::landing;
-use crate::model::*;
-use crate::payload::*;
+use crate::model::{
+    AttemptReason, Cause, HostProperties, HostState, JobOutcome, JobState, KillReason,
+    LandingState, RejectReason, TaskClass, TaskState, WorkerOutcome,
+};
+use crate::payload::{
+    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, ResultApplied,
+    TaskCreated, TaskPrLinked,
+};
 use crate::result::parse_worker_result;
-use crate::state::*;
+use crate::state::{
+    Attempt, AttemptState, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup, DeathReport, Host,
+    Job, LandingRecord, LimitHit, LimitSignal, Poll, PrIntent, ProbeHealth, ReceivedResult,
+    Refusal, Registration, Release, Repo, RepoSettings, Reservation, Revoke, Run, Sample, State,
+    Stop, Stray, Task, Token,
+};
 use std::collections::BTreeSet;
 
 impl State {
@@ -614,15 +625,14 @@ impl State {
 
     /// §1.3: a class keeps its last `CLASS_PEAKS_KEPT` peaks.
     fn peak_measured(&mut self, class: TaskClass, peak: Size) {
-        let index = match self.class_peaks.iter().position(|c| c.class == class) {
-            Some(index) => index,
-            None => {
-                self.class_peaks.push(ClassPeaks {
-                    class,
-                    peaks: Vec::new(),
-                });
-                self.class_peaks.len() - 1
-            }
+        let index = if let Some(index) = self.class_peaks.iter().position(|c| c.class == class) {
+            index
+        } else {
+            self.class_peaks.push(ClassPeaks {
+                class,
+                peaks: Vec::new(),
+            });
+            self.class_peaks.len() - 1
         };
         let peaks = &mut self.class_peaks[index].peaks;
         peaks.push(peak);

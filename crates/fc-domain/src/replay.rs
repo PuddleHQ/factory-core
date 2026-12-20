@@ -24,16 +24,16 @@ pub enum ReplayError {
 impl fmt::Display for ReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ReplayError::Gap {
+            Self::Gap {
                 expected_seq,
                 found_seq,
             } => {
                 write!(f, "expected event {expected_seq}, found {found_seq}")
             }
-            ReplayError::DecisionBeforeInput { seq } => {
+            Self::DecisionBeforeInput { seq } => {
                 write!(f, "event {seq} is a decision with no input before it")
             }
-            ReplayError::Diverged {
+            Self::Diverged {
                 input_seq,
                 recorded,
                 recomputed,
@@ -94,6 +94,7 @@ pub fn replay(events: &[Event]) -> Result<State, ReplayError> {
 
 /// Rebuilds the state by folding every event as recorded, decisions
 /// included. This is how a projection is rebuilt; it checks nothing.
+#[must_use]
 pub fn fold(events: &[Event]) -> State {
     let mut state = State::default();
     for event in events {

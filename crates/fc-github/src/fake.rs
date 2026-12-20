@@ -8,7 +8,11 @@
 //! after `CiScript::polls` observations; an armed head whose required checks
 //! pass enters the queue on the next step and merges on the one after.
 
-use crate::*;
+use crate::{
+    AppliedSettings, BranchRunObserved, Digest, GitHub, GitHubError, MintedToken, NewPr, PrHandle,
+    PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, Sha256,
+    Timestamp, fmt, is_factory_branch,
+};
 use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -61,8 +65,8 @@ pub struct CiScript {
 }
 
 impl Default for CiScript {
-    fn default() -> CiScript {
-        CiScript {
+    fn default() -> Self {
+        Self {
             checks: vec![("ci".into(), Conclusion::Success)],
             polls: 1,
         }
@@ -106,16 +110,17 @@ fn not_found(what: String) -> GitHubError {
 
 impl FileFake {
     /// A fake over `path`. The world is empty until something is written.
-    pub fn open(path: impl Into<PathBuf>) -> FileFake {
+    pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let mut lock_path = path.clone().into_os_string();
         lock_path.push(".lock");
-        FileFake {
+        Self {
             path,
             lock_path: lock_path.into(),
         }
     }
 
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -162,7 +167,7 @@ impl FileFake {
                 .repos
                 .entry(repo.clone())
                 .or_default()
-                .push(branch, sha)
+                .push(branch, sha);
         })
     }
 

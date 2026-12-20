@@ -48,7 +48,7 @@ fn durable(body: &Body) -> bool {
 
 impl Spool {
     /// Loads every earlier series under `dir` and starts a new one for `boot_id`.
-    pub fn open(dir: &Path, boot_id: &str) -> io::Result<Spool> {
+    pub fn open(dir: &Path, boot_id: &str) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let mut names: Vec<PathBuf> = fs::read_dir(dir)?
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -94,7 +94,7 @@ impl Spool {
             pending: VecDeque::new(),
             last_seq: 0,
         });
-        Ok(Spool {
+        Ok(Self {
             dir: dir.to_owned(),
             logs,
             dirty: false,
@@ -179,6 +179,7 @@ impl Spool {
     }
 
     /// Per series: the highest seq spooled (`RegisterRequest.spool`).
+    #[must_use]
     pub fn cursors(&self) -> Vec<SpoolCursor> {
         self.logs
             .iter()
@@ -192,6 +193,7 @@ impl Spool {
     /// Every unacked `Result` and `Death`, oldest series first
     /// (`RegisterRequest.finished`, J106): the attempt has ended, and the core
     /// has not yet committed how.
+    #[must_use]
     pub fn finished(&self) -> Vec<FinishedAttempt> {
         self.logs
             .iter()
@@ -264,8 +266,9 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    pub fn new(spool: Spool) -> Outbox {
-        Outbox {
+    #[must_use]
+    pub fn new(spool: Spool) -> Self {
+        Self {
             spool: std::sync::Arc::new(std::sync::Mutex::new(spool)),
             notify: Default::default(),
         }
@@ -282,7 +285,7 @@ impl Outbox {
     }
 
     pub async fn changed(&self) {
-        self.notify.notified().await
+        self.notify.notified().await;
     }
 
     /// Wakes the sender without a new message, e.g. after a reconnect.

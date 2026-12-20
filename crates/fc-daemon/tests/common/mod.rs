@@ -1,4 +1,4 @@
-//! The test harness: a stand-in core serving HostLink over TLS, and a host
+//! The test harness: a stand-in core serving `HostLink` over TLS, and a host
 //! with a local bare repo as the remote and a config for the daemon.
 #![allow(dead_code, reason = "each test binary uses part of this shared module")]
 
@@ -100,7 +100,7 @@ pub struct Core {
 }
 
 impl Core {
-    pub async fn start() -> Core {
+    pub async fn start() -> Self {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
         let (cert_pem, key_pem) = (cert.cert.pem(), cert.signing_key.serialize_pem());
         let (reg_tx, registers) = mpsc::unbounded_channel();
@@ -121,7 +121,7 @@ impl Core {
             .unwrap()
             .add_service(HostLinkServer::new(stub));
         tokio::spawn(server.serve_with_incoming(TcpListenerStream::new(listener)));
-        Core {
+        Self {
             registers,
             replies,
             links,
@@ -162,7 +162,7 @@ impl Link {
         tokio::time::timeout(WAIT, self.inbound.message())
             .await
             .ok()
-            .and_then(|r| r.ok())
+            .and_then(Result::ok)
             .flatten()
     }
 
@@ -227,22 +227,22 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 impl Host {
-    pub fn new(core: &Core) -> Host {
+    pub fn new(core: &Core) -> Self {
         let fake = format!(
             "[runtimes.fake]\nbin = \"{}\"\nslots = 2\n",
             env!("CARGO_BIN_EXE_fc-fake-runtime")
         );
-        Host::with_config(core, &fake)
+        Self::with_config(core, &fake)
     }
 
     /// `extra` is appended to the daemon config: its `[runtimes.*]` and any
     /// other table.
-    pub fn with_config(core: &Core, extra: &str) -> Host {
-        Host::with_top_config(core, "", extra)
+    pub fn with_config(core: &Core, extra: &str) -> Self {
+        Self::with_top_config(core, "", extra)
     }
 
     /// As `with_config`, with `top` among the config's top-level keys.
-    pub fn with_top_config(core: &Core, top: &str, extra: &str) -> Host {
+    pub fn with_top_config(core: &Core, top: &str, extra: &str) -> Self {
         let mut dir = tempfile::tempdir().unwrap();
         if std::env::var_os("FC_KEEP_TEST_DIRS").is_some() {
             dir.disable_cleanup(true);
@@ -307,7 +307,7 @@ disk_gb_total = 100
             ),
         )
         .unwrap();
-        Host {
+        Self {
             dir,
             remote,
             base_sha,
@@ -375,7 +375,7 @@ impl Drop for Daemon {
 
 pub fn alive(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|s| !s.split_whitespace().nth(2).is_some_and(|st| st == "Z"))
+        .is_ok_and(|s| s.split_whitespace().nth(2).is_none_or(|st| st != "Z"))
 }
 
 pub fn init(session: &str) -> Value {

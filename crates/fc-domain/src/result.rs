@@ -50,12 +50,13 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    #[must_use]
     pub fn kind(&self) -> WorkerOutcome {
         match self {
-            Outcome::Finish { .. } => WorkerOutcome::Finish,
-            Outcome::Checkpoint => WorkerOutcome::Checkpoint,
-            Outcome::Hold(_) => WorkerOutcome::Hold,
-            Outcome::FinishNeedsDecision { .. } => WorkerOutcome::FinishNeedsDecision,
+            Self::Finish { .. } => WorkerOutcome::Finish,
+            Self::Checkpoint => WorkerOutcome::Checkpoint,
+            Self::Hold(_) => WorkerOutcome::Hold,
+            Self::FinishNeedsDecision { .. } => WorkerOutcome::FinishNeedsDecision,
         }
     }
 }

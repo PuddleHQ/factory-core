@@ -1,8 +1,8 @@
-//! The HostLink server (flow 5 §3): `Register` opens a session, `Link`
+//! The `HostLink` server (flow 5 §3): `Register` opens a session, `Link`
 //! carries it. Every daemon message is committed before it is acked, under
 //! the key `<host_id>/<boot_id>/<seq>`, so a message replayed from the spool
 //! is recorded once. Commands are not events: each session sends what the
-//! state owes its host (Assign, Kill, Cleanup, TokenGrant) and numbers them
+//! state owes its host (Assign, Kill, Cleanup, `TokenGrant`) and numbers them
 //! from the `last_cmd_seq_applied` the daemon registered with.
 
 use crate::config::token_hash;
@@ -40,7 +40,7 @@ pub struct HostLinkService<G> {
 
 impl<G: GitHub> HostLinkService<G> {
     pub fn new(writer: Writer, gh: Arc<G>, remotes: Remotes) -> Self {
-        HostLinkService {
+        Self {
             writer,
             gh,
             remotes,
@@ -84,6 +84,7 @@ pub fn bearer(metadata: &MetadataMap) -> Result<&str, Status> {
         .ok_or_else(|| Status::unauthenticated("authorization: Bearer <token> is required"))
 }
 
+#[must_use]
 pub fn write_status(error: WriteError) -> Status {
     match error {
         WriteError::Refused(why) => Status::failed_precondition(why),

@@ -25,15 +25,17 @@ use std::future::Future;
 pub struct Secret(String);
 
 impl Secret {
-    pub fn new(value: impl Into<String>) -> Secret {
-        Secret(value.into())
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
     }
 
+    #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
     }
 
     /// What events record in place of the token (F5-J11).
+    #[must_use]
     pub fn fingerprint(&self) -> String {
         fingerprint(&self.0)
     }
@@ -46,6 +48,7 @@ impl fmt::Debug for Secret {
 }
 
 /// `sha256:` and the first 16 hex digits of the token's SHA-256.
+#[must_use]
 pub fn fingerprint(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
@@ -66,8 +69,8 @@ pub enum Credentials {
 impl fmt::Debug for Credentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Credentials::Dev { token } => write!(f, "Dev({})", token.fingerprint()),
-            Credentials::App { app_id, .. } => write!(f, "App({app_id})"),
+            Self::Dev { token } => write!(f, "Dev({})", token.fingerprint()),
+            Self::App { app_id, .. } => write!(f, "App({app_id})"),
         }
     }
 }
@@ -220,6 +223,7 @@ pub trait GitHub: Send + Sync + 'static {
 }
 
 /// True for a PR the factory opened: its head is a task branch (F5-J16).
+#[must_use]
 pub fn is_factory_branch(head: &str) -> bool {
     head.starts_with("task/")
 }

@@ -9,7 +9,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// `https://host:port` of the core's HostLink service.
+    /// `https://host:port` of the core's `HostLink` service.
     pub core_url: String,
     /// The PEM CA (or self-signed cert) the core's TLS cert must chain to.
     pub ca_cert: PathBuf,
@@ -67,7 +67,7 @@ pub struct RuntimeConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProbeConfig {
-    /// USAGE_PROBE_MIN in seconds (default 10 min, §1.6).
+    /// `USAGE_PROBE_MIN` in seconds (default 10 min, §1.6).
     #[serde(default = "default_probe_interval")]
     pub interval_s: u64,
     /// The cap of the restart backoff 1, 2, 4 … (default 10 min).
@@ -121,10 +121,10 @@ fn default_probe_prompt() -> String {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> anyhow::Result<Config> {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Config =
+        let cfg: Self =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         if !cfg.core_url.starts_with("https://") {
             bail!("core_url must be https:// (the stream carries tokens, J91)");
@@ -140,6 +140,7 @@ impl Config {
         Ok(cfg)
     }
 
+    #[must_use]
     pub fn tls_domain(&self) -> String {
         self.tls_domain.clone().unwrap_or_else(|| {
             let rest = self.core_url.trim_start_matches("https://");
@@ -148,6 +149,7 @@ impl Config {
         })
     }
 
+    #[must_use]
     pub fn repo_url(&self, repo: &str) -> String {
         if repo.starts_with('/') || repo.contains("://") {
             repo.to_owned()
@@ -162,10 +164,12 @@ impl Config {
         Ok(t.trim().to_owned())
     }
 
+    #[must_use]
     pub fn cred_socket(&self) -> PathBuf {
         self.state_dir.join("cred.sock")
     }
 
+    #[must_use]
     pub fn mcp_socket(&self) -> PathBuf {
         self.state_dir.join("mcp.sock")
     }

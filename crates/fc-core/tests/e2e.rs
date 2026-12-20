@@ -1,5 +1,5 @@
 //! One task from `core task add` to `done` through a real `factory-core`
-//! process, the `core` CLI, a scripted daemon on HostLink and the file
+//! process, the `core` CLI, a scripted daemon on `HostLink` and the file
 //! GitHub; then the same run with the core killed at each kill point of
 //! flow 5 §2.3 and around the PR and arm intents, and restarted.
 
@@ -263,7 +263,12 @@ fn instance(schema: &Value, full: bool) -> Value {
 async fn a_worker_is_assigned_the_tools_and_the_result_schema_of_flow_5() {
     let (_h, daemon) = task_to_done(None).await;
     let assign = daemon.last_assign();
-    let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let list = |names: &[&str]| {
+        names
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect::<Vec<_>>()
+    };
     let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
     assert_eq!(
         assign.tools,

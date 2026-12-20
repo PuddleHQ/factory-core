@@ -3,10 +3,13 @@
 //! applies the batch and asks again, until no rule has anything to add.
 
 use crate::event::EventBody;
-use crate::ids::*;
+use crate::ids::{AttemptRef, Span, TaskId, Timestamp};
 use crate::knobs;
-use crate::model::*;
-use crate::payload::*;
+use crate::model::{
+    Alert, AlertKind, AttestedBy, BlockedReason, Cause, JobOutcome, ReleaseCause, Subject,
+    TaskState, TransitionCause,
+};
+use crate::payload::{DeathClassified, JobFinished, ReservationReleased, TaskStateChanged};
 use crate::state::{Attempt, Job, State};
 use serde::Serialize;
 

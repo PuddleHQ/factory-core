@@ -29,22 +29,22 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub async fn new() -> Harness {
-        Harness::with_config("").await
+    pub async fn new() -> Self {
+        Self::with_config("").await
     }
 
     /// A harness whose core config ends with `extra`.
-    pub async fn with_config(extra: &str) -> Harness {
-        Harness::build(100, extra).await
+    pub async fn with_config(extra: &str) -> Self {
+        Self::build(100, extra).await
     }
 
     /// A harness whose core polls a repo with nothing landing every
     /// `poll_slow_ms`.
-    pub async fn with_slow_poll(poll_slow_ms: u64) -> Harness {
-        Harness::build(poll_slow_ms, "").await
+    pub async fn with_slow_poll(poll_slow_ms: u64) -> Self {
+        Self::build(poll_slow_ms, "").await
     }
 
-    async fn build(poll_slow_ms: u64, extra: &str) -> Harness {
+    async fn build(poll_slow_ms: u64, extra: &str) -> Self {
         let db = fc_testkit::test_db().await;
         let dir = tempfile::tempdir().unwrap();
         let fake = FileFake::open(dir.path().join("github.json"));
@@ -80,7 +80,7 @@ model = "scripted"
             hash = fc_core::config::token_hash(OPERATOR_TOKEN),
         );
         std::fs::write(dir.path().join("core.toml"), config).unwrap();
-        Harness {
+        Self {
             db,
             dir,
             port,

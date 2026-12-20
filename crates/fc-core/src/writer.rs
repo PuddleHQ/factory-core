@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+#[must_use]
 pub fn now() -> Timestamp {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -62,13 +63,13 @@ impl Writer {
         mut store: Store,
         mut state: State,
         booted: CoreBooted,
-    ) -> Result<Writer, StoreError> {
+    ) -> Result<Self, StoreError> {
         let boot = NewEvent::new(Actor::Core, EventBody::CoreBooted(booted));
         store.submit(&mut state, now(), boot).await?;
         let (requests, inbox) = mpsc::channel(256);
         let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
         let (events, _) = broadcast::channel(1024);
-        let writer = Writer {
+        let writer = Self {
             requests,
             state: state_rx,
             events: events.clone(),
@@ -86,14 +87,17 @@ impl Writer {
         Ok(writer)
     }
 
+    #[must_use]
     pub fn state(&self) -> Arc<State> {
         self.state.borrow().clone()
     }
 
+    #[must_use]
     pub fn watch(&self) -> watch::Receiver<Arc<State>> {
         self.state.clone()
     }
 
+    #[must_use]
     pub fn events(&self) -> broadcast::Receiver<Arc<[Event]>> {
         self.events.subscribe()
     }
@@ -167,7 +171,7 @@ async fn run(
                 Some(request) => request,
                 None => return,
             },
-            _ = tokio::time::sleep(wait) => {
+            () = tokio::time::sleep(wait) => {
                 let recorded = store.tick(&mut state, now()).await.unwrap_or_else(|e| fatal(e));
                 publish(&state, recorded, &state_tx, &events);
                 continue;
@@ -239,6 +243,7 @@ fn publish(
 }
 
 /// The recorded event of an input submitted under `key`.
+#[must_use]
 pub fn keyed<'a>(appended: &'a Appended, key: &str) -> Option<&'a Event> {
     appended
         .events()

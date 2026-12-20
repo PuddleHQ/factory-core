@@ -66,6 +66,7 @@ pub fn parse_status(v: &Value, written: SystemTime) -> Reading {
 /// A rewrite counts only if it came after the prompt and the session made an
 /// API call since the snapshot taken just before it (J97: the status line
 /// also reruns on its `refreshInterval` timer).
+#[must_use]
 pub fn refreshed(before: Option<&Reading>, after: &Reading, prompt_at: SystemTime) -> bool {
     after.written > prompt_at && before.is_none_or(|b| after.api_ms != b.api_ms)
 }
@@ -127,31 +128,28 @@ pub async fn run(ctx: Arc<Ctx>, pool: String) {
             misses = 0;
             continue;
         }
-        match p.refresh(interval).await {
-            Some(mut sample) => {
-                sample.pool = pool.clone();
-                ctx.send(Body::UsageSample(sample));
-                misses = 0;
-                restarts = 0;
-            }
-            None => {
-                misses += 1;
+        if let Some(mut sample) = p.refresh(interval).await {
+            sample.pool = pool.clone();
+            ctx.send(Body::UsageSample(sample));
+            misses = 0;
+            restarts = 0;
+        } else {
+            misses += 1;
+            report(
+                &ctx,
+                &pool,
+                State::NoRefresh,
+                "usage.json was not rewritten after the prompt",
+            );
+            if misses >= 2 {
                 report(
                     &ctx,
                     &pool,
-                    State::NoRefresh,
-                    "usage.json was not rewritten after the prompt",
+                    State::Down,
+                    "two prompts in a row brought no refresh",
                 );
-                if misses >= 2 {
-                    report(
-                        &ctx,
-                        &pool,
-                        State::Down,
-                        "two prompts in a row brought no refresh",
-                    );
-                    (restarts, started) = p.restart_after_backoff(&ctx, &pool, restarts).await;
-                    misses = 0;
-                }
+                (restarts, started) = p.restart_after_backoff(&ctx, &pool, restarts).await;
+                misses = 0;
             }
         }
     }

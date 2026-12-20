@@ -1,4 +1,4 @@
-//! The daemon binary against an in-test HostLink core over TLS, with the
+//! The daemon binary against an in-test `HostLink` core over TLS, with the
 //! fake runtime and a local bare repo as the remote.
 
 mod common;

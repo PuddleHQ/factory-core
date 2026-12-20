@@ -166,7 +166,7 @@ fn a_running_attempt_reported_at_register_is_killed_and_relaunched_uncounted() {
 #[test]
 fn a_zombie_attempt_reported_at_register_is_answered_with_kill_only() {
     let mut sim = Sim::ready();
-    let zombie = common::at(99, 1);
+    let zombie = at(99, 1);
 
     let decisions = sim.input(register("h1", 16, &[zombie]));
 

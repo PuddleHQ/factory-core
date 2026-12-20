@@ -13,10 +13,10 @@ pub const LEASE_TTL: Span = Span::secs(30);
 /// Silent for this long, in the core's uptime: the host is `lost` (G17).
 pub const HOST_LOST: Span = Span::mins(10);
 
-/// TICK_S, the periodic backstop (J87).
+/// `TICK_S`, the periodic backstop (J87).
 pub const TICK: Span = Span::secs(15);
 
-/// RUN_IDLE_MIN: no runtime event, with no tool call open (J89).
+/// `RUN_IDLE_MIN`: no runtime event, with no tool call open (J89).
 pub const RUN_IDLE: Span = Span::mins(20);
 /// The wall-clock cap of a worker run, from `Started` (J89).
 pub const WALL_CAP_WORKER: Span = Span::hours(3);
@@ -25,7 +25,7 @@ pub const KILL_GRACE: Span = Span::secs(30);
 /// or after its dispatch before that, ends uncounted (J111).
 pub const START_DEADLINE: Span = Span::mins(10);
 
-/// USAGE_FRESH_MIN: 2 × USAGE_PROBE_MIN.
+/// `USAGE_FRESH_MIN`: 2 × `USAGE_PROBE_MIN`.
 pub const USAGE_FRESH: Span = Span::mins(20);
 pub const USAGE_STOP: Bp = Bp::pct(90);
 pub const USAGE_JUDGE: Bp = Bp::pct(70);
@@ -42,14 +42,14 @@ pub const BACKOFF: [Span; 5] = [
 /// Infrastructure requeues in a row that raise an alert (G12).
 pub const INFRA_REQUEUE_ALERT: u32 = 5;
 
-/// A class is sized by the CLASS_SIZE_PCT percentile of its last
-/// CLASS_PEAKS_KEPT measured peaks once it has CLASS_PEAKS_MIN of them, and
+/// A class is sized by the `CLASS_SIZE_PCT` percentile of its last
+/// `CLASS_PEAKS_KEPT` measured peaks once it has `CLASS_PEAKS_MIN` of them, and
 /// by its kind's default before that (§1.3, J56).
 pub const CLASS_PEAKS_KEPT: usize = 20;
 pub const CLASS_PEAKS_MIN: usize = 5;
 pub const CLASS_SIZE_PCT: usize = 90;
 
-/// The per-kind default reservation until a class has CLASS_PEAKS_MIN peaks.
+/// The per-kind default reservation until a class has `CLASS_PEAKS_MIN` peaks.
 pub const WORKER_SIZE: Size = Size {
     cores_milli: 4_000,
     ram_mb: 8 * 1_024,

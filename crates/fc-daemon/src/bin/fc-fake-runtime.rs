@@ -31,20 +31,19 @@ fn main() {
     let mut first = String::new();
     stdin.read_line(&mut first).expect("stdin");
     let msg: Value = serde_json::from_str(&first).expect("a stream-json user message");
-    let (script, steps_key) = match arg("--resume") {
-        Some(_) => (
+    let (script, steps_key) = if arg("--resume").is_some() {
+        (
             serde_json::from_slice::<Value>(&std::fs::read(&saved).expect("saved script"))
                 .expect("json"),
             "resume_steps",
-        ),
-        None => {
-            let content = msg["message"]["content"].as_str().expect("string content");
-            std::fs::write(&saved, content).expect("save script");
-            (
-                serde_json::from_str::<Value>(content).expect("the prompt is a fake script"),
-                "steps",
-            )
-        }
+        )
+    } else {
+        let content = msg["message"]["content"].as_str().expect("string content");
+        std::fs::write(&saved, content).expect("save script");
+        (
+            serde_json::from_str::<Value>(content).expect("the prompt is a fake script"),
+            "steps",
+        )
     };
     if let Some(log) = script["spawn_log"].as_str() {
         let mut f = std::fs::OpenOptions::new()
@@ -61,7 +60,7 @@ fn main() {
             emitted_result = true;
         }
         // The daemon gone (a kill -9) closes the pipe; exit like a runtime would.
-        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
             std::process::exit(141);
         }
     };

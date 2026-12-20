@@ -1,4 +1,4 @@
-//! A scripted daemon over the real HostLink protocol: it registers, links,
+//! A scripted daemon over the real `HostLink` protocol: it registers, links,
 //! spools every message until the core acks it, replays the spool after a
 //! reconnect, applies each command once by `cmd_seq`, and runs each
 //! `(job, attempt)` at most once (flow 5 §2.3). A run sends Accept, Started
@@ -73,13 +73,7 @@ struct Config {
 }
 
 impl StubDaemon {
-    pub fn spawn(
-        endpoint: String,
-        ca: PathBuf,
-        host_id: &str,
-        token: &str,
-        fake: PathBuf,
-    ) -> StubDaemon {
+    pub fn spawn(endpoint: String, ca: PathBuf, host_id: &str, token: &str, fake: PathBuf) -> Self {
         let config = Config {
             endpoint,
             ca,
@@ -89,7 +83,7 @@ impl StubDaemon {
         };
         let shared = Arc::new(Mutex::new(Shared::default()));
         let task = tokio::spawn(sessions(config, shared.clone()));
-        StubDaemon { shared, task }
+        Self { shared, task }
     }
 
     pub fn starts(&self) -> BTreeMap<Key, u32> {
@@ -283,7 +277,7 @@ fn handle(config: &Config, shared: &Arc<Mutex<Shared>>, msg: pb::CoreMsg) {
             shared.last_assign = Some(assign.clone());
             // A held (job, attempt) is never started again (F5-J3).
             if !shared.runs.contains_key(&key) {
-                let worktree = assign.worktree.clone().unwrap_or_default();
+                let worktree = assign.worktree.unwrap_or_default();
                 *shared.starts.entry(key.clone()).or_default() += 1;
                 shared.runs.insert(
                     key.clone(),

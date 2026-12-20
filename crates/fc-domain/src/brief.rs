@@ -95,7 +95,7 @@ fn typed<T: DeserializeOwned>(op: &BriefOp, wrap: fn(T) -> Edit) -> Result<Edit,
 }
 
 fn parse_op(op: &BriefOp) -> Result<Edit, String> {
-    use BriefOpKind::*;
+    use BriefOpKind::{Append, Replace, Set};
     match (op.field.as_str(), op.op) {
         ("target_dirs", Replace) => typed(op, Edit::TargetDirs),
         ("done", Append) => typed(op, Edit::Done),

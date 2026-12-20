@@ -12,8 +12,9 @@ pub struct TlsFiles {
 }
 
 impl TlsFiles {
-    pub fn in_dir(dir: &Path) -> TlsFiles {
-        TlsFiles {
+    #[must_use]
+    pub fn in_dir(dir: &Path) -> Self {
+        Self {
             cert: dir.join("cert.pem"),
             key: dir.join("key.pem"),
             ca: dir.join("ca.pem"),

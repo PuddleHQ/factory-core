@@ -95,7 +95,7 @@ struct Rig {
 impl Rig {
     /// `core_config` and `runtimes` are appended to the core's and the
     /// daemon's config; `runtimes` may use `{fake}` for the scripted runtime.
-    async fn start(core_config: &str, runtimes: &str) -> Rig {
+    async fn start(core_config: &str, runtimes: &str) -> Self {
         let (daemon_bin, runtime_bin) = daemon_bins().clone();
         let work = tempfile::tempdir().unwrap();
         let remote = work.path().join("remote.git");
@@ -183,7 +183,7 @@ disk_gb_total = 1000
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let rig = Rig {
+        let rig = Self {
             h,
             work,
             remote,
@@ -212,7 +212,7 @@ disk_gb_total = 1000
         std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
     }
 
-    async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Rig) -> bool) {
+    async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Self) -> bool) {
         let deadline = Instant::now() + within;
         while !done(self).await {
             assert!(

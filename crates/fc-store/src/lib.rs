@@ -44,15 +44,16 @@ pub struct NewEvent {
 }
 
 impl NewEvent {
-    pub fn new(actor: Actor, body: EventBody) -> NewEvent {
-        NewEvent {
+    #[must_use]
+    pub fn new(actor: Actor, body: EventBody) -> Self {
+        Self {
             actor,
             idem_key: None,
             body,
         }
     }
 
-    pub fn with_key(mut self, key: impl Into<String>) -> NewEvent {
+    pub fn with_key(mut self, key: impl Into<String>) -> Self {
         self.idem_key = Some(key.into());
         self
     }
@@ -69,9 +70,10 @@ pub enum Appended {
 }
 
 impl Appended {
+    #[must_use]
     pub fn events(&self) -> &[Event] {
         match self {
-            Appended::New(events) | Appended::Duplicate(events) => events,
+            Self::New(events) | Self::Duplicate(events) => events,
         }
     }
 }
@@ -220,8 +222,9 @@ pub struct Store {
 
 impl Store {
     /// Wraps a connection the caller made, with whatever TLS it needs.
-    pub fn new(client: Client) -> Store {
-        Store {
+    #[must_use]
+    pub fn new(client: Client) -> Self {
+        Self {
             client,
             before_commit: None,
         }
@@ -257,12 +260,12 @@ impl Store {
     }
 
     /// Connects without TLS: for a local or embedded server.
-    pub async fn connect(url: &str) -> Result<Store, StoreError> {
+    pub async fn connect(url: &str) -> Result<Self, StoreError> {
         let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
         // The connection ends when the client is dropped; an error surfaces
         // on the client's next query.
         tokio::spawn(connection);
-        Ok(Store::new(client))
+        Ok(Self::new(client))
     }
 
     /// Brings the schema to this code's version. Safe to run on every boot.

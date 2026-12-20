@@ -14,6 +14,7 @@ const MIB: f64 = 1_048_576.0;
 
 /// The pgrp, the CPU ticks (own and of reaped children) and the resident
 /// pages of one `/proc/<pid>/stat` line.
+#[must_use]
 pub fn parse_stat(stat: &str) -> Option<(i32, u64, u64)> {
     // The command name can hold spaces and parentheses; the fields after it
     // start at the last `)`.
@@ -29,6 +30,7 @@ pub fn parse_stat(stat: &str) -> Option<(i32, u64, u64)> {
 }
 
 /// The summed CPU ticks and resident pages of every process in `pgid`.
+#[must_use]
 pub fn group_usage(proc_root: &Path, pgid: i32) -> (u64, u64) {
     let Ok(entries) = std::fs::read_dir(proc_root) else {
         return (0, 0);
@@ -47,6 +49,7 @@ pub fn group_usage(proc_root: &Path, pgid: i32) -> (u64, u64) {
 }
 
 /// The bytes allocated to the files under `dir`, symlinks not followed.
+#[must_use]
 pub fn disk_bytes(dir: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return 0;
@@ -55,9 +58,9 @@ pub fn disk_bytes(dir: &Path) -> u64 {
     if !meta.is_dir() {
         return own;
     }
-    let children = std::fs::read_dir(dir)
-        .map(|entries| entries.flatten().map(|e| disk_bytes(&e.path())).sum())
-        .unwrap_or(0);
+    let children = std::fs::read_dir(dir).map_or(0, |entries| {
+        entries.flatten().map(|e| disk_bytes(&e.path())).sum()
+    });
     own + children
 }
 

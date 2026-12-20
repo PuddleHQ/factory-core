@@ -28,6 +28,7 @@ fn armed_point() -> Option<&'static str> {
         .as_deref()
 }
 
+#[must_use]
 pub fn armed(point: &str) -> bool {
     debug_assert!(POINTS.contains(&point), "unknown kill point {point}");
     armed_point() == Some(point)

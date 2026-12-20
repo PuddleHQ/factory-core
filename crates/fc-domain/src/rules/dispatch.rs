@@ -2,10 +2,13 @@
 
 use super::Batch;
 use crate::event::EventBody;
-use crate::ids::*;
+use crate::ids::{AttemptRef, JobId};
 use crate::knobs;
-use crate::model::*;
-use crate::payload::*;
+use crate::model::{AttemptReason, Cause, JobState, StopScope, TaskState, TransitionCause};
+use crate::payload::{
+    AttemptCreated, JobAssignPending, JobCreated, ReservationCharged, TaskStateChanged,
+    TaskUnstickCancelled, TokenMintOrdered,
+};
 use crate::placement::{Placement, launch_queue, place};
 use crate::state::{AttemptState, Job, Refused, State, Task};
 
@@ -51,31 +54,30 @@ fn dispatch(state: &State, task: &Task, placement: Placement, unstick: bool) -> 
         .and_then(|id| state.jobs.get(&id))
         .filter(|job| job.state == JobState::Active && !unstick);
     let mut out = Vec::new();
-    let (at, reason) = match active {
-        Some(job) => (
+    let (at, reason) = if let Some(job) = active {
+        (
             AttemptRef {
                 job_id: job.job_id,
                 attempt: job.attempts.len() as u32 + 1,
             },
             relaunch_reason(job),
-        ),
-        None => {
-            let job_id = JobId(state.last_seq + 1);
-            out.push(EventBody::JobCreated(JobCreated {
-                job_id,
-                kind: task.kind,
-                tier: task.kind.tier(),
-                task_id: task.task_id,
-                limits: knobs::WORKER_LIMITS,
-                schema: knobs::WORKER_SCHEMA.to_owned(),
-            }));
-            let reason = if unstick {
-                AttemptReason::Unstick
-            } else {
-                AttemptReason::First
-            };
-            (AttemptRef { job_id, attempt: 1 }, reason)
-        }
+        )
+    } else {
+        let job_id = JobId(state.last_seq + 1);
+        out.push(EventBody::JobCreated(JobCreated {
+            job_id,
+            kind: task.kind,
+            tier: task.kind.tier(),
+            task_id: task.task_id,
+            limits: knobs::WORKER_LIMITS,
+            schema: knobs::WORKER_SCHEMA.to_owned(),
+        }));
+        let reason = if unstick {
+            AttemptReason::Unstick
+        } else {
+            AttemptReason::First
+        };
+        (AttemptRef { job_id, attempt: 1 }, reason)
     };
     out.push(EventBody::AttemptCreated(AttemptCreated {
         at,

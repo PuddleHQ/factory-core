@@ -12,7 +12,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Boot the core and serve HostLink and Operator over TLS.
+    /// Boot the core and serve `HostLink` and Operator over TLS.
     Run {
         #[arg(long, env = "FC_CONFIG")]
         config: PathBuf,

@@ -5,7 +5,7 @@
 
 use super::Batch;
 use crate::event::EventBody;
-use crate::model::*;
+use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
 use crate::placement::{could_ever_fit, is_eligible};
 use crate::state::State;
 

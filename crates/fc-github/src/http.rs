@@ -7,7 +7,11 @@
 //! REST reads are conditional (`If-None-Match`): a 304 answers from the
 //! cache and costs no budget.
 
-use crate::*;
+use crate::{
+    AppliedSettings, BranchRunObserved, Credentials, Digest, GitHub, GitHubError, MintedToken,
+    NewPr, PrHandle, PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome,
+    Secret, Span, Timestamp, is_factory_branch,
+};
 use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
@@ -25,7 +29,7 @@ struct Budget {
     until: Option<Timestamp>,
     /// Rate-limit answers in a row without a reset signal.
     backoffs: u32,
-    /// URL to (ETag, body) of its last 200.
+    /// URL to (`ETag`, body) of its last 200.
     etags: HashMap<String, (HeaderValue, Value)>,
 }
 
@@ -73,18 +77,18 @@ pub fn install_crypto_provider() {
 
 impl HttpGitHub {
     /// A client for `https://api.github.com`.
-    pub fn new(credentials: Credentials) -> Result<HttpGitHub> {
-        HttpGitHub::with_base(credentials, "https://api.github.com")
+    pub fn new(credentials: Credentials) -> Result<Self> {
+        Self::with_base(credentials, "https://api.github.com")
     }
 
     /// A client for another API root, such as a test server.
-    pub fn with_base(credentials: Credentials, api: &str) -> Result<HttpGitHub> {
+    pub fn with_base(credentials: Credentials, api: &str) -> Result<Self> {
         install_crypto_provider();
         let client = reqwest::Client::builder()
             .user_agent("factory-core")
             .build()
             .map_err(|e| GitHubError::Transport(e.to_string()))?;
-        Ok(HttpGitHub {
+        Ok(Self {
             client,
             api: api.trim_end_matches('/').to_owned(),
             credentials,
@@ -105,7 +109,7 @@ impl HttpGitHub {
     fn budget(&self) -> std::sync::MutexGuard<'_, Budget> {
         self.budget
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// One HTTP call with the budget rules. A GET is conditional when the

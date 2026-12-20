@@ -1,7 +1,7 @@
 //! The landing record's state, computed from the latest recorded GitHub
 //! observation plus the core's own arm and pre-check events (flow 6 §1, §10).
 
-use crate::model::*;
+use crate::model::{Check, Conclusion, LandingState, Mergeable, PrState, PrecheckRule, TaskState};
 use crate::payload::PrObserved;
 use crate::state::{LandingRecord, Repo, State, Task};
 

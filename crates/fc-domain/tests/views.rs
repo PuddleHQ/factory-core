@@ -22,7 +22,7 @@ fn a_repo_owes_its_settings_until_they_are_read_back() {
 #[test]
 fn assign_goes_out_once_the_token_is_minted_and_closes_on_accept() {
     let mut sim = Sim::ready();
-    let at = common::at(13, 1);
+    let at = at(13, 1);
 
     sim.input(add_task(1, Priority::P2));
     let after_dispatch = sim.state.outbox();

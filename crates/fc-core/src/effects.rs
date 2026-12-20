@@ -81,7 +81,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
             .unwrap_or_else(|| Instant::now() + MAX_RETRY);
         tokio::select! {
             changed = watch.changed() => if changed.is_err() { return },
-            _ = tokio::time::sleep_until(wake) => {}
+            () = tokio::time::sleep_until(wake) => {}
         }
         retry.retain(|id, _| state.outbox().iter().any(|i| format!("{i:?}") == *id));
     }
