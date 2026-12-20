@@ -1,9 +1,10 @@
-//! J101: only the newest attempt of a task's current job is current.
+//! Which attempt is current (J101), when its start deadline runs, and when
+//! an arm is owed.
 
 mod common;
 use common::*;
 use fc_domain::model::*;
-use fc_domain::payload::TaskUnstuck;
+use fc_domain::payload::{LanderArm, StopSet, TaskUnstuck};
 use fc_domain::*;
 
 #[test]
@@ -64,4 +65,43 @@ fn a_start_deadline_needs_an_online_host_with_a_session_of_this_boot() {
         HostState::Suspect
     );
     assert_eq!(deadline(&suspect), None);
+}
+
+fn arms(sim: &Sim) -> Vec<Intent> {
+    sim.state
+        .outbox()
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::Arm { .. }))
+        .collect()
+}
+
+#[test]
+fn an_arm_is_owed_from_its_request_until_its_read_back() {
+    let (mut sim, at) = Sim::running();
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::mins(1),
+        reason: "hold".into(),
+    }));
+    sim.input(green(HEAD));
+    let held = arms(&sim);
+
+    sim.wait(Span::mins(1));
+    let requested = arms(&sim);
+    sim.input(EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    }));
+
+    assert_eq!(held, vec![]);
+    assert_eq!(
+        requested,
+        vec![Intent::Arm {
+            pr: pr(7),
+            head_sha: HEAD.into()
+        }]
+    );
+    assert_eq!(arms(&sim), vec![]);
 }
