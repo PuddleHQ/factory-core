@@ -117,3 +117,33 @@ fn an_input_that_is_no_operator_command_is_admitted() {
 
     assert_eq!(verdict(&sim, &heartbeat("h1")), "admitted");
 }
+
+#[test]
+fn an_unstick_needs_a_known_task_with_no_unstick_waiting() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let unstick = |n| {
+        EventBody::TaskUnstuck(TaskUnstuck {
+            task_id: TaskId(n),
+            reason: "red PR".into(),
+        })
+    };
+    if let Some(task) = sim.state.tasks.get_mut(&TaskId(1)) {
+        task.unstick = Some("red PR".into());
+    }
+
+    assert_eq!(verdict(&sim, &unstick(9)), "T-9 is not a task");
+    assert_eq!(
+        verdict(&sim, &unstick(1)),
+        "T-1 already has an unstick waiting for a host"
+    );
+}
+
+#[test]
+fn a_refusal_displays_as_its_reason() {
+    let sim = Sim::ready();
+
+    let refused = sim.state.admit(&enrol_host("h1")).unwrap_err();
+
+    assert_eq!(refused.to_string(), "host h1 is already enrolled");
+}
