@@ -1,0 +1,354 @@
+//! The event store: one append-only `events` table in Postgres and the folded
+//! state as a projection row, written in the same transaction (D-f1, J85).
+//!
+//! The core is the only writer. [`Store::submit`] is the writer's whole pass:
+//! it records a tick and the input, the decisions `fc_domain::step` makes for
+//! each, and the new projection, and commits them together or not at all.
+
+mod schema;
+
+use fc_domain::payload::{TickClock, TickTrigger};
+use fc_domain::state::STATE_VERSION;
+use fc_domain::{Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, step};
+use tokio_postgres::{Client, GenericClient, NoTls, Row, Transaction};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("postgres: {0}")]
+    Postgres(#[from] tokio_postgres::Error),
+    #[error("stored event {seq} does not decode: {source}")]
+    Decode { seq: u64, source: DecodeError },
+    #[error("stored event {seq} has actor {actor:?}, which is not an actor")]
+    Actor { seq: u64, actor: String },
+    #[error("the state does not serialise: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(
+        "the log ends at {log_seq} and the state expects {state_seq}: \
+         the state is not the fold of this log, or another writer appended"
+    )]
+    OutOfStep { log_seq: u64, state_seq: u64 },
+    #[error("{0} is a decision: only an input is submitted, and decisions follow from it")]
+    NotAnInput(&'static str),
+}
+
+/// An event to record: everything but its sequence number and time, which
+/// the store assigns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEvent {
+    pub actor: Actor,
+    /// A client key for a command, `(host_id, boot_id, seq)` for a daemon
+    /// message. A second event with the same key is not recorded.
+    pub idem_key: Option<String>,
+    pub body: EventBody,
+}
+
+impl NewEvent {
+    pub fn new(actor: Actor, body: EventBody) -> NewEvent {
+        NewEvent {
+            actor,
+            idem_key: None,
+            body,
+        }
+    }
+
+    pub fn with_key(mut self, key: impl Into<String>) -> NewEvent {
+        self.idem_key = Some(key.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Appended {
+    /// The events recorded, in log order: the input, then its decisions.
+    /// From [`Store::submit`], the tick and its decisions come first.
+    New(Vec<Event>),
+    /// The idempotency key was recorded before: nothing was appended. Holds
+    /// the first result, the input of that key and the decisions it caused.
+    Duplicate(Vec<Event>),
+}
+
+impl Appended {
+    pub fn events(&self) -> &[Event] {
+        match self {
+            Appended::New(events) | Appended::Duplicate(events) => events,
+        }
+    }
+}
+
+const COLUMNS: &str = "seq, type, version, payload, actor, idempotency_key, \
+                       (extract(epoch from recorded_at) * 1000)::bigint";
+
+fn projection_name() -> String {
+    format!("state@{STATE_VERSION}")
+}
+
+fn decode(row: &Row) -> Result<Event, StoreError> {
+    let seq = row.get::<_, i64>(0) as u64;
+    let envelope = Envelope {
+        event_type: row.get(1),
+        version: row.get::<_, i32>(2) as u32,
+        payload: row.get(3),
+    };
+    let actor: String = row.get(4);
+    Ok(Event {
+        seq,
+        recorded_at: Timestamp(row.get(6)),
+        actor: actor
+            .parse()
+            .map_err(|_| StoreError::Actor { seq, actor })?,
+        idem_key: row.get(5),
+        body: EventBody::from_envelope(envelope)
+            .map_err(|source| StoreError::Decode { seq, source })?,
+    })
+}
+
+/// The event recorded under `key` with the decisions that followed it.
+async fn first_result(
+    db: &impl GenericClient,
+    key: &str,
+) -> Result<Option<Vec<Event>>, StoreError> {
+    let sql = format!(
+        "select {COLUMNS} from events
+         where seq >= (select seq from events where idempotency_key = $1)
+         order by seq limit 1024"
+    );
+    let mut events = Vec::new();
+    for row in db.query(&sql, &[&key]).await? {
+        let event = decode(&row)?;
+        if !events.is_empty() && event.body.kind() == Kind::Input {
+            break;
+        }
+        events.push(event);
+    }
+    Ok((!events.is_empty()).then_some(events))
+}
+
+/// Appends one input and the decisions made for it, and writes `after`, the
+/// state with all of them folded in, as the projection. Everything happens
+/// in `tx`: the caller commits.
+///
+/// Sequence numbers are `max + 1` under a table lock, so they are gap-free.
+/// An input whose idempotency key is already recorded appends nothing and
+/// returns the first result.
+pub async fn append(
+    tx: &Transaction<'_>,
+    recorded_at: Timestamp,
+    input: &NewEvent,
+    decisions: &[EventBody],
+    after: &State,
+) -> Result<Appended, StoreError> {
+    if input.body.kind() == Kind::Decision {
+        return Err(StoreError::NotAnInput(input.body.type_name()));
+    }
+    tx.batch_execute("lock table events in exclusive mode")
+        .await?;
+    if let Some(key) = &input.idem_key
+        && let Some(first) = first_result(tx, key).await?
+    {
+        return Ok(Appended::Duplicate(first));
+    }
+    let log_seq = tx
+        .query_one("select coalesce(max(seq), 0) from events", &[])
+        .await?;
+    let log_seq = log_seq.get::<_, i64>(0) as u64;
+    let appended = 1 + decisions.len() as u64;
+    if after.last_seq != log_seq + appended {
+        let state_seq = after.last_seq.saturating_sub(appended);
+        return Err(StoreError::OutOfStep { log_seq, state_seq });
+    }
+
+    let insert = tx
+        .prepare(
+            "insert into events (seq, type, version, payload, actor, idempotency_key, recorded_at)
+             values ($1, $2, $3, $4, $5, $6,
+                     timestamptz 'epoch' + $7::bigint * interval '1 millisecond')",
+        )
+        .await?;
+    let mut events = Vec::with_capacity(appended as usize);
+    for (offset, body) in std::iter::once(&input.body).chain(decisions).enumerate() {
+        // The input keeps its author and key; the decisions are the core's.
+        let (actor, idem_key) = match offset {
+            0 => (input.actor.clone(), input.idem_key.clone()),
+            _ => (Actor::Core, None),
+        };
+        let event = Event {
+            seq: log_seq + 1 + offset as u64,
+            recorded_at,
+            actor,
+            idem_key,
+            body: body.clone(),
+        };
+        let envelope = body.to_envelope();
+        tx.execute(
+            &insert,
+            &[
+                &(event.seq as i64),
+                &envelope.event_type,
+                &(envelope.version as i32),
+                &envelope.payload,
+                &event.actor.to_string(),
+                &event.idem_key,
+                &recorded_at.0,
+            ],
+        )
+        .await?;
+        events.push(event);
+    }
+
+    tx.execute(
+        "insert into projection (name, seq, data) values ($1, $2, $3)
+         on conflict (name) do update set seq = excluded.seq, data = excluded.data",
+        &[
+            &projection_name(),
+            &(after.last_seq as i64),
+            &serde_json::to_value(after)?,
+        ],
+    )
+    .await?;
+    Ok(Appended::New(events))
+}
+
+pub struct Store {
+    client: Client,
+}
+
+impl Store {
+    /// Wraps a connection the caller made, with whatever TLS it needs.
+    pub fn new(client: Client) -> Store {
+        Store { client }
+    }
+
+    /// Connects without TLS: for a local or embedded server.
+    pub async fn connect(url: &str) -> Result<Store, StoreError> {
+        let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
+        // The connection ends when the client is dropped; an error surfaces
+        // on the client's next query.
+        tokio::spawn(connection);
+        Ok(Store::new(client))
+    }
+
+    /// Brings the schema to this code's version. Safe to run on every boot.
+    pub async fn migrate(&mut self) -> Result<(), StoreError> {
+        schema::migrate(&mut self.client).await
+    }
+
+    /// Every event, in log order.
+    pub async fn load_events(&self) -> Result<Vec<Event>, StoreError> {
+        let sql = format!("select {COLUMNS} from events order by seq");
+        self.client
+            .query(&sql, &[])
+            .await?
+            .iter()
+            .map(decode)
+            .collect()
+    }
+
+    /// The stored projection of this code's state version, with the sequence
+    /// number it stands at. `None` when there is none, or it does not decode.
+    pub async fn load_projection(&self) -> Result<Option<(u64, State)>, StoreError> {
+        let row = self
+            .client
+            .query_opt(
+                "select seq, data from projection where name = $1",
+                &[&projection_name()],
+            )
+            .await?;
+        Ok(row.and_then(|row| {
+            let state = serde_json::from_value(row.get(1)).ok()?;
+            Some((row.get::<_, i64>(0) as u64, state))
+        }))
+    }
+
+    /// The state rebuilt by folding every event.
+    pub async fn rebuild(&self) -> Result<State, StoreError> {
+        Ok(fc_domain::replay::fold(&self.load_events().await?))
+    }
+
+    /// The state to start from: the projection when it stands at the end of
+    /// the log, else a rebuild from the events (J88 step 1).
+    pub async fn load_state(&self) -> Result<State, StoreError> {
+        let log_seq = self
+            .client
+            .query_one("select coalesce(max(seq), 0) from events", &[])
+            .await?;
+        let log_seq = log_seq.get::<_, i64>(0) as u64;
+        match self.load_projection().await? {
+            Some((seq, state)) if seq == log_seq => Ok(state),
+            _ => self.rebuild().await,
+        }
+    }
+
+    /// The writer's pass for one input, in one transaction: a `tick.clock`
+    /// at `now` with its decisions, then the input with its decisions, then
+    /// the projection. `state` moves forward only when the transaction
+    /// commits. `core.booted` carries its own time, so no tick precedes it.
+    ///
+    /// A duplicate idempotency key records nothing, not even the tick, and
+    /// leaves `state` as it was.
+    pub async fn submit(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+        input: NewEvent,
+    ) -> Result<Appended, StoreError> {
+        let tx = self.client.transaction().await?;
+        tx.batch_execute("lock table events in exclusive mode")
+            .await?;
+        if let Some(key) = &input.idem_key
+            && let Some(first) = first_result(&tx, key).await?
+        {
+            return Ok(Appended::Duplicate(first));
+        }
+        let mut next = state.clone();
+        let mut events = Vec::new();
+        if !matches!(
+            input.body,
+            EventBody::CoreBooted(_) | EventBody::TickClock(_)
+        ) {
+            let tick = NewEvent::new(
+                Actor::Core,
+                EventBody::TickClock(TickClock {
+                    tick_no: next.tick_no + 1,
+                    now,
+                    trigger: TickTrigger::Input,
+                }),
+            );
+            events.extend(pass(&tx, now, &mut next, &tick).await?);
+        }
+        events.extend(pass(&tx, now, &mut next, &input).await?);
+        tx.commit().await?;
+        *state = next;
+        Ok(Appended::New(events))
+    }
+
+    /// The periodic tick: a `tick.clock` at `now` and what the rules decide
+    /// at that time.
+    pub async fn tick(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+    ) -> Result<Vec<Event>, StoreError> {
+        let tick = EventBody::TickClock(TickClock {
+            tick_no: state.tick_no + 1,
+            now,
+            trigger: TickTrigger::Periodic,
+        });
+        let appended = self
+            .submit(state, now, NewEvent::new(Actor::Core, tick))
+            .await?;
+        Ok(appended.events().to_vec())
+    }
+}
+
+/// One pass inside the writer's transaction: fold, decide, append.
+async fn pass(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    state: &mut State,
+    input: &NewEvent,
+) -> Result<Vec<Event>, StoreError> {
+    let decisions = step(state, &input.body);
+    match append(tx, now, input, &decisions, state).await? {
+        Appended::New(events) | Appended::Duplicate(events) => Ok(events),
+    }
+}

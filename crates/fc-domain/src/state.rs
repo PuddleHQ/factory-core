@@ -10,6 +10,11 @@ use crate::result::WorkerResult;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The version of the folded state's shape. A stored projection of another
+/// version is rebuilt from the events (J88 step 1). Bump it with any change
+/// to `State` or to what `apply` does.
+pub const STATE_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     /// The sequence number of the last event applied.

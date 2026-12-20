@@ -1,0 +1,4 @@
+# The PostgreSQL release that fc-testkit bundles (J104). An exact version is
+# downloaded once and cached; it matches the major version of the server.
+[env]
+POSTGRESQL_VERSION = "=19.0.0"
