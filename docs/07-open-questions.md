@@ -785,3 +785,13 @@ opened"). Applied with labels:
 - **J101:** `task.current_job` points at the task's newest job, so "the
   task's current attempt" in flow 1's `dead` rule (J99) and in flow 5 means
   that job's current attempt.
+- **The `claude -p` adapter, corrected by the setup checks** (verified
+  2026-12-20, `STATUS.md` "`claude -p` setup checks" and "findings checked";
+  flow 5 §4.1, §8.2): the resolved binary is exec'd;
+  `--setting-sources project,local` keeps the user's hooks, plugins and
+  skills out; stdin lines carry `parent_tool_use_id: null`, and stdin is
+  closed after the wanted `result`; a missing `structured_output` is no
+  valid result whatever the subtype; usage is counted once per `message.id`.
+  **F5-J18 revised:** `--tools` sets the built-in tool set, `--allowedTools`
+  only pre-approves, unwanted MCP tools are denied by pattern, and read-only
+  `Bash` always runs, so a tool profile is no read boundary.

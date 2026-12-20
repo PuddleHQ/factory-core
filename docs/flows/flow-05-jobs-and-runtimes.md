@@ -663,35 +663,83 @@ user's config (confirmed 2026-12-13; [D-rt](../decisions/D-rt-agent-runtime.md))
 ### 4.1 `claude -p` [S]
 
 Flags (verified, round 10 research, Claude Code docs: headless, cli-reference;
-the profile values are **judgment**, F5-J18):
+corrected by the setup checks of 2026-12-20, `STATUS.md` "`claude -p` setup
+checks" and "findings checked"; the profile values are **judgment**, F5-J18):
 
 ```sh
-claude -p \
+"$CLAUDE_BIN" -p \
   --input-format stream-json \          # prompt and directives on stdin (§8.2)
   --output-format stream-json --verbose \
   --model "$MODEL" \                    # from the user's tier map
   --json-schema "$RESULT_SCHEMA_JSON" \ # typed result in structured_output
   --max-turns "$TURN_CEILING" \         # 150, the hard ceiling (§8)
+  --setting-sources project,local \     # no user hooks, plugins or skills
   --mcp-config "$ATTEMPT_DIR/mcp.json" --strict-mcp-config \
-  --permission-mode dontAsk \           # anything not allowed is denied
-  --allowedTools "$PROFILE_ALLOW" \
-  --disallowedTools "$PROFILE_DENY"
+  --permission-mode dontAsk \           # anything not pre-approved is denied
+  --tools "$PROFILE_TOOLS" \            # the built-in tools that exist at all
+  --allowedTools "$PROFILE_ALLOW" \     # pre-approval only
+  --disallowedTools "$PROFILE_DENY"     # deny patterns, MCP tools included
 # cwd = the attempt's worktree; the process is a new process group (setsid)
 ```
+
+- **The binary.** `$CLAUDE_BIN` is the resolved path of the `claude` binary,
+  not a version-manager shim such as mise's (verified, setup checks
+  2026-12-20). The daemon resolves it once at start, so the version it reports
+  at register (F5-J7) is the version that runs (**judgment**, F5-J18).
+- **Settings.** Without `--setting-sources`, the user's hooks, plugins and
+  skills load into a `-p` run (verified, fixtures and docs, 2026-12-20).
+  `--setting-sources project,local` leaves them out and keeps the
+  subscription login. `--bare` would leave them out too, but it refuses the
+  subscription login and needs an API key (verified, docs, 2026-12-20). The
+  target repo's own project settings still apply.
+- **Stdin.** Each message the daemon writes is one stream-json line,
+  `{"type":"user","message":{"role":"user","content":"…"},"parent_tool_use_id":null}`
+  (verified, docs, 2026-12-20: the SDK user message carries
+  `parent_tool_use_id`). The first line is the rendered prompt; later lines
+  are directives (§8.2). **The daemon closes stdin once the wanted `result`
+  event arrives.** With stdin open the process never exits after `result`,
+  and a line written after it starts a new turn (verified, fixtures `fx3`,
+  `fx3b`, and docs, 2026-12-20).
 
 - **`--max-budget-usd` is not set.** Its cost is a client estimate and the
   subscription is not billed per dollar; the core budgets on turns and tokens
   (§8) (**judgment**, F5-J18).
-- **Tool profiles, per kind, in code** (**judgment**, F5-J18). `worker`/`fixer`:
-  `Read Edit Write Glob Grep Bash mcp__factory__brief_update`; denied:
+- **How the flags restrict tools** (verified, docs, 2026-12-20). `--tools`
+  sets which built-in tools exist in the run (`""` disables all of them).
+  `--allowedTools` only pre-approves tools and patterns; it removes nothing.
+  Under `dontAsk`, a call that is not pre-approved is denied. MCP tools are
+  not in the `--tools` set: an MCP tool a kind must not use is denied by a
+  `--disallowedTools` pattern (`mcp__<server>__<tool>`, or `mcp__<server>`
+  for a whole server). A blanket `mcp__*` would also deny
+  `mcp__factory__brief_update`, because a deny rule takes precedence over an
+  allow rule (**judgment**, F5-J18: re-checked with the tool set). Read-only `Bash`
+  commands (`ls`, `cat`, `echo` and the like) run without approval even under
+  `dontAsk` (documented). The 2026-12-20 fixtures do not settle the tool set,
+  because they ran inside a Claude Code session and their flags were not
+  recorded; the skeleton re-checks it from a clean shell.
+- **Tool profiles, per kind, in code** (**judgment**, F5-J18, revised
+  2026-12-20). `worker`/`fixer`: `--tools "Read Edit Write Glob Grep Bash"`;
+  pre-approved: those tools and `mcp__factory__brief_update`; denied:
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
-  `curl *`. `investigator`/`exit-check`/`judge`: read-only tools, `Bash` for the
-  repo's test and inspection commands, `brief_update`. There is no `gh` in any
-  profile: the core is the only GitHub client (flow 6). The fixer's failing run
-  log is fetched by the core and put in the rendered prompt.
+  `curl *`. `investigator`/`exit-check`/`judge`: `--tools "Read Glob Grep
+  Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
+  commands, and `brief_update`. **Consequence of the read-only `Bash`
+  auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
+  of the allow list, so no profile is a read boundary. A job can read
+  whatever the daemon's user can read; the boundary is the host account and
+  the absence of secrets in the worktree and the agent's environment (F5-J11).
+  A kind that must run no shell at all leaves `Bash` out of `--tools`. There
+  is no `gh` in any profile: the core is the only GitHub client (flow 6). The
+  fixer's failing run log is fetched by the core and put in the rendered
+  prompt.
 - **The typed result comes from the stream's final `result` event,
   `structured_output`** (verified, round 10). With `--json-schema`, `claude -p`
   retries schema mismatches inside the run on its own (confirmed, G7).
+  **A `result` without `structured_output` is no valid result, whatever its
+  `subtype`, `is_error` or exit code** (verified 2026-12-20: after failed
+  schema attempts the fixture `fx2` ended `subtype: success`, `is_error:
+  false`, exit 0, with no `structured_output`; the docs name the subtype
+  `error_max_structured_output_retries`). Both shapes go to §7.4.
   As in [§1.13](../05-glossary.md#113-dispatch), the result channel of
   `claude -p` is `structured_output` (round 10, G7), and `submit_result` is left
   out of its MCP config so that there is one result source per run.
@@ -699,7 +747,12 @@ claude -p \
 - **Turns and tokens** come from the stream: each assistant message is a
   `Turn` with its usage; the `result` event's `num_turns` and `usage` are the
   totals, and `total_cost_usd` is recorded as an estimate only (verified, round
-  10). The adapter normalises; the core counts (§8).
+  10). One message's `usage` repeats on every stream event of its
+  `message.id`, so the adapter counts each id once, and an event's
+  `output_tokens` is an early snapshot; the input and cache fields are exact,
+  so context tokens (F5-J26) come from the stream, and output totals come from
+  `result` (verified, fixtures, 2026-12-20). The adapter normalises; the core
+  counts (§8).
 - **SIGTERM** exits 143 (verified, round 10); the daemon maps a kill it ordered
   to the `reason` it was given, never to the exit code.
 - **Usage-limit detection** (G33): the exit code of a usage stop is
@@ -1139,8 +1192,10 @@ the directive on the token budget alone (confirmed fallback).
 Delivery has two channels, both used (**judgment**, F5-J27):
 
 1. **Input channel:** for `claude -p`, a user message written to stdin
-   (`--input-format stream-json`); for OpenCode [v1], `Interrupt` then a session
-   prompt. The daemon reports `directive_delivered`.
+   (`--input-format stream-json`, the line shape of §4.1); the run reads it
+   once the running tool calls finish (verified, fixture `fx3`, 2026-12-20).
+   For OpenCode [v1], `Interrupt` then a session prompt. The daemon reports
+   `directive_delivered`.
 2. **Piggyback:** every `BriefUpdateReply` carries the pending directives, so
    the next `brief_update` call delivers it even if channel 1 does not.
 
@@ -1150,10 +1205,10 @@ checkpoint` dies `budget-exceeded` and counts (flow 1 §3). Past TURN_CEILING or
 the token budget, the lander finishes the landing; no job is resumed (flow 1
 §5).
 
-**Skeleton verification item (not a design question):** that `claude -p` with
-`--input-format stream-json` accepts a user message mid-run and processes it
-after the current turn. If it does not, channel 2 alone carries the directive
-and the ceiling backstops hold.
+**Skeleton verification item, done** (verified 2026-12-20, setup checklist
+item 8): `claude -p` with `--input-format stream-json` accepts a user message
+mid-run and applies it at the next tool-result boundary of the same run.
+Channel 2 stays as the second channel.
 
 ## 9. Event catalogue
 
@@ -1339,7 +1394,11 @@ Reversible defaults, for the register in
 - **F5-J17** — `claude -p` results come from `structured_output`, with
   `submit_result` left out of its MCP config; local validation in the daemon;
   `brief_update` answers `accepted, pending` while the stream is down.
-- **F5-J18** — `claude -p` tool profiles; no `--max-budget-usd`.
+- **F5-J18** — `claude -p` tool profiles, **revised 2026-12-20** after the
+  setup checks: `--tools` sets the built-in set, `--allowedTools` only
+  pre-approves, unwanted MCP tools are denied by pattern, and read-only `Bash`
+  always runs, so a profile is no read boundary; the resolved binary is
+  exec'd; no `--max-budget-usd`.
 - **F5-J19** — usage limits recognised only from captured fixture shapes.
 - **F5-J20** — OpenCode adapter details (endpoint pinning, first valid
   `submit_result` wins, steps cap = TURN_CEILING, permissions).
