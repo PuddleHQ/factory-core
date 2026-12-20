@@ -3,6 +3,7 @@
 
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "test support: a panic is how a test fails"
 )]
 
@@ -64,10 +65,13 @@ async fn start() -> Server {
         .setup()
         .await
         .expect("the bundled Postgres installs");
-    postgres
-        .start()
-        .await
-        .expect("the embedded Postgres starts");
+    if let Err(error) = postgres.start().await {
+        // The watchdog removes the data directory once this process is gone,
+        // and the server's reason for not starting is in a file there.
+        let log = std::fs::read_to_string(postgres.settings().data_dir.join("start.log"))
+            .unwrap_or_else(|e| format!("(no start.log: {e})"));
+        panic!("the embedded Postgres starts: {error}\nits log:\n{log}");
+    }
     Server { postgres }
 }
 
