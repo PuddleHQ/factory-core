@@ -108,8 +108,13 @@ pub async fn run(ctx: Arc<Ctx>, pool: String) {
     let interval = Duration::from_secs(p.cfg.interval_s.max(1));
     let mut restarts: u32 = 0;
     let mut misses = 0;
-    p.restart().await;
+    let mut started = p.restart().await;
     loop {
+        if let Err(why) = &started {
+            report(&ctx, &pool, State::Down, why);
+            (restarts, started) = p.restart_after_backoff(&ctx, &pool, restarts).await;
+            continue;
+        }
         tokio::time::sleep(interval).await;
         if !p.alive().await {
             report(
@@ -118,7 +123,7 @@ pub async fn run(ctx: Arc<Ctx>, pool: String) {
                 State::Down,
                 "the tmux session or claude is gone",
             );
-            restarts = p.restart_after_backoff(&ctx, &pool, restarts).await;
+            (restarts, started) = p.restart_after_backoff(&ctx, &pool, restarts).await;
             misses = 0;
             continue;
         }
@@ -144,12 +149,20 @@ pub async fn run(ctx: Arc<Ctx>, pool: String) {
                         State::Down,
                         "two prompts in a row brought no refresh",
                     );
-                    restarts = p.restart_after_backoff(&ctx, &pool, restarts).await;
+                    (restarts, started) = p.restart_after_backoff(&ctx, &pool, restarts).await;
                     misses = 0;
                 }
             }
         }
     }
+}
+
+/// The question of a trust dialog on `pane`, as `Trust this folder? <path>`,
+/// if one is shown.
+fn trust_question(pane: &str) -> Option<String> {
+    let mut lines = pane.lines().map(str::trim).filter(|l| !l.is_empty());
+    let title = lines.find(|l| l.starts_with("Trust this "))?;
+    Some(format!("{title} {}", lines.next().unwrap_or_default()))
 }
 
 fn report(ctx: &Ctx, pool: &str, state: State, detail: &str) {
@@ -210,9 +223,11 @@ impl Probe {
             .await;
     }
 
-    /// Kills what is left and starts a new session; accepts the folder-trust
-    /// dialog a fresh probe directory shows once.
-    async fn restart(&self) {
+    /// Kills what is left and starts a new session, and accepts the trust
+    /// dialog a fresh probe directory shows once. `claude` asks about the
+    /// whole repository when the directory is inside one; the probe does
+    /// not grant that, and the session ends with the reason as the error.
+    async fn restart(&self) -> Result<(), String> {
         self.tmux(&["kill-session", "-t", &self.cfg.tmux_session])
             .await;
         let dir = self.dir.display().to_string();
@@ -230,39 +245,57 @@ impl Probe {
         ];
         args.extend(self.command.iter().map(String::as_str));
         self.tmux(&args).await;
-        // A fresh probe directory first shows the folder-trust dialog, with
-        // "No, exit" selected; it is the first screen claude paints.
+        // The dialog is the first screen claude paints, with "No, exit"
+        // selected.
         for _ in 0..30 {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let pane = self
                 .tmux(&["capture-pane", "-p", "-t", &self.cfg.tmux_session])
                 .await
                 .unwrap_or_default();
-            if pane.contains("Trust this folder") {
-                self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "Down"])
-                    .await;
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "Enter"])
-                    .await;
-                break;
-            }
-            if !pane.trim().is_empty() {
-                break;
+            match trust_question(&pane) {
+                Some(question) if question.starts_with("Trust this folder?") => {
+                    self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "Down"])
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "Enter"])
+                        .await;
+                    break;
+                }
+                Some(question) => {
+                    self.tmux(&["kill-session", "-t", &self.cfg.tmux_session])
+                        .await;
+                    return Err(format!(
+                        "claude asks \"{question}\" and the probe trusts only its own folder: \
+                         put state_dir outside a git repository"
+                    ));
+                }
+                None if !pane.trim().is_empty() => break,
+                None => {}
             }
         }
+        Ok(())
     }
 
-    /// Restarts with backoff 1, 2, 4 … units, capped (J97).
-    async fn restart_after_backoff(&self, ctx: &Ctx, pool: &str, restarts: u32) -> u32 {
+    /// Restarts with backoff 1, 2, 4 … units, capped (J97), and reports the
+    /// new session when it is up.
+    async fn restart_after_backoff(
+        &self,
+        ctx: &Ctx,
+        pool: &str,
+        restarts: u32,
+    ) -> (u32, Result<(), String>) {
         let wait = (self
             .cfg
             .restart_unit_s
             .saturating_mul(1 << restarts.min(20)))
         .min(self.cfg.restart_max_s);
         tokio::time::sleep(Duration::from_secs(wait)).await;
-        self.restart().await;
-        report(ctx, pool, State::Restarted, &format!("after {wait} s"));
-        restarts + 1
+        let started = self.restart().await;
+        if started.is_ok() {
+            report(ctx, pool, State::Restarted, &format!("after {wait} s"));
+        }
+        (restarts + 1, started)
     }
 
     fn read(&self) -> Option<Reading> {

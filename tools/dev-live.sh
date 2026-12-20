@@ -13,6 +13,9 @@
 #
 # Edit .local/live/core.toml and daemon.toml after they are written; they are
 # not overwritten. The daemon's host token goes in .local/live/host.token.
+# The daemon's state directory is outside the repo: inside it, the usage
+# probe's `claude` would ask to trust the whole repository, and the probe
+# trusts only its own folder.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,6 +23,7 @@ live=$root/.local/live
 bin=$root/target/debug
 port=${FC_PORT:-7443}
 pg_port=${FC_PG_PORT:-54329}
+daemon_state=${XDG_STATE_HOME:-$HOME/.local/state}/factory-core-live/daemon
 
 # Both services start with the environment a service manager would give
 # them, so nothing of the calling shell reaches a job or the usage probe.
@@ -82,7 +86,7 @@ ca_cert = "$live/tls/ca.pem"
 host_id = "work-1"
 host_token_file = "$live/host.token"
 tags = ["linux"]
-state_dir = "$live/daemon/state"
+state_dir = "$daemon_state"
 work_root = "$live/daemon/work"
 mirror_root = "$live/daemon/mirrors"
 
