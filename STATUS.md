@@ -811,6 +811,22 @@ decided you were sure about"). Rules adopted as a result:
   - **Applied to `docs/` the same day** (see the session log); the daemon-side
     details are judgment J97.
 
+- **2026-12-20 — Build kickoff answers** (user, via cards, before a hands-off
+  build run):
+  - **Code gate: "Review first, then build".** The review of flows 1, 5 and 6
+    with J79–J99 and the flows' own judgments happens in the kickoff session,
+    before any skeleton code.
+  - **Setup: "local + gh cli to make a repo in the PuddleHQ org".** The run
+    builds locally (Postgres in Docker) and may create the factory-core repo in
+    the PuddleHQ org with the gh CLI. Verified 2026-12-20: the user is `admin`
+    of PuddleHQ, plan `team`; the merge queue on a Team-plan org needs a public
+    repo, which matches the confirmed public repo (setup item 1).
+  - **Stop point: "Skeleton + MWE prep".** Build and verify the skeleton; then
+    build MWE pieces that do not depend on undrawn flows (2, 4, 8, 11) and draft
+    question batches for those flows. The driver still does not draw them.
+  - **Git: "Feature branch, small commits".** One branch off `master`, small
+    commits that each pass the tests; the user merges after review.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J99;
