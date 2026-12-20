@@ -77,7 +77,11 @@ async fn serve<G: GitHub>(
 ) -> Result<(), Error> {
     let gh = Arc::new(gh);
     // 2. Accept daemon re-registrations, and operator commands.
-    let hostlink = hostlink::HostLinkService::new(writer.clone(), gh.clone());
+    let hostlink = hostlink::HostLinkService::new(
+        writer.clone(),
+        gh.clone(),
+        Arc::new(config.remotes.clone()),
+    );
     let operator = operator::OperatorService::new(
         writer.clone(),
         config.operator_tokens.clone(),

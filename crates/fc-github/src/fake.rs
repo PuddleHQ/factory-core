@@ -37,6 +37,13 @@ pub struct FakeRepo {
     pub next_run: u64,
     /// Every merge, by PR number: a test asserts there is one per task.
     pub merged: Vec<u64>,
+    /// A git repo whose branches are this repo's pushes: a real daemon
+    /// pushes there, and each call first takes in what moved.
+    #[serde(default)]
+    pub git_remote: Option<PathBuf>,
+    /// The branch heads last taken in from `git_remote`.
+    #[serde(default)]
+    pub git_seen: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +133,9 @@ impl FileFake {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => World::default(),
             Err(e) => return Err(e),
         };
+        for repo in world.repos.values_mut() {
+            repo.take_in_git()?;
+        }
         let before = world.clone();
         let out = f(&mut world);
         if world != before {
@@ -148,20 +158,18 @@ impl FileFake {
     /// its checks start again and auto-merge drops, as on GitHub.
     pub fn push(&self, repo: &RepoName, branch: &str, sha: &str) -> std::io::Result<()> {
         self.with_world(|world| {
-            let repo = world.repos.entry(repo.clone()).or_default();
-            repo.branches.insert(branch.to_owned(), sha.to_owned());
-            for pr in repo
-                .prs
-                .iter_mut()
-                .filter(|pr| pr.head == branch && pr.state == PrState::Open)
-            {
-                if pr.head_sha != sha {
-                    pr.head_sha = sha.to_owned();
-                    pr.polls_on_head = 0;
-                    pr.auto_merge = None;
-                    pr.queued = false;
-                }
-            }
+            world
+                .repos
+                .entry(repo.clone())
+                .or_default()
+                .push(branch, sha)
+        })
+    }
+
+    /// Makes `repo` follow the branches of the git repo at `remote`.
+    pub fn follow_git(&self, repo: &RepoName, remote: &Path) -> std::io::Result<()> {
+        self.with_world(|world| {
+            world.repos.entry(repo.clone()).or_default().git_remote = Some(remote.to_owned());
         })
     }
 
@@ -191,6 +199,51 @@ fn derived_sha(seed: &str) -> String {
 }
 
 impl FakeRepo {
+    fn push(&mut self, branch: &str, sha: &str) {
+        self.branches.insert(branch.to_owned(), sha.to_owned());
+        for pr in self
+            .prs
+            .iter_mut()
+            .filter(|pr| pr.head == branch && pr.state == PrState::Open && pr.head_sha != sha)
+        {
+            pr.head_sha = sha.to_owned();
+            pr.polls_on_head = 0;
+            pr.auto_merge = None;
+            pr.queued = false;
+        }
+    }
+
+    /// Applies every branch of `git_remote` that moved since it was last read.
+    fn take_in_git(&mut self) -> std::io::Result<()> {
+        let Some(remote) = &self.git_remote else {
+            return Ok(());
+        };
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(remote)
+            .args([
+                "for-each-ref",
+                "--format=%(refname:short) %(objectname)",
+                "refs/heads",
+            ])
+            .output()?;
+        if !out.status.success() {
+            return Err(std::io::Error::other(
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ));
+        }
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((branch, sha)) = line.split_once(' ') else {
+                continue;
+            };
+            if self.git_seen.get(branch).map(String::as_str) != Some(sha) {
+                self.git_seen.insert(branch.to_owned(), sha.to_owned());
+                self.push(branch, sha);
+            }
+        }
+        Ok(())
+    }
+
     fn required(&self) -> Vec<String> {
         self.ruleset
             .as_ref()

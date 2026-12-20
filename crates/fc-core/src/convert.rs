@@ -332,9 +332,24 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                     at: attempt_ref(&m.job_id, m.attempt)?,
                 },
             };
+            // A job stream does not know its pool: it is the attempt's
+            // runtime's. A runtime with no pool has no window to record.
+            let pool = match (&source, m.pool.is_empty()) {
+                (_, false) => Some(PoolId(m.pool)),
+                (SampleSource::JobStream { at }, true) => {
+                    state.attempt(*at).and_then(|a| a.pool.clone())
+                }
+                (SampleSource::Probe, true) => state
+                    .hosts
+                    .get(host)
+                    .and_then(|h| h.usage_probe_pool.clone()),
+            };
+            let Some(pool) = pool else {
+                return Ok(None);
+            };
             EventBody::UsageSampled(UsageSampled {
                 host_id,
-                pool: PoolId(m.pool),
+                pool,
                 source,
                 five_h: UsageWindow {
                     used: pct(m.five_h_pct),
@@ -427,10 +442,16 @@ pub fn render_prompt(task: &Task, brief: &Brief) -> String {
     prompt
 }
 
+/// The daemon's scripted runtime (`fc-fake-runtime`).
+pub const FAKE_RUNTIME: &str = "fake";
+
+/// `remote` is where the daemon clones and pushes: the repo name, or the
+/// path or URL the config maps it to.
 pub fn assign(
     task: &Task,
     at: AttemptRef,
     attempt: &Attempt,
+    remote: String,
     base_sha: String,
     token: Option<pb::TokenGrant>,
 ) -> pb::Assign {
@@ -441,7 +462,12 @@ pub fn assign(
         kind: wire_name(task.kind),
         runtime: attempt.runtime.0.clone(),
         model: attempt.model.clone(),
-        rendered_prompt: render_prompt(task, &task.brief),
+        // The test runtime's prompt is its script: the task text as given.
+        rendered_prompt: if attempt.runtime.0 == FAKE_RUNTIME {
+            task.text.clone()
+        } else {
+            render_prompt(task, &task.brief)
+        },
         result_schema_json: WORKER_RESULT_SCHEMA.into(),
         limits: Some(pb::Limits {
             turn_ceiling: limits.turn_ceiling,
@@ -450,7 +476,7 @@ pub fn assign(
             result_resume_max_tokens: limits.result_resume_max_tokens,
         }),
         worktree: Some(pb::Worktree {
-            repo: task.repo.0.clone(),
+            repo: remote,
             base_sha,
             branch: task.branch(),
             start_from_sha: task.brief.state.head_sha.clone().unwrap_or_default(),

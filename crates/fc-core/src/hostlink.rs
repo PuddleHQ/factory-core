@@ -12,13 +12,13 @@ use crate::writer::{WriteError, Writer};
 use fc_domain::model::KillReason;
 use fc_domain::payload::HostSessionOpened;
 use fc_domain::state::{AttemptState, State};
-use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, TaskId, knobs};
+use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, TaskId, knobs};
 use fc_github::GitHub;
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_server::HostLink;
 use fc_store::NewEvent;
 use pb::core_msg::Body as Cmd;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
@@ -29,14 +29,36 @@ use tonic::{Request, Response, Status, Streaming};
 
 pub const PROTOCOL_MAJOR: u32 = 1;
 
+/// Repo name to the remote daemons clone and push, when it is not GitHub.
+pub type Remotes = Arc<BTreeMap<RepoName, String>>;
+
 pub struct HostLinkService<G> {
     writer: Writer,
     gh: Arc<G>,
+    remotes: Remotes,
 }
 
 impl<G: GitHub> HostLinkService<G> {
-    pub fn new(writer: Writer, gh: Arc<G>) -> Self {
-        HostLinkService { writer, gh }
+    pub fn new(writer: Writer, gh: Arc<G>, remotes: Remotes) -> Self {
+        HostLinkService {
+            writer,
+            gh,
+            remotes,
+        }
+    }
+}
+
+/// A daemon attests the remote it was given; events name the repo.
+fn repo_names(body: &mut EventBody, remotes: &Remotes) {
+    let attestation = match body {
+        EventBody::ResultReceived(r) => r.branch_attestation.as_mut(),
+        EventBody::DeathReported(d) => d.wip_push.as_mut(),
+        _ => None,
+    };
+    if let Some(a) = attestation
+        && let Some((repo, _)) = remotes.iter().find(|(_, remote)| **remote == a.repo.0)
+    {
+        a.repo = repo.clone();
     }
 }
 
@@ -158,6 +180,7 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
             epoch,
             writer: self.writer.clone(),
             gh: self.gh.clone(),
+            remotes: self.remotes.clone(),
             out,
             next_cmd: host.last_cmd_acked + 1,
             sent: HashSet::new(),
@@ -182,6 +205,7 @@ struct Session<G> {
     epoch: u64,
     writer: Writer,
     gh: Arc<G>,
+    remotes: Remotes,
     out: mpsc::Sender<Result<pb::CoreMsg, Status>>,
     next_cmd: u64,
     sent: HashSet<Sent>,
@@ -267,7 +291,12 @@ impl<G: GitHub> Session<G> {
             _ => None,
         };
         let event = match convert::daemon_event(&self.host, &self.writer.state(), msg) {
-            Ok(event) => event,
+            Ok(mut event) => {
+                if let Some(body) = &mut event {
+                    repo_names(body, &self.remotes);
+                }
+                event
+            }
             Err(why) => {
                 let _ = self.out.send(Err(Status::invalid_argument(why))).await;
                 return false;
@@ -425,7 +454,12 @@ impl<G: GitHub> Session<G> {
                 String::new()
             }
         };
-        let assign = convert::assign(task, at, attempt, base_sha, token);
+        let remote = self
+            .remotes
+            .get(&task.repo)
+            .cloned()
+            .unwrap_or_else(|| task.repo.0.clone());
+        let assign = convert::assign(task, at, attempt, remote, base_sha, token);
         kill::at("assign-before-send");
         let sent = self.send(Cmd::Assign(assign)).await;
         if kill::armed("assign-after-send") {

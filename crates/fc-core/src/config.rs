@@ -2,7 +2,7 @@
 //! everything after this reads typed values.
 
 use fc_domain::model::{CoreConfig, RuntimeChoice, Tier};
-use fc_domain::{Actor, PoolId, RuntimeName};
+use fc_domain::{Actor, PoolId, RepoName, RuntimeName};
 use fc_github::{Credentials, Secret};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -48,6 +48,9 @@ struct File {
     operator_tokens: Vec<OperatorToken>,
     #[serde(default)]
     tiers: BTreeMap<Tier, Vec<TierChoice>>,
+    /// Where daemons clone and push a repo, when not GitHub: a path or URL.
+    #[serde(default)]
+    remotes: BTreeMap<String, String>,
 }
 
 fn default_tls_names() -> Vec<String> {
@@ -135,6 +138,7 @@ pub struct Config {
     pub github: GitHubBackend,
     pub operator_tokens: Vec<OperatorToken>,
     pub runtime: CoreConfig,
+    pub remotes: BTreeMap<RepoName, String>,
 }
 
 impl Config {
@@ -187,6 +191,11 @@ impl Config {
             github,
             operator_tokens: file.operator_tokens,
             runtime: CoreConfig { tiers },
+            remotes: file
+                .remotes
+                .into_iter()
+                .map(|(repo, remote)| (RepoName(repo), remote))
+                .collect(),
         })
     }
 
