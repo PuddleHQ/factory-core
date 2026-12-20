@@ -21,7 +21,7 @@ use pb::core_msg::Body as Cmd;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataMap;
@@ -257,24 +257,20 @@ impl<G: GitHub> Session<G> {
                     }
                     _ => return,
                 },
-                changed = watch.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
+                // Either channel fails only when the writer has stopped,
+                // which ends the process, or, for the events, after a lag;
+                // a failed branch sits out this pass and is read again next.
+                Ok(()) = watch.changed() => {
                     let state = watch.borrow_and_update().clone();
                     if !self.sync(&state).await {
                         return;
                     }
                 }
-                recorded = events.recv() => match recorded {
-                    Ok(recorded) => {
-                        if !self.superseded(&recorded).await {
-                            return;
-                        }
+                Ok(recorded) = events.recv() => {
+                    if !self.superseded(&recorded).await {
+                        return;
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => return,
-                },
+                }
             }
         }
     }
