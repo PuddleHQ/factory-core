@@ -78,8 +78,7 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
             number: record.pr.number,
             reason: UnlinkReason::ClosedUnmerged,
         })];
-        let idle = !state.has_live_attempt(task) && task.unstick.is_none();
-        if task.state == TaskState::Running && idle {
+        if task.state == TaskState::Running && !state.has_live_attempt(task) {
             out.push(transition(
                 task,
                 TaskState::QUEUED,

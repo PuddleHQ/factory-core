@@ -104,6 +104,11 @@ impl State {
                     task.unstick = Some(e.reason.clone());
                 }
             }
+            EventBody::TaskUnstickCancelled(e) => {
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.unstick = None;
+                }
+            }
             EventBody::StopSet(e) => {
                 self.stops.retain(|stop| stop.scope != e.scope);
                 self.stops.push(Stop {

@@ -7,7 +7,7 @@ use crate::knobs;
 use crate::model::*;
 use crate::payload::*;
 use crate::placement::{Placement, launch_queue, place};
-use crate::state::{AttemptState, Job, State, Task};
+use crate::state::{AttemptState, Job, Refused, State, Task};
 
 /// Decision D: `contents:write`, plus `workflows` only when the declared
 /// footprint includes `.github/workflows`.
@@ -116,13 +116,26 @@ fn dispatch(state: &State, task: &Task, placement: Placement, unstick: bool) -> 
 }
 
 /// J98: the driver's `unstick` creates a new worker job on the task's
-/// branch. It is placed outside the launch-queue check; host placement and
-/// pool admission still apply.
+/// branch. It is placed outside the launch queue: no eligibility check and
+/// no queue order. A hard STOP, host placement and pool admission still
+/// apply (flow 1 refusal 3).
+///
+/// An unstick that waits is cancelled once its task leaves the condition it
+/// clears, for example when the red PR merges while no host fits.
 pub(crate) fn unstick(state: &State) -> Batch {
-    state
-        .tasks
-        .values()
-        .filter(|task| task.unstick.is_some())
+    let waiting = || state.tasks.values().filter(|task| task.unstick.is_some());
+    if let Some((task, Refused(reason))) =
+        waiting().find_map(|task| Some((task, state.unstick_applies(task).err()?)))
+    {
+        return vec![EventBody::TaskUnstickCancelled(TaskUnstickCancelled {
+            task_id: task.task_id,
+            reason,
+        })];
+    }
+    if state.stop_is_on(StopScope::Hard) {
+        return Vec::new();
+    }
+    waiting()
         .find_map(|task| Some(dispatch(state, task, place(state, task).ok()?, true)))
         .unwrap_or_default()
 }

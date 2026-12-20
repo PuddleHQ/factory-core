@@ -160,7 +160,8 @@ fn lifecycle() -> Sim {
 }
 
 /// The paths the lifecycle does not take: a reject, a lost host, a limit, a
-/// refused result, a refused head, an unstick, a closed PR, a STOP.
+/// refused result, a refused head, an unstick, a closed PR, a STOP, a
+/// cancelled unstick.
 fn detours() -> Vec<Sim> {
     let mut rejected = Sim::ready();
     rejected.input(add_task(1, Priority::P2));
@@ -215,7 +216,19 @@ fn detours() -> Vec<Sim> {
     closed.state = PrState::Closed;
     stuck.input(observed(closed));
 
-    vec![rejected, limited, stuck]
+    // An unstick that waits for a host while its red PR turns green.
+    let (mut overtaken, first) = Sim::running();
+    overtaken.input(finish_with_branch(first, HEAD));
+    overtaken.input(pr_opened(7, HEAD));
+    overtaken.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    overtaken.advance(Span::secs(30)).tick();
+    overtaken.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    overtaken.input(green(HEAD));
+
+    vec![rejected, limited, stuck, overtaken]
 }
 
 fn every_run() -> Vec<Sim> {
