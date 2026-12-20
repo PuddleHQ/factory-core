@@ -11,7 +11,7 @@ use crate::kill;
 use crate::writer::{WriteError, Writer};
 use fc_domain::model::KillReason;
 use fc_domain::payload::HostSessionOpened;
-use fc_domain::state::{AttemptState, State};
+use fc_domain::state::{AttemptState, Host, State};
 use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, TaskId, knobs};
 use fc_github::GitHub;
 use fc_proto::hostlink::v1 as pb;
@@ -63,6 +63,10 @@ async fn settle_finished(
 }
 
 /// A daemon attests the remote it was given; events name the repo.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only these two events carry a branch attestation"
+)]
 fn repo_names(body: &mut EventBody, remotes: &Remotes) {
     let attestation = match body {
         EventBody::ResultReceived(r) => r.branch_attestation.as_mut(),
@@ -93,13 +97,12 @@ pub fn write_status(error: WriteError) -> Status {
 }
 
 /// The host whose enrolment token this is (refusal 14).
-fn host_of_token(state: &State, token: &str) -> Result<HostId, Status> {
+fn host_of_token<'s>(state: &'s State, token: &str) -> Result<&'s Host, Status> {
     let hash = token_hash(token);
     state
         .hosts
         .values()
         .find(|host| host.token_hash == hash)
-        .map(|host| host.host_id.clone())
         .ok_or_else(|| Status::unauthenticated("unknown or revoked host token"))
 }
 
@@ -109,7 +112,9 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
         &self,
         request: Request<pb::RegisterRequest>,
     ) -> Result<Response<pb::RegisterReply>, Status> {
-        let host_id = host_of_token(&self.writer.state(), bearer(request.metadata())?)?;
+        let host_id = host_of_token(&self.writer.state(), bearer(request.metadata())?)?
+            .host_id
+            .clone();
         let register = request.into_inner();
         if register.host_id != host_id.0 {
             return Err(Status::permission_denied(format!(
@@ -138,9 +143,14 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
         let opened: HostSessionOpened = appended
             .events()
             .iter()
-            .find_map(|e| match &e.body {
-                EventBody::HostSessionOpened(o) if o.host_id == host_id => Some(o.clone()),
-                _ => None,
+            .find_map(|e| {
+                if let EventBody::HostSessionOpened(o) = &e.body
+                    && o.host_id == host_id
+                {
+                    Some(o.clone())
+                } else {
+                    None
+                }
             })
             .ok_or_else(|| Status::internal("the registration opened no session"))?;
         let mut acked = Vec::new();
@@ -158,8 +168,8 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
         }
         Ok(Response::new(pb::RegisterReply {
             session_epoch: opened.session_epoch,
-            heartbeat_s: knobs::HEARTBEAT.as_secs() as u32,
-            lease_ttl_s: knobs::LEASE_TTL.as_secs() as u32,
+            heartbeat_s: convert::whole_secs(knobs::HEARTBEAT),
+            lease_ttl_s: convert::whole_secs(knobs::LEASE_TTL),
             acked,
             resend_cmds_from,
             dispositions: opened
@@ -178,14 +188,14 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
         request: Request<Streaming<pb::DaemonMsg>>,
     ) -> Result<Response<Self::LinkStream>, Status> {
         let state = self.writer.state();
-        let host_id = host_of_token(&state, bearer(request.metadata())?)?;
+        let host = host_of_token(&state, bearer(request.metadata())?)?;
+        let host_id = host.host_id.clone();
         let epoch: u64 = request
             .metadata()
             .get("x-session-epoch")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok())
             .ok_or_else(|| Status::invalid_argument("x-session-epoch is required"))?;
-        let host = &state.hosts[&host_id];
         // Refusal 4: a stale epoch, or a session of an earlier core boot.
         if host.session_epoch != epoch || host.session_boot != state.boot_count {
             return Err(Status::failed_precondition(format!(
@@ -290,7 +300,8 @@ impl<G: GitHub> Session<G> {
     /// Commit, then ack (flow 5 §3.2).
     async fn receive(&mut self, msg: pb::DaemonMsg) -> bool {
         if let Err(why) = convert::key_segment("boot_id", &msg.boot_id) {
-            let _ = self.out.send(Err(Status::invalid_argument(why))).await;
+            // The session ends here whether or not the daemon still listens.
+            self.out.send(Err(Status::invalid_argument(why))).await.ok();
             return false;
         }
         let (boot_id, seq) = (msg.boot_id.clone(), msg.seq);
@@ -316,7 +327,8 @@ impl<G: GitHub> Session<G> {
                 event
             }
             Err(why) => {
-                let _ = self.out.send(Err(Status::invalid_argument(why))).await;
+                // The session ends here whether or not the daemon still listens.
+                self.out.send(Err(Status::invalid_argument(why))).await.ok();
                 return false;
             }
         };
@@ -329,13 +341,14 @@ impl<G: GitHub> Session<G> {
             refused = appended
                 .events()
                 .iter()
-                .filter_map(|e| match &e.body {
-                    EventBody::BriefUpdateRefused(r)
-                        if Some(&r.request_id) == brief_request.as_ref() =>
+                .filter_map(|e| {
+                    if let EventBody::BriefUpdateRefused(r) = &e.body
+                        && Some(&r.request_id) == brief_request.as_ref()
                     {
                         Some(r.errors.clone())
+                    } else {
+                        None
                     }
-                    _ => None,
                 })
                 .flatten()
                 .collect();
@@ -404,7 +417,15 @@ impl<G: GitHub> Session<G> {
                     };
                     self.send(Cmd::Cleanup(cleanup)).await
                 }
-                _ => continue,
+                // Another host's intent, or one the core carries out itself.
+                Intent::ApplyRepoSettings { .. }
+                | Intent::MintToken { .. }
+                | Intent::Assign { .. }
+                | Intent::Kill { .. }
+                | Intent::RevokeToken { .. }
+                | Intent::OpenPr { .. }
+                | Intent::Arm { .. }
+                | Intent::Cleanup { .. } => continue,
             };
             if !ok {
                 return false;
@@ -435,7 +456,7 @@ impl<G: GitHub> Session<G> {
                 continue;
             }
             let Some(secret) = self.gh.token(&fingerprint) else {
-                eprintln!("factory-core: no secret for token {fingerprint} of {at}");
+                crate::diag(format_args!("no secret for token {fingerprint} of {at}"));
                 continue;
             };
             let grant = convert::token_grant(at, secret.expose(), expires_at);
@@ -459,10 +480,10 @@ impl<G: GitHub> Session<G> {
         let token = attempt.tokens.last().and_then(|token| {
             let secret = self.gh.token(&token.fingerprint);
             if secret.is_none() {
-                eprintln!(
-                    "factory-core: no secret for token {} of {at}; Assign goes without one",
+                crate::diag(format_args!(
+                    "no secret for token {} of {at}; Assign goes without one",
                     token.fingerprint
-                );
+                ));
             }
             Some(convert::token_grant(at, secret?.expose(), token.expires_at))
         });
@@ -474,7 +495,7 @@ impl<G: GitHub> Session<G> {
         let base_sha = match self.gh.branch_head(&task.repo, &branch).await {
             Ok(head) => head.unwrap_or_default(),
             Err(e) => {
-                eprintln!("factory-core: reading {} {branch}: {e}", task.repo);
+                crate::diag(format_args!("reading {} {branch}: {e}", task.repo));
                 String::new()
             }
         };

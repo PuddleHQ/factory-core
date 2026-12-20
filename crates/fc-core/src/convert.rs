@@ -19,7 +19,7 @@ use fc_domain::payload::{
 use fc_domain::state::{Attempt, State, Task};
 use fc_domain::{
     AttemptRef, Bp, EventBody, HostId, JobId, ParseIdError, PoolId, RepoName, RuntimeName, Size,
-    Timestamp, knobs,
+    Span, Timestamp, knobs,
 };
 use fc_proto::hostlink::v1 as pb;
 use pb::daemon_msg::Body;
@@ -672,18 +672,19 @@ pub fn token_grant(at: AttemptRef, token: &str, expires_at: Option<Timestamp>) -
     }
 }
 
+/// A span in whole seconds for a `u32` wire field, saturated at its ends.
 #[must_use]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "KILL_GRACE is a 30 s constant, which fits u32"
-)]
+pub fn whole_secs(span: Span) -> u32 {
+    u32::try_from(span.as_secs()).unwrap_or(if span.0 < 0 { 0 } else { u32::MAX })
+}
+
+#[must_use]
 pub fn kill(at: AttemptRef, reason: KillReason) -> pb::Kill {
     pb::Kill {
         job_id: at.job_id.to_string(),
         attempt: at.attempt,
         reason: wire_name(reason),
-        grace_s: knobs::KILL_GRACE.as_secs() as u32,
+        grace_s: whole_secs(knobs::KILL_GRACE),
     }
 }
 
