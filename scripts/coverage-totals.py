@@ -2,9 +2,9 @@
 """Hold the coverage totals at their floors and at the committed baseline, which may only rise.
 
 Usage:
-  python3 -I scripts/coverage-ratchet.py <summary.json> <baseline.json> --floor-lines N
+  python3 -I scripts/coverage-totals.py <summary.json> <baseline.json> --floor-lines N
       --floor-regions N --wobble W [--base <commit>] [--write]
-  python3 -I scripts/coverage-ratchet.py --self-test
+  python3 -I scripts/coverage-totals.py --self-test
 
 summary.json is `cargo llvm-cov report --json --summary-only`. The gate fails when lines or regions
 measure below a floor, or more than `wobble` points below the baseline, or when the baseline file
@@ -84,10 +84,10 @@ def self_test():
         if got != want:
             failures.append(f"{measured} vs {baseline} (old {old}): {got} errors, wanted {want}")
     for f in failures:
-        print(f"coverage-ratchet self-test: {f}", file=sys.stderr)
+        print(f"coverage-totals self-test: {f}", file=sys.stderr)
     if failures:
         return 1
-    print("coverage-ratchet self-test: ok")
+    print("coverage-totals self-test: ok")
     return 0
 
 

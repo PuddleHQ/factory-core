@@ -31,7 +31,7 @@ fast_gates=(selftest fmt reasons links shellcheck)
 # beside it (.github/workflows/ci.yml); `gates` requires both.
 ci_gates=(selftest fmt reasons links shellcheck secrets deny rustdoc)
 
-# Coverage floors (percent). The ratchet baseline is scripts/coverage-baseline.json.
+# Coverage floors (percent). The baseline, which may only rise, is scripts/coverage-baseline.json.
 cov_floor_lines=90
 cov_floor_regions=88
 # A total may measure this many points below its baseline (run-to-run wobble
@@ -73,7 +73,7 @@ gate_selftest() {
     python3 -I scripts/reasons.py --self-test
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
-    python3 -I scripts/coverage-ratchet.py --self-test
+    python3 -I scripts/coverage-totals.py --self-test
 }
 
 gate_fmt() {
@@ -169,7 +169,7 @@ gate_coverage() {
     cargo llvm-cov report --lcov --output-path "$cov_target/lcov.info"
     cargo llvm-cov report --json --summary-only --output-path "$cov_target/summary.json"
     local rc=0 base
-    python3 -I scripts/coverage-ratchet.py "$cov_target/summary.json" scripts/coverage-baseline.json \
+    python3 -I scripts/coverage-totals.py "$cov_target/summary.json" scripts/coverage-baseline.json \
         --floor-lines "$cov_floor_lines" --floor-regions "$cov_floor_regions" --wobble "$cov_wobble" \
         --base "$(diff_base)" || rc=1
     base=$(diff_base)
