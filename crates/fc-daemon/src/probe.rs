@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use fc_proto::hostlink::v1::{
-    UsageProbe, UsageSample, daemon_msg::Body, usage_probe::State, usage_sample::Source,
-};
+use fc_proto::hostlink::v1::{UsageProbe, UsageSample, daemon_msg::Body, usage_probe::State};
 use serde_json::Value;
 use tokio::process::Command;
 
@@ -55,7 +53,7 @@ pub fn parse_status(v: &Value, written: SystemTime) -> Reading {
             five_h_resets_at: five["resets_at"].as_u64().map(epoch_ts),
             seven_d_resets_at: seven["resets_at"].as_u64().map(epoch_ts),
             sampled_at: Some(written.into()),
-            source: Source::Probe as i32,
+            // The default source is PROBE.
             ..UsageSample::default()
         }),
         _ => None,
