@@ -1,0 +1,15 @@
+//! `factory-daemon`: the host agent of flow 5 §3. It registers with the core,
+//! keeps one TLS `Link` stream, runs each assigned attempt at most once in its
+//! own worktree and process group, and spools every message until acked.
+
+pub mod ledger;
+pub mod spool;
+pub mod stream;
+
+/// One line on stderr with a UTC timestamp.
+pub fn log(msg: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    eprintln!("[{}.{:03}] {msg}", now.as_secs(), now.subsec_millis());
+}
