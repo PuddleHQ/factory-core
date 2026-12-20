@@ -4,6 +4,7 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::indexing_slicing,
     reason = "test support: a panic is how a test fails"
 )]
 
@@ -202,4 +203,519 @@ async fn a_minted_token_is_known_by_its_fingerprint_and_revoked_once() {
         RevokeOutcome::Failed
     );
     assert_eq!(fake.world().unwrap().revoked, [fp]);
+}
+
+fn pr_ref(number: u64) -> PrRef {
+    PrRef {
+        repo: repo(),
+        number,
+    }
+}
+
+fn not_found(what: &str) -> GitHubError {
+    GitHubError::Api {
+        status: 404,
+        message: what.into(),
+    }
+}
+
+/// The merge commit the fake derives for PR 1 at `HEAD`.
+const MERGE_1: &str = "9fccba9e0b164c4cc05804b63349b2a303c0afd2";
+
+#[tokio::test]
+async fn the_fake_lives_in_the_file_it_was_opened_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+
+    assert_eq!(fake.path(), dir.path().join("github.json"));
+    assert_eq!(
+        FileFake::open(fake.path()).world().unwrap(),
+        fake.world().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_repo_or_pr_is_a_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    let other: RepoName = "PuddleHQ/other".into();
+
+    assert_eq!(
+        fake.branch_head(&other, "master").await.unwrap_err(),
+        not_found("repo PuddleHQ/other")
+    );
+    assert_eq!(
+        fake.update_pr(&repo(), 2, "t", "b").await.unwrap_err(),
+        not_found("PR #2")
+    );
+    assert_eq!(
+        fake.dequeue(&pr_ref(2)).await.unwrap_err(),
+        not_found("PR #2")
+    );
+    assert_eq!(
+        fake.merge(&pr_ref(2), HEAD).await.unwrap_err(),
+        not_found("PR #2")
+    );
+    let mut unpushed = new_pr();
+    unpushed.head = "task/T-2".into();
+    assert_eq!(
+        fake.create_pr(&unpushed).await.unwrap_err(),
+        not_found("branch task/T-2")
+    );
+}
+
+#[tokio::test]
+async fn an_update_changes_title_and_body_of_that_pr_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.push(&repo(), "task/T-2", BASE).unwrap();
+    fake.create_pr(&new_pr()).await.unwrap();
+    let mut second = new_pr();
+    second.head = "task/T-2".into();
+    fake.create_pr(&second).await.unwrap();
+
+    let updated = fake
+        .update_pr(&repo(), 2, "T-2: v2", "now with tests")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        updated,
+        PrHandle {
+            number: 2,
+            head_sha: BASE.into()
+        }
+    );
+    let world = fake.world().unwrap();
+    let prs = &world.repos[&repo()].prs;
+    assert_eq!(
+        prs.iter()
+            .map(|pr| (pr.title.as_str(), pr.body.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("T-1: add a health endpoint", "GET /healthz"),
+            ("T-2: v2", "now with tests")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_open_pr_of_a_head_is_the_open_one_on_that_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.push(&repo(), "task/T-2", BASE).unwrap();
+    fake.create_pr(&new_pr()).await.unwrap();
+    let mut second = new_pr();
+    second.head = "task/T-2".into();
+    fake.create_pr(&second).await.unwrap();
+
+    assert_eq!(
+        fake.find_open_pr(&repo(), "task/T-2").await.unwrap(),
+        Some(PrHandle {
+            number: 2,
+            head_sha: BASE.into()
+        })
+    );
+    assert_eq!(fake.find_open_pr(&repo(), "task/T-3").await.unwrap(), None);
+
+    fake.merge(&pr_ref(2), BASE).await.unwrap();
+    assert_eq!(fake.find_open_pr(&repo(), "task/T-2").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_merged_head_can_open_a_new_pr() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    fake.merge(&pr_ref(1), HEAD).await.unwrap();
+
+    let again = fake.create_pr(&new_pr()).await.unwrap();
+
+    assert_eq!(
+        again,
+        PrHandle {
+            number: 2,
+            head_sha: HEAD.into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_direct_merge_is_pinned_to_the_head_of_an_open_pr() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    let moved = GitHubError::Api {
+        status: 409,
+        message: "head moved or PR not open".into(),
+    };
+
+    assert_eq!(fake.merge(&pr_ref(1), BASE).await.unwrap_err(), moved);
+    assert_eq!(fake.merge(&pr_ref(1), HEAD).await.unwrap(), MERGE_1);
+    assert_eq!(fake.merge(&pr_ref(1), HEAD).await.unwrap_err(), moved);
+
+    let world = fake.world().unwrap();
+    let merged = &world.repos[&repo()];
+    assert_eq!(merged.merged, [1]);
+    assert_eq!(merged.branches["master"], MERGE_1);
+    assert_eq!(
+        merged.branches.get("task/T-1").map(String::as_str),
+        Some(HEAD),
+        "without the repo setting, a merge keeps the head branch"
+    );
+}
+
+#[tokio::test]
+async fn disarming_or_dequeueing_keeps_a_pr_out_of_the_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.apply_settings(&repo(), "master", &["ci".into()])
+        .await
+        .unwrap();
+    fake.create_pr(&new_pr()).await.unwrap();
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    fake.disable_auto_merge(&pr_ref(1)).await.unwrap();
+    let disarmed = fake.observe(&repo(), "master", &[]).await.unwrap();
+    assert_eq!(
+        (
+            disarmed.prs[0].auto_merge.clone(),
+            disarmed.prs[0].queue_entry.clone()
+        ),
+        (None, None)
+    );
+
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    let queued = fake.observe(&repo(), "master", &[]).await.unwrap();
+    assert_eq!(
+        queued.prs[0].queue_entry,
+        Some(QueueEntry {
+            state: "QUEUED".into()
+        })
+    );
+    fake.dequeue(&pr_ref(1)).await.unwrap();
+    fake.disable_auto_merge(&pr_ref(1)).await.unwrap();
+    let dequeued = fake.observe(&repo(), "master", &[]).await.unwrap();
+    assert_eq!(
+        (dequeued.prs[0].state, dequeued.prs[0].queue_entry.clone()),
+        (PrState::Open, None)
+    );
+    assert_eq!(
+        fake.world().unwrap().repos[&repo()].merged,
+        Vec::<u64>::new()
+    );
+}
+
+/// Sets what CI reports for every head of the repo.
+fn set_ci(fake: &FileFake, checks: &[(&str, Conclusion)]) {
+    fake.with_world(|world| {
+        world.repos.get_mut(&repo()).unwrap().ci = CiScript {
+            checks: checks.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect(),
+            polls: 0,
+        };
+    })
+    .unwrap();
+}
+
+/// Observes the repo three times and returns whether PR 1 is queued or
+/// merged after each.
+async fn three_steps(fake: &FileFake) -> Vec<(bool, PrState)> {
+    let mut steps = Vec::new();
+    for _ in 0..3 {
+        fake.observe(&repo(), "master", &[1]).await.unwrap();
+        let pr = fake.world().unwrap().repos[&repo()].prs[0].clone();
+        steps.push((pr.queued, pr.state));
+    }
+    steps
+}
+
+#[tokio::test]
+async fn a_pr_that_is_not_armed_or_fails_a_required_check_never_queues() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.apply_settings(&repo(), "master", &["ci".into()])
+        .await
+        .unwrap();
+    fake.create_pr(&new_pr()).await.unwrap();
+    let never = vec![(false, PrState::Open); 3];
+
+    set_ci(
+        &fake,
+        &[("ci", Conclusion::Success), ("lint", Conclusion::Success)],
+    );
+    assert_eq!(three_steps(&fake).await, never, "passing but not armed");
+
+    set_ci(
+        &fake,
+        &[("ci", Conclusion::Failure), ("lint", Conclusion::Success)],
+    );
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    assert_eq!(three_steps(&fake).await, never, "armed but failing ci");
+
+    set_ci(
+        &fake,
+        &[("ci", Conclusion::Success), ("lint", Conclusion::Failure)],
+    );
+    assert_eq!(
+        three_steps(&fake).await,
+        [
+            (true, PrState::Open),
+            (false, PrState::Merged),
+            (false, PrState::Merged)
+        ],
+        "armed and passing the required check"
+    );
+}
+
+const MOVED: &str = "2222222222222222222222222222222222222222";
+
+#[tokio::test]
+async fn a_push_moves_only_the_open_pr_on_that_branch_and_restarts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.apply_settings(&repo(), "master", &["ci".into()])
+        .await
+        .unwrap();
+    fake.create_pr(&new_pr()).await.unwrap();
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+    let pr = || fake.world().unwrap().repos[&repo()].prs[0].clone();
+    let queued = pr();
+    assert_eq!(
+        (
+            queued.queued,
+            queued.auto_merge.as_deref(),
+            queued.polls_on_head
+        ),
+        (true, Some(HEAD), 3)
+    );
+
+    fake.push(&repo(), "master", MOVED).unwrap();
+    assert_eq!(pr(), queued, "a push to another branch leaves the PR");
+
+    fake.push(&repo(), "task/T-1", MOVED).unwrap();
+    let moved = pr();
+    assert_eq!(
+        (
+            moved.head_sha.as_str(),
+            moved.queued,
+            moved.auto_merge,
+            moved.polls_on_head
+        ),
+        (MOVED, false, None, 0)
+    );
+
+    fake.merge(&pr_ref(1), MOVED).await.unwrap();
+    fake.push(&repo(), "task/T-1", HEAD).unwrap();
+    assert_eq!(pr().head_sha, MOVED, "a merged PR keeps its head");
+}
+
+#[tokio::test]
+async fn a_poll_reads_only_factory_prs_and_the_runs_on_the_current_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.push(&repo(), "renovate/x", BASE).unwrap();
+    fake.create_pr(&new_pr()).await.unwrap();
+    let mut renovate = new_pr();
+    renovate.head = "renovate/x".into();
+    fake.create_pr(&renovate).await.unwrap();
+    fake.merge(&pr_ref(1), HEAD).await.unwrap();
+
+    let after_merge = fake.observe(&repo(), "master", &[]).await.unwrap();
+    fake.push(&repo(), "master", MOVED).unwrap();
+    let after_push = fake.observe(&repo(), "master", &[]).await.unwrap();
+
+    assert_eq!(after_merge.prs, []);
+    assert_eq!(
+        after_merge.branch_runs,
+        [BranchRunObserved {
+            repo: repo(),
+            branch: "master".into(),
+            head_sha: MERGE_1.into(),
+            workflow: "ci".into(),
+            conclusion: Conclusion::Success,
+            run_id: 1,
+        }]
+    );
+    assert_eq!(after_merge.rate_remaining, 5_000);
+    assert_eq!(after_push.branch_runs, []);
+}
+
+#[tokio::test]
+async fn settings_applied_twice_require_each_check_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+
+    fake.apply_settings(&repo(), "master", &["ci".into()])
+        .await
+        .unwrap();
+    let again = fake
+        .apply_settings(&repo(), "master", &["ci".into(), "lint".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(again.required_checks, ["ci", "lint"]);
+    assert_eq!(
+        fake.world().unwrap().repos[&repo()].ruleset,
+        Some(FakeRuleset {
+            required_checks: vec!["ci".into(), "lint".into()],
+            merge_queue: true
+        })
+    );
+}
+
+#[tokio::test]
+async fn each_minted_token_is_new_and_a_revocation_is_recorded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+
+    let first = fake
+        .mint_token(&repo(), &["contents:write".into()])
+        .await
+        .unwrap();
+    let second = fake.mint_token(&repo(), &[]).await.unwrap();
+    let fp = first.token.fingerprint();
+    fake.revoke_token(&fp).await.unwrap();
+    fake.revoke_token(&fp).await.unwrap();
+
+    assert_eq!(
+        first,
+        MintedToken {
+            token: Secret::new("fake-token-1"),
+            permissions: vec!["contents:write".into()],
+            expires_at: None,
+        }
+    );
+    assert_eq!(second.token.expose(), "fake-token-2");
+    assert_eq!(fake.world().unwrap().revoked, [fp]);
+}
+
+#[tokio::test]
+async fn arming_a_pr_that_is_not_open_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    fake.merge(&pr_ref(1), HEAD).await.unwrap();
+
+    let error = fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Api {
+            status: 422,
+            message: format!("head is {HEAD}, expected {HEAD}"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_world_file_that_cannot_be_read_fails_every_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let corrupt = dir.path().join("corrupt.json");
+    std::fs::write(&corrupt, "not json").unwrap();
+    let directory = dir.path().join("a-directory");
+    std::fs::create_dir(&directory).unwrap();
+
+    let corrupt = FileFake::open(corrupt)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+    let directory = FileFake::open(directory)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        corrupt,
+        GitHubError::Fake("expected ident at line 1 column 2".into())
+    );
+    assert_eq!(
+        directory,
+        GitHubError::Fake("Is a directory (os error 21)".into())
+    );
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// A commit on the checked-out branch of `dir`, returning its sha.
+fn commit(dir: &std::path::Path, message: &str) -> String {
+    git(
+        dir,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            message,
+        ],
+    );
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[tokio::test]
+async fn a_followed_git_repo_moves_the_branches_and_prs() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "master"]);
+    let base = commit(&remote, "base");
+    git(&remote, &["checkout", "-q", "-b", "task/T-1"]);
+    let first = commit(&remote, "first");
+    let fake = FileFake::open(dir.path().join("github.json"));
+
+    fake.follow_git(&repo(), &remote).unwrap();
+    assert_eq!(
+        (
+            fake.branch_head(&repo(), "master").await.unwrap(),
+            fake.branch_head(&repo(), "task/T-1").await.unwrap()
+        ),
+        (Some(base), Some(first.clone()))
+    );
+    let pr = fake.create_pr(&new_pr()).await.unwrap();
+    assert_eq!(pr.head_sha, first);
+
+    let second = commit(&remote, "second");
+    assert_eq!(
+        fake.find_open_pr(&repo(), "task/T-1").await.unwrap(),
+        Some(PrHandle {
+            number: 1,
+            head_sha: second
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    let missing = dir.path().join("missing");
+
+    fake.follow_git(&repo(), &missing).unwrap();
+    let error = fake.branch_head(&repo(), "master").await.unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Fake(format!(
+            "fatal: cannot change to '{}': No such file or directory\n",
+            missing.display()
+        ))
+    );
 }
