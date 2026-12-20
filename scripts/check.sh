@@ -69,7 +69,7 @@ require_tool() {
 }
 
 gate_selftest() {
-    "$self" --self-test
+    bash "$self" --self-test
     python3 -I scripts/reasons.py --self-test
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
@@ -326,20 +326,20 @@ self_test() {
         exit 1
     }
     export CHECK_SELF_TEST=1
-    out=$("$self" fixture-pass 2>&1) || fail "a passing gate failed the run: $out"
+    out=$(bash "$self" fixture-pass 2>&1) || fail "a passing gate failed the run: $out"
     echo "$out" | grep -q '^  fixture-pass  *pass' || fail "the summary lacks the passing gate: $out"
     for bad in fail errexit exit0 pipefail; do
         rc=0
-        out=$("$self" fixture-$bad fixture-pass 2>&1) || rc=$?
+        out=$(bash "$self" fixture-$bad fixture-pass 2>&1) || rc=$?
         [ "$rc" -eq 1 ] || fail "fixture-$bad: the run exited $rc, not 1: $out"
         echo "$out" | grep -q "^  fixture-$bad  *FAIL" || fail "fixture-$bad: the summary lacks its FAIL: $out"
         echo "$out" | grep -q '^  fixture-pass  *pass' || fail "fixture-$bad: the gate after it did not run: $out"
     done
     rc=0
-    "$self" no-such-gate >/dev/null 2>&1 || rc=$?
+    bash "$self" no-such-gate >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "an unknown gate passed"
     rc=0
-    CHECK_SELF_TEST=0 "$self" fixture-pass >/dev/null 2>&1 || rc=$?
+    CHECK_SELF_TEST=0 bash "$self" fixture-pass >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "a fixture gate ran outside the self-test"
     echo "check self-test: ok"
 }
