@@ -238,8 +238,32 @@ pub fn is_factory_branch(head: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_fingerprint_is_the_first_sixteen_hex_digits_of_the_sha256() {
-        assert_eq!(super::fingerprint("gho_test"), "sha256:bd64091717dc440f");
+        assert_eq!(fingerprint("gho_test"), "sha256:bd64091717dc440f");
+    }
+
+    #[test]
+    fn a_secret_exposes_its_token_and_debugs_as_its_fingerprint() {
+        let secret = Secret::new("gho_test");
+
+        assert_eq!(secret.expose(), "gho_test");
+        assert_eq!(format!("{secret:?}"), "Secret(sha256:bd64091717dc440f)");
+    }
+
+    #[test]
+    fn credentials_debug_without_their_secrets() {
+        let dev = Credentials::Dev {
+            token: Secret::new("gho_test"),
+        };
+        let app = Credentials::App {
+            app_id: 42,
+            key: Secret::new("pem"),
+        };
+
+        assert_eq!(format!("{dev:?}"), "Dev(sha256:bd64091717dc440f)");
+        assert_eq!(format!("{app:?}"), "App(42)");
     }
 }

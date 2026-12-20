@@ -755,3 +755,42 @@ impl GitHub for HttpGitHub {
             .cloned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The backoff after rate-limit answers in a row that carry no reset
+    /// signal. The wait cannot elapse inside a test, so each answer is fed
+    /// to the budget directly.
+    #[test]
+    fn a_rate_limit_with_no_reset_signal_waits_120_s_doubling_to_15_min() {
+        let gh = HttpGitHub::with_base(
+            Credentials::Dev {
+                token: Secret::new("gho_test"),
+            },
+            "http://127.0.0.1:9",
+        )
+        .unwrap();
+
+        for secs in [120, 240, 480, 900, 900] {
+            let before = now();
+            let limited = gh.rate_limited(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "");
+            let after = now();
+
+            let Some(GitHubError::RateLimited {
+                status: 429,
+                retry_after_s: None,
+                until,
+            }) = limited
+            else {
+                panic!("a 429 is a rate limit, got {limited:?}")
+            };
+            assert!(
+                before + Span::secs(secs) <= until && until <= after + Span::secs(secs),
+                "{secs} s: {before:?} <= {until:?} - {secs} s <= {after:?}"
+            );
+            assert_eq!(gh.budget().until, Some(until));
+        }
+    }
+}
