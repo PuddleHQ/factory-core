@@ -11,6 +11,7 @@ mutants in several files hides more than the one function its comment argues for
 line number breaks on the next edit above it and then excludes a different mutant; key it by the
 function and the replacement instead. scripts/reasons.py checks each entry's comment and the cap.
 """
+import os
 import re
 import subprocess
 import sys
@@ -37,8 +38,13 @@ def main():
     if not patterns:
         print("mutants-exclusions: none")
         return 0
+    # CI sets CARGO_TERM_COLOR=always, and cargo-mutants then colours the names it lists.
+    env = {**os.environ, "CARGO_TERM_COLOR": "never", "NO_COLOR": "1"}
     listed = subprocess.run(["cargo", "mutants", "--list", "--workspace", "--no-config"],
-                            capture_output=True, text=True, check=True).stdout.split("\n")
+                            capture_output=True, text=True, check=True, env=env).stdout.split("\n")
+    if not any(listed) or any("\x1b" in n for n in listed):
+        print("mutants-exclusions: cargo mutants --list gave no plain names to match against")
+        return 1
     errors = problems(patterns, [n for n in listed if n])
     for e in errors:
         print(f"mutants-exclusions: {e}")
