@@ -326,12 +326,16 @@ impl State {
             }
             EventBody::RuntimeTurn(e) => {
                 if let Some(attempt) = self.activity(&e.host_id, e.at) {
-                    attempt.turns += 1;
+                    attempt.turns = attempt.turns.saturating_add(1);
                     attempt.context_tokens = e.context_tokens;
-                    attempt.total_tokens += e.input_tokens
-                        + e.output_tokens
-                        + e.cache_read_tokens
-                        + e.cache_write_tokens;
+                    attempt.total_tokens = [
+                        e.input_tokens,
+                        e.output_tokens,
+                        e.cache_read_tokens,
+                        e.cache_write_tokens,
+                    ]
+                    .into_iter()
+                    .fold(attempt.total_tokens, u64::saturating_add);
                 }
             }
             EventBody::RuntimeToolUse(e) => {

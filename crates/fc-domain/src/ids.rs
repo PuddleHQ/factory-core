@@ -178,24 +178,26 @@ impl Span {
     }
 }
 
+// Time arithmetic saturates: a time can come from a daemon, and no input
+// may panic or wrap the fold.
 impl Add<Span> for Timestamp {
     type Output = Timestamp;
     fn add(self, rhs: Span) -> Timestamp {
-        Timestamp(self.0 + rhs.0)
+        Timestamp(self.0.saturating_add(rhs.0))
     }
 }
 
 impl Sub<Timestamp> for Timestamp {
     type Output = Span;
     fn sub(self, rhs: Timestamp) -> Span {
-        Span(self.0 - rhs.0)
+        Span(self.0.saturating_sub(rhs.0))
     }
 }
 
 impl Add<Span> for Span {
     type Output = Span;
     fn add(self, rhs: Span) -> Span {
-        Span(self.0 + rhs.0)
+        Span(self.0.saturating_add(rhs.0))
     }
 }
 
@@ -222,11 +224,12 @@ pub struct Size {
 }
 
 impl Size {
+    /// The sum, saturating: a host reports its own sizes.
     pub fn plus(self, other: Size) -> Size {
         Size {
-            cores_milli: self.cores_milli + other.cores_milli,
-            ram_mb: self.ram_mb + other.ram_mb,
-            disk_mb: self.disk_mb + other.disk_mb,
+            cores_milli: self.cores_milli.saturating_add(other.cores_milli),
+            ram_mb: self.ram_mb.saturating_add(other.ram_mb),
+            disk_mb: self.disk_mb.saturating_add(other.disk_mb),
         }
     }
 
@@ -245,13 +248,16 @@ impl Size {
             && self.disk_mb <= capacity.disk_mb
     }
 
-    /// This amount times `pct` percent, rounded down.
+    /// This amount times `pct` percent, rounded down and saturating.
     pub fn scaled(self, pct: u32) -> Size {
-        let pct = u64::from(pct);
+        let scale = |amount: u64| {
+            let scaled = u128::from(amount) * u128::from(pct) / 100;
+            u64::try_from(scaled).unwrap_or(u64::MAX)
+        };
         Size {
-            cores_milli: (u64::from(self.cores_milli) * pct / 100) as u32,
-            ram_mb: self.ram_mb * pct / 100,
-            disk_mb: self.disk_mb * pct / 100,
+            cores_milli: u32::try_from(scale(u64::from(self.cores_milli))).unwrap_or(u32::MAX),
+            ram_mb: scale(self.ram_mb),
+            disk_mb: scale(self.disk_mb),
         }
     }
 }

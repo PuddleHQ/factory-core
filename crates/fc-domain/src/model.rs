@@ -369,9 +369,9 @@ impl Resources {
     /// disk that was free when the daemon registered.
     pub fn capacity(self) -> Size {
         Size {
-            cores_milli: self.cores * 1_000,
+            cores_milli: self.cores.saturating_mul(1_000),
             ram_mb: self.ram_mb,
-            disk_mb: self.disk_gb_free * 1_024,
+            disk_mb: self.disk_gb_free.saturating_mul(1_024),
         }
     }
 }
