@@ -722,3 +722,18 @@ async fn the_binary_fails_without_a_token() {
         )
     );
 }
+
+#[tokio::test]
+async fn a_unix_socket_endpoint_is_refused_for_tls() {
+    let cli = <fc_cli::Cli as clap::Parser>::try_parse_from([
+        "core",
+        "--endpoint",
+        "unix:/tmp/core.sock",
+        "status",
+    ])
+    .unwrap();
+    assert_eq!(
+        fc_cli::run(cli).await.map_err(|e| e.to_string()),
+        Err("cannot apply TLS config for unix domain socket".into())
+    );
+}

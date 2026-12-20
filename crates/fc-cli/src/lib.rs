@@ -7,7 +7,6 @@
 use clap::{Args, Parser, Subcommand};
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_client::OperatorClient;
-use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::PathBuf;
 use tonic::metadata::MetadataValue;
@@ -256,7 +255,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 duplicate_note(reply.duplicate)
             )
         }
-        Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner())?,
+        Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
     };
     Ok(out)
 }
@@ -294,50 +293,60 @@ async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<Stri
     ))
 }
 
-fn status(reply: &pb::StatusReply) -> Result<String, std::fmt::Error> {
-    let mut out = String::new();
-    writeln!(out, "last event {}", reply.last_event_seq)?;
+fn status(reply: &pb::StatusReply) -> String {
+    let mut lines = vec![format!("last event {}", reply.last_event_seq)];
     for t in &reply.tasks {
-        write!(
-            out,
-            "task {} [{}] {} {}",
-            t.task_id, t.priority, t.state, t.title
-        )?;
-        if !t.blocked_reason.is_empty() {
-            write!(out, " blocked: {}", t.blocked_reason)?;
-        }
-        if !t.current_job.is_empty() {
-            write!(
-                out,
+        let blocked = if t.blocked_reason.is_empty() {
+            String::new()
+        } else {
+            format!(" blocked: {}", t.blocked_reason)
+        };
+        let job = if t.current_job.is_empty() {
+            String::new()
+        } else {
+            format!(
                 " | {}/{} {} on {} ({} counted deaths)",
                 t.current_job, t.attempt, t.attempt_state, t.host_id, t.counted_deaths
-            )?;
-        }
-        for pr in &t.prs {
-            write!(
-                out,
-                " | {}#{} {} at {}",
-                pr.repo, pr.number, pr.landing_state, pr.head_sha
-            )?;
-        }
-        out.push('\n');
+            )
+        };
+        let prs: Vec<String> = t
+            .prs
+            .iter()
+            .map(|pr| {
+                format!(
+                    " | {}#{} {} at {}",
+                    pr.repo, pr.number, pr.landing_state, pr.head_sha
+                )
+            })
+            .collect();
+        lines.push(format!(
+            "task {} [{}] {} {}{blocked}{job}{}",
+            t.task_id,
+            t.priority,
+            t.state,
+            t.title,
+            prs.concat()
+        ));
     }
-    for h in &reply.hosts {
-        writeln!(
-            out,
+    lines.extend(reply.hosts.iter().map(|h| {
+        format!(
             "host {} {} ({} live attempts)",
             h.host_id, h.state, h.live_attempts
-        )?;
-    }
-    for p in &reply.pools {
-        writeln!(
-            out,
+        )
+    }));
+    lines.extend(reply.pools.iter().map(|p| {
+        format!(
             "pool {} {} 5h {}% 7d {}%",
             p.pool, p.state, p.five_h_pct, p.seven_d_pct
-        )?;
-    }
-    for a in &reply.alerts {
-        writeln!(out, "alert {} {} {}", a.kind, a.subject, a.detail)?;
-    }
-    Ok(out)
+        )
+    }));
+    lines.extend(
+        reply
+            .alerts
+            .iter()
+            .map(|a| format!("alert {} {} {}", a.kind, a.subject, a.detail)),
+    );
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
