@@ -30,13 +30,21 @@ fn a_sample_dated_at_the_start_of_time_is_stale() {
 
     let decisions = sim.input(sample(10, 10, Timestamp(i64::MIN)));
 
+    // The stale alert of "no sample" gives way to the one of this sample.
     assert_eq!(
         decisions,
-        vec![alert(
-            AlertKind::UsageStale,
-            Subject::Pool { pool: POOL.into() },
-            "last sample at -9223372036854775808",
-        )]
+        vec![
+            EventBody::AlertCleared(Alert {
+                kind: AlertKind::UsageStale,
+                subject: Subject::Pool { pool: POOL.into() },
+                detail: "no sample".into(),
+            }),
+            alert(
+                AlertKind::UsageStale,
+                Subject::Pool { pool: POOL.into() },
+                "last sample at -9223372036854775808",
+            ),
+        ]
     );
     assert_eq!(
         sim.state.pools[&PoolId::from(POOL)].state(sim.state.now),

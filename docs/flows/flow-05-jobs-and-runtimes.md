@@ -1374,6 +1374,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal |
 | `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], …), `subject` | UI alert |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109) | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the

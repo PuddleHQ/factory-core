@@ -284,10 +284,15 @@ fn after_the_reset_and_a_fresh_sample_the_task_relaunches() {
         job_id: at.job_id,
         attempt: 2,
     };
-    assert_eq!(
-        resumed,
-        redispatch(second, 1, queued(Some(reset)), AttemptReason::Infra)
-    );
+    // The fresh sample ends the stale condition, so its alert is cleared.
+    let mut expected = redispatch(second, 1, queued(Some(reset)), AttemptReason::Infra);
+    expected.push(EventBody::AlertCleared(Alert {
+        kind: AlertKind::UsageStale,
+        subject: Subject::Pool { pool: pool() },
+        detail: "last sample at 1797000000000".into(),
+    }));
+    assert_eq!(resumed, expected);
+    assert_eq!(sim.state.alerts, vec![]);
 }
 
 #[test]

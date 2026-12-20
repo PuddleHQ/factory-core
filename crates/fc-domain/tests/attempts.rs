@@ -125,6 +125,9 @@ fn a_reject_is_not_a_death_and_the_job_is_placed_again_on_the_next_tick() {
         redispatch(at(13, 2), 1, wait, AttemptReason::Rejected)
     );
     assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 0);
+    // A reject reports one occurrence: its alert is not cleared.
+    let kinds: Vec<AlertKind> = sim.state.alerts.iter().map(|a| a.kind).collect();
+    assert_eq!(kinds, [AlertKind::HostRejected]);
 }
 
 #[test]

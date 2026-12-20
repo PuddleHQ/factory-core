@@ -574,6 +574,7 @@ impl State {
             }
 
             EventBody::AlertRaised(alert) => self.alerts.push(alert.clone()),
+            EventBody::AlertCleared(alert) => self.alerts.retain(|a| a != alert),
         }
     }
 

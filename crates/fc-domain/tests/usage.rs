@@ -41,7 +41,16 @@ fn a_stale_pool_launches_nothing_p0_included_until_a_fresh_sample() {
 
     assert_eq!(stale, vec![]);
     assert_eq!(fresh[0], job_created(16, 1));
-    assert_eq!(fresh.len(), 6);
+    assert_eq!(fresh.len(), 7);
+    assert_eq!(
+        fresh[6],
+        EventBody::AlertCleared(Alert {
+            kind: AlertKind::UsageStale,
+            subject: Subject::Pool { pool: POOL.into() },
+            detail: "no sample".into(),
+        })
+    );
+    assert_eq!(sim.state.alerts, vec![]);
     assert_eq!(pool_state(&sim), PoolState::Ok);
 }
 
@@ -148,7 +157,8 @@ fn the_judge_level_still_admits_standard_work() {
 
     let decisions = sim.input(add_task(1, Priority::P2));
 
-    assert_eq!(decisions[0], job_created(16, 1));
+    // Seq 16 is the `alert.cleared` of the stale alert the sample ended.
+    assert_eq!(decisions[0], job_created(17, 1));
     assert_eq!(pool_state(&sim), PoolState::Judge);
 }
 

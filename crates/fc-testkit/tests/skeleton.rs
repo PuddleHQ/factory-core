@@ -449,17 +449,10 @@ async fn one_task_goes_from_task_add_to_done_and_the_log_replays() {
     assert_eq!(script.state.jobs[&at.job_id].state, JobState::Succeeded);
     assert_eq!(script.state.attempt(at).unwrap().turns, 2);
     assert_eq!(script.state.reserved_on(&"work-1".into()), Size::default());
-    // Every intent got its read-back, and the only alert is the stale pool
-    // of the first seconds, before the probe's first sample.
+    // Every intent got its read-back, and the stale pool of the first
+    // seconds, before the probe's first sample, is no longer alerted.
     assert_eq!(script.state.outbox(), []);
-    assert_eq!(
-        script.state.alerts,
-        [Alert {
-            kind: AlertKind::UsageStale,
-            subject: Subject::Pool { pool: POOL.into() },
-            detail: "no sample".into(),
-        }]
-    );
+    assert_eq!(script.state.alerts, []);
 
     // What the store holds is what the writer holds, and it replays.
     assert_eq!(script.store.load_state().await.unwrap(), script.state);

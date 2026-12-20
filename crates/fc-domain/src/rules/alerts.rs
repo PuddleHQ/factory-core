@@ -1,6 +1,7 @@
 //! Alerts for conditions that hold over time. Each is raised once per
 //! instance of its condition: the alert's `detail` names the instance, and
-//! an alert already in the state is not raised again.
+//! an alert already in the state is not raised again. It is cleared once
+//! its instance no longer holds.
 
 use super::Batch;
 use crate::event::EventBody;
@@ -9,12 +10,18 @@ use crate::placement::{could_ever_fit, is_eligible};
 use crate::state::State;
 
 pub(crate) fn raise(state: &State) -> Batch {
-    wanted(state)
+    let wanted = wanted(state);
+    let ended = state
+        .alerts
+        .iter()
+        .find(|alert| alert.kind.clears() && !wanted.contains(alert))
+        .cloned()
+        .map(EventBody::AlertCleared);
+    let new = wanted
         .into_iter()
         .find(|alert| !state.alerts.contains(alert))
-        .map(EventBody::AlertRaised)
-        .into_iter()
-        .collect()
+        .map(EventBody::AlertRaised);
+    ended.into_iter().chain(new).collect()
 }
 
 fn wanted(state: &State) -> Vec<Alert> {

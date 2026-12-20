@@ -24,6 +24,16 @@ fn red_pr() -> (Sim, AttemptRef) {
     (sim, at)
 }
 
+/// The `pr-red` alert of PR 7 ends: the PR is held by a live attempt, or no
+/// longer red.
+fn red_cleared() -> EventBody {
+    EventBody::AlertCleared(Alert {
+        kind: AlertKind::PrRed,
+        subject: Subject::Pr { pr: pr(7) },
+        detail: HEAD.into(),
+    })
+}
+
 /// T-1 blocked at the relaunch cap after three counted deaths.
 fn capped() -> Sim {
     let (mut sim, mut at) = Sim::running();
@@ -51,6 +61,7 @@ fn unstick_on_a_red_pr_starts_a_new_worker_job_and_the_task_stays_running() {
             charged(new, 1, "h1"),
             assign_pending(new, "h1"),
             mint_ordered(new),
+            red_cleared(),
         ]
     );
     assert_eq!(new.attempt, 1);
@@ -90,10 +101,13 @@ fn the_head_an_unstick_job_attests_passes_the_fence() {
     assert_eq!(on_read_back, vec![]);
     assert_eq!(
         on_green,
-        vec![EventBody::LanderArmRequested(LanderArm {
-            pr: pr(7),
-            head_sha: HEAD2.into()
-        })]
+        vec![
+            EventBody::LanderArmRequested(LanderArm {
+                pr: pr(7),
+                head_sha: HEAD2.into()
+            }),
+            red_cleared(),
+        ]
     );
 }
 
@@ -195,6 +209,7 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_merges_and_the_task_closes_done() 
                 host_id: "h1".into(),
                 paths: vec!["/work/J-13/a1".into()],
             }),
+            red_cleared(),
         ]
     );
     // The host is back, and no job starts on the merged task.
@@ -222,6 +237,7 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_turns_green() {
                 head_sha: HEAD.into()
             }),
             unstick_cancelled("Running"),
+            red_cleared(),
         ]
     );
     assert_eq!(sim.state.tasks[&TaskId(1)].unstick, None);
@@ -252,6 +268,7 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_closes_and_the_task_requeues() {
                 TransitionCause::PrClosed
             ),
             unstick_cancelled("Queued { not_before: None }"),
+            red_cleared(),
         ]
     );
     let next = sim.current(1);
@@ -288,6 +305,7 @@ fn an_unstick_waits_for_the_end_of_a_hard_stop() {
             charged(new, 1, "h1"),
             assign_pending(new, "h1"),
             mint_ordered(new),
+            red_cleared(),
         ]
     );
 }
@@ -308,12 +326,15 @@ fn p4_refuses_a_pr_whose_task_is_not_running() {
 
     assert_eq!(
         decisions,
-        vec![EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
-            pr: pr(7),
-            head_sha: HEAD.into(),
-            rule: PrecheckRule::P4,
-            binding_fact: "T-1 is not running".into(),
-        })]
+        vec![
+            EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
+                pr: pr(7),
+                head_sha: HEAD.into(),
+                rule: PrecheckRule::P4,
+                binding_fact: "T-1 is not running".into(),
+            }),
+            red_cleared(),
+        ]
     );
 }
 

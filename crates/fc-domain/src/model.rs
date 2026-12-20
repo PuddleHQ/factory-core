@@ -640,6 +640,25 @@ pub enum Subject {
     Repo { repo: RepoName },
 }
 
+impl AlertKind {
+    /// Whether the alert stands for a condition that holds over time and is
+    /// cleared when it ends (`rules/alerts.rs`). The others report one
+    /// occurrence and stay.
+    pub fn clears(self) -> bool {
+        match self {
+            AlertKind::Unfittable
+            | AlertKind::UsageStale
+            | AlertKind::PrRed
+            | AlertKind::PrConflict
+            | AlertKind::PrQueueFailed
+            | AlertKind::IntegrationRed
+            | AlertKind::CleanupKept
+            | AlertKind::GithubStale => true,
+            AlertKind::InfraRequeues | AlertKind::HostRejected | AlertKind::RelaunchCap => false,
+        }
+    }
+}
+
 /// A UI alert. `detail` names the instance of the condition, such as a head
 /// sha, so one condition raises one alert.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -236,6 +236,7 @@ catalogue! {
     Input    "cleanup.done"            v 1 => CleanupDone(CleanupDone),
 
     Decision "alert.raised"            v 1 => AlertRaised(Alert),
+    Decision "alert.cleared"           v 1 => AlertCleared(Alert),
 }
 
 impl EventBody {
