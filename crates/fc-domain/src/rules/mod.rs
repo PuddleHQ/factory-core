@@ -186,3 +186,14 @@ fn death(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wire_name_of_a_value_that_is_not_a_string_is_empty() {
+        assert_eq!(name(Cause::HostLost), "host-lost");
+        assert_eq!(name(42), "");
+    }
+}
