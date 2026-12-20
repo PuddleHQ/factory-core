@@ -867,10 +867,11 @@ decided you were sure about"). Rules adopted as a result:
     `message.id` (dedupe by id); per-event `output_tokens` is an early snapshot
     (26 vs 447 in `result`). Input/cache fields after dedupe match the totals,
     so context-token counting (F5-J26) works; output totals come from `result`.
-  - **Tool profiles:** `--allowedTools` only grants; it does not restrict the
-    tool list (Task, Edit, Write, Workflow stayed), and read-only Bash outside
-    it still ran under `dontAsk`. Restriction needs `--disallowedTools`
-    (revises F5-J18's profile shape).
+  - **Tool profiles** (corrected after the docs check below): `--allowedTools`
+    only pre-approves; the available set is set with `--tools` (built-in tools;
+    `""` disables all), MCP tools with `--disallowedTools "mcp__*"` patterns.
+    Read-only Bash (`ls`, `cat`, `echo`, …) runs without approval even under
+    `dontAsk` (documented). Revises F5-J18's profile shape.
   - **User settings leak into `-p`:** the user's hooks, plugins and skills load.
     `--setting-sources project,local` removes them and keeps the subscription
     login; `--bare` needs an API key. Exec the resolved binary, not the mise
@@ -886,6 +887,32 @@ decided you were sure about"). Rules adopted as a result:
     (`utilization` fraction, `resetsAt`, `status: allowed`). "Job runs carry no
     usage" (verified from docs 2026-12-20) is wrong for this version. Put to
     the user; not applied.
+- **2026-12-20 — The `claude -p` findings checked** (user: "some of these
+  findings are a bit suspect and need to be checked against the docs"; docs as
+  served 2026-12-20, plus a re-read of the raw fixtures):
+  - **Confound:** the test runs were started from inside a Claude Code session;
+    their tool lists carry that session's tools (`ScheduleWakeup`,
+    `ShareOnboardingGuide`, `Workflow`), and the invocation flags were not
+    recorded. Tool-set claims must be re-run from a clean shell.
+  - **Documented and matching the fixtures:** SIGTERM → 143 with no result;
+    `--max-turns` (print mode) → `error_max_turns`; stdin kept open keeps the
+    session open; a mid-run message is read once the running tool calls
+    finish; user hooks, skills and MCP load into `-p` unless excluded;
+    `--setting-sources`; `--bare` refuses the subscription login; status-line
+    `rate_limits` and `refreshInterval` (whether the status line runs under
+    `-p` is not documented — the probe is interactive anyway).
+  - **Docs vs fixture differ:** on repeated schema failure the docs name
+    subtype `error_max_structured_output_retries`; the fixture (`fx2`) ended
+    `success` with no `structured_output` after 5 turns. The adapter treats
+    both as no valid result.
+  - **Stdin line:** the documented SDK message also carries
+    `parent_tool_use_id: null`; the adapter sends it.
+  - **`rate_limit_event`:** documented in the Agent SDK types with
+    `rate_limit_info {status, resetsAt?, utilization?, …}`; the
+    `unifiedWindows.five_hour/seven_day` fields seen in the fixtures are **not
+    documented**. Also documented: `system/api_retry` with a `usage_limit
+    {resets_at, rate_limit_type?}` while a run waits on a limit, from v2.1.348
+    with `CLAUDE_CODE_RETRY_WATCHDOG` (installed: 2.1.326).
 
 ## Open
 
