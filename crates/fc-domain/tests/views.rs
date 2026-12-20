@@ -95,7 +95,7 @@ fn a_kill_and_a_cleanup_stay_owed_until_the_daemon_answers() {
     let after_kill = sim.state.outbox();
     sim.input(result(
         at,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 

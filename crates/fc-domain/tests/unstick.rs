@@ -316,7 +316,7 @@ fn p4_refuses_a_pr_whose_task_is_not_running() {
     sim.input(unstick());
     let new = sim.current(1);
     sim.start(new);
-    let hold = worker_payload(json!({
+    let hold = worker_payload(&json!({
         "outcome": "hold",
         "hold": {"reason": "not-reproducible", "check": {"kind": "ci_job", "name": "ci"}}
     }));

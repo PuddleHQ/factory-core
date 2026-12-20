@@ -1,6 +1,11 @@
 //! §1.3 and J56: a class is admitted on the p90 of its measured peaks once
 //! it has 5 of them, and on the per-kind default before that.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
 mod common;
 use common::*;
 use fc_domain::model::*;
@@ -24,7 +29,7 @@ fn sampled(at: AttemptRef, cores_milli: u32, ram_mb: u64, disk_mb: u64) -> Event
 fn finish(sim: &mut Sim, at: AttemptRef) -> Vec<EventBody> {
     sim.input(result(
         at,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ))
 }
@@ -114,7 +119,7 @@ fn a_class_is_sized_by_the_default_until_five_peaks_then_by_their_p90() {
 fn the_p90_is_taken_over_the_last_twenty_peaks_per_dimension() {
     let mut sim = Sim::ready();
     for n in 1..=21u64 {
-        let cores = n as u32 * 100;
+        let cores = u32::try_from(n).expect("n is at most 21") * 100;
         run(&mut sim, n, &[(cores, n * 10, (22 - n) * 100)]);
     }
 

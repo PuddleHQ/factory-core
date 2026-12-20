@@ -2,6 +2,11 @@
 //! input, as the real writer does, and returns the decisions of the pass.
 
 #![allow(dead_code, reason = "each test binary uses part of this shared module")]
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
 
 use fc_domain::model::*;
 use fc_domain::payload::*;
@@ -134,14 +139,14 @@ impl Sim {
             vec![],
             "decide reaches a fixpoint after {body:?}"
         );
-        let bodies = std::iter::once(&body).chain(&decisions);
+        let bodies = std::iter::once(body).chain(decisions.iter().cloned());
         self.log
             .extend(bodies.zip(first_seq..).map(|(body, seq)| Event {
                 seq,
                 recorded_at: self.clock,
                 actor: Actor::Core,
                 idem_key: None,
-                body: body.clone(),
+                body,
             }));
         decisions
     }
@@ -322,6 +327,10 @@ pub fn add_task(n: u64, priority: Priority) -> EventBody {
     EventBody::TaskCreated(task(n, priority))
 }
 
+#[expect(
+    clippy::similar_names,
+    reason = "the two usage windows are named by their spans"
+)]
 pub fn sample(pct_5h: u32, pct_7d: u32, sampled_at: Timestamp) -> EventBody {
     EventBody::UsageSampled(UsageSampled {
         host_id: "h1".into(),
@@ -420,7 +429,7 @@ pub fn brief_final() -> Value {
     })
 }
 
-pub fn worker_payload(payload: Value) -> Value {
+pub fn worker_payload(payload: &Value) -> Value {
     json!({
         "schema": "worker/1",
         "kind": "worker",
@@ -457,7 +466,7 @@ pub fn result(at: AttemptRef, payload: Value, attested: Option<BranchAttestation
 
 /// A `finish` result naming the task's branch at `sha`, attested at `sha`.
 pub fn finish_with_branch(at: AttemptRef, sha: &str) -> EventBody {
-    let payload = worker_payload(json!({
+    let payload = worker_payload(&json!({
         "outcome": "finish",
         "branch": {"name": "task/T-1", "head_sha": sha},
         "pr": {"title": "do the thing", "body_md": "done"}

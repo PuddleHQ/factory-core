@@ -1,6 +1,11 @@
 //! Flow 6: PR intents, the landing record, the pre-check, arming, computed
 //! `done`, cleanup and the skeleton's alerts.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
 mod common;
 use common::*;
 use fc_domain::model::*;
@@ -378,7 +383,7 @@ fn a_kept_worktree_raises_an_alert_and_is_never_forced() {
     let (mut sim, at) = Sim::running();
     sim.input(result(
         at,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 

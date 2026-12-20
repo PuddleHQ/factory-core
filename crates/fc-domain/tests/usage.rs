@@ -1,5 +1,10 @@
 //! §1.14 and flow 5 §1.6: the usage pool from probe and job-stream samples.
 
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
 mod common;
 use common::*;
 use fc_domain::model::*;

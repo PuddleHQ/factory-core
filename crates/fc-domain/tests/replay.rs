@@ -375,9 +375,9 @@ fn a_job_stream_sample_is_stored_with_its_source_and_attempt() {
             "source": "job-stream",
             "job_id": "J-13",
             "attempt": 2,
-            "five_h": {"used": 1200, "resets_at": 1797018000000i64},
-            "seven_d": {"used": 300, "resets_at": 1797360000000i64},
-            "sampled_at": 1797000000000i64
+            "five_h": {"used": 1200, "resets_at": 1_797_018_000_000_i64},
+            "seven_d": {"used": 300, "resets_at": 1_797_360_000_000_i64},
+            "sampled_at": 1_797_000_000_000_i64
         })
     );
 }

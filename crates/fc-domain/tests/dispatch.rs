@@ -70,7 +70,7 @@ fn the_queue_orders_by_priority_then_creation() {
         Err(Binding::Runtime)
     );
 
-    let finish = worker_payload(json!({"outcome": "finish"}));
+    let finish = worker_payload(&json!({"outcome": "finish"}));
     let decisions = sim.input(result(first, finish, None));
 
     // The slot frees up, and the P0 row created last takes it.
@@ -112,7 +112,7 @@ fn rows_of_one_priority_launch_in_creation_order() {
 
     sim.input(result(
         first,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 
@@ -217,7 +217,7 @@ fn a_row_waits_until_its_deps_are_done() {
     let waiting = sim.input(EventBody::TaskCreated(dependent));
     let decisions = sim.input(result(
         first,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 

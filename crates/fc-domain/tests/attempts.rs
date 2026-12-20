@@ -180,7 +180,7 @@ fn a_finish_with_an_attested_branch_requests_the_pr_and_the_task_keeps_running()
 #[test]
 fn a_finish_whose_head_the_daemon_did_not_attest_is_refused_and_counts() {
     let (mut sim, at) = Sim::running();
-    let payload = worker_payload(json!({
+    let payload = worker_payload(&json!({
         "outcome": "finish",
         "branch": {"name": "task/T-1", "head_sha": HEAD}
     }));
@@ -252,7 +252,7 @@ fn a_finish_with_no_branch_closes_the_task_and_requests_cleanup() {
 
     let decisions = sim.input(result(
         at,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 
@@ -296,7 +296,7 @@ fn a_checkpoint_is_a_planned_death_that_relaunches_without_counting() {
 
     let decisions = sim.input(result(
         at,
-        worker_payload(json!({"outcome": "checkpoint"})),
+        worker_payload(&json!({"outcome": "checkpoint"})),
         None,
     ));
 
@@ -328,7 +328,7 @@ fn a_checkpoint_is_a_planned_death_that_relaunches_without_counting() {
 #[test]
 fn a_not_reproducible_hold_blocks_the_task_with_its_check() {
     let (mut sim, at) = Sim::running();
-    let payload = worker_payload(json!({
+    let payload = worker_payload(&json!({
         "outcome": "hold",
         "hold": {"reason": "not-reproducible", "check": {"kind": "test", "name": "it_flakes"}}
     }));
@@ -359,7 +359,7 @@ fn a_duplicate_hold_drops_the_task_naming_the_original() {
     sim.start_task(1);
     let second = sim.start_task(2);
     let payload = worker_payload(
-        json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": "T-1"}}),
+        &json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": "T-1"}}),
     );
 
     let decisions = sim.input(result(second, payload, None));
@@ -388,7 +388,7 @@ fn a_duplicate_hold_drops_the_task_naming_the_original() {
 fn a_duplicate_hold_of_an_unknown_task_is_refused() {
     let (mut sim, at) = Sim::running();
     let payload = worker_payload(
-        json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": "T-9"}}),
+        &json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": "T-9"}}),
     );
 
     let decisions = sim.input(result(at, payload, None));
@@ -407,7 +407,7 @@ fn a_duplicate_hold_of_an_unknown_task_is_refused() {
 fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
     let (mut sim, at) = Sim::running();
     let payload =
-        worker_payload(json!({"outcome": "finish-needs-decision", "needs_decision": "D-12"}));
+        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "D-12"}));
 
     let decisions = sim.input(result(at, payload, None));
 
@@ -436,7 +436,7 @@ fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
 #[test]
 fn each_follow_up_of_a_result_becomes_a_row_with_the_parents_priority() {
     let (mut sim, at) = Sim::running();
-    let payload = worker_payload(json!({
+    let payload = worker_payload(&json!({
         "outcome": "finish",
         "follow_ups": [{
             "name": "tidy the docs",
@@ -472,7 +472,7 @@ fn a_result_for_an_attempt_that_is_not_current_is_recorded_and_never_applied() {
 
     let decisions = sim.input(result(
         stale,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 
@@ -595,7 +595,7 @@ fn a_token_minted_twice_for_an_attempt_is_revoked_once() {
 
     let decisions = sim.input(result(
         at,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 
@@ -617,7 +617,7 @@ fn a_token_request_of_an_ended_attempt_orders_nothing() {
     let (mut sim, at) = Sim::running();
     sim.input(result(
         at,
-        worker_payload(json!({"outcome": "finish"})),
+        worker_payload(&json!({"outcome": "finish"})),
         None,
     ));
 
