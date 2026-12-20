@@ -184,6 +184,7 @@ impl Daemon {
             running,
             spool: self.ctx.outbox.spool().cursors(),
             last_cmd_seq_applied: self.last_cmd_seq.load(Ordering::SeqCst),
+            finished: Vec::new(),
         })
     }
 

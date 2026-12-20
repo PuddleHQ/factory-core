@@ -359,6 +359,7 @@ message RegisterRequest {
   repeated RunningAttempt running = 10;    // jobs still alive on this host
   repeated SpoolCursor spool = 11;         // per boot_id: highest seq spooled
   uint64 last_cmd_seq_applied = 12;        // core→daemon commands applied
+  repeated FinishedAttempt finished = 13;  // ended; Result or Death spooled, unacked (J106)
 }
 
 message RuntimeInfo   { string runtime = 1; string version = 2; bool available = 3;
@@ -366,6 +367,8 @@ message RuntimeInfo   { string runtime = 1; string version = 2; bool available =
 message RunningAttempt{ string job_id = 1; uint32 attempt = 2; int32 pgid = 3;
                         Timestamp started_at = 4; }
 message SpoolCursor   { string boot_id = 1; uint64 last_seq = 2; }
+message FinishedAttempt { string job_id = 1; uint32 attempt = 2;
+                        string boot_id = 3; uint64 seq = 4; }  // the spooled terminal message
 
 message RegisterReply {
   uint64 session_epoch = 1;

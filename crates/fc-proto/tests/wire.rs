@@ -66,3 +66,35 @@ fn the_services_keep_their_wire_names() {
         "factory.operator.v1.Operator"
     );
 }
+
+/// J106: field 13 of `RegisterRequest`, with the place of the terminal
+/// message in the daemon's spool.
+#[test]
+fn a_register_names_a_finished_attempt_in_field_13() {
+    let sent = hostlink::RegisterRequest {
+        finished: vec![hostlink::FinishedAttempt {
+            job_id: "J-5".into(),
+            attempt: 1,
+            boot_id: "b1".into(),
+            seq: 7,
+        }],
+        ..Default::default()
+    };
+
+    let bytes = sent.encode_to_vec();
+
+    assert_eq!(
+        bytes,
+        [
+            0x6a, 13, // field 13, length-delimited
+            0x0a, 3, b'J', b'-', b'5', // job_id
+            0x10, 1, // attempt
+            0x1a, 2, b'b', b'1', // boot_id
+            0x20, 7, // seq
+        ]
+    );
+    assert_eq!(
+        hostlink::RegisterRequest::decode(bytes.as_slice()).unwrap(),
+        sent
+    );
+}
