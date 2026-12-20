@@ -16,3 +16,6 @@ crates/fc-core/src/hostlink.rs	return true;	send_assign: an Assign intent comes 
 crates/fc-core/src/hostlink.rs	.ok_or_else(|| Status::internal("the registration opened no session"))?;	the domain answers every host registration with a session-opened event
 crates/fc-core/src/hostlink.rs	WriteError::Stopped => Status::unavailable("the core is stopping"),	every caller holds a Writer, so the writer's loop cannot stop while it runs, and a writer panic ends the process
 crates/fc-daemon/src/link.rs	crate::log(&format!("spool flush: {e}"));	sync_data on the open spool file fails only on a disk I/O error, which no test can cause
+crates/fc-daemon/src/attempt.rs	crate::log(&format!("spool write failed: {e}"));	only a failed write or fsync of the daemon's own open spool file reaches it, such as a full disk, which no test can cause
+crates/fc-daemon/src/cred.rs	crate::log(&format!("spooling TokenRequest for {key:?}: {e}"));	only a failed write or fsync of the daemon's own open spool file reaches it, such as a full disk, which no test can cause
+crates/fc-daemon/src/attempt.rs	Verdict::Resume { errors, .. } => (Cause::InvalidResult, errors),	verdict called with resumed = true never returns Resume; the arm exists because the match must be exhaustive
