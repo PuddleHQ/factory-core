@@ -5,7 +5,7 @@
 
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
-use fc_domain::payload::*;
+use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved};
 use fc_domain::state::{BranchRun, State};
 use fc_domain::{Actor, EventBody, RepoName};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};

@@ -3,10 +3,24 @@
 //! a wire type.
 
 use fc_domain::brief::Brief;
-use fc_domain::model::*;
-use fc_domain::payload::*;
+use fc_domain::model::{
+    BranchAttestation, BriefOp, BriefOpKind, Cause, Disposition, DispositionAction, Exit,
+    FinishedAttempt, HostLoad, HostProperties, JobKind, KeptPath, KillReason, ProbeDownReason,
+    Protocol, RejectReason, Resources, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
+    Totals, UsageWindow,
+};
+use fc_domain::payload::{
+    AttachmentStored, AttemptAccepted, AttemptRejected, AttemptResultResumed, AttemptStarted,
+    BriefUpdated, CleanupDone, DeathReported, DirectiveDelivered, HostCmdAcked, HostHeartbeat,
+    HostRegistered, ResourceSampled, ResultReceived, RuntimeApiError, RuntimeLimitError,
+    RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, TokenRequested,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+};
 use fc_domain::state::{Attempt, State, Task};
-use fc_domain::*;
+use fc_domain::{
+    AttemptRef, Bp, EventBody, HostId, JobId, ParseIdError, PoolId, RepoName, RuntimeName, Size,
+    Timestamp, knobs,
+};
 use fc_proto::hostlink::v1 as pb;
 use pb::daemon_msg::Body;
 use pb::runtime_event::Kind as RuntimeKind;
