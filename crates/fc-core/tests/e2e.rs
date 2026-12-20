@@ -269,7 +269,15 @@ async fn a_worker_is_assigned_the_tools_and_the_result_schema_of_flow_5() {
         assign.tools,
         Some(ToolProfile {
             tools: list(&files_and_shell),
-            allow: list(&files_and_shell),
+            allow: list(&[
+                "Read",
+                "Edit",
+                "Write",
+                "Glob",
+                "Grep",
+                "Bash",
+                "mcp__factory__brief_update"
+            ]),
             deny: list(&[
                 "WebFetch",
                 "WebSearch",

@@ -165,4 +165,8 @@ impl Config {
     pub fn cred_socket(&self) -> PathBuf {
         self.state_dir.join("cred.sock")
     }
+
+    pub fn mcp_socket(&self) -> PathBuf {
+        self.state_dir.join("mcp.sock")
+    }
 }

@@ -526,7 +526,10 @@ fn worker_result_schema() -> String {
 
 /// The tools of a job kind (flow 5 §4.1, F5-J18): the built-in tools that
 /// exist in the run, the ones pre-approved under `dontAsk`, and the deny
-/// patterns. No profile has `gh`: the core is the only GitHub client.
+/// patterns. No profile has `gh`: the core is the only GitHub client. MCP
+/// tools are not in `--tools`; under `dontAsk` one that is not pre-approved
+/// is denied, so only the daemon's `brief_update` is allowed and no `mcp__`
+/// deny pattern is needed (a blanket `mcp__*` would deny it too).
 fn tool_profile(kind: JobKind) -> pb::ToolProfile {
     let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
     match kind {
@@ -534,7 +537,7 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
             let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
             pb::ToolProfile {
                 tools: list(&files_and_shell),
-                allow: list(&files_and_shell),
+                allow: list(&[&files_and_shell[..], &["mcp__factory__brief_update"]].concat()),
                 deny: list(&[
                     "WebFetch",
                     "WebSearch",

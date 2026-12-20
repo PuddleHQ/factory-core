@@ -9,6 +9,7 @@ pub mod git;
 pub mod host;
 pub mod ledger;
 pub mod link;
+pub mod mcp;
 pub mod probe;
 pub mod runtime;
 pub mod sample;

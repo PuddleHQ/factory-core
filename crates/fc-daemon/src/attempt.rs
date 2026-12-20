@@ -22,6 +22,7 @@ use crate::config::Config;
 use crate::cred::Creds;
 use crate::git;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
+use crate::mcp::{self, Desk};
 use crate::runtime::Runtime;
 use crate::sample::Sampler;
 use crate::spool::Outbox;
@@ -65,6 +66,7 @@ pub struct Ctx {
     pub outbox: Outbox,
     pub ledger: Ledger,
     pub creds: Arc<Creds>,
+    pub briefs: Arc<Desk>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime>>,
     pub live: Mutex<HashMap<AttemptKey, mpsc::UnboundedSender<Control>>>,
 }
@@ -91,6 +93,21 @@ impl Ctx {
             .join("runs")
             .join(format!("{}.a{}", key.job_id, key.attempt))
     }
+}
+
+/// The attempt's `--mcp-config`: the daemon-local server of §3.11, run as
+/// `factory-daemon mcp` for this attempt.
+pub fn mcp_config(ctx: &Ctx, key: &AttemptKey) -> serde_json::Value {
+    serde_json::json!({"mcpServers": {mcp::SERVER: {
+        "type": "stdio",
+        "command": ctx.exe,
+        "args": [
+            "mcp",
+            "--socket", ctx.cfg.mcp_socket(),
+            "--job", key.job_id,
+            "--attempt", key.attempt.to_string(),
+        ],
+    }}})
 }
 
 pub fn marker(key: &AttemptKey) -> String {
@@ -201,7 +218,7 @@ async fn drive(
 
     let dir = ctx.run_dir(&key);
     if let Err(e) = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::write(dir.join("mcp.json"), r#"{"mcpServers":{}}"#))
+        .and_then(|_| std::fs::write(dir.join("mcp.json"), mcp_config(ctx, &key).to_string()))
     {
         return End::Terminal(Box::new(death(
             Cause::Unknown,

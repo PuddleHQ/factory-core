@@ -1,5 +1,7 @@
-//! `factory-daemon run --config <file>`, and the git credential helper mode
-//! `factory-daemon git-credential --socket <s> --job <id> --attempt <n> <op>`.
+//! `factory-daemon run --config <file>`, the git credential helper mode
+//! `factory-daemon git-credential --socket <s> --job <id> --attempt <n> <op>`,
+//! and the daemon-local MCP server `factory-daemon mcp --socket <s> --job <id>
+//! --attempt <n>` (flow 5 §3.11).
 
 use std::path::PathBuf;
 
@@ -33,8 +35,17 @@ fn main() -> anyhow::Result<()> {
             )?;
             Ok(())
         }
+        Some("mcp") => {
+            let attempt = flag(&args, "--attempt")?.parse().context("--attempt")?;
+            fc_daemon::mcp::mcp_main(
+                &PathBuf::from(flag(&args, "--socket")?),
+                &flag(&args, "--job")?,
+                attempt,
+            )?;
+            Ok(())
+        }
         _ => bail!(
-            "usage: factory-daemon run --config <file> | git-credential --socket <s> --job <id> --attempt <n> <op>"
+            "usage: factory-daemon run --config <file> | git-credential --socket <s> --job <id> --attempt <n> <op> | mcp --socket <s> --job <id> --attempt <n>"
         ),
     }
 }

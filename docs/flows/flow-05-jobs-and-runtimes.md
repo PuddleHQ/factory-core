@@ -738,6 +738,19 @@ local validation **judgment**, F5-J17). While the stream is down, a valid
 `brief_update` is spooled and the tool answers `accepted, pending`, so the agent
 is never blocked by a core restart (**judgment**, F5-J17).
 
+As built (2026-12-20; **judgment**, J112): the server is a mode of the daemon
+binary, `factory-daemon mcp --socket <state>/mcp.sock --job <id> --attempt <n>`,
+like the git credential helper, so a host installs one binary. The attempt's
+`mcp.json` names it as the stdio server `factory`, so the tool is
+`mcp__factory__brief_update`. The daemon's local check is the call's shape
+(a non-empty `ops` list of `{op, field, value}` with `op` one of `set`,
+`append`, `replace`) and that the attempt runs on this host; the field and
+value checks of §6 stay in the core, whose `BriefUpdateReply` the call waits
+for up to 10 s and returns (`accepted`, with any directives, or `refused:`
+and the errors). With no reply by then the call answers `accepted, pending`.
+`submit_result` is not built: `claude -p`, the only runtime, returns its
+result as `structured_output`.
+
 ## 4. Runtime adapters
 
 An adapter turns `Assign` into a process and the process's output into the
@@ -812,7 +825,15 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   `--disallowedTools` pattern (`mcp__<server>__<tool>`, or `mcp__<server>`
   for a whole server). A blanket `mcp__*` would also deny
   `mcp__factory__brief_update`, because a deny rule takes precedence over an
-  allow rule (**judgment**, F5-J18: re-checked with the tool set). Read-only `Bash`
+  allow rule (**judgment**, F5-J18: re-checked with the tool set). Re-checked
+  against the docs on 2026-12-20 (verified, permissions page): rules are
+  evaluated deny, then ask, then allow, and "an allow rule can't carve an
+  exception out of a deny rule"; `dontAsk` denies every call that would
+  otherwise prompt, and an MCP tool prompts unless pre-approved. So the
+  worker profile allows `mcp__factory__brief_update` and needs no `mcp__`
+  deny pattern: with `--strict-mcp-config` and `dontAsk`, any other MCP tool,
+  a claude.ai connector (`mcp__claude_ai_<server>__<tool>`) included, is
+  denied (**judgment**, J113). Read-only `Bash`
   commands (`ls`, `cat`, `echo` and the like) run without approval even under
   `dontAsk` (documented). The 2026-12-20 fixtures do not settle the tool set,
   because they ran inside a Claude Code session and their flags were not

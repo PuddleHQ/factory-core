@@ -300,6 +300,8 @@ async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
     let script = json!({"steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}},
         {"commit_push": {"file": "health.txt", "content": "ok\n", "message": "add a health endpoint"}},
+        {"mcp_call": {"tool": "brief_update", "log": rig.work.path().join("mcp.log"),
+            "arguments": {"ops": [{"op": "replace", "field": "target_dirs", "value": ["src/health"]}]}}},
         {"sleep_ms": 600},
         {"replay": fifo.display().to_string()}
     ]});
@@ -344,6 +346,14 @@ async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
         peaks[0].ram_mb > 0,
         "the runtime's resident memory: {peaks:?}"
     );
+
+    // The runtime's brief_update went through the daemon's MCP server and
+    // the core folded it into the task's brief (flow 5 §3.11, §6).
+    assert_eq!(
+        std::fs::read_to_string(rig.work.path().join("mcp.log")).unwrap(),
+        "accepted\n"
+    );
+    assert_eq!(state.tasks[&TaskId(1)].brief.target_dirs, ["src/health"]);
 }
 
 /// The same path with the real `claude -p` as the worker, on the prompt,

@@ -57,6 +57,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let outbox = Outbox::new(Spool::open(&cfg.state_dir.join("spool"), &boot_id)?);
     let ledger = Ledger::open(&cfg.state_dir)?;
     let creds = Creds::new(outbox.clone());
+    let briefs = Arc::new(crate::mcp::Desk::new(outbox.clone(), &boot_id));
     let mut runtimes: BTreeMap<String, Arc<dyn Runtime>> = BTreeMap::new();
     for (name, rc) in cfg.runtimes.iter().filter(|(_, rc)| rc.enabled) {
         let rt: Arc<dyn Runtime> = match name.as_str() {
@@ -75,6 +76,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             outbox: outbox.clone(),
             ledger,
             creds: creds.clone(),
+            briefs: briefs.clone(),
             runtimes,
             live: Default::default(),
         }),
@@ -91,6 +93,13 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         }
     });
     tokio::spawn(creds.watch_expiry());
+    let (socket, ctx) = (daemon.ctx.cfg.mcp_socket(), daemon.ctx.clone());
+    tokio::spawn(async move {
+        let live = move |key: &AttemptKey| ctx.live.lock().expect("live").contains_key(key);
+        if let Err(e) = briefs.serve(&socket, live).await {
+            crate::log(&format!("mcp socket: {e}"));
+        }
+    });
     let flushing = outbox.clone();
     tokio::spawn(async move {
         loop {
@@ -337,7 +346,7 @@ impl Daemon {
                 "Interrupt of {}/a{}: claude -p has none (§3.8)",
                 i.job_id, i.attempt
             )),
-            B::BriefReply(_) => {}
+            B::BriefReply(r) => self.ctx.briefs.reply(r),
         }
         Ok(())
     }

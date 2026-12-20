@@ -1,0 +1,319 @@
+//! The daemon-local MCP server of flow 5 §3.11. `factory-daemon mcp --socket
+//! <s> --job <id> --attempt <n>` speaks MCP over stdio to the runtime and
+//! offers `brief_update`; each call goes to the daemon's `mcp.sock`, which
+//! checks it, spools a `BriefUpdate` and waits a short while for the core's
+//! `BriefUpdateReply`. While the stream is down the call is spooled and
+//! answered `accepted, pending` (F5-J17). `submit_result` is not offered: the
+//! only runtime, `claude -p`, returns its result as `structured_output`.
+
+use std::collections::HashMap;
+use std::io::{BufRead, Read, Write};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use fc_proto::hostlink::v1::{BriefOp, BriefUpdate, BriefUpdateReply, brief_op, daemon_msg::Body};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::sync::oneshot;
+
+use crate::ledger::AttemptKey;
+use crate::spool::Outbox;
+
+/// The MCP server name: the tool is `mcp__factory__brief_update`.
+pub const SERVER: &str = "factory";
+/// How long a call waits for the core's verdict before it answers `pending`.
+const REPLY_WAIT: Duration = Duration::from_secs(10);
+
+/// One `brief_update` call, from the MCP process to the daemon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Call {
+    pub job_id: String,
+    pub attempt: u32,
+    pub ops: Value,
+}
+
+/// The daemon's answer to a call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum Answer {
+    Accepted { directives: Vec<String> },
+    Pending,
+    Refused { errors: Vec<String> },
+}
+
+/// Parses the tool's `ops` argument: a non-empty list of `{op, field,
+/// value}` with `op` one of `set`, `append`, `replace`. The field and the
+/// value's shape are the core's to check (§6).
+pub fn parse_ops(ops: &Value) -> Result<Vec<BriefOp>, Vec<String>> {
+    let Some(list) = ops.as_array().filter(|l| !l.is_empty()) else {
+        return Err(vec!["ops must be a non-empty array".to_owned()]);
+    };
+    let mut errors = Vec::new();
+    let mut out = Vec::new();
+    for (i, op) in list.iter().enumerate() {
+        let kind = match op["op"].as_str() {
+            Some("set") => brief_op::Op::Set,
+            Some("append") => brief_op::Op::Append,
+            Some("replace") => brief_op::Op::Replace,
+            other => {
+                errors.push(format!(
+                    "ops[{i}].op must be set, append or replace, not {other:?}"
+                ));
+                continue;
+            }
+        };
+        let Some(field) = op["field"].as_str().filter(|f| !f.is_empty()) else {
+            errors.push(format!("ops[{i}].field must be a non-empty string"));
+            continue;
+        };
+        let Some(value) = op.get("value") else {
+            errors.push(format!("ops[{i}].value is missing"));
+            continue;
+        };
+        out.push(BriefOp {
+            op: kind as i32,
+            field: field.to_owned(),
+            value_json: value.to_string(),
+        });
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+/// The daemon side: spools checked calls and routes the core's replies back.
+pub struct Desk {
+    outbox: Outbox,
+    request_prefix: String,
+    next: AtomicU64,
+    waiting: Mutex<HashMap<String, oneshot::Sender<BriefUpdateReply>>>,
+}
+
+impl Desk {
+    pub fn new(outbox: Outbox, boot_id: &str) -> Desk {
+        Desk {
+            outbox,
+            request_prefix: boot_id.to_owned(),
+            next: AtomicU64::new(1),
+            waiting: Mutex::default(),
+        }
+    }
+
+    /// A `BriefUpdateReply` from the core. One nobody waits for any more
+    /// (the call answered `pending`) is dropped.
+    pub fn reply(&self, reply: BriefUpdateReply) {
+        if let Some(tx) = self
+            .waiting
+            .lock()
+            .expect("waiting")
+            .remove(&reply.request_id)
+        {
+            let _ = tx.send(reply);
+        }
+    }
+
+    /// One call. `live` says whether this daemon runs the attempt now.
+    pub async fn call(&self, call: Call, live: bool) -> Answer {
+        if !live {
+            return Answer::Refused {
+                errors: vec![format!(
+                    "{}/a{} is not an attempt running on this host",
+                    call.job_id, call.attempt
+                )],
+            };
+        }
+        let ops = match parse_ops(&call.ops) {
+            Ok(ops) => ops,
+            Err(errors) => return Answer::Refused { errors },
+        };
+        let request_id = format!(
+            "{}-{}",
+            self.request_prefix,
+            self.next.fetch_add(1, Ordering::Relaxed)
+        );
+        let (tx, rx) = oneshot::channel();
+        self.waiting
+            .lock()
+            .expect("waiting")
+            .insert(request_id.clone(), tx);
+        let body = Body::BriefUpdate(BriefUpdate {
+            job_id: call.job_id,
+            attempt: call.attempt,
+            request_id: request_id.clone(),
+            ops,
+        });
+        if let Err(e) = self.outbox.send(body) {
+            self.waiting.lock().expect("waiting").remove(&request_id);
+            return Answer::Refused {
+                errors: vec![format!("the daemon could not spool the update: {e}")],
+            };
+        }
+        match tokio::time::timeout(REPLY_WAIT, rx).await {
+            Ok(Ok(reply)) if reply.ok => Answer::Accepted {
+                directives: reply.directives,
+            },
+            Ok(Ok(reply)) => Answer::Refused {
+                errors: reply.errors,
+            },
+            _ => {
+                self.waiting.lock().expect("waiting").remove(&request_id);
+                Answer::Pending
+            }
+        }
+    }
+
+    /// Serves calls on `path` (mode 0600 in the 0700 state dir): one JSON
+    /// `Call` line in, one JSON `Answer` line out.
+    pub async fn serve(
+        self: std::sync::Arc<Self>,
+        path: &Path,
+        live: impl Fn(&AttemptKey) -> bool + Send + Sync + Clone + 'static,
+    ) -> std::io::Result<()> {
+        let _ = std::fs::remove_file(path);
+        let listener = UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        loop {
+            let (stream, _) = listener.accept().await?;
+            let (me, live) = (self.clone(), live.clone());
+            tokio::spawn(async move {
+                let (rd, mut wr) = stream.into_split();
+                let line = BufReader::new(rd)
+                    .lines()
+                    .next_line()
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let answer = match serde_json::from_str::<Call>(&line) {
+                    Ok(call) => {
+                        let key = AttemptKey {
+                            job_id: call.job_id.clone(),
+                            attempt: call.attempt,
+                        };
+                        me.call(call, live(&key)).await
+                    }
+                    Err(e) => Answer::Refused {
+                        errors: vec![format!("malformed call: {e}")],
+                    },
+                };
+                let mut out = serde_json::to_string(&answer).unwrap_or_default();
+                out.push('\n');
+                let _ = wr.write_all(out.as_bytes()).await;
+            });
+        }
+    }
+}
+
+/// The `brief_update` tool as `tools/list` shows it.
+pub fn brief_update_tool() -> Value {
+    json!({
+        "name": "brief_update",
+        "description": "Record progress in this task's brief, which the next attempt reads. \
+            Each op is {op, field, value}: `set` a scalar field (next_step, state.notes), \
+            `append` to a list (done, decisions, dead_ends, verified, assumed), or `replace` \
+            a whole field (target_dirs, open_questions).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ops": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"type": "string", "enum": ["set", "append", "replace"]},
+                            "field": {"type": "string"},
+                            "value": {}
+                        },
+                        "required": ["op", "field", "value"]
+                    }
+                }
+            },
+            "required": ["ops"]
+        }
+    })
+}
+
+/// One JSON-RPC message from the runtime, and the reply to write, if any.
+/// `call` runs a `brief_update` with the tool's arguments.
+pub fn handle(msg: &Value, call: impl FnOnce(&Value) -> Answer) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let result = match msg["method"].as_str().unwrap_or_default() {
+        "initialize" => json!({
+            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": SERVER, "version": env!("CARGO_PKG_VERSION")}
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": [brief_update_tool()]}),
+        "tools/call" if msg["params"]["name"] == "brief_update" => {
+            let (text, is_error) = match call(&msg["params"]["arguments"]["ops"]) {
+                Answer::Accepted { directives } if directives.is_empty() => {
+                    ("accepted".to_owned(), false)
+                }
+                Answer::Accepted { directives } => (
+                    format!("accepted; directives: {}", directives.join("; ")),
+                    false,
+                ),
+                Answer::Pending => ("accepted, pending".to_owned(), false),
+                Answer::Refused { errors } => (format!("refused: {}", errors.join("; ")), true),
+            };
+            json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+        }
+        "tools/call" => {
+            return Some(json!({"jsonrpc": "2.0", "id": id, "error": {
+                "code": -32602, "message": format!("unknown tool {}", msg["params"]["name"])}}));
+        }
+        other => {
+            return Some(json!({"jsonrpc": "2.0", "id": id, "error": {
+                "code": -32601, "message": format!("method {other} not found")}}));
+        }
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+/// `factory-daemon mcp`: the stdio loop the runtime starts.
+pub fn mcp_main(socket: &Path, job_id: &str, attempt: u32) -> std::io::Result<()> {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let Ok(msg) = serde_json::from_str::<Value>(&line?) else {
+            continue;
+        };
+        let reply = handle(&msg, |ops| {
+            ask_daemon(
+                socket,
+                &Call {
+                    job_id: job_id.to_owned(),
+                    attempt,
+                    ops: ops.clone(),
+                },
+            )
+            .unwrap_or_else(|e| Answer::Refused {
+                errors: vec![format!("the daemon is not reachable: {e}")],
+            })
+        });
+        if let Some(reply) = reply {
+            writeln!(stdout, "{reply}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn ask_daemon(socket: &Path, call: &Call) -> std::io::Result<Answer> {
+    let mut s = std::os::unix::net::UnixStream::connect(socket)?;
+    let mut line = serde_json::to_string(call)?;
+    line.push('\n');
+    s.write_all(line.as_bytes())?;
+    s.shutdown(std::net::Shutdown::Write)?;
+    let mut reply = String::new();
+    s.read_to_string(&mut reply)?;
+    Ok(serde_json::from_str(reply.trim())?)
+}

@@ -7,7 +7,10 @@
 //!
 //! Steps: `{"emit": <stream-json event>}`, `{"replay": "<fixture.jsonl>"}`,
 //! `{"commit_push": {"file": "f", "content": "c", "message": "m"}}`,
-//! `{"sleep_ms": n}`, `{"hang": true}`, `{"exit": code}`. Like `claude -p`,
+//! `{"sleep_ms": n}`, `{"hang": true}`, `{"exit": code}`,
+//! `{"mcp_call": {"tool": "brief_update", "arguments": {...}, "log": "/path"}}`
+//! (starts the `factory` server of `<state-dir>/mcp.json`, initializes it,
+//! calls the tool and appends the tool's text to `log`). Like `claude -p`,
 //! after it emits a `result` it waits for stdin to close before exiting 0.
 //! Run with `--resume <session>`, it plays `resume_steps` of the saved script.
 
@@ -95,6 +98,14 @@ fn main() {
                     .is_ok_and(|s| s.success());
                 assert!(ok, "git {git:?} failed");
             }
+        } else if let Some(c) = step.get("mcp_call") {
+            let text = mcp_call(&state_dir.join("mcp.json"), c);
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(c["log"].as_str().expect("log"))
+                .expect("mcp log");
+            writeln!(f, "{text}").expect("mcp log");
         } else if let Some(ms) = step["sleep_ms"].as_u64() {
             std::thread::sleep(Duration::from_millis(ms));
         } else if step["hang"].as_bool() == Some(true) {
@@ -109,4 +120,52 @@ fn main() {
         let mut rest = Vec::new();
         let _ = stdin.read_to_end(&mut rest);
     }
+}
+
+/// One tool call to the `factory` MCP server, as a runtime makes it.
+fn mcp_call(config: &std::path::Path, call: &Value) -> String {
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(config).expect("mcp.json")).expect("json");
+    let server = &config["mcpServers"]["factory"];
+    let args: Vec<String> = server["args"]
+        .as_array()
+        .expect("args")
+        .iter()
+        .map(|a| a.as_str().expect("string arg").to_owned())
+        .collect();
+    let mut child = Command::new(server["command"].as_str().expect("command"))
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn the mcp server");
+    let mut to = child.stdin.take().expect("stdin");
+    let mut from = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+    let mut rpc = |msg: Value| {
+        writeln!(to, "{msg}").expect("write");
+        to.flush().expect("flush");
+        if msg.get("id").is_none() {
+            return Value::Null;
+        }
+        let mut line = String::new();
+        from.read_line(&mut line).expect("read");
+        serde_json::from_str::<Value>(&line).expect("a JSON-RPC reply")
+    };
+    rpc(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "fake", "version": "0"}}}),
+    );
+    rpc(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let reply = rpc(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": call["tool"], "arguments": call["arguments"]}}),
+    );
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("no text")
+        .to_owned()
 }

@@ -27,6 +27,7 @@ toml = "=0.9.12"
 tonic = { workspace = true, features = ["tls-ring"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 rcgen = "=0.14.12"
 tempfile = "=3.27.0"
 
