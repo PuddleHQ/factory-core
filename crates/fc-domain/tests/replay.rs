@@ -1,0 +1,363 @@
+//! Replay and serialisation: the log rebuilds the state, every recorded
+//! decision is the one the rules make, and every event type survives JSON.
+
+mod common;
+use common::*;
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::replay::{ReplayError, fold, replay};
+use fc_domain::*;
+use serde_json::json;
+use std::collections::BTreeSet;
+
+fn on_h1(at: AttemptRef) -> Vec<EventBody> {
+    let host_id: HostId = "h1".into();
+    vec![
+        EventBody::RuntimeSessionInit(RuntimeSessionInit {
+            host_id: host_id.clone(),
+            at,
+            session_ref: "sess-1".into(),
+            model: "sonnet".into(),
+        }),
+        turn(at, 1),
+        tool_use(at, "toolu_1"),
+        tool_result(at, "toolu_1"),
+        EventBody::ResourceSampled(ResourceSampled {
+            host_id: host_id.clone(),
+            at,
+            usage: Size {
+                cores_milli: 2_500,
+                ram_mb: 3_000,
+                disk_mb: 700,
+            },
+        }),
+        EventBody::RuntimeApiError(RuntimeApiError {
+            host_id: host_id.clone(),
+            at,
+            error_type: "overloaded_error".into(),
+            status: 529,
+        }),
+        EventBody::DirectiveDelivered(DirectiveDelivered {
+            host_id: host_id.clone(),
+            at,
+            channel: "stdin".into(),
+        }),
+        EventBody::AttemptResultResumed(AttemptResultResumed {
+            host_id: host_id.clone(),
+            at,
+            errors: vec!["payload.outcome: missing".into()],
+            context_tokens: 40_000,
+        }),
+        EventBody::AttachmentStored(AttachmentStored {
+            host_id: host_id.clone(),
+            at,
+            id: "att-1".into(),
+            kind: "raw-tail".into(),
+            size: 1_024,
+            sha256: "ab".repeat(32),
+        }),
+        EventBody::TokenRequested(TokenRequested {
+            host_id: host_id.clone(),
+            at,
+        }),
+        EventBody::HostCmdAcked(HostCmdAcked {
+            host_id: host_id.clone(),
+            cmd_seq: 3,
+        }),
+        EventBody::UsageProbeDown(UsageProbeDown {
+            host_id: host_id.clone(),
+            pool: POOL.into(),
+            reason: ProbeDownReason::Gone,
+            detail: "tmux session gone".into(),
+        }),
+        EventBody::UsageProbeRestarted(UsageProbeRestarted {
+            host_id: host_id.clone(),
+            pool: POOL.into(),
+            detail: "restarted".into(),
+        }),
+        EventBody::BriefUpdated(BriefUpdated {
+            host_id: host_id.clone(),
+            at,
+            brief_key: "T-1".into(),
+            request_id: "req-1".into(),
+            ops: vec![BriefOp {
+                op: BriefOpKind::Append,
+                field: "decisions".into(),
+                value: json!({"chose": "a", "rejected": "b", "why": "simpler"}),
+            }],
+            ts_host: T0,
+        }),
+        EventBody::BriefUpdated(BriefUpdated {
+            host_id,
+            at,
+            brief_key: "T-1".into(),
+            request_id: "req-2".into(),
+            ops: vec![BriefOp {
+                op: BriefOpKind::Set,
+                field: "started_at".into(),
+                value: json!(1),
+            }],
+            ts_host: T0,
+        }),
+    ]
+}
+
+/// One task from `core task add` to `done`: a relaunch after a counted
+/// death, a PR, green checks, the merge queue, cleanup.
+fn lifecycle() -> Sim {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+    let first = sim.start_task(1);
+    for input in on_h1(first) {
+        sim.input(input);
+    }
+    sim.input(death(first, Cause::InvalidResult));
+    sim.input(EventBody::TokenRevoked(TokenRevoked {
+        at: first,
+        fingerprint: format!("fp-{first}"),
+        outcome: RevokeOutcome::Revoked,
+    }));
+    let second = sim.current(1);
+    sim.start(second);
+    sim.input(finish_with_branch(second, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(EventBody::GhPoll(GhPoll {
+        repo: REPO.into(),
+        polled_at: T0,
+        rate_remaining: 4_900,
+    }));
+    sim.input(EventBody::GhBranchRunObserved(BranchRunObserved {
+        repo: REPO.into(),
+        branch: "main".into(),
+        head_sha: HEAD.into(),
+        workflow: "ci".into(),
+        conclusion: Conclusion::Success,
+        run_id: 41,
+    }));
+    sim.input(EventBody::GhRateLimited(GhRateLimited {
+        repo: REPO.into(),
+        status: 429,
+        retry_after_s: None,
+        until: T0 + Span::secs(120),
+    }));
+    sim.input(green(HEAD));
+    sim.input(EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    }));
+    let mut merged = observation(HEAD, Some(Conclusion::Success));
+    merged.state = PrState::Merged;
+    merged.merge_commit_sha = Some(HEAD2.into());
+    sim.input(observed(merged));
+    sim.input(EventBody::CleanupDone(CleanupDone {
+        task_id: TaskId(1),
+        host_id: "h1".into(),
+        removed: vec![format!("/work/{}/a1", first.job_id)],
+        kept: vec![],
+    }));
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    sim
+}
+
+/// The paths the lifecycle does not take: a reject, a lost host, a limit, a
+/// refused result, a refused head, an unstick, a closed PR, a STOP.
+fn detours() -> Vec<Sim> {
+    let mut rejected = Sim::ready();
+    rejected.input(add_task(1, Priority::P2));
+    rejected.input(EventBody::AttemptRejected(AttemptRejected {
+        host_id: "h1".into(),
+        at: at(13, 1),
+        reason: RejectReason::Capacity,
+        detail: "busy".into(),
+    }));
+    rejected.advance(Span::secs(30)).tick();
+    rejected.input(heartbeat("h1"));
+    rejected.advance(Span::secs(30)).tick();
+    rejected.advance(Span::mins(10)).tick();
+
+    let mut limited = Sim::ready_on_subscription();
+    limited.input(sample(10, 10, T0));
+    let running = limited.start_task(1);
+    limited.input(limit_error(running, T0 + Span::hours(2)));
+    limited.input(death(running, Cause::Usage));
+
+    let (mut stuck, first) = Sim::running();
+    stuck.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "freeze".into(),
+    }));
+    stuck.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+    stuck.input(finish_with_branch(first, HEAD));
+    stuck.input(pr_opened(7, HEAD));
+    stuck.input(green(HEAD2));
+    stuck.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    stuck.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    let unstuck = stuck.current(1);
+    stuck.start(unstuck);
+    stuck.input(accept("h1", at(99, 1)));
+    stuck.input(result(unstuck, json!({"not": "a result"}), None));
+    let relaunched = stuck.current(1);
+    stuck.start(relaunched);
+    stuck.input(finish_with_branch(relaunched, HEAD2));
+    stuck.input(EventBody::PrUpdated(PrReadBack {
+        task_id: TaskId(1),
+        repo: REPO.into(),
+        number: 7,
+        head_sha: HEAD2.into(),
+    }));
+    let mut closed = observation(HEAD2, None);
+    closed.state = PrState::Closed;
+    stuck.input(observed(closed));
+
+    vec![rejected, limited, stuck]
+}
+
+fn every_run() -> Vec<Sim> {
+    let mut runs = detours();
+    runs.push(lifecycle());
+    runs
+}
+
+#[test]
+fn replaying_a_log_recomputes_every_decision_and_rebuilds_the_state() {
+    for sim in every_run() {
+        assert_eq!(replay(&sim.log), Ok(sim.state.clone()));
+        assert_eq!(fold(&sim.log), sim.state);
+    }
+}
+
+#[test]
+fn a_tampered_decision_fails_the_replay_at_its_input() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let job_created_at = sim
+        .log
+        .iter()
+        .position(|e| e.body.type_name() == "job.created")
+        .unwrap();
+    sim.log[job_created_at].body = job_created(13, 7);
+
+    let error = replay(&sim.log).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "the decisions after input 12 diverge: \
+         recorded [job.created, attempt.created, reservation.charged, task.state_changed, \
+         job.assign_pending, token.mint_ordered], \
+         recomputed [job.created, attempt.created, reservation.charged, task.state_changed, \
+         job.assign_pending, token.mint_ordered]"
+    );
+    assert!(matches!(error, ReplayError::Diverged { input_seq: 12, .. }));
+}
+
+#[test]
+fn a_decision_missing_from_the_log_fails_the_replay() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    sim.log.pop();
+
+    let error = replay(&sim.log).unwrap_err();
+
+    assert!(
+        matches!(error, ReplayError::Diverged { input_seq: 12, ref recorded, .. } if recorded.len() == 5)
+    );
+}
+
+#[test]
+fn a_gap_in_the_sequence_fails_the_replay() {
+    let mut sim = Sim::ready();
+    sim.log.remove(3);
+
+    assert_eq!(
+        replay(&sim.log),
+        Err(ReplayError::Gap {
+            expected_seq: 4,
+            found_seq: 5
+        })
+    );
+}
+
+#[test]
+fn every_event_type_of_the_catalogue_survives_json() {
+    let runs = every_run();
+    let events: Vec<&Event> = runs.iter().flat_map(|sim| &sim.log).collect();
+
+    for event in &events {
+        let json = serde_json::to_string(event).unwrap();
+        assert_eq!(&&serde_json::from_str::<Event>(&json).unwrap(), event);
+    }
+    // The runs above reach every type, so none is serialised untested.
+    let reached: BTreeSet<&str> = events.iter().map(|e| e.body.type_name()).collect();
+    let catalogue: BTreeSet<&str> = EventBody::CATALOGUE
+        .iter()
+        .map(|(name, _, _)| *name)
+        .collect();
+    assert_eq!(reached, catalogue);
+}
+
+#[test]
+fn the_state_survives_json_as_the_projection_stores_it() {
+    for sim in every_run() {
+        let json = serde_json::to_value(&sim.state).unwrap();
+        assert_eq!(serde_json::from_value::<State>(json).unwrap(), sim.state);
+    }
+}
+
+#[test]
+fn an_event_is_stored_as_type_version_and_payload() {
+    let body = EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(7),
+        reason: "red PR".into(),
+    });
+
+    let json = serde_json::to_value(&body).unwrap();
+
+    assert_eq!(
+        json,
+        json!({
+            "type": "task.unstuck",
+            "version": 1,
+            "payload": {"task_id": "T-7", "reason": "red PR"}
+        })
+    );
+    assert_eq!(body.kind(), Kind::Input);
+}
+
+#[test]
+fn a_job_stream_sample_is_stored_with_its_source_and_attempt() {
+    let mut body = sample(12, 3, T0);
+    if let EventBody::UsageSampled(sampled) = &mut body {
+        sampled.source = SampleSource::JobStream { at: at(13, 2) };
+    }
+
+    let payload = serde_json::to_value(&body).unwrap()["payload"].clone();
+
+    assert_eq!(
+        payload,
+        json!({
+            "host_id": "h1",
+            "pool": "subscription:acct",
+            "source": "job-stream",
+            "job_id": "J-13",
+            "attempt": 2,
+            "five_h": {"used": 1200, "resets_at": 1797018000000i64},
+            "seven_d": {"used": 300, "resets_at": 1797360000000i64},
+            "sampled_at": 1797000000000i64
+        })
+    );
+}
+
+#[test]
+fn a_follow_up_row_is_a_decision_and_a_cli_row_is_an_input() {
+    let mut follow_up = task(2, Priority::P2);
+    follow_up.source = TaskSource::FollowUp { parent: TaskId(1) };
+
+    assert_eq!(EventBody::TaskCreated(follow_up).kind(), Kind::Decision);
+    assert_eq!(add_task(2, Priority::P2).kind(), Kind::Input);
+}
