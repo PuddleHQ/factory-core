@@ -16,7 +16,7 @@ mod common;
 use common::*;
 use fc_domain::model::TaskState;
 use fc_domain::{RepoName, Size, TaskId};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -38,30 +38,68 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// The prefixes of the variables cargo sets for one package's build and
+/// tests, and not for cargo itself.
+const PACKAGE_VARS: [&str; 4] = [
+    "CARGO_PKG_",
+    "CARGO_MANIFEST_",
+    "CARGO_BIN_",
+    "CARGO_CRATE_",
+];
+
 /// The daemon's binaries, built once. They belong to another package, so
-/// cargo does not build them for this one's tests.
+/// cargo does not build them for this one's tests. The build asked for is
+/// the workspace's test build: under `cargo test --workspace` and `cargo
+/// nextest run --workspace` it is already done, so nothing is rebuilt and
+/// the daemon binary that other tests are running is not replaced. Cargo
+/// names the files: where they land depends on its version and its target
+/// directory, and cannot be read off this test's own path.
 fn daemon_bins() -> &'static (PathBuf, PathBuf) {
     static BINS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
     BINS.get_or_init(|| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let built = Command::new(cargo)
-            .args(["build", "-q", "-p", "fc-daemon", "--bins"])
+        let mut nested = Command::new(cargo);
+        // A test runs with the variables cargo sets for its own package.
+        // Build scripts that watch them (ring's does) would take them for a
+        // change and rebuild every crate above them.
+        for (var, _) in std::env::vars_os() {
+            let name = var.to_string_lossy();
+            if PACKAGE_VARS.iter().any(|prefix| name.starts_with(prefix)) {
+                nested.env_remove(&var);
+            }
+        }
+        let built = nested
+            .args(["test", "--workspace", "--no-run", "-q"])
+            .arg("--message-format=json")
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .status()
+            .stderr(Stdio::inherit())
+            .output()
             .unwrap();
-        assert!(built.success(), "fc-daemon builds");
-        // target/<profile>/deps/<this test> -> target/<profile>
-        let profile_dir = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_owned();
-        (
-            profile_dir.join("factory-daemon"),
-            profile_dir.join("fc-fake-runtime"),
-        )
+        assert!(built.status.success(), "the workspace builds");
+        let messages: Vec<Value> = String::from_utf8_lossy(&built.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let bin = |name: &str| {
+            let path: PathBuf = messages
+                .iter()
+                .filter(|m| {
+                    m["reason"] == "compiler-artifact"
+                        && m["target"]["name"] == name
+                        && m["target"]["kind"] == json!(["bin"])
+                        && m["profile"]["test"] == false
+                })
+                .find_map(|m| m["executable"].as_str())
+                .unwrap_or_default()
+                .into();
+            assert!(
+                path.is_file(),
+                "cargo's build messages name `{}` as the binary `{name}`, which is not a file",
+                path.display()
+            );
+            path
+        };
+        (bin("factory-daemon"), bin("fc-fake-runtime"))
     })
 }
 
