@@ -106,6 +106,18 @@ pub fn registered(host_id: &HostId, r: pb::RegisterRequest) -> Parsed<HostRegist
             })
         })
         .collect::<Parsed<_>>()?;
+    let finished = r
+        .finished
+        .into_iter()
+        .map(|f| {
+            key_segment("boot_id", &f.boot_id)?;
+            Ok(FinishedAttempt {
+                at: attempt_ref(&f.job_id, f.attempt)?,
+                boot_id: f.boot_id,
+                seq: f.seq,
+            })
+        })
+        .collect::<Parsed<_>>()?;
     let resources = r.resources.unwrap_or_default();
     let properties = r.properties.unwrap_or_default();
     Ok(HostRegistered {
@@ -129,6 +141,7 @@ pub fn registered(host_id: &HostId, r: pb::RegisterRequest) -> Parsed<HostRegist
         },
         runtimes: runtimes(r.runtimes),
         running,
+        finished,
         spool: r
             .spool
             .into_iter()

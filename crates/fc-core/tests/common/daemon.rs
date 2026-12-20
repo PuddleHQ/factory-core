@@ -173,6 +173,7 @@ async fn session(
                     started_at: Some(now()),
                 })
                 .collect(),
+            finished: Vec::new(),
             spool: vec![pb::SpoolCursor {
                 boot_id: BOOT.into(),
                 last_seq: shared.seq,

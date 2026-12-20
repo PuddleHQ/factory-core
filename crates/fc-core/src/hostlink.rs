@@ -48,6 +48,20 @@ impl<G: GitHub> HostLinkService<G> {
     }
 }
 
+/// Ends the wait of a finished-attempt claim once the spool is acked past
+/// its terminal message without that message having arrived (J106).
+async fn settle_finished(
+    writer: &Writer,
+    host: &HostId,
+    boot_id: &str,
+    seq: u64,
+) -> Result<(), WriteError> {
+    if let Some(body) = writer.state().spool_acked(host, boot_id, seq) {
+        writer.submit(NewEvent::new(Actor::Core, body)).await?;
+    }
+    Ok(())
+}
+
 /// A daemon attests the remote it was given; events name the repo.
 fn repo_names(body: &mut EventBody, remotes: &Remotes) {
     let attestation = match body {
@@ -134,6 +148,9 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
             let last_seq = self
                 .writer
                 .last_key_number(format!("{host_id}/{boot_id}/"))
+                .await
+                .map_err(write_status)?;
+            settle_finished(&self.writer, &host_id, &boot_id, last_seq)
                 .await
                 .map_err(write_status)?;
             acked.push(pb::SpoolCursor { boot_id, last_seq });
@@ -335,6 +352,12 @@ impl<G: GitHub> Session<G> {
             if !self.reply(Cmd::BriefReply(reply)).await {
                 return false;
             }
+        }
+        if settle_finished(&self.writer, &self.host, &boot_id, seq)
+            .await
+            .is_err()
+        {
+            return false;
         }
         self.reply(Cmd::Ack(pb::Ack { boot_id, seq })).await
     }
