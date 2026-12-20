@@ -23,6 +23,7 @@ A port of puddle's scripts/quality-gate.py, for Rust only (docs/08-quality-gates
 - every `exclude_re` entry in .cargo/mutants.toml has a comment above it, and the entries stay
   under the cap;
 - every advisory ignore in deny.toml has a `reason`;
+- a tracked script with a shebang is executable in git (mode 100755);
 - nextest never retries a test (`retries = 0` in every profile of .config/nextest.toml).
 
 It checks that a reason is there, not what it says: the reason is for the review to read.
@@ -293,9 +294,26 @@ def check_nextest(root):
     return hits
 
 
+def check_modes(root):
+    """A tracked script with a shebang must be executable in git: with core.fileMode off (WSL), a
+    working tree can run a script that a CI checkout cannot."""
+    staged = subprocess.run(["git", "-C", root, "ls-files", "-s", "-z"], capture_output=True, check=True).stdout
+    hits = []
+    for entry in staged.decode().split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        full = os.path.join(root, path)
+        if meta.startswith("100644") and os.path.isfile(full):
+            with open(full, "rb") as f:
+                if f.read(2) == b"#!":
+                    hits.append(("script-mode", path, "a script with a shebang is 644 in git: git update-index --chmod=+x"))
+    return hits
+
+
 def scan(root, cov_cap, mutants_cap):
     files = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True).stdout
-    hits = []
+    hits = check_modes(root)
     for path in files.decode().split("\0"):
         full = os.path.join(root, path)
         if not path or not os.path.isfile(full):
@@ -399,6 +417,14 @@ def self_test():
             f.write("[profile.default]\nretries = 0\n[profile.ci]\nretries = 2\n")
         if [h[2].split(":")[0] for h in check_nextest(root)] != ["profile ci"]:
             failures.append("a nextest profile with retries was not flagged")
+    with tempfile.TemporaryDirectory() as root:
+        subprocess.run(["git", "-C", root, "init", "-q"], check=True)
+        for name in ("a.sh", "b.sh"):
+            open(os.path.join(root, name), "w").write("#!/bin/sh\n")
+        subprocess.run(["git", "-C", root, "add", "a.sh", "b.sh"], check=True)
+        subprocess.run(["git", "-C", root, "update-index", "--chmod=+x", "b.sh"], check=True)
+        if [h[1] for h in check_modes(root)] != ["a.sh"]:
+            failures.append(f"script modes: got {check_modes(root)}")
     for f in failures:
         print(f"reasons self-test: {f}", file=sys.stderr)
     if failures:
