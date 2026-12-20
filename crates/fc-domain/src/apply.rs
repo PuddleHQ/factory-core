@@ -104,6 +104,11 @@ impl State {
                     task.unstick = Some(e.reason.clone());
                 }
             }
+            EventBody::TaskUnstickCancelled(e) => {
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.unstick = None;
+                }
+            }
             EventBody::StopSet(e) => {
                 self.stops.retain(|stop| stop.scope != e.scope);
                 self.stops.push(Stop {
@@ -159,13 +164,24 @@ impl State {
 
             EventBody::UsageSampled(e) => {
                 self.touch(&e.host_id);
-                self.pools.entry(e.pool.clone()).or_default().last_sample = Some(Sample {
-                    five_h: e.five_h,
-                    seven_d: e.seven_d,
-                    sampled_at: e.sampled_at,
-                    source: e.source,
-                    seq,
-                });
+                // The daemon's clock is not the core's: a sample is never
+                // newer than the tick it was recorded at.
+                let sampled_at = e.sampled_at.min(self.now);
+                let pool = self.pools.entry(e.pool.clone()).or_default();
+                // A spool replay can deliver an older sample after a newer one.
+                let is_newest = pool
+                    .last_sample
+                    .as_ref()
+                    .is_none_or(|last| last.sampled_at <= sampled_at);
+                if is_newest {
+                    pool.last_sample = Some(Sample {
+                        five_h: e.five_h,
+                        seven_d: e.seven_d,
+                        sampled_at,
+                        source: e.source,
+                        seq,
+                    });
+                }
             }
             EventBody::UsageProbeDown(e) => {
                 self.touch(&e.host_id);
@@ -310,12 +326,16 @@ impl State {
             }
             EventBody::RuntimeTurn(e) => {
                 if let Some(attempt) = self.activity(&e.host_id, e.at) {
-                    attempt.turns += 1;
+                    attempt.turns = attempt.turns.saturating_add(1);
                     attempt.context_tokens = e.context_tokens;
-                    attempt.total_tokens += e.input_tokens
-                        + e.output_tokens
-                        + e.cache_read_tokens
-                        + e.cache_write_tokens;
+                    attempt.total_tokens = [
+                        e.input_tokens,
+                        e.output_tokens,
+                        e.cache_read_tokens,
+                        e.cache_write_tokens,
+                    ]
+                    .into_iter()
+                    .fold(attempt.total_tokens, u64::saturating_add);
                 }
             }
             EventBody::RuntimeToolUse(e) => {

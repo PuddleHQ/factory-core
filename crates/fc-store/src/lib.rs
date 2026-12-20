@@ -5,6 +5,7 @@
 //! it records a tick and the input, the decisions `fc_domain::step` makes for
 //! each, and the new projection, and commits them together or not at all.
 
+mod nul;
 mod schema;
 
 use fc_domain::payload::{TickClock, TickTrigger};
@@ -87,16 +88,17 @@ fn decode(row: &Row) -> Result<Event, StoreError> {
     let envelope = Envelope {
         event_type: row.get(1),
         version: row.get::<_, i32>(2) as u32,
-        payload: row.get(3),
+        payload: nul::unescape_json(row.get(3)),
     };
-    let actor: String = row.get(4);
+    let actor = nul::unescape(row.get(4)).into_owned();
+    let idem_key: Option<&str> = row.get(5);
     Ok(Event {
         seq,
         recorded_at: Timestamp(row.get(6)),
         actor: actor
             .parse()
             .map_err(|_| StoreError::Actor { seq, actor })?,
-        idem_key: row.get(5),
+        idem_key: idem_key.map(|key| nul::unescape(key).into_owned()),
         body: EventBody::from_envelope(envelope)
             .map_err(|source| StoreError::Decode { seq, source })?,
     })
@@ -113,7 +115,7 @@ async fn first_result(
          order by seq limit 1024"
     );
     let mut events = Vec::new();
-    for row in db.query(&sql, &[&key]).await? {
+    for row in db.query(&sql, &[&nul::escape(key)]).await? {
         let event = decode(&row)?;
         if !events.is_empty() && event.body.kind() == Kind::Input {
             break;
@@ -185,9 +187,9 @@ pub async fn append(
                 &(event.seq as i64),
                 &envelope.event_type,
                 &(envelope.version as i32),
-                &envelope.payload,
-                &event.actor.to_string(),
-                &event.idem_key,
+                &nul::escape_json(envelope.payload),
+                &nul::escape(&event.actor.to_string()),
+                &event.idem_key.as_deref().map(nul::escape),
                 &recorded_at.0,
             ],
         )
@@ -201,7 +203,7 @@ pub async fn append(
         &[
             &projection_name(),
             &(after.last_seq as i64),
-            &serde_json::to_value(after)?,
+            &nul::escape_json(serde_json::to_value(after)?),
         ],
     )
     .await?;
@@ -290,7 +292,7 @@ impl Store {
             )
             .await?;
         Ok(row.and_then(|row| {
-            let state = serde_json::from_value(row.get(1)).ok()?;
+            let state = serde_json::from_value(nul::unescape_json(row.get(1))).ok()?;
             Some((row.get::<_, i64>(0) as u64, state))
         }))
     }

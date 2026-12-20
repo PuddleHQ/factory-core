@@ -152,6 +152,146 @@ fn an_unstick_waits_for_a_host_and_is_placed_when_one_fits() {
     );
 }
 
+/// T-1 with PR 7 red and an unstick that waits: `h1` is suspect, so the
+/// new job has no host.
+fn waiting_unstick() -> Sim {
+    let (mut sim, _) = red_pr();
+    sim.advance(Span::secs(30)).tick();
+    sim.input(unstick());
+    sim
+}
+
+fn unstick_cancelled(state: &str) -> EventBody {
+    EventBody::TaskUnstickCancelled(TaskUnstickCancelled {
+        task_id: TaskId(1),
+        reason: format!(
+            "T-1 is {state}: unstick needs blocked relaunch-cap, or running with a red, \
+             conflicting or queue-failed PR"
+        ),
+    })
+}
+
+#[test]
+fn a_waiting_unstick_is_cancelled_when_its_pr_merges_and_the_task_closes_done() {
+    let mut sim = waiting_unstick();
+    let mut merged = observation(HEAD, Some(Conclusion::Failure));
+    merged.state = PrState::Merged;
+
+    let on_merge = sim.input(observed(merged));
+    let on_recovery = sim.input(heartbeat("h1"));
+
+    assert_eq!(
+        on_merge,
+        vec![
+            unstick_cancelled("Running"),
+            changed(
+                1,
+                TaskState::Running,
+                TaskState::Done { finished_by: None },
+                TransitionCause::PrsMerged
+            ),
+            EventBody::CleanupRequested(CleanupRequested {
+                task_id: TaskId(1),
+                host_id: "h1".into(),
+                paths: vec!["/work/J-13/a1".into()],
+            }),
+        ]
+    );
+    // The host is back, and no job starts on the merged task.
+    assert_eq!(
+        on_recovery,
+        vec![EventBody::HostRecovered(HostSilence {
+            host_id: "h1".into(),
+            silence_s: 0,
+        })]
+    );
+    assert_eq!(sim.state.tasks[&TaskId(1)].jobs, vec![JobId(13)]);
+}
+
+#[test]
+fn a_waiting_unstick_is_cancelled_when_its_pr_turns_green() {
+    let mut sim = waiting_unstick();
+
+    let decisions = sim.input(green(HEAD));
+
+    assert_eq!(
+        decisions,
+        vec![
+            EventBody::LanderArmRequested(LanderArm {
+                pr: pr(7),
+                head_sha: HEAD.into()
+            }),
+            unstick_cancelled("Running"),
+        ]
+    );
+    assert_eq!(sim.state.tasks[&TaskId(1)].unstick, None);
+}
+
+#[test]
+fn a_waiting_unstick_is_cancelled_when_its_pr_closes_and_the_task_requeues() {
+    let mut sim = waiting_unstick();
+    let mut closed = observation(HEAD, None);
+    closed.state = PrState::Closed;
+
+    let on_close = sim.input(observed(closed));
+    let on_recovery = sim.input(heartbeat("h1"));
+
+    assert_eq!(
+        on_close,
+        vec![
+            EventBody::TaskPrUnlinked(TaskPrUnlinked {
+                task_id: TaskId(1),
+                repo: REPO.into(),
+                number: 7,
+                reason: UnlinkReason::ClosedUnmerged,
+            }),
+            changed(
+                1,
+                TaskState::Running,
+                queued(None),
+                TransitionCause::PrClosed
+            ),
+            unstick_cancelled("Queued { not_before: None }"),
+        ]
+    );
+    let next = sim.current(1);
+    assert_eq!(on_recovery[1], job_created(next.job_id.0, 1));
+    assert_eq!(
+        on_recovery[2],
+        attempt_created(next, "h1", AttemptReason::First)
+    );
+}
+
+#[test]
+fn an_unstick_waits_for_the_end_of_a_hard_stop() {
+    let (mut sim, _) = red_pr();
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: sim.clock + Span::hours(5),
+        reason: "maintenance".into(),
+    }));
+
+    let under_stop = sim.input(unstick());
+    let waiting = sim.state.tasks[&TaskId(1)].unstick.clone();
+    let after_stop = sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Hard,
+    }));
+
+    assert_eq!(under_stop, vec![]);
+    assert_eq!(waiting, Some("red PR".to_owned()));
+    let new = sim.current(1);
+    assert_eq!(
+        after_stop,
+        vec![
+            job_created(new.job_id.0, 1),
+            attempt_created(new, "h1", AttemptReason::Unstick),
+            charged(new, 1, "h1"),
+            assign_pending(new, "h1"),
+            mint_ordered(new),
+        ]
+    );
+}
+
 #[test]
 fn p4_refuses_a_pr_whose_task_is_not_running() {
     let (mut sim, _) = red_pr();

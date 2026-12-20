@@ -1,0 +1,271 @@
+//! Mirrors, per-attempt worktrees (flow 5 §3.10), the branch attestation
+//! (§3.7) and the cleanup keep rules (flow 6 §8). Every remote call goes
+//! through the job's credential helper (§3.9).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use anyhow::{Context, bail};
+use fc_proto::hostlink::v1::Worktree;
+use tokio::process::Command;
+
+use crate::config::Config;
+use crate::ledger::{AttemptKey, Placed};
+
+/// The `credential.helper` value for one attempt: the daemon binary in its
+/// helper mode, asking the daemon's socket for that attempt's token.
+pub fn helper_command(exe: &Path, socket: &Path, key: &AttemptKey) -> String {
+    format!(
+        "!'{}' git-credential --socket '{}' --job '{}' --attempt {}",
+        exe.display(),
+        socket.display(),
+        key.job_id,
+        key.attempt
+    )
+}
+
+pub async fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .await
+        .context("running git")?;
+    if !out.status.success() {
+        bail!(
+            "git {} in {}: {}",
+            args.join(" "),
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// `git -c credential.helper= -c credential.helper=<ours> <args>`: the empty
+/// value drops every helper configured elsewhere.
+async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<String> {
+    let first = "credential.helper=".to_owned();
+    let ours = format!("credential.helper={helper}");
+    let mut all = vec!["-c", &first, "-c", &ours];
+    all.extend_from_slice(args);
+    git(dir, &all).await
+}
+
+static MIRROR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Default::default);
+
+pub fn mirror_path(cfg: &Config, repo: &str) -> PathBuf {
+    let slug: String = repo
+        .trim_end_matches(".git")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cfg.mirror_root
+        .join(format!("{}.git", slug.trim_start_matches('_')))
+}
+
+pub fn worktree_path(cfg: &Config, task_id: &str, attempt: u32) -> PathBuf {
+    cfg.work_root.join(task_id).join(format!("a{attempt}"))
+}
+
+/// Creates the attempt's worktree on `task/<task_id>` (`wt.branch`), from the
+/// branch's remote head when it exists, else `start_from_sha`, else
+/// `base_sha`. Idempotent: a leftover directory of the same attempt is
+/// replaced, since nothing was spawned in it.
+pub async fn prepare(
+    cfg: &Config,
+    helper: &str,
+    key: &AttemptKey,
+    wt: &Worktree,
+) -> anyhow::Result<Placed> {
+    let mirror = mirror_path(cfg, &wt.repo);
+    let lock = MIRROR_LOCKS
+        .lock()
+        .expect("lock")
+        .entry(mirror.clone())
+        .or_default()
+        .clone();
+    let _guard = lock.lock().await;
+
+    if !mirror.join("HEAD").exists() {
+        std::fs::create_dir_all(&cfg.mirror_root)?;
+        let _ = std::fs::remove_dir_all(&mirror);
+        let url = cfg.repo_url(&wt.repo);
+        git_authed(
+            &cfg.mirror_root,
+            helper,
+            &["clone", "--bare", &url, &mirror.to_string_lossy()],
+        )
+        .await?;
+        git(
+            &mirror,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        )
+        .await?;
+    }
+    // With per-worktree config on, a shared `core.bare = true` would make
+    // every linked worktree bare too; it moves to the mirror's own
+    // `config.worktree` (git-worktree(1), "CONFIGURATION FILE").
+    git(&mirror, &["config", "extensions.worktreeConfig", "true"]).await?;
+    if git(&mirror, &["config", "--local", "--get", "core.bare"])
+        .await
+        .is_ok()
+    {
+        git(&mirror, &["config", "--local", "--unset", "core.bare"]).await?;
+        git(&mirror, &["config", "--worktree", "core.bare", "true"]).await?;
+    }
+    git_authed(&mirror, helper, &["fetch", "--prune", "origin"]).await?;
+
+    let path = worktree_path(cfg, &wt.task_id, key.attempt);
+    if path.exists() {
+        let _ = git(
+            &mirror,
+            &["worktree", "remove", "--force", &path.to_string_lossy()],
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&path);
+    }
+    git(&mirror, &["worktree", "prune"]).await?;
+    detach_siblings(&path).await;
+
+    let remote_ref = format!("refs/remotes/origin/{}^{{commit}}", wt.branch);
+    let start = match git(&mirror, &["rev-parse", "--verify", "--quiet", &remote_ref]).await {
+        Ok(sha) => sha,
+        Err(_) if !wt.start_from_sha.is_empty() => wt.start_from_sha.clone(),
+        Err(_) => wt.base_sha.clone(),
+    };
+    std::fs::create_dir_all(path.parent().expect("worktree path has a parent"))?;
+    git(
+        &mirror,
+        &[
+            "worktree",
+            "add",
+            "-B",
+            &wt.branch,
+            &path.to_string_lossy(),
+            &start,
+        ],
+    )
+    .await?;
+    git(
+        &mirror,
+        &["config", &format!("branch.{}.remote", wt.branch), "origin"],
+    )
+    .await?;
+    git(
+        &mirror,
+        &[
+            "config",
+            &format!("branch.{}.merge", wt.branch),
+            &format!("refs/heads/{}", wt.branch),
+        ],
+    )
+    .await?;
+    git(
+        &path,
+        &[
+            "config",
+            "--worktree",
+            "--replace-all",
+            "credential.helper",
+            "",
+        ],
+    )
+    .await?;
+    git(
+        &path,
+        &["config", "--worktree", "--add", "credential.helper", helper],
+    )
+    .await?;
+    git(&path, &["config", "--worktree", "push.default", "current"]).await?;
+    Ok(Placed {
+        worktree: path,
+        branch: wt.branch.clone(),
+        base_sha: start,
+    })
+}
+
+/// An earlier attempt's worktree of the same task still has the branch
+/// checked out; detaching it lets the new attempt take the branch. Its
+/// commits stay reachable from its HEAD until cleanup.
+async fn detach_siblings(path: &Path) {
+    let Some(task_dir) = path.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(task_dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p != path && p.join(".git").exists() {
+            let _ = git(&p, &["checkout", "--quiet", "--detach"]).await;
+        }
+    }
+}
+
+/// The remote head of the attempt's branch, read with `git ls-remote` (§3.7);
+/// empty when the branch does not exist on the remote.
+pub async fn remote_head(worktree: &Path, branch: &str) -> anyhow::Result<String> {
+    let out = git(
+        worktree,
+        &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+    )
+    .await?;
+    Ok(out.split_whitespace().next().unwrap_or("").to_owned())
+}
+
+/// Flow 6 §8 keep rules for one worktree, in the order the experiment's
+/// `task-cleanup-merged.sh` checked them. `None`: safe to remove.
+pub async fn keep_reason(path: &Path) -> Option<String> {
+    if has_process_under(path) {
+        return Some("live process".to_owned());
+    }
+    match git(path, &["status", "--porcelain"]).await {
+        Ok(s) if !s.is_empty() => return Some("dirty tree".to_owned()),
+        Ok(_) => {}
+        Err(e) => return Some(format!("unreadable: {e}")),
+    }
+    match git(
+        path,
+        &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"],
+    )
+    .await
+    {
+        Ok(n) if n != "0" => Some("unpushed commits".to_owned()),
+        Ok(_) => None,
+        Err(e) => Some(format!("unreadable: {e}")),
+    }
+}
+
+/// Removes a worktree that passed the keep rules, its local branch when no
+/// other worktree holds it, and prunes the list.
+pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyhow::Result<()> {
+    let mirror = mirror_path(cfg, repo);
+    git(&mirror, &["worktree", "remove", &path.to_string_lossy()]).await?;
+    let _ = git(&mirror, &["branch", "-D", branch]).await;
+    git(&mirror, &["worktree", "prune"]).await?;
+    Ok(())
+}
+
+fn has_process_under(path: &Path) -> bool {
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    procs
+        .flatten()
+        .any(|p| std::fs::read_link(p.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(path)))
+}

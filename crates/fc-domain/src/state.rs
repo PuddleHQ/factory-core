@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 1;
+pub const STATE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -143,10 +143,13 @@ pub struct Pool {
     pub probe: ProbeHealth,
 }
 
+/// The newest sample of a pool, by `sampled_at`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     pub five_h: UsageWindow,
     pub seven_d: UsageWindow,
+    /// The daemon's time for the sample, or the `tick.clock` it was recorded
+    /// at when the daemon's time is later. Freshness counts from it.
     pub sampled_at: Timestamp,
     pub source: SampleSource,
     /// The sequence number of its `usage.sampled`, to order it against a death.
@@ -554,9 +557,8 @@ impl State {
         Some(self.boot.as_ref().map_or(last, |boot| boot.at.max(last)))
     }
 
-    /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting or queue-failed. It needs a task with
-    /// no live attempt, since the new job writes the task's branch (G11).
+    /// The checks of an `unstick` command (J86): a known task with no
+    /// unstick already waiting, in the condition an unstick clears.
     pub fn can_unstick(&self, task_id: TaskId) -> Result<(), Refused> {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
@@ -566,6 +568,17 @@ impl State {
                 "{task_id} already has an unstick waiting for a host"
             )));
         }
+        self.unstick_applies(task)
+    }
+
+    /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
+    /// row whose PR is red, conflicting or queue-failed. It needs a task with
+    /// no live attempt, since the new job writes the task's branch (G11).
+    ///
+    /// The condition holds when the command is recorded and again when its
+    /// job is placed: a waiting unstick does not outlive it.
+    pub fn unstick_applies(&self, task: &Task) -> Result<(), Refused> {
+        let task_id = task.task_id;
         if self.has_live_attempt(task) {
             return Err(Refused(format!("{task_id} has a live attempt")));
         }

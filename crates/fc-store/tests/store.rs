@@ -153,6 +153,92 @@ async fn a_duplicate_returns_the_decisions_the_first_input_caused() {
     assert_eq!(store.load_events().await.unwrap().len(), 2);
 }
 
+/// U+0000 is the one character Postgres `jsonb` and `text` refuse.
+/// U+E000 is the store's own escape character.
+const HOSTILE_TEXT: &str = "nul \u{0} here, \u{E000} alone, \u{E000}0 before a zero";
+const HOSTILE_KEY: &str = "h\u{0}1/boot\u{0}/7";
+
+fn hostile_task() -> NewEvent {
+    NewEvent::new(
+        Actor::Driver,
+        EventBody::TaskCreated(TaskCreated {
+            task_id: TaskId(1),
+            repo: "acme/widgets".into(),
+            title: "a \u{0} title".into(),
+            text: HOSTILE_TEXT.into(),
+            kind: JobKind::Worker,
+            goal: None,
+            priority: Priority::P2,
+            footprint: Footprint::default(),
+            required_tags: Tags::new(),
+            deps: vec![],
+            needs: vec![],
+            source: TaskSource::Cli,
+        }),
+    )
+}
+
+fn hostile_result() -> NewEvent {
+    let payload = serde_json::json!({
+        "key \u{0}": ["value \u{0}", {"\u{E000}": "\u{E000}0"}],
+    });
+    let body = EventBody::ResultReceived(ResultReceived {
+        host_id: "h\u{0}1".into(),
+        at: AttemptRef {
+            job_id: JobId(9),
+            attempt: 1,
+        },
+        payload,
+        exit: Exit {
+            code: Some(0),
+            signal: None,
+            runtime_subtype: "\u{0}".into(),
+        },
+        totals: Totals::default(),
+        branch_attestation: None,
+        result_resumed: false,
+        raw_tail_ref: None,
+    });
+    NewEvent::new(Actor::Daemon("h\u{0}1".into()), body).with_key(HOSTILE_KEY)
+}
+
+#[tokio::test]
+async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+
+    let task = store.submit(&mut state, T0, hostile_task()).await;
+    let result = store.submit(&mut state, T0, hostile_result()).await;
+    let retried = store.submit(&mut state, T0, hostile_result()).await;
+
+    let recorded = |appended: Result<Appended, StoreError>| match appended.unwrap() {
+        Appended::New(events) => events[1].clone(),
+        Appended::Duplicate(_) => panic!("recorded before"),
+    };
+    assert_eq!(recorded(task).body, hostile_task().body);
+    let result = recorded(result);
+    assert_eq!(
+        result,
+        Event {
+            seq: 7,
+            recorded_at: T0,
+            actor: Actor::Daemon("h\u{0}1".into()),
+            idem_key: Some(HOSTILE_KEY.into()),
+            body: hostile_result().body,
+        }
+    );
+    assert_eq!(retried.unwrap(), Appended::Duplicate(vec![result.clone()]));
+    let stored = store.load_events().await.unwrap();
+    assert_eq!(stored[4].body, hostile_task().body);
+    assert_eq!(stored[6], result);
+    assert_eq!(state.tasks[&TaskId(1)].text, HOSTILE_TEXT);
+    assert_eq!(
+        store.load_projection().await.unwrap(),
+        Some((7, state.clone()))
+    );
+    assert_eq!(store.rebuild().await.unwrap(), state);
+}
+
 #[tokio::test]
 async fn the_projection_is_the_state_at_the_end_of_the_log() {
     let db = test_db().await;

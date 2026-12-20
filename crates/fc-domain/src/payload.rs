@@ -83,6 +83,14 @@ pub struct TaskUnstuck {
     pub reason: String,
 }
 
+/// A recorded `unstick` that was not placed before its task left the
+/// condition it clears. `reason` names the condition that no longer holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskUnstickCancelled {
+    pub task_id: TaskId,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopSet {
     pub scope: StopScope,

@@ -152,6 +152,7 @@ catalogue! {
     Input    "host.enrolled"           v 1 => HostEnrolled(HostEnrolled),
     Input    "task.created"            v 1 => TaskCreated(TaskCreated),
     Input    "task.unstuck"            v 1 => TaskUnstuck(TaskUnstuck),
+    Decision "task.unstick_cancelled"  v 1 => TaskUnstickCancelled(TaskUnstickCancelled),
     Input    "stop.set"                v 1 => StopSet(StopSet),
     Input    "stop.cleared"            v 1 => StopCleared(StopCleared),
 

@@ -398,6 +398,12 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
         Cause::BudgetExceeded if core_ordered(KillReason::BudgetExceeded) => {
             return Some(plain(Cause::BudgetExceeded, AttestedBy::Core));
         }
+        // The run ended at TURN_CEILING, which the adapter reads from the
+        // runtime's typed exit (§7.4). The cause counts, so taking the
+        // daemon's word hides no death from the count (refusal 11).
+        Cause::BudgetExceeded => {
+            return Some(plain(Cause::BudgetExceeded, AttestedBy::Daemon));
+        }
         // Refusal 11: an infrastructure cause that is not attested counts.
         _ => {}
     }

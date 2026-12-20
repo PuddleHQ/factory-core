@@ -24,6 +24,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// one reads its outcome: a death is classified before the queue is placed.
 pub(crate) const RULES: &[Rule] = &[
     hosts::sessions,
+    hosts::orphans,
     hosts::strays,
     attempts::brief_refusals,
     hosts::liveness,

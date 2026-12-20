@@ -5,11 +5,15 @@ use crate::event::EventBody;
 use crate::knobs;
 use crate::model::*;
 use crate::payload::*;
-use crate::state::{Host, State};
+use crate::state::{AttemptState, Host, State};
 
 /// Answers a `Register`: a new session epoch and a disposition per running
 /// attempt. The skeleton's policy is kill and relaunch: every attempt the
 /// daemon reports running dies `core-restart`, not counted (§3.5, J78).
+///
+/// An `accepted` or `running` attempt the daemon does not report has no
+/// process left to end it, so it dies the same way. Only an `assigned`
+/// attempt stays: its `Assign` is sent again (§2.2).
 pub(crate) fn sessions(state: &State) -> Batch {
     let Some((host, running)) = state
         .hosts
@@ -33,7 +37,8 @@ pub(crate) fn sessions(state: &State) -> Batch {
         .live_attempts()
         .filter(|(_, a)| a.host_id == host.host_id)
     {
-        if running.iter().any(|r| r.at == at(job, attempt)) {
+        let reported = running.iter().any(|r| r.at == at(job, attempt));
+        if reported || attempt.state != AttemptState::Assigned {
             out.extend(death(
                 state,
                 job,
@@ -45,6 +50,33 @@ pub(crate) fn sessions(state: &State) -> Batch {
         }
     }
     out
+}
+
+/// An `Accept` under a daemon boot other than the host's registered one is a
+/// replay from the spool of a daemon that is gone (§3.2). Its successor did
+/// not report the attempt running and never spawns a pair it holds (§2.3),
+/// so the attempt would stay `accepted` for ever: it dies `core-restart`.
+pub(crate) fn orphans(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        let registered = state
+            .hosts
+            .get(&attempt.host_id)
+            .and_then(|host| host.registration.as_ref());
+        let (Some(accepted_by), Some(registered)) = (&attempt.accepted_boot_id, registered) else {
+            continue;
+        };
+        if *accepted_by != registered.boot_id {
+            return death(
+                state,
+                job,
+                attempt,
+                Cause::CoreRestart,
+                AttestedBy::Core,
+                None,
+            );
+        }
+    }
+    Vec::new()
 }
 
 /// Refusal 2: an `Accept` or `Started` for an attempt that is not current,
