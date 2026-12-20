@@ -28,6 +28,10 @@ pub(crate) fn escape(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+#[expect(
+    clippy::match_same_arms,
+    reason = "a doubled escape and a trailing escape both decode to one escape, for different reasons"
+)]
 pub(crate) fn unescape(text: &str) -> Cow<'_, str> {
     if !text.contains(ESCAPE) {
         return Cow::Borrowed(text);
@@ -78,6 +82,6 @@ fn map_strings(value: Value, map: fn(&str) -> Cow<'_, str>) -> Value {
                 .map(|(key, item)| (mapped(key), map_strings(item, map)))
                 .collect(),
         ),
-        other => other,
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_)) => other,
     }
 }

@@ -1,6 +1,11 @@
 //! The event store against a real Postgres: append in one transaction,
 //! gap-free sequence numbers, idempotency keys, the projection, rebuild.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::STATE_VERSION;
