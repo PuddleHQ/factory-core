@@ -1,0 +1,30 @@
+# cargo-mutants settings (scripts/check.sh gate `mutants`; docs/08-quality-gates.md).
+#
+# A surviving mutant is killed with a better test, never by excluding the
+# code. The one allowed exclusion is a mutant no test can tell from the
+# original: it changes only timing, a log line, or a value every caller
+# treats the same. Each goes in `exclude_re` under a comment that argues why,
+# keyed by function and replacement, never by line number
+# (scripts/mutants-exclusions.py), and the list is capped (scripts/check.sh).
+
+test_tool = "nextest"
+# Only the mutated package's tests judge its mutants: each crate's own tests
+# must catch a change to it, and a mutant costs one package's tests, not the
+# workspace's.
+test_workspace = false
+# A loop a mutant makes endless is killed by nextest's `mutants` profile
+# first (.config/nextest.toml), so it counts as caught, not as a timeout.
+additional_cargo_test_args = ["--profile", "mutants"]
+timeout_multiplier = 3.0
+minimum_test_timeout = 60
+
+exclude_globs = [
+    # Test support compiled outside cfg(test): the embedded Postgres harness
+    # and the replay checker other crates' tests call.
+    "crates/fc-testkit/**",
+    # The scripted runtime the daemon's tests run in place of claude.
+    "crates/fc-daemon/src/bin/fc-fake-runtime.rs",
+]
+
+exclude_re = [
+]

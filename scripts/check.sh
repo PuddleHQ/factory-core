@@ -6,6 +6,7 @@
 #   scripts/check.sh <gate|set>...   the named gates and sets, in order
 #   scripts/check.sh --list [set]    print a set's gates, run nothing
 #   scripts/check.sh --self-test     prove that a failing gate fails the run
+#   scripts/check.sh --mutants-plan  print CI's mutants shard list (JSON)
 #
 # Each gate runs in its own bash process with `set -euo pipefail`, after the
 # gates before it whatever their verdict, and prints its own verdict. The run
@@ -181,27 +182,63 @@ gate_coverage() {
     return "$rc"
 }
 
+# Writes the change's Rust diff to $1 and prints the cargo-mutants arguments
+# that restrict a run to it; prints `none` when no Rust line changed.
+mutants_scope() {
+    local base
+    base=$(diff_base)
+    if [ -z "$base" ]; then
+        echo "mutants: no base commit; every mutant is in scope" >&2
+        return 0
+    fi
+    git diff "$base" HEAD -- '*.rs' >"$1"
+    if [ -s "$1" ]; then
+        echo "--in-diff $1"
+    else
+        echo none
+    fi
+}
+
 gate_mutants() {
     require_tool cargo-mutants cargo-mutants
     require_tool cargo-nextest cargo-nextest
-    local base out diff
-    base=$(diff_base)
+    local out scope
     out=$root/target/mutants
     mkdir -p "$out"
-    diff=$out/change.diff
-    if [ -n "$base" ]; then
-        git diff "$base" HEAD -- '*.rs' >"$diff"
-        if [ ! -s "$diff" ]; then
-            echo "mutants: no Rust line changed since $base"
-            return 0
-        fi
-        set -- --in-diff "$diff"
-    else
-        set --
+    scope=$(mutants_scope "$out/change.diff")
+    if [ "$scope" = none ]; then
+        echo "mutants: no Rust line changed since the base"
+        return 0
     fi
     python3 -I scripts/mutants-exclusions.py --check-stale
-    cargo mutants --workspace --test-tool nextest --no-shuffle --output "$out" \
-        --shard "${MUTANTS_SHARD:-0/1}" --jobs "${MUTANTS_JOBS:-2}" "$@"
+    local -a args=(--workspace --no-shuffle --output "$out" --shard "${MUTANTS_SHARD:-0/1}")
+    # CI checks out a throwaway tree, so it mutates in place and reuses the
+    # cached build; a local run builds copies, MUTANTS_JOBS at a time.
+    if [ "${MUTANTS_IN_PLACE:-}" = 1 ]; then
+        args+=(--in-place)
+    else
+        args+=(--jobs "${MUTANTS_JOBS:-4}")
+    fi
+    # shellcheck disable=SC2086 # scope is two words on purpose
+    cargo mutants "${args[@]}" $scope
+}
+
+# Prints the JSON list of shard indexes for CI's mutants matrix: one shard per
+# MUTANTS_PER_SHARD mutants in scope, at least one, at most MUTANTS_MAX_SHARDS.
+mutants_plan() {
+    local scope count n
+    mkdir -p "$root/target/mutants"
+    scope=$(mutants_scope "$root/target/mutants/change.diff")
+    count=0
+    if [ "$scope" != none ]; then
+        # shellcheck disable=SC2086 # scope is two words on purpose
+        count=$(cargo mutants --list --workspace $scope | wc -l)
+    fi
+    n=$(((count + ${MUTANTS_PER_SHARD:-40} - 1) / ${MUTANTS_PER_SHARD:-40}))
+    [ "$n" -ge 1 ] || n=1
+    [ "$n" -le "${MUTANTS_MAX_SHARDS:-40}" ] || n=${MUTANTS_MAX_SHARDS:-40}
+    echo "mutants: $count in scope, $n shard(s)" >&2
+    python3 -c "import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))" "$n"
 }
 
 # Fixture gates of the self-test; they exist only while it runs.
@@ -319,6 +356,9 @@ case "${1:-}" in
     ;;
 --self-test)
     self_test
+    ;;
+--mutants-plan)
+    mutants_plan
     ;;
 "")
     run_gates all
