@@ -571,6 +571,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-postgres",
  "tokio-stream",
  "toml",
  "tonic",

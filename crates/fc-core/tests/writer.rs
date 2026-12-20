@@ -1,0 +1,338 @@
+//! The single writer as its sources use it: an input is recorded after a
+//! tick and published before the caller is answered, an operator command is
+//! recorded once per key, the periodic tick comes at the earliest due time,
+//! and a store failure or a panic ends the process.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use fc_core::writer::{WriteError, Writer, keyed, now};
+use fc_domain::model::{CoreConfig, SampleSource, UsageWindow};
+use fc_domain::payload::{
+    CoreBooted, HostCmdAcked, RepoEnrolled, TickClock, TickTrigger, UsageSampled,
+};
+use fc_domain::{Actor, Bp, Event, EventBody, HostId, PoolId, RepoName, Timestamp};
+use fc_store::{Appended, NewEvent};
+use fc_testkit::TestDb;
+use std::process::Output;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::broadcast::error::RecvError;
+
+async fn start(db: &TestDb) -> Writer {
+    let store = db.store().await;
+    let state = store.load_state().await.unwrap();
+    let booted = CoreBooted {
+        core_version: "0.1.0".into(),
+        boot_id: "boot-1".into(),
+        at: now(),
+        config: CoreConfig::default(),
+    };
+    Writer::start(store, state, booted).await.unwrap()
+}
+
+fn ack(seq: u64) -> NewEvent {
+    NewEvent::new(
+        Actor::Core,
+        EventBody::HostCmdAcked(HostCmdAcked {
+            host_id: HostId("h1".into()),
+            cmd_seq: seq,
+        }),
+    )
+}
+
+fn enrol(repo: &str, branch: &str) -> EventBody {
+    EventBody::RepoEnrolled(RepoEnrolled {
+        repo: RepoName(repo.into()),
+        integration_branch: branch.into(),
+        installation_id: None,
+        spec_paths: Vec::new(),
+        own: true,
+    })
+}
+
+fn millis(t: SystemTime) -> i64 {
+    i64::try_from(t.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap()
+}
+
+#[test]
+fn now_is_the_wall_clock_in_milliseconds() {
+    let before = millis(SystemTime::now());
+    let at = now();
+    let after = millis(SystemTime::now());
+    assert!((before..=after).contains(&at.0), "{before} {at:?} {after}");
+}
+
+#[tokio::test]
+async fn an_input_is_recorded_after_a_tick_and_published_before_the_answer() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let mut events = writer.events();
+    let booted_seq = writer.state().last_seq;
+    let appended = writer.submit(ack(7)).await.unwrap();
+    let Appended::New(recorded) = &appended else {
+        panic!("a new input: {appended:?}");
+    };
+    let EventBody::TickClock(TickClock {
+        tick_no, trigger, ..
+    }) = recorded[0].body
+    else {
+        panic!("a tick first: {recorded:?}");
+    };
+    assert_eq!(
+        (
+            tick_no,
+            trigger,
+            &recorded[1].body,
+            recorded.len(),
+            recorded[1].seq
+        ),
+        (1, TickTrigger::Input, &ack(7).body, 2, booted_seq + 2)
+    );
+    assert_eq!(events.try_recv().unwrap().to_vec(), *recorded);
+    assert_eq!(writer.state().last_seq, booted_seq + 2);
+    assert_eq!(writer.watch().borrow().last_seq, booted_seq + 2);
+}
+
+#[tokio::test]
+async fn a_command_is_recorded_once_per_key_and_only_when_admitted() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let mut events = writer.events();
+    let first = writer
+        .command(
+            "op/k1".into(),
+            Actor::User,
+            Box::new(|_| Ok(enrol("acme/widgets", "main"))),
+        )
+        .await
+        .unwrap();
+    let Appended::New(recorded) = &first else {
+        panic!("a new command: {first:?}");
+    };
+    assert_eq!(events.try_recv().unwrap().to_vec(), *recorded);
+    let input = keyed(&first, "op/k1").unwrap();
+    assert_eq!(
+        (&input.actor, &input.body, keyed(&first, "op/k2")),
+        (&Actor::User, &enrol("acme/widgets", "main"), None)
+    );
+
+    let again = writer
+        .command(
+            "op/k1".into(),
+            Actor::User,
+            Box::new(|_| panic!("a recorded key is not built again")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again, Appended::Duplicate(recorded[1..].to_vec()));
+
+    let refused = writer
+        .command(
+            "op/k2".into(),
+            Actor::User,
+            Box::new(|_| Err("the build refused".into())),
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(WriteError::Refused(why)) if why == "the build refused"),
+        "{refused:?}"
+    );
+    let not_admitted = writer
+        .command(
+            "op/k3".into(),
+            Actor::User,
+            Box::new(|_| Ok(enrol("acme/gadgets", ""))),
+        )
+        .await;
+    assert_eq!(
+        not_admitted.unwrap_err().to_string(),
+        "an integration branch is required: no branch name is assumed"
+    );
+    // Neither the duplicate nor the refusals published anything.
+    assert_eq!(
+        events.try_recv().unwrap_err(),
+        tokio::sync::broadcast::error::TryRecvError::Empty
+    );
+    assert_eq!(writer.state().repos.len(), 1);
+}
+
+#[tokio::test]
+async fn the_last_key_number_is_the_highest_number_under_a_prefix() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    for key in ["h1/b1/3", "h1/b1/12", "h1/b1/x", "h1/b2/40"] {
+        writer.submit(ack(1).with_key(key)).await.unwrap();
+    }
+    assert_eq!(
+        (
+            writer.last_key_number("h1/b1/".into()).await.unwrap(),
+            writer.last_key_number("h2/".into()).await.unwrap()
+        ),
+        (12, 0)
+    );
+}
+
+/// Waits for the next periodic tick and returns it with the time it took.
+async fn next_periodic_tick(
+    events: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<[Event]>>,
+) -> (Duration, Event) {
+    let start = tokio::time::Instant::now();
+    loop {
+        let batch = events.recv().await.unwrap();
+        if let Some(tick) = batch.iter().find(|e| {
+            matches!(
+                e.body,
+                EventBody::TickClock(TickClock {
+                    trigger: TickTrigger::Periodic,
+                    ..
+                })
+            )
+        }) {
+            return (start.elapsed(), tick.clone());
+        }
+    }
+}
+
+/// The writer's clock is paused once it waits, so the wait it chose is
+/// measured exactly.
+#[tokio::test]
+async fn with_nothing_due_the_periodic_tick_comes_after_tick_s() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let mut events = writer.events();
+    let ticks = writer.state().tick_no;
+    tokio::time::pause();
+    let (waited, tick) = next_periodic_tick(&mut events).await;
+    assert!(
+        (Duration::from_secs(14)..=Duration::from_millis(15_010)).contains(&waited),
+        "{waited:?}"
+    );
+    let EventBody::TickClock(TickClock {
+        tick_no, now: at, ..
+    }) = tick.body
+    else {
+        unreachable!()
+    };
+    assert_eq!(tick_no, ticks + 1);
+    assert!((now().0 - at.0).abs() < 10_000, "{at:?}");
+}
+
+#[tokio::test]
+async fn the_periodic_tick_comes_at_the_earliest_due_time() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let resets_at = Timestamp(now().0 + 3_000);
+    writer
+        .submit(NewEvent::new(
+            Actor::Core,
+            EventBody::UsageSampled(UsageSampled {
+                host_id: HostId("h1".into()),
+                pool: PoolId("sub".into()),
+                source: SampleSource::Probe,
+                five_h: UsageWindow {
+                    used: Bp(100),
+                    resets_at: Some(resets_at),
+                },
+                seven_d: UsageWindow {
+                    used: Bp(100),
+                    resets_at: None,
+                },
+                sampled_at: now(),
+            }),
+        ))
+        .await
+        .unwrap();
+    let mut events = writer.events();
+    tokio::time::pause();
+    let (waited, _) = next_periodic_tick(&mut events).await;
+    assert!(
+        (Duration::from_secs(2)..=Duration::from_millis(3_010)).contains(&waited),
+        "{waited:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_writer_stops_when_its_last_handle_is_dropped() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let mut state = writer.watch();
+    let mut events = writer.events();
+    drop(writer);
+    assert!(state.changed().await.is_err());
+    assert_eq!(events.recv().await.unwrap_err(), RecvError::Closed);
+}
+
+/// Runs `test` of this binary in a child process and returns its output, or
+/// `None` in that child, which then runs the case.
+fn in_child(test: &str) -> Option<Output> {
+    const CHILD: &str = "FC_WRITER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return None;
+    }
+    Some(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap(),
+    )
+}
+
+fn assert_ended(out: &Output, diagnostic: &str) {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.code() == Some(70) && stderr.contains(diagnostic),
+        "{:?}\n{stderr}",
+        out.status
+    );
+}
+
+#[tokio::test]
+async fn a_store_failure_ends_the_process() {
+    if let Some(out) = in_child("a_store_failure_ends_the_process") {
+        assert_ended(&out, "factory-core: the event store failed, stopping: ");
+        return;
+    }
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let (base, _) = db.url.rsplit_once('/').unwrap();
+    let (admin, connection) =
+        tokio_postgres::connect(&format!("{base}/postgres"), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    admin
+        .batch_execute(&format!("drop database {} with (force)", db.name))
+        .await
+        .unwrap();
+    writer.submit(ack(1)).await.ok();
+    panic!("the writer answered after its store failed");
+}
+
+#[tokio::test]
+async fn a_writer_that_panics_ends_the_process() {
+    if let Some(out) = in_child("a_writer_that_panics_ends_the_process") {
+        assert_ended(&out, "factory-core: the writer stopped, stopping: ");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("the build panicked"),
+            "{out:?}"
+        );
+        return;
+    }
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    writer
+        .command(
+            "op/k1".into(),
+            Actor::User,
+            Box::new(|_| panic!("the build panicked")),
+        )
+        .await
+        .ok();
+    // The monitor ends the process as soon as it runs; the bound only keeps
+    // a writer that failed to end it from hanging the parent.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    panic!("the process outlived its writer");
+}
