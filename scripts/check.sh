@@ -228,7 +228,10 @@ gate_mutants() {
         return 0
     fi
     python3 -I scripts/mutants-exclusions.py --check-stale
-    local -a args=(--workspace --no-shuffle --output "$out" --shard "${MUTANTS_SHARD:-0/1}")
+    # Round-robin spreads each crate over every shard: an fc-core mutant runs
+    # the core's end-to-end tests (about 75 s on a CI runner), an fc-domain
+    # one about 10 s, and a slice of fc-core alone outran the job's hour.
+    local -a args=(--workspace --no-shuffle --output "$out" --shard "${MUTANTS_SHARD:-0/1}" --sharding round-robin)
     # CI checks out a throwaway tree, so it mutates in place and reuses the
     # cached build; a local run builds copies, MUTANTS_JOBS at a time.
     if [ "${MUTANTS_IN_PLACE:-}" = 1 ]; then
@@ -242,6 +245,7 @@ gate_mutants() {
 
 # Prints the JSON list of shard indexes for CI's mutants matrix: one shard per
 # MUTANTS_PER_SHARD mutants in scope, at least one, at most MUTANTS_MAX_SHARDS.
+# At 30 a shard takes about 20 minutes on a CI runner (2026-12-20).
 mutants_plan() {
     local scope count n
     mkdir -p "$root/target/mutants"
@@ -251,9 +255,9 @@ mutants_plan() {
         # shellcheck disable=SC2086 # scope is two words on purpose
         count=$(cargo mutants --list --workspace $scope | wc -l)
     fi
-    n=$(((count + ${MUTANTS_PER_SHARD:-40} - 1) / ${MUTANTS_PER_SHARD:-40}))
+    n=$(((count + ${MUTANTS_PER_SHARD:-30} - 1) / ${MUTANTS_PER_SHARD:-30}))
     [ "$n" -ge 1 ] || n=1
-    [ "$n" -le "${MUTANTS_MAX_SHARDS:-40}" ] || n=${MUTANTS_MAX_SHARDS:-40}
+    [ "$n" -le "${MUTANTS_MAX_SHARDS:-80}" ] || n=${MUTANTS_MAX_SHARDS:-80}
     echo "mutants: $count in scope, $n shard(s)" >&2
     python3 -c "import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))" "$n"
 }

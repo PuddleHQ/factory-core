@@ -138,8 +138,12 @@ the gate too, unlike puddle's `mutants.yml`, which had no `merge_group`
 trigger, could not be required, and produced 18 late reds after merges (F3).
 
 CI splits the mutants into shards. The `mutants-plan` job counts the mutants
-in scope and starts one shard per 40 mutants, at most 40 shards. Each shard
-mutates its checkout in place and reuses the cached build.
+in scope and starts one shard per 30 mutants, at most 80 shards. Mutants are
+dealt to the shards round-robin, so every shard gets its share of each crate:
+on a CI runner an `fc-core` mutant costs about 75 s (it runs the core's
+end-to-end tests), an `fc-daemon` mutant about 40 s and an `fc-domain` mutant
+about 10 s. Each shard mutates its checkout in place and reuses the cached
+build.
 
 ### Written reasons
 
