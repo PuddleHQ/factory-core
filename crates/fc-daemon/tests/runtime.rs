@@ -184,3 +184,43 @@ async fn claude_is_found_on_the_path_and_a_mise_shim_is_resolved_with_mise() {
         }
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fake_runtime_writes_coverage_counters_where_the_daemon_does() {
+    let mut core = Core::start().await;
+    let scripts = tempfile::tempdir().unwrap();
+    let seen = scripts.path().join("profile-file");
+    // Stands in for the fake: records the variable, then ends like a run
+    // without a result.
+    let fake = script(
+        &scripts.path().join("fake"),
+        &format!(
+            "read -r prompt; printf '%s' \"${{LLVM_PROFILE_FILE-unset}}\" > {}",
+            seen.display()
+        ),
+    );
+    let host = Host::with_config(
+        &core,
+        &format!("[runtimes.fake]\nbin = \"{}\"\n", fake.display()),
+    );
+    // A coverage run keeps its own value, so the daemon's counters still count.
+    let profile = std::env::var("LLVM_PROFILE_FILE")
+        .unwrap_or_else(|_| "/nonexistent/fc-%p.profraw".to_owned());
+    let log = std::fs::File::create(host.dir.path().join("daemon.log")).unwrap();
+    let _daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
+            .args(["run", "--config", &host.config.to_string_lossy()])
+            .env("LLVM_PROFILE_FILE", &profile)
+            .env("TMUX_TMPDIR", host.dir.path())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    link.send(1, host.assign("J-env", "T-env", &serde_json::json!({})))
+        .await;
+    link.until(is_terminal).await;
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), profile);
+}
