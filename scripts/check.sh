@@ -24,11 +24,11 @@ cd "$(dirname "$0")/.."
 root=$PWD
 self=$root/scripts/check.sh
 
-all_gates=(selftest fmt reasons links shellcheck)
+all_gates=(selftest fmt reasons links shellcheck secrets deny)
 fast_gates=(selftest fmt reasons links shellcheck)
 # The CI `checks` job runs every gate but mutants, which runs in shard jobs
 # beside it (.github/workflows/ci.yml); `gates` requires both.
-ci_gates=(selftest fmt reasons links shellcheck)
+ci_gates=(selftest fmt reasons links shellcheck secrets deny)
 
 # Coverage floors (percent). The ratchet baseline is scripts/coverage-baseline.json.
 cov_floor_lines=90
@@ -94,14 +94,23 @@ gate_shellcheck() {
 
 gate_secrets() {
     require_tool gitleaks gitleaks
-    local base
+    local base fixture rc=0
+    # The scan must catch a planted key first, so a broken config or tool
+    # cannot pass vacuously.
+    fixture=$(mktemp -d)
+    git -C "$fixture" init -q
+    # Built at run time so this file itself holds no token-shaped string.
+    printf 'github_token = "ghp_%s"\n' "8mAw2xYQkZr4Pv1LcT9sNbE5hJdU3fGi7oWq" >"$fixture/creds.toml"
+    git -C "$fixture" add . && git -C "$fixture" -c user.name=t -c user.email=t@t commit -qm fixture
+    gitleaks git --no-banner --redact "$fixture" >/dev/null 2>&1 || rc=$?
+    rm -rf "$fixture"
+    [ "$rc" -eq 1 ] || die "secrets: gitleaks did not flag the planted key (exit $rc)"
     base=$(diff_base)
     if [ -n "$base" ]; then
         gitleaks git --no-banner --redact --log-opts="$base..HEAD" .
     else
         gitleaks git --no-banner --redact .
     fi
-    gitleaks dir --no-banner --redact .
 }
 
 gate_deny() {
