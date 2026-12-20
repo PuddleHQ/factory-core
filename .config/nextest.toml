@@ -1,0 +1,23 @@
+# Test runner settings. Retries stay at 0 in every profile: a test that passes
+# only on a retry is a flake, and a flake is a bug to root-cause, not to hide
+# (docs/08-quality-gates.md; scripts/reasons.py fails any other value).
+
+[profile.default]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# scripts/check.sh `test` runs this profile, locally and in CI.
+[profile.ci]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+failure-output = "immediate-final"
+
+# cargo-mutants runs this profile (.cargo/mutants.toml). A mutant can turn a
+# loop into one that never ends; nextest kills such a test first, so the
+# mutant counts as caught by a failing test instead of as a timeout.
+[profile.mutants]
+retries = 0
+fail-fast = true
+slow-timeout = { period = "20s", terminate-after = 3, grace-period = "2s" }

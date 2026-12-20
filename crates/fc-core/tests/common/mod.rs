@@ -2,7 +2,7 @@
 //! embedded Postgres and a file GitHub, the `core` CLI as a library, and a
 //! scripted daemon written against `fc-proto`.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses part of this shared module")]
 
 pub mod daemon;
 

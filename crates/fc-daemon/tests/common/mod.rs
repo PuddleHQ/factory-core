@@ -1,6 +1,6 @@
 //! The test harness: a stand-in core serving HostLink over TLS, and a host
 //! with a local bare repo as the remote and a config for the daemon.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses part of this shared module")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

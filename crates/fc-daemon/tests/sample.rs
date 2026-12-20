@@ -69,6 +69,7 @@ fn a_busy_process_group_reads_as_about_one_core() {
     let mut sampler = Sampler::default();
     sampler.begin(Instant::now());
 
+    // The measurement window: the sampler reads CPU time spent over it.
     std::thread::sleep(Duration::from_millis(1_000));
     let sample = sampler.sample(pgid, dir.path());
     let _ = child.kill();

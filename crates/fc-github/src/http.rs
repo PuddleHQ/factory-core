@@ -63,7 +63,10 @@ fn missing(what: &str) -> GitHubError {
 /// reqwest is built without a TLS provider, and tonic's TLS uses ring, so
 /// the process installs ring as its one provider. Deprecated only for its
 /// lack of post-quantum key exchange; a second install is a no-op.
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "ring is the one provider here; it is deprecated only for lacking post-quantum key exchange"
+)]
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

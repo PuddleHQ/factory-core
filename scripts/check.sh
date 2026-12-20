@@ -1,0 +1,320 @@
+#!/usr/bin/env bash
+# The quality gates in one place. CI, the git hooks and agents all run this
+# script, so the gates cannot drift apart (docs/08-quality-gates.md).
+#
+#   scripts/check.sh                 every gate (the `all` set)
+#   scripts/check.sh <gate|set>...   the named gates and sets, in order
+#   scripts/check.sh --list [set]    print a set's gates, run nothing
+#   scripts/check.sh --self-test     prove that a failing gate fails the run
+#
+# Each gate runs in its own bash process with `set -euo pipefail`, after the
+# gates before it whatever their verdict, and prints its own verdict. The run
+# ends with one summary line per gate and fails when any gate failed. A gate
+# passes only when its process exits 0 *and* reaches its end: an `exit 0`
+# halfway through a gate is a failure, not a pass (in puddle such an exit
+# skipped clippy and coverage for 16 days without anyone noticing).
+#
+# DIFF_BASE names the commit a change is measured from (CI sets it); else the
+# merge base with origin/master. The diff gates (coverage of added lines,
+# mutants, secrets, advisories on a lock-file change) use it.
+# MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+root=$PWD
+self=$root/scripts/check.sh
+
+all_gates=(selftest fmt reasons links shellcheck)
+fast_gates=(selftest fmt reasons links shellcheck)
+# The CI `checks` job runs every gate but mutants, which runs in shard jobs
+# beside it (.github/workflows/ci.yml); `gates` requires both.
+ci_gates=(selftest fmt reasons links shellcheck)
+
+# Coverage floors (percent). The ratchet baseline is scripts/coverage-baseline.json.
+cov_floor_lines=90
+cov_floor_regions=88
+# A total may measure this many points below its baseline (run-to-run wobble
+# of timing-dependent paths); the floors are exact.
+cov_wobble=0.05
+# Caps on written-reason exclusions (docs/08-quality-gates.md, "Exclusions").
+cov_exclusion_cap=40
+mutants_exclusion_cap=40
+
+cov_target=$root/target/cov
+
+die() {
+    echo "check: $*" >&2
+    exit 2
+}
+
+# Prints the commit the change is measured from, or nothing when there is none.
+diff_base() {
+    local base=${DIFF_BASE:-}
+    if [ -z "$base" ]; then
+        git rev-parse -q --verify origin/master >/dev/null || return 0
+        base=origin/master
+    fi
+    git merge-base "$base" HEAD
+}
+
+# Fails unless the tool on PATH is the version mise.toml pins.
+require_tool() {
+    local bin=$1 want
+    want=$(sed -n "s|^\"[^\"]*/${2}\" = \"\([^\"]*\)\"|\1|p" mise.toml)
+    [ -n "$want" ] || die "mise.toml pins no $2"
+    command -v "$bin" >/dev/null || die "$bin is not on PATH: run \`mise install\` in the repo"
+    "$bin" --version 2>&1 | grep -qF "$want" ||
+        die "$bin is not version $want (mise.toml): $("$bin" --version 2>&1 | head -1)"
+}
+
+gate_selftest() {
+    "$self" --self-test
+    python3 -I scripts/reasons.py --self-test
+    python3 -I scripts/diff-coverage.py --self-test
+    python3 -I scripts/mutants-exclusions.py --self-test
+    python3 -I scripts/coverage-ratchet.py --self-test
+}
+
+gate_fmt() {
+    cargo fmt --all --check
+}
+
+gate_reasons() {
+    python3 -I scripts/reasons.py "$root" --cov-cap "$cov_exclusion_cap" --mutants-cap "$mutants_exclusion_cap"
+}
+
+gate_links() {
+    python3 -I tools/check-links.py "$root"
+}
+
+gate_shellcheck() {
+    require_tool shellcheck shellcheck
+    git ls-files -z '*.sh' | xargs -0 shellcheck --severity=style
+}
+
+gate_secrets() {
+    require_tool gitleaks gitleaks
+    local base
+    base=$(diff_base)
+    if [ -n "$base" ]; then
+        gitleaks git --no-banner --redact --log-opts="$base..HEAD" .
+    else
+        gitleaks git --no-banner --redact .
+    fi
+    gitleaks dir --no-banner --redact .
+}
+
+gate_deny() {
+    require_tool cargo-deny cargo-deny
+    cargo deny --locked check bans licenses sources
+    # Advisories block only the change that touches the lock file, where the
+    # change brought the dependency in. A new advisory against a dependency
+    # already on master is the nightly run's to report (an issue), so it does
+    # not fail every open pull request at once (puddle ci.yml, research a7).
+    local base
+    base=$(diff_base)
+    if [ -z "$base" ] || ! git diff --quiet "$base" HEAD -- Cargo.lock; then
+        cargo deny --locked check advisories
+    else
+        echo "deny: Cargo.lock is unchanged since $base; advisories run nightly"
+    fi
+}
+
+gate_advisories() {
+    require_tool cargo-deny cargo-deny
+    cargo deny --locked check advisories
+}
+
+gate_clippy() {
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+}
+
+gate_rustdoc() {
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
+    cargo test --doc --workspace --locked
+}
+
+# The tests, instrumented for coverage. LLVM's continuous mode (`%c` and
+# counter relocation) writes each counter as it changes, so a core or daemon
+# process that a test kills, or that aborts at a kill point, still records
+# what it ran.
+gate_test() {
+    require_tool cargo-nextest cargo-nextest
+    require_tool cargo-llvm-cov cargo-llvm-cov
+    export CARGO_TARGET_DIR=$cov_target
+    eval "$(cargo llvm-cov show-env --sh 2>/dev/null)"
+    export LLVM_PROFILE_FILE="$cov_target/fc-%p-%16m%c.profraw"
+    export RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-runtime-counter-relocation"
+    cargo llvm-cov clean --workspace
+    cargo nextest run --workspace --locked --profile ci
+    touch "$cov_target/tests-passed"
+}
+
+gate_coverage() {
+    require_tool cargo-llvm-cov cargo-llvm-cov
+    export CARGO_TARGET_DIR=$cov_target
+    [ -f "$cov_target/tests-passed" ] ||
+        die "coverage: no passing instrumented test run in $cov_target; run \`scripts/check.sh test coverage\`"
+    eval "$(cargo llvm-cov show-env --sh 2>/dev/null)"
+    cargo llvm-cov report --lcov --output-path "$cov_target/lcov.info"
+    cargo llvm-cov report --json --summary-only --output-path "$cov_target/summary.json"
+    local rc=0 base
+    python3 -I scripts/coverage-ratchet.py "$cov_target/summary.json" scripts/coverage-baseline.json \
+        --floor-lines "$cov_floor_lines" --floor-regions "$cov_floor_regions" --wobble "$cov_wobble" \
+        --base "$(diff_base)" || rc=1
+    base=$(diff_base)
+    if [ -n "$base" ]; then
+        python3 -I scripts/diff-coverage.py --base "$base" --lcov "$cov_target/lcov.info" \
+            --exclusions scripts/coverage-exclusions.tsv || rc=1
+    else
+        echo "coverage: no base commit; every line is measured by the totals only"
+    fi
+    return "$rc"
+}
+
+gate_mutants() {
+    require_tool cargo-mutants cargo-mutants
+    require_tool cargo-nextest cargo-nextest
+    local base out diff
+    base=$(diff_base)
+    out=$root/target/mutants
+    mkdir -p "$out"
+    diff=$out/change.diff
+    if [ -n "$base" ]; then
+        git diff "$base" HEAD -- '*.rs' >"$diff"
+        if [ ! -s "$diff" ]; then
+            echo "mutants: no Rust line changed since $base"
+            return 0
+        fi
+        set -- --in-diff "$diff"
+    else
+        set --
+    fi
+    python3 -I scripts/mutants-exclusions.py --check-stale
+    cargo mutants --workspace --test-tool nextest --no-shuffle --output "$out" \
+        --shard "${MUTANTS_SHARD:-0/1}" --jobs "${MUTANTS_JOBS:-2}" "$@"
+}
+
+# Fixture gates of the self-test; they exist only while it runs.
+gate_fixture_pass() { true; }
+gate_fixture_fail() { false; }
+gate_fixture_errexit() {
+    false
+    true
+}
+gate_fixture_exit0() {
+    exit 0
+    # shellcheck disable=SC2317 # unreachable on purpose: the gate must not pass
+    true
+}
+gate_fixture_pipefail() {
+    false | cat
+    true
+}
+
+run_one() {
+    local gate=$1 marker=$2
+    "gate_${gate//-/_}"
+    : >"$marker"
+}
+
+expand() {
+    local name
+    for name in "$@"; do
+        case $name in
+        all) printf '%s\n' "${all_gates[@]}" ;;
+        fast) printf '%s\n' "${fast_gates[@]}" ;;
+        ci) printf '%s\n' "${ci_gates[@]}" ;;
+        fixture-*)
+            [ "${CHECK_SELF_TEST:-}" = 1 ] || die "unknown gate: $name"
+            echo "$name"
+            ;;
+        *)
+            declare -F "gate_${name//-/_}" >/dev/null || die "unknown gate or set: $name (see --list)"
+            echo "$name"
+            ;;
+        esac
+    done
+}
+
+run_gates() {
+    local gates=() gate status verdict start secs failed=0 marker tmp list
+    list=$(expand "$@") || exit 2
+    mapfile -t gates <<<"$list"
+    tmp=$(mktemp -d)
+    local -a summary=()
+    for gate in "${gates[@]}"; do
+        echo "==> $gate"
+        marker=$tmp/$gate.done
+        start=$SECONDS
+        status=0
+        bash "$self" --one "$gate" "$marker" || status=$?
+        secs=$((SECONDS - start))
+        if [ "$status" -eq 0 ] && [ -f "$marker" ]; then
+            verdict=pass
+        elif [ "$status" -eq 0 ]; then
+            verdict="FAIL (exited 0 before the gate's end)"
+            failed=1
+        else
+            verdict="FAIL (exit $status)"
+            failed=1
+        fi
+        echo "<== $gate: $verdict (${secs}s)"
+        summary+=("$(printf '%-12s %-40s %5ss' "$gate" "$verdict" "$secs")")
+    done
+    rm -rf "$tmp"
+    echo
+    echo "check summary:"
+    printf '  %s\n' "${summary[@]}"
+    if [ "$failed" -ne 0 ]; then
+        echo "check: FAILED"
+        return 1
+    fi
+    echo "check: all ${#gates[@]} gates passed"
+}
+
+self_test() {
+    local out rc
+    fail() {
+        echo "check self-test: $*" >&2
+        exit 1
+    }
+    export CHECK_SELF_TEST=1
+    out=$("$self" fixture-pass 2>&1) || fail "a passing gate failed the run: $out"
+    echo "$out" | grep -q '^  fixture-pass  *pass' || fail "the summary lacks the passing gate: $out"
+    for bad in fail errexit exit0 pipefail; do
+        rc=0
+        out=$("$self" fixture-$bad fixture-pass 2>&1) || rc=$?
+        [ "$rc" -eq 1 ] || fail "fixture-$bad: the run exited $rc, not 1: $out"
+        echo "$out" | grep -q "^  fixture-$bad  *FAIL" || fail "fixture-$bad: the summary lacks its FAIL: $out"
+        echo "$out" | grep -q '^  fixture-pass  *pass' || fail "fixture-$bad: the gate after it did not run: $out"
+    done
+    rc=0
+    "$self" no-such-gate >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "an unknown gate passed"
+    rc=0
+    CHECK_SELF_TEST=0 "$self" fixture-pass >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "a fixture gate ran outside the self-test"
+    echo "check self-test: ok"
+}
+
+case "${1:-}" in
+--one)
+    [ $# -eq 3 ] || die "--one <gate> <marker>"
+    run_one "$2" "$3"
+    ;;
+--list)
+    shift
+    list=$(expand "${@:-all}") || exit 2
+    echo "$list"
+    ;;
+--self-test)
+    self_test
+    ;;
+"")
+    run_gates all
+    ;;
+*)
+    run_gates "$@"
+    ;;
+esac

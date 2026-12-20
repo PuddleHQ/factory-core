@@ -1,7 +1,7 @@
 //! A simulated writer for rule tests: it records a `tick.clock` before each
 //! input, as the real writer does, and returns the decisions of the pass.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses part of this shared module")]
 
 use fc_domain::model::*;
 use fc_domain::payload::*;

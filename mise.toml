@@ -1,0 +1,10 @@
+# The gate tools, pinned. scripts/check.sh runs each through `mise x`, and CI
+# installs this file, so a local run and CI use the same versions
+# (docs/08-quality-gates.md). The Rust toolchain is pinned in rust-toolchain.toml.
+[tools]
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.146"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
+"github:sourcefrog/cargo-mutants" = "27.1.0"
+"aqua:EmbarkStudios/cargo-deny" = "0.20.2"
+"aqua:gitleaks/gitleaks" = "8.30.1"
+"aqua:koalaman/shellcheck" = "0.11.0"
