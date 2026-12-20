@@ -15,9 +15,12 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 failure-output = "immediate-final"
 
 # cargo-mutants runs this profile (.cargo/mutants.toml). A mutant can turn a
-# loop into one that never ends; nextest kills such a test first, so the
-# mutant counts as caught by a failing test instead of as a timeout.
+# loop into one that never ends. nextest kills such a test after 60 s, before
+# cargo-mutants' own limit for the package's run (at least 180 s), so the
+# mutant counts as caught by a failing test instead of as a timeout
+# (2026-12-20: `delete ! in settle` hung fc-domain's tests and cargo-mutants
+# stopped the run at 59 s, before nextest's kill).
 [profile.mutants]
 retries = 0
 fail-fast = true
-slow-timeout = { period = "20s", terminate-after = 3, grace-period = "2s" }
+slow-timeout = { period = "30s", terminate-after = 2, grace-period = "2s" }

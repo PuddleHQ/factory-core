@@ -18,7 +18,8 @@
 # DIFF_BASE names the commit a change is measured from (CI sets it); else the
 # merge base with origin/master. The diff gates (coverage of added lines,
 # mutants, secrets, advisories on a lock-file change) use it.
-# MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them).
+# MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them);
+# MUTANTS_FULL=1 tests every mutant, not only the changed lines (nightly).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -186,6 +187,10 @@ gate_coverage() {
 # that restrict a run to it; prints `none` when no Rust line changed.
 mutants_scope() {
     local base
+    if [ "${MUTANTS_FULL:-}" = 1 ]; then
+        echo "mutants: MUTANTS_FULL=1; every mutant is in scope" >&2
+        return 0
+    fi
     base=$(diff_base)
     if [ -z "$base" ]; then
         echo "mutants: no base commit; every mutant is in scope" >&2

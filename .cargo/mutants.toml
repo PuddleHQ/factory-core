@@ -13,10 +13,11 @@ test_tool = "nextest"
 # workspace's.
 test_workspace = false
 # A loop a mutant makes endless is killed by nextest's `mutants` profile
-# first (.config/nextest.toml), so it counts as caught, not as a timeout.
+# after 60 s (.config/nextest.toml), inside this run limit, so it counts as
+# caught, not as a timeout.
 additional_cargo_test_args = ["--profile", "mutants"]
 timeout_multiplier = 3.0
-minimum_test_timeout = 60
+minimum_test_timeout = 180
 
 exclude_globs = [
     # Test support compiled outside cfg(test): the embedded Postgres harness

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Turn on with: git config core.hooksPath .githooks (docs/08-quality-gates.md).
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh" ci
