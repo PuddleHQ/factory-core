@@ -283,3 +283,31 @@ async fn a_retried_command_is_recorded_once() {
     );
     h.stop().await;
 }
+
+macro_rules! kill_point {
+    ($name:ident, $point:literal, attempts: $attempts:literal) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn $name() {
+            let (h, daemon) = task_to_done(Some($point)).await;
+            assert_converged(h, daemon, Some($point), $attempts).await;
+        }
+    };
+}
+
+kill_point!(killed_before_the_dispatch_commits, "dispatch-before-commit", attempts: 1);
+kill_point!(killed_after_the_commit_before_assign, "assign-before-send", attempts: 1);
+kill_point!(killed_after_assign_before_accept, "assign-after-send", attempts: 2);
+kill_point!(killed_after_accept_before_started, "accept-after-commit", attempts: 2);
+kill_point!(killed_mid_run, "turn-after-commit", attempts: 2);
+kill_point!(killed_after_the_result_before_its_ack, "result-before-ack", attempts: 1);
+kill_point!(
+    killed_after_the_pr_intent_before_the_call,
+    "pr-before-create",
+    attempts: 1
+);
+kill_point!(
+    killed_after_creating_the_pr_before_its_read_back,
+    "pr-after-create",
+    attempts: 1
+);
+kill_point!(killed_after_arming_before_its_read_back, "arm-after-enable", attempts: 1);
