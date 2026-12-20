@@ -49,13 +49,11 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
             match execute(&*gh, &state, intent, &required_checks).await {
                 Ok(read_back) => {
                     retry.remove(&id);
-                    if writer
+                    // submit fails only when the writer stopped, which ends the process.
+                    writer
                         .submit(NewEvent::new(Actor::Core, read_back))
                         .await
-                        .is_err()
-                    {
-                        return;
-                    }
+                        .ok();
                 }
                 Err(error) => {
                     crate::diag(format_args!("effect {id} failed: {error}"));

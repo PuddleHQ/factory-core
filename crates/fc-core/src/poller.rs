@@ -118,13 +118,8 @@ async fn poll<G: GitHub>(
     let changes = changes(state, record, &snapshot);
     let quiet = changes.is_empty();
     for change in changes {
-        if writer
-            .submit(NewEvent::new(Actor::Core, change))
-            .await
-            .is_err()
-        {
-            return cadence.slow;
-        }
+        // submit fails only when the writer stopped, which ends the process.
+        writer.submit(NewEvent::new(Actor::Core, change)).await.ok();
     }
     if quiet {
         let poll = EventBody::GhPoll(GhPoll {

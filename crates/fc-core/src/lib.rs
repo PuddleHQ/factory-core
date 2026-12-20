@@ -130,6 +130,5 @@ async fn serve<G: GitHub>(
         slow: config.poll_slow,
     };
     tokio::spawn(poller::run(gh, writer, cadence));
-    server.await?;
-    Ok(())
+    Ok(server.await?)
 }
