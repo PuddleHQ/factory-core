@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -62,7 +62,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     for (name, rc) in cfg.runtimes.iter().filter(|(_, rc)| rc.enabled) {
         let rt: Arc<dyn Runtime> = match name.as_str() {
             "claude-cli" => Arc::new(ClaudeCli::detect(rc)),
-            _ => Arc::new(Fake::new(rc)),
+            _ => Arc::new(Fake::new(rc)?),
         };
         crate::log(&format!("runtime {name}: {:?}", rt.info()));
         runtimes.insert(name.clone(), rt);
@@ -78,7 +78,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             creds: creds.clone(),
             briefs: briefs.clone(),
             runtimes,
-            live: Default::default(),
+            live: Mutex::default(),
         }),
         boot_id,
         probe_started: AtomicBool::new(false),
@@ -95,7 +95,12 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(creds.watch_expiry());
     let (socket, ctx) = (daemon.ctx.cfg.mcp_socket(), daemon.ctx.clone());
     tokio::spawn(async move {
-        let live = move |key: &AttemptKey| ctx.live.lock().expect("live").contains_key(key);
+        let live = move |key: &AttemptKey| {
+            ctx.live
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(key)
+        };
         if let Err(e) = briefs.serve(&socket, live).await {
             crate::log(&format!("mcp socket: {e}"));
         }
@@ -104,7 +109,8 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Err(e) = flushing.spool().flush() {
+            let flushed = flushing.spool().flush();
+            if let Err(e) = flushed {
                 crate::log(&format!("spool flush: {e}"));
             }
         }
@@ -162,7 +168,10 @@ impl Daemon {
                         pgid,
                         Some((std::time::UNIX_EPOCH + Duration::from_millis(started_at_ms)).into()),
                     ),
-                    _ => (0, None),
+                    Phase::Assigned
+                    | Phase::Rejected { .. }
+                    | Phase::Accepted { .. }
+                    | Phase::Ended { .. } => (0, None),
                 };
                 RunningAttempt {
                     job_id: r.key.job_id,
@@ -333,8 +342,15 @@ impl Daemon {
                     job_id: d.job_id,
                     attempt: d.attempt,
                 };
-                if let Some(tx) = self.ctx.live.lock().expect("live").get(&key) {
-                    let _ = tx.send(Control::Directive(d.text));
+                if let Some(tx) = self
+                    .ctx
+                    .live
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&key)
+                {
+                    // The attempt may have just ended and dropped its receiver.
+                    tx.send(Control::Directive(d.text)).ok();
                 }
             }
             B::TokenGrant(g) => self.ctx.creds.grant(&g),
@@ -376,7 +392,7 @@ impl Daemon {
             repo: wt.repo,
             phase: Phase::Assigned,
         };
-        let mut live = self.ctx.live.lock().expect("live");
+        let mut live = self.ctx.live.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(max) = self.ctx.cfg.max_jobs
             && live.len() >= max as usize
         {
@@ -438,8 +454,15 @@ impl Daemon {
     /// A supervised attempt gets the kill through its control channel; one
     /// from before a restart is killed by pgid and marker.
     fn kill(&self, key: &AttemptKey, cause: Cause, grace: Duration) -> anyhow::Result<()> {
-        if let Some(tx) = self.ctx.live.lock().expect("live").get(key) {
-            let _ = tx.send(Control::Kill { cause, grace });
+        if let Some(tx) = self
+            .ctx
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+        {
+            // The attempt may have just ended and dropped its receiver.
+            tx.send(Control::Kill { cause, grace }).ok();
             return Ok(());
         }
         if let Some(rec) = self.ctx.ledger.get(key)?.filter(|r| r.phase.is_live()) {

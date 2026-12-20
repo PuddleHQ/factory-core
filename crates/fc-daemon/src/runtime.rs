@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use fc_proto::hostlink::v1::{Assign, RuntimeInfo};
 use tokio::process::Command;
 
@@ -188,11 +189,10 @@ pub struct Fake {
 }
 
 impl Fake {
-    #[must_use]
-    pub fn new(cfg: &RuntimeConfig) -> Self {
-        let bin = cfg.bin.clone().expect("checked at config load");
+    pub fn new(cfg: &RuntimeConfig) -> anyhow::Result<Self> {
+        let bin = cfg.bin.clone().context("runtimes.fake needs `bin`")?;
         let available = bin.exists();
-        Self {
+        Ok(Self {
             info: RuntimeInfo {
                 runtime: "fake".to_owned(),
                 version: "fake".to_owned(),
@@ -201,7 +201,7 @@ impl Fake {
                 probe_detail: bin.display().to_string(),
             },
             bin,
-        }
+        })
     }
 }
 
