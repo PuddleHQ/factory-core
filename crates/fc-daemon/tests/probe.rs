@@ -72,8 +72,25 @@ fn only_a_rewrite_after_the_prompt_with_a_new_api_call_is_a_refresh() {
     assert!(refreshed(Some(&before), &r(t(201), 900), t(200)));
     // A timer rerun after the prompt but before its response.
     assert!(!refreshed(Some(&before), &r(t(201), 400), t(200)));
-    // Written before the prompt.
+    // Written before the prompt, or at its very moment.
     assert!(!refreshed(Some(&before), &r(t(199), 900), t(200)));
+    assert!(!refreshed(Some(&before), &r(t(200), 900), t(200)));
+    // No file before the prompt: any rewrite after it counts.
+    assert!(refreshed(None, &r(t(201), 400), t(200)));
+}
+
+#[test]
+fn a_status_line_without_both_windows_is_no_sample() {
+    let written = UNIX_EPOCH + Duration::from_mins(29_950_000);
+    let v = serde_json::json!({"rate_limits": {"five_hour": {"used_percentage": 2}}});
+    assert_eq!(
+        parse_status(&v, written),
+        Reading {
+            written,
+            api_ms: 0,
+            sample: None,
+        }
+    );
 }
 
 #[expect(
@@ -156,6 +173,148 @@ async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
             "probe subscription:t Down",
             "probe subscription:t Restarted",
         ]
+    );
+}
+
+/// A daemon of `host`, linked with probe pool `subscription:t`.
+async fn probing(core: &mut Core, host: &Host) -> (Daemon, Link) {
+    let daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let reply = RegisterReply {
+        session_epoch: 1,
+        heartbeat_s: 3600,
+        usage_probe_pool: "subscription:t".into(),
+        ..RegisterReply::default()
+    };
+    (daemon, core.reply(reply).await)
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+fn fake_claude(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
+    let fake = dir.join("fake-claude");
+    std::fs::write(&fake, script).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake
+}
+
+/// The `UsageProbe` reports up to `n` of them, as (state, detail).
+async fn reports(link: &mut Link, n: usize) -> Vec<(State, String)> {
+    let mut got = Vec::new();
+    while got.len() < n {
+        let m = link.until(|b| matches!(b, Body::UsageProbe(_))).await;
+        if let Some(Body::UsageProbe(p)) = m.last().and_then(|m| m.body.clone()) {
+            assert_eq!(p.pool, "subscription:t");
+            got.push((p.state(), p.detail));
+        }
+    }
+    got
+}
+
+/// Starts, paints, and ends a second later, every time.
+const SHORT_LIVED: &str = "#!/bin/bash\necho ready\nsleep 1\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_keeps_dying_is_restarted_with_a_doubling_capped_backoff() {
+    let mut core = Core::start().await;
+    let scripts = tempfile::tempdir().unwrap();
+    let fake = fake_claude(scripts.path(), SHORT_LIVED);
+    let host = Host::with_config(
+        &core,
+        &format!(
+            "[probe]\ninterval_s = 2\nrestart_unit_s = 1\nrestart_max_s = 4\ncommand = \"{}\"\n",
+            fake.display()
+        ),
+    );
+    let _tmux = host.probe_tmux();
+    let (_daemon, mut link) = probing(&mut core, &host).await;
+    let gone = (State::Down, "the tmux session or claude is gone".to_owned());
+    let restarted = |s: u64| (State::Restarted, format!("after {s} s"));
+    assert_eq!(
+        reports(&mut link, 8).await,
+        [
+            gone.clone(),
+            restarted(1),
+            gone.clone(),
+            restarted(2),
+            gone.clone(),
+            restarted(4),
+            gone,
+            restarted(4),
+        ]
+    );
+}
+
+/// Answers each prompt line two seconds late: after the half interval the
+/// probe waits for a refresh.
+const SLOW: &str = r#"#!/bin/bash
+dir=$(dirname "$2"); n=0
+echo "slow claude ready"
+while IFS= read -r line; do
+  case "$line" in
+    /clear) ;;
+    *) n=$((n+1)); sleep 2
+       printf '{"cost":{"total_api_duration_ms":%d},"rate_limits":{"five_hour":{"used_percentage":5,"resets_at":1797790800},"seven_day":{"used_percentage":6,"resets_at":1797955200}}}' $((n*100)) | "$dir/statusline.sh" >/dev/null ;;
+  esac
+done
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_later_than_half_the_interval_is_no_refresh() {
+    let mut core = Core::start().await;
+    let scripts = tempfile::tempdir().unwrap();
+    let fake = fake_claude(scripts.path(), SLOW);
+    let host = Host::with_config(
+        &core,
+        &format!(
+            "[probe]\ninterval_s = 2\nrestart_unit_s = 1\nrestart_max_s = 1\ncommand = \"{}\"\n",
+            fake.display()
+        ),
+    );
+    let _tmux = host.probe_tmux();
+    let (_daemon, mut link) = probing(&mut core, &host).await;
+    let late = (
+        State::NoRefresh,
+        "usage.json was not rewritten after the prompt".to_owned(),
+    );
+    assert_eq!(
+        reports(&mut link, 3).await,
+        [
+            late.clone(),
+            late,
+            (
+                State::Down,
+                "two prompts in a row brought no refresh".to_owned()
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_without_claude_or_its_files_is_down() {
+    let mut core = Core::start().await;
+    let host = Host::with_config(
+        &core,
+        "[runtimes.claude-cli]\nbin = \"/nonexistent/claude\"\n",
+    );
+    let (_daemon, mut link) = probing(&mut core, &host).await;
+    assert_eq!(
+        reports(&mut link, 1).await,
+        [(State::Down, "no claude binary for the probe".to_owned())]
+    );
+
+    let mut core = Core::start().await;
+    let host = Host::with_config(&core, "[probe]\ncommand = \"/bin/true\"\n");
+    std::fs::create_dir_all(host.dir.path().join("state/probe/statusline.sh")).unwrap();
+    let (_daemon, mut link) = probing(&mut core, &host).await;
+    assert_eq!(
+        reports(&mut link, 1).await,
+        [(
+            State::Down,
+            "probe files: Is a directory (os error 21)".to_owned()
+        )]
     );
 }
 

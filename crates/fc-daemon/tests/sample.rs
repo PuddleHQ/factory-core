@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::*;
-use fc_daemon::sample::{Sampler, parse_stat};
+use fc_daemon::sample::{Sampler, disk_bytes, group_usage, parse_stat};
 use fc_proto::hostlink::v1::{ResourceSample, daemon_msg::Body};
 use serde_json::json;
 
@@ -52,6 +52,81 @@ fn a_reading_is_sent_only_when_it_raises_the_peak() {
             cores: 0.5,
             rss_gb: 3.0,
             disk_gb: 1.0,
+            ..ResourceSample::default()
+        })
+    );
+}
+
+/// A `/proc/<pid>/stat` line of a process in `pgrp`.
+fn stat(pgrp: i32, [user, system, children_user, children_system]: [u64; 4], rss: u64) -> String {
+    format!(
+        "4242 (x) S 1 {pgrp} {pgrp} 0 -1 4194560 100 0 0 0 {user} {system} {children_user} {children_system} \
+         20 0 12 0 5000 900000000 {rss} 18446744073709551615"
+    )
+}
+
+#[test]
+fn a_group_reads_as_the_sum_of_its_processes() {
+    let proc_root = tempfile::tempdir().unwrap();
+    let put = |name: &str, stat: Option<String>| {
+        let dir = proc_root.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        if let Some(stat) = stat {
+            std::fs::write(dir.join("stat"), stat).unwrap();
+        }
+    };
+    put("101", Some(stat(50, [10, 20, 3, 4], 100)));
+    put("102", Some(stat(50, [5, 6, 7, 8], 40)));
+    put("103", Some(stat(51, [1000, 0, 0, 0], 9000)));
+    put("104", None);
+    put("105", Some("garbled".to_owned()));
+    put("self", Some(stat(50, [1000, 0, 0, 0], 9000)));
+
+    assert_eq!(group_usage(proc_root.path(), 50), (63, 140));
+    assert_eq!(group_usage(proc_root.path(), 52), (0, 0));
+    assert_eq!(group_usage(&proc_root.path().join("gone"), 50), (0, 0));
+}
+
+#[test]
+fn a_trees_disk_use_is_what_du_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join("sub/deeper")).unwrap();
+    std::fs::write(tree.join("a"), vec![1u8; 300_000]).unwrap();
+    std::fs::write(tree.join("sub/deeper/b"), vec![2u8; 70_000]).unwrap();
+    std::fs::write(dir.path().join("outside"), vec![3u8; 1 << 20]).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("outside"), tree.join("link")).unwrap();
+
+    let du = Command::new("du")
+        .args(["-s", "-B1"])
+        .arg(&tree)
+        .output()
+        .unwrap();
+    let du: u64 = String::from_utf8_lossy(&du.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(disk_bytes(&tree), du);
+    assert_eq!(disk_bytes(&dir.path().join("gone")), 0);
+}
+
+#[test]
+fn a_reading_without_a_baseline_or_time_since_it_reads_no_cpu() {
+    let t0 = Instant::now();
+    let mib = 1u64 << 20;
+    let mut unbegun = Sampler::default();
+    assert_eq!(unbegun.observe(t0, 100, 100, mib, mib), None);
+
+    let mut sampler = Sampler::default();
+    sampler.begin(t0);
+    assert_eq!(
+        sampler.observe(t0, 100, 100, 1024 * mib, 512 * mib),
+        Some(ResourceSample {
+            cores: 0.0,
+            rss_gb: 1.0,
+            disk_gb: 0.5,
             ..ResourceSample::default()
         })
     );
