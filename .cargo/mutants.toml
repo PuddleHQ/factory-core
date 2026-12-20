@@ -43,4 +43,7 @@ exclude_re = [
     # The poller waking exactly at its deadline: timers fire after it, never
     # on it, so `<` and `<=` behave the same.
     "replace < with <= in run$",
+    # Whether the spool fsyncs: a skipped fsync is visible only after a power
+    # cut, which no test can make.
+    "replace (durable -> bool with true|Spool::flush -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)|sync_dir -> io::Result<\\(\\)> with Ok\\(\\(\\)\\))$",
 ]

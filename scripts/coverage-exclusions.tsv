@@ -10,3 +10,9 @@ crates/fc-testkit/src/bin/fc-dev.rs	*	a developer tool outside the product: tool
 crates/fc-testkit/src/postgres.rs	let log = std::fs::read_to_string(postgres.settings().data_dir.join("start.log"))	runs only when the test server fails to start, and a green test run has no such start
 crates/fc-testkit/src/postgres.rs	.unwrap_or_else(|e| format!("(no start.log: {e})"));	runs only when the test server fails to start, and a green test run has no such start
 crates/fc-testkit/src/postgres.rs	panic!("the embedded Postgres starts: {error}\nits log:\n{log}");	runs only when the test server fails to start, and a green test run has no such start
+crates/fc-core/src/hostlink.rs	return false;	a send to the daemon failed because its stream is gone, or the writer stopped; a test cannot drop the daemon's side between two sends of one session without a race (a row this broad also hides a new uncovered return false; in this file: docs/08-quality-gates.md, open items)
+crates/fc-core/src/hostlink.rs	return;	the session ends because the daemon's stream is gone or the writer stopped, between two sends of one session; no test can place the drop there without a race
+crates/fc-core/src/hostlink.rs	return true;	send_assign: an Assign intent comes from an attempt and a task in the same state, so neither is missing
+crates/fc-core/src/hostlink.rs	.ok_or_else(|| Status::internal("the registration opened no session"))?;	the domain answers every host registration with a session-opened event
+crates/fc-core/src/hostlink.rs	WriteError::Stopped => Status::unavailable("the core is stopping"),	every caller holds a Writer, so the writer's loop cannot stop while it runs, and a writer panic ends the process
+crates/fc-daemon/src/link.rs	crate::log(&format!("spool flush: {e}"));	sync_data on the open spool file fails only on a disk I/O error, which no test can cause
