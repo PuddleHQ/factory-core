@@ -51,8 +51,15 @@ impl fmt::Debug for Secret {
 #[must_use]
 pub fn fingerprint(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("sha256:{hex}")
+    format!("sha256:{}", hex(digest.iter().take(8)))
+}
+
+/// Lowercase hex, two digits a byte.
+pub(crate) fn hex<'a>(bytes: impl Iterator<Item = &'a u8>) -> String {
+    bytes
+        .flat_map(|b| [b >> 4, b & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect()
 }
 
 /// How the core authenticates to GitHub (J105).
@@ -226,4 +233,12 @@ pub trait GitHub: Send + Sync + 'static {
 #[must_use]
 pub fn is_factory_branch(head: &str) -> bool {
     head.starts_with("task/")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_fingerprint_is_the_first_sixteen_hex_digits_of_the_sha256() {
+        assert_eq!(super::fingerprint("gho_test"), "sha256:bd64091717dc440f");
+    }
 }

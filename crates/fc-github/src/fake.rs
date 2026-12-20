@@ -200,7 +200,7 @@ fn pr_mut(repo: &mut FakeRepo, number: u64) -> Result<&mut FakePr> {
 /// A sha that is the same for the same input, so runs are reproducible.
 fn derived_sha(seed: &str) -> String {
     let digest = Sha256::digest(seed.as_bytes());
-    digest[..20].iter().map(|b| format!("{b:02x}")).collect()
+    crate::hex(digest.iter().take(20))
 }
 
 impl FakeRepo {
@@ -211,7 +211,7 @@ impl FakeRepo {
             .iter_mut()
             .filter(|pr| pr.head == branch && pr.state == PrState::Open && pr.head_sha != sha)
         {
-            pr.head_sha = sha.to_owned();
+            sha.clone_into(&mut pr.head_sha);
             pr.polls_on_head = 0;
             pr.auto_merge = None;
             pr.queued = false;
@@ -284,29 +284,41 @@ impl FakeRepo {
     /// One step of CI and the queue for every open PR.
     fn step(&mut self) {
         let merge_queue = self.ruleset.as_ref().is_some_and(|r| r.merge_queue);
+        let check_count = self.ci.checks.len();
         for index in 0..self.prs.len() {
-            if self.prs[index].state != PrState::Open {
+            let Some(pr) = self.prs.get_mut(index) else {
+                break;
+            };
+            if pr.state != PrState::Open {
                 continue;
             }
-            if self.prs[index].run_ids.len() < self.ci.checks.len() {
+            if pr.run_ids.len() < check_count {
                 let start = self.next_run + 1;
-                self.next_run += self.ci.checks.len() as u64;
-                self.prs[index].run_ids = (start..=self.next_run).collect();
+                self.next_run += check_count as u64;
+                pr.run_ids = (start..=self.next_run).collect();
             }
-            if self.prs[index].queued {
+            if pr.queued {
                 self.merge_now(index);
                 continue;
             }
-            let pinned = self.prs[index].auto_merge.as_deref() == Some(&self.prs[index].head_sha);
-            if pinned && merge_queue && self.required_pass(&self.prs[index]) {
-                self.prs[index].queued = true;
+            let Some(pr) = self.prs.get(index) else {
+                break;
+            };
+            let pinned = pr.auto_merge.as_deref() == Some(&pr.head_sha);
+            let enqueue = pinned && merge_queue && self.required_pass(pr);
+            let Some(pr) = self.prs.get_mut(index) else {
+                break;
+            };
+            if enqueue {
+                pr.queued = true;
             }
-            self.prs[index].polls_on_head += 1;
+            pr.polls_on_head += 1;
         }
     }
 
-    fn merge_now(&mut self, index: usize) -> String {
-        let pr = &mut self.prs[index];
+    /// Merges the PR at `index`, or nothing when there is none.
+    fn merge_now(&mut self, index: usize) -> Option<String> {
+        let pr = self.prs.get_mut(index)?;
         let merge = derived_sha(&format!("merge {} {}", pr.number, pr.head_sha));
         pr.state = PrState::Merged;
         pr.queued = false;
@@ -330,7 +342,7 @@ impl FakeRepo {
                 run_id: self.next_run,
             });
         }
-        merge
+        Some(merge)
     }
 
     fn observed(&self, repo: &RepoName, pr: &FakePr) -> PrObserved {
@@ -356,6 +368,10 @@ impl FakeRepo {
     }
 }
 
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the fake answers from memory; async keeps each call lazy until awaited, as the real client's are"
+)]
 impl GitHub for FileFake {
     async fn find_open_pr(&self, repo: &RepoName, head: &str) -> Result<Option<PrHandle>> {
         self.call(|world| {
@@ -417,8 +433,8 @@ impl GitHub for FileFake {
     ) -> Result<PrHandle> {
         self.call(|world| {
             let pr = pr_mut(repo_mut(world, repo)?, number)?;
-            pr.title = title.to_owned();
-            pr.body = body.to_owned();
+            title.clone_into(&mut pr.title);
+            body.clone_into(&mut pr.body);
             Ok(PrHandle {
                 number,
                 head_sha: pr.head_sha.clone(),
@@ -503,18 +519,20 @@ impl GitHub for FileFake {
     async fn merge(&self, pr: &PrRef, sha: &str) -> Result<String> {
         self.call(|world| {
             let fake = repo_mut(world, &pr.repo)?;
-            let index = fake
+            let missing = || not_found(format!("PR #{}", pr.number));
+            let (index, found) = fake
                 .prs
                 .iter()
-                .position(|p| p.number == pr.number)
-                .ok_or_else(|| not_found(format!("PR #{}", pr.number)))?;
-            if fake.prs[index].head_sha != sha || fake.prs[index].state != PrState::Open {
+                .enumerate()
+                .find(|(_, p)| p.number == pr.number)
+                .ok_or_else(missing)?;
+            if found.head_sha != sha || found.state != PrState::Open {
                 return Err(GitHubError::Api {
                     status: 409,
                     message: "head moved or PR not open".into(),
                 });
             }
-            Ok(fake.merge_now(index))
+            fake.merge_now(index).ok_or_else(missing)
         })
     }
 
