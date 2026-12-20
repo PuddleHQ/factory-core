@@ -5,6 +5,11 @@
 //! and one turn; once the core has acked all three it pushes the task branch
 //! to the file GitHub and reports a finish with the attested head.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
 use fc_github::FileFake;
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
@@ -102,7 +107,8 @@ impl StubDaemon {
 /// Reconnects for as long as the test runs, as the daemon does (§3.4).
 async fn sessions(config: Config, shared: Arc<Mutex<Shared>>) {
     loop {
-        let _ = session(&config, &shared).await;
+        // Every session ends in a reconnect, whatever its outcome.
+        session(&config, &shared).await.ok();
         shared.lock().unwrap().out = None;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -113,8 +119,8 @@ fn now() -> prost_types::Timestamp {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
     prost_types::Timestamp {
-        seconds: d.as_secs() as i64,
-        nanos: d.subsec_nanos() as i32,
+        seconds: i64::try_from(d.as_secs()).unwrap(),
+        nanos: i32::try_from(d.subsec_nanos()).unwrap(),
     }
 }
 
@@ -230,7 +236,8 @@ fn emit(shared: &mut Shared, body: Body) {
     };
     shared.spool.push(msg.clone());
     if let Some(out) = &shared.out {
-        let _ = out.try_send(msg);
+        // The spool keeps the message; a full or closed link replays it on reconnect.
+        out.try_send(msg).ok();
     }
 }
 
@@ -254,7 +261,18 @@ fn run_of(msg: &pb::DaemonMsg) -> Option<Key> {
         Body::Accept(m) => Some((m.job_id.clone(), m.attempt)),
         Body::Started(m) => Some((m.job_id.clone(), m.attempt)),
         Body::RuntimeEvent(m) => Some((m.job_id.clone(), m.attempt)),
-        _ => None,
+        Body::Reject(_)
+        | Body::ResourceSample(_)
+        | Body::BriefUpdate(_)
+        | Body::Result(_)
+        | Body::Death(_)
+        | Body::Heartbeat(_)
+        | Body::UsageSample(_)
+        | Body::TokenRequest(_)
+        | Body::Attachment(_)
+        | Body::CleanupDone(_)
+        | Body::CmdAck(_)
+        | Body::UsageProbe(_) => None,
     }
 }
 

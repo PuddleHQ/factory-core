@@ -2,6 +2,12 @@
 //! embedded Postgres and a file GitHub, the `core` CLI as a library, and a
 //! scripted daemon written against `fc-proto`.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test support: a panic is how a test fails"
+)]
 #![allow(dead_code, reason = "each test binary uses part of this shared module")]
 
 pub mod daemon;
@@ -196,7 +202,7 @@ model = "scripted"
         let token_file = self.dir.path().join("operator.token");
         let ca = self.ca();
         let endpoint = self.endpoint();
-        let mut argv = vec![
+        let mut command_line = vec![
             "core",
             "--endpoint",
             &endpoint,
@@ -205,8 +211,9 @@ model = "scripted"
             "--token-file",
             token_file.to_str().unwrap(),
         ];
-        argv.extend_from_slice(args);
-        let cli = <fc_cli::Cli as clap::Parser>::try_parse_from(argv).map_err(|e| e.to_string())?;
+        command_line.extend_from_slice(args);
+        let cli = <fc_cli::Cli as clap::Parser>::try_parse_from(command_line)
+            .map_err(|e| e.to_string())?;
         fc_cli::run(cli).await.map_err(|e| e.to_string())
     }
 

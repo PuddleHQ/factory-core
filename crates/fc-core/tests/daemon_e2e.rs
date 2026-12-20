@@ -5,6 +5,12 @@
 //! (`fc-fake-runtime`), and once, ignored by default, with the real
 //! `claude -p`.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
 mod common;
 
 use common::*;
@@ -83,6 +89,37 @@ fn result_line(head: &str) -> String {
     .to_string()
 }
 
+/// A bare repo with one seed commit on `master`.
+fn seed_remote(work: &Path) -> PathBuf {
+    let remote = work.join("remote.git");
+    git(
+        work,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "master",
+            remote.to_str().unwrap(),
+        ],
+    );
+    let seed = work.join("seed");
+    git(
+        work,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            seed.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(seed.join("README"), "seed\n").unwrap();
+    git(&seed, &["add", "README"]);
+    git(&seed, &["commit", "-q", "-m", "seed"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:master"]);
+    remote
+}
+
 /// A core on the file GitHub, a bare repo it follows, and a real daemon
 /// enrolled as `work-1`.
 struct Rig {
@@ -98,33 +135,7 @@ impl Rig {
     async fn start(core_config: &str, runtimes: &str) -> Self {
         let (daemon_bin, runtime_bin) = daemon_bins().clone();
         let work = tempfile::tempdir().unwrap();
-        let remote = work.path().join("remote.git");
-        git(
-            work.path(),
-            &[
-                "init",
-                "-q",
-                "--bare",
-                "-b",
-                "master",
-                remote.to_str().unwrap(),
-            ],
-        );
-        let seed = work.path().join("seed");
-        git(
-            work.path(),
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                seed.to_str().unwrap(),
-            ],
-        );
-        std::fs::write(seed.join("README"), "seed\n").unwrap();
-        git(&seed, &["add", "README"]);
-        git(&seed, &["commit", "-q", "-m", "seed"]);
-        git(&seed, &["push", "-q", "origin", "HEAD:master"]);
-
+        let remote = seed_remote(work.path());
         let mut h = Harness::with_config(&format!(
             "{core_config}\n[remotes]\n\"{REPO}\" = \"{}\"\n",
             remote.display()

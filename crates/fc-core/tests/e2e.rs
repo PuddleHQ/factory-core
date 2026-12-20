@@ -3,6 +3,14 @@
 //! GitHub; then the same run with the core killed at each kill point of
 //! flow 5 §2.3 and around the PR and arm intents, and restarted.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
 mod common;
 
 use common::daemon::StubDaemon;
@@ -263,12 +271,7 @@ fn instance(schema: &Value, full: bool) -> Value {
 async fn a_worker_is_assigned_the_tools_and_the_result_schema_of_flow_5() {
     let (_h, daemon) = task_to_done(None).await;
     let assign = daemon.last_assign();
-    let list = |names: &[&str]| {
-        names
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect::<Vec<_>>()
-    };
+    let list = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
     let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
     assert_eq!(
         assign.tools,
