@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -26,7 +26,7 @@ use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase};
 use crate::runtime::{ClaudeCli, Fake, Runtime};
 use crate::spool::{Outbox, Spool};
 use crate::stream::cause_of_kill_reason;
-use crate::{git, host};
+use crate::{git, host, probe};
 
 pub const PROTOCOL_MAJOR: u32 = 1;
 pub const PROTOCOL_MINOR: u32 = 0;
@@ -40,6 +40,7 @@ pub struct Daemon {
     boot_id: String,
     token: String,
     last_cmd_seq: AtomicU64,
+    probe_started: AtomicBool,
 }
 
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
@@ -78,6 +79,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             live: Default::default(),
         }),
         boot_id,
+        probe_started: AtomicBool::new(false),
     });
     crate::log(&format!("boot {}", daemon.boot_id));
 
@@ -258,6 +260,9 @@ impl Daemon {
                 attempt: d.attempt,
             };
             self.kill(&key, Cause::CoreRestart, DEFAULT_GRACE)?;
+        }
+        if !reply.usage_probe_pool.is_empty() && !self.probe_started.swap(true, Ordering::SeqCst) {
+            tokio::spawn(probe::run(self.ctx.clone(), reply.usage_probe_pool.clone()));
         }
         Ok(())
     }
