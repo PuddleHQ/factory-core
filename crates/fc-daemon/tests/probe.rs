@@ -32,7 +32,7 @@ done
 
 #[test]
 fn the_status_line_json_becomes_a_probe_sample() {
-    let written = UNIX_EPOCH + Duration::from_mins(29963000);
+    let written = UNIX_EPOCH + Duration::from_mins(29_963_000);
     let v: serde_json::Value = serde_json::json!({
         "cost": {"total_api_duration_ms": 443},
         "rate_limits": {"five_hour": {"used_percentage": 2, "resets_at": 1_797_790_800u64},
@@ -75,12 +75,18 @@ struct Tmux(String);
 
 impl Drop for Tmux {
     fn drop(&mut self) {
-        let _ = Command::new("tmux")
+        // The server may be gone already; there is nothing left to clean up then.
+        Command::new("tmux")
             .args(["-L", &self.0, "kill-server"])
-            .output();
+            .output()
+            .ok();
     }
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
 fn probe_msg(b: &Body) -> Option<String> {
     match b {
         Body::UsageSample(UsageSample {
@@ -96,7 +102,19 @@ fn probe_msg(b: &Body) -> Option<String> {
             "probe {pool} {:?}",
             State::try_from(*state).unwrap()
         )),
-        _ => None,
+        Body::Accept(_)
+        | Body::Reject(_)
+        | Body::Started(_)
+        | Body::RuntimeEvent(_)
+        | Body::ResourceSample(_)
+        | Body::BriefUpdate(_)
+        | Body::Result(_)
+        | Body::Death(_)
+        | Body::Heartbeat(_)
+        | Body::TokenRequest(_)
+        | Body::Attachment(_)
+        | Body::CleanupDone(_)
+        | Body::CmdAck(_) => None,
     }
 }
 

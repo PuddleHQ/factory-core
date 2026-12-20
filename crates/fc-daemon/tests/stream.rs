@@ -16,6 +16,10 @@ fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(NOW_S)
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
 fn parse(fixture: &str) -> (StreamParser, Vec<Out>) {
     let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
     let mut p = StreamParser::default();
@@ -80,7 +84,7 @@ fn a_successful_run_normalises_to_init_turns_tools_and_one_sample() {
                     kind: Kind::Init(i),
                     ..
                 } => Some(i.tools.clone()),
-                _ => None,
+                Out::Event { .. } | Out::Usage(_) => None,
             })
             .unwrap(),
     });
@@ -108,7 +112,7 @@ fn a_successful_run_normalises_to_init_turns_tools_and_one_sample() {
             output_tokens: 157,
             cache_read_tokens: 31434,
             cache_write_tokens: 31546,
-            cost_usd_estimate: 0.00670244,
+            cost_usd_estimate: 0.006_702_44,
         }
     );
     assert_eq!(
@@ -129,7 +133,7 @@ fn usage_repeated_across_events_of_one_message_id_counts_once() {
                 kind: Kind::Turn(t),
                 ..
             } => Some(t.turn_no),
-            _ => None,
+            Out::Event { .. } | Out::Usage(_) => None,
         })
         .collect();
     // 9 assistant events, 5 message ids.
@@ -218,7 +222,10 @@ fn a_rejected_window_is_a_sample_and_a_limit_error() {
         reset_at: Some(epoch_ts(1_797_790_800)),
     };
     assert_eq!(outs.len(), 2);
-    assert!(matches!(&outs[0], Out::Usage(s) if s.five_h_pct == 100.0 && s.seven_d_pct == 50.0));
+    let Out::Usage(s) = &outs[0] else {
+        panic!("not a usage sample: {:?}", outs[0]);
+    };
+    assert_eq!((s.five_h_pct, s.seven_d_pct), (100.0, 50.0));
     assert_eq!(outs[1], ev(0, Kind::LimitError(limit)));
     assert_eq!(
         verdict(&p, None, false, 100_000),

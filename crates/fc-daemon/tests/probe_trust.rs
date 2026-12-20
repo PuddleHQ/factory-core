@@ -23,9 +23,11 @@ struct Tmux(&'static str);
 
 impl Drop for Tmux {
     fn drop(&mut self) {
-        let _ = Command::new("tmux")
+        // The server may be gone already; there is nothing left to clean up then.
+        Command::new("tmux")
             .args(["-L", self.0, "kill-server"])
-            .output();
+            .output()
+            .ok();
     }
 }
 

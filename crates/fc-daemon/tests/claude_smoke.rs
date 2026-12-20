@@ -29,7 +29,7 @@ async fn a_real_claude_run_returns_structured_output() {
         })
         .await;
 
-    let core_msg::Body::Assign(mut assign) = host.assign("J-smoke", "T-smoke", Value::Null) else {
+    let core_msg::Body::Assign(mut assign) = host.assign("J-smoke", "T-smoke", &Value::Null) else {
         unreachable!()
     };
     assign.runtime = "claude-cli".into();

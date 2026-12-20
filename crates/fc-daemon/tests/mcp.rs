@@ -102,6 +102,10 @@ fn ops_are_checked_for_shape_before_they_are_spooled() {
     );
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
 fn desk(dir: &std::path::Path) -> (Desk, Outbox) {
     let outbox = Outbox::new(Spool::open(&dir.join("spool"), "boot-a").unwrap());
     (Desk::new(outbox.clone(), "boot-a"), outbox)
@@ -176,9 +180,9 @@ async fn a_runtime_calls_brief_update_and_gets_the_cores_verdict() {
         init("sess-1"),
         set("refused by the core"),
         set("accepted by the core"),
-        result(json!({"outcome": "finish"})),
+        result(&json!({"outcome": "finish"})),
     ]});
-    link.send(1, host.assign("J-1", "T-1", script)).await;
+    link.send(1, host.assign("J-1", "T-1", &script)).await;
     let is_update = |b: &Body| matches!(b, Body::BriefUpdate(_));
     let mut verdicts = vec![
         (false, vec!["next_step: the core says no".to_owned()]),

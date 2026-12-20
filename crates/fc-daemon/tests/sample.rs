@@ -65,15 +65,16 @@ fn a_busy_process_group_reads_as_about_one_core() {
         .process_group(0)
         .spawn()
         .unwrap();
-    let pgid = child.id() as i32;
+    let pgid = i32::try_from(child.id()).unwrap();
     let mut sampler = Sampler::default();
     sampler.begin(Instant::now());
 
     // The measurement window: the sampler reads CPU time spent over it.
     std::thread::sleep(Duration::from_millis(1_000));
     let sample = sampler.sample(pgid, dir.path());
-    let _ = child.kill();
-    let _ = child.wait();
+    // Only the process group's end matters here, not how kill and wait report it.
+    child.kill().ok();
+    child.wait().ok();
 
     let sample = sample.expect("the first reading raises the peak");
     assert!(
@@ -104,9 +105,9 @@ async fn a_running_attempt_sends_its_resource_samples() {
     let script = json!({"steps": [
         init("sess-1"),
         {"sleep_ms": 1_500},
-        result(json!({"outcome": "finish"})),
+        result(&json!({"outcome": "finish"})),
     ]});
-    link.send(1, host.assign("J-1", "T-1", script)).await;
+    link.send(1, host.assign("J-1", "T-1", &script)).await;
     let msgs = link.until(is_terminal).await;
 
     let samples: Vec<&ResourceSample> = msgs
@@ -121,8 +122,12 @@ async fn a_running_attempt_sends_its_resource_samples() {
     assert!(first.rss_gb > 0.0, "the fake runtime has resident pages");
     assert!(first.disk_gb > 0.0, "the worktree holds the README");
     let at = |want: fn(&Body) -> bool| msgs.iter().position(|m| want(m.body.as_ref().unwrap()));
-    let started = at(|b| matches!(b, Body::Started(_))).unwrap();
-    let sampled = at(|b| matches!(b, Body::ResourceSample(_))).unwrap();
-    let ended = at(|b| matches!(b, Body::Result(_))).unwrap();
-    assert!(started < sampled && sampled < ended, "{:?}", shapes(&msgs));
+    let started_at = at(|b| matches!(b, Body::Started(_))).unwrap();
+    let sampled_at = at(|b| matches!(b, Body::ResourceSample(_))).unwrap();
+    let ended_at = at(|b| matches!(b, Body::Result(_))).unwrap();
+    assert!(
+        started_at < sampled_at && sampled_at < ended_at,
+        "{:?}",
+        shapes(&msgs)
+    );
 }

@@ -1,6 +1,12 @@
 //! The test harness: a stand-in core serving `HostLink` over TLS, and a host
 //! with a local bare repo as the remote and a config for the daemon.
 #![allow(dead_code, reason = "each test binary uses part of this shared module")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test support: a panic is how a test fails"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -244,6 +250,10 @@ impl Host {
     /// As `with_config`, with `top` among the config's top-level keys.
     pub fn with_top_config(core: &Core, top: &str, extra: &str) -> Self {
         let mut dir = tempfile::tempdir().unwrap();
+        #[expect(
+            clippy::print_stderr,
+            reason = "the kept directory's path is for the person who asked to keep it"
+        )]
         if std::env::var_os("FC_KEEP_TEST_DIRS").is_some() {
             dir.disable_cleanup(true);
             eprintln!("test dir {}", dir.path().display());
@@ -325,7 +335,7 @@ disk_gb_total = 100
             .unwrap()
     }
 
-    pub fn assign(&self, job: &str, task: &str, script: Value) -> core_msg::Body {
+    pub fn assign(&self, job: &str, task: &str, script: &Value) -> core_msg::Body {
         core_msg::Body::Assign(Assign {
             job_id: job.into(),
             attempt: 1,
@@ -368,8 +378,9 @@ pub struct Daemon(pub Child);
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        // The daemon may have exited already; either way it is gone after wait.
+        self.0.kill().ok();
+        self.0.wait().ok();
     }
 }
 
@@ -392,7 +403,7 @@ pub fn tool_result(tool_id: &str) -> Value {
     json!({"emit": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tool_id}]}}})
 }
 
-pub fn result(structured: Value) -> Value {
+pub fn result(structured: &Value) -> Value {
     json!({"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": structured,
         "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20},
         "total_cost_usd": 0.01}})
@@ -414,12 +425,21 @@ pub fn shape(m: &DaemonMsg) -> String {
             Kind::ToolUse(t) => format!("tool_use {} {}", t.tool, t.tool_use_id),
             Kind::ToolResult(t) => format!("tool_result {}", t.tool_use_id),
             Kind::ResultResume(r) => format!("result_resume {:?}", r.errors),
-            other => format!("{other:?}"),
+            other @ (Kind::LimitError(_) | Kind::ApiError(_) | Kind::DirectiveDelivered(_)) => {
+                format!("{other:?}")
+            }
         },
         Body::UsageSample(u) => format!("usage {} {}", u.five_h_pct, u.seven_d_pct),
         Body::Result(r) => format!("result {}", r.job_id),
         Body::Death(d) => format!("death {} {:?}", d.job_id, d.cause()),
-        other => format!("{other:?}"),
+        other @ (Body::Reject(_)
+        | Body::ResourceSample(_)
+        | Body::BriefUpdate(_)
+        | Body::Heartbeat(_)
+        | Body::TokenRequest(_)
+        | Body::Attachment(_)
+        | Body::CleanupDone(_)
+        | Body::UsageProbe(_)) => format!("{other:?}"),
     }
 }
 

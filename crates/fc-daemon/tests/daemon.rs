@@ -17,6 +17,10 @@ use serde_json::{Value, json};
 // ---------- the tests ----------
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario end to end: assign, run, ack, clean up, read in order"
+)]
 async fn an_assignment_runs_once_and_returns_an_attested_result() {
     let mut core = Core::start().await;
     let host = Host::new(&core);
@@ -48,9 +52,9 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
             "seven_day": {"utilization": 0.5, "resetsAt": 1_797_955_200u64, "status": "allowed"}}}}},
         tool_result("tu-1"),
         {"commit_push": {"file": "work.txt", "content": "done\n", "message": "work"}},
-        result(json!({"outcome": "finish"})),
+        result(&json!({"outcome": "finish"})),
     ]});
-    link.send(1, host.assign("J-1", "T-1", script)).await;
+    link.send(1, host.assign("J-1", "T-1", &script)).await;
     let msgs = link.until(is_terminal).await;
     assert_eq!(
         shapes(&msgs),
@@ -178,8 +182,7 @@ async fn a_daemon_killed_mid_run_restarts_without_a_second_spawn_and_replays_its
         assistant("msg-1", "Bash", "tu-1"),
         {"hang": true},
     ]});
-    link.send(1, host.assign("J-2", "T-2", script.clone()))
-        .await;
+    link.send(1, host.assign("J-2", "T-2", &script)).await;
     let before = link
         .until(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::ToolUse(_)))))
         .await;
@@ -251,9 +254,8 @@ async fn a_daemon_killed_mid_run_restarts_without_a_second_spawn_and_replays_its
 
     // The core re-sends the Assign: once from its command log (cmd 1) and
     // once as a new command (cmd 2). Neither spawns again.
-    link.send(1, host.assign("J-2", "T-2", script.clone()))
-        .await;
-    link.send(2, host.assign("J-2", "T-2", script)).await;
+    link.send(1, host.assign("J-2", "T-2", &script)).await;
+    link.send(2, host.assign("J-2", "T-2", &script)).await;
     let rest = link.quiet_for(Duration::from_secs(3)).await;
     assert_eq!(shapes(&rest), ["cmd_ack 1", "cmd_ack 2"]);
     assert_eq!(host.spawns().len(), 1);
@@ -267,7 +269,7 @@ async fn a_kill_ends_a_hung_run_with_the_ordered_cause() {
     core.register().await;
     let mut link = core.reply(register_reply(1)).await;
     let script = json!({"steps": [init("sess-3"), {"hang": true}]});
-    link.send(1, host.assign("J-3", "T-3", script)).await;
+    link.send(1, host.assign("J-3", "T-3", &script)).await;
     let msgs = link.until(|b| matches!(b, Body::RuntimeEvent(_))).await;
     let Some(Body::Started(started)) = msgs[2].body.clone() else {
         unreachable!()
@@ -329,9 +331,9 @@ async fn a_run_without_structured_output_is_resumed_once() {
     core.register().await;
     let mut link = core.reply(register_reply(1)).await;
     let script = json!({"spawn_log": host.dir.path().join("spawns.log"),
-        "steps": [init("sess-4"), assistant("msg-1", "StructuredOutput", "tu-1"), result(Value::Null)],
-        "resume_steps": [init("sess-4"), assistant("msg-2", "StructuredOutput", "tu-2"), result(json!({"outcome": "finish"}))]});
-    link.send(1, host.assign("J-4", "T-4", script)).await;
+        "steps": [init("sess-4"), assistant("msg-1", "StructuredOutput", "tu-1"), result(&Value::Null)],
+        "resume_steps": [init("sess-4"), assistant("msg-2", "StructuredOutput", "tu-2"), result(&json!({"outcome": "finish"}))]});
+    link.send(1, host.assign("J-4", "T-4", &script)).await;
     let msgs = link.until(is_terminal).await;
     assert_eq!(
         shapes(&msgs),
@@ -386,9 +388,9 @@ async fn a_run_that_ends_while_the_core_is_unreachable_is_reported_finished_and_
         init("sess-5"),
         assistant("msg-1", "Bash", "tu-1"),
         {"sleep_ms": 1500},
-        result(json!({"outcome": "finish"})),
+        result(&json!({"outcome": "finish"})),
     ]});
-    link.send(1, host.assign("J-5", "T-5", script)).await;
+    link.send(1, host.assign("J-5", "T-5", &script)).await;
     let before = link
         .until(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::ToolUse(_)))))
         .await;

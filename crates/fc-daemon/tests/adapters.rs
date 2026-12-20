@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
+
 use fc_daemon::cred::Creds;
 use fc_daemon::ledger::AttemptKey;
 use fc_daemon::runtime::{ancestor_memory_excludes, claude_args, parse_version};
@@ -136,7 +138,6 @@ async fn git_gets_the_token_through_the_helper_and_the_spool_never_holds_it() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    use tokio::io::AsyncWriteExt;
     child
         .stdin
         .take()
