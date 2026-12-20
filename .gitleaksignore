@@ -1,0 +1,3 @@
+# Findings the secrets gate accepts, one fingerprint per line, each under a comment that says why.
+# The PEM header "BEGIN PRIVATE KEY" in a test assertion of commit 507e7be, not a key; the test now builds the header from parts.
+507e7be44ab9729398a9edfa0e3fcf2f344b5e38:crates/fc-core/tests/tls.rs:private-key:35
