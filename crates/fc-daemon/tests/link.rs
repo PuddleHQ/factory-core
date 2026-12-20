@@ -1,0 +1,534 @@
+//! The daemon's side of the `Link` (flow 5 §3.2–§3.5) against an in-test
+//! core: commands applied once and in order, the status a held pair is
+//! answered with, capacity, directives, token grants, heartbeats and the
+//! keep rules of a cleanup.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
+mod common;
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use common::*;
+use fc_proto::hostlink::v1::{
+    Accept, Cleanup, CoreMsg, Directive, Disposition, Interrupt, KeptPath, Kill, Reject,
+    RunningAttempt, TokenGrant, TokenRequest, core_msg, daemon_msg::Body, disposition::Action,
+    reject::Reason,
+};
+use serde_json::{Value, json};
+
+/// What the daemon's credential socket answers for `job`/a1.
+fn credential(host: &Host, job: &str) -> String {
+    let mut s = UnixStream::connect(host.dir.path().join("state/cred.sock")).unwrap();
+    s.write_all(format!("{job}\n1\n").as_bytes()).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+fn password(token: &str) -> String {
+    format!("username=x-access-token\npassword={token}\n")
+}
+
+fn grant(job: &str, token: &str) -> core_msg::Body {
+    core_msg::Body::TokenGrant(TokenGrant {
+        job_id: job.into(),
+        attempt: 1,
+        token: token.into(),
+        expires_at: None,
+    })
+}
+
+/// Writes a ledger record before the daemon starts, as an earlier run of it
+/// would have left it.
+fn record(host: &Host, job: &str, task: &str, phase: &Value) {
+    let dir = host.dir.path().join("state/attempts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rec =
+        json!({"key": {"job_id": job, "attempt": 1}, "task_id": task, "repo": "", "phase": phase});
+    std::fs::write(dir.join(format!("{job}.a1.json")), rec.to_string()).unwrap();
+}
+
+fn placed(host: &Host, task: &str) -> Value {
+    json!({"worktree": host.dir.path().join(format!("work/{task}/a1")), "branch": format!("task/{task}"), "base_sha": host.base_sha})
+}
+
+fn hang(session: &str) -> Value {
+    json!({"steps": [init(session), {"hang": true}]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_apply_once_in_order_and_a_gap_ends_the_session() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    // A message without a body is no command: the next command is still 1.
+    link.out
+        .send(Ok(CoreMsg {
+            cmd_seq: 1,
+            body: None,
+        }))
+        .await
+        .unwrap();
+    link.send(1, grant("J-7", "tok-1")).await;
+    link.ack(1).await;
+    assert_eq!(credential(&host, "J-7"), password("tok-1"));
+
+    // A command applied before is acked again and not applied again.
+    link.send(1, grant("J-7", "tok-2")).await;
+    link.send(
+        2,
+        core_msg::Body::Interrupt(Interrupt {
+            job_id: "J-7".into(),
+            attempt: 1,
+        }),
+    )
+    .await;
+    link.ack(2).await;
+    assert_eq!(shapes(&link.acks), ["cmd_ack 1", "cmd_ack 1", "cmd_ack 2"]);
+    assert_eq!(credential(&host, "J-7"), password("tok-1"));
+
+    // Command 4 after 2: the daemon drops the session and registers again
+    // with the last command it applied.
+    link.send(4, grant("J-7", "tok-4")).await;
+    let (reg, _) = core.register().await;
+    assert_eq!(reg.last_cmd_seq_applied, 2);
+    assert_eq!(credential(&host, "J-7"), password("tok-1"));
+    // Each credential asked for spools a token request; the old link got
+    // the two asked before the gap.
+    let asked: Vec<Body> = link
+        .quiet_for(Duration::from_secs(1))
+        .await
+        .into_iter()
+        .map(|m| m.body.unwrap())
+        .collect();
+    let request = Body::TokenRequest(TokenRequest {
+        job_id: "J-7".into(),
+        attempt: 1,
+    });
+    assert_eq!(asked, [request.clone(), request]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_pair_is_answered_with_its_recorded_status_and_never_runs_again() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    record(
+        &host,
+        "J-10",
+        "T-10",
+        &json!({"phase": "rejected", "reason": Reason::DiskFull as i32, "detail": "disk full"}),
+    );
+    record(
+        &host,
+        "J-11",
+        "T-11",
+        &json!({"phase": "ended", "placed": null}),
+    );
+    record(
+        &host,
+        "J-12",
+        "T-12",
+        &json!({"phase": "accepted", "placed": placed(&host, "T-12")}),
+    );
+    let _daemon = Daemon(host.spawn_daemon(1));
+    let (reg, _) = core.register().await;
+    // Only the live pair is running; with nothing started it has no pgid.
+    assert_eq!(
+        reg.running,
+        vec![RunningAttempt {
+            job_id: "J-12".into(),
+            attempt: 1,
+            pgid: 0,
+            started_at: None,
+        }]
+    );
+    let mut link = core.reply(register_reply(1)).await;
+
+    link.send(1, grant("J-11", "tok-old")).await;
+    link.send(2, host.assign("J-10", "T-10", &hang("s-10")))
+        .await;
+    link.send(3, host.assign("J-11", "T-11", &hang("s-11")))
+        .await;
+    link.send(4, host.assign("J-12", "T-12", &hang("s-12")))
+        .await;
+    link.ack(4).await;
+    let msgs = link.quiet_for(Duration::from_secs(2)).await;
+    assert_eq!(
+        msgs.into_iter()
+            .map(|m| m.body.unwrap())
+            .collect::<Vec<_>>(),
+        vec![
+            Body::Reject(Reject {
+                job_id: "J-10".into(),
+                attempt: 1,
+                reason: Reason::DiskFull as i32,
+                detail: "disk full".into(),
+            }),
+            Body::Accept(Accept {
+                job_id: "J-12".into(),
+                attempt: 1,
+            }),
+        ]
+    );
+    // The Assign's token reaches a live pair, not an ended one.
+    assert_eq!(credential(&host, "J-12"), password("ghs-secret-token"));
+    assert_eq!(credential(&host, "J-11"), password("tok-old"));
+    assert_eq!(host.spawns(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directives_and_kills() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    link.send(1, host.assign("J-1", "T-1", &hang("s-1"))).await;
+    link.until(|b| matches!(b, Body::RuntimeEvent(_))).await;
+    link.send(2, host.assign("J-2", "T-2", &hang("s-2"))).await;
+    let second = link.until(|b| matches!(b, Body::RuntimeEvent(_))).await;
+    link.send(3, host.assign("J-3", "T-3", &hang("s-3"))).await;
+    assert_eq!(
+        link.next().await.unwrap().body.unwrap(),
+        Body::Reject(Reject {
+            job_id: "J-3".into(),
+            attempt: 1,
+            reason: Reason::Capacity as i32,
+            detail: "2 of 2 jobs running".into(),
+        })
+    );
+    // The rejected pair got no token.
+    link.send(4, grant("J-9", "tok-9")).await;
+    link.ack(4).await;
+
+    // A running pair re-assigned is answered Accept and Started again.
+    link.send(5, host.assign("J-2", "T-2", &hang("s-2"))).await;
+    let bodies = |ms: &[fc_proto::hostlink::v1::DaemonMsg]| -> Vec<Body> {
+        ms.iter().map(|m| m.body.clone().unwrap()).collect()
+    };
+    let again = link.until(|b| matches!(b, Body::Started(_))).await;
+    assert_eq!(bodies(&again), bodies(&second[..2]));
+
+    link.send(
+        6,
+        core_msg::Body::Directive(Directive {
+            job_id: "J-1".into(),
+            attempt: 1,
+            text: "stop and commit".into(),
+            ..Directive::default()
+        }),
+    )
+    .await;
+    let delivered = link.next().await.unwrap();
+    assert_eq!(
+        shape(&delivered),
+        "DirectiveDelivered(DirectiveDelivered { channel: \"stdin\" })"
+    );
+
+    // Kill grace 0 is the default grace, which the hung run's SIGTERM ends.
+    link.send(
+        7,
+        core_msg::Body::Kill(Kill {
+            job_id: "J-1".into(),
+            attempt: 1,
+            reason: "superseded".into(),
+            grace_s: 0,
+        }),
+    )
+    .await;
+    let end = link.until(is_terminal).await;
+    let Some(Body::Death(d)) = &end.last().unwrap().body else {
+        unreachable!()
+    };
+    assert_eq!(
+        (d.job_id.as_str(), d.cause(), d.exit.clone().unwrap().signal),
+        ("J-1", fc_proto::hostlink::v1::Cause::Cancelled, Some(15))
+    );
+    // The directive and the kill of a pair this daemon does not run do nothing.
+    for (seq, body) in [
+        (
+            8,
+            core_msg::Body::Directive(Directive {
+                job_id: "J-1".into(),
+                attempt: 1,
+                text: "too late".into(),
+                ..Directive::default()
+            }),
+        ),
+        (
+            9,
+            core_msg::Body::Kill(Kill {
+                job_id: "J-404".into(),
+                attempt: 1,
+                reason: "cancelled".into(),
+                grace_s: 1,
+            }),
+        ),
+    ] {
+        link.send(seq, body).await;
+    }
+    link.ack(9).await;
+    assert_eq!(link.quiet_for(Duration::from_secs(1)).await, vec![]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zero_heartbeat_interval_beats_every_second_with_the_runtimes() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    let (reg, _) = core.register().await;
+    let mut reply = register_reply(1);
+    reply.heartbeat_s = 0;
+    let mut link = core.reply(reply).await;
+    let beats = link.until(|b| matches!(b, Body::Heartbeat(_))).await;
+    let Some(Body::Heartbeat(beat)) = &beats.last().unwrap().body else {
+        unreachable!()
+    };
+    assert_eq!(beat.runtimes, reg.runtimes);
+    assert!(beat.load.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adopt_disposition_kills_the_orphan_as_a_kill_does() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    record(
+        &host,
+        "J-20",
+        "T-20",
+        &json!({"phase": "accepted", "placed": placed(&host, "T-20")}),
+    );
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut reply = register_reply(1);
+    reply.dispositions = vec![Disposition {
+        job_id: "J-20".into(),
+        attempt: 1,
+        action: Action::Adopt as i32,
+    }];
+    let mut link = core.reply(reply).await;
+    let end = link.until(is_terminal).await;
+    assert_eq!(shapes(&end), ["death J-20 CoreRestart"]);
+    let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
+    assert!(
+        log.contains("ADOPT of J-20/a1 is not supported; killing"),
+        "{log}"
+    );
+}
+
+fn kept(path: &Path, reason: &str) -> KeptPath {
+    KeptPath {
+        path: path.display().to_string(),
+        reason: reason.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleanup_keeps_what_is_outside_the_work_root_or_still_running() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    record(
+        &host,
+        "J-30",
+        "T-30",
+        &json!({"phase": "accepted", "placed": placed(&host, "T-30")}),
+    );
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let work = host.dir.path().join("work");
+    let outside = host.dir.path().join("seed");
+    let escaping = work.join("../seed");
+    let gone = work.join("T-31/a1");
+
+    let cleanup = |task: &str, paths: Vec<String>| {
+        core_msg::Body::Cleanup(Cleanup {
+            task_id: task.into(),
+            paths,
+        })
+    };
+    link.send(1, cleanup("T-30", vec![])).await;
+    link.send(
+        2,
+        cleanup(
+            "T-31",
+            vec![
+                outside.display().to_string(),
+                escaping.display().to_string(),
+                gone.display().to_string(),
+            ],
+        ),
+    )
+    .await;
+    let mut done = Vec::new();
+    for _ in 0..2 {
+        let Some(Body::CleanupDone(c)) = link.next().await.unwrap().body else {
+            panic!("a CleanupDone")
+        };
+        done.push(c);
+    }
+    done.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+    assert_eq!(
+        done.iter()
+            .map(|c| (c.task_id.as_str(), c.removed.clone(), c.kept.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "T-30",
+                vec![],
+                vec![kept(&work.join("T-30/a1"), "running attempt")]
+            ),
+            (
+                "T-31",
+                vec![gone.display().to_string()],
+                vec![
+                    kept(&outside, "outside the work root"),
+                    kept(&escaping, "outside the work root"),
+                ]
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleanup_whose_ledger_is_unreadable_reports_nothing() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let attempts = host.dir.path().join("state/attempts");
+    std::fs::write(attempts.join("J-40.a1.json"), "not json").unwrap();
+    let cleanup = core_msg::Body::Cleanup(Cleanup {
+        task_id: "T-40".into(),
+        paths: vec![],
+    });
+    link.send(1, cleanup.clone()).await;
+    link.ack(1).await;
+    assert_eq!(link.quiet_for(Duration::from_secs(1)).await, vec![]);
+
+    std::fs::remove_file(attempts.join("J-40.a1.json")).unwrap();
+    link.send(2, cleanup).await;
+    let Some(Body::CleanupDone(c)) = link.next().await.unwrap().body else {
+        panic!("a CleanupDone")
+    };
+    assert_eq!(
+        (c.task_id.as_str(), c.removed, c.kept),
+        ("T-40", vec![], vec![])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_tree_git_cannot_remove_is_kept_with_the_reason() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let clone = host.dir.path().join("work/T-50/a1");
+    git(
+        host.dir.path(),
+        &[
+            "clone",
+            "-q",
+            &host.remote.to_string_lossy(),
+            &clone.to_string_lossy(),
+        ],
+    );
+
+    link.send(
+        1,
+        core_msg::Body::Cleanup(Cleanup {
+            task_id: "T-50".into(),
+            paths: vec![clone.display().to_string()],
+        }),
+    )
+    .await;
+    let Some(Body::CleanupDone(c)) = link.next().await.unwrap().body else {
+        panic!("a CleanupDone")
+    };
+    assert_eq!((c.task_id.as_str(), c.removed), ("T-50", vec![]));
+    // The pair has no record, so its repo is unknown and git looks for a
+    // mirror that is not there.
+    let mirror = host.dir.path().join("mirrors/.git");
+    let reason = format!(
+        "remove failed: git worktree remove {} in {m}: fatal: cannot change to '{m}': No such file or directory",
+        clone.display(),
+        m = mirror.display()
+    );
+    assert_eq!(c.kept, vec![kept(&clone, &reason)]);
+    assert!(clone.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_path_that_is_taken_is_logged_and_the_link_still_runs() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    std::fs::create_dir_all(host.dir.path().join("state/cred.sock/x")).unwrap();
+    std::fs::create_dir_all(host.dir.path().join("state/mcp.sock/x")).unwrap();
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    link.send(1, grant("J-1", "tok-1")).await;
+    link.ack(1).await;
+
+    let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
+    let errors: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once("] ").map(|(_, msg)| msg))
+        .filter(|msg| msg.contains("socket"))
+        .collect();
+    let mut errors = errors;
+    errors.sort_unstable();
+    assert_eq!(
+        errors,
+        [
+            "credential socket: Address already in use (os error 98)",
+            "mcp socket: Address already in use (os error 98)",
+        ]
+    );
+}
+
+#[test]
+fn a_state_dir_whose_mode_cannot_be_set_stops_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("daemon.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"core_url = "https://localhost:1"
+ca_cert = "{d}/ca.pem"
+host_id = "h-test"
+host_token_file = "{d}/host.token"
+state_dir = "/proc/self"
+work_root = "{d}/work"
+mirror_root = "{d}/mirrors"
+"#,
+            d = dir.path().display()
+        ),
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
+        .args(["run", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "Error: Operation not permitted (os error 1)\n"
+    );
+}
