@@ -27,7 +27,12 @@ const BOOT: &str = "boot-1";
 
 /// A running core with the repo and one host enrolled, and the host's token.
 async fn enrolled(host_add: &[&str]) -> (Harness, String) {
-    let mut h = Harness::new().await;
+    enrolled_with("", host_add).await
+}
+
+/// As `enrolled`, with `config` at the end of the core's config.
+async fn enrolled_with(config: &str, host_add: &[&str]) -> (Harness, String) {
+    let mut h = Harness::with_config(config).await;
     h.start(None).await;
     h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
         .await
@@ -664,5 +669,70 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
             boot_id: BOOT.into(),
             seq: 7,
         }]
+    );
+}
+
+fn attested(repo: &str) -> pb::BranchAttestation {
+    pb::BranchAttestation {
+        repo: repo.into(),
+        branch: "task/T-1".into(),
+        remote_head_sha: "1111111111111111111111111111111111111111".into(),
+        read_at: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
+    let remote = "/srv/git/factory-core.git";
+    let (h, token) = enrolled_with(&format!("[remotes]\n\"{REPO}\" = \"{remote}\"\n"), &[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+
+    let result = |job: &str, repo: &str| {
+        Some(Body::Result(pb::Result {
+            job_id: job.into(),
+            attempt: 1,
+            payload_json: b"{}".to_vec(),
+            branch: Some(attested(repo)),
+            ..pb::Result::default()
+        }))
+    };
+    session.send(1, result("J-71", remote)).await;
+    session.send(2, result("J-72", "/srv/git/other.git")).await;
+    session
+        .send(
+            3,
+            Some(Body::Death(pb::Death {
+                job_id: "J-73".into(),
+                attempt: 1,
+                cause: pb::Cause::RuntimeDropped as i32,
+                wip_push: Some(attested(remote)),
+                ..pb::Death::default()
+            })),
+        )
+        .await;
+    assert_eq!(session.take(3).await, sorted(vec![ack(1), ack(2), ack(3)]));
+
+    let repos: Vec<(String, String)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let fc_domain::EventBody::ResultReceived(r) = e.body {
+                Some((r.at.to_string(), r.branch_attestation?.repo.0))
+            } else if let fc_domain::EventBody::DeathReported(d) = e.body {
+                Some((d.at.to_string(), d.wip_push?.repo.0))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        repos,
+        [
+            ("J-71/1".to_owned(), REPO.to_owned()),
+            ("J-72/1".to_owned(), "/srv/git/other.git".to_owned()),
+            ("J-73/1".to_owned(), REPO.to_owned()),
+        ]
     );
 }
