@@ -1,6 +1,11 @@
 //! One embedded Postgres server per test binary, and a fresh database per
 //! test.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
 use fc_store::Store;
 use postgresql_embedded::PostgreSQL;
 use std::process::{Command, Stdio};

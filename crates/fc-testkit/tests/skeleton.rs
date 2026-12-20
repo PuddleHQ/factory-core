@@ -3,6 +3,13 @@
 //! from `core repo add` to task `done`, and the replay check on what was
 //! recorded.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::*;
@@ -81,6 +88,10 @@ fn observation(ci: Option<Conclusion>) -> PrObserved {
 
 /// Runs one task from `core repo add` to `done`. Returns the script with its
 /// store, and the attempt that did the work.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the script is one task's whole path, input by input"
+)]
 async fn one_task_to_done() -> (Script, AttemptRef) {
     let db = test_db().await;
     let mut script = Script {
@@ -277,7 +288,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
             base_sha: "0000000000000000000000000000000000000000".into(),
         }))
         .await;
-    for turn_no in 1..=2 {
+    for turn_no in 1..=2_u32 {
         script
             .daemon(EventBody::RuntimeToolUse(RuntimeToolUse {
                 host_id: host.clone(),
@@ -297,8 +308,8 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
             .daemon(EventBody::RuntimeTurn(RuntimeTurn {
                 host_id: host.clone(),
                 at,
-                job_seq: turn_no,
-                turn_no: turn_no as u32,
+                job_seq: u64::from(turn_no),
+                turn_no,
                 input_tokens: 200,
                 output_tokens: 40,
                 cache_read_tokens: 3_000,
