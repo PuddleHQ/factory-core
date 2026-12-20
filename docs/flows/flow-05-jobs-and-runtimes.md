@@ -640,9 +640,9 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
   the details **judgment**, J105). Until the user creates the App, the core
   runs with the user's `gh` OAuth token. Every `token.mint_ordered` then
   reads back a `token.minted` with that token's fingerprint, no
-  `expires_at` and permissions `dev`, and the daemon serves it through the same credential helper, so it
-  still never lands in the worktree, the agent's environment or the spool
-  (F5-J11). `token.revoke_ordered` reads back `outcome: skipped`, since
+  `expires_at` and permissions `dev`. The daemon serves it through the same
+  credential helper, so it still never lands in the worktree, the agent's
+  environment or the spool (F5-J11). `token.revoke_ordered` reads back `outcome: skipped`, since
   revoking would log the user out. The per-job scoping and the 1 h expiry do
   not hold in `dev`; the head-sha fence (§3.7) and the protected integration
   branch still keep a stray push from landing. `core repo add` takes no
