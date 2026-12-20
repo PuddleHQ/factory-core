@@ -490,10 +490,10 @@ mod tests {
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
+        let output = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
         assert!(
             out.status.success() && stdout.contains("1 passed"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&out.stderr)
+            "{output}"
         );
         false
     }
