@@ -548,7 +548,8 @@ event, since lease verdicts depend on it; compaction is a store concern
 
 The daemon reconnects with backoff 1, 2, 4 … up to 30 s (J57). On reconnect it
 calls `Register` again with the same `boot_id` (or a new one after its own
-restart), its `running` attempts, its spool cursors and `last_cmd_seq_applied`.
+restart), its `running` attempts, its `finished` attempts (§3.5, J106), its
+spool cursors and `last_cmd_seq_applied`.
 The core replies with a new `session_epoch`, the acked cursors, the command
 resend point and a disposition per running attempt. Messages carrying an old
 epoch are refused (refusal 4).
@@ -563,6 +564,37 @@ epoch are refused (refusal 4).
   reservation, and the task relaunches fresh from the brief as a new attempt. A
   `core-restart` death does **not** count (§7.3; **judgment**, J78, F5-J12) and
   has no backoff.
+- **An attempt that ended while the stream was down is not relaunched**
+  (**judgment**, J106). At a `Register` the skeleton also ends every
+  `accepted` or `running` attempt of the host that the daemon does not
+  report, since no process is left to end it; an `assigned` attempt stays and
+  its `Assign` is sent again (§2.2; **judgment**, `.audit/skeleton.tsv`,
+  2026-12-20). `Register.finished` is the exception. It names every attempt
+  whose process has ended and whose `Result` or `Death` is still in the
+  daemon's spool, with the `boot_id` and `seq` of that message. The daemon
+  takes the list from the unacked terminal messages of its spool, across the
+  series of earlier boots.
+  The core does not end such an attempt at the `Register`. The `Link` replays
+  the spool after the `Register` (§3.2), and the core applies the terminal
+  message as any other: a `finish` opens its PR, and a death is classified
+  with its own cause. A new daemon `boot_id` changes nothing in this.
+  Before J106 every drop of the stream threw away each job that ended during
+  it: the attempt died `core-restart`, and the replayed `Result` reached an
+  attempt that was no longer current, so it was recorded and never applied.
+  - **The wait ends without the message in two cases**, both
+    `death.classified {cause: core-restart, counted: false}`. Either the next
+    `Register` does not name the attempt again. Or the core has committed the
+    spool of that `boot_id` through the named `seq` and no `Result` or `Death`
+    came for the attempt: the writer records `host.spool_acked` (§9) at the
+    `Register` or before the ack that reaches the `seq`, and the attempt dies
+    in the same transaction.
+  - **A `Register` that names the attempt again keeps waiting**, so a lost
+    `RegisterReply` or a second drop before the replay costs nothing.
+  - **`running` is unchanged**: an attempt reported `running` is killed and
+    relaunched. An attempt in both lists gets its `KILL` and waits for its
+    message. The daemon reads its ledger before its spool, so an attempt that
+    ends while the `Register` is built is in one list or both, never in
+    neither.
 - **[v1] adoption.** The core answers `ADOPT` for an attempt that is current, on
   a host that is not `lost`, and whose `boot_id` matches the one that accepted
   it. It answers `KILL` for anything superseded or unknown. A daemon restart
@@ -1292,8 +1324,9 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
 | `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
 | `host.revoked` | input | user | `host_id` | host `revoked` |
-| `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `spool[]` | host `online` |
+| `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `finished[]`, `spool[]` | host `online`; a `finished` attempt waits for its spooled `Result` or `Death` (§3.5, J106) |
 | `host.session_opened` | decision | core | `host_id`, `session_epoch`, `dispositions[]` | epoch; adopt or kill per attempt |
+| `host.spool_acked` | input | core (the writer, at a `Register` or before an ack) | `host_id`, `boot_id`, `seq` | recorded only when a `finished` attempt named at or below `seq` has no `Result` or `Death`: it dies `core-restart` (§3.5, J106) |
 | `host.heartbeat` | input | daemon | `host_id`, `load`, `runtimes[]` | lease renewed; availability |
 | `host.suspect` / `host.lost` / `host.recovered` | decision | core | `host_id`, `silence_s` | host state (§1.4) |
 | `usage.sampled` | input | daemon (the usage probe or a job stream, §1.6) | `pool`, `source` (`probe` \| `job-stream`), `job_id?`, `attempt?`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)); renews the pool's freshness, whatever the source (J102) |
@@ -1495,5 +1528,6 @@ relaunch cap) and J99 (`dead` from the structured death signal); in the flow
 review J100 (token mint and revoke as intents with read-backs), J101 (the
 `task.current_job` pointer), J102 (job-stream usage samples), J103 (the
 CLI version floor and killing a run that waits on a limit) and J105 (the
-`dev` credential mode); see
+`dev` credential mode); from the skeleton build J106 (an attempt that ended
+while the stream was down waits for its spooled `Result`); see
 [07-open-questions.md](../07-open-questions.md#judgment-register).
