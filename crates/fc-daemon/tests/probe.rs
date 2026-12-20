@@ -4,7 +4,6 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::*;
@@ -16,16 +15,22 @@ use fc_proto::hostlink::v1::{
 };
 
 /// Each prompt line (not `/clear`) feeds the status-line script one JSON
-/// with a new API duration, unless `no-refresh` exists in the probe dir.
+/// with a new API duration. The script fixes what each session does, so the
+/// test never has to act between two of the probe's timers: the first
+/// session ends after its second answer, and the second one answers only
+/// its first prompt.
 const FAKE_CLAUDE: &str = r#"#!/bin/bash
 dir=$(dirname "$2"); n=0
+session=$(( $(cat "$dir/sessions" 2>/dev/null || echo 0) + 1 ))
+echo "$session" > "$dir/sessions"
 echo "fake claude ready"
 while IFS= read -r line; do
   case "$line" in
     /clear) ;;
     *) n=$((n+1))
-       [ -f "$dir/no-refresh" ] && continue
-       printf '{"cost":{"total_api_duration_ms":%d},"rate_limits":{"five_hour":{"used_percentage":%d,"resets_at":1797790800},"seven_day":{"used_percentage":60,"resets_at":1797955200}}}' $((n*100)) $((10+n)) | "$dir/statusline.sh" >/dev/null ;;
+       [ "$session" = 2 ] && [ "$n" -gt 1 ] && continue
+       printf '{"cost":{"total_api_duration_ms":%d},"rate_limits":{"five_hour":{"used_percentage":%d,"resets_at":1797790800},"seven_day":{"used_percentage":60,"resets_at":1797955200}}}' $((n*100)) $((10+n)) | "$dir/statusline.sh" >/dev/null
+       [ "$session" = 1 ] && [ "$n" = 2 ] && exit ;;
   esac
 done
 "#;
@@ -132,55 +137,25 @@ async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
     let mut link = core.reply(reply).await;
 
     let mut seen = Vec::new();
-    let next = async |link: &mut Link, seen: &mut Vec<String>| {
+    for _ in 0..9 {
         let m = link.until(|b| probe_msg(b).is_some()).await;
-        let s = probe_msg(m.last().unwrap().body.as_ref().unwrap()).unwrap();
-        seen.push(s.clone());
-        s
-    };
-    assert_eq!(
-        next(&mut link, &mut seen).await,
-        "sample subscription:t 11 Probe"
-    );
-    assert_eq!(
-        next(&mut link, &mut seen).await,
-        "sample subscription:t 12 Probe"
-    );
-
-    let killed = Command::new("tmux")
-        .env("TMUX_TMPDIR", host.dir.path())
-        .args(["-L", "fc-probe-h-test", "kill-session", "-t", "probe"])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    assert_eq!(
-        next(&mut link, &mut seen).await,
-        "probe subscription:t Down"
-    );
-    assert_eq!(
-        next(&mut link, &mut seen).await,
-        "probe subscription:t Restarted"
-    );
-    // A new session starts its count again.
-    assert_eq!(
-        next(&mut link, &mut seen).await,
-        "sample subscription:t 11 Probe"
-    );
-
-    std::fs::write(host.dir.path().join("state/probe/no-refresh"), "").unwrap();
-    let mut tail = Vec::new();
-    for _ in 0..4 {
-        tail.push(next(&mut link, &mut seen).await);
+        seen.push(probe_msg(m.last().unwrap().body.as_ref().unwrap()).unwrap());
     }
     assert_eq!(
-        tail,
+        seen,
         [
+            "sample subscription:t 11 Probe",
+            "sample subscription:t 12 Probe",
+            // The first session is gone.
+            "probe subscription:t Down",
+            "probe subscription:t Restarted",
+            // A new session starts its count again.
+            "sample subscription:t 11 Probe",
             "probe subscription:t NoRefresh",
             "probe subscription:t NoRefresh",
             "probe subscription:t Down",
-            "probe subscription:t Restarted"
-        ],
-        "all probe messages: {seen:?}"
+            "probe subscription:t Restarted",
+        ]
     );
 }
 
