@@ -26,15 +26,15 @@ cd "$(dirname "$0")/.."
 root=$PWD
 self=$root/scripts/check.sh
 
-all_gates=(selftest fmt reasons links shellcheck secrets deny clippy rustdoc)
+all_gates=(selftest fmt reasons links shellcheck secrets deny clippy rustdoc test coverage mutants)
 fast_gates=(selftest fmt reasons links shellcheck)
 # The CI `checks` job runs every gate but mutants, which runs in shard jobs
 # beside it (.github/workflows/ci.yml); `gates` requires both.
-ci_gates=(selftest fmt reasons links shellcheck secrets deny clippy rustdoc)
+ci_gates=(selftest fmt reasons links shellcheck secrets deny clippy rustdoc test coverage)
 
 # Coverage floors (percent). The baseline, which may only rise, is scripts/coverage-baseline.json.
-cov_floor_lines=90
-cov_floor_regions=88
+cov_floor_lines=95
+cov_floor_regions=92
 # A total may measure this many points below its baseline (run-to-run wobble
 # of timing-dependent paths); the floors are exact.
 cov_wobble=0.05
@@ -167,6 +167,7 @@ gate_test() {
     eval "$(cargo llvm-cov show-env --sh 2>/dev/null)"
     export LLVM_PROFILE_FILE="$cov_target/fc-%p-%16m%c.profraw"
     export RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-runtime-counter-relocation"
+    rm -f "$cov_target/tests-passed"
     cargo llvm-cov clean --workspace
     cargo nextest run --workspace --locked --profile ci
     touch "$cov_target/tests-passed"
