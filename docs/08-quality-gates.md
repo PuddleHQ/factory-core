@@ -158,7 +158,8 @@ reader, human or agent. It fails:
 - a `# shellcheck disable` without a reason;
 - a coverage or mutants exclusion without a reason, or more exclusions than
   the cap;
-- a `deny.toml` advisory ignore without a reason;
+- a `deny.toml` advisory ignore without a reason, or a `.gitleaksignore`
+  fingerprint without a comment above it;
 - a nextest profile with retries;
 - a tracked script that git stores without its executable bit.
 
@@ -243,6 +244,24 @@ the next run of the job is green (c1).
 The weekly deep review (b2) is designed but not built. One agent reviews every
 commit of the week with sub-agents per crate, and each finding becomes an
 issue. Like the per-PR review, it needs the `review` job kind (J116).
+
+## Open items
+
+- **Exclusion rows keyed by common text.** A coverage row matches every
+  uncovered line of its file with the same text. The rows for `}`,
+  `return;` and `return false;` in `fc-core` therefore also hide a new
+  uncovered line of that text in the same file. A key that adds the
+  enclosing function would close that gap.
+- **The fsync and wall-clock mutants.** Seven of the mutant exclusions are
+  equivalent only because the code reads the wall clock or fsyncs directly.
+  A clock and a sync point that tests can control would turn them into
+  caught mutants.
+- **Leaked processes under mutants.** A mutant that stops the daemon from
+  killing its runtime leaves `fc-fake-runtime` processes behind on a local
+  machine. CI's runners are thrown away after each job, so the gate is not
+  affected, but a local `scripts/check.sh mutants` run can leave them.
+- **The read-back of the ruleset** does not yet record the code-scanning rule
+  (J121).
 
 ## What is not here, and why
 

@@ -963,6 +963,32 @@ decided you were sure about"). Rules adopted as a result:
   `docs/flows/questions-flows-02-04-08-11.md` (the MWE needs those flows);
   pick a time for the limit hit.
 
+- **2026-12-20 — Quality gates in place of a code review** (user, 2026-12-20:
+  "I dont review the code. Take inspiration from the quality gates of puddle
+  to find out how quality was kept under control there"). Nobody reviews
+  factory-core's code, so the gates carry all of it:
+  `docs/08-quality-gates.md`, from `docs/research-puddle-quality-gates.md`.
+  `scripts/check.sh` is the one entry point for hooks, agents and CI. Each
+  gate runs in its own process and passes only by reaching its end, and a
+  self-test proves that a failing gate fails the run. The gates are fmt,
+  clippy (pedantic plus a restriction set, `#[expect(reason)]` only),
+  cargo-deny, gitleaks, rustdoc, nextest with `retries = 0`, coverage
+  (floors, a baseline that may only rise, every added line covered) and
+  cargo-mutants on the changed lines, plus a reasons scanner and the
+  doc-link check. CI has one required job, `gates`, on `pull_request` and
+  `merge_group`, with the mutants spread over up to 40 shards. A nightly
+  workflow opens an issue for each red job. The ruleset that `apply_settings`
+  writes requires the configured checks (default `gates` and `review`) and
+  blocks on CodeQL alerts of high severity or above. For pull request 4
+  (the whole codebase), the test count grew from 244 to 602. Six flaky
+  tests and two product races were root-caused and fixed. Coverage rose
+  from 82.4 % lines and 78.8 % regions (50.9 % before continuous mode let
+  killed subprocesses count) to 98.3 % and 95.6 %. 19 coverage exclusions
+  and 9 mutant regexes remain, each with its reason (caps 40 and 40).
+  Judgments J114–J122. **Proposals for the user:** J116 (a `review` job kind
+  in the core) and J117 (pin who may post `gates` and `review`). Decision
+  trail: `.audit/quality-gates.tsv`.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J105;
