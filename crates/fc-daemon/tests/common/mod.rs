@@ -325,10 +325,22 @@ disk_gb_total = 100
         }
     }
 
+    /// The tmux server of this host's usage probe, killed on drop.
+    pub fn probe_tmux(&self) -> ProbeTmux<'_> {
+        assert!(
+            Command::new("tmux").arg("-V").output().is_ok(),
+            "the usage probe needs tmux on PATH"
+        );
+        ProbeTmux(self)
+    }
+
     pub fn spawn_daemon(&self, n: u32) -> Child {
         let log = std::fs::File::create(self.dir.path().join(format!("daemon-{n}.log"))).unwrap();
         Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
             .args(["run", "--config", &self.config.to_string_lossy()])
+            // tmux keeps its sockets under this directory, so the usage
+            // probe of each host has a tmux server of its own.
+            .env("TMUX_TMPDIR", self.dir.path())
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -381,6 +393,19 @@ impl Drop for Daemon {
         // The daemon may have exited already; either way it is gone after wait.
         self.0.kill().ok();
         self.0.wait().ok();
+    }
+}
+
+pub struct ProbeTmux<'a>(&'a Host);
+
+impl Drop for ProbeTmux<'_> {
+    fn drop(&mut self) {
+        // The server may be gone already; there is nothing left to clean up then.
+        Command::new("tmux")
+            .env("TMUX_TMPDIR", self.0.dir.path())
+            .args(["-L", "fc-probe-h-test", "kill-server"])
+            .output()
+            .ok();
     }
 }
 

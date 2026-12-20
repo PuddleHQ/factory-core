@@ -71,18 +71,6 @@ fn only_a_rewrite_after_the_prompt_with_a_new_api_call_is_a_refresh() {
     assert!(!refreshed(Some(&before), &r(t(199), 900), t(200)));
 }
 
-struct Tmux(String);
-
-impl Drop for Tmux {
-    fn drop(&mut self) {
-        // The server may be gone already; there is nothing left to clean up then.
-        Command::new("tmux")
-            .args(["-L", &self.0, "kill-server"])
-            .output()
-            .ok();
-    }
-}
-
 #[expect(
     clippy::unwrap_used,
     reason = "test support: a panic is how a test fails"
@@ -132,7 +120,7 @@ async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
             fake.display()
         ),
     );
-    let _tmux = Tmux("fc-probe-h-test".into());
+    let _tmux = host.probe_tmux();
     let _daemon = Daemon(host.spawn_daemon(1));
     core.register().await;
     let reply = RegisterReply {
@@ -160,6 +148,7 @@ async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
     );
 
     let killed = Command::new("tmux")
+        .env("TMUX_TMPDIR", host.dir.path())
         .args(["-L", "fc-probe-h-test", "kill-session", "-t", "probe"])
         .status()
         .unwrap();
@@ -203,7 +192,7 @@ async fn the_real_probe_ships_a_sample() {
         &core,
         "[probe]\ninterval_s = 20\ntmux_session = \"real-probe\"\n",
     );
-    let _tmux = Tmux("fc-probe-h-test".into());
+    let _tmux = host.probe_tmux();
     let _daemon = Daemon(host.spawn_daemon(1));
     core.register().await;
     let reply = RegisterReply {

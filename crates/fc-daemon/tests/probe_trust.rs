@@ -1,11 +1,9 @@
 //! The usage probe when `claude` asks to trust more than the probe's own
-//! folder (J97). A file of its own: the probe tests share one tmux server
-//! per host id, and test binaries run one after the other.
+//! folder (J97).
 
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 
 use common::*;
 use fc_proto::hostlink::v1::{RegisterReply, UsageProbe, daemon_msg::Body, usage_probe::State};
@@ -18,18 +16,6 @@ printf ' Trust this repository?\n\n /srv/some-repo\n\n Files here can run code w
 IFS= read -r line
 touch "$dir/answered"
 "#;
-
-struct Tmux(&'static str);
-
-impl Drop for Tmux {
-    fn drop(&mut self) {
-        // The server may be gone already; there is nothing left to clean up then.
-        Command::new("tmux")
-            .args(["-L", self.0, "kill-server"])
-            .output()
-            .ok();
-    }
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_probe_answers_no_trust_dialog_but_its_own_folders() {
@@ -45,7 +31,7 @@ async fn the_probe_answers_no_trust_dialog_but_its_own_folders() {
             fake.display()
         ),
     );
-    let _tmux = Tmux("fc-probe-h-test");
+    let _tmux = host.probe_tmux();
     let _daemon = Daemon(host.spawn_daemon(1));
     core.register().await;
     let reply = RegisterReply {
