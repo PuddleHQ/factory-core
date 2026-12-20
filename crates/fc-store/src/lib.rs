@@ -208,14 +208,50 @@ pub async fn append(
     Ok(Appended::New(events))
 }
 
+/// Called with a pass's events inside its transaction, before the commit.
+pub type BeforeCommit = Box<dyn Fn(&[Event]) + Send + Sync>;
+
 pub struct Store {
     client: Client,
+    before_commit: Option<BeforeCommit>,
 }
 
 impl Store {
     /// Wraps a connection the caller made, with whatever TLS it needs.
     pub fn new(client: Client) -> Store {
-        Store { client }
+        Store {
+            client,
+            before_commit: None,
+        }
+    }
+
+    /// Runs `hook` in every [`Store::submit`] after the events are written
+    /// and before the commit. The fault-injection tests abort the process
+    /// there to prove that a pass commits whole or not at all.
+    pub fn on_before_commit(&mut self, hook: BeforeCommit) {
+        self.before_commit = Some(hook);
+    }
+
+    /// The input recorded under `key` with the decisions that followed it,
+    /// if the key is recorded.
+    pub async fn find_key(&self, key: &str) -> Result<Option<Vec<Event>>, StoreError> {
+        first_result(&self.client, key).await
+    }
+
+    /// The highest `n` among the keys `<prefix><n>`: for a daemon message
+    /// series keyed `<host_id>/<boot_id>/<seq>`, the last recorded seq.
+    pub async fn last_key_number(&self, prefix: &str) -> Result<u64, StoreError> {
+        let row = self
+            .client
+            .query_one(
+                "select coalesce(max(substr(idempotency_key, length($1) + 1)::bigint), 0)
+                 from events
+                 where left(idempotency_key, length($1)) = $1
+                   and substr(idempotency_key, length($1) + 1) ~ '^[0-9]+$'",
+                &[&prefix],
+            )
+            .await?;
+        Ok(row.get::<_, i64>(0) as u64)
     }
 
     /// Connects without TLS: for a local or embedded server.
@@ -316,6 +352,9 @@ impl Store {
             events.extend(pass(&tx, now, &mut next, &tick).await?);
         }
         events.extend(pass(&tx, now, &mut next, &input).await?);
+        if let Some(hook) = &self.before_commit {
+            hook(&events);
+        }
         tx.commit().await?;
         *state = next;
         Ok(Appended::New(events))
