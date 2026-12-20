@@ -1,0 +1,330 @@
+//! `core`: the operator CLI (04-strategy.md, Skeleton specification, J86).
+//! It talks to the core's Operator API over TLS with an operator token. Each
+//! invocation carries an idempotency key, printed to stderr, so a command
+//! whose answer was lost is retried with `--idem-key <key>` and recorded
+//! once.
+
+use clap::{Args, Parser, Subcommand};
+use fc_proto::operator::v1 as pb;
+use fc_proto::operator::v1::operator_client::OperatorClient;
+use std::io::Read as _;
+use std::path::PathBuf;
+use tonic::metadata::MetadataValue;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+#[derive(Debug, Parser)]
+#[command(name = "core", version, about = "Operate the factory core")]
+pub struct Cli {
+    /// The core's Operator API.
+    #[arg(
+        long,
+        env = "FC_ENDPOINT",
+        default_value = "https://localhost:7443",
+        global = true
+    )]
+    pub endpoint: String,
+    /// The CA that signed the core's certificate (the development CA the
+    /// core writes to its TLS directory as ca.pem).
+    #[arg(long, env = "FC_CA", global = true)]
+    pub ca: Option<PathBuf>,
+    /// A file holding the operator token; else FC_OPERATOR_TOKEN.
+    #[arg(long, env = "FC_OPERATOR_TOKEN_FILE", global = true)]
+    pub token_file: Option<PathBuf>,
+    /// Retry a command under the key an earlier invocation printed.
+    #[arg(long, global = true)]
+    pub idem_key: Option<String>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    #[command(subcommand)]
+    Repo(RepoCommand),
+    #[command(subcommand)]
+    Host(HostCommand),
+    #[command(subcommand)]
+    Task(TaskCommand),
+    /// Tasks, hosts, pools and alerts as the core sees them.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RepoCommand {
+    /// Enrol a repo; the core then applies its settings.
+    Add {
+        /// owner/repo
+        repo: String,
+        #[arg(long)]
+        integration_branch: String,
+        /// The GitHub App installation; absent in the dev credential mode.
+        #[arg(long)]
+        installation_id: Option<u64>,
+        #[arg(long, value_delimiter = ',')]
+        spec_paths: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HostCommand {
+    /// Enrol a host; prints its enrolment token once.
+    Add {
+        name: String,
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        #[arg(long)]
+        load_ceiling_pct: Option<u32>,
+        #[arg(long)]
+        max_jobs: Option<u32>,
+        /// This host's daemon runs the usage probe of this pool.
+        #[arg(long)]
+        usage_probe: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TaskCommand {
+    Add(TaskAdd),
+    /// Clear a red, conflicting or queue-failed PR, or a relaunch-cap block,
+    /// with a new worker job.
+    Unstick {
+        task: String,
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(group = clap::ArgGroup::new("lane").required(true))]
+pub struct TaskAdd {
+    #[arg(long)]
+    pub repo: String,
+    #[arg(long)]
+    pub title: String,
+    #[arg(long, default_value = "worker")]
+    pub kind: String,
+    #[arg(long, group = "lane")]
+    pub goal: Option<String>,
+    #[arg(long, group = "lane")]
+    pub maintenance: bool,
+    #[arg(long)]
+    pub priority: String,
+    #[arg(long, value_delimiter = ',')]
+    pub footprint_files: Vec<String>,
+    #[arg(long)]
+    pub footprint_area: String,
+    #[arg(long, value_delimiter = ',')]
+    pub tags: Vec<String>,
+    #[arg(long, value_delimiter = ',')]
+    pub deps: Vec<String>,
+    #[arg(long)]
+    pub text_file: Option<PathBuf>,
+}
+
+fn operator_token(file: Option<&PathBuf>) -> Result<String, Error> {
+    let token = match file {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => std::env::var("FC_OPERATOR_TOKEN")
+            .map_err(|_| "set FC_OPERATOR_TOKEN or --token-file to an operator token")?,
+    };
+    Ok(token.trim().to_owned())
+}
+
+fn new_key() -> Result<String, Error> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+type Auth = Box<dyn FnMut(tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> + Send>;
+
+type Client = OperatorClient<tonic::service::interceptor::InterceptedService<Channel, Auth>>;
+
+async fn connect(cli: &Cli) -> Result<Client, Error> {
+    fc_github::install_crypto_provider();
+    let endpoint = Endpoint::from_shared(cli.endpoint.clone())?;
+    let mut tls = ClientTlsConfig::new();
+    if let Some(ca) = &cli.ca {
+        tls = tls.ca_certificate(Certificate::from_pem(std::fs::read(ca)?));
+    }
+    if let Some(host) = endpoint.uri().host() {
+        tls = tls.domain_name(host.trim_matches(['[', ']']));
+    }
+    let channel = endpoint.tls_config(tls)?.connect().await?;
+    let bearer: MetadataValue<_> =
+        format!("Bearer {}", operator_token(cli.token_file.as_ref())?).parse()?;
+    let auth: Auth = Box::new(move |mut request: tonic::Request<()>| {
+        request
+            .metadata_mut()
+            .insert("authorization", bearer.clone());
+        Ok(request)
+    });
+    Ok(OperatorClient::with_interceptor(channel, auth))
+}
+
+fn duplicate_note(duplicate: bool) -> &'static str {
+    if duplicate {
+        " (already recorded under this key)"
+    } else {
+        ""
+    }
+}
+
+/// Runs one invocation and returns what it prints.
+pub async fn run(cli: Cli) -> Result<String, Error> {
+    let mut client = connect(&cli).await?;
+    let key = match &cli.idem_key {
+        Some(key) => key.clone(),
+        None => new_key()?,
+    };
+    if !matches!(cli.command, Command::Status) {
+        eprintln!("idempotency key: {key} (retry with --idem-key {key})");
+    }
+    let out = match cli.command {
+        Command::Repo(RepoCommand::Add {
+            repo,
+            integration_branch,
+            installation_id,
+            spec_paths,
+        }) => {
+            let reply = client
+                .repo_add(pb::RepoAddRequest {
+                    idempotency_key: key,
+                    repo: repo.clone(),
+                    integration_branch,
+                    installation_id,
+                    spec_paths,
+                })
+                .await?
+                .into_inner();
+            format!(
+                "enrolled {repo} as event {}{}\n",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )
+        }
+        Command::Host(HostCommand::Add {
+            name,
+            tags,
+            load_ceiling_pct,
+            max_jobs,
+            usage_probe,
+        }) => {
+            let reply = client
+                .host_add(pb::HostAddRequest {
+                    idempotency_key: key,
+                    name,
+                    tags,
+                    load_ceiling_pct,
+                    max_jobs,
+                    usage_probe_pool: usage_probe.unwrap_or_default(),
+                })
+                .await?
+                .into_inner();
+            if reply.duplicate {
+                format!(
+                    "host {} was enrolled by this key before; its token was shown then\n",
+                    reply.host_id
+                )
+            } else {
+                format!(
+                    "enrolled host {} as event {}\ntoken (shown once): {}\n",
+                    reply.host_id, reply.event_seq, reply.enrolment_token
+                )
+            }
+        }
+        Command::Task(TaskCommand::Add(add)) => {
+            let text = match &add.text_file {
+                Some(path) => std::fs::read_to_string(path)?,
+                None => String::new(),
+            };
+            let lane = match add.goal {
+                Some(goal) => pb::task_add_request::Lane::Goal(goal),
+                None => pb::task_add_request::Lane::Maintenance(add.maintenance),
+            };
+            let reply = client
+                .task_add(pb::TaskAddRequest {
+                    idempotency_key: key,
+                    repo: add.repo,
+                    title: add.title,
+                    kind: add.kind,
+                    lane: Some(lane),
+                    priority: add.priority,
+                    footprint_files: add.footprint_files,
+                    footprint_area: add.footprint_area,
+                    tags: add.tags,
+                    deps: add.deps,
+                    text,
+                })
+                .await?
+                .into_inner();
+            format!(
+                "created {} as event {}{}\n",
+                reply.task_id,
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )
+        }
+        Command::Task(TaskCommand::Unstick { task, reason }) => {
+            let reply = client
+                .task_unstick(pb::TaskUnstickRequest {
+                    idempotency_key: key,
+                    task_id: task.clone(),
+                    reason,
+                })
+                .await?
+                .into_inner();
+            format!(
+                "unstuck {task} as event {}{}\n",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )
+        }
+        Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
+    };
+    Ok(out)
+}
+
+fn status(reply: &pb::StatusReply) -> String {
+    let mut out = format!("last event {}\n", reply.last_event_seq);
+    for t in &reply.tasks {
+        out.push_str(&format!(
+            "task {} [{}] {} {}",
+            t.task_id, t.priority, t.state, t.title
+        ));
+        if !t.blocked_reason.is_empty() {
+            out.push_str(&format!(" blocked: {}", t.blocked_reason));
+        }
+        if !t.current_job.is_empty() {
+            out.push_str(&format!(
+                " | {}/{} {} on {} ({} counted deaths)",
+                t.current_job, t.attempt, t.attempt_state, t.host_id, t.counted_deaths
+            ));
+        }
+        for pr in &t.prs {
+            out.push_str(&format!(
+                " | {}#{} {} at {}",
+                pr.repo, pr.number, pr.landing_state, pr.head_sha
+            ));
+        }
+        out.push('\n');
+    }
+    for h in &reply.hosts {
+        out.push_str(&format!(
+            "host {} {} ({} live attempts)\n",
+            h.host_id, h.state, h.live_attempts
+        ));
+    }
+    for p in &reply.pools {
+        out.push_str(&format!(
+            "pool {} {} 5h {}% 7d {}%\n",
+            p.pool, p.state, p.five_h_pct, p.seven_d_pct
+        ));
+    }
+    for a in &reply.alerts {
+        out.push_str(&format!("alert {} {} {}\n", a.kind, a.subject, a.detail));
+    }
+    out
+}

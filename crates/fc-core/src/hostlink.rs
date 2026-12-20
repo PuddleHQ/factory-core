@@ -1,0 +1,493 @@
+//! The HostLink server (flow 5 §3): `Register` opens a session, `Link`
+//! carries it. Every daemon message is committed before it is acked, under
+//! the key `<host_id>/<boot_id>/<seq>`, so a message replayed from the spool
+//! is recorded once. Commands are not events: each session sends what the
+//! state owes its host (Assign, Kill, Cleanup, TokenGrant) and numbers them
+//! from the `last_cmd_seq_applied` the daemon registered with.
+
+use crate::config::token_hash;
+use crate::convert;
+use crate::kill;
+use crate::writer::{WriteError, Writer};
+use fc_domain::model::KillReason;
+use fc_domain::payload::HostSessionOpened;
+use fc_domain::state::{AttemptState, State};
+use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, TaskId, knobs};
+use fc_github::GitHub;
+use fc_proto::hostlink::v1 as pb;
+use fc_proto::hostlink::v1::host_link_server::HostLink;
+use fc_store::NewEvent;
+use pb::core_msg::Body as Cmd;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::metadata::MetadataMap;
+use tonic::{Request, Response, Status, Streaming};
+
+pub const PROTOCOL_MAJOR: u32 = 1;
+
+/// Repo name to the remote daemons clone and push, when it is not GitHub.
+pub type Remotes = Arc<BTreeMap<RepoName, String>>;
+
+pub struct HostLinkService<G> {
+    writer: Writer,
+    gh: Arc<G>,
+    remotes: Remotes,
+}
+
+impl<G: GitHub> HostLinkService<G> {
+    pub fn new(writer: Writer, gh: Arc<G>, remotes: Remotes) -> Self {
+        HostLinkService {
+            writer,
+            gh,
+            remotes,
+        }
+    }
+}
+
+/// A daemon attests the remote it was given; events name the repo.
+fn repo_names(body: &mut EventBody, remotes: &Remotes) {
+    let attestation = match body {
+        EventBody::ResultReceived(r) => r.branch_attestation.as_mut(),
+        EventBody::DeathReported(d) => d.wip_push.as_mut(),
+        _ => None,
+    };
+    if let Some(a) = attestation
+        && let Some((repo, _)) = remotes.iter().find(|(_, remote)| **remote == a.repo.0)
+    {
+        a.repo = repo.clone();
+    }
+}
+
+pub fn bearer(metadata: &MetadataMap) -> Result<&str, Status> {
+    metadata
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| Status::unauthenticated("authorization: Bearer <token> is required"))
+}
+
+pub fn write_status(error: WriteError) -> Status {
+    match error {
+        WriteError::Refused(why) => Status::failed_precondition(why),
+        WriteError::Stopped => Status::unavailable("the core is stopping"),
+    }
+}
+
+/// The host whose enrolment token this is (refusal 14).
+fn host_of_token(state: &State, token: &str) -> Result<HostId, Status> {
+    let hash = token_hash(token);
+    state
+        .hosts
+        .values()
+        .find(|host| host.token_hash == hash)
+        .map(|host| host.host_id.clone())
+        .ok_or_else(|| Status::unauthenticated("unknown or revoked host token"))
+}
+
+#[tonic::async_trait]
+impl<G: GitHub> HostLink for HostLinkService<G> {
+    async fn register(
+        &self,
+        request: Request<pb::RegisterRequest>,
+    ) -> Result<Response<pb::RegisterReply>, Status> {
+        let host_id = host_of_token(&self.writer.state(), bearer(request.metadata())?)?;
+        let register = request.into_inner();
+        if register.host_id != host_id.0 {
+            return Err(Status::permission_denied(format!(
+                "this token is enrolled for {host_id}, not {}",
+                register.host_id
+            )));
+        }
+        if register.protocol_major != PROTOCOL_MAJOR {
+            return Err(Status::failed_precondition(format!(
+                "protocol major {} is not supported; the core speaks {PROTOCOL_MAJOR}",
+                register.protocol_major
+            )));
+        }
+        let usage_probe_pool = self.writer.state().hosts[&host_id]
+            .usage_probe_pool
+            .as_ref()
+            .map_or_else(String::new, |pool| pool.0.clone());
+        let resend_cmds_from = register.last_cmd_seq_applied;
+        let cursors: Vec<String> = register.spool.iter().map(|s| s.boot_id.clone()).collect();
+        let event = convert::registered(&host_id, register).map_err(Status::invalid_argument)?;
+        let input = NewEvent::new(
+            Actor::Daemon(host_id.clone()),
+            EventBody::HostRegistered(event),
+        );
+        let appended = self.writer.submit(input).await.map_err(write_status)?;
+        let opened: HostSessionOpened = appended
+            .events()
+            .iter()
+            .find_map(|e| match &e.body {
+                EventBody::HostSessionOpened(o) if o.host_id == host_id => Some(o.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| Status::internal("the registration opened no session"))?;
+        let mut acked = Vec::new();
+        for boot_id in cursors {
+            convert::key_segment("boot_id", &boot_id).map_err(Status::invalid_argument)?;
+            let last_seq = self
+                .writer
+                .last_key_number(format!("{host_id}/{boot_id}/"))
+                .await
+                .map_err(write_status)?;
+            acked.push(pb::SpoolCursor { boot_id, last_seq });
+        }
+        Ok(Response::new(pb::RegisterReply {
+            session_epoch: opened.session_epoch,
+            heartbeat_s: knobs::HEARTBEAT.as_secs() as u32,
+            lease_ttl_s: knobs::LEASE_TTL.as_secs() as u32,
+            acked,
+            resend_cmds_from,
+            dispositions: opened
+                .dispositions
+                .iter()
+                .map(convert::disposition)
+                .collect(),
+            usage_probe_pool,
+        }))
+    }
+
+    type LinkStream = ReceiverStream<Result<pb::CoreMsg, Status>>;
+
+    async fn link(
+        &self,
+        request: Request<Streaming<pb::DaemonMsg>>,
+    ) -> Result<Response<Self::LinkStream>, Status> {
+        let state = self.writer.state();
+        let host_id = host_of_token(&state, bearer(request.metadata())?)?;
+        let epoch: u64 = request
+            .metadata()
+            .get("x-session-epoch")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| Status::invalid_argument("x-session-epoch is required"))?;
+        let host = &state.hosts[&host_id];
+        // Refusal 4: a stale epoch, or a session of an earlier core boot.
+        if host.session_epoch != epoch || host.session_boot != state.boot_count {
+            return Err(Status::failed_precondition(format!(
+                "session epoch {epoch} is not the current one: register again"
+            )));
+        }
+        let (out, stream) = mpsc::channel(64);
+        let session = Session {
+            host: host_id,
+            epoch,
+            writer: self.writer.clone(),
+            gh: self.gh.clone(),
+            remotes: self.remotes.clone(),
+            out,
+            next_cmd: host.last_cmd_acked + 1,
+            sent: HashSet::new(),
+        };
+        tokio::spawn(session.run(request.into_inner()));
+        Ok(Response::new(ReceiverStream::new(stream)))
+    }
+}
+
+/// What a session has sent, so a state change sends only what is new. A
+/// new session starts empty and re-sends everything still owed (§2.2).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Sent {
+    Assign(AttemptRef),
+    Kill(AttemptRef, String),
+    Cleanup(TaskId),
+    Grant(AttemptRef, usize),
+}
+
+struct Session<G> {
+    host: HostId,
+    epoch: u64,
+    writer: Writer,
+    gh: Arc<G>,
+    remotes: Remotes,
+    out: mpsc::Sender<Result<pb::CoreMsg, Status>>,
+    next_cmd: u64,
+    sent: HashSet<Sent>,
+}
+
+impl<G: GitHub> Session<G> {
+    async fn run(mut self, mut inbound: Streaming<pb::DaemonMsg>) {
+        let mut watch = self.writer.watch();
+        let mut events = self.writer.events();
+        let state = watch.borrow_and_update().clone();
+        if !self.sync(&state).await {
+            return;
+        }
+        loop {
+            tokio::select! {
+                msg = inbound.next() => match msg {
+                    Some(Ok(msg)) => {
+                        if !self.receive(msg).await {
+                            return;
+                        }
+                    }
+                    _ => return,
+                },
+                changed = watch.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let state = watch.borrow_and_update().clone();
+                    if !self.sync(&state).await {
+                        return;
+                    }
+                }
+                recorded = events.recv() => match recorded {
+                    Ok(recorded) => {
+                        if !self.superseded(&recorded).await {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+            }
+        }
+    }
+
+    async fn send(&mut self, body: Cmd) -> bool {
+        let msg = pb::CoreMsg {
+            cmd_seq: self.next_cmd,
+            body: Some(body),
+        };
+        self.next_cmd += 1;
+        self.out.send(Ok(msg)).await.is_ok()
+    }
+
+    /// Replies (acks, brief replies) are not commands: no `cmd_seq`.
+    async fn reply(&self, body: Cmd) -> bool {
+        let msg = pb::CoreMsg {
+            cmd_seq: 0,
+            body: Some(body),
+        };
+        self.out.send(Ok(msg)).await.is_ok()
+    }
+
+    /// Commit, then ack (flow 5 §3.2).
+    async fn receive(&mut self, msg: pb::DaemonMsg) -> bool {
+        if let Err(why) = convert::key_segment("boot_id", &msg.boot_id) {
+            let _ = self.out.send(Err(Status::invalid_argument(why))).await;
+            return false;
+        }
+        let (boot_id, seq) = (msg.boot_id.clone(), msg.seq);
+        let key = format!("{}/{boot_id}/{seq}", self.host);
+        let kill_point = match &msg.body {
+            Some(pb::daemon_msg::Body::Accept(_)) => Some("accept-after-commit"),
+            Some(pb::daemon_msg::Body::RuntimeEvent(pb::RuntimeEvent {
+                kind: Some(pb::runtime_event::Kind::Turn(_)),
+                ..
+            })) => Some("turn-after-commit"),
+            Some(pb::daemon_msg::Body::Result(_)) => Some("result-before-ack"),
+            _ => None,
+        };
+        let brief_request = match &msg.body {
+            Some(pb::daemon_msg::Body::BriefUpdate(update)) => Some(update.request_id.clone()),
+            _ => None,
+        };
+        let event = match convert::daemon_event(&self.host, &self.writer.state(), msg) {
+            Ok(mut event) => {
+                if let Some(body) = &mut event {
+                    repo_names(body, &self.remotes);
+                }
+                event
+            }
+            Err(why) => {
+                let _ = self.out.send(Err(Status::invalid_argument(why))).await;
+                return false;
+            }
+        };
+        let mut refused = Vec::new();
+        if let Some(body) = event {
+            let input = NewEvent::new(Actor::Daemon(self.host.clone()), body).with_key(key);
+            let Ok(appended) = self.writer.submit(input).await else {
+                return false;
+            };
+            refused = appended
+                .events()
+                .iter()
+                .filter_map(|e| match &e.body {
+                    EventBody::BriefUpdateRefused(r)
+                        if Some(&r.request_id) == brief_request.as_ref() =>
+                    {
+                        Some(r.errors.clone())
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+        }
+        if let Some(point) = kill_point {
+            kill::at(point);
+        }
+        if let Some(request_id) = brief_request {
+            let reply = pb::BriefUpdateReply {
+                request_id,
+                ok: refused.is_empty(),
+                errors: refused,
+                directives: Vec::new(),
+            };
+            if !self.reply(Cmd::BriefReply(reply)).await {
+                return false;
+            }
+        }
+        self.reply(Cmd::Ack(pb::Ack { boot_id, seq })).await
+    }
+
+    /// Sends what the state owes this host and this session has not sent.
+    /// A newer session of the host ends this one.
+    async fn sync(&mut self, state: &State) -> bool {
+        let Some(host) = state.hosts.get(&self.host) else {
+            return false;
+        };
+        if host.session_epoch != self.epoch {
+            return false;
+        }
+        for intent in state.outbox() {
+            let ok = match intent {
+                Intent::Assign { at, host_id } if host_id == self.host => {
+                    if !self.sent.insert(Sent::Assign(at)) {
+                        continue;
+                    }
+                    self.send_assign(state, at).await
+                }
+                Intent::Kill {
+                    at,
+                    host_id,
+                    reason,
+                } if host_id == self.host => {
+                    if !self.sent.insert(Sent::Kill(at, convert::wire_name(reason))) {
+                        continue;
+                    }
+                    self.send(Cmd::Kill(convert::kill(at, reason))).await
+                }
+                Intent::Cleanup {
+                    task_id,
+                    host_id,
+                    paths,
+                } if host_id == self.host => {
+                    if !self.sent.insert(Sent::Cleanup(task_id)) {
+                        continue;
+                    }
+                    let cleanup = pb::Cleanup {
+                        task_id: task_id.to_string(),
+                        paths,
+                    };
+                    self.send(Cmd::Cleanup(cleanup)).await
+                }
+                _ => continue,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        // A refreshed token for a running attempt (F5-J15). The first token
+        // travels in `Assign`.
+        let refreshed: Vec<(AttemptRef, usize, String, Option<fc_domain::Timestamp>)> = state
+            .live_attempts()
+            .filter(|(_, a)| a.host_id == self.host && a.state != AttemptState::Assigned)
+            .filter(|(_, a)| a.tokens.len() > 1)
+            .filter_map(|(job, a)| {
+                let token = a.tokens.last()?;
+                let at = AttemptRef {
+                    job_id: job.job_id,
+                    attempt: a.no,
+                };
+                Some((
+                    at,
+                    a.tokens.len(),
+                    token.fingerprint.clone(),
+                    token.expires_at,
+                ))
+            })
+            .collect();
+        for (at, n, fingerprint, expires_at) in refreshed {
+            if !self.sent.insert(Sent::Grant(at, n)) {
+                continue;
+            }
+            let Some(secret) = self.gh.token(&fingerprint) else {
+                eprintln!("factory-core: no secret for token {fingerprint} of {at}");
+                continue;
+            };
+            let grant = convert::token_grant(at, secret.expose(), expires_at);
+            if !self.send(Cmd::TokenGrant(grant)).await {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn send_assign(&mut self, state: &State, at: AttemptRef) -> bool {
+        let (Some(attempt), Some(task)) = (
+            state.attempt(at),
+            state
+                .jobs
+                .get(&at.job_id)
+                .and_then(|job| state.tasks.get(&job.task_id)),
+        ) else {
+            return true;
+        };
+        let token = attempt.tokens.last().and_then(|token| {
+            let secret = self.gh.token(&token.fingerprint);
+            if secret.is_none() {
+                eprintln!(
+                    "factory-core: no secret for token {} of {at}; Assign goes without one",
+                    token.fingerprint
+                );
+            }
+            Some(convert::token_grant(at, secret?.expose(), token.expires_at))
+        });
+        let branch = state
+            .repos
+            .get(&task.repo)
+            .map(|repo| repo.integration_branch.clone())
+            .unwrap_or_default();
+        let base_sha = match self.gh.branch_head(&task.repo, &branch).await {
+            Ok(head) => head.unwrap_or_default(),
+            Err(e) => {
+                eprintln!("factory-core: reading {} {branch}: {e}", task.repo);
+                String::new()
+            }
+        };
+        let remote = self
+            .remotes
+            .get(&task.repo)
+            .cloned()
+            .unwrap_or_else(|| task.repo.0.clone());
+        let assign = convert::assign(task, at, attempt, remote, base_sha, token);
+        kill::at("assign-before-send");
+        let sent = self.send(Cmd::Assign(assign)).await;
+        if kill::armed("assign-after-send") {
+            // Let the frame reach the daemon, and read nothing from it, so
+            // the core dies with the Assign out and no Accept recorded.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            kill::at("assign-after-send");
+        }
+        sent
+    }
+
+    /// Refusal 2's `Kill` for an attempt this host does not hold. It has no
+    /// outbox entry, so it is sent when the decision is recorded.
+    async fn superseded(&mut self, recorded: &[fc_domain::Event]) -> bool {
+        for event in recorded {
+            if let EventBody::AttemptKillOrdered(order) = &event.body
+                && order.reason == KillReason::Superseded
+                && order.host_id == self.host
+                && self
+                    .sent
+                    .insert(Sent::Kill(order.at, convert::wire_name(order.reason)))
+                && !self
+                    .send(Cmd::Kill(convert::kill(order.at, order.reason)))
+                    .await
+            {
+                return false;
+            }
+        }
+        true
+    }
+}

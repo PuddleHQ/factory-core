@@ -1,0 +1,232 @@
+//! The effect runner: drives every GitHub intent in the outbox (repo
+//! settings, token mint and revoke, PR open, arm) and records each outcome
+//! as a read-back input. Every effect reads first and writes only when the
+//! read shows the write did not happen (flow 6 §2 step 5), so re-driving
+//! the outbox after a restart is safe (J88 step 3).
+
+use crate::kill;
+use crate::writer::Writer;
+use fc_domain::payload::*;
+use fc_domain::state::State;
+use fc_domain::{Actor, EventBody, Intent, PrRef, TaskId};
+use fc_github::{GitHub, GitHubError, NewPr};
+use fc_store::NewEvent;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const MAX_RETRY: Duration = Duration::from_secs(300);
+
+/// The outbox entries this runner owns; Assign, Kill and Cleanup travel on
+/// the host's stream instead.
+fn is_github(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::ApplyRepoSettings { .. }
+            | Intent::MintToken { .. }
+            | Intent::RevokeToken { .. }
+            | Intent::OpenPr { .. }
+            | Intent::Arm { .. }
+    )
+}
+
+pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<String>) {
+    let mut watch = writer.watch();
+    // A failed intent waits before its next try, doubling to MAX_RETRY.
+    let mut retry: HashMap<String, (Instant, Duration)> = HashMap::new();
+    loop {
+        let state = watch.borrow_and_update().clone();
+        let now = Instant::now();
+        let next = state.outbox().into_iter().filter(is_github).find(|intent| {
+            retry
+                .get(&format!("{intent:?}"))
+                .is_none_or(|(at, _)| *at <= now)
+        });
+        if let Some(intent) = next {
+            let id = format!("{intent:?}");
+            match execute(&*gh, &state, intent, &required_checks).await {
+                Ok(read_back) => {
+                    retry.remove(&id);
+                    if writer
+                        .submit(NewEvent::new(Actor::Core, read_back))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("factory-core: effect {id} failed: {error}");
+                    let wait = retry
+                        .get(&id)
+                        .map_or(FIRST_RETRY, |(_, last)| (*last * 2).min(MAX_RETRY));
+                    let wait = match &error {
+                        GitHubError::RateLimited { until, .. } => {
+                            let ms = (until.0 - crate::writer::now().0).max(0) as u64;
+                            wait.max(Duration::from_millis(ms))
+                        }
+                        _ => wait,
+                    };
+                    retry.insert(id, (Instant::now() + wait, wait));
+                }
+            }
+            continue;
+        }
+        let wake = retry
+            .values()
+            .map(|(at, _)| *at)
+            .min()
+            .unwrap_or_else(|| Instant::now() + MAX_RETRY);
+        tokio::select! {
+            changed = watch.changed() => if changed.is_err() { return },
+            _ = tokio::time::sleep_until(wake) => {}
+        }
+        retry.retain(|id, _| state.outbox().iter().any(|i| format!("{i:?}") == *id));
+    }
+}
+
+/// One intent, read first; returns the read-back to record.
+async fn execute<G: GitHub>(
+    gh: &G,
+    state: &State,
+    intent: Intent,
+    required_checks: &[String],
+) -> Result<EventBody, GitHubError> {
+    match intent {
+        Intent::ApplyRepoSettings { repo } => {
+            let branch = integration_branch(state, &repo);
+            let applied = gh.apply_settings(&repo, &branch, required_checks).await?;
+            Ok(EventBody::RepoSettingsApplied(RepoSettingsApplied {
+                repo,
+                ruleset: applied.ruleset,
+                required_checks: applied.required_checks,
+                auto_delete_branches: applied.auto_delete_branches,
+                merge_queue: applied.merge_queue,
+            }))
+        }
+        Intent::MintToken {
+            at,
+            repo,
+            permissions,
+        } => {
+            let minted = gh.mint_token(&repo, &permissions).await?;
+            Ok(EventBody::TokenMinted(TokenMinted {
+                at,
+                repo,
+                permissions: minted.permissions,
+                expires_at: minted.expires_at,
+                fingerprint: minted.token.fingerprint(),
+            }))
+        }
+        Intent::RevokeToken { at, fingerprint } => {
+            let outcome = gh.revoke_token(&fingerprint).await?;
+            Ok(EventBody::TokenRevoked(TokenRevoked {
+                at,
+                fingerprint,
+                outcome,
+            }))
+        }
+        Intent::OpenPr {
+            task_id,
+            repo,
+            branch,
+            ..
+        } => {
+            kill::at("pr-before-create");
+            let (title, body) = pr_text(state, task_id);
+            let read_back = |handle: fc_github::PrHandle| PrReadBack {
+                task_id,
+                repo: repo.clone(),
+                number: handle.number,
+                head_sha: handle.head_sha,
+            };
+            // The lookup finds a PR a crashed run created (F6-J3).
+            if let Some(open) = gh.find_open_pr(&repo, &branch).await? {
+                let updated = gh.update_pr(&repo, open.number, &title, &body).await?;
+                return Ok(EventBody::PrUpdated(read_back(updated)));
+            }
+            let new = NewPr {
+                repo: repo.clone(),
+                head: branch,
+                base: integration_branch(state, &repo),
+                title,
+                body,
+            };
+            let created = gh.create_pr(&new).await?;
+            kill::at("pr-after-create");
+            Ok(EventBody::PrOpened(read_back(created)))
+        }
+        Intent::Arm { pr, head_sha } => {
+            if !armed_on_github(gh, state, &pr, &head_sha).await? {
+                gh.enable_auto_merge(&pr, &head_sha).await?;
+                kill::at("arm-after-enable");
+            }
+            Ok(EventBody::LanderArmed(LanderArm { pr, head_sha }))
+        }
+        Intent::Assign { .. } | Intent::Kill { .. } | Intent::Cleanup { .. } => {
+            unreachable!("filtered by is_github")
+        }
+    }
+}
+
+/// Whether GitHub already has auto-merge on for this head, or is past it.
+async fn armed_on_github<G: GitHub>(
+    gh: &G,
+    state: &State,
+    pr: &PrRef,
+    head_sha: &str,
+) -> Result<bool, GitHubError> {
+    let branch = integration_branch(state, &pr.repo);
+    let snapshot = gh.observe(&pr.repo, &branch, &[pr.number]).await?;
+    Ok(snapshot.prs.iter().any(|seen| {
+        seen.pr == pr.number
+            && seen.head_sha == head_sha
+            && (seen.auto_merge.is_some()
+                || seen.queue_entry.is_some()
+                || seen.merge_commit_sha.is_some())
+    }))
+}
+
+fn integration_branch(state: &State, repo: &fc_domain::RepoName) -> String {
+    state
+        .repos
+        .get(repo)
+        .map(|r| r.integration_branch.clone())
+        .unwrap_or_default()
+}
+
+/// Flow 6 §2 step 3: title `T-<id>: <name>`; the body from the result's
+/// `pr` text, the brief's Verified list and the task id.
+fn pr_text(state: &State, task_id: TaskId) -> (String, String) {
+    let Some(task) = state.tasks.get(&task_id) else {
+        return (task_id.to_string(), String::new());
+    };
+    let pr = state.current_attempt(task).and_then(|(_, attempt)| {
+        let result = attempt.result.as_ref()?.parsed.as_ref().ok()?;
+        result.pr.clone()
+    });
+    let mut body = pr.map(|p| p.body_md).unwrap_or_default();
+    let verified = serde_json::to_value(&task.brief)
+        .ok()
+        .and_then(|brief| brief.get("verified").cloned())
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    if !verified.is_empty() {
+        body.push_str("\n\n## Verified\n");
+        for item in verified {
+            let claim = item
+                .get("claim")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default();
+            let command = item
+                .get("command")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default();
+            body.push_str(&format!("\n- {claim} (`{command}`)"));
+        }
+    }
+    body.push_str(&format!("\n\nTask: {task_id}\n"));
+    (format!("{task_id}: {}", task.title), body)
+}

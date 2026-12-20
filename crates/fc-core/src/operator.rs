@@ -1,0 +1,368 @@
+//! The Operator server behind the `core` CLI (J86). Each command is checked
+//! at this boundary, then recorded by the writer under `op/<client key>`: a
+//! retried key returns the first result with `duplicate` set.
+
+use crate::config::{OperatorToken, token_hash};
+use crate::convert::wire_name;
+use crate::hostlink::{bearer, write_status};
+use crate::writer::{Build, Writer, keyed};
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::state::State;
+use fc_domain::*;
+use fc_proto::operator::v1 as pb;
+use fc_proto::operator::v1::operator_server::Operator;
+use fc_store::Appended;
+use std::io::Read as _;
+use tonic::{Request, Response, Status};
+
+pub struct OperatorService {
+    writer: Writer,
+    tokens: Vec<OperatorToken>,
+    dev_mode: bool,
+}
+
+impl OperatorService {
+    pub fn new(writer: Writer, tokens: Vec<OperatorToken>, dev_mode: bool) -> Self {
+        OperatorService {
+            writer,
+            tokens,
+            dev_mode,
+        }
+    }
+
+    /// The token decides the recorded actor: the user's or the driver's.
+    fn actor<T>(&self, request: &Request<T>) -> Result<Actor, Status> {
+        let hash = token_hash(bearer(request.metadata())?);
+        self.tokens
+            .iter()
+            .find(|t| t.hash == hash)
+            .map(|t| t.actor.actor())
+            .ok_or_else(|| Status::unauthenticated("unknown operator token"))
+    }
+
+    /// Records the command and returns the recorded input with whether it
+    /// was a duplicate.
+    async fn record(
+        &self,
+        idem_key: &str,
+        actor: Actor,
+        build: Build,
+    ) -> Result<(Event, bool), Status> {
+        if idem_key.is_empty() {
+            return Err(Status::invalid_argument("an idempotency key is required"));
+        }
+        let key = format!("op/{idem_key}");
+        let appended = self
+            .writer
+            .command(key.clone(), actor, build)
+            .await
+            .map_err(write_status)?;
+        let input = keyed(&appended, &key)
+            .cloned()
+            .ok_or_else(|| Status::internal("the command was not recorded"))?;
+        Ok((input, matches!(appended, Appended::Duplicate(_))))
+    }
+}
+
+fn invalid(why: impl Into<String>) -> Status {
+    Status::invalid_argument(why.into())
+}
+
+fn ids<T: std::str::FromStr<Err = ParseIdError>>(list: &[String]) -> Result<Vec<T>, Status> {
+    list.iter()
+        .map(|s| s.parse().map_err(|e: ParseIdError| invalid(e.to_string())))
+        .collect()
+}
+
+/// A host name is also its id and a key segment.
+fn host_name(name: &str) -> Result<HostId, Status> {
+    let ok = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    ok.then(|| HostId(name.to_owned())).ok_or_else(|| {
+        invalid(format!(
+            "host name {name:?} must be lowercase letters, digits and '-'"
+        ))
+    })
+}
+
+/// A fresh enrolment token: 32 random bytes from the OS, in hex.
+fn new_token() -> Result<String, Status> {
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| Status::internal(format!("reading /dev/urandom: {e}")))?;
+    Ok(format!(
+        "fch_{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}
+
+#[tonic::async_trait]
+impl Operator for OperatorService {
+    async fn repo_add(
+        &self,
+        request: Request<pb::RepoAddRequest>,
+    ) -> Result<Response<pb::RepoAddReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let valid = r.repo.split('/').filter(|part| !part.is_empty()).count() == 2;
+        if !valid {
+            return Err(invalid(format!("{:?} is not owner/repo", r.repo)));
+        }
+        if self.dev_mode && r.installation_id.is_some() {
+            return Err(invalid(
+                "the dev credential mode takes no --installation-id (J105)",
+            ));
+        }
+        let enrolled = EventBody::RepoEnrolled(RepoEnrolled {
+            repo: RepoName(r.repo),
+            integration_branch: r.integration_branch,
+            installation_id: r.installation_id,
+            spec_paths: r.spec_paths,
+            own: true,
+        });
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(enrolled)))
+            .await?;
+        Ok(Response::new(pb::RepoAddReply {
+            event_seq: input.seq,
+            duplicate,
+        }))
+    }
+
+    async fn host_add(
+        &self,
+        request: Request<pb::HostAddRequest>,
+    ) -> Result<Response<pb::HostAddReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let host_id = host_name(&r.name)?;
+        let token = new_token()?;
+        let enrolled = EventBody::HostEnrolled(HostEnrolled {
+            host_id: host_id.clone(),
+            name: r.name,
+            tags: r.tags.into_iter().collect(),
+            token_hash: token_hash(&token),
+            usage_probe_pool: Some(r.usage_probe_pool)
+                .filter(|p| !p.is_empty())
+                .map(PoolId),
+            load_ceiling_pct: r.load_ceiling_pct,
+            max_jobs: r.max_jobs,
+        });
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(enrolled)))
+            .await?;
+        let host_id = match &input.body {
+            EventBody::HostEnrolled(e) => e.host_id.clone(),
+            _ => host_id,
+        };
+        Ok(Response::new(pb::HostAddReply {
+            event_seq: input.seq,
+            duplicate,
+            host_id: host_id.0,
+            // Shown once (J57): a retry cannot recover it.
+            enrolment_token: if duplicate { String::new() } else { token },
+        }))
+    }
+
+    async fn task_add(
+        &self,
+        request: Request<pb::TaskAddRequest>,
+    ) -> Result<Response<pb::TaskAddReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let kind = match r.kind.as_str() {
+            "worker" => JobKind::Worker,
+            other => return Err(invalid(format!("kind {other:?}: the skeleton runs worker"))),
+        };
+        let goal = match r.lane {
+            Some(pb::task_add_request::Lane::Goal(goal)) => Some(GoalId(goal)),
+            Some(pb::task_add_request::Lane::Maintenance(true)) => None,
+            _ => return Err(invalid("a task needs --goal <id> or --maintenance")),
+        };
+        let priority = match r.priority.as_str() {
+            "P0" => Priority::P0,
+            "P1" => Priority::P1,
+            "P2" => Priority::P2,
+            "P3" => Priority::P3,
+            other => return Err(invalid(format!("priority {other:?} is not P0..P3"))),
+        };
+        if r.title.trim().is_empty() {
+            return Err(invalid("a task needs a title"));
+        }
+        let deps = ids::<TaskId>(&r.deps)?;
+        let repo = RepoName(r.repo);
+        let footprint = Footprint {
+            files: r.footprint_files,
+            area: r.footprint_area,
+        };
+        let (title, text, tags) = (r.title, r.text, r.tags);
+        let build: Build = Box::new(move |state: &State| {
+            Ok(EventBody::TaskCreated(TaskCreated {
+                task_id: state.next_task_id(),
+                repo,
+                title,
+                text,
+                kind,
+                goal,
+                priority,
+                footprint,
+                required_tags: tags.into_iter().collect(),
+                deps,
+                needs: Vec::new(),
+                source: TaskSource::Cli,
+            }))
+        });
+        let (input, duplicate) = self.record(&r.idempotency_key, actor, build).await?;
+        let task_id = match &input.body {
+            EventBody::TaskCreated(e) => e.task_id.to_string(),
+            _ => String::new(),
+        };
+        Ok(Response::new(pb::TaskAddReply {
+            event_seq: input.seq,
+            duplicate,
+            task_id,
+        }))
+    }
+
+    async fn task_unstick(
+        &self,
+        request: Request<pb::TaskUnstickRequest>,
+    ) -> Result<Response<pb::TaskUnstickReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let task_id: TaskId = r
+            .task_id
+            .parse()
+            .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+        if r.reason.trim().is_empty() {
+            return Err(invalid("an unstick needs --reason"));
+        }
+        let unstuck = EventBody::TaskUnstuck(TaskUnstuck {
+            task_id,
+            reason: r.reason,
+        });
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(unstuck)))
+            .await?;
+        Ok(Response::new(pb::TaskUnstickReply {
+            event_seq: input.seq,
+            duplicate,
+        }))
+    }
+
+    async fn status(
+        &self,
+        request: Request<pb::StatusRequest>,
+    ) -> Result<Response<pb::StatusReply>, Status> {
+        self.actor(&request)?;
+        Ok(Response::new(status(&self.writer.state())))
+    }
+}
+
+fn status(state: &State) -> pb::StatusReply {
+    let tasks = state
+        .tasks
+        .values()
+        .map(|task| {
+            let current = state.current_attempt(task);
+            let (state_name, blocked_reason) = match &task.state {
+                TaskState::Blocked { reason } => ("blocked".to_owned(), wire_tag(reason)),
+                other => (wire_tag(other), String::new()),
+            };
+            pb::TaskStatus {
+                task_id: task.task_id.to_string(),
+                title: task.title.clone(),
+                priority: format!("{:?}", task.priority),
+                state: state_name,
+                blocked_reason,
+                wait: match task.state {
+                    TaskState::Queued {
+                        not_before: Some(t),
+                    } if t > state.now => format!("backoff until {} ms", t.0),
+                    _ => String::new(),
+                },
+                current_job: current.map_or_else(String::new, |(job, _)| job.job_id.to_string()),
+                attempt: current.map_or(0, |(_, a)| a.no),
+                attempt_state: current.map_or_else(String::new, |(_, a)| wire_tag(&a.state)),
+                host_id: current.map_or_else(String::new, |(_, a)| a.host_id.0.clone()),
+                counted_deaths: current.map_or(0, |(job, _)| job.counted_deaths),
+                prs: task
+                    .prs
+                    .iter()
+                    .map(|pr| {
+                        let landing = state.landing(pr);
+                        pb::PrStatus {
+                            repo: pr.repo.0.clone(),
+                            number: pr.number,
+                            landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
+                            head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    let hosts = state
+        .hosts
+        .values()
+        .map(|host| pb::HostStatus {
+            host_id: host.host_id.0.clone(),
+            name: host.name.clone(),
+            state: wire_name(host.state),
+            live_attempts: state
+                .live_attempts()
+                .filter(|(_, a)| a.host_id == host.host_id)
+                .count() as u32,
+        })
+        .collect();
+    let pools = state
+        .pools
+        .iter()
+        .map(|(id, pool)| pb::PoolStatus {
+            pool: id.0.clone(),
+            state: wire_name(pool.state(state.now)),
+            five_h_pct: pool
+                .last_sample
+                .as_ref()
+                .map_or(0.0, |s| s.five_h.used.0 as f32 / 100.0),
+            seven_d_pct: pool
+                .last_sample
+                .as_ref()
+                .map_or(0.0, |s| s.seven_d.used.0 as f32 / 100.0),
+        })
+        .collect();
+    let alerts = state
+        .alerts
+        .iter()
+        .map(|alert| pb::AlertStatus {
+            kind: wire_name(alert.kind),
+            subject: serde_json::to_string(&alert.subject).unwrap_or_default(),
+            detail: alert.detail.clone(),
+        })
+        .collect();
+    pb::StatusReply {
+        last_event_seq: state.last_seq,
+        tasks,
+        hosts,
+        pools,
+        alerts,
+    }
+}
+
+/// The tag of an internally tagged enum (`state` or `kind`).
+fn wire_tag<T: serde::Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::Object(map)) => map
+            .get("state")
+            .or_else(|| map.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
+}

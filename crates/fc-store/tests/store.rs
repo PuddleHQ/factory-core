@@ -406,3 +406,61 @@ async fn a_periodic_tick_is_recorded_as_its_own_input() {
     );
     assert_eq!(state.now, later);
 }
+
+#[tokio::test]
+async fn a_recorded_key_is_found_with_its_decisions_and_an_unknown_key_is_not() {
+    let db = test_db().await;
+    let (store, _) = started(&db).await;
+
+    let found = store.find_key("cmd-1").await.unwrap().unwrap();
+
+    assert_eq!(
+        found.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [3],
+        "repo.enrolled decides nothing"
+    );
+    assert_eq!(store.find_key("cmd-2").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_last_number_of_a_key_series_is_its_highest_recorded_seq() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    for (n, key) in [
+        "h1/boot-a/1",
+        "h1/boot-a/2",
+        "h1/boot-a/10",
+        "h1/boot-b/40",
+        "h1/boot-a/x",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = repo_add(&format!("acme/r{n}")).with_key(key);
+        store.submit(&mut state, T0, input).await.unwrap();
+    }
+
+    assert_eq!(store.last_key_number("h1/boot-a/").await.unwrap(), 10);
+    assert_eq!(store.last_key_number("h1/boot-b/").await.unwrap(), 40);
+    assert_eq!(store.last_key_number("h2/boot-a/").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn the_before_commit_hook_sees_the_events_of_the_pass() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    store.on_before_commit(Box::new(move |events| {
+        log.lock()
+            .unwrap()
+            .extend(events.iter().map(|e| e.body.type_name()));
+    }));
+
+    store
+        .submit(&mut state, T0, repo_add("acme/gadgets"))
+        .await
+        .unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), ["tick.clock", "repo.enrolled"]);
+}

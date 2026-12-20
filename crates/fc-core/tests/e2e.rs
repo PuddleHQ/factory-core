@@ -1,0 +1,313 @@
+//! One task from `core task add` to `done` through a real `factory-core`
+//! process, the `core` CLI, a scripted daemon on HostLink and the file
+//! GitHub; then the same run with the core killed at each kill point of
+//! flow 5 §2.3 and around the PR and arm intents, and restarted.
+
+mod common;
+
+use common::daemon::StubDaemon;
+use common::*;
+use fc_domain::model::TaskState;
+use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+const TASK_ADD: &[&str] = &[
+    "task",
+    "add",
+    "--repo",
+    REPO,
+    "--title",
+    "add a health endpoint",
+    "--maintenance",
+    "--priority",
+    "P2",
+    "--footprint-files",
+    "src/**",
+    "--footprint-area",
+    "core",
+    "--tags",
+    "linux",
+    "--idem-key",
+    "task-1",
+];
+
+async fn wait_for(what: &str, h: &mut Harness, mut done: impl AsyncFnMut(&mut Harness) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if done(h).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}:\n{}", h.log());
+}
+
+/// Enrols the repo and a host, and starts the daemon of the host.
+async fn enrol(h: &mut Harness) -> StubDaemon {
+    h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
+        .await
+        .unwrap();
+    let out = h
+        .cli(&["host", "add", "work-1", "--tags", "linux"])
+        .await
+        .unwrap();
+    let token = out
+        .lines()
+        .find_map(|l| l.strip_prefix("token (shown once): "))
+        .expect("host add prints the token");
+    let daemon = StubDaemon::spawn(h.endpoint(), h.ca(), "work-1", token, h.fake.path().into());
+    wait_for("the host to come online", h, async |h| {
+        h.cli(&["status"])
+            .await
+            .is_ok_and(|s| s.contains("host work-1 online"))
+    })
+    .await;
+    daemon
+}
+
+/// Runs one task to `done` and its cleanup, restarting the core whenever it
+/// dies. With `kill_at`, the first core process is armed to die there.
+async fn task_to_done(kill_at: Option<&str>) -> (Harness, StubDaemon) {
+    let mut h = Harness::new().await;
+    h.start(kill_at).await;
+    let daemon = enrol(&mut h).await;
+    if let Err(lost) = h.cli(TASK_ADD).await {
+        // The core died inside the command's transaction: the retry under
+        // the same key is the first recording.
+        assert_eq!(
+            kill_at,
+            Some("dispatch-before-commit"),
+            "task add failed: {lost}"
+        );
+        h.wait_exit().await;
+        h.start(None).await;
+        let retried = h.cli(TASK_ADD).await.unwrap();
+        assert!(!retried.contains("already recorded"), "{retried}");
+    }
+    wait_for("the task's cleanup", &mut h, async |h| {
+        if h.exited() {
+            h.start(None).await;
+        }
+        h.events()
+            .await
+            .iter()
+            .any(|e| e.body.type_name() == "cleanup.done")
+    })
+    .await;
+    (h, daemon)
+}
+
+/// The invariants every run must end in, killed or not.
+/// `attempts` is how many attempts ran: a kill while an attempt is live
+/// ends it `core-restart` at the re-registration, and a second one runs.
+async fn assert_converged(
+    mut h: Harness,
+    daemon: StubDaemon,
+    kill_at: Option<&str>,
+    attempts: usize,
+) {
+    let status = h.cli(&["status"]).await.unwrap();
+    assert!(
+        status.contains("task T-1 [P2] done add a health endpoint"),
+        "{status}"
+    );
+    h.stop().await;
+    let store = h.db.store().await;
+    let events = store.load_events().await.unwrap();
+    let state = store.rebuild().await.unwrap();
+
+    assert_eq!(
+        state.tasks[&TaskId(1)].state,
+        TaskState::Done { finished_by: None }
+    );
+    let mut accepted: BTreeMap<AttemptRef, usize> = BTreeMap::new();
+    for event in &events {
+        if let EventBody::AttemptAccepted(a) = &event.body {
+            *accepted.entry(a.at).or_default() += 1;
+        }
+    }
+    assert!(
+        accepted.values().all(|n| *n == 1),
+        "one Accept per (job, attempt): {accepted:?}"
+    );
+    assert!(
+        daemon.starts().values().all(|n| *n == 1),
+        "one start per (job, attempt): {:?}",
+        daemon.starts()
+    );
+    assert!(daemon.cleanups().contains(&"T-1".to_owned()));
+    assert_eq!(
+        daemon.starts().len(),
+        attempts,
+        "attempts run: {:?}",
+        daemon.starts()
+    );
+    let restarts = count(
+        &events,
+        |b| matches!(b, EventBody::DeathClassified(d) if d.cause == fc_domain::model::Cause::CoreRestart && !d.counted),
+    );
+    assert_eq!(restarts, attempts - 1, "uncounted core-restart deaths");
+
+    let world = h.fake.world().unwrap();
+    let repo = &world.repos[&RepoName::from(REPO)];
+    assert_eq!(repo.prs.len(), 1, "one PR");
+    assert_eq!(repo.merged, [1], "one merge");
+    assert_eq!(
+        count(&events, |b| matches!(b, EventBody::TaskPrLinked(_))),
+        1,
+        "the PR is linked once"
+    );
+
+    fc_testkit::replay_check_store(&store).await.unwrap();
+    if let Some(point) = kill_at {
+        assert_eq!(h.deaths, 1, "the core died once");
+        assert!(
+            h.log().contains(&format!("kill point {point}")),
+            "{}",
+            h.log()
+        );
+    } else {
+        assert_eq!(h.deaths, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_task_goes_from_task_add_to_merged_done_and_cleaned_up() {
+    let (h, daemon) = task_to_done(None).await;
+    let events = h.events().await;
+    let landmarks = [
+        "repo.enrolled",
+        "repo.settings_applied",
+        "host.enrolled",
+        "host.registered",
+        "host.session_opened",
+        "task.created",
+        "job.created",
+        "token.mint_ordered",
+        "token.minted",
+        "attempt.accepted",
+        "attempt.started",
+        "runtime.turn",
+        "result.received",
+        "result.applied",
+        "pr.open_requested",
+        "pr.opened",
+        "task.pr_linked",
+        "gh.pr_observed",
+        "lander.arm_requested",
+        "lander.armed",
+        "task.state_changed",
+        "cleanup.requested",
+        "cleanup.done",
+    ];
+    let mut rest = types(&events).into_iter();
+    for landmark in landmarks {
+        assert!(
+            rest.any(|t| t == landmark),
+            "{landmark} in order in {:?}",
+            types(&events)
+        );
+    }
+    assert_eq!(
+        daemon.starts(),
+        BTreeMap::from([((format!("J-{}", job_seq(&events)), 1), 1)]),
+        "one attempt ran"
+    );
+    assert_converged(h, daemon, None, 1).await;
+}
+
+fn job_seq(events: &[fc_domain::Event]) -> u64 {
+    events
+        .iter()
+        .find(|e| e.body.type_name() == "job.created")
+        .unwrap()
+        .seq
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_command_is_recorded_once() {
+    let mut h = Harness::new().await;
+    h.start(None).await;
+    h.cli(&[
+        "repo",
+        "add",
+        REPO,
+        "--integration-branch",
+        "master",
+        "--idem-key",
+        "r1",
+    ])
+    .await
+    .unwrap();
+
+    let again = h
+        .cli(&[
+            "repo",
+            "add",
+            REPO,
+            "--integration-branch",
+            "master",
+            "--idem-key",
+            "r1",
+        ])
+        .await
+        .unwrap();
+    let refused = h
+        .cli(&[
+            "repo",
+            "add",
+            REPO,
+            "--integration-branch",
+            "master",
+            "--idem-key",
+            "r2",
+        ])
+        .await
+        .unwrap_err();
+
+    assert!(
+        again.ends_with("(already recorded under this key)\n"),
+        "{again}"
+    );
+    assert!(
+        refused.contains("PuddleHQ/factory-core is already enrolled"),
+        "{refused}"
+    );
+    assert_eq!(
+        count(&h.events().await, |b| matches!(
+            b,
+            EventBody::RepoEnrolled(_)
+        )),
+        1
+    );
+    h.stop().await;
+}
+
+macro_rules! kill_point {
+    ($name:ident, $point:literal, attempts: $attempts:literal) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn $name() {
+            let (h, daemon) = task_to_done(Some($point)).await;
+            assert_converged(h, daemon, Some($point), $attempts).await;
+        }
+    };
+}
+
+kill_point!(killed_before_the_dispatch_commits, "dispatch-before-commit", attempts: 1);
+kill_point!(killed_after_the_commit_before_assign, "assign-before-send", attempts: 1);
+kill_point!(killed_after_assign_before_accept, "assign-after-send", attempts: 2);
+kill_point!(killed_after_accept_before_started, "accept-after-commit", attempts: 2);
+kill_point!(killed_mid_run, "turn-after-commit", attempts: 2);
+kill_point!(killed_after_the_result_before_its_ack, "result-before-ack", attempts: 1);
+kill_point!(
+    killed_after_the_pr_intent_before_the_call,
+    "pr-before-create",
+    attempts: 1
+);
+kill_point!(
+    killed_after_creating_the_pr_before_its_read_back,
+    "pr-after-create",
+    attempts: 1
+);
+kill_point!(killed_after_arming_before_its_read_back, "arm-after-enable", attempts: 1);

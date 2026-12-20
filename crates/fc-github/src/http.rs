@@ -1,0 +1,677 @@
+//! The real GitHub: REST and GraphQL over reqwest, one client per core.
+//!
+//! The reader is rate-aware (flow 6 §6, F6-J8): it tracks the budget from
+//! the response headers, honours `Retry-After` or the reset header on a 403
+//! or 429, and otherwise backs off 120 s, doubling to a 15 min cap. While it
+//! backs off, every call fails at once with [`GitHubError::RateLimited`].
+//! REST reads are conditional (`If-None-Match`): a 304 answers from the
+//! cache and costs no budget.
+
+use crate::*;
+use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEntry};
+use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const FIRST_BACKOFF_S: i64 = 120;
+const MAX_BACKOFF_S: i64 = 15 * 60;
+
+#[derive(Debug, Default)]
+struct Budget {
+    remaining: Option<u32>,
+    until: Option<Timestamp>,
+    /// Rate-limit answers in a row without a reset signal.
+    backoffs: u32,
+    /// URL to (ETag, body) of its last 200.
+    etags: HashMap<String, (HeaderValue, Value)>,
+}
+
+pub struct HttpGitHub {
+    client: reqwest::Client,
+    api: String,
+    credentials: Credentials,
+    budget: Mutex<Budget>,
+}
+
+fn now() -> Timestamp {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    Timestamp(ms)
+}
+
+fn header<T: std::str::FromStr>(headers: &HeaderMap, name: &str) -> Option<T> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+fn owner_name(repo: &RepoName) -> Result<(&str, &str)> {
+    repo.0
+        .split_once('/')
+        .ok_or_else(|| GitHubError::Unsupported(format!("{repo} is not owner/repo")))
+}
+
+fn missing(what: &str) -> GitHubError {
+    GitHubError::Api {
+        status: 200,
+        message: format!("the answer has no {what}"),
+    }
+}
+
+/// reqwest is built without a TLS provider, and tonic's TLS uses ring, so
+/// the process installs ring as its one provider. Deprecated only for its
+/// lack of post-quantum key exchange; a second install is a no-op.
+#[allow(deprecated)]
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+impl HttpGitHub {
+    /// A client for `https://api.github.com`.
+    pub fn new(credentials: Credentials) -> Result<HttpGitHub> {
+        HttpGitHub::with_base(credentials, "https://api.github.com")
+    }
+
+    /// A client for another API root, such as a test server.
+    pub fn with_base(credentials: Credentials, api: &str) -> Result<HttpGitHub> {
+        install_crypto_provider();
+        let client = reqwest::Client::builder()
+            .user_agent("factory-core")
+            .build()
+            .map_err(|e| GitHubError::Transport(e.to_string()))?;
+        Ok(HttpGitHub {
+            client,
+            api: api.trim_end_matches('/').to_owned(),
+            credentials,
+            budget: Mutex::new(Budget::default()),
+        })
+    }
+
+    fn bearer(&self) -> Result<&Secret> {
+        match &self.credentials {
+            Credentials::Dev { token } => Ok(token),
+            Credentials::App { .. } => Err(GitHubError::Unsupported(
+                "the GitHub App credential mode is not built yet; run with credentials mode dev"
+                    .into(),
+            )),
+        }
+    }
+
+    fn budget(&self) -> std::sync::MutexGuard<'_, Budget> {
+        self.budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// One HTTP call with the budget rules. A GET is conditional when the
+    /// URL was read before; a 304 returns the cached body.
+    async fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        let token = self.bearer()?.expose().to_owned();
+        let url = format!("{}{path}", self.api);
+        if let Some(until) = self.budget().until.filter(|until| now() < *until) {
+            return Err(GitHubError::RateLimited {
+                status: 429,
+                retry_after_s: None,
+                until,
+            });
+        }
+        let conditional = (method == Method::GET)
+            .then(|| self.budget().etags.get(&url).map(|(etag, _)| etag.clone()))
+            .flatten();
+        let mut request = self
+            .client
+            .request(method.clone(), &url)
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28");
+        if let Some(etag) = conditional {
+            request = request.header("if-none-match", etag);
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| GitHubError::Transport(e.to_string()))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        if let Some(remaining) = header(&headers, "x-ratelimit-remaining") {
+            self.budget().remaining = Some(remaining);
+        }
+        if status == StatusCode::NOT_MODIFIED {
+            return self
+                .budget()
+                .etags
+                .get(&url)
+                .map(|(_, body)| body.clone())
+                .ok_or_else(|| missing("cached body for a 304"));
+        }
+        let text = response
+            .text()
+            .await
+            .map_err(|e| GitHubError::Transport(e.to_string()))?;
+        if let Some(limited) = self.rate_limited(status, &headers, &text) {
+            return Err(limited);
+        }
+        self.budget().backoffs = 0;
+        if !status.is_success() {
+            return Err(GitHubError::Api {
+                status: status.as_u16(),
+                message: text,
+            });
+        }
+        let value: Value = if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).map_err(|e| GitHubError::Transport(e.to_string()))?
+        };
+        if method == Method::GET
+            && let Some(etag) = headers.get("etag")
+        {
+            self.budget()
+                .etags
+                .insert(url, (etag.clone(), value.clone()));
+        }
+        Ok(value)
+    }
+
+    /// Flow 6 §6: a 429, or a 403 that says it is a rate limit, starts a
+    /// backoff. `Retry-After` wins, then the reset header, then 120 s
+    /// doubling to 15 min.
+    fn rate_limited(
+        &self,
+        status: StatusCode,
+        headers: &HeaderMap,
+        body: &str,
+    ) -> Option<GitHubError> {
+        let exhausted = header::<u32>(headers, "x-ratelimit-remaining") == Some(0);
+        let says_so = body.to_ascii_lowercase().contains("rate limit");
+        let limited = status == StatusCode::TOO_MANY_REQUESTS
+            || (status == StatusCode::FORBIDDEN && (exhausted || says_so));
+        if !limited {
+            return None;
+        }
+        let at = now();
+        let retry_after_s: Option<u32> = header(headers, "retry-after");
+        let reset: Option<i64> = header(headers, "x-ratelimit-reset");
+        let mut budget = self.budget();
+        let until = match (retry_after_s, reset.filter(|_| exhausted)) {
+            (Some(secs), _) => at + Span::secs(i64::from(secs)),
+            (None, Some(reset_s)) => Timestamp(reset_s * 1_000).max(at + Span::secs(1)),
+            (None, None) => {
+                let secs = (FIRST_BACKOFF_S << budget.backoffs.min(8)).min(MAX_BACKOFF_S);
+                budget.backoffs += 1;
+                at + Span::secs(secs)
+            }
+        };
+        budget.until = Some(until);
+        Some(GitHubError::RateLimited {
+            status: status.as_u16(),
+            retry_after_s,
+            until,
+        })
+    }
+
+    async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        let body = json!({"query": query, "variables": variables});
+        let answer = self.call(Method::POST, "/graphql", Some(&body)).await?;
+        if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
+            return Err(GitHubError::Api {
+                status: 200,
+                message: errors.to_string(),
+            });
+        }
+        answer.get("data").cloned().ok_or_else(|| missing("data"))
+    }
+
+    async fn pr_node_id(&self, pr: &PrRef) -> Result<String> {
+        let (owner, name) = owner_name(&pr.repo)?;
+        let data = self
+            .graphql(
+                "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id}}}",
+                json!({"owner": owner, "name": name, "number": pr.number}),
+            )
+            .await?;
+        data.pointer("/repository/pullRequest/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| missing("pull request id"))
+    }
+
+    /// The checks the rules in force on `branch` require, and whether one of
+    /// them is the merge queue. Conditional, so an unchanged answer is free.
+    async fn branch_rules(&self, repo: &RepoName, branch: &str) -> Result<(Vec<String>, bool)> {
+        let rules = self
+            .call(
+                Method::GET,
+                &format!("/repos/{repo}/rules/branches/{branch}"),
+                None,
+            )
+            .await?;
+        let rules = rules.as_array().cloned().unwrap_or_default();
+        let mut required = Vec::new();
+        let mut merge_queue = false;
+        for rule in &rules {
+            match rule.get("type").and_then(Value::as_str) {
+                Some("merge_queue") => merge_queue = true,
+                Some("required_status_checks") => {
+                    let checks = rule
+                        .pointer("/parameters/required_status_checks")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    for check in checks {
+                        if let Some(context) = check.get("context").and_then(Value::as_str)
+                            && !required.iter().any(|r| r == context)
+                        {
+                            required.push(context.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok((required, merge_queue))
+    }
+}
+
+const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable \
+    autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid } \
+    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
+      __typename \
+      ... on CheckRun { name status conclusion databaseId } \
+      ... on StatusContext { context state } } } } } } }";
+
+fn conclusion(name: &str) -> Option<Conclusion> {
+    Some(match name {
+        "SUCCESS" => Conclusion::Success,
+        "SKIPPED" => Conclusion::Skipped,
+        "NEUTRAL" => Conclusion::Neutral,
+        "FAILURE" | "ERROR" => Conclusion::Failure,
+        "CANCELLED" => Conclusion::Cancelled,
+        "TIMED_OUT" => Conclusion::TimedOut,
+        "ACTION_REQUIRED" => Conclusion::ActionRequired,
+        "STALE" => Conclusion::Stale,
+        "STARTUP_FAILURE" => Conclusion::StartupFailure,
+        _ => return None,
+    })
+}
+
+fn str_at<'v>(value: &'v Value, pointer: &str) -> Option<&'v str> {
+    value.pointer(pointer).and_then(Value::as_str)
+}
+
+/// A GraphQL pull request node as the domain's observation. `required`
+/// comes from the branch rules: `isRequired` needs the PR number as an
+/// argument, which one query over every open PR cannot give it.
+fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObserved> {
+    let head_sha = str_at(node, "/headRefOid")?.to_owned();
+    let contexts = node
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let checks = contexts
+        .iter()
+        .filter_map(|c| {
+            let (name, done, run_id) = match str_at(c, "/__typename")? {
+                "CheckRun" => {
+                    let completed = str_at(c, "/status") == Some("COMPLETED");
+                    let done = str_at(c, "/conclusion")
+                        .filter(|_| completed)
+                        .and_then(conclusion);
+                    (
+                        str_at(c, "/name")?,
+                        done,
+                        c.get("databaseId").and_then(Value::as_u64),
+                    )
+                }
+                _ => (
+                    str_at(c, "/context")?,
+                    str_at(c, "/state").and_then(conclusion),
+                    None,
+                ),
+            };
+            Some(Check {
+                name: name.to_owned(),
+                required: required.iter().any(|r| r == name),
+                conclusion: done,
+                run_id,
+            })
+        })
+        .collect();
+    Some(PrObserved {
+        repo: repo.clone(),
+        pr: node.get("number")?.as_u64()?,
+        base: str_at(node, "/baseRefName")?.to_owned(),
+        state: match str_at(node, "/state")? {
+            "MERGED" => PrState::Merged,
+            "CLOSED" => PrState::Closed,
+            _ => PrState::Open,
+        },
+        draft: node
+            .get("isDraft")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        mergeable: match str_at(node, "/mergeable") {
+            Some("MERGEABLE") => Mergeable::Mergeable,
+            Some("CONFLICTING") => Mergeable::Conflicting,
+            _ => Mergeable::Unknown,
+        },
+        checks,
+        // GraphQL does not expose the pinned oid. GitHub drops auto-merge
+        // when the head moves, so an enabled request is on this head.
+        auto_merge: node
+            .get("autoMergeRequest")
+            .filter(|a| !a.is_null())
+            .map(|_| AutoMerge {
+                expected_head: head_sha.clone(),
+            }),
+        queue_entry: str_at(node, "/mergeQueueEntry/state").map(|state| QueueEntry {
+            state: state.to_owned(),
+        }),
+        merge_commit_sha: str_at(node, "/mergeCommit/oid").map(str::to_owned),
+        head_sha,
+        observed_at: Timestamp(0),
+    })
+}
+
+impl GitHub for HttpGitHub {
+    async fn find_open_pr(&self, repo: &RepoName, head: &str) -> Result<Option<PrHandle>> {
+        let (owner, _) = owner_name(repo)?;
+        let prs = self
+            .call(
+                Method::GET,
+                &format!("/repos/{repo}/pulls?state=open&head={owner}:{head}"),
+                None,
+            )
+            .await?;
+        Ok(prs.as_array().and_then(|prs| prs.first()).and_then(|pr| {
+            Some(PrHandle {
+                number: pr.get("number")?.as_u64()?,
+                head_sha: str_at(pr, "/head/sha")?.to_owned(),
+            })
+        }))
+    }
+
+    async fn create_pr(&self, pr: &NewPr) -> Result<PrHandle> {
+        let body = json!({"title": pr.title, "head": pr.head, "base": pr.base, "body": pr.body});
+        let created = self
+            .call(
+                Method::POST,
+                &format!("/repos/{}/pulls", pr.repo),
+                Some(&body),
+            )
+            .await?;
+        Ok(PrHandle {
+            number: created
+                .get("number")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| missing("number"))?,
+            head_sha: str_at(&created, "/head/sha")
+                .ok_or_else(|| missing("head sha"))?
+                .to_owned(),
+        })
+    }
+
+    async fn update_pr(
+        &self,
+        repo: &RepoName,
+        number: u64,
+        title: &str,
+        body: &str,
+    ) -> Result<PrHandle> {
+        let patch = json!({"title": title, "body": body});
+        let updated = self
+            .call(
+                Method::PATCH,
+                &format!("/repos/{repo}/pulls/{number}"),
+                Some(&patch),
+            )
+            .await?;
+        Ok(PrHandle {
+            number,
+            head_sha: str_at(&updated, "/head/sha")
+                .ok_or_else(|| missing("head sha"))?
+                .to_owned(),
+        })
+    }
+
+    async fn observe(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        tracked: &[u64],
+    ) -> Result<RepoSnapshot> {
+        let (owner, name) = owner_name(repo)?;
+        let (required, _) = self.branch_rules(repo, integration_branch).await?;
+        let aliases: String = tracked
+            .iter()
+            .map(|n| format!("t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} "))
+            .collect();
+        let query = format!(
+            "query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,name:$name){{ \
+               open: pullRequests(states: OPEN, first: 100) {{ nodes {{ {PR_FIELDS} }} }} \
+               {aliases} \
+               ref(qualifiedName: $branch) {{ target {{ ... on Commit {{ oid \
+                 checkSuites(first: 50) {{ nodes {{ status conclusion \
+                   workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
+        );
+        let data = self
+            .graphql(
+                &query,
+                json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")}),
+            )
+            .await?;
+        let repository = data
+            .get("repository")
+            .ok_or_else(|| missing("repository"))?;
+        let mut prs: Vec<PrObserved> = repository
+            .pointer("/open/nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
+            .filter_map(|node| parse_pr(repo, node, &required))
+            .collect();
+        for n in tracked {
+            if let Some(pr) = repository
+                .get(format!("t{n}"))
+                .and_then(|node| parse_pr(repo, node, &required))
+                .filter(|pr| !prs.iter().any(|seen| seen.pr == pr.pr))
+            {
+                prs.push(pr);
+            }
+        }
+        let head = str_at(repository, "/ref/target/oid").map(str::to_owned);
+        let branch_runs = repository
+            .pointer("/ref/target/checkSuites/nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|suite| str_at(suite, "/status") == Some("COMPLETED"))
+            .filter_map(|suite| {
+                Some(BranchRunObserved {
+                    repo: repo.clone(),
+                    branch: integration_branch.to_owned(),
+                    head_sha: head.clone()?,
+                    workflow: str_at(suite, "/workflowRun/workflow/name")?.to_owned(),
+                    conclusion: str_at(suite, "/conclusion").and_then(conclusion)?,
+                    run_id: suite.pointer("/workflowRun/databaseId")?.as_u64()?,
+                })
+            })
+            .collect();
+        Ok(RepoSnapshot {
+            prs,
+            branch_runs,
+            rate_remaining: self.budget().remaining.unwrap_or(u32::MAX),
+        })
+    }
+
+    async fn branch_head(&self, repo: &RepoName, branch: &str) -> Result<Option<String>> {
+        match self
+            .call(
+                Method::GET,
+                &format!("/repos/{repo}/branches/{branch}"),
+                None,
+            )
+            .await
+        {
+            Ok(found) => Ok(str_at(&found, "/commit/sha").map(str::to_owned)),
+            Err(GitHubError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {
+        let id = self.pr_node_id(pr).await?;
+        self.graphql(
+            "mutation($id:ID!,$head:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$head}){clientMutationId}}",
+            json!({"id": id, "head": expected_head}),
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn disable_auto_merge(&self, pr: &PrRef) -> Result<()> {
+        let id = self.pr_node_id(pr).await?;
+        self.graphql(
+            "mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}",
+            json!({"id": id}),
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn dequeue(&self, pr: &PrRef) -> Result<()> {
+        let id = self.pr_node_id(pr).await?;
+        self.graphql(
+            "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}",
+            json!({"id": id}),
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn merge(&self, pr: &PrRef, sha: &str) -> Result<String> {
+        let merged = self
+            .call(
+                Method::PUT,
+                &format!("/repos/{}/pulls/{}/merge", pr.repo, pr.number),
+                Some(&json!({"sha": sha})),
+            )
+            .await?;
+        str_at(&merged, "/sha")
+            .map(str::to_owned)
+            .ok_or_else(|| missing("merge sha"))
+    }
+
+    async fn apply_settings(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        required_checks: &[String],
+    ) -> Result<AppliedSettings> {
+        let rulesets = self
+            .call(Method::GET, &format!("/repos/{repo}/rulesets"), None)
+            .await?;
+        let existing = rulesets
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| str_at(r, "/name") == Some(RULESET))
+            .and_then(|r| r.get("id").and_then(Value::as_u64));
+        let merge_queue = json!({"type": "merge_queue", "parameters": {
+            "check_response_timeout_minutes": 60, "grouping_strategy": "ALLGREEN",
+            "max_entries_to_build": 5, "max_entries_to_merge": 5, "merge_method": "SQUASH",
+            "min_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0}});
+        match existing {
+            None => {
+                let mut rules = vec![
+                    json!({"type": "deletion"}),
+                    json!({"type": "non_fast_forward"}),
+                    json!({"type": "pull_request", "parameters": {
+                        "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
+                        "require_code_owner_review": false, "require_last_push_approval": false,
+                        "required_review_thread_resolution": false}}),
+                    merge_queue,
+                ];
+                if !required_checks.is_empty() {
+                    let checks: Vec<Value> = required_checks
+                        .iter()
+                        .map(|c| json!({"context": c}))
+                        .collect();
+                    rules.push(json!({"type": "required_status_checks", "parameters": {
+                        "strict_required_status_checks_policy": false,
+                        "required_status_checks": checks}}));
+                }
+                let ruleset = json!({"name": RULESET, "target": "branch", "enforcement": "active",
+                    "conditions": {"ref_name": {"include": [format!("refs/heads/{integration_branch}")], "exclude": []}},
+                    "rules": rules});
+                self.call(
+                    Method::POST,
+                    &format!("/repos/{repo}/rulesets"),
+                    Some(&ruleset),
+                )
+                .await?;
+            }
+            Some(id) => {
+                let path = format!("/repos/{repo}/rulesets/{id}");
+                let current = self.call(Method::GET, &path, None).await?;
+                let mut rules = current
+                    .get("rules")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if !rules
+                    .iter()
+                    .any(|r| str_at(r, "/type") == Some("merge_queue"))
+                {
+                    rules.push(merge_queue);
+                    self.call(Method::PUT, &path, Some(&json!({"rules": rules})))
+                        .await?;
+                }
+            }
+        }
+        let settings = json!({"delete_branch_on_merge": true, "allow_auto_merge": true});
+        self.call(Method::PATCH, &format!("/repos/{repo}"), Some(&settings))
+            .await?;
+
+        let (required, merge_queue) = self.branch_rules(repo, integration_branch).await?;
+        let read = self
+            .call(Method::GET, &format!("/repos/{repo}"), None)
+            .await?;
+        Ok(AppliedSettings {
+            ruleset: RULESET.into(),
+            required_checks: required,
+            auto_delete_branches: read
+                .get("delete_branch_on_merge")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            merge_queue,
+        })
+    }
+
+    async fn mint_token(&self, _repo: &RepoName, _permissions: &[String]) -> Result<MintedToken> {
+        Ok(MintedToken {
+            token: self.bearer()?.clone(),
+            permissions: vec!["dev".into()],
+            expires_at: None,
+        })
+    }
+
+    async fn revoke_token(&self, _fingerprint: &str) -> Result<RevokeOutcome> {
+        self.bearer()?;
+        Ok(RevokeOutcome::Skipped)
+    }
+
+    fn token(&self, fingerprint: &str) -> Option<Secret> {
+        self.bearer()
+            .ok()
+            .filter(|t| t.fingerprint() == fingerprint)
+            .cloned()
+    }
+}
