@@ -163,6 +163,13 @@ impl Daemon {
                 }
             })
             .collect();
+        // The spool is read after the ledger: an attempt ends in the spool
+        // first, so one that ends meanwhile is `running`, `finished` or
+        // both, and never missing from the Register (J106).
+        let (spool, finished) = {
+            let spool = self.ctx.outbox.spool();
+            (spool.cursors(), spool.finished())
+        };
         Ok(RegisterRequest {
             host_id: cfg.host_id.clone(),
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -182,9 +189,9 @@ impl Daemon {
                 .map(|r| r.info().clone())
                 .collect(),
             running,
-            spool: self.ctx.outbox.spool().cursors(),
+            spool,
             last_cmd_seq_applied: self.last_cmd_seq.load(Ordering::SeqCst),
-            finished: Vec::new(),
+            finished,
         })
     }
 

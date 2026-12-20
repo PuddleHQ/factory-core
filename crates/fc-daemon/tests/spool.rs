@@ -3,7 +3,9 @@
 
 use fc_daemon::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
 use fc_daemon::spool::Spool;
-use fc_proto::hostlink::v1::{Accept, CmdAck, SpoolCursor, daemon_msg::Body};
+use fc_proto::hostlink::v1::{
+    Accept, CmdAck, Death, FinishedAttempt, Result as RunResult, SpoolCursor, daemon_msg::Body,
+};
 
 fn accept(n: u32) -> Body {
     Body::Accept(Accept {
@@ -95,6 +97,47 @@ fn a_restart_replays_the_old_series_first_under_its_own_boot_id() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     // A sender that already sent boot-b seq 1 has nothing left.
     assert_eq!(pending(&s, &|b| if b == "boot-b" { 1 } else { 0 }), vec![]);
+}
+
+#[test]
+fn the_unacked_results_and_deaths_are_the_finished_attempts_of_every_series() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut s = Spool::open(dir.path(), "boot-a").unwrap();
+        s.append(accept(1)).unwrap();
+        s.append(Body::Result(RunResult {
+            job_id: "J-1".into(),
+            attempt: 1,
+            ..RunResult::default()
+        }))
+        .unwrap();
+    }
+    let mut s = Spool::open(dir.path(), "boot-b").unwrap();
+    s.append(Body::Death(Death {
+        job_id: "J-2".into(),
+        attempt: 3,
+        ..Death::default()
+    }))
+    .unwrap();
+    let finished = |job_id: &str, attempt, boot_id: &str, seq| FinishedAttempt {
+        job_id: job_id.into(),
+        attempt,
+        boot_id: boot_id.into(),
+        seq,
+    };
+
+    let unacked = s.finished();
+    s.ack("boot-a", 2).unwrap();
+    let after_the_ack = s.finished();
+
+    assert_eq!(
+        unacked,
+        vec![
+            finished("J-1", 1, "boot-a", 2),
+            finished("J-2", 3, "boot-b", 1)
+        ]
+    );
+    assert_eq!(after_the_ack, vec![finished("J-2", 3, "boot-b", 1)]);
 }
 
 #[test]

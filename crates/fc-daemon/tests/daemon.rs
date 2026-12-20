@@ -4,12 +4,13 @@
 mod common;
 
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
 use fc_proto::hostlink::v1::{
-    Ack, Cause, Cleanup, Disposition, KeptPath, Kill, RunningAttempt, core_msg, daemon_msg::Body,
-    disposition::Action, runtime_event::Kind,
+    Ack, Cause, Cleanup, Disposition, FinishedAttempt, KeptPath, Kill, RunningAttempt, core_msg,
+    daemon_msg::Body, disposition::Action, runtime_event::Kind,
 };
 use serde_json::{Value, json};
 
@@ -359,4 +360,100 @@ async fn a_run_without_structured_output_is_resumed_once() {
         .map(|l| l.split(' ').nth(1).unwrap().to_owned())
         .collect();
     assert_eq!(kinds, ["steps", "resume_steps"]);
+}
+
+/// Polls `done` every 100 ms for up to 10 s.
+async fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    done()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_ends_while_the_core_is_unreachable_is_reported_finished_and_replays_its_result()
+{
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    let (reg1, _) = core.register().await;
+    let boot = reg1.boot_id.as_str();
+    let mut link = core.reply(register_reply(1)).await;
+    let script = json!({"spawn_log": host.dir.path().join("spawns.log"), "steps": [
+        init("sess-5"),
+        assistant("msg-1", "Bash", "tu-1"),
+        {"sleep_ms": 1500},
+        result(json!({"outcome": "finish"})),
+    ]});
+    link.send(1, host.assign("J-5", "T-5", script)).await;
+    let before = link
+        .until(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::ToolUse(_)))))
+        .await;
+
+    // The stream drops mid-run, and no Register succeeds until the run has
+    // ended: its record says so once the Result is in the spool.
+    core.down.store(true, Ordering::SeqCst);
+    drop(link);
+    let record = host.dir.path().join("state/attempts/J-5.a1.json");
+    let ended = || {
+        std::fs::read(&record)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|rec| rec["phase"]["phase"] == "ended")
+    };
+    assert!(
+        eventually(ended).await,
+        "the run ends while the core is down"
+    );
+    core.down.store(false, Ordering::SeqCst);
+
+    let (reg2, _) = core.register().await;
+    assert_eq!(reg2.boot_id, boot);
+    assert_eq!(reg2.running, vec![]);
+    assert_eq!(
+        reg2.finished,
+        vec![FinishedAttempt {
+            job_id: "J-5".into(),
+            attempt: 1,
+            boot_id: boot.into(),
+            seq: 7,
+        }]
+    );
+
+    // Nothing was acked, so the whole series is replayed. The Result comes
+    // at the seq the Register named, and nothing runs twice.
+    let mut link = core.reply(register_reply(2)).await;
+    let replayed = link.until(is_terminal).await;
+    assert_eq!(replayed[..6], before[..]);
+    assert_eq!(shapes(&replayed[6..]), ["result J-5"]);
+    assert_eq!((replayed[6].boot_id.as_str(), replayed[6].seq), (boot, 7));
+    assert_eq!(host.spawns().len(), 1);
+
+    // Once the Result is acked, the next Register no longer names the attempt.
+    link.send(
+        0,
+        core_msg::Body::Ack(Ack {
+            boot_id: boot.into(),
+            seq: 7,
+        }),
+    )
+    .await;
+    let spool = host.dir.path().join("state/spool");
+    let spool_is_empty = || {
+        std::fs::read_dir(&spool).unwrap().all(|f| {
+            std::fs::read_to_string(f.unwrap().path())
+                .unwrap()
+                .is_empty()
+        })
+    };
+    assert!(
+        eventually(spool_is_empty).await,
+        "the ack empties the spool"
+    );
+    drop(link);
+    let (reg3, _) = core.register().await;
+    assert_eq!((reg3.running, reg3.finished), (vec![], vec![]));
 }

@@ -8,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fc_proto::hostlink::v1::{DaemonMsg, SpoolCursor, daemon_msg::Body};
+use fc_proto::hostlink::v1::{DaemonMsg, FinishedAttempt, SpoolCursor, daemon_msg::Body};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
@@ -185,6 +185,29 @@ impl Spool {
             .map(|l| SpoolCursor {
                 boot_id: l.boot_id.clone(),
                 last_seq: l.last_seq,
+            })
+            .collect()
+    }
+
+    /// Every unacked `Result` and `Death`, oldest series first
+    /// (`RegisterRequest.finished`, J106): the attempt has ended, and the core
+    /// has not yet committed how.
+    pub fn finished(&self) -> Vec<FinishedAttempt> {
+        self.logs
+            .iter()
+            .flat_map(|l| &l.pending)
+            .filter_map(|m| {
+                let (job_id, attempt) = match m.body.as_ref()? {
+                    Body::Result(r) => (&r.job_id, r.attempt),
+                    Body::Death(d) => (&d.job_id, d.attempt),
+                    _ => return None,
+                };
+                Some(FinishedAttempt {
+                    job_id: job_id.clone(),
+                    attempt,
+                    boot_id: m.boot_id.clone(),
+                    seq: m.seq,
+                })
             })
             .collect()
     }

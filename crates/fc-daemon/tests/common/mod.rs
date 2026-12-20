@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fc_proto::hostlink::v1::{
@@ -32,6 +34,7 @@ pub struct Stub {
     pub registers: mpsc::UnboundedSender<(RegisterRequest, String)>,
     pub replies: Mutex<mpsc::UnboundedReceiver<RegisterReply>>,
     pub links: mpsc::UnboundedSender<Link>,
+    pub down: Arc<AtomicBool>,
 }
 
 #[tonic::codegen::async_trait]
@@ -40,6 +43,9 @@ impl HostLink for Stub {
         &self,
         req: Request<RegisterRequest>,
     ) -> Result<Response<RegisterReply>, Status> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the core is down"));
+        }
         let auth = req
             .metadata()
             .get("authorization")
@@ -87,6 +93,8 @@ pub struct Core {
     pub registers: mpsc::UnboundedReceiver<(RegisterRequest, String)>,
     pub replies: mpsc::UnboundedSender<RegisterReply>,
     pub links: mpsc::UnboundedReceiver<Link>,
+    /// While set, every `Register` fails `unavailable`.
+    pub down: Arc<AtomicBool>,
     pub port: u16,
     pub ca_pem: String,
 }
@@ -98,10 +106,12 @@ impl Core {
         let (reg_tx, registers) = mpsc::unbounded_channel();
         let (replies, reply_rx) = mpsc::unbounded_channel();
         let (link_tx, links) = mpsc::unbounded_channel();
+        let down = Arc::new(AtomicBool::new(false));
         let stub = Stub {
             registers: reg_tx,
             replies: Mutex::new(reply_rx),
             links: link_tx,
+            down: down.clone(),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -115,6 +125,7 @@ impl Core {
             registers,
             replies,
             links,
+            down,
             port,
             ca_pem: cert_pem,
         }
