@@ -28,4 +28,9 @@ exclude_globs = [
 ]
 
 exclude_re = [
+    # `now() < *until` against `now() <= *until` in the rate-limit wait:
+    # they differ only in the one millisecond when the real clock equals the
+    # backoff deadline, and the client reads the system clock, which no test
+    # controls.
+    "replace < with <= in HttpGitHub::call",
 ]
