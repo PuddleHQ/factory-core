@@ -306,3 +306,14 @@ fn a_kill_reason_maps_to_its_cause() {
         ]
     );
 }
+
+#[test]
+fn a_reset_time_in_epoch_seconds_becomes_that_wire_timestamp() {
+    assert_eq!(
+        epoch_ts(1_797_790_800),
+        prost_types::Timestamp {
+            seconds: 1_797_790_800,
+            nanos: 0,
+        }
+    );
+}
