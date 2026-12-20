@@ -30,6 +30,8 @@ pub enum StoreError {
     OutOfStep { log_seq: u64, state_seq: u64 },
     #[error("{0} is a decision: only an input is submitted, and decisions follow from it")]
     NotAnInput(&'static str),
+    #[error("a number does not fit between a column and the domain: {0}")]
+    OutOfRange(#[from] std::num::TryFromIntError),
 }
 
 /// An event to record: everything but its sequence number and time, which
@@ -53,6 +55,7 @@ impl NewEvent {
         }
     }
 
+    #[must_use]
     pub fn with_key(mut self, key: impl Into<String>) -> Self {
         self.idem_key = Some(key.into());
         self
@@ -86,10 +89,10 @@ fn projection_name() -> String {
 }
 
 fn decode(row: &Row) -> Result<Event, StoreError> {
-    let seq = row.get::<_, i64>(0) as u64;
+    let seq = u64::try_from(row.get::<_, i64>(0))?;
     let envelope = Envelope {
         event_type: row.get(1),
-        version: row.get::<_, i32>(2) as u32,
+        version: u32::try_from(row.get::<_, i32>(2))?,
         payload: nul::unescape_json(row.get(3)),
     };
     let actor = nul::unescape(row.get(4)).into_owned();
@@ -154,7 +157,7 @@ pub async fn append(
     let log_seq = tx
         .query_one("select coalesce(max(seq), 0) from events", &[])
         .await?;
-    let log_seq = log_seq.get::<_, i64>(0) as u64;
+    let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
     let appended = 1 + decisions.len() as u64;
     if after.last_seq != log_seq + appended {
         let state_seq = after.last_seq.saturating_sub(appended);
@@ -168,7 +171,7 @@ pub async fn append(
                      timestamptz 'epoch' + $7::bigint * interval '1 millisecond')",
         )
         .await?;
-    let mut events = Vec::with_capacity(appended as usize);
+    let mut events = Vec::with_capacity(1 + decisions.len());
     for (offset, body) in std::iter::once(&input.body).chain(decisions).enumerate() {
         // The input keeps its author and key; the decisions are the core's.
         let (actor, idem_key) = match offset {
@@ -186,9 +189,9 @@ pub async fn append(
         tx.execute(
             &insert,
             &[
-                &(event.seq as i64),
+                &i64::try_from(event.seq)?,
                 &envelope.event_type,
-                &(envelope.version as i32),
+                &i32::try_from(envelope.version)?,
                 &nul::escape_json(envelope.payload),
                 &nul::escape(&event.actor.to_string()),
                 &event.idem_key.as_deref().map(nul::escape),
@@ -204,7 +207,7 @@ pub async fn append(
          on conflict (name) do update set seq = excluded.seq, data = excluded.data",
         &[
             &projection_name(),
-            &(after.last_seq as i64),
+            &i64::try_from(after.last_seq)?,
             &nul::escape_json(serde_json::to_value(after)?),
         ],
     )
@@ -256,7 +259,7 @@ impl Store {
                 &[&prefix],
             )
             .await?;
-        Ok(row.get::<_, i64>(0) as u64)
+        Ok(u64::try_from(row.get::<_, i64>(0))?)
     }
 
     /// Connects without TLS: for a local or embedded server.
@@ -296,7 +299,7 @@ impl Store {
             .await?;
         Ok(row.and_then(|row| {
             let state = serde_json::from_value(nul::unescape_json(row.get(1))).ok()?;
-            Some((row.get::<_, i64>(0) as u64, state))
+            Some((u64::try_from(row.get::<_, i64>(0)).ok()?, state))
         }))
     }
 
@@ -312,7 +315,7 @@ impl Store {
             .client
             .query_one("select coalesce(max(seq), 0) from events", &[])
             .await?;
-        let log_seq = log_seq.get::<_, i64>(0) as u64;
+        let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
         match self.load_projection().await? {
             Some((seq, state)) if seq == log_seq => Ok(state),
             _ => self.rebuild().await,

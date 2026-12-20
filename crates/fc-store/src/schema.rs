@@ -51,7 +51,7 @@ pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
         )
         .await?;
     for (index, migration) in MIGRATIONS.iter().enumerate() {
-        let version = index as i32 + 1;
+        let version = i32::try_from(index + 1)?;
         let tx = client.transaction().await?;
         tx.execute("select pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
             .await?;
