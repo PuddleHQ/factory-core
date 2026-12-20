@@ -12,6 +12,7 @@
 use fc_store::Store;
 use postgresql_embedded::{PostgreSQL, Settings, Status};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,10 @@ const USAGE: &str = "usage: fc-dev postgres start --dir <dir> --port <port> [--d
        fc-dev replay-check --url-file <file>";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+    args.windows(2).find_map(|pair| match pair {
+        [flag, value] if flag == name => Some(value.clone()),
+        _ => None,
+    })
 }
 
 fn required(args: &[String], name: &str) -> Result<String, Error> {
@@ -44,7 +48,11 @@ fn password(dir: &Path) -> Result<String, Error> {
     }
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let made: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let made = bytes.iter().fold(String::new(), |mut out, b| {
+        // Writing to a String cannot fail.
+        write!(out, "{b:02x}").ok();
+        out
+    });
     write_private(&path, &made)?;
     Ok(made)
 }
@@ -66,6 +74,7 @@ fn server(dir: &Path, port: u16) -> Result<PostgreSQL, Error> {
     }))
 }
 
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
 async fn start(dir: PathBuf, port: u16, database: String) -> Result<(), Error> {
     let mut postgres = server(&dir, port)?;
     postgres.setup().await?;
@@ -80,11 +89,15 @@ async fn start(dir: PathBuf, port: u16, database: String) -> Result<(), Error> {
         "postgres runs on 127.0.0.1:{port}; the URL of database {database} is in {}",
         dir.join("url").display()
     );
-    // Dropping the handle would stop the server; `postgres stop` does that.
+    #[expect(
+        clippy::mem_forget,
+        reason = "dropping the handle would stop the server; `postgres stop` does that"
+    )]
     std::mem::forget(postgres);
     Ok(())
 }
 
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
 async fn stop(dir: PathBuf) -> Result<(), Error> {
     let postgres = server(&dir, 0)?;
     if postgres.status() == Status::Started {
@@ -94,6 +107,7 @@ async fn stop(dir: PathBuf) -> Result<(), Error> {
     Ok(())
 }
 
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
 async fn replay_check(url_file: PathBuf) -> Result<(), Error> {
     let url = std::fs::read_to_string(&url_file)?;
     let store = Store::connect(url.trim()).await?;
@@ -125,6 +139,7 @@ async fn run(args: &[String]) -> Result<(), Error> {
     }
 }
 
+#[expect(clippy::print_stderr, reason = "a CLI reports its failure on stderr")]
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
