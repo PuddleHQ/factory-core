@@ -10,7 +10,7 @@ use fc_domain::*;
 use serde_json::json;
 
 const J: AttemptRef = AttemptRef {
-    job_id: JobId(14),
+    job_id: JobId(13),
     attempt: 1,
 };
 
@@ -55,7 +55,7 @@ fn an_accept_from_a_host_the_attempt_was_not_placed_on_is_answered_with_kill() {
 fn a_started_for_an_attempt_that_is_not_current_is_answered_with_kill() {
     let mut sim = assigned();
     let stale = AttemptRef {
-        job_id: JobId(14),
+        job_id: JobId(13),
         attempt: 7,
     };
 
@@ -109,7 +109,7 @@ fn a_reject_is_not_a_death_and_the_job_is_placed_again_on_the_next_tick() {
                 Subject::Host {
                     host_id: "h1".into()
                 },
-                "J-14/1: disk-full"
+                "J-13/1: disk-full"
             ),
             changed(
                 1,
@@ -122,9 +122,9 @@ fn a_reject_is_not_a_death_and_the_job_is_placed_again_on_the_next_tick() {
     assert_eq!(same_tick, vec![]);
     assert_eq!(
         next_tick,
-        redispatch(at(14, 2), 1, wait, AttemptReason::Rejected)
+        redispatch(at(13, 2), 1, wait, AttemptReason::Rejected)
     );
-    assert_eq!(sim.state.jobs[&JobId(14)].counted_deaths, 0);
+    assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 0);
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_runtime_unavailable_reject_keeps_the_host_out_until_a_heartbeat_reports_the
     assert_eq!(next_tick, vec![]);
     assert_eq!(
         after_heartbeat[0],
-        attempt_created(at(14, 2), "h1", AttemptReason::Rejected)
+        attempt_created(at(13, 2), "h1", AttemptReason::Rejected)
     );
 }
 
@@ -156,7 +156,7 @@ fn a_finish_with_an_attested_branch_requests_the_pr_and_the_task_keeps_running()
                 outcome: WorkerOutcome::Finish
             }),
             released(at, ReleaseCause::Ended),
-            job_finished(14, JobOutcome::Succeeded),
+            job_finished(13, JobOutcome::Succeeded),
             EventBody::PrOpenRequested(PrOpenRequested {
                 task_id: TaskId(1),
                 at,
@@ -203,13 +203,13 @@ fn a_finish_whose_head_the_daemon_did_not_attest_is_refused_and_counts() {
         revoke_ordered(at),
     ];
     expected.extend(redispatch(
-        common::at(14, 2),
+        common::at(13, 2),
         1,
         queued(None),
         AttemptReason::Relaunch,
     ));
     assert_eq!(decisions, expected);
-    assert_eq!(sim.state.jobs[&JobId(14)].counted_deaths, 1);
+    assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 1);
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_finish_with_no_branch_closes_the_task_and_requests_cleanup() {
                 outcome: WorkerOutcome::Finish
             }),
             released(at, ReleaseCause::Ended),
-            job_finished(14, JobOutcome::Succeeded),
+            job_finished(13, JobOutcome::Succeeded),
             changed(
                 1,
                 TaskState::Running,
@@ -271,7 +271,7 @@ fn a_finish_with_no_branch_closes_the_task_and_requests_cleanup() {
             EventBody::CleanupRequested(CleanupRequested {
                 task_id: TaskId(1),
                 host_id: "h1".into(),
-                paths: vec!["/work/J-14/a1".into()],
+                paths: vec!["/work/J-13/a1".into()],
             }),
             revoke_ordered(at),
         ]
@@ -313,13 +313,13 @@ fn a_checkpoint_is_a_planned_death_that_relaunches_without_counting() {
         revoke_ordered(at),
     ];
     expected.extend(redispatch(
-        common::at(14, 2),
+        common::at(13, 2),
         1,
         queued(None),
         AttemptReason::Checkpoint,
     ));
     assert_eq!(decisions, expected);
-    assert_eq!(sim.state.jobs[&JobId(14)].counted_deaths, 0);
+    assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 0);
 }
 
 #[test]
@@ -512,7 +512,7 @@ fn a_brief_update_from_the_current_attempt_is_folded_into_the_brief() {
     assert_eq!(brief.next_step, "cargo test");
     assert_eq!(brief.done, vec!["wrote the parser".to_owned()]);
     assert_eq!(brief.updated_at, Some(T0 + Span::secs(5)));
-    assert_eq!(brief.worktree.as_deref(), Some("/work/J-14/a1"));
+    assert_eq!(brief.worktree.as_deref(), Some("/work/J-13/a1"));
 }
 
 #[test]
@@ -562,7 +562,7 @@ fn a_brief_update_for_another_tasks_brief_is_refused() {
             at,
             brief_key: "T-2".into(),
             request_id: "req-1".into(),
-            errors: vec!["J-14/1 may not write brief T-2".into()],
+            errors: vec!["J-13/1 may not write brief T-2".into()],
         })]
     );
 }

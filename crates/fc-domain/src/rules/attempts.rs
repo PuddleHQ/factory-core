@@ -437,26 +437,26 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
 
 /// §7.5: a run that stopped producing events is killed. The idle clock does
 /// not run while a tool call is open; the wall cap always does.
+///
+/// Like host silence, the idle clock counts only the core's uptime since its
+/// current boot, and a kill needs a host session of this boot to travel on.
+/// Otherwise a core restart longer than RUN_IDLE_MIN would order a hung kill
+/// for every running attempt before its daemon has re-registered.
 pub(crate) fn hung(state: &State) -> Batch {
     for (job, attempt) in state.live_attempts() {
-        let Some(run) = attempt
-            .run
-            .as_ref()
-            .filter(|_| attempt.state == AttemptState::Running)
-        else {
+        let Some(idle_since) = state.idle_since(attempt) else {
             continue;
         };
+        let Some(run) = &attempt.run else { continue };
         let ending = attempt.kill_ordered.is_some()
             || attempt.death_report.is_some()
             || attempt.result.is_some();
-        let host_online = state
-            .hosts
-            .get(&attempt.host_id)
-            .is_some_and(|h| h.state == HostState::Online);
-        if ending || !host_online {
+        let reachable = state.hosts.get(&attempt.host_id).is_some_and(|host| {
+            host.state == HostState::Online && host.session_boot == state.boot_count
+        });
+        if ending || !reachable {
             continue;
         }
-        let idle_since = attempt.last_activity.unwrap_or(run.started_at);
         let reason = if state.now - run.started_at >= knobs::WALL_CAP_WORKER {
             KillReason::HungWall
         } else if attempt.open_tool_calls.is_empty() && state.now - idle_since >= knobs::RUN_IDLE {

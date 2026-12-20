@@ -183,7 +183,7 @@ impl Pool {
         }
         match &self.last_sample {
             Some(sample) if over(sample.five_h) || over(sample.seven_d) => PoolState::Stop,
-            Some(sample) if now - sample.sampled_at > knobs::USAGE_FRESH => PoolState::Stale,
+            Some(sample) if now - sample.sampled_at >= knobs::USAGE_FRESH => PoolState::Stale,
             Some(sample) if sample.five_h.used >= knobs::USAGE_JUDGE => PoolState::Judge,
             Some(_) => PoolState::Ok,
             None => PoolState::Stale,
@@ -535,6 +535,18 @@ impl State {
             Some(since) => self.now - since,
             None => Span(0),
         }
+    }
+
+    /// Where a running attempt's idle clock runs from: its last runtime
+    /// event, or the core's current boot when that is later. `None` when the
+    /// attempt is not running.
+    pub fn idle_since(&self, attempt: &Attempt) -> Option<Timestamp> {
+        let run = attempt
+            .run
+            .as_ref()
+            .filter(|_| attempt.state == AttemptState::Running)?;
+        let last = attempt.last_activity.unwrap_or(run.started_at);
+        Some(self.boot.as_ref().map_or(last, |boot| boot.at.max(last)))
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`

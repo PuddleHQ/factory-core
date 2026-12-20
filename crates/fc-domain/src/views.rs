@@ -165,16 +165,12 @@ impl State {
             if let Some(report) = &attempt.death_report {
                 due.push(report.at + knobs::USAGE_FRESH);
             }
-            let Some(run) = attempt
-                .run
-                .as_ref()
-                .filter(|_| attempt.state == AttemptState::Running)
-            else {
+            let (Some(run), Some(idle_since)) = (&attempt.run, self.idle_since(attempt)) else {
                 continue;
             };
             due.push(run.started_at + knobs::WALL_CAP_WORKER);
             if attempt.open_tool_calls.is_empty() {
-                due.push(attempt.last_activity.unwrap_or(run.started_at) + knobs::RUN_IDLE);
+                due.push(idle_since + knobs::RUN_IDLE);
             }
         }
         for pool in self.pools.values() {

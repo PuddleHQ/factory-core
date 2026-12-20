@@ -91,6 +91,11 @@ pub(crate) fn precheck(
     task: &Task,
     repo: &Repo,
 ) -> Result<(), (PrecheckRule, String)> {
+    // Ownership before the fence: for a row that is not running, "not ours to
+    // land" is the binding fact, whatever its last attempt attested.
+    if task.state != TaskState::Running || !task.prs.contains(&record.pr) {
+        return Err((PrecheckRule::P4, format!("{} is not running", task.task_id)));
+    }
     let attested = state
         .current_attempt(task)
         .and_then(|(_, attempt)| attempt.reported_head_sha.as_deref());
@@ -111,9 +116,6 @@ pub(crate) fn precheck(
             repo.integration_branch
         );
         return Err((PrecheckRule::P2, fact));
-    }
-    if task.state != TaskState::Running || !task.prs.contains(&record.pr) {
-        return Err((PrecheckRule::P4, format!("{} is not running", task.task_id)));
     }
     if seen.is_some_and(|s| s.draft) {
         return Err((PrecheckRule::P6, "the PR is a draft".into()));

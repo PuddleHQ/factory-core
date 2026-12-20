@@ -18,20 +18,20 @@ fn a_queued_task_is_dispatched_in_one_transaction() {
     assert_eq!(
         decisions,
         vec![
-            job_created(14, 1),
-            attempt_created(at(14, 1), "h1", AttemptReason::First),
-            charged(at(14, 1), 1, "h1"),
+            job_created(13, 1),
+            attempt_created(at(13, 1), "h1", AttemptReason::First),
+            charged(at(13, 1), 1, "h1"),
             changed(
                 1,
                 queued(None),
                 TaskState::Running,
                 TransitionCause::Dispatch
             ),
-            assign_pending(at(14, 1), "h1"),
-            mint_ordered(at(14, 1)),
+            assign_pending(at(13, 1), "h1"),
+            mint_ordered(at(13, 1)),
         ]
     );
-    assert_eq!(sim.state.tasks[&TaskId(1)].current_job, Some(JobId(14)));
+    assert_eq!(sim.state.tasks[&TaskId(1)].current_job, Some(JobId(13)));
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn a_job_token_for_a_workflow_footprint_asks_for_the_workflows_permission() {
     assert_eq!(
         decisions.last(),
         Some(&EventBody::TokenMintOrdered(TokenMintOrdered {
-            at: at(14, 1),
+            at: at(13, 1),
             repo: REPO.into(),
             permissions: vec!["contents:write".into(), "workflows".into()],
         }))
@@ -103,6 +103,24 @@ fn the_queue_orders_by_priority_then_creation() {
 }
 
 #[test]
+fn rows_of_one_priority_launch_in_creation_order() {
+    let mut sim = Sim::ready();
+    one_slot(&mut sim);
+    let first = sim.start_task(1);
+    sim.input(add_task(2, Priority::P1));
+    sim.input(add_task(3, Priority::P1));
+
+    sim.input(result(
+        first,
+        worker_payload(json!({"outcome": "finish"})),
+        None,
+    ));
+
+    assert_eq!(sim.task_state(2), TaskState::Running);
+    assert_eq!(sim.task_state(3), queued(None));
+}
+
+#[test]
 fn a_row_that_cannot_be_placed_does_not_block_the_row_behind_it() {
     let mut sim = Sim::ready();
     let mut windows = task(1, Priority::P0);
@@ -120,7 +138,7 @@ fn a_row_that_cannot_be_placed_does_not_block_the_row_behind_it() {
             "no registered host has the tags and the capacity"
         )]
     );
-    assert_eq!(decisions[0], job_created(17, 2));
+    assert_eq!(decisions[0], job_created(16, 2));
     assert_eq!(sim.task_state(1), queued(None));
 }
 
@@ -155,7 +173,7 @@ fn a_tie_in_free_cores_goes_to_the_lower_host_id() {
 #[test]
 fn a_reservation_must_fit_under_the_load_ceiling() {
     let mut sim = Sim::new();
-    sim.input(boot(config(None)));
+    sim.boot(config(None));
     sim.input(enrol_repo());
     let mut desktop = enrol_host("h1");
     if let EventBody::HostEnrolled(host) = &mut desktop {
@@ -221,13 +239,13 @@ fn a_hard_stop_blocks_launches_until_it_ends() {
     let resumed = sim.advance(Span::secs(20)).tick();
 
     assert_eq!(stopped, vec![]);
-    assert_eq!(resumed[0], job_created(17, 1));
+    assert_eq!(resumed[0], job_created(16, 1));
 }
 
 #[test]
 fn a_host_from_before_a_core_restart_is_not_placed_on_until_it_registers() {
     let mut sim = Sim::ready();
-    sim.input(boot(config(None)));
+    sim.boot(config(None));
 
     let before = sim.input(add_task(1, Priority::P2));
     let after = sim.input(register("h1", 16, &[]));
@@ -241,5 +259,5 @@ fn a_host_from_before_a_core_restart_is_not_placed_on_until_it_registers() {
             dispositions: vec![],
         })
     );
-    assert_eq!(after[1], job_created(19, 1));
+    assert_eq!(after[1], job_created(17, 1));
 }

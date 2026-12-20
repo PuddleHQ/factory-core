@@ -1,0 +1,153 @@
+//! §1.14 and flow 5 §1.6: the usage pool from probe and job-stream samples.
+
+mod common;
+use common::*;
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::*;
+
+fn pool() -> PoolId {
+    POOL.into()
+}
+
+fn pool_state(sim: &Sim) -> PoolState {
+    sim.state.pools[&pool()].state(sim.state.now)
+}
+
+fn stale_alert(detail: &str) -> EventBody {
+    alert(
+        AlertKind::UsageStale,
+        Subject::Pool { pool: pool() },
+        detail,
+    )
+}
+
+#[test]
+fn a_pool_with_no_sample_is_stale_and_the_user_is_alerted() {
+    let mut sim = Sim::new();
+
+    let decisions = sim.boot(config(Some(POOL)));
+
+    assert_eq!(decisions, vec![stale_alert("no sample")]);
+    assert_eq!(pool_state(&sim), PoolState::Stale);
+}
+
+#[test]
+fn a_stale_pool_launches_nothing_p0_included_until_a_fresh_sample() {
+    let mut sim = Sim::ready_on_subscription();
+
+    let stale = sim.input(add_task(1, Priority::P0));
+    let fresh = sim.input(sample(10, 10, T0));
+
+    assert_eq!(stale, vec![]);
+    assert_eq!(fresh[0], job_created(16, 1));
+    assert_eq!(fresh.len(), 6);
+    assert_eq!(pool_state(&sim), PoolState::Ok);
+}
+
+#[test]
+fn a_sample_older_than_the_freshness_window_makes_the_pool_stale() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+
+    let early = sim.wait(Span::secs(1_180));
+    let at_the_window = sim.wait(Span::secs(20));
+    let placed = sim.input(add_task(1, Priority::P0));
+
+    assert_eq!(early, vec![]);
+    assert_eq!(
+        at_the_window,
+        vec![stale_alert("last sample at 1797000000000")]
+    );
+    assert_eq!(placed, vec![]);
+}
+
+#[test]
+fn running_jobs_continue_while_the_pool_is_stale() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+    let at = sim.start_task(1);
+    sim.wait(Span::mins(19));
+    sim.input(turn(at, 1));
+
+    let decisions = sim.wait(Span::mins(2));
+
+    assert_eq!(decisions, vec![stale_alert("last sample at 1797000000000")]);
+    assert_eq!(sim.attempt_state(at), state::AttemptState::Running);
+}
+
+#[test]
+fn a_job_stream_sample_renews_the_pools_freshness_like_a_probe_sample() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+    let at = sim.start_task(1);
+    sim.wait(Span::mins(19));
+    let mut from_the_run = sample(12, 10, sim.clock);
+    if let EventBody::UsageSampled(sampled) = &mut from_the_run {
+        sampled.source = SampleSource::JobStream { at };
+    }
+
+    sim.input(from_the_run);
+    sim.input(turn(at, 1));
+    let decisions = sim.wait(Span::mins(2));
+
+    assert_eq!(decisions, vec![]);
+    assert_eq!(pool_state(&sim), PoolState::Ok);
+}
+
+#[test]
+fn a_window_at_the_stop_line_stops_launches_on_the_pool() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 90, T0));
+
+    let decisions = sim.input(add_task(1, Priority::P0));
+
+    assert_eq!(decisions, vec![]);
+    assert_eq!(pool_state(&sim), PoolState::Stop);
+}
+
+#[test]
+fn the_judge_level_still_admits_standard_work() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(70, 10, T0));
+
+    let decisions = sim.input(add_task(1, Priority::P2));
+
+    assert_eq!(decisions[0], job_created(16, 1));
+    assert_eq!(pool_state(&sim), PoolState::Judge);
+}
+
+#[test]
+fn a_limit_error_outranks_a_fresh_sample_under_the_line() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+    let at = sim.start_task(1);
+    sim.input(limit_error(at, T0 + Span::hours(2)));
+
+    sim.input(sample(11, 10, T0));
+
+    assert_eq!(pool_state(&sim), PoolState::Stop);
+}
+
+#[test]
+fn a_probe_report_is_recorded_for_the_ui_and_changes_no_verdict() {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, T0));
+
+    let decisions = sim.input(EventBody::UsageProbeDown(UsageProbeDown {
+        host_id: "h1".into(),
+        pool: pool(),
+        reason: ProbeDownReason::NoRefresh,
+        detail: "two prompts with no refresh".into(),
+    }));
+
+    assert_eq!(decisions, vec![]);
+    assert_eq!(pool_state(&sim), PoolState::Ok);
+    assert_eq!(
+        sim.state.pools[&pool()].probe,
+        state::ProbeHealth::Down {
+            reason: ProbeDownReason::NoRefresh,
+            detail: "two prompts with no refresh".into(),
+        }
+    );
+}

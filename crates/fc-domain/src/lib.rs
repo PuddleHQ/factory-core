@@ -11,7 +11,8 @@
 //!
 //! - One pass per input: [`step`], then append the input and the decisions
 //!   it returned in one transaction.
-//! - A `tick.clock` is recorded before every other input, so `state.now` is
+//! - `core.booted` is the first event of a boot and carries the boot time.
+//!   A `tick.clock` is recorded before every other input, so `state.now` is
 //!   the time of the pass.
 //! - An operator command is checked with [`State::admit`] before it is
 //!   recorded.

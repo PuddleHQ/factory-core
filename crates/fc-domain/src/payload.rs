@@ -15,6 +15,9 @@ use serde_json::Value;
 pub struct CoreBooted {
     pub core_version: String,
     pub boot_id: String,
+    /// The core's clock at boot. `core.booted` is the first event of a boot,
+    /// so no `tick.clock` precedes it; host silence is counted from here.
+    pub at: Timestamp,
     pub config: CoreConfig,
 }
 

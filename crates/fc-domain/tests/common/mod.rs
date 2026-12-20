@@ -17,6 +17,8 @@ pub const HEAD2: &str = "2222222222222222222222222222222222222222";
 pub struct Sim {
     pub state: State,
     pub clock: Timestamp,
+    /// Every event of the run, as the store would hold it.
+    pub log: Vec<Event>,
 }
 
 impl Sim {
@@ -24,6 +26,7 @@ impl Sim {
         Sim {
             state: State::default(),
             clock: T0,
+            log: Vec::new(),
         }
     }
 
@@ -40,7 +43,7 @@ impl Sim {
 
     fn ready_with(config: CoreConfig) -> Sim {
         let mut sim = Sim::new();
-        sim.input(boot(config));
+        sim.boot(config);
         sim.input(enrol_repo());
         sim.input(settings_applied());
         sim.input(enrol_host("h1"));
@@ -48,7 +51,7 @@ impl Sim {
         sim
     }
 
-    /// `ready`, plus task T-1 dispatched as J-14 attempt 1, its token minted,
+    /// `ready`, plus task T-1 dispatched as J-13 attempt 1, its token minted,
     /// accepted and started on `h1`.
     pub fn running() -> (Sim, AttemptRef) {
         let mut sim = Sim::ready();
@@ -83,6 +86,37 @@ impl Sim {
         decisions
     }
 
+    /// Records `core.booted` at the clock. No tick precedes it.
+    pub fn boot(&mut self, config: CoreConfig) -> Vec<EventBody> {
+        self.pass(EventBody::CoreBooted(CoreBooted {
+            core_version: "0.1.0".into(),
+            boot_id: "core-boot".into(),
+            at: self.clock,
+            config,
+        }))
+    }
+
+    /// Lets `span` pass with every online host heartbeating, so that only
+    /// the rule under test reacts to the time. Returns every decision made.
+    pub fn wait(&mut self, span: Span) -> Vec<EventBody> {
+        let end = self.clock + span;
+        let mut decisions = Vec::new();
+        while self.clock < end {
+            self.clock = (self.clock + Span::secs(20)).min(end);
+            let online: Vec<HostId> = self
+                .state
+                .hosts
+                .values()
+                .filter(|host| host.state == HostState::Online)
+                .map(|host| host.host_id.clone())
+                .collect();
+            for host in online {
+                decisions.extend(self.input(heartbeat(&host.0)));
+            }
+        }
+        decisions
+    }
+
     /// The periodic tick.
     pub fn tick(&mut self) -> Vec<EventBody> {
         self.pass(tick(
@@ -93,12 +127,22 @@ impl Sim {
     }
 
     fn pass(&mut self, body: EventBody) -> Vec<EventBody> {
+        let first_seq = self.state.last_seq + 1;
         let decisions = step(&mut self.state, &body);
         assert_eq!(
             decide(&self.state),
             vec![],
             "decide reaches a fixpoint after {body:?}"
         );
+        let bodies = std::iter::once(&body).chain(&decisions);
+        self.log
+            .extend(bodies.zip(first_seq..).map(|(body, seq)| Event {
+                seq,
+                recorded_at: self.clock,
+                actor: Actor::Core,
+                idem_key: None,
+                body: body.clone(),
+            }));
         decisions
     }
 
@@ -147,14 +191,6 @@ pub fn config(pool: Option<&str>) -> CoreConfig {
     CoreConfig {
         tiers: [(Tier::Standard, vec![choice])].into(),
     }
-}
-
-pub fn boot(config: CoreConfig) -> EventBody {
-    EventBody::CoreBooted(CoreBooted {
-        core_version: "0.1.0".into(),
-        boot_id: "core-boot".into(),
-        config,
-    })
 }
 
 pub fn enrol_repo() -> EventBody {

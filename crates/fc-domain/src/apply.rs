@@ -25,6 +25,7 @@ impl State {
         self.last_seq = seq;
         match body {
             EventBody::CoreBooted(e) => {
+                self.now = self.now.max(e.at);
                 self.boot = Some(Boot {
                     core_version: e.core_version.clone(),
                     boot_id: e.boot_id.clone(),

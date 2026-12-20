@@ -42,8 +42,8 @@ pub fn decide(state: &State) -> Vec<EventBody> {
 /// the decisions. Returns the decisions, to append with the input in one
 /// transaction.
 ///
-/// The writer records a `tick.clock` before every other input, so `state.now`
-/// is the time of the pass.
+/// The writer records a `tick.clock` before every input but `core.booted`,
+/// so `state.now` is the time of the pass.
 pub fn step(state: &mut State, input: &EventBody) -> Vec<EventBody> {
     state.apply_next(input);
     settle(state)
