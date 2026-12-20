@@ -59,14 +59,20 @@ diff_base() {
     git merge-base "$base" HEAD
 }
 
-# Fails unless the tool on PATH is the version mise.toml pins.
+# Fails unless the tool on PATH is the version mise.toml pins: $1 is the
+# binary, $2 the end of its mise.toml key. A cargo-<sub> binary answers
+# --version only as `cargo <sub> --version`.
 require_tool() {
-    local bin=$1 want
+    local bin=$1 want got
     want=$(sed -n "s|^\"[^\"]*/${2}\" = \"\([^\"]*\)\"|\1|p" mise.toml)
     [ -n "$want" ] || die "mise.toml pins no $2"
     command -v "$bin" >/dev/null || die "$bin is not on PATH: run \`mise install\` in the repo"
-    "$bin" --version 2>&1 | grep -qF "$want" ||
-        die "$bin is not version $want (mise.toml): $("$bin" --version 2>&1 | head -1)"
+    case $bin in
+    cargo-*) got=$(cargo "${bin#cargo-}" --version 2>&1) || die "$bin --version failed: $got" ;;
+    gitleaks) got=$(gitleaks version 2>&1) || die "gitleaks version failed: $got" ;;
+    *) got=$("$bin" --version 2>&1) || die "$bin --version failed: $got" ;;
+    esac
+    grep -qE "(^|[ v])${want//./\\.}([ ]|$)" <<<"$got" || die "$bin is not version $want (mise.toml): $got"
 }
 
 gate_selftest() {
@@ -75,6 +81,11 @@ gate_selftest() {
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
     python3 -I scripts/coverage-totals.py --self-test
+    RESULTS='{"checks": {"result": "success"}, "mutants": {"result": "skipped"}}' \
+        python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed a skipped job"
+    RESULTS='{}' python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed no jobs"
+    RESULTS='{"checks": {"result": "success"}}' python3 -I .github/gates-verdict.py >/dev/null
+    echo "gates-verdict self-test: ok"
 }
 
 gate_fmt() {
