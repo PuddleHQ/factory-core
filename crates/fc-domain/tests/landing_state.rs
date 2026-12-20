@@ -80,6 +80,8 @@ fn green_needs_the_rulesets_checks_and_githubs_required_checks_to_pass() {
     let github_required_pending =
         with_checks(vec![named("ci", true, PASS), named("codeql", true, None)]);
     let ruleset_check_passing_unflagged = with_checks(vec![named("ci", false, PASS)]);
+    let ruleset_check_pending_beside_a_passing_one =
+        with_checks(vec![named("ci", false, None), named("lint", false, PASS)]);
 
     assert_eq!(
         state_after(&sim, github_required_pending),
@@ -88,6 +90,10 @@ fn green_needs_the_rulesets_checks_and_githubs_required_checks_to_pass() {
     assert_eq!(
         state_after(&sim, ruleset_check_passing_unflagged),
         LandingState::Green
+    );
+    assert_eq!(
+        state_after(&sim, ruleset_check_pending_beside_a_passing_one),
+        LandingState::Open
     );
 }
 
