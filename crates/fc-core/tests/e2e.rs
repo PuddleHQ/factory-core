@@ -7,8 +7,12 @@ mod common;
 
 use common::daemon::StubDaemon;
 use common::*;
+use fc_domain::brief::Claim;
 use fc_domain::model::TaskState;
+use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
 use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
+use fc_proto::hostlink::v1::ToolProfile;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -215,6 +219,100 @@ async fn one_task_goes_from_task_add_to_merged_done_and_cleaned_up() {
         "one attempt ran"
     );
     assert_converged(h, daemon, None, 1).await;
+}
+
+/// An instance of `schema` built from the schema alone: its required
+/// properties and empty arrays, or with `full` every property and one item
+/// in each array of objects.
+fn instance(schema: &Value, full: bool) -> Value {
+    if let Some(first) = schema.get("enum").and_then(|e| e.get(0)) {
+        return first.clone();
+    }
+    match schema.get("type").and_then(Value::as_str) {
+        Some("object") => {
+            let required: Vec<&str> = schema["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let properties = schema["properties"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            properties
+                .iter()
+                .filter(|(name, _)| full || required.contains(&name.as_str()))
+                .map(|(name, property)| (name.clone(), instance(property, full)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        }
+        Some("array") if full && schema["items"]["type"] == "object" => {
+            json!([instance(&schema["items"], full)])
+        }
+        Some("array") => json!([]),
+        Some("string") => json!(""),
+        other => panic!("the schema has a node of type {other:?} with no enum: {schema}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_is_assigned_the_tools_and_the_result_schema_of_flow_5() {
+    let (_h, daemon) = task_to_done(None).await;
+    let assign = daemon.last_assign();
+    let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
+    assert_eq!(
+        assign.tools,
+        Some(ToolProfile {
+            tools: list(&files_and_shell),
+            allow: list(&files_and_shell),
+            deny: list(&[
+                "WebFetch",
+                "WebSearch",
+                "Bash(git push --force*)",
+                "Bash(gh *)",
+                "Bash(curl *)",
+            ]),
+        })
+    );
+
+    let schema: Value = serde_json::from_str(&assign.result_schema_json).unwrap();
+    let smallest = instance(&schema, false);
+    assert_eq!(
+        smallest,
+        json!({
+            "schema": "worker/1",
+            "kind": "worker",
+            "payload": {"outcome": "finish"},
+            "brief_final": {"finished": "", "done": [], "verified": [], "decisions": [],
+                "dead_ends": [], "next_step": ""},
+        })
+    );
+    let parsed = parse_worker_result(&smallest).expect("the core accepts the smallest result");
+    assert_eq!(parsed.outcome, Outcome::Finish { branch: None });
+
+    let fullest = parse_worker_result(&instance(&schema, true))
+        .expect("the core accepts a result that fills every field");
+    assert_eq!(
+        fullest.outcome,
+        Outcome::Finish {
+            branch: Some(BranchClaim {
+                name: String::new(),
+                head_sha: String::new()
+            })
+        }
+    );
+    assert_eq!(fullest.follow_ups.len(), 1);
+    assert_eq!(
+        fullest.brief_final.verified,
+        [Claim {
+            claim: String::new(),
+            command: String::new()
+        }]
+    );
+    assert_eq!(fullest.brief_final.decisions.len(), 1);
+    assert_eq!(fullest.brief_final.dead_ends.len(), 1);
 }
 
 fn job_seq(events: &[fc_domain::Event]) -> u64 {

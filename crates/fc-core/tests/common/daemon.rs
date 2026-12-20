@@ -47,6 +47,7 @@ pub struct Shared {
     pub starts: BTreeMap<Key, u32>,
     /// `Assign` messages received per (job, attempt), resends included.
     pub assigns: BTreeMap<Key, u32>,
+    pub last_assign: Option<pb::Assign>,
     pub cleanups: Vec<String>,
     pub sessions: u32,
 }
@@ -93,6 +94,10 @@ impl StubDaemon {
 
     pub fn starts(&self) -> BTreeMap<Key, u32> {
         self.shared.lock().unwrap().starts.clone()
+    }
+
+    pub fn last_assign(&self) -> pb::Assign {
+        self.shared.lock().unwrap().last_assign.clone().unwrap()
     }
 
     pub fn cleanups(&self) -> Vec<String> {
@@ -275,6 +280,7 @@ fn handle(config: &Config, shared: &Arc<Mutex<Shared>>, msg: pb::CoreMsg) {
         Some(Cmd::Assign(assign)) => {
             let key = (assign.job_id.clone(), assign.attempt);
             *shared.assigns.entry(key.clone()).or_default() += 1;
+            shared.last_assign = Some(assign.clone());
             // A held (job, attempt) is never started again (F5-J3).
             if !shared.runs.contains_key(&key) {
                 let worktree = assign.worktree.clone().unwrap_or_default();

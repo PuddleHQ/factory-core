@@ -10,7 +10,7 @@ use fc_domain::*;
 use fc_proto::hostlink::v1 as pb;
 use pb::daemon_msg::Body;
 use pb::runtime_event::Kind as RuntimeKind;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Parsed<T> = Result<T, String>;
 
@@ -435,19 +435,130 @@ pub fn wire_name<T: serde::Serialize>(value: T) -> String {
     }
 }
 
-/// The result schema a worker's runtime is held to (flow 5 §5.1, §5.2).
-const WORKER_RESULT_SCHEMA: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["schema","kind","payload","brief_final"],"properties":{"schema":{"const":"worker/1"},"kind":{"const":"worker"},"payload":{"type":"object","required":["outcome"],"properties":{"outcome":{"enum":["finish","checkpoint","hold","finish-needs-decision"]},"branch":{"type":"object","required":["name","head_sha"]},"pr":{"type":"object","properties":{"title":{"type":"string"},"body_md":{"type":"string"}}},"follow_ups":{"type":"array"},"hold":{"type":"object"},"needs_decision":{"type":"string"}}},"brief_final":{"type":"object"}}}"#;
+/// The result schema a worker's runtime is held to (flow 5 §5.1, §5.2). It
+/// requires what `parse_worker_result` requires, so a result the runtime's
+/// own schema check passes is one the core can read; the descriptions are
+/// the worker's instructions for the fields.
+fn worker_result_schema() -> String {
+    let text = || json!({"type": "string"});
+    let list = |items: Value| json!({"type": "array", "items": items});
+    let object = |required: &[&str], properties: Value| json!({"type": "object", "required": required, "properties": properties});
+    let claim = object(
+        &["claim", "command"],
+        json!({"claim": text(), "command": {"type": "string",
+            "description": "The command you ran that shows the claim."}}),
+    );
+    let brief_final = object(
+        &[
+            "finished",
+            "done",
+            "verified",
+            "decisions",
+            "dead_ends",
+            "next_step",
+        ],
+        json!({
+            "finished": {"type": "string", "maxLength": 400,
+                "description": "What is finished, in one or two sentences."},
+            "done": list(text()),
+            "verified": list(claim.clone()),
+            "assumed": list(claim),
+            "decisions": list(object(
+                &["chose", "rejected", "why"],
+                json!({"chose": text(), "rejected": text(), "why": text()}),
+            )),
+            "dead_ends": list(object(
+                &["tried", "evidence"],
+                json!({"tried": text(), "evidence": text()}),
+            )),
+            "open_questions": list(text()),
+            "next_step": {"type": "string",
+                "description": "What a successor would do next; `none` when the task is finished."},
+        }),
+    );
+    let follow_up = object(
+        &["name", "text", "footprint", "required_tags"],
+        json!({
+            "name": text(),
+            "text": text(),
+            "footprint": object(&["files", "area"], json!({"files": list(text()), "area": text()})),
+            "required_tags": list(text()),
+            "deps": list(json!({"type": "string", "description": "A task id, T-<n>."})),
+        }),
+    );
+    let payload = object(
+        &["outcome"],
+        json!({
+            "outcome": {"enum": ["finish", "checkpoint", "hold", "finish-needs-decision"],
+                "description": "finish: the work is committed and pushed, or the task needed no \
+                    change. checkpoint: you stop before the work is finished and the brief says \
+                    where it stands. hold: the task cannot be done as written; fill `hold`. \
+                    finish-needs-decision: finished up to the decision named in `needs_decision`."},
+            "branch": {"type": "object", "required": ["name", "head_sha"],
+                "description": "The branch you pushed. Leave it out when you made no commit.",
+                "properties": {
+                    "name": text(),
+                    "head_sha": {"type": "string",
+                        "description": "The full sha `git rev-parse HEAD` prints after your last `git push`."}}},
+            "pr": {"type": "object",
+                "description": "The text of the pull request the factory opens from the branch.",
+                "properties": {"title": text(), "body_md": text()}},
+            "follow_ups": list(follow_up),
+            "hold": {"type": "object", "required": ["reason"], "properties": {
+                "reason": {"enum": ["not-reproducible", "duplicate"]},
+                "check": object(&["kind", "name"],
+                    json!({"kind": {"enum": ["ci_job", "test"]}, "name": text()})),
+                "of_task": {"type": "string", "description": "duplicate: the task id, T-<n>."}}},
+            "needs_decision": {"type": "string", "description": "The id of the held decision."},
+        }),
+    );
+    object(
+        &["schema", "kind", "payload", "brief_final"],
+        json!({
+            "schema": {"enum": [fc_domain::knobs::WORKER_SCHEMA]},
+            "kind": {"enum": ["worker"]},
+            "payload": payload,
+            "brief_final": brief_final,
+        }),
+    )
+    .to_string()
+}
+
+/// The tools of a job kind (flow 5 §4.1, F5-J18): the built-in tools that
+/// exist in the run, the ones pre-approved under `dontAsk`, and the deny
+/// patterns. No profile has `gh`: the core is the only GitHub client.
+fn tool_profile(kind: JobKind) -> pb::ToolProfile {
+    let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    match kind {
+        JobKind::Worker => {
+            let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
+            pb::ToolProfile {
+                tools: list(&files_and_shell),
+                allow: list(&files_and_shell),
+                deny: list(&[
+                    "WebFetch",
+                    "WebSearch",
+                    "Bash(git push --force*)",
+                    "Bash(gh *)",
+                    "Bash(curl *)",
+                ]),
+            }
+        }
+    }
+}
 
 /// The prompt of a worker attempt: the task, its brief so far and, for an
 /// unstick, the driver's reason.
 pub fn render_prompt(task: &Task, brief: &Brief) -> String {
     let brief = serde_json::to_string_pretty(brief).unwrap_or_default();
+    let branch = task.branch();
     let mut prompt = format!(
-        "# {}: {}\n\n{}\n\nWork on the branch {}. Commit and push after each verified step.\n\n## Brief\n\n{brief}\n",
-        task.task_id,
-        task.title,
-        task.text,
-        task.branch()
+        "# {}: {}\n\n{}\n\nWork on the branch {branch}, which is checked out here. Commit and push \
+         after each verified step with `git push`. Do not open a pull request: the factory opens \
+         it from the pushed branch.\n\nWhen the work is pushed, return the structured result: \
+         `outcome` is `finish`, `branch.name` is {branch} and `branch.head_sha` is what \
+         `git rev-parse HEAD` prints.\n\n## Brief\n\n{brief}\n",
+        task.task_id, task.title, task.text,
     );
     if let Some(reason) = &task.unstick {
         prompt.push_str(&format!("\n## Unstick\n\n{reason}\n"));
@@ -481,7 +592,7 @@ pub fn assign(
         } else {
             render_prompt(task, &task.brief)
         },
-        result_schema_json: WORKER_RESULT_SCHEMA.into(),
+        result_schema_json: worker_result_schema(),
         limits: Some(pb::Limits {
             turn_ceiling: limits.turn_ceiling,
             token_budget: limits.token_budget,
@@ -495,7 +606,7 @@ pub fn assign(
             start_from_sha: task.brief.state.head_sha.clone().unwrap_or_default(),
             task_id: task.task_id.to_string(),
         }),
-        tools: Some(pb::ToolProfile::default()),
+        tools: Some(tool_profile(task.kind)),
         token,
     }
 }
