@@ -486,9 +486,8 @@ async fn pump(
             .after(&|boot| sent.get(boot).copied().unwrap_or(0));
         for m in batch {
             sent.insert(m.boot_id.clone(), m.seq);
-            if tx.send(m).await.is_err() {
-                return;
-            }
+            // The link may have just closed; the session's end aborts this task.
+            tx.send(m).await.ok();
         }
         outbox.changed().await;
     }
