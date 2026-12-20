@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anyhow::{Context, bail};
 use fc_proto::hostlink::v1::Worktree;
@@ -94,7 +94,7 @@ pub async fn prepare(
     let mirror = mirror_path(cfg, &wt.repo);
     let lock = MIRROR_LOCKS
         .lock()
-        .expect("lock")
+        .unwrap_or_else(PoisonError::into_inner)
         .entry(mirror.clone())
         .or_default()
         .clone();
@@ -102,7 +102,8 @@ pub async fn prepare(
 
     if !mirror.join("HEAD").exists() {
         std::fs::create_dir_all(&cfg.mirror_root)?;
-        let _ = std::fs::remove_dir_all(&mirror);
+        // A half-made mirror from a failed clone, if any; clone reports any real problem.
+        std::fs::remove_dir_all(&mirror).ok();
         let url = cfg.repo_url(&wt.repo);
         git_authed(
             &cfg.mirror_root,
@@ -135,12 +136,14 @@ pub async fn prepare(
 
     let path = worktree_path(cfg, &wt.task_id, key.attempt);
     if path.exists() {
-        let _ = git(
+        // Best effort: whatever is left, prune and `worktree add -B` settle it.
+        git(
             &mirror,
             &["worktree", "remove", "--force", &path.to_string_lossy()],
         )
-        .await;
-        let _ = std::fs::remove_dir_all(&path);
+        .await
+        .ok();
+        std::fs::remove_dir_all(&path).ok();
     }
     git(&mirror, &["worktree", "prune"]).await?;
     detach_siblings(&path).await;
@@ -151,7 +154,7 @@ pub async fn prepare(
         Err(_) if !wt.start_from_sha.is_empty() => wt.start_from_sha.clone(),
         Err(_) => wt.base_sha.clone(),
     };
-    std::fs::create_dir_all(path.parent().expect("worktree path has a parent"))?;
+    std::fs::create_dir_all(path.parent().context("worktree path has a parent")?)?;
     git(
         &mirror,
         &[
@@ -215,7 +218,8 @@ async fn detach_siblings(path: &Path) {
     for e in entries.flatten() {
         let p = e.path();
         if p != path && p.join(".git").exists() {
-            let _ = git(&p, &["checkout", "--quiet", "--detach"]).await;
+            // Best effort: a sibling that keeps the branch fails `worktree add -B` loudly.
+            git(&p, &["checkout", "--quiet", "--detach"]).await.ok();
         }
     }
 }
@@ -259,7 +263,8 @@ pub async fn keep_reason(path: &Path) -> Option<String> {
 pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyhow::Result<()> {
     let mirror = mirror_path(cfg, repo);
     git(&mirror, &["worktree", "remove", &path.to_string_lossy()]).await?;
-    let _ = git(&mirror, &["branch", "-D", branch]).await;
+    // Fails while another worktree holds the branch, which then stays.
+    git(&mirror, &["branch", "-D", branch]).await.ok();
     git(&mirror, &["worktree", "prune"]).await?;
     Ok(())
 }

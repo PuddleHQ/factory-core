@@ -9,8 +9,10 @@ use anyhow::{Context, bail};
 
 fn flag(args: &[String], name: &str) -> anyhow::Result<String> {
     args.windows(2)
-        .find(|w| w[0] == name)
-        .map(|w| w[1].clone())
+        .find_map(|w| match w {
+            [key, value] if key == name => Some(value.clone()),
+            _ => None,
+        })
         .with_context(|| format!("missing {name}"))
 }
 

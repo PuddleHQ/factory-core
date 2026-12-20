@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use fc_proto::hostlink::v1::{TokenGrant, TokenRequest, daemon_msg::Body};
@@ -48,7 +48,7 @@ impl Creds {
     #[must_use]
     pub fn new(outbox: Outbox) -> Arc<Self> {
         Arc::new(Self {
-            grants: Default::default(),
+            grants: Mutex::default(),
             granted: Notify::new(),
             outbox,
         })
@@ -60,19 +60,25 @@ impl Creds {
             job_id: g.job_id.clone(),
             attempt: g.attempt,
         };
-        self.grants.lock().expect("grants").insert(
-            key,
-            Grant {
-                token: g.token.clone(),
-                expires_at,
-                refresh_asked: false,
-            },
-        );
+        self.grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                key,
+                Grant {
+                    token: g.token.clone(),
+                    expires_at,
+                    refresh_asked: false,
+                },
+            );
         self.granted.notify_waiters();
     }
 
     pub fn forget(&self, key: &AttemptKey) {
-        self.grants.lock().expect("grants").remove(key);
+        self.grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key);
     }
 
     fn request(&self, key: &AttemptKey) {
@@ -94,7 +100,7 @@ impl Creds {
             let notified = self.granted.notified();
             let now = SystemTime::now();
             {
-                let grants = self.grants.lock().expect("grants");
+                let grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
                 match grants.get(key) {
                     Some(g) if !g.expiring(now) => return Some(g.token.clone()),
                     Some(g) if tokio::time::Instant::now() >= deadline => {
@@ -104,7 +110,8 @@ impl Creds {
                     _ => {}
                 }
             }
-            let _ = tokio::time::timeout_at(deadline, notified).await;
+            // Woken or timed out, the loop reads the grants again either way.
+            tokio::time::timeout_at(deadline, notified).await.ok();
         }
     }
 
@@ -114,7 +121,7 @@ impl Creds {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let now = SystemTime::now();
             let due: Vec<AttemptKey> = {
-                let mut grants = self.grants.lock().expect("grants");
+                let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
                 grants
                     .iter_mut()
                     .filter(|(_, g)| g.expiring(now) && !g.refresh_asked)
@@ -132,7 +139,8 @@ impl Creds {
 
     /// Serves helper calls on `path` (mode 0600 in a 0700 state dir).
     pub async fn serve(self: Arc<Self>, path: &Path) -> std::io::Result<()> {
-        let _ = std::fs::remove_file(path);
+        // A socket left by an earlier run, if any; bind reports any real problem.
+        std::fs::remove_file(path).ok();
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         loop {
@@ -154,7 +162,8 @@ impl Creds {
                     Some(token) => format!("username=x-access-token\npassword={token}\n"),
                     None => String::new(),
                 };
-                let _ = wr.write_all(reply.as_bytes()).await;
+                // A helper that hung up gets no credentials; nothing else to do.
+                wr.write_all(reply.as_bytes()).await.ok();
             });
         }
     }

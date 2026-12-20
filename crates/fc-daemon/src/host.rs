@@ -32,9 +32,10 @@ fn disk_gb(path: &Path) -> (u64, u64) {
 pub fn resources(work_root: &Path, o: &ResourceOverrides) -> Resources {
     let (free, total) = disk_gb(work_root);
     Resources {
-        cores: o
-            .cores
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u32)),
+        cores: o.cores.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+        }),
         ram_mb: o.ram_mb.unwrap_or_else(|| meminfo_mb("MemTotal:")),
         disk_gb_free: o.disk_gb_free.unwrap_or(free),
         disk_gb_total: o.disk_gb_total.unwrap_or(total),

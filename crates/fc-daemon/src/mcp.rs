@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use fc_proto::hostlink::v1::{BriefOp, BriefUpdate, BriefUpdateReply, brief_op, daemon_msg::Body};
@@ -109,13 +109,14 @@ impl Desk {
     /// A `BriefUpdateReply` from the core. One nobody waits for any more
     /// (the call answered `pending`) is dropped.
     pub fn reply(&self, reply: BriefUpdateReply) {
-        if let Some(tx) = self
+        let waiter = self
             .waiting
             .lock()
-            .expect("waiting")
-            .remove(&reply.request_id)
-        {
-            let _ = tx.send(reply);
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&reply.request_id);
+        if let Some(tx) = waiter {
+            // The call may have timed out and dropped its receiver just now.
+            tx.send(reply).ok();
         }
     }
 
@@ -141,7 +142,7 @@ impl Desk {
         let (tx, rx) = oneshot::channel();
         self.waiting
             .lock()
-            .expect("waiting")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(request_id.clone(), tx);
         let body = Body::BriefUpdate(BriefUpdate {
             job_id: call.job_id,
@@ -150,7 +151,10 @@ impl Desk {
             ops,
         });
         if let Err(e) = self.outbox.send(body) {
-            self.waiting.lock().expect("waiting").remove(&request_id);
+            self.waiting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&request_id);
             return Answer::Refused {
                 errors: vec![format!("the daemon could not spool the update: {e}")],
             };
@@ -163,7 +167,10 @@ impl Desk {
                 errors: reply.errors,
             },
             _ => {
-                self.waiting.lock().expect("waiting").remove(&request_id);
+                self.waiting
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&request_id);
                 Answer::Pending
             }
         }
@@ -176,7 +183,8 @@ impl Desk {
         path: &Path,
         live: impl Fn(&AttemptKey) -> bool + Send + Sync + Clone + 'static,
     ) -> std::io::Result<()> {
-        let _ = std::fs::remove_file(path);
+        // A socket left by an earlier run, if any; bind reports any real problem.
+        std::fs::remove_file(path).ok();
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         loop {
@@ -184,14 +192,14 @@ impl Desk {
             let (me, live) = (self.clone(), live.clone());
             tokio::spawn(async move {
                 let (rd, mut wr) = stream.into_split();
-                let line = BufReader::new(rd)
+                let request = BufReader::new(rd)
                     .lines()
                     .next_line()
                     .await
                     .ok()
                     .flatten()
                     .unwrap_or_default();
-                let answer = match serde_json::from_str::<Call>(&line) {
+                let answer = match serde_json::from_str::<Call>(&request) {
                     Ok(call) => {
                         let key = AttemptKey {
                             job_id: call.job_id.clone(),
@@ -205,7 +213,8 @@ impl Desk {
                 };
                 let mut out = serde_json::to_string(&answer).unwrap_or_default();
                 out.push('\n');
-                let _ = wr.write_all(out.as_bytes()).await;
+                // A runtime that hung up gets no answer; nothing else to do.
+                wr.write_all(out.as_bytes()).await.ok();
             });
         }
     }
@@ -248,14 +257,20 @@ pub fn handle(msg: &Value, call: impl FnOnce(&Value) -> Answer) -> Option<Value>
     let id = msg.get("id")?.clone();
     let result = match msg["method"].as_str().unwrap_or_default() {
         "initialize" => json!({
-            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "protocolVersion": msg
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": SERVER, "version": env!("CARGO_PKG_VERSION")}
         }),
         "ping" => json!({}),
         "tools/list" => json!({"tools": [brief_update_tool()]}),
-        "tools/call" if msg["params"]["name"] == "brief_update" => {
-            let (text, is_error) = match call(&msg["params"]["arguments"]["ops"]) {
+        "tools/call"
+            if msg.pointer("/params/name").and_then(Value::as_str) == Some("brief_update") =>
+        {
+            let ops = msg.pointer("/params/arguments/ops").unwrap_or(&Value::Null);
+            let (text, is_error) = match call(ops) {
                 Answer::Accepted { directives } if directives.is_empty() => {
                     ("accepted".to_owned(), false)
                 }
@@ -270,7 +285,7 @@ pub fn handle(msg: &Value, call: impl FnOnce(&Value) -> Answer) -> Option<Value>
         }
         "tools/call" => {
             return Some(json!({"jsonrpc": "2.0", "id": id, "error": {
-                "code": -32602, "message": format!("unknown tool {}", msg["params"]["name"])}}));
+                "code": -32602, "message": format!("unknown tool {}", msg.pointer("/params/name").unwrap_or(&Value::Null))}}));
         }
         other => {
             return Some(json!({"jsonrpc": "2.0", "id": id, "error": {

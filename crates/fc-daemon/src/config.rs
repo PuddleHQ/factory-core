@@ -86,6 +86,10 @@ pub struct ProbeConfig {
 }
 
 impl Default for ProbeConfig {
+    #[expect(
+        clippy::expect_used,
+        reason = "parses a constant empty table, and every probe field has a serde default"
+    )]
     fn default() -> Self {
         toml::from_str("").expect("every probe field has a default")
     }
