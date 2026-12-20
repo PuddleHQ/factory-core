@@ -826,6 +826,23 @@ decided you were sure about"). Rules adopted as a result:
     question batches for those flows. The driver still does not draw them.
   - **Git: "Feature branch, small commits".** One branch off `master`, small
     commits that each pass the tests; the user merges after review.
+- **2026-12-20 — Flow review, first cards** (user, via cards, kickoff session):
+  - **Verdict: "I have some questions or tweaks we should go over in this
+    session interactively".** The code gate stays closed until they are
+    settled.
+  - **Hung runs: "Pause idle clock in tool calls".** While a tool call is open
+    (`tool_use` seen, no result yet) the RUN_IDLE_MIN clock does not run; only
+    the wall cap applies. Revises J89.
+  - **Target repo: "Public PuddleHQ/factory-core".** Create it public, push
+    `master` and the skeleton branch; the skeleton's task lands on this repo.
+  - **GitHub credentials: "gh token stand-in, App later".** A credential trait
+    with an `app` mode (per the design) and a `dev` mode (the user's gh OAuth
+    token for the core and, through the credential helper, the local daemon);
+    the run uses `dev` until the user creates the App.
+  - Review findings offered as mechanical fixes (to apply as judgments):
+    `token.minted` is a read-back input, not a decision (replay cannot
+    recompute a random token's fingerprint); a `task.current_job` pointer,
+    since after `unstick` a task has several jobs.
 
 ## Open
 
