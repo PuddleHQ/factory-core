@@ -12,11 +12,18 @@
 use fc_core::effects;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
-use fc_domain::model::{Conclusion, CoreConfig, RevokeOutcome};
-use fc_domain::payload::{
-    BranchRunObserved, CoreBooted, GhPoll, GhRateLimited, RepoEnrolled, RepoSettingsApplied,
+use fc_domain::model::{
+    Conclusion, CoreConfig, Footprint, HostProperties, JobKind, Priority, Protocol, RejectReason,
+    Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier,
 };
-use fc_domain::{Actor, Event, EventBody, PrRef, RepoName, Timestamp};
+use fc_domain::payload::{
+    AttemptRejected, BranchRunObserved, CoreBooted, GhPoll, GhRateLimited, HostEnrolled,
+    HostRegistered, RepoEnrolled, RepoSettingsApplied, TaskCreated, TokenMinted, TokenRevoked,
+};
+use fc_domain::state::Revoke;
+use fc_domain::{
+    Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
+};
 use fc_github::{
     AppliedSettings, FileFake, GitHub, GitHubError, MintedToken, NewPr, PrHandle, RepoSnapshot,
     Secret,
@@ -200,13 +207,17 @@ impl GitHub for Scripted {
 }
 
 async fn start(db: &TestDb) -> Writer {
+    start_with(db, CoreConfig::default()).await
+}
+
+async fn start_with(db: &TestDb, config: CoreConfig) -> Writer {
     let store = db.store().await;
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
         at: now(),
-        config: CoreConfig::default(),
+        config,
     };
     Writer::start(store, state, booted).await.unwrap()
 }
@@ -471,4 +482,161 @@ async fn a_new_branch_run_is_recorded_once() {
     let kinds: Vec<&str> = observed.iter().map(|e| e.body.type_name()).collect();
     assert_eq!(kinds[..2], ["gh.branch_run_observed", "gh.poll"]);
     assert_eq!(observed[0].body, EventBody::GhBranchRunObserved(run));
+}
+
+async fn input(writer: &Writer, body: EventBody) {
+    writer
+        .submit(NewEvent::new(Actor::Daemon(HostId("h1".into())), body))
+        .await
+        .unwrap();
+}
+
+/// Enrols and registers `h1` and adds task T-1, which is dispatched to it.
+async fn dispatch_one(writer: &Writer) -> AttemptRef {
+    input(
+        writer,
+        EventBody::HostEnrolled(HostEnrolled {
+            host_id: HostId("h1".into()),
+            name: "h1".into(),
+            tags: ["linux".to_owned()].into(),
+            token_hash: "sha256:00".into(),
+            usage_probe_pool: None,
+            load_ceiling_pct: None,
+            max_jobs: None,
+        }),
+    )
+    .await;
+    input(
+        writer,
+        EventBody::HostRegistered(HostRegistered {
+            host_id: HostId("h1".into()),
+            boot_id: "h1-boot".into(),
+            daemon_version: "0.1.0".into(),
+            protocol: Protocol { major: 1, minor: 0 },
+            tags: ["linux".to_owned()].into(),
+            resources: Resources {
+                cores: 64,
+                ram_mb: 262_144,
+                disk_gb_free: 1_000,
+                disk_gb_total: 2_000,
+            },
+            properties: HostProperties::default(),
+            runtimes: vec![RuntimeInfo {
+                runtime: RuntimeName("claude-cli".into()),
+                version: "2.1".into(),
+                available: true,
+                slots: 8,
+                probe_detail: String::new(),
+            }],
+            running: Vec::new(),
+            finished: Vec::new(),
+            spool: Vec::new(),
+            last_cmd_seq_applied: 0,
+        }),
+    )
+    .await;
+    writer
+        .command(
+            "op/t1".into(),
+            Actor::User,
+            Box::new(|state| {
+                Ok(EventBody::TaskCreated(TaskCreated {
+                    task_id: state.next_task_id(),
+                    repo: repo(),
+                    title: "add a health endpoint".into(),
+                    text: String::new(),
+                    kind: JobKind::Worker,
+                    goal: None,
+                    priority: Priority::P2,
+                    footprint: Footprint::default(),
+                    required_tags: ["linux".to_owned()].into(),
+                    deps: Vec::new(),
+                    needs: Vec::new(),
+                    source: TaskSource::Cli,
+                }))
+            }),
+        )
+        .await
+        .unwrap();
+    let state = writer.state();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    }
+}
+
+/// A task dispatched to `h1` once the effect runner applied the repo's
+/// settings; the runner then mints its token.
+#[tokio::test]
+async fn a_dispatched_attempt_gets_a_token_and_its_end_revokes_it() {
+    let db = fc_testkit::test_db().await;
+    let config = CoreConfig {
+        tiers: [(
+            Tier::Standard,
+            vec![RuntimeChoice {
+                runtime: RuntimeName("claude-cli".into()),
+                model: "sonnet".into(),
+                pool: None,
+            }],
+        )]
+        .into(),
+    };
+    let writer = start_with(&db, config).await;
+    let gh = Scripted::new();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let at = dispatch_one(&writer).await;
+    until(&writer, |state| {
+        state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
+    })
+    .await;
+    let minted = recorded(&db, |b| matches!(b, EventBody::TokenMinted(_))).await;
+    let fingerprint = gh
+        .fake
+        .world()
+        .unwrap()
+        .tokens
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        minted.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [&EventBody::TokenMinted(TokenMinted {
+            at,
+            repo: repo(),
+            permissions: vec!["contents:write".into()],
+            expires_at: None,
+            fingerprint: fingerprint.clone(),
+        })]
+    );
+    input(
+        &writer,
+        EventBody::AttemptRejected(AttemptRejected {
+            host_id: HostId("h1".into()),
+            at,
+            reason: RejectReason::Capacity,
+            detail: "full".into(),
+        }),
+    )
+    .await;
+    until(&writer, |state| {
+        state.attempt(at).is_some_and(|a| {
+            a.tokens
+                .iter()
+                .all(|t| matches!(t.revoke, Some(Revoke::ReadBack { .. })))
+        })
+    })
+    .await;
+    let revoked = recorded(&db, |b| matches!(b, EventBody::TokenRevoked(_))).await;
+    assert_eq!(
+        revoked[0].body,
+        EventBody::TokenRevoked(TokenRevoked {
+            at,
+            fingerprint,
+            outcome: RevokeOutcome::Revoked,
+        })
+    );
 }
