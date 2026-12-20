@@ -22,7 +22,8 @@ A port of puddle's scripts/quality-gate.py, for Rust only (docs/08-quality-gates
 - every row of scripts/coverage-exclusions.tsv has a reason, and the rows stay under the cap;
 - every `exclude_re` entry in .cargo/mutants.toml has a comment above it, and the entries stay
   under the cap;
-- every advisory ignore in deny.toml has a `reason`;
+- every advisory ignore in deny.toml has a `reason`, and every .gitleaksignore fingerprint has a
+  comment above it;
 - a tracked script with a shebang is executable in git (mode 100755);
 - nextest never retries a test (`retries = 0` in every profile of .config/nextest.toml).
 
@@ -268,6 +269,16 @@ def check_mutants_exclusions(root, cap):
     return hits, entries
 
 
+def check_gitleaksignore(root):
+    path = os.path.join(root, ".gitleaksignore")
+    if not os.path.exists(path):
+        return []
+    lines = open(path, encoding="utf-8").read().split("\n")
+    return [("gitleaks-reason", f".gitleaksignore:{ln}", "put a comment above the fingerprint: why it is no secret")
+            for ln, line in enumerate(lines, 1)
+            if line.strip() and not line.startswith("#") and (ln < 2 or not lines[ln - 2].startswith("#"))]
+
+
 def check_deny(root):
     path = os.path.join(root, "deny.toml")
     if not os.path.exists(path):
@@ -324,7 +335,7 @@ def scan(root, cov_cap, mutants_cap):
             hits += scan_shell(path, open(full, encoding="utf-8").read())
     cov_hits, cov_rows = check_cov_exclusions(root, cov_cap)
     mut_hits, mut_entries = check_mutants_exclusions(root, mutants_cap)
-    hits += cov_hits + mut_hits + check_deny(root) + check_nextest(root)
+    hits += cov_hits + mut_hits + check_deny(root) + check_nextest(root) + check_gitleaksignore(root)
     return hits, cov_rows, mut_entries
 
 
@@ -415,6 +426,10 @@ def self_test():
             failures.append("a deny ignore without a reason was not flagged once")
         with open(os.path.join(root, ".config/nextest.toml"), "w") as f:
             f.write("[profile.default]\nretries = 0\n[profile.ci]\nretries = 2\n")
+        with open(os.path.join(root, ".gitleaksignore"), "w") as f:
+            f.write("# a test fixture, not a key\nabc:a.rs:private-key:1\n\ndef:b.rs:private-key:2\n")
+        if [h[1] for h in check_gitleaksignore(root)] != [".gitleaksignore:4"]:
+            failures.append(f"gitleaksignore: got {check_gitleaksignore(root)}")
         if [h[2].split(":")[0] for h in check_nextest(root)] != ["profile ci"]:
             failures.append("a nextest profile with retries was not flagged")
     with tempfile.TemporaryDirectory() as root:
