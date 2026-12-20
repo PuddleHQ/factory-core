@@ -8,15 +8,16 @@
 //! cache and costs no budget.
 
 use crate::{
-    AppliedSettings, BranchRunObserved, Credentials, Digest, GitHub, GitHubError, MintedToken,
-    NewPr, PrHandle, PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome,
-    Secret, Span, Timestamp, is_factory_branch,
+    AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken, NewPr,
+    PrHandle, PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome, Secret,
+    Span, Timestamp, is_factory_branch,
 };
 use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,7 +44,7 @@ pub struct HttpGitHub {
 fn now() -> Timestamp {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     Timestamp(ms)
 }
 
@@ -72,7 +73,10 @@ fn missing(what: &str) -> GitHubError {
     reason = "ring is the one provider here; it is deprecated only for lacking post-quantum key exchange"
 )]
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // An error means a provider is installed already, which is the aim.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .ok();
 }
 
 impl HttpGitHub {
@@ -117,7 +121,8 @@ impl HttpGitHub {
     async fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
         let token = self.bearer()?.expose().to_owned();
         let url = format!("{}{path}", self.api);
-        if let Some(until) = self.budget().until.filter(|until| now() < *until) {
+        let backing_off = self.budget().until.filter(|until| now() < *until);
+        if let Some(until) = backing_off {
             return Err(GitHubError::RateLimited {
                 status: 429,
                 retry_after_s: None,
@@ -455,10 +460,11 @@ impl GitHub for HttpGitHub {
     ) -> Result<RepoSnapshot> {
         let (owner, name) = owner_name(repo)?;
         let (required, _) = self.branch_rules(repo, integration_branch).await?;
-        let aliases: String = tracked
-            .iter()
-            .map(|n| format!("t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} "))
-            .collect();
+        let aliases = tracked.iter().fold(String::new(), |mut out, n| {
+            // Writing to a String cannot fail.
+            write!(out, "t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} ").ok();
+            out
+        });
         let query = format!(
             "query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,name:$name){{ \
                open: pullRequests(states: OPEN, first: 100) {{ nodes {{ {PR_FIELDS} }} }} \
@@ -673,6 +679,10 @@ impl GitHub for HttpGitHub {
         })
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "async keeps the call lazy until awaited, as the client's other calls are"
+    )]
     async fn mint_token(&self, _repo: &RepoName, _permissions: &[String]) -> Result<MintedToken> {
         Ok(MintedToken {
             token: self.bearer()?.clone(),
@@ -681,6 +691,10 @@ impl GitHub for HttpGitHub {
         })
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "async keeps the call lazy until awaited, as the client's other calls are"
+    )]
     async fn revoke_token(&self, _fingerprint: &str) -> Result<RevokeOutcome> {
         self.bearer()?;
         Ok(RevokeOutcome::Skipped)
