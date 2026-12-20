@@ -732,6 +732,35 @@ decided you were sure about"). Rules adopted as a result:
     J70). The knob is dropped. The factory prepares releases whenever the
     release conditions hold.
 
+- **2026-12-20** — **Flow 5/6 cross-check decisions (user via cards):**
+  - **A: each fixer is a separate P0 task row** linked by `fix_of` (confirmed).
+  - **B: the factory clears stuck tasks itself.** User: "A user is not part the
+    factory loop, not for day to day work at least" (confirmed principle).
+    Proposed rules (judgment):
+    - a red PR gets a P0 fixer row (MWE onward);
+    - a PR closed unmerged by an actor other than the core requeues the task
+      fresh with a new PR, and this does not count toward the cap;
+    - in the skeleton, which has no fixer, the driver clears it as a logged
+      `unstick`, which counts against the handover.
+  - **D: GitHub App permissions** (confirmed). A job token gets contents:write
+    only, plus `workflows` only when the task's declared footprint includes
+    `.github/workflows`. The core's own token gets pull_requests:write,
+    administration (rulesets), actions:write and checks:read. Installation
+    tokens last 1 h and are scoped to one repository (verified, GitHub docs).
+  - **E: the unattended-red-PR test is structural**: no live attempt holds the
+    PR (confirmed). This replaces the experiment's verified 60/90-minute
+    time-window heuristic.
+  - **C: landing hold = a scoped STOP with scope `landing`** (confirmed). It
+    pauses arming and merging while jobs keep running. No new knob.
+  - **F: automatic conflict re-land is v1** (confirmed). In the MWE a conflict is
+    a fixer round.
+  - **Secrets are stored encrypted in Postgres** (confirmed): the GitHub App
+    private key and the host enrolment secrets. The encryption key is a systemd
+    credential on the core VM. Rotations are events.
+  - **The factory-core repo lives in an organization the user owns, as a public
+    repo** (confirmed), so the merge queue is available. Merge-queue
+    eligibility is unverified and must be checked at setup.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J78;
