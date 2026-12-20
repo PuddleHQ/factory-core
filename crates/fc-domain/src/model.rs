@@ -628,6 +628,7 @@ pub enum AlertKind {
     IntegrationRed,
     CleanupKept,
     GithubStale,
+    StartDeadline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,7 +655,10 @@ impl AlertKind {
             | AlertKind::IntegrationRed
             | AlertKind::CleanupKept
             | AlertKind::GithubStale => true,
-            AlertKind::InfraRequeues | AlertKind::HostRejected | AlertKind::RelaunchCap => false,
+            AlertKind::InfraRequeues
+            | AlertKind::HostRejected
+            | AlertKind::RelaunchCap
+            | AlertKind::StartDeadline => false,
         }
     }
 }

@@ -1275,6 +1275,16 @@ judgment):
   showing the pool at the line, makes it `usage`.
 - Both clocks read `tick.clock` events and the recorded runtime events, so a
   replay reaches the same kill.
+- **Start deadline:** an `assigned` or `accepted` attempt whose host is
+  `online` in a session of this core boot, but which has no `Started`,
+  `Result` or `Death`, ends START_DEADLINE (default 10 min) after its `Accept`,
+  or after its dispatch while it has none. The clock runs from no earlier than
+  the opening of the host's current session, since a new session sends the
+  `Assign` again. The core records `death.classified {cause: runtime-dropped,
+  attested_by: core, counted: false}` with the usual release and relaunch, and
+  the alert `start-deadline` on the host. It sends no `Kill`: a `Started` that
+  comes later is a stray and is killed (refusal 2). A silent host is left to
+  host loss (§3.6) (**judgment**, J111).
 
 ## 8. Budgets
 
@@ -1388,7 +1398,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal |
-| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], …), `subject` | UI alert |
+| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, …), `subject` | UI alert |
 | `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109) | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for

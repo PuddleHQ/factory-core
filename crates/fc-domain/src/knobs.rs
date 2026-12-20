@@ -21,6 +21,9 @@ pub const RUN_IDLE: Span = Span::mins(20);
 /// The wall-clock cap of a worker run, from `Started` (J89).
 pub const WALL_CAP_WORKER: Span = Span::hours(3);
 pub const KILL_GRACE: Span = Span::secs(30);
+/// An attempt its online host has not started this long after its `Accept`,
+/// or after its dispatch before that, ends uncounted (J111).
+pub const START_DEADLINE: Span = Span::mins(10);
 
 /// USAGE_FRESH_MIN: 2 × USAGE_PROBE_MIN.
 pub const USAGE_FRESH: Span = Span::mins(20);

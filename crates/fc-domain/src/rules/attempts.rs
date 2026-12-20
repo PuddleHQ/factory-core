@@ -479,6 +479,45 @@ pub(crate) fn hung(state: &State) -> Batch {
     Vec::new()
 }
 
+/// J111: an attempt its online host holds but never starts ends uncounted,
+/// cause `runtime-dropped`, and the host is alerted. A late `Started` for it
+/// is a stray and is killed.
+pub(crate) fn not_started(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        let Some(deadline) = state.start_deadline(attempt) else {
+            continue;
+        };
+        if state.now < deadline || attempt.end_received() {
+            continue;
+        }
+        let mut out = death(
+            state,
+            job,
+            attempt,
+            Cause::RuntimeDropped,
+            AttestedBy::Core,
+            None,
+        );
+        out.push(EventBody::AlertRaised(Alert {
+            kind: AlertKind::StartDeadline,
+            subject: Subject::Host {
+                host_id: attempt.host_id.clone(),
+            },
+            detail: format!(
+                "{}: not started {} s after its {}",
+                at(job, attempt),
+                knobs::START_DEADLINE.as_secs(),
+                match attempt.accepted_at {
+                    Some(_) => "accept",
+                    None => "assign",
+                },
+            ),
+        }));
+        return out;
+    }
+    Vec::new()
+}
+
 /// A refresh after a `TokenRequest` is a new mint intent for the same
 /// attempt, and only for a current, live one (refusal 13).
 pub(crate) fn token_requests(state: &State) -> Batch {

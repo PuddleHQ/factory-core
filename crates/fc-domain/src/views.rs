@@ -187,6 +187,7 @@ impl State {
             }
         }
         for (_, attempt) in self.live_attempts() {
+            due.extend(self.start_deadline(attempt));
             if let Some(report) = &attempt.death_report {
                 due.push(report.at + knobs::USAGE_FRESH);
             }

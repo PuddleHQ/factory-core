@@ -96,6 +96,7 @@ impl State {
                     spool_acked: Default::default(),
                     last_seen: None,
                     last_cmd_acked: 0,
+                    session_opened_at: None,
                     load: None,
                 });
             }
@@ -142,10 +143,11 @@ impl State {
                 }
             }
             EventBody::HostSessionOpened(e) => {
-                let boot_count = self.boot_count;
+                let (boot_count, now) = (self.boot_count, self.now);
                 if let Some(host) = self.hosts.get_mut(&e.host_id) {
                     host.session_epoch = e.session_epoch;
                     host.session_boot = boot_count;
+                    host.session_opened_at = Some(now);
                     host.pending_register = None;
                 }
             }
@@ -327,10 +329,12 @@ impl State {
             }
 
             EventBody::AttemptAccepted(e) => {
+                let now = self.now;
                 let stray = match self.attempt_of(&e.host_id, e.at) {
                     Some(attempt) if attempt.state == AttemptState::Assigned => {
                         attempt.state = AttemptState::Accepted;
                         attempt.accepted_boot_id = Some(e.boot_id.clone());
+                        attempt.accepted_at = Some(now);
                         false
                     }
                     // A duplicate from the host that holds the attempt (§2.3).
@@ -724,6 +728,7 @@ impl State {
             created_at: now,
             reservation: None,
             accepted_boot_id: None,
+            accepted_at: None,
             run: None,
             session_ref: None,
             last_activity: None,

@@ -34,6 +34,7 @@ pub(crate) const RULES: &[Rule] = &[
     attempts::results,
     attempts::deaths,
     attempts::hung,
+    attempts::not_started,
     attempts::token_requests,
     landing::duplicates,
     landing::pr_links,

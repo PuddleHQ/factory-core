@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 5;
+pub const STATE_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -118,6 +118,8 @@ pub struct Host {
     /// Per daemon boot, the highest spool seq a `host.spool_acked` named.
     pub spool_acked: BTreeMap<String, u64>,
     pub last_seen: Option<Timestamp>,
+    /// When the current session opened; an `Assign` travels on it.
+    pub session_opened_at: Option<Timestamp>,
     pub last_cmd_acked: u64,
     pub load: Option<HostLoad>,
 }
@@ -355,6 +357,7 @@ pub struct Attempt {
     pub created_at: Timestamp,
     pub reservation: Option<Reservation>,
     pub accepted_boot_id: Option<String>,
+    pub accepted_at: Option<Timestamp>,
     pub run: Option<Run>,
     pub session_ref: Option<String>,
     /// The time of the last runtime event; the idle clock runs from it.
@@ -606,6 +609,25 @@ impl State {
             .filter(|_| attempt.state == AttemptState::Running)?;
         let last = attempt.last_activity.unwrap_or(run.started_at);
         Some(self.boot.as_ref().map_or(last, |boot| boot.at.max(last)))
+    }
+
+    /// When the start deadline of an `assigned` or `accepted` attempt falls
+    /// (J111): START_DEADLINE after its `Accept`, or after its dispatch
+    /// before that, counted from no earlier than the opening of its host's
+    /// session of this core boot. `None` while that host has no such session
+    /// or is not `online`.
+    pub fn start_deadline(&self, attempt: &Attempt) -> Option<Timestamp> {
+        if !matches!(
+            attempt.state,
+            AttemptState::Assigned | AttemptState::Accepted
+        ) {
+            return None;
+        }
+        let host = self.hosts.get(&attempt.host_id).filter(|host| {
+            host.state == HostState::Online && host.session_boot == self.boot_count
+        })?;
+        let since = attempt.accepted_at.unwrap_or(attempt.created_at);
+        Some(since.max(host.session_opened_at?) + knobs::START_DEADLINE)
     }
 
     /// The checks of an `unstick` command (J86): a known task with no
