@@ -913,6 +913,23 @@ decided you were sure about"). Rules adopted as a result:
     documented**. Also documented: `system/api_retry` with a `usage_limit
     {resets_at, rate_limit_type?}` while a run waits on a limit, from v2.1.348
     with `CLAUDE_CODE_RETRY_WATCHDOG` (installed: 2.1.326).
+- **2026-12-20 — Job streams feed the usage pool** (user: "if the runs
+  actually returned the windows we should just use them imo"; confirmed). The
+  `rate_limit_event` of a `claude -p` stream is a second source of
+  `usage.sampled` beside the probe. Evidence (verified, fixtures): every run
+  carried `rate_limit_info.unifiedWindows.five_hour/seven_day {utilization,
+  resetsAt, status}`, **once per run** even with 5 API messages, so it is a
+  per-run sample, not a per-turn one. Details (**judgment**, to register):
+  - the adapter parses the event at the boundary into a typed sample
+    (`source: job-stream`, `job_id`, `attempt`); the fields are undocumented
+    (only `status`, `resetsAt?`, `utilization?` are in the SDK types), so the
+    parser is pinned by fixtures per CLI version, and an event without the
+    windows yields no sample, never an estimate;
+  - a job-stream sample renews the pool's freshness like a probe sample; the
+    probe stays, since an idle pool has no job streams and the fields may go;
+  - a window `status` other than `allowed` is an attested `usage` signal with
+    its `resetsAt`, the same as a typed `LimitError`.
+  Revises flow 5 §1.6 "job runs carry no usage" and J97's single source.
 
 ## Open
 
