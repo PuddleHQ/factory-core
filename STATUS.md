@@ -1472,3 +1472,33 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
     ready for the user's review and list the remaining setup verifications.
   - **Checks.** `python3 tools/check-links.py .`: 1037 links, 0 broken. No
     commit.
+- **2026-12-20 — the flow review decisions applied to `docs/`.** Inputs: the
+  2026-12-20 entries from "Build kickoff answers" to "Code gate opened", and
+  `ARCHITECTURE.md`. Changes:
+  - **J89 revised** (confirmed): the idle clock pauses while a tool call is
+    open; the daemon reports `runtime.tool_result` (flow 5 §3.1, §7.5, §9;
+    04-strategy; building blocks).
+  - **The `claude -p` adapter** (verified by the setup checks): `--tools`,
+    MCP deny patterns, `--setting-sources project,local`, the resolved
+    binary, the stdin line with `parent_tool_use_id: null`, stdin closed
+    after `result`, a missing `structured_output` is no valid result, usage
+    deduped per `message.id`, the read-only `Bash` consequence; **F5-J18
+    revised** (flow 5 §4.1, §8.2).
+  - **Usage** (confirmed): job-stream `rate_limit_event` windows are a second
+    `usage.sampled` source with `source`; J97 revised (flow 5 §1.6, §3.1,
+    §4.1, §7.1, §9; §1.14; building blocks; 04-strategy; D-rt; 03-context).
+  - **Claude Code 2.1.348 or newer** (confirmed): `system/api_retry`
+    `usage_limit` is G33's shape; setup checklist item 1 done, items 7 and 8
+    verified, item 6 verified for the user's account (flow 5 §4.1, §7.2;
+    04-strategy; building blocks; J90, J92).
+  - **The `dev` credential mode** (confirmed): 02-constraints, flow 5 §3.9,
+    `core repo add` without an installation id.
+  - **Code gate passed** in "Open", "Pending work", the phase line,
+    `DESIGN.md`, the flows README and the flow headers.
+  - **Register.** New judgments J100 (token mint and revoke are intents,
+    `token.minted` and `token.revoked` read-backs), J101
+    (`task.current_job`), J102 (job-stream usage samples), J103 (the version
+    floor; a run waiting on a limit is killed as `usage`), J104 (embedded
+    Postgres for tests and local development), J105 (`dev` mode details),
+    with a history section.
+  - **Checks.** `python3 tools/check-links.py`: 1057 links, 0 broken.
