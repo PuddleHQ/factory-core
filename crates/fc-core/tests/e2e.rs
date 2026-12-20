@@ -191,9 +191,10 @@ async fn assert_converged(
 async fn one_task_goes_from_task_add_to_merged_done_and_cleaned_up() {
     let (h, daemon) = task_to_done(None).await;
     let events = h.events().await;
+    // The effect runner applies the repo's settings while the CLI enrols
+    // the host, so the two may land in either order; a job needs both.
     let landmarks = [
         "repo.enrolled",
-        "repo.settings_applied",
         "host.enrolled",
         "host.registered",
         "host.session_opened",
@@ -224,6 +225,12 @@ async fn one_task_goes_from_task_add_to_merged_done_and_cleaned_up() {
             types(&events)
         );
     }
+    let at = |landmark: &str| types(&events).iter().position(|t| *t == landmark);
+    assert!(
+        at("repo.settings_applied") < at("job.created") && at("repo.settings_applied").is_some(),
+        "repo.settings_applied before job.created in {:?}",
+        types(&events)
+    );
     assert_eq!(
         daemon.starts(),
         BTreeMap::from([((format!("J-{}", job_seq(&events)), 1), 1)]),
