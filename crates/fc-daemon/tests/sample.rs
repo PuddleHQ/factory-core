@@ -113,6 +113,45 @@ fn a_trees_disk_use_is_what_du_counts() {
 }
 
 #[test]
+fn the_peak_is_kept_in_milli_cores_and_whole_mebibytes() {
+    let t0 = Instant::now();
+    let mut sampler = Sampler::default();
+    sampler.begin(t0);
+    let (gib, kib) = (1u64 << 30, 1u64 << 10);
+    let s = |secs: u64| t0 + Duration::from_secs(secs);
+    let sample = |cores: f32, rss_gb: f32, disk_gb: f32| {
+        Some(ResourceSample {
+            cores,
+            rss_gb,
+            disk_gb,
+            ..ResourceSample::default()
+        })
+    };
+
+    // One core, 1 GiB resident, 1 GiB on disk.
+    let first = sampler.observe(s(1), 100, 100, gib, gib);
+    // The same reading again.
+    let same = sampler.observe(s(2), 200, 100, gib, gib);
+    // 100 KiB more memory and disk is less than one MiB more.
+    let under_a_mib = sampler.observe(s(3), 300, 100, gib + 100 * kib, gib + 100 * kib);
+    // 1.2 cores, less disk.
+    let more_cores = sampler.observe(s(4), 420, 100, gib, gib / 2);
+    // Less disk alone.
+    let less_disk = sampler.observe(s(5), 520, 100, gib, gib / 4);
+
+    assert_eq!(
+        [first, same, under_a_mib, more_cores, less_disk],
+        [
+            sample(1.0, 1.0, 1.0),
+            None,
+            None,
+            sample(1.2, 1.0, 0.5),
+            None
+        ]
+    );
+}
+
+#[test]
 fn a_reading_without_a_baseline_or_time_since_it_reads_no_cpu() {
     let t0 = Instant::now();
     let mib = 1u64 << 20;
