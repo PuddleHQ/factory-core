@@ -579,6 +579,36 @@ fn a_token_request_of_a_live_attempt_orders_a_fresh_mint() {
     assert_eq!(decisions, vec![mint_ordered(at)]);
 }
 
+/// The dev credential mode mints the user's one token every time (J105), so
+/// the mint a push asks for has the fingerprint of the attempt's first.
+#[test]
+fn a_token_minted_twice_for_an_attempt_is_revoked_once() {
+    let (mut sim, at) = Sim::running();
+    sim.input(EventBody::TokenRequested(TokenRequested {
+        host_id: "h1".into(),
+        at,
+    }));
+    sim.input(minted(at));
+
+    let decisions = sim.input(result(
+        at,
+        worker_payload(json!({"outcome": "finish"})),
+        None,
+    ));
+
+    let revokes: Vec<&EventBody> = decisions
+        .iter()
+        .filter(|d| matches!(d, EventBody::TokenRevokeOrdered(_)))
+        .collect();
+    assert_eq!(
+        revokes,
+        [&EventBody::TokenRevokeOrdered(TokenRevokeOrdered {
+            at,
+            fingerprint: format!("fp-{at}"),
+        })]
+    );
+}
+
 #[test]
 fn a_token_request_of_an_ended_attempt_orders_nothing() {
     let (mut sim, at) = Sim::running();

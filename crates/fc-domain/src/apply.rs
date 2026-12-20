@@ -287,6 +287,10 @@ impl State {
             EventBody::TokenMinted(e) => {
                 if let Some(attempt) = self.attempt_mut(e.at) {
                     attempt.mint_pending = false;
+                    // One token per fingerprint, since a revoke names the
+                    // fingerprint: the dev credential mode mints the same
+                    // token on every request (J105).
+                    attempt.tokens.retain(|t| t.fingerprint != e.fingerprint);
                     attempt.tokens.push(Token {
                         fingerprint: e.fingerprint.clone(),
                         permissions: e.permissions.clone(),

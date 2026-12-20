@@ -73,7 +73,16 @@ impl Writer {
             state: state_rx,
             events: events.clone(),
         };
-        tokio::spawn(run(store, state, inbox, state_tx, events));
+        let task = tokio::spawn(run(store, state, inbox, state_tx, events));
+        // A core without its writer records nothing and still answers; a
+        // writer that panicked ends the process, and the restart rebuilds
+        // from the store (J88).
+        tokio::spawn(async move {
+            if let Err(error) = task.await {
+                eprintln!("factory-core: the writer stopped, stopping: {error}");
+                std::process::exit(70);
+            }
+        });
         Ok(writer)
     }
 

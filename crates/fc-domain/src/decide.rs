@@ -5,7 +5,9 @@ use crate::rules::RULES;
 use crate::state::State;
 
 /// A pass that would not settle is a rule that keeps firing on its own
-/// output. No real pass comes near this many decisions.
+/// output. No real pass comes near this many decisions, so reaching the
+/// limit is a defect in a rule: the pass panics, in every build, and
+/// nothing of it is recorded.
 const MAX_DECISIONS: usize = 10_000;
 
 /// Applies rule batches to `state` until no rule has anything to add, and
@@ -21,10 +23,11 @@ fn settle(state: &mut State) -> Vec<EventBody> {
             state.apply_next(body);
         }
         decisions.extend(batch);
-        if decisions.len() > MAX_DECISIONS {
-            debug_assert!(false, "decide did not reach a fixpoint");
-            break;
-        }
+        assert!(
+            decisions.len() <= MAX_DECISIONS,
+            "decide did not reach a fixpoint: {} keeps firing",
+            decisions.last().map_or("a rule", EventBody::type_name)
+        );
     }
     decisions
 }
