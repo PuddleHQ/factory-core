@@ -21,6 +21,7 @@ use fc_domain::payload::{
 };
 use fc_domain::{
     Actor, AttemptRef, Bp, Event, EventBody, HostId, PoolId, RepoName, RuntimeName, TaskId,
+    Timestamp,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -123,6 +124,10 @@ impl Core {
     /// An enrolled repo whose settings are applied, and `work-1` online
     /// with room for every task.
     async fn ready(&self) {
+        self.ready_with(Some(2)).await;
+    }
+
+    async fn ready_with(&self, max_jobs: Option<u32>) {
         self.repo_add("repo", "acme/widgets").await.unwrap();
         self.submit(EventBody::RepoSettingsApplied(RepoSettingsApplied {
             repo: RepoName("acme/widgets".into()),
@@ -132,10 +137,9 @@ impl Core {
             merge_queue: true,
         }))
         .await;
-        self.service
-            .host_add(host_add("host", "work-1", "sub"))
-            .await
-            .unwrap();
+        let mut enrol = host_add("host", "work-1", "sub");
+        enrol.get_mut().max_jobs = max_jobs;
+        self.service.host_add(enrol).await.unwrap();
         self.submit(EventBody::HostRegistered(HostRegistered {
             host_id: host(),
             boot_id: "work-1-boot".into(),
@@ -205,12 +209,16 @@ impl Core {
     }
 
     async fn die(&self, at: AttemptRef, cause: Cause) {
+        self.die_until(at, cause, None).await;
+    }
+
+    async fn die_until(&self, at: AttemptRef, cause: Cause, limit_reset_at: Option<Timestamp>) {
         self.submit(EventBody::DeathReported(DeathReported {
             host_id: host(),
             at,
             cause,
             exit: Exit::default(),
-            limit_reset_at: None,
+            limit_reset_at,
             schema_errors: Vec::new(),
             wip_push: None,
             raw_tail_ref: None,
@@ -845,5 +853,33 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
                 detail: format!("{}: 3 counted deaths", blocked.job_id),
             }],
         }
+    );
+}
+
+#[tokio::test]
+async fn a_backoff_that_has_passed_shows_no_wait() {
+    let core = core().await;
+    core.ready_with(Some(1)).await;
+    core.task_add(task("t1", "limited")).await.unwrap();
+    let first = core.start(1).await;
+    core.task_add(pb::TaskAddRequest {
+        priority: "P0".into(),
+        ..task("t2", "urgent")
+    })
+    .await
+    .unwrap();
+    // The usage limit ended long ago, but the urgent task takes the slot.
+    core.die_until(first, Cause::Usage, Some(Timestamp(1_000)))
+        .await;
+    assert_eq!(
+        core.writer.state().tasks[&TaskId(1)].state,
+        fc_domain::model::TaskState::Queued {
+            not_before: Some(Timestamp(1_000))
+        }
+    );
+    let limited = &core.status().await.tasks[0];
+    assert_eq!(
+        (limited.state.as_str(), limited.wait.as_str()),
+        ("queued", "")
     );
 }
