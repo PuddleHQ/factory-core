@@ -171,7 +171,9 @@ priority, then creation order (FIFO); admission is the reservation fit of
 **Hung runs** (**judgment**, J89): an attempt with no runtime event for
 RUN_IDLE_MIN (default 20 min), or past a wall-clock cap per kind (default 3 h
 for a worker), is killed; the cause is `unknown`, which counts, unless a usage
-signal explains it
+signal explains it. The idle clock does not run while a tool call is open
+(a `tool_use` with no result yet); then only the wall clock applies
+(confirmed 2026-12-20, "Pause idle clock in tool calls")
 ([flow 5 §7.5](flows/flow-05-jobs-and-runtimes.md#75-hung-runs)).
 
 **The deliberate usage-limit hit** (the measure confirmed, round 11, G33; the

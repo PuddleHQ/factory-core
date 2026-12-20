@@ -381,11 +381,12 @@ message RuntimeEvent {
   oneof kind {
     SessionInit init = 10;             // session_ref, model, tools
     Turn turn = 11;                    // turn_no, tokens (§8)
-    ToolUse tool_use = 12;             // tool name only, no arguments
+    ToolUse tool_use = 12;             // tool name and tool_use_id, no arguments
     LimitError limit_error = 13;       // window, reset_at (§7.2)
     ApiError api_error = 14;           // structured type/status only
     DirectiveDelivered directive_delivered = 15;
     ResultResume result_resume = 16;   // §7.4
+    ToolResult tool_result = 17;       // tool_use_id only, no content (§7.5)
   }
 }
 message Turn { uint32 turn_no = 1; uint64 input_tokens = 2; uint64 output_tokens = 3;
@@ -1056,13 +1057,21 @@ cap from the later samples (**judgment**, J90). The deliberate limit hit
 ### 7.5 Hung runs
 
 A run that stops producing events but never exits would hold its reservation
-and slot for ever, so the core kills it (**judgment**, J89):
+and slot for ever, so the core kills it (**judgment**, J89, revised
+2026-12-20: the tool-call pause is confirmed, the pairing by `tool_use_id` is
+judgment):
 
 - **Inactivity:** no `RuntimeEvent` for the attempt for RUN_IDLE_MIN (default
-  20 min) while the host is `online`. Heartbeats and resource samples do not
-  count as activity: they show the host is alive, not the run.
+  20 min) while the host is `online` and **no tool call is open**. A tool call
+  is open from its `runtime.tool_use` until the `runtime.tool_result` with the
+  same `tool_use_id`. While any tool call is open, the idle clock does not run
+  and only the wall clock applies; it starts again from the last tool result
+  (confirmed 2026-12-20, "Pause idle clock in tool calls"; revises J89). So a
+  long test suite or build is never killed as idle. Heartbeats and resource
+  samples do not count as activity: they show the host is alive, not the run.
 - **Wall clock:** a cap per job kind from `Started` (default 3 h for a worker
-  or fixer; the other kinds take the worker's value until measured).
+  or fixer; the other kinds take the worker's value until measured). It runs
+  during tool calls, so a tool call that never returns ends at this cap.
 - The core appends `attempt.kill_ordered {reason: hung-idle | hung-wall}` and
   sends `Kill` (§3.8). The death's cause is `unknown`, which counts, unless a
   usage signal explains it: a `LimitError` in the stream, or the §7.2 feed check
@@ -1158,7 +1167,8 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `attempt.started` | input | daemon | `job_id`, `attempt`, `pgid`, `pid`, `worktree_path`, `branch`, `base_sha` | attempt `running` |
 | `runtime.session_init` | input | daemon | `job_id`, `attempt`, `session_ref`, `model` | — |
 | `runtime.turn` | input | daemon | `job_id`, `attempt`, `job_seq`, `turn_no`, token counts | counters (§8) |
-| `runtime.tool_use` | input | daemon | `job_id`, `attempt`, `tool` | activity |
+| `runtime.tool_use` | input | daemon | `job_id`, `attempt`, `tool`, `tool_use_id` | activity; opens a tool call, which pauses the idle clock (§7.5, J89) |
+| `runtime.tool_result` | input | daemon | `job_id`, `attempt`, `tool_use_id` | activity; closes that tool call (§7.5, J89) |
 | `runtime.api_error` / `runtime.limit_error` | input | daemon | `job_id`, `attempt`, `type`, `status`, `reset_at?` | §7 |
 | `resource.sampled` | input | daemon | `job_id`, `attempt`, `cores`, `rss_gb`, `disk_gb` | peaks |
 | `brief.updated` | input | daemon (MCP) | `brief_key`, `job_id`, `attempt`, `ops`, `ts_host` | brief |

@@ -166,8 +166,9 @@ and counts only if the feed shows no limit (confirmed, same points). The cause
 comes from these structured signals, never from scanning the stored tail
 (Q2; the signal set is **judgment**, J78). A daemon `Reject` before the runtime
 starts is not a death: the job is placed again and an alert is raised
-(**judgment**, J81). A run with no runtime event for RUN_IDLE_MIN (20 min) or
-past its kind's wall-clock cap (3 h for a worker) is killed as hung, cause
+(**judgment**, J81). A run with no runtime event for RUN_IDLE_MIN (20 min),
+not counting time while a tool call is open (confirmed 2026-12-20), or past
+its kind's wall-clock cap (3 h for a worker) is killed as hung, cause
 `unknown` (**judgment**, J89;
 [flow 5 §7.5](flows/flow-05-jobs-and-runtimes.md#75-hung-runs)).
 
