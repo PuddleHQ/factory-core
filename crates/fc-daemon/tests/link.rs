@@ -18,8 +18,8 @@ use std::time::Duration;
 use common::*;
 use fc_proto::hostlink::v1::{
     Accept, Cleanup, CoreMsg, Directive, Disposition, Interrupt, KeptPath, Kill, Reject,
-    RunningAttempt, TokenGrant, TokenRequest, core_msg, daemon_msg::Body, disposition::Action,
-    reject::Reason,
+    RunningAttempt, RuntimeInfo, TokenGrant, TokenRequest, core_msg, daemon_msg::Body,
+    disposition::Action, reject::Reason,
 };
 use serde_json::{Value, json};
 
@@ -141,17 +141,35 @@ async fn a_held_pair_is_answered_with_its_recorded_status_and_never_runs_again()
         "T-12",
         &json!({"phase": "accepted", "placed": placed(&host, "T-12")}),
     );
+    record(
+        &host,
+        "J-13",
+        "T-13",
+        &json!({"phase": "started", "placed": placed(&host, "T-13"),
+            "pgid": 999_999, "pid": 999_999, "started_at_ms": 1_797_000_000_250u64}),
+    );
     let _daemon = Daemon(host.spawn_daemon(1));
     let (reg, _) = core.register().await;
-    // Only the live pair is running; with nothing started it has no pgid.
+    // Only the live pairs are running; one not started has no pgid.
     assert_eq!(
         reg.running,
-        vec![RunningAttempt {
-            job_id: "J-12".into(),
-            attempt: 1,
-            pgid: 0,
-            started_at: None,
-        }]
+        vec![
+            RunningAttempt {
+                job_id: "J-12".into(),
+                attempt: 1,
+                pgid: 0,
+                started_at: None,
+            },
+            RunningAttempt {
+                job_id: "J-13".into(),
+                attempt: 1,
+                pgid: 999_999,
+                started_at: Some(prost_types::Timestamp {
+                    seconds: 1_797_000_000,
+                    nanos: 250_000_000,
+                }),
+            },
+        ]
     );
     let mut link = core.reply(register_reply(1)).await;
 
@@ -530,5 +548,39 @@ mirror_root = "{d}/mirrors"
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
         "Error: Operation not permitted (os error 1)\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_runtime_registers_as_its_adapter_detects_it() {
+    let mut core = Core::start().await;
+    let fake = env!("CARGO_BIN_EXE_fc-fake-runtime");
+    let host = Host::with_config(
+        &core,
+        &format!(
+            "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n\
+             [runtimes.claude-cli]\nbin = \"/nonexistent/claude\"\nslots = 1\n"
+        ),
+    );
+    let _daemon = Daemon(host.spawn_daemon(1));
+    let (reg, _) = core.register().await;
+    assert_eq!(
+        reg.runtimes,
+        vec![
+            RuntimeInfo {
+                runtime: "claude-cli".into(),
+                version: String::new(),
+                available: false,
+                slots: 1,
+                probe_detail: "claude not found".into(),
+            },
+            RuntimeInfo {
+                runtime: "fake".into(),
+                version: "fake".into(),
+                available: true,
+                slots: 2,
+                probe_detail: fake.into(),
+            },
+        ]
     );
 }
