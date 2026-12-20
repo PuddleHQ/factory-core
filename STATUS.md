@@ -843,6 +843,10 @@ decided you were sure about"). Rules adopted as a result:
     `token.minted` is a read-back input, not a decision (replay cannot
     recompute a random token's fingerprint); a `task.current_job` pointer,
     since after `unstick` a task has several jobs.
+- **2026-12-20 — Setup, kickoff session** (user): tmux installed on the work
+  host (verified: tmux 3.5a). "you can run claude -p tests (have a subagent do
+  that)": real `claude -p` runs are allowed for the setup checks, run by a
+  subagent. The deliberate usage-limit hit (J90) is not part of this.
 
 ## Open
 
