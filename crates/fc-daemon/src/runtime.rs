@@ -2,6 +2,7 @@
 //! stream-json, so they differ only in the process they start; the stream
 //! parser (`stream`) and the supervisor (`attempt`) are shared.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -17,6 +18,9 @@ pub const CLAUDE_MIN_VERSION: (u32, u32, u32) = (2, 1, 348);
 /// The turn cap of the bounded result resume (§7.4).
 pub const RESUME_MAX_TURNS: u32 = 3;
 
+/// Where an LLVM-instrumented binary writes its coverage counters.
+const LLVM_PROFILE_FILE: &str = "LLVM_PROFILE_FILE";
+
 pub trait Runtime: Send + Sync {
     fn info(&self) -> &RuntimeInfo;
     /// The process for `assign` in `worktree`, or for its bounded result
@@ -30,8 +34,8 @@ pub trait Runtime: Send + Sync {
         resume_session: Option<&str>,
     ) -> Command;
     /// Extra environment for the runtime, on top of the allowlist.
-    fn env(&self) -> &[(&'static str, &'static str)] {
-        &[]
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        Vec::new()
     }
 }
 
@@ -177,8 +181,8 @@ impl Runtime for ClaudeCli {
         c.args(claude_args(assign, attempt_dir, worktree, resume_session));
         c
     }
-    fn env(&self) -> &[(&'static str, &'static str)] {
-        &[("CLAUDE_CODE_RETRY_WATCHDOG", "1")]
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        vec![("CLAUDE_CODE_RETRY_WATCHDOG", "1".into())]
     }
 }
 
@@ -222,6 +226,15 @@ impl Runtime for Fake {
             c.args(["--resume", s]);
         }
         c
+    }
+    /// A coverage build of the fake writes its counters where the daemon's
+    /// go. Without the variable it writes `default.profraw` into its working
+    /// directory, the worktree, which cleanup then keeps as a dirty tree.
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        std::env::var_os(LLVM_PROFILE_FILE)
+            .map(|path| (LLVM_PROFILE_FILE, path))
+            .into_iter()
+            .collect()
     }
 }
 

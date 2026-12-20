@@ -524,7 +524,7 @@ impl Run<'_> {
                     .iter()
                     .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
             )
-            .envs(self.rt.env().iter().copied())
+            .envs(self.rt.env())
             .env(MARKER_VAR, marker(self.key))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
