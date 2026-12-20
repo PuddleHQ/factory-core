@@ -29,11 +29,25 @@ pub enum Binding {
     Reservation,
 }
 
-/// The per-kind default until a class has 5 measured peaks (§1.3). The
-/// skeleton records peaks; the MWE admits on them.
-pub fn class_size(kind: JobKind) -> Size {
-    match kind {
-        JobKind::Worker => knobs::WORKER_SIZE,
+/// §1.3: the reservation of a row of `class`. The nearest-rank percentile
+/// of each dimension of the class's measured peaks once there are enough of
+/// them, else the per-kind default. Measured, never estimated.
+pub fn class_size(state: &State, class: &TaskClass) -> Size {
+    let peaks = state.peaks_of(class);
+    if peaks.len() < knobs::CLASS_PEAKS_MIN {
+        return match class.kind {
+            JobKind::Worker => knobs::WORKER_SIZE,
+        };
+    }
+    let rank = (peaks.len() * knobs::CLASS_SIZE_PCT).div_ceil(100) - 1;
+    let nth = |mut values: Vec<u64>| {
+        values.sort_unstable();
+        values[rank]
+    };
+    Size {
+        cores_milli: nth(peaks.iter().map(|p| u64::from(p.cores_milli)).collect()) as u32,
+        ram_mb: nth(peaks.iter().map(|p| p.ram_mb).collect()),
+        disk_mb: nth(peaks.iter().map(|p| p.disk_mb).collect()),
     }
 }
 
@@ -110,7 +124,8 @@ fn free_after(state: &State, host: &Host, size: Size) -> Option<Size> {
 /// qualify and fit, the one with the most free cores after placement; ties
 /// by `host_id`. The tier's choices are tried in the user's order.
 pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
-    let size = class_size(task.kind);
+    let class = task.class();
+    let size = class_size(state, &class);
     let choices = state
         .config
         .tiers
@@ -151,7 +166,7 @@ pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
                     host_id: host.host_id.clone(),
                     runtime: choice.runtime.clone(),
                     model: choice.model.clone(),
-                    class: task.class(),
+                    class,
                     size,
                 });
             }
@@ -167,7 +182,7 @@ pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
 /// row's and the reservation fits an empty host. A row no host could ever fit
 /// raises an alert instead of waiting silently (J56).
 pub fn could_ever_fit(state: &State, task: &Task) -> bool {
-    let size = class_size(task.kind);
+    let size = class_size(state, &task.class());
     state.hosts.values().any(|host| {
         host.registration.as_ref().is_some_and(|r| {
             r.tags.is_superset(&task.required_tags)

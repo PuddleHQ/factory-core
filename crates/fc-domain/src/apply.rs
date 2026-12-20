@@ -4,6 +4,7 @@
 
 use crate::event::{Event, EventBody};
 use crate::ids::*;
+use crate::knobs;
 use crate::landing;
 use crate::model::*;
 use crate::payload::*;
@@ -258,14 +259,22 @@ impl State {
             EventBody::JobAssignPending(_) => {}
             EventBody::ReservationReleased(e) => {
                 let now = self.now;
-                if let Some(reservation) =
-                    self.attempt_mut(e.at).and_then(|a| a.reservation.as_mut())
-                {
-                    reservation.released = Some(Release {
-                        at: now,
-                        cause: e.cause,
-                        peaks: e.peaks,
+                let measured = self
+                    .attempt_mut(e.at)
+                    .and_then(|a| a.reservation.as_mut())
+                    .filter(|r| r.released.is_none())
+                    .map(|reservation| {
+                        reservation.released = Some(Release {
+                            at: now,
+                            cause: e.cause,
+                            peaks: e.peaks,
+                        });
+                        reservation.class.clone()
                     });
+                if let Some(class) = measured
+                    && e.peaks != Size::default()
+                {
+                    self.peak_measured(class, e.peaks);
                 }
             }
             EventBody::JobFinished(e) => {
@@ -596,6 +605,25 @@ impl State {
         }
         self.attempt_mut(at)
             .filter(|attempt| attempt.host_id == *host_id)
+    }
+
+    /// §1.3: a class keeps its last `CLASS_PEAKS_KEPT` peaks.
+    fn peak_measured(&mut self, class: TaskClass, peak: Size) {
+        let index = match self.class_peaks.iter().position(|c| c.class == class) {
+            Some(index) => index,
+            None => {
+                self.class_peaks.push(ClassPeaks {
+                    class,
+                    peaks: Vec::new(),
+                });
+                self.class_peaks.len() - 1
+            }
+        };
+        let peaks = &mut self.class_peaks[index].peaks;
+        peaks.push(peak);
+        if peaks.len() > knobs::CLASS_PEAKS_KEPT {
+            peaks.remove(0);
+        }
     }
 
     /// A runtime event of a running attempt: the idle clock restarts.

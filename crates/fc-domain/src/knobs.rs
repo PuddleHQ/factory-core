@@ -39,7 +39,14 @@ pub const BACKOFF: [Span; 5] = [
 /// Infrastructure requeues in a row that raise an alert (G12).
 pub const INFRA_REQUEUE_ALERT: u32 = 5;
 
-/// The per-kind default reservation until a class has 5 samples (§1.3).
+/// A class is sized by the CLASS_SIZE_PCT percentile of its last
+/// CLASS_PEAKS_KEPT measured peaks once it has CLASS_PEAKS_MIN of them, and
+/// by its kind's default before that (§1.3, J56).
+pub const CLASS_PEAKS_KEPT: usize = 20;
+pub const CLASS_PEAKS_MIN: usize = 5;
+pub const CLASS_SIZE_PCT: usize = 90;
+
+/// The per-kind default reservation until a class has CLASS_PEAKS_MIN peaks.
 pub const WORKER_SIZE: Size = Size {
     cores_milli: 4_000,
     ram_mb: 8 * 1_024,

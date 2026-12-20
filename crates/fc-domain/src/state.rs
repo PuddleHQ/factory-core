@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 4;
+pub const STATE_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -40,6 +40,17 @@ pub struct State {
     pub strays: Vec<Stray>,
     /// Refused `brief_update` calls waiting for `brief.update_refused`.
     pub brief_refusals: Vec<BriefRefusal>,
+    /// The measured peaks of each task class, what admission sizes the
+    /// class by (§1.3).
+    pub class_peaks: Vec<ClassPeaks>,
+}
+
+/// The last `CLASS_PEAKS_KEPT` measured peaks of one task class, oldest
+/// first. A reservation released with no resource sample adds none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassPeaks {
+    pub class: TaskClass,
+    pub peaks: Vec<Size>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,6 +555,14 @@ impl State {
     pub fn has_live_attempt(&self, task: &Task) -> bool {
         self.current_attempt(task)
             .is_some_and(|(_, attempt)| attempt.state.is_live())
+    }
+
+    /// The measured peaks of `class`, oldest first.
+    pub fn peaks_of(&self, class: &TaskClass) -> &[Size] {
+        self.class_peaks
+            .iter()
+            .find(|c| c.class == *class)
+            .map_or(&[], |c| c.peaks.as_slice())
     }
 
     /// The ledger of one host: the sum of its unreleased reservations.
