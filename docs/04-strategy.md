@@ -59,7 +59,11 @@ The puddle factory is not touched until steps 4 and 5.
      ([02-constraints.md — Replayable core](02-constraints.md#replayable-core));
    - a `kill -9` mid-job causes no duplicate dispatch and no duplicate merge;
    - replay of the recorded events reproduces the state;
-   - one deliberate usage-limit hit captures the real error shape (G33).
+   - one deliberate usage-limit hit confirms the limit shape (G33): the
+     documented `system/api_retry` event with `usage_limit {resets_at,
+     rate_limit_type?}`, emitted from Claude Code 2.1.348 with
+     `CLAUDE_CODE_RETRY_WATCHDOG` set (verified, docs, 2026-12-20; Claude
+     Code pinned at 2.1.348 or newer on work hosts, confirmed 2026-12-20).
 
    Needs: the event store ([D-f1](decisions/D-f1-state-store.md); the skeleton
    setup checks the Postgres server's backups, J64), flow 5 (job / agent), flow
@@ -182,10 +186,11 @@ cheap jobs back to back on the subscription until the 5 h window's limit hits.
 The daemon records the exit code and signal, the stderr tail, the stream-json
 tail with the last `result` or error event, and the timing against the
 `usage.sampled` events around it (when the feed showed the limit versus when
-the run stopped). The captured shape is stored as a test fixture for the
-adapter's limit parser
+the run stopped). The run should emit the documented `system/api_retry`
+`usage_limit` event; the hit confirms that shape, and the captured stream is
+stored as a test fixture for the adapter's limit parser
 ([flow 5 §4.1](flows/flow-05-jobs-and-runtimes.md#41-claude--p-s)). Until it is
-captured, an unrecognised exit is checked against the usage feed
+captured, and for any exit without that event, an unrecognised exit is checked against the usage feed
 ([flow 5 §7.2](flows/flow-05-jobs-and-runtimes.md#72-an-unrecognised-exit-before-g33-is-captured)),
 keeping in mind that the feed can lag the real limit by hours (on 12-12 by
 about 5.5 h; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey).
@@ -214,7 +219,9 @@ through to the core. Never plaintext h2c with bearer tokens.
 labelled). Each item is done once and its result recorded in `STATUS.md`:
 
 1. An organization the user owns, with the factory-core repo in it as a
-   public repo (confirmed 2026-12-20).
+   public repo (confirmed 2026-12-20). **Done 2026-12-20:**
+   `PuddleHQ/factory-core` is public, integration branch `master` (verified,
+   `gh repo view`; the user is `admin` of PuddleHQ, plan `team`).
 2. The merge queue enabled on the integration branch's ruleset, and every
    required workflow triggered on `merge_group` as well as `pull_request`
    (F6-J4). If the queue cannot be enabled, the fallback merge applies (J84).
@@ -232,8 +239,18 @@ labelled). Each item is done once and its result recorded in `STATUS.md`:
 5. The TLS route for the daemon's gRPC stream on traefik, checked with a gRPC
    health call from the host.
 6. `claude` logged in on the work host under the daemon's user, and
-   `claude --version` answering.
-7. The usage probe (confirmed 2026-12-20; the checks **judgment**, J97):
+   `claude --version` answering **2.1.348 or newer** (confirmed 2026-12-20;
+   J103). Verified 2026-12-20 for the user's account: the work host runs
+   2.1.353, and the `-p` checks ran on the subscription login. Check again if
+   the daemon runs under another user.
+7. The usage probe (confirmed 2026-12-20; the checks **judgment**, J97).
+   **Verified 2026-12-20** (`STATUS.md`, "`claude -p` setup checks"): tmux
+   3.5a is installed; the status-line JSON carries `rate_limits.five_hour` and
+   `seven_day` (`used_percentage` an integer, `resets_at` in epoch seconds),
+   present before the first prompt, so the plan delivers them; the script
+   reruns about 1 s after each response and every `refreshInterval`, and
+   `/clear` triggers a run. Still open: whether an idle refresh sees usage
+   spent elsewhere, since 1 % steps are too coarse to tell. The checks:
    - the account's plan is Pro, Max or Ultra, since only those plans deliver
      `rate_limits` to the status line (verified, docs, 2026-12-20);
    - tmux installed on the probe host, and the daemon able to start and
@@ -250,6 +267,10 @@ labelled). Each item is done once and its result recorded in `STATUS.md`:
 8. The stream-json mid-run input check: `claude -p --input-format
    stream-json` accepts a user message mid-run
    ([flow 5 §8.2](flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe)).
+   **Verified 2026-12-20:** a message written mid-run is applied at the next
+   tool-result boundary of the same run. With stdin open the process does not
+   exit after `result`, so the adapter closes stdin then
+   ([flow 5 §4.1](flows/flow-05-jobs-and-runtimes.md#41-claude--p-s)).
 9. Token expiry: installation tokens last 1 h (verified, GitHub docs); a job
    that runs past an hour still pushes, because the daemon asks for a fresh
    token before each push, and whenever under 10 min remain (F5-J15).

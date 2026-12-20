@@ -158,7 +158,9 @@ is the budget ([§1.14](05-glossary.md#114-usage_state)).
 
 **Error capture** (G33 closed as a skeleton measure, confirmed round 11). The
 daemon stores every run's exit code and the tail of stderr and the stream; the
-walking skeleton's deliberate usage-limit hit captures the real shape. **A
+walking skeleton's deliberate usage-limit hit confirms the documented
+`system/api_retry` `usage_limit` shape (Claude Code pinned at 2.1.348 or
+newer, confirmed 2026-12-20). **A
 death of unknown cause counts toward RELAUNCH_MAX**; only an attested
 infrastructure cause — usage limit, host lost, runtime dropped or network —
 does not (confirmed 2026-12-19, walking-skeleton design points; this supersedes

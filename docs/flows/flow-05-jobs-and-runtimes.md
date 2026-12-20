@@ -603,7 +603,7 @@ the design does not rely on it (**judgment**, F5-J13).
 - The core kills an attempt when: the task is dropped (user, flow 1); the core
   restarts or the daemon re-registers ([S]/[MWE] policy, §3.5); the attempt
   passes the token ceiling (§8); the attempt is superseded (refusal 2); the run
-  hangs (§7.5). A STOP never kills: started work carries to the end (confirmed,
+  hangs (§7.5); the run waits on a usage limit (§4.1, J103). A STOP never kills: started work carries to the end (confirmed,
   2026-12-13).
 
 ### 3.9 GitHub tokens per job
@@ -784,17 +784,33 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   counts (§8).
 - **SIGTERM** exits 143 (verified, round 10); the daemon maps a kill it ordered
   to the `reason` it was given, never to the exit code.
+- **The CLI version.** Work hosts run Claude Code **2.1.348 or newer**
+  (confirmed 2026-12-20, "pin 2.1.348 or newer"; verified the same day: the
+  work host runs 2.1.353). The daemon reports `claude-cli` unavailable when
+  `claude --version` at register is older (**judgment**, J103; F5-J7).
 - **Usage-limit detection** (G33): the exit code of a usage stop is
   undocumented, and there is no headless usage API (verified absent, round 10).
   The 12-12 shape was an HTTP 429 with "You've hit your weekly limit · resets
-  Dec 15, 5pm" (verified, validation §A.1). The adapter recognises a limit only
-  from **captured fixture shapes** — a structured API-error event (status 429
-  with a limit type) or the exact captured result shape — and parses the reset
-  time from that shape alone. Anything else is not a limit, and §7.2 applies.
-  The skeleton's deliberate limit hit captures the real shape (confirmed, round
-  11; G33 closed as a skeleton measure; the procedure is in
+  Dec 15, 5pm" (verified, validation §A.1). **The limit shape is the
+  documented `system/api_retry` stream event with `usage_limit {resets_at,
+  rate_limit_type?}`**, which a run emits while it waits on a limit, from
+  v2.1.348 with `CLAUDE_CODE_RETRY_WATCHDOG` set (verified, docs, 2026-12-20).
+  The adapter sets that variable and parses the event into a `LimitError`
+  with the window from `rate_limit_type` and the reset time from
+  `resets_at`. A `rate_limit_event` window that is not `allowed` is a
+  `LimitError` too (J102). Any other shape is not a limit, and §7.2 applies.
+  The skeleton's deliberate limit hit confirms the documented shape and stores
+  it as a fixture (confirmed, round 11; G33 closed as a skeleton measure; the
+  shape chosen 2026-12-20 with the pin; the procedure is in
   [04-strategy.md — Skeleton specification](../04-strategy.md#skeleton-specification),
-  **judgment**, J90). Parsing a runtime's protocol message at
+  **judgment**, J90).
+- **A run that waits on a limit is killed** (**judgment**, J103). On the
+  first `LimitError` of an attempt the core records `usage.limit_hit` (the
+  pool enters `stop` until the reset time) and appends `attempt.kill_ordered
+  {reason: usage-limit}`; the death's cause is `usage`, not counted, and the
+  next attempt waits for the reset (§7.1). A run left waiting would hold its
+  reservation and slot for up to a weekly window, and each `api_retry` event
+  would also keep the idle clock of §7.5 from firing. Parsing a runtime's protocol message at
   the boundary into a typed `LimitError` is not string-scanning a rule input
   (confirmed 2026-12-13, Q2, which forbids scanning free-text fields); a shape
   outside the fixtures parses to nothing (**judgment**, F5-J19).
@@ -1112,8 +1128,10 @@ reclassify at the cap.
 5.5 h (puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey), so a sample under the line does not prove there was no limit. The check
 therefore only ever turns `unknown` into `usage`, never the other way; a
 missed limit costs one counted death, which the investigator removes at the
-cap from the later samples (**judgment**, J90). The deliberate limit hit
-(G33) replaces the check with a fixture shape.
+cap from the later samples (**judgment**, J90). From Claude Code 2.1.348 a
+limit arrives as the documented `system/api_retry` `usage_limit` event
+(§4.1), so this check is the fallback for an exit without it. The deliberate
+limit hit (G33) confirms that shape as a fixture.
 
 ### 7.3 Counting rules
 
@@ -1290,7 +1308,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `result.applied` | decision | core | `job_id`, `attempt`, `transitions[]` (flow 1 events it caused) | attempt `ended`; job `succeeded` |
 | `result.refused` | decision | core | `job_id`, `attempt`, `refusal`, `reason` | death `invalid-result` |
 | `death.reported` | input | daemon | `job_id`, `attempt`, `cause`, `exit`, `limit_reset_at?`, `schema_errors?`, `wip_push?`, `raw_tail_ref` | — |
-| `attempt.kill_ordered` | decision | core | `job_id`, `attempt`, `reason` (`core-restart`, `cancelled`, `budget-exceeded`, `hung-idle`, `hung-wall`, `superseded`) | `Kill` sent |
+| `attempt.kill_ordered` | decision | core | `job_id`, `attempt`, `reason` (`core-restart`, `cancelled`, `budget-exceeded`, `hung-idle`, `hung-wall`, `superseded`, `usage-limit`) | `Kill` sent; `usage-limit` ends a run that waits on a limit (§4.1, J103) |
 | `death.classified` | decision | core | `job_id`, `attempt`, `cause`, `attested_by`, `counted`, `next_attempt_at?` | attempt `dead`; count; backoff. The one event that ends an attempt as dead, whatever reported it (a daemon `Death`, a host loss, a core restart) |
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
@@ -1400,8 +1418,8 @@ Reversible defaults, for the register in
 - **F5-J6** — any daemon message is a sign of life; host-loss silence counts
   only the core's uptime since its current boot (as J88); `revoked` host
   state.
-- **F5-J7** — `claude-cli` availability = `claude --version` at register; no
-  auth probe.
+- **F5-J7** — `claude-cli` availability = `claude --version` at register,
+  2.1.348 or newer (J103); no auth probe.
 - **F5-J8** — placement rule (most free cores, ties by host id; tier mapping
   order) and the content of the dispatch transaction with an outbox entry.
 - **F5-J9** — result schemas: envelope, per-kind payloads, investigator modes,
@@ -1457,5 +1475,6 @@ comparison-mode briefs), J83 (one spool per daemon; one token per job), J85–J9
 (the usage probe's daemon side), J98 (the `unstick` job and the skeleton's
 relaunch cap) and J99 (`dead` from the structured death signal); in the flow
 review J100 (token mint and revoke as intents with read-backs), J101 (the
-`task.current_job` pointer) and J102 (job-stream usage samples); see
+`task.current_job` pointer), J102 (job-stream usage samples) and J103 (the
+CLI version floor and killing a run that waits on a limit); see
 [07-open-questions.md](../07-open-questions.md#judgment-register).
