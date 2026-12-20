@@ -31,7 +31,9 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   errors, 2026-12-19): the exit code of `claude -p` on a usage stop, and any
   headless usage API. The skeleton captures the real error shape with one
   deliberate limit hit (G33); each instance reads account usage from its own
-  daemons' heartbeats (G30 closed, [§1.14](05-glossary.md#114-usage_state)).
+  usage probe, an interactive `claude` session a host daemon supervises, whose
+  status line receives `rate_limits` (G30 closed; the probe confirmed
+  2026-12-20; [§1.14](05-glossary.md#114-usage_state)).
 
 ## GitHub credentials
 
@@ -44,7 +46,7 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   administration (rulesets), actions:write and checks:read (confirmed
   2026-12-20, decision D), plus contents:write for enabling auto-merge and the fallback direct API merge (**judgment**, J95: verify at setup). Installation tokens last 1 h and are scoped to one
   repository (verified, GitHub docs); the daemon asks for a fresh one before
-  each push when less than 10 min remain (**judgment**, F5-J15). **The core opens and updates the PR** from the daemon's branch report
+  each push, and whenever under 10 min remain (**judgment**, F5-J15). **The core opens and updates the PR** from the daemon's branch report
   (confirmed, same points;
   [06-building-blocks.md — Job runner](06-building-blocks.md#job-runner)).
 - **Hosts hold no long-lived GitHub credentials** (confirmed, same points). A

@@ -138,9 +138,9 @@ key returns the first result. The skeleton needs:
 | command | records | notes |
 |---|---|---|
 | `core repo add <owner/repo> --integration-branch <branch> --installation-id <id>` | `repo.enrolled {repo, integration_branch, installation_id, spec_paths[], own: true}` | the GitHub App installation id; the core then applies the repo settings and checks merge-queue eligibility ([flow 6 §3](flows/flow-06-landing.md#3-required-checks-and-the-merge-queue-s)); no branch name is assumed (J93) |
-| `core host add <name> --tags <t,…> [--load-ceiling-pct <n>] [--max-jobs <n>]` | `host.enrolled {host_id, name, tags, token_hash}` | prints the enrolment token once; the core keeps only its hash (J57) |
+| `core host add <name> --tags <t,…> [--load-ceiling-pct <n>] [--max-jobs <n>] [--usage-probe <pool>]` | `host.enrolled {host_id, name, tags, token_hash, usage_probe_pool?}` | prints the enrolment token once; the core keeps only its hash (J57); `--usage-probe` makes this host's daemon run that pool's usage probe (below; J97) |
 | `core task add --repo <owner/repo> --title <text> --kind worker (--goal <id> \| --maintenance) --priority <P0–P3> --footprint-files <glob,…> --footprint-area <area> [--tags <t,…>] [--deps <id,…>] [--text-file <path>]` | `task.created {task_id, repo, title, text, kind, goal \| maintenance: true, priority, footprint {files[], area}, required_tags[], deps[], source: cli, actor}` | flow 1's creation checks and refusals apply; the skeleton has no goals, so its tasks are `--maintenance` |
-| `core task unstick <task> --reason <text>` | `task.unstuck {task_id, reason, actor: driver, class: unstick}` | the skeleton's way to clear a red, conflicting or queue-failed PR (J80; [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red)) |
+| `core task unstick <task> --reason <text>` | `task.unstuck {task_id, reason, actor: driver, class: unstick}`, then `job.created` and `attempt.created {reason: unstick}` | the skeleton's way to clear a red, conflicting or queue-failed PR, or a `blocked: relaunch-cap` row (the skeleton has no investigator: at the cap the task blocks and alerts). It creates a **new worker job** on the task's branch (its PR branch when it has one), placed outside the launch-queue check (host placement and pool admission still apply), not counted toward any relaunch cap (J80, J98; [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine)) |
 
 **Tick** (**judgment**, J87). The core reconciles **on every recorded input
 event** (a daemon message, a CLI command, a GitHub observation) and on a
@@ -188,6 +188,19 @@ captured, an unrecognised exit is checked against the usage feed
 keeping in mind that the feed can lag the real limit by hours (on 12-12 by
 about 5.5 h; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey).
 
+**The usage probe** (confirmed 2026-12-20, "probe only, hard fail"; the
+daemon side **judgment**, J97). The usage feed comes only from a probe: the
+daemon of the host enrolled with `--usage-probe` supervises an interactive
+`claude` session in tmux whose status line writes `~/.claude/usage.json`.
+Every USAGE_PROBE_MIN (10 min) it clears the context, sends a cheap prompt,
+and ships the refreshed sample as `usage.sampled`; it restarts a dead probe and
+reports `usage.probe_down` / `usage.probe_restarted`. No fresh sample within
+USAGE_FRESH_MIN (20 min) makes the subscription pool `stale`: no new launches
+in that pool, P0 included; running jobs continue; the user is alerted; local
+pools are unaffected; nothing is estimated
+([§1.14](05-glossary.md#114-usage_state),
+[flow 5 §1.6](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime)).
+
 **Transport security** (**judgment**, J91). The daemon's gRPC stream is TLS
 end to end: traefik terminates TLS and speaks h2 on the route, or passes TLS
 through to the core. Never plaintext h2c with bearer tokens.
@@ -215,13 +228,27 @@ labelled). Each item is done once and its result recorded in `STATUS.md`:
    health call from the host.
 6. `claude` logged in on the work host under the daemon's user, and
    `claude --version` answering.
-7. The stream-json mid-run input check: `claude -p --input-format
+7. The usage probe (confirmed 2026-12-20; the checks **judgment**, J97):
+   - the account's plan is Pro, Max or Ultra, since only those plans deliver
+     `rate_limits` to the status line (verified, docs, 2026-12-20);
+   - tmux installed on the probe host, and the daemon able to start and
+     supervise the probe's tmux session under its user;
+   - the status-line script writes `~/.claude/usage.json` with
+     `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`,
+     `resets_at`), and the probe's settings set `refreshInterval`;
+   - **the status line refreshes `rate_limits` after the probe's prompt**: send
+     a prompt, spend some usage elsewhere, send another, and check that the
+     numbers and the write time move. The docs do not say whether
+     `refreshInterval` alone refreshes them without a new response; the design
+     assumes it does not and prompts every USAGE_PROBE_MIN. If the numbers do
+     not move after a prompt, the probe cannot work and the pool stays `stale`.
+8. The stream-json mid-run input check: `claude -p --input-format
    stream-json` accepts a user message mid-run
    ([flow 5 §8.2](flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe)).
-8. Token expiry: installation tokens last 1 h (verified, GitHub docs); a job
-   that runs past an hour still pushes, because the daemon refreshes the
-   token before each push.
-9. The deliberate usage-limit hit (above).
+9. Token expiry: installation tokens last 1 h (verified, GitHub docs); a job
+   that runs past an hour still pushes, because the daemon asks for a fresh
+   token before each push, and whenever under 10 min remain (F5-J15).
+10. The deliberate usage-limit hit (above).
 
 ### Which flows are drawn with the user
 

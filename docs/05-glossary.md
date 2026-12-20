@@ -69,6 +69,12 @@ a PR closed unmerged by a non-core actor requeues the task (J80); a landing
 hold is a STOP scoped to `landing` (decision C); the core stamps a brief's
 system fields (J82); the host property is `load_ceiling_pct`
 ([§1.1](#11-taskstate), [§1.3](#13-host_tags), [§1.6](#16-knobs), [§1.11](#111-turn_budget), [§1.15](#115-brief)).
+**2026-12-20, usage probe and the final review:** the usage feed comes only
+from the usage probe, and a stale feed stops the subscription pool, P0
+included (confirmed; [§1.14](#114-usage_state); replaces J55); `dead` is read from the
+attempt's structured death signal, not from stamp or brief age ([§1.1](#11-taskstate),
+J99); import rows leave the unassigned list by a goal or the maintenance
+mark ([§1.18](#118-milestone)).
 Each decision is labelled inline: **verified** (evidence, with file and
 commit), **confirmed** (the user, with date) or **judgment** (a proposal, not
 settled; reversible judgments apply as defaults —
@@ -209,17 +215,21 @@ After 5 infrastructure requeues in a row the core raises an alert, never a stop.
 
 **Detection (computed, never stated):**
 
-- `dead`: a `running` row with no liveness evidence — no `launched`/`relaunched`
-  stamp under LIVE_STAMP_H (6 h), no live process for the task, no brief update
-  in the store under BRIEF_UPDATE_MIN (60 min), no open/merged/unreadable PR in
-  `prs`, no lander request. Dead → fresh relaunch from the brief; at the cap →
-  `blocked` + classification (above). LIVE_STAMP_H 6 h and the 60 min value:
-  verified (`find-dead.sh:7,9`, T-901), where the knob was BRIEF_COMMIT_MIN
-  because briefs were committed to git; briefs now live in the core store
-  ([§1.15](#115-brief)), so the evidence is a `brief_update`.
+- `dead`: a `running` row whose current attempt ended dead by a **structured
+  death signal** — a `death.classified` event with a cause from the closed set
+  ([flow 5 §7](flows/flow-05-jobs-and-runtimes.md#7-deaths): a daemon `Death`, a
+  host loss, a core kill, a hung-run kill, a refused result) (**judgment**,
+  J99). Dead → fresh relaunch from the brief; at the
+  cap → `blocked` + classification (above). *History:* the experiment inferred
+  death from the absence of liveness evidence — no launch stamp under
+  LIVE_STAMP_H (6 h), no brief commit under BRIEF_COMMIT_MIN (60 min), later
+  BRIEF_UPDATE_MIN (verified, `find-dead.sh:7,9`, T-901) — because the
+  orchestrator could not see its workers. The core sees every attempt through
+  the daemon stream, so neither knob is a death input; stamp and brief age
+  survive only as the `stale-running` alert below.
 - `stale-running`: a `running` row whose brief `Updated` is older than
   STALE_BRIEF_H (3 h) raises an **alert, never a relaunch** (confirmed
-  2026-12-13, Q2). Only `dead` (no liveness evidence at all) relaunches.
+  2026-12-13, Q2). Only `dead` (a structured death signal) relaunches.
   STALE_BRIEF_H 3 h: verified (`health.sh:71`, T-259). Alert-only **reverses** the
   experiment, where a stale brief was a FAIL that led to a relaunch
   (`health.sh:707`).
@@ -307,8 +317,8 @@ work launches before same-priority backlog (verified, `work/README.md:85`, step
 4c). (5) **Started goals first** (confirmed 2026-12-19, round 7b): within a
 priority, a row whose goal is already in progress sorts before a row whose goal
 has not started; a row with no goal sorts with the started ones. Placing this
-key after priority, so that "other upkeep sorts by priority together with goal
-work" holds literally, and the no-goal placement are confirmed 2026-12-19 (defaults review; J38). (6) No row alongside a same-file overlap, and at most
+key after priority, so that "the rest of the maintenance lane sorts by priority
+together with goal work" (round 8b's "other upkeep") holds literally, and the no-goal placement are confirmed 2026-12-19 (defaults review; J38). (6) No row alongside a same-file overlap, and at most
 FILL_AREA_CAP rows per area ([§1.4](#14-footprint); verified there). (7) Oldest first, by
 creation time (verified: `fill-to-cap.py:508`'s second key is board table
 order, which is append order). (8) Task id ascending (confirmed 2026-12-19 (defaults review), J24: a last key so the order is total).
@@ -326,8 +336,8 @@ the user raises leaves the band and sorts by its new priority (confirmed
 it"), and **the planner's rows are not filler** — they are the goal work
 itself and sort in (3) (confirmed 2026-12-19 (defaults review), J40; until round 8b the
 planner's rows were in the band, which put almost all goal work behind every
-non-generator maintenance row and contradicted "other upkeep sorts by priority
-together with goal work"). The total order is therefore P0 → outranking set →
+non-generator maintenance row and contradicted "the rest of the maintenance
+lane sorts by priority together with goal work"). The total order is therefore P0 → outranking set →
 milestone band → priority → started goals → overlap → age → id, then the filler
 band.
 Rows enter the queue through the ordered row-source ladder
@@ -481,8 +491,9 @@ name is `load_ceiling_pct` everywhere (registration, placement, the building
 blocks). It survives next to the
 reservation ledger as the factor on a host's capacity in admission (confirmed 2026-12-19 (defaults review), J56).
 
-**Capacity detection.** A running row counts as live iff it has liveness
-evidence ([§1.1](#11-taskstate)); a row waiting on a PR or sitting in the lander holds no
+**Capacity detection.** A running row counts as live iff its current attempt
+is `assigned`, `accepted` or `running` ([flow 5 §1.2](flows/flow-05-jobs-and-runtimes.md#12-attempt);
+J99); a row waiting on a PR or sitting in the lander holds no
 reservation; a fixer for it is a row of its own (`fix_of`). The report copies the numbers from
 the same computation: "N running, M eligible, K created; binding: <constraint>".
 
@@ -979,13 +990,15 @@ walking-skeleton design points; [02-constraints.md](02-constraints.md#github-cre
 
 *Stop, soft landing, judge, pace + reserve.*
 
-*Revised 2026-12-19.* One state machine, all code. Samples: the account's 5 h and
-7 d usage feed, every tick and every heartbeat — and the runtime's limit
-errors, which outrank the feed (below).
+*Revised 2026-12-19; the feed source revised 2026-12-20 (the usage probe,
+below).* One state machine, all code. Samples: the account's 5 h and 7 d usage
+feed from the **usage probe**, one sample every USAGE_PROBE_MIN (below) — and
+the runtime's limit errors, which outrank the feed (below).
 
 **States** (exhaustive, evaluated in this order): `stop` if a limit error is in
-force or either window ≥ USAGE_STOP_PCT; else `stale` if the usage data is missing
-(no verdict; the UI says so); else `judge` if the 5 h window ≥ USAGE_JUDGE_PCT;
+force or either window ≥ USAGE_STOP_PCT; else `stale` if no fresh probe sample
+exists — none recorded, or the newest older than USAGE_FRESH_MIN (no verdict;
+the UI says so; confirmed 2026-12-20, below); else `judge` if the 5 h window ≥ USAGE_JUDGE_PCT;
 else `ok`. The 7 d window below the stop line is governed by pacing (burn rate,
 below), never by `judge` (verified: the experiment's rule — 70 % is a 5 h judge
 level only, never a cap on the week; `usage.sh:14`, T-619; 02-protocol lessons). Thresholds are the knobs USAGE_STOP_PCT (90) and
@@ -1020,7 +1033,8 @@ there is no knob for other exempt classes (G5 closed: it follows from round 3).
 The driver's usage counts as the user's own, inside the reserve: the core cannot
 pace an outside session (confirmed, batch 6, G36).
 
-**Effects:** `ok` — full launch. `judge` — small and standard work may start;
+**Effects:** `ok` — full launch. `stale` — the subscription pool launches no
+new job, P0 included, and running jobs continue (confirmed 2026-12-20, below). `judge` — small and standard work may start;
 `frontier`-tier and long work waits for the window (verified, the experiment's
 usage rule: JUDGE = "small tasks only", `usage.sh:10,60`). `stop` — launch no new job on
 that pool (below: one pool per runtime),
@@ -1049,15 +1063,32 @@ job's TOKEN_BUDGET (confirmed, batch 2, G18). So local jobs keep running while
 the subscription is in `stop` — usage blackouts were the experiment's biggest
 loss.
 
-**Where the samples come from** (confirmed 2026-12-19, G30 closed). Each core
-instance reads usage **from its own daemons**: they send the
-`~/.claude/usage.json` samples in their heartbeat and report limit errors from
-job streams. There is no broker (declined) and no headless usage API (verified
-absent, round 10).
+**Where the samples come from** (confirmed 2026-12-19, G30 closed: each core
+instance reads usage **from its own daemons**; the source **revised
+2026-12-20**: the usage probe, confirmed). Job runs do not produce the feed:
+`claude -p` has no per-response usage field and there is no headless usage
+command (verified, docs, 2026-12-20; no headless usage API, round 10), and
+`rate_limits.five_hour` / `rate_limits.seven_day` (`used_percentage`,
+`resets_at`) reach only an interactive session's status line, only on Pro, Max
+and Ultra plans, and only after the session's first API response (verified,
+docs, 2026-12-20). So **one host daemon supervises the usage probe**: an
+interactive `claude` session in tmux whose status line writes
+`~/.claude/usage.json`. Every USAGE_PROBE_MIN (default 10 min) the daemon clears
+the probe's context and sends it a cheap prompt so the numbers refresh, then
+ships the new sample to the core as a `usage.sampled` event; it restarts a dead
+probe itself (confirmed 2026-12-20). Which daemon runs the probe, the event
+shapes and the restart rule are in [flow 5 §1.6](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime)
+(**judgment**, J97). Limit errors still come from the job streams. There is no
+broker (declined).
 
-**A stale feed** (confirmed 2026-12-19 (defaults review), J55): while the feed is
-`stale`, the core paces on the last sample for up to 30 minutes, then admits P0
-only, until a sample or a limit error arrives.
+**A stale feed is a hard fail** (confirmed 2026-12-20, "probe only, hard fail";
+this replaces J55's "pace on the last sample for 30 min, then P0 only"). If no
+fresh sample arrives within USAGE_FRESH_MIN (default 2 × USAGE_PROBE_MIN =
+20 min), the subscription pool is `stale` and **launches no new job, P0
+included** (excluding P0 is the record's reading of "hard fail"). Running jobs
+continue, and the user is alerted. Local runtime pools are unaffected. There is
+no estimation fallback: the pool leaves `stale` only on a fresh sample, or
+moves to `stop` on a limit error.
 
 **Two core instances on one account** (confirmed 2026-12-19, round 8d). The
 factory-factory ([06-building-blocks.md](06-building-blocks.md#factory-factory-and-the-release-path))
@@ -1265,7 +1296,8 @@ becoming the goal's exit check to be confirmed) and each roadmap row
 that goal. Spec ids a row cites only in prose are not mapped (no string-scanning,
 Q2); a goal's `spec_ids` are set when the goal is reviewed on the unassigned
 list. Every task no rule assigns goes to an **unassigned** list in the
-UI, where the user assigns milestones in bulk. Since round 9 a task needs a goal
+UI, where the user clears it in bulk by assigning each task a goal (which
+gives it the goal's milestone) or marking it maintenance. Since round 9 a task needs a goal
 to have a milestone, so a task the rules map to a milestone but to no goal also
 goes to the unassigned list, where the user puts it in a goal of that milestone
 or marks it maintenance (**judgment**, J76). An unassigned task is **not

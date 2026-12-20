@@ -309,12 +309,15 @@ decision E; F6-J13). The time windows and their knobs are not ported. A new
 fixer row is not created while a non-terminal `fix_of` row for the same PR head
 exists (**judgment**, J79).
 
-**The skeleton's `unstick`** (**judgment**, J80, from decision B). The skeleton
-has no fixer, so the driver clears a red, conflicting or queue-failed PR with
-`core task unstick <task> --reason …`: the task's worker job gets a fresh
-attempt from its brief on the same PR branch, with the failing run in the
-prompt. It is an event with `actor=driver`, class `unstick`, and so counts
-against the handover
+**The skeleton's `unstick`** (**judgment**, J80, J98, from decision B). The
+skeleton has no fixer, so the driver clears a red, conflicting or queue-failed
+PR with `core task unstick <task> --reason …`: the core creates a **new worker
+job** for the task, working on the task's PR branch, whose first attempt has
+reason `unstick` and carries the brief and the failing run in its prompt. The
+job is placed outside the launch-queue check (the task is `running`, not
+`queued`), though host placement and the pool's admission still apply; the
+unstick is not a death and counts toward no relaunch cap. It is an event with
+`actor=driver`, class `unstick`, and so counts against the handover
 ([06-building-blocks.md — Driver](../06-building-blocks.md#driver-bootstrap-operator)).
 
 ## 10. Transitions of the landing record
@@ -340,7 +343,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 
 | event | type | producer | fields |
 |---|---|---|---|
-| `repo.enrolled` | input | user / driver | `repo`, `integration_branch`, `spec_paths[]`, `own: true` |
+| `repo.enrolled` | input | user / driver | `repo`, `integration_branch`, `installation_id` (the GitHub App installation), `spec_paths[]`, `own: true` ([04-strategy.md — Skeleton specification](../04-strategy.md#skeleton-specification), J86) |
 | `repo.settings_applied` | decision + read-back | core | `repo`, `ruleset`, `required_checks[]`, `auto_delete_branches` |
 | `pr.open_requested` | decision | core | `task_id`, `job_id`, `attempt`, `repo`, `branch`, `head_sha` |
 | `pr.opened` / `pr.updated` | input (read-back) | GitHub via core | `task_id`, `repo`, `number`, `head_sha` |
@@ -359,7 +362,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]` |
 | `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]` |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-closed`, `cleanup-kept`, `github-stale`), `subject` |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `cleanup-kept`, `github-stale`), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -423,7 +426,8 @@ caused them.
   (confirmed 2026-12-20, decision E).
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
-skeleton's `unstick`), J84 (the merge path: queue fallback and the landing
+skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
+cap), J84 (the merge path: queue fallback and the landing
 STOP's disarm), J93 (event and branch naming); J96 (the landing STOP holds P0
 fixer PRs too).
 
@@ -435,7 +439,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 |---|---|---|
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact | read the PR; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
-| Alerts | red, conflict and closed PRs (skeleton), cleanup kept paths, GitHub stale | acknowledge |
+| Alerts | red and conflicting PRs (skeleton), cleanup kept paths, GitHub stale | acknowledge |
 
 ## Open questions
 

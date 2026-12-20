@@ -8,7 +8,8 @@ factory-factory and release path (rounds 8b–8d), and the gap-closing decisions
 upstream, the factory-feedback path, the driver's bounds), and the
 walking-skeleton design points of 2026-12-19 (GitHub App tokens, the minimal
 lander, the core CLI), and the flow 5/6 cross-check of 2026-12-20 (decisions
-A–F, secrets, the skeleton holes as judgments J79–J94), labelled per item.
+A–F, secrets, the skeleton holes as judgments J79–J94), and the usage probe
+and the final-review fixes of 2026-12-20 (J97–J99), labelled per item.
 
 ## Scheduler
 
@@ -58,7 +59,8 @@ includes `.github/workflows`; the core's own token, which no host sees, has
 pull_requests:write, administration (rulesets), actions:write and checks:read
 (confirmed 2026-12-20, decision D), plus contents:write for enabling auto-merge and the fallback direct API merge (**judgment**, J95: verify at setup). A token lasts 1 h and is scoped to one
 repository (verified, GitHub docs). It is minted for the job's current attempt
-and revoked when that attempt ends (**judgment**, J83). **The core opens and updates the PR** from the daemon's branch report
+and revoked when that attempt ends, as a best effort: the head-sha fence
+below is the guarantee (**judgment**, J83, F5-J13). **The core opens and updates the PR** from the daemon's branch report
 and sets `prs` ([§1.1](05-glossary.md#11-taskstate)). Hosts hold no long-lived GitHub credentials
 ([02-constraints.md — GitHub credentials](02-constraints.md#github-credentials)). Flow:
 [§2 flow 5](flows/README.md); runtimes: [D-rt](decisions/D-rt-agent-runtime.md).
@@ -66,7 +68,8 @@ and sets `prs` ([§1.1](05-glossary.md#11-taskstate)). Hosts hold no long-lived 
 ## Host agent daemon
 
 Runs on every work host (confirmed 2026-12-19). It registers with the core,
-reporting its tags and resources, then claims jobs and checks. It starts each
+reporting its tags and resources, then claims jobs (an exit check's
+`repo_check` runs as a job too). It starts each
 runtime in its own process group and streams runtime events and resource
 samples (peak cores, RAM and disk per job; these feed the reservation ledger in
 [§1.3](05-glossary.md#13-host_tags)) back to the core. It reports deaths with their cause. Hosts need
@@ -115,15 +118,32 @@ revocation are events; mTLS can come later. Registration carries
 `daemon_version`, a `boot_id` that is new on every daemon start, and optional
 host properties (`load_ceiling_pct`, `max_jobs`, J56); the reply sets a session
 epoch, a 10 s heartbeat and a 30 s lease. A heartbeat renews every lease on the
-host and carries resource and runtime-availability samples and the usage sample
-([§1.14](05-glossary.md#114-usage_state)). After the lease with no heartbeat the host is `suspect`:
+host and carries resource and runtime-availability samples; it carries no
+usage (the usage probe below is the only usage feed). After the lease with no heartbeat the host is `suspect`:
 nothing new is placed there, and it keeps its reservations until it is declared
-lost after HOST_LOST_MIN (**judgment**, J69); HOST_LOST_MIN counts only while the
-core itself is up. Every message is recorded as an event before the core uses it (J47). **A
+lost after HOST_LOST_MIN (**judgment**, J69); HOST_LOST_MIN counts only the
+core's uptime since its current boot (J88, F5-J6). Every message is recorded as an event before the core uses it (J47). **A
 zombie push is fenced:** the lander lands only a head sha that the current
 attempt reported, so a daemon that returns after its host was declared lost
 cannot land stale work; the core tells it to kill those jobs. Each of these is a
 fault-injection case (J50).
+
+**Usage probe** (confirmed 2026-12-20, "probe only, hard fail"; the details
+**judgment**, J97). Job runs cannot report usage: `claude -p` has no
+per-response usage field and there is no headless usage command, and
+`rate_limits` reach only an interactive session's status line, on Pro, Max and
+Ultra plans, after its first API response (verified, docs, 2026-12-20). So the
+daemon of one host per subscription pool (enrolled with `--usage-probe`)
+supervises an interactive `claude` session in tmux whose status line writes
+`~/.claude/usage.json`. Every USAGE_PROBE_MIN (10 min) it clears the context
+and sends a cheap prompt, and when the file is rewritten after the response it
+ships the sample as a `usage.sampled` event. It restarts a dead probe itself
+and reports `usage.probe_down` and `usage.probe_restarted`. With no fresh
+sample within USAGE_FRESH_MIN (20 min) the core marks the subscription pool
+`stale`: no new launches in that pool, P0 included; running jobs continue; the
+user is alerted; local pools are unaffected; no estimation
+([§1.14](05-glossary.md#114-usage_state);
+[flow 5 §1.6](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime)).
 
 **Local runtime** (confirmed 2026-12-19, batch 2, G18). Every heartbeat the
 daemon probes llama-server's `/health` and reports the local runtime available
@@ -224,8 +244,8 @@ database alone does not reveal them. Rotations are events that record the
 fact and a fingerprint, never the secret.
 Briefs live in the core store (confirmed 2026-12-19, [§1.15](05-glossary.md#115-brief)).
 Every git branch has one writer (G11 closed, confirmed): a PR branch is written
-only by the attempt that holds it, develop and main change only through GitHub
-merges by the lander — the driver's PRs included — and each job has its own
+only by the attempt that holds it, the repo's configured integration branch and
+release branch change only through GitHub merges by the lander — the driver's PRs included — and each job has its own
 worktree.
 
 ## External watchdog
@@ -489,8 +509,10 @@ handover (confirmed 2026-12-19, round 13).
   core CLI (`core task add`, [Action layer](#action-layer));
 - watches the MWE and diagnoses stuck work. The factory clears stuck tasks
   itself, with no user in the loop (confirmed principle 2026-12-20, decision
-  B); in the skeleton, which has no fixer, the driver clears a red,
-  conflicting or queue-failed PR with a logged `unstick` (**judgment**, J80;
+  B); in the skeleton, which has no fixer and no investigator, the driver
+  clears a red, conflicting or queue-failed PR, or a `blocked: relaunch-cap`
+  row, with a logged `unstick`, which creates a new worker job (attempt reason
+  `unstick`, not counted) (**judgment**, J80, J98;
   [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red));
 - fixes the core through PRs, which need no human approval: after CI and the
   regression suite they **land through the lander like every PR** (the GitHub

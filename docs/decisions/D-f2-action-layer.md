@@ -55,6 +55,8 @@ own location (`ws=${X_WORKSPACE:-…}`), and trail writes go through
     task→status list instead (their test variables `REAP_BOARD` and
     `LOCAL_REAP_BOARD` are that seam).
   - `usage.sh`: needs `~/.claude/usage.json` delivered from the runtime host.
+    *Superseded 2026-12-20:* job hosts do not produce it; the usage probe a host
+    daemon supervises does ([§1.14](../05-glossary.md#114-usage_state)).
 - **POLICY: reimplement in the core.** `fill-to-cap.*` (1,557 lines), `launch.sh`
   (build cap parsed from standing-order prose), `find-dead.sh`,
   `fix-unattended.sh` (writes board rows), `lander.sh` (its own queue daemon),

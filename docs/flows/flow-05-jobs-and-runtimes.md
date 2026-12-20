@@ -2,7 +2,8 @@
 
 *Draft, 2026-12-19; **revised 2026-12-20** (the flow 5/6 cross-check: decisions
 A–F and the cross-check fixes, `STATUS.md` 2026-12-20; the skeleton holes as
-judgments J79–J94). Drawn for the walking skeleton and the cut-down MWE first
+judgments J79–J94; the usage probe and the final-review fixes, J97–J99, later
+the same day). Drawn for the walking skeleton and the cut-down MWE first
 ([04-strategy.md — Steps](../04-strategy.md#steps), build steps 1 and 2); v1-only
 parts are marked. Sources: `STATUS.md` "Decided" (rounds 2, 3, 5, 6/6b, 10–13,
 gap closing batches 1–7, the rollback entry, the review of the reversible
@@ -51,8 +52,9 @@ it is used, so replaying the log reproduces the state.
 A **job** is one unit of judgment work dispatched to a runtime: brief in, typed
 result out ([§1.13](../05-glossary.md#113-dispatch); confirmed 2026-12-13). A job
 links to at most one task. A task can own several jobs over its life: its
-worker job (a relaunch is a new attempt of the same job), an investigator in
-`deaths` mode at the relaunch cap, and in comparison mode [v1] two runner jobs
+worker job (a relaunch is a new attempt of the same job), a new worker job
+for each driver `unstick` in the skeleton (§7.3; **judgment**, J98), an
+investigator in `deaths` mode at the relaunch cap, and in comparison mode [v1] two runner jobs
 and a judge. **A fixer is not a job of the task whose PR it fixes:** each fix
 round is a separate P0 task row linked to that task and PR by `fix_of`, and
 that row's own job writes the PR's branch (confirmed 2026-12-20, decision A;
@@ -144,13 +146,16 @@ glossary ([§1.3](../05-glossary.md#13-host_tags); **judgment**, J69, F5-J4).
 |---|---|---|
 | `online` | an accepted `Register` | placement allowed |
 | `suspect` | no message for `lease_ttl` (30 s) | nothing new placed; reservations stay charged (J57, F5-J5) |
-| `lost` | silent for HOST_LOST_MIN (10 min), **counted only while the core is up** | its attempts die with cause `host-lost` (not counted), reservations released, tokens revoked, rows relaunch on any host with the tags (confirmed, G17; core-up counting J57) |
+| `lost` | silent for HOST_LOST_MIN (10 min), **counted only in the core's uptime since its current boot** | its attempts die with cause `host-lost` (not counted), reservations released, tokens revoked, rows relaunch on any host with the tags (confirmed, G17; core-up counting J57) |
 | `revoked` | `core host revoke` (user) | stream closed; attempts die `host-lost`; registration refused (judgment, F5-J6) |
 
-"Counted only while the core is up" is computed from the recorded `core.booted`
-and `tick.clock` events: silence is the sum of core-up intervals since the
-host's last recorded message, so a replay gives the same verdict (**judgment**,
-F5-J6).
+"Counted only in the core's uptime since its current boot" is computed from the
+recorded `core.booted` and `tick.clock` events: silence runs from the later of
+the latest `core.booted` and the host's last recorded message, so after a core
+restart every host gets a full HOST_LOST_MIN to re-register, and a replay gives
+the same verdict. Uptime before an earlier boot never counts (**judgment**,
+F5-J6; the same rule as the restart order,
+[04-strategy.md — Skeleton specification](../04-strategy.md#skeleton-specification), J88).
 
 ### 1.5 Runtime availability
 
@@ -166,9 +171,50 @@ daemon may start OpenCode's server, never the model server (confirmed, round 6).
 One pool per runtime (confirmed 2026-12-19, G2): `subscription:<account>` is
 windowed (5 h / 7 d, [§1.14](../05-glossary.md#114-usage_state)), and
 `opencode-local:<host>` [v1] is availability with no window. Flow 5 feeds the
-pools: `UsageSample`s from heartbeats (G30, confirmed) and limit errors from job
-streams (§7.2). The pool *state machine* is §1.14's; admission against it is
-flow 4's. A subscription `stop` blocks only subscription jobs.
+pools: `UsageSample`s from the **usage probe** (below) and limit errors from
+job streams (§7.2). Job runs and heartbeats carry no usage: `claude -p` has no
+per-response usage field and there is no headless usage command (verified,
+docs, 2026-12-20). The pool *state machine* is §1.14's; admission against it
+is flow 4's. A subscription `stop` or `stale` blocks only subscription jobs.
+
+**The usage probe [S]** (confirmed 2026-12-20, "probe only, hard fail"; the
+daemon-side details **judgment**, J97). The status line of an interactive
+`claude` session receives `rate_limits.five_hour` and `rate_limits.seven_day`
+(`used_percentage`, `resets_at`) on Pro, Max and Ultra plans, after the
+session's first API response (verified, docs, 2026-12-20). So one daemon per
+subscription pool runs the probe:
+
+- **Which daemon.** The host enrolled with `core host add … --usage-probe
+  <pool>` (one per pool; in the skeleton, the one work host), logged in to
+  that account; `RegisterReply.usage_probe_pool` tells its daemon to run the
+  probe (**judgment**, J97).
+- **Supervise.** The daemon starts and supervises an interactive `claude`
+  session in a tmux session it owns, under its own user, with a status-line
+  script that writes `~/.claude/usage.json` and a `refreshInterval` set
+  (confirmed: the probe in tmux; the files and setting per the setup
+  checklist).
+- **Refresh.** Every USAGE_PROBE_MIN (default 10 min, confirmed) the daemon
+  clears the probe's context (`/clear`) and sends one cheap prompt, so a new
+  API response refreshes the numbers. The probe has no tools and no
+  repository; its prompts count as the user's own use, inside the reserve
+  ([§1.14](../05-glossary.md#114-usage_state)).
+- **Ship.** When `usage.json` is rewritten after that prompt's response, the
+  daemon sends `UsageSample` with `sampled_at` = the time the status line wrote
+  it. A file not rewritten since the prompt is not a sample: the daemon ships
+  nothing and reports `UsageProbe{state: NO_REFRESH}` (**judgment**, J97).
+- **Restart.** If the tmux session or the `claude` process is gone, or two
+  prompts in a row bring no refresh, the daemon reports
+  `UsageProbe{state: DOWN}`, kills what is left of the probe and starts a new
+  one, then reports `UsageProbe{state: RESTARTED}`; restarts back off 1, 2, 4 …
+  up to 10 min (confirmed: the daemon restarts a dead probe; the schedule
+  **judgment**, J97).
+- **Hard fail in the core.** The core marks the pool `stale` when its newest
+  `usage.sampled` is older than USAGE_FRESH_MIN (default 2 × USAGE_PROBE_MIN =
+  20 min) by `tick.clock`, or none exists. A `stale` pool launches no new job,
+  P0 included; running jobs continue; the core raises a `usage-stale` alert.
+  Local pools are unaffected. There is no estimation fallback: the pool leaves
+  `stale` only on a fresh sample (confirmed 2026-12-20; replaces J55; P0's
+  exclusion is the record's reading of "hard fail").
 
 ## 2. Dispatch
 
@@ -289,6 +335,7 @@ message RegisterReply {
   repeated SpoolCursor acked = 4;      // replay the spool after these
   uint64 resend_cmds_from = 5;         // core re-sends commands > this
   repeated Disposition dispositions = 6;  // one per RunningAttempt
+  string usage_probe_pool = 7;         // set: this daemon runs that pool's probe (§1.6)
 }
 message Disposition {
   string job_id = 1; uint32 attempt = 2;
@@ -316,6 +363,7 @@ message DaemonMsg {
     Attachment attachment = 21;
     CleanupDone cleanup_done = 22;     // flow 6
     CmdAck cmd_ack = 23;               // acks core cmd_seq
+    UsageProbe usage_probe = 24;       // probe health (§1.6)
   }
 }
 
@@ -370,7 +418,10 @@ message Death {
 message Heartbeat { HostLoad load = 1; repeated RuntimeInfo runtimes = 2; }
 message UsageSample { string pool = 1; float five_h_pct = 2; float seven_d_pct = 3;
                       Timestamp five_h_resets_at = 4; Timestamp seven_d_resets_at = 5;
-                      Timestamp sampled_at = 6; }  // from ~/.claude/usage.json
+                      Timestamp sampled_at = 6; }  // the probe's usage.json (§1.6)
+message UsageProbe  { string pool = 1;
+                      enum State { DOWN = 0; RESTARTED = 1; NO_REFRESH = 2; }
+                      State state = 2; string detail = 3; }
 message TokenRequest { string job_id = 1; uint32 attempt = 2; }
 message Attachment { string id = 1; string job_id = 2; uint32 attempt = 3;
                      string kind = 4; uint32 chunk = 5; bool last = 6; bytes data = 7; }
@@ -439,8 +490,9 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
 ### 3.3 Heartbeat, lease and host loss
 
 Heartbeat every 10 s; lease 30 s; `suspect` after the lease with no message;
-`lost` after HOST_LOST_MIN (10 min) of silence counted while the core is up
-(confirmed 10 min, G17; the rest J57). Any `DaemonMsg` counts as a sign of life,
+`lost` after HOST_LOST_MIN (10 min) of silence, counted only in the core's
+uptime since its current boot (§1.4) (confirmed 10 min, G17; the rest J57,
+F5-J6). Any `DaemonMsg` counts as a sign of life,
 not only `Heartbeat` (**judgment**, F5-J6). Every heartbeat is recorded as an
 event, since lease verdicts depend on it; compaction is a store concern
 (**judgment**, F5-J10).
@@ -478,7 +530,8 @@ epoch are refused (refusal 4).
   keep their reservations (J57, F5-J5).
 - `lost`: the core appends, in one transaction, `host.lost`, then for each
   attempt `death.classified {cause: host-lost, counted: false}` (confirmed G17),
-  `reservation.released`, and `token.revoked`; the task requeues with no timer,
+  `reservation.released`, and `token.revoked` (best effort, §3.9); the task
+  requeues with no timer,
   eligible once a fitting host is available (confirmed, G12).
 - **A zombie returns.** If a lost host's daemon reconnects, the core answers
   `KILL` for every attempt it declared dead (J57).
@@ -488,8 +541,11 @@ epoch are refused (refusal 4).
 The lander lands only a head sha the **current** attempt attested (J57; [flow
 6 §4](flow-06-landing.md#4-lander-pre-check)). The attestation is the daemon's
 `git ls-remote` read of the branch after the run, in `Result.branch` — never the
-agent's own claim (**judgment**, F5-J13). Together with the token revocation on
-death (§3.9), a returning zombie can neither push nor land.
+agent's own claim (**judgment**, F5-J13). **The fence is the guarantee**: a
+returning zombie's push, if it gets one in, is never the attested head of a
+current attempt, so it never lands. Token revocation on death (§3.9) is best
+effort on top: it narrows the window in which a zombie can push at all, but
+the design does not rely on it (**judgment**, F5-J13).
 
 ### 3.8 Kill and interrupt
 
@@ -532,11 +588,13 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
   [flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue) need
   (**judgment**, J95: verify at setup).
 - **Expiry** (verified, GitHub docs, decision D): an installation token lasts
-  1 h and can be scoped to one repository. The daemon sends `TokenRequest` when
-  less than 10 min remain, and before each push; the core mints a fresh one only
-  for a current attempt (refusal 13) (**judgment**, F5-J15).
-- On the attempt's end or death the core revokes the token, so a zombie cannot
-  push (**judgment**, F5-J13).
+  1 h and can be scoped to one repository. The daemon sends `TokenRequest`
+  **before each push, and whenever under 10 min remain**; the core mints a
+  fresh one only for a current attempt (refusal 13) (**judgment**, F5-J15).
+- On the attempt's end or death the core revokes the token. **Revocation is
+  best effort**: the revoke call can fail or come after a push, and a token the
+  core could not revoke still expires within the hour. The head-sha fence
+  (§3.7) is what keeps a zombie's push from landing (**judgment**, F5-J13).
 - The daemon serves the token to git through a credential helper on its local
   socket; it never lands in the worktree, the environment of the agent's shell,
   or the spool (**judgment**, F5-J11).
@@ -933,12 +991,14 @@ until G33 is captured, an unrecognised exit is first checked against the usage
 feed** (confirmed 2026-12-19, walking-skeleton design points; this supersedes
 the part of J58 that counted an unrecognised exit as infrastructure).
 
-The check (**judgment**, F5-J24): on an `unknown` death of a subscription job,
-the core waits for the first `UsageSample` of that pool recorded after the
-death, at most 2 heartbeats (20 s). If that sample shows either window at or
+The check (**judgment**, F5-J24, revised for the probe, J97): on an `unknown`
+death of a subscription job, the core waits for the first `UsageSample` of
+that pool recorded after the death, at most USAGE_FRESH_MIN (20 min; the probe
+samples every USAGE_PROBE_MIN). If that sample shows either window at or
 above USAGE_STOP_PCT (90), the cause becomes `usage` with the window's
 reset time from the sample, the pool enters `stop`, and the death does not
-count. Otherwise it stays `unknown` and counts. Both outcomes are recorded as
+count. Otherwise, or if no sample arrives in time (the pool is then `stale`
+and launches nothing anyway), it stays `unknown` and counts. Both outcomes are recorded as
 `death.classified`, and the raw tail is kept (J58), so the investigator can
 reclassify at the cap.
 
@@ -962,7 +1022,10 @@ cap from the later samples (**judgment**, J90). The deliberate limit hit
   RELAUNCH_MAX (2). **The third counted death** sets the task `blocked` with
   reason `relaunch-cap`, and an investigator in `deaths` mode is dispatched
   (verified, `find-dead.sh`: "relaunched twice: set blocked"; confirmed, round
-  2; flow 1 §5). A job with no task at that point raises an alert and ends
+  2; flow 1 §5). **[S]** The skeleton has no investigator: at the cap the task
+  is blocked and an alert is raised, and the driver's `unstick` clears it by
+  creating a new worker job (attempt reason `unstick`) that starts with no
+  counted deaths (**judgment**, J98). A job with no task at that point raises an alert and ends
   `failed` (**judgment**, F5-J1).
 - Only the investigator's typed classification removes a counted death from the
   count (confirmed; flow 1 refusal 23).
@@ -1074,17 +1137,19 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | event | type | producer | fields | effect |
 |---|---|---|---|---|
 | `core.booted` | input | core | `core_version`, `boot_id` | starts a core-up interval (§1.4) |
-| `tick.clock` | input | core | `tick_no`, `now` | the only clock decisions read |
-| `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `token_hash` | host known |
+| `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
+| `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
 | `host.revoked` | input | user | `host_id` | host `revoked` |
 | `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `spool[]` | host `online` |
 | `host.session_opened` | decision | core | `host_id`, `session_epoch`, `dispositions[]` | epoch; adopt or kill per attempt |
 | `host.heartbeat` | input | daemon | `host_id`, `load`, `runtimes[]` | lease renewed; availability |
 | `host.suspect` / `host.lost` / `host.recovered` | decision | core | `host_id`, `silence_s` | host state (§1.4) |
-| `usage.sampled` | input | daemon | `pool`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)) |
+| `usage.sampled` | input | daemon (the usage probe, §1.6) | `pool`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)); renews the pool's freshness |
+| `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
+| `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
 | `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `pr?`, `limits`, `schema` | job `active` |
-| `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected`) | attempt `assigned` |
+| `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`) | attempt `assigned`; `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
 | `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
 | `job.assign_pending` | decision | core | `job_id`, `attempt`, `host_id` | outbox |
 | `token.minted` / `token.revoked` | decision | core | `job_id`, `attempt`, `repo`, `permissions`, `expires_at`, `fingerprint` | — |
@@ -1111,7 +1176,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal |
-| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, …), `subject` | UI alert |
+| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], …), `subject` | UI alert |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -1178,19 +1243,23 @@ layout is **judgment** (F5-J29).
 | Task row (`queued`) | expected reservation from its class; the binding wait ("waiting for 4 cores / 8 GB on tags X", "runtime", "usage: subscription stop until 17:00") | flow 1's actions |
 | Jobs | every active job with the same counters; taskless jobs (planner, generators) | — |
 | Hosts | state (`online`, `suspect` with seconds silent, `lost`, `revoked`), tags, capacity vs reserved, runtimes and availability, daemon version, last heartbeat age | `core host add` / revoke (CLI); a scoped STOP on a host tag (flow 3) |
-| Pools | per runtime pool: state, the windows, the reset time, the source of the last stop (runtime error or feed check) | — (usage knobs are user-only, flow 3) |
-| Alerts | 5 infrastructure requeues in a row, an unfittable row, `host-rejected`, stale brief | acknowledge |
+| Pools | per runtime pool: state, the windows, the reset time, the source of the last stop (runtime error or feed check); for the subscription pool, the age of the last probe sample and the probe's state (running, down, restarted) | — (usage knobs are user-only, flow 3) |
+| Alerts | 5 infrastructure requeues in a row, an unfittable row, `host-rejected`, stale brief, a `stale` usage feed, a relaunch cap in the skeleton | acknowledge |
 
 ## 12. Open questions
 
 None for the skeleton and the MWE. The **skeleton verifications** — the
 usage-stop shape (G33, closed as a skeleton measure), mid-run stdin delivery
-for `claude -p` (§8.2), the 1 h token expiry and the TLS route — are in the
-setup checklist of [04-strategy.md — Skeleton
+for `claude -p` (§8.2), the 1 h token expiry, the TLS route and the usage
+probe (the status line refreshes `rate_limits` after the probe's prompt; the
+plan is Pro, Max or Ultra; §1.6) — are in the setup checklist of
+[04-strategy.md — Skeleton
 specification](../04-strategy.md#skeleton-specification). Each has a defined
-fallback in this flow. The skeleton holes closed as judgments on 2026-12-20
-(the event store, the CLI, the tick, the restart order, hung runs, the limit
-hit, transport security) are J85–J91 in the
+fallback in this flow, except the probe: without a refreshing probe the
+subscription pool stays `stale` and launches nothing (confirmed 2026-12-20).
+The skeleton holes closed as judgments on 2026-12-20 (the event store, the
+CLI, the tick, the restart order, hung runs, the limit hit, transport
+security, the setup checklist) are J85–J92 in the
 [register](../07-open-questions.md#judgment-register).
 
 ## 13. Judgments introduced by this flow
@@ -1208,8 +1277,9 @@ Reversible defaults, for the register in
 - **F5-J4** — the reservation is keyed by (job, attempt) and carries the task
   id (as the glossary, J69).
 - **F5-J5** — a reservation on a `suspect` host stays charged until `lost`.
-- **F5-J6** — any daemon message is a sign of life; host-loss silence is
-  computed from recorded core-up intervals; `revoked` host state.
+- **F5-J6** — any daemon message is a sign of life; host-loss silence counts
+  only the core's uptime since its current boot (as J88); `revoked` host
+  state.
 - **F5-J7** — `claude-cli` availability = `claude --version` at register; no
   auth probe.
 - **F5-J8** — placement rule (most free cores, ties by host id; tier mapping
@@ -1222,10 +1292,11 @@ Reversible defaults, for the register in
   daemon socket.
 - **F5-J12** — `core-restart` deaths do not count (J78); v1 adoption rule.
 - **F5-J13** — the head-sha fence uses the daemon's `git ls-remote`
-  attestation; tokens revoked on attempt end.
+  attestation and is the guarantee; token revocation on attempt end is best
+  effort.
 - **F5-J14** — kill grace 30 s.
-- **F5-J15** — read-only jobs get `contents:read`; token refresh at < 10 min
-  left and before each push (the permissions themselves are confirmed,
+- **F5-J15** — read-only jobs get `contents:read`; token refresh before each
+  push, and whenever under 10 min remain (the permissions themselves are confirmed,
   decision D).
 - **F5-J16** — one worktree per attempt on `task/<task_id>`, starting from the
   branch's remote head.
@@ -1242,8 +1313,9 @@ Reversible defaults, for the register in
   J82); `set`/`append`/`replace` ops; prompt rendering is a pure function.
 - **F5-J23** — `network` attestation rule; the `cancelled` end. (A daemon
   `Reject` is not a death: J81.)
-- **F5-J24** — the usage-feed check of an unrecognised exit: the first sample
-  within 20 s, at or above USAGE_STOP_PCT.
+- **F5-J24** — the usage-feed check of an unrecognised exit: the first probe
+  sample after the death, within USAGE_FRESH_MIN, at or above USAGE_STOP_PCT
+  (revised for the probe, J97).
 - **F5-J25** — the daemon decides the bounded result resume from `Assign`
   limits and reports it.
 - **F5-J26** — context tokens as the token measure; TOKEN_BUDGET 250k
@@ -1256,6 +1328,8 @@ Reversible defaults, for the register in
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
-comparison-mode briefs), J83 (one spool per daemon; one token per job), J85–J91
-(the skeleton holes), J93 (event and branch naming); see
+comparison-mode briefs), J83 (one spool per daemon; one token per job), J85–J92
+(the skeleton holes), J93 (event and branch naming); later the same day J97
+(the usage probe's daemon side), J98 (the `unstick` job and the skeleton's
+relaunch cap) and J99 (`dead` from the structured death signal); see
 [07-open-questions.md](../07-open-questions.md#judgment-register).

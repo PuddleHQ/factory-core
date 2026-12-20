@@ -4,9 +4,10 @@
 step starts once the flows it needs are drawn and reviewed. This replaces the
 12-13 rule that every flow had to be drawn first. **All known gaps G1–G37 were
 closed on 2026-12-19** (gap closing, batches 1–7; applied to `docs/` the same
-day). **Next step (2026-12-20): flows 1, 5 and 6 are drawn and
-cross-checked; the user reviews them before any skeleton code** (the skeleton
-holes are closed as judgments J79–J94; see "Open"). The glossary was
+day). **Next step (2026-12-20): flows 1, 5 and 6 are drawn, cross-checked
+and through the final review; they are ready for the user's review, which
+comes before any skeleton code** (the skeleton holes are closed as judgments
+J79–J94; the usage probe and the final-review fixes add J97–J99; see "Open"). The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
 and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
@@ -146,6 +147,8 @@ decided you were sure about"). Rules adopted as a result:
     trail, GitHub) and computes launch/merge/flag outputs each tick without
     acting, diffed against what the orchestrator did; cut over once the
     differences are explained. Replaces build stage A's "import frozen state".
+    *Superseded 2026-12-19 (gap closing batch 5, G32): shadow mode dropped;
+    import the open state, then cut over once.*
   Third round (same day):
   - **Reserve = fixed % per window** (a knob, e.g. 15 % of each 5 h and 7 d
     window) usable only by P0 fixers and the user's own use. Exact value open.
@@ -198,6 +201,8 @@ decided you were sure about"). Rules adopted as a result:
 
 - **2026-12-19** — **Forks decided (round 5, user via cards):**
   - **D-f1 state store: Postgres** (on the core VM or managed), not SQLite.
+    *Location superseded 2026-12-19 (batch 5, G16): Postgres on the user's NAS
+    or existing server; the core VM stays stateless.*
     The core is its only writer; no state in git follows from the multi-writer
     evidence (judgment, consistent with G11).
   - **D-f2 action layer: reimplement everything** in the core's codebase. The
@@ -305,6 +310,8 @@ decided you were sure about"). Rules adopted as a result:
   - **Builder:** factory-core is built by the user with interactive agent
     sessions in its own repo, outside the puddle factory; the puddle factory
     keeps running unchanged until shadow mode proves the core (confirmed).
+    *The shadow-mode part is superseded 2026-12-19 (batch 5, G32): a single
+    cutover after importing the open state.*
   - **Upkeep vs features:** user: "if its broken... that has priority over new
     feature work" (confirmed principle). Open: "broken" is not the same as
     operations work. Improvements, Dependabot bumps and review findings are
@@ -445,7 +452,8 @@ decided you were sure about"). Rules adopted as a result:
     - **Build order: MWE first, shadow last** (confirmed). Skeleton → MWE →
       self-hosting factory-factory builds the rest → shadow mode against
       puddle → puddle cutover through the release gate. This supersedes stage A
-      of `04-strategy.md`.
+      of `04-strategy.md`. *The shadow step is superseded 2026-12-19 (batch 5,
+      G32): import the open state, then cut over once.*
     - **Implementation language: Rust** (confirmed).
     - **Quota during the build:** user: "Puddle development is not even running
       right now (just a one off security review today)". There is no contention
@@ -537,7 +545,8 @@ decided you were sure about"). Rules adopted as a result:
       (confirmed). The user challenged the long-poll draft as "very janky".
       Sequence numbers, acks, a local disk spool and reconnect still apply,
       because any connection can drop. Kill commands arrive instantly. traefik
-      needs h2c on the route. The rest of the draft protocol carries over:
+      needs h2c on the route. *Superseded 2026-12-20 (J91): TLS end to end,
+      never plaintext h2c.* The rest of the draft protocol carries over:
       per-host token enrolment, registration with tags, resources and running
       jobs, claim at most once per (job, attempt), daemon-local MCP for
       brief_update and submit_result, re-attach after a core restart, and a
@@ -639,7 +648,9 @@ decided you were sure about"). Rules adopted as a result:
       automatic resume at the reset, and zero driver `unstick` actions. Driver
       bug-fix PRs do not reset the count.
     - **G36: a driver bounds table, and the driver counts as the user**
-      (confirmed). Stop, usage, reserve and `release_go` are user-only. The
+      (confirmed). Stop, usage, reserve and `release_go` are user-only.
+      *`release_go` superseded 2026-12-20 (J70 confirmed): the knob is
+      removed; the GitHub environment approval is the only go.* The
       driver has its own token, so its events carry `actor=driver` and a class
       (`tune`, `unstick`, `feed` or `fix`). Its usage counts as the user's own,
       inside the reserve.
@@ -797,22 +808,28 @@ decided you were sure about"). Rules adopted as a result:
     runtime pools are unaffected. No estimation fallback. This replaces J55
     ("pace on the last sample 30 min, then P0 only"). Excluding P0 too is this
     record's reading of "hard fail".
+  - **Applied to `docs/` the same day** (see the session log); the daemon-side
+    details are judgment J97.
 
 ## Open
 
-**The current list is `docs/07-open-questions.md`** (judgment register J1–J96;
+**The current list is `docs/07-open-questions.md`** (judgment register J1–J99;
 known gaps G1–G37, all resolved 2026-12-19; the forks, all decided). Only what
 is truly open is listed here; everything resolved is in the "Decided" section
 above and in that file's history.
 
-- **Code gate (2026-12-20): flows 1, 5 and 6 are drawn and cross-checked —
-  awaiting the user's review before any skeleton code.** Flow 5
+- **Code gate (2026-12-20): flows 1, 5 and 6 are ready for the user's
+  review** — drawn, cross-checked, and through the final review (its
+  contradictions fixed, the usage probe applied). Skeleton code starts after
+  the review. Flow 5
   (`docs/flows/flow-05-jobs-and-runtimes.md`) and minimal flow 6
   (`docs/flows/flow-06-landing.md`) are drafts with their own judgments
   (F5-J1–J29, F6-J1–J13); flow 1 (`docs/flows/flow-01-task-lifecycle.md`) is
   not final. The skeleton's remaining holes are closed as reversible defaults
   in `docs/04-strategy.md` "Skeleton specification" and D-f1 "Event store
-  shape" (J85–J92); the review covers them too.
+  shape" (J85–J92); the review covers them too, and J97–J99 (the usage
+  probe's daemon side, the `unstick` job and the skeleton's relaunch cap,
+  `dead` from the structured death signal).
 - **Flows still to draw with the user** (design split "mix", round 10): 2, 4,
   8 (minimal) and 11. The skeleton uses minimal flows 4 and 8 written as
   judgments (J87, J88); the MWE needs them drawn.
@@ -821,15 +838,19 @@ above and in that file's history.
   confirm when the MWE is scoped).
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
   user's information, not blocking): J42, J68, J69, J71–J76, J78, J79–J94
-  and J95–J96 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
+  and J95–J99 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
   proposed under decision B.
-- **Skeleton setup checks:** the checklist in `docs/04-strategy.md`
-  "Skeleton specification" (J92): org and public repo, merge queue with a
-  `merge_group` trigger (eligibility unverified), the GitHub App, the Postgres
-  snapshot check (J64), the TLS route, `claude` login on the host, the
-  stream-json mid-run input check, the 1 h token refresh, the deliberate
-  usage-limit hit (G33), and that the core token's permissions suffice for
-  arming and the fallback merge (J95).
+- **Skeleton setup verifications still to do** (the checklist in
+  `docs/04-strategy.md` "Skeleton specification", J92; none done yet): org
+  and public repo; merge-queue eligibility and the `merge_group` trigger; the
+  GitHub App, and that the core token's permissions suffice for arming and
+  the fallback merge (J95); the Postgres snapshot check (J64); the TLS route;
+  `claude` login on the host; **the usage probe** — the plan is Pro, Max or
+  Ultra, tmux on the probe host, the status-line file and `refreshInterval`,
+  and that the status line refreshes `rate_limits` after the probe's prompt
+  (if it does not, the pool stays `stale`; J97); the stream-json mid-run input
+  check; the 1 h token expiry with refresh before each push and whenever under
+  10 min remain; the deliberate usage-limit hit (G33).
 
 ## Pending work (the resume plan, in order)
 
@@ -838,9 +859,10 @@ the Q1–Q5 answers; the Q3 historical check (G15); closing every known gap
 (G1–G37); the review of the reversible defaults; applying round 9, the review
 fixes and the walking-skeleton points (2026-12-19); drafting flows 5 and 6
 (2026-12-19); the flow 5/6 cross-check and the skeleton specification
-(2026-12-20); applying the 2026-12-20 "Conflicts" answers and J32 (2026-12-20).
+(2026-12-20); applying the 2026-12-20 "Conflicts" answers and J32 (2026-12-20);
+the usage probe and the final-review fixes (2026-12-20).
 
-1. **The user reviews flows 1, 5 and 6** with J79–J94 and the flows' own
+1. **The user reviews flows 1, 5 and 6** with J79–J99 and the flows' own
    judgments. Skeleton code starts after this review (code gate, round 12).
 2. **Skeleton setup** per the checklist (J92), recording each result here.
 3. **Draw flow 2** (decisions) with the user. It settles the redesign
@@ -1281,3 +1303,44 @@ fixes and the walking-skeleton points (2026-12-19); drafting flows 5 and 6
   J11 reworded; new judgments J95 (core token contents:write) and J96
   (landing STOP holds fixer PRs). `python3 tools/check-links.py .`: 0 broken.
   No commit.
+- **2026-12-20 — usage probe and the final-review fixes applied to `docs/`.**
+  Inputs: the 2026-12-20 entry "Usage feed: probe only, hard fail" and the
+  final review of flows 1, 5 and 6. Changes:
+  - **Usage probe (confirmed).** §1.14: the feed comes only from the probe; a
+    stale feed (no fresh sample within USAGE_FRESH_MIN = 2 × USAGE_PROBE_MIN)
+    stops the subscription pool, P0 included; running jobs continue; alert;
+    local pools unaffected; no estimation. J55 superseded everywhere (register,
+    G30 entry, 03-context). Flow 5 §1.6 gains the probe's daemon
+    responsibilities; §3.1 adds `UsageProbe` and `RegisterReply.usage_probe_pool`;
+    §9 adds `usage.probe_down` / `usage.probe_restarted`; the §7.2 feed check
+    waits for the next probe sample. Building blocks: a "Usage probe" block in
+    the host daemon; heartbeats carry no usage. 04-strategy: a probe paragraph,
+    `core host add --usage-probe`, and setup checklist item 7 (plan Pro/Max/Ultra,
+    tmux, the status-line file and `refreshInterval`, a refresh after the
+    probe's prompt). 02-constraints, D-rt and D-f2 no longer say job hosts
+    produce `usage.json`. Daemon-side details: **J97**.
+  - **Final-review contradictions.** `dead` = the current attempt's structured
+    death signal; LIVE_STAMP_H and BRIEF_UPDATE_MIN kept only as history; the
+    stale-brief alert stays (§1.1, §1.3 capacity, flow 1 §3, §7; **J99**).
+    `unstick` creates a new worker job, attempt reason `unstick`, outside the
+    launch-queue check, not counted; the skeleton at the relaunch cap blocks
+    and alerts and the driver's `unstick` clears it (flow 1 §2, refusal 23;
+    flow 5 §1.1, §7.3, §9; flow 6 §9; 04 CLI; building blocks driver; **J98**,
+    J80 updated). The core stamps the attested head sha in the brief (flow 1
+    §2, §4). Unassigned import rows are cleared by a goal or the maintenance
+    mark (flow 1 §7, refusal 26; §1.18). The `pr-closed` alert is dropped (flow 6
+    §11, §14). Token refresh "before each push, and whenever under 10 min
+    remain" in 02-constraints, flow 5 and 04. Host-lost silence counts only
+    the core's uptime since its current boot (flow 5 §1.4, §3.3; building
+    blocks). Revocation is best effort; the head-sha fence is the guarantee
+    (flow 5 §3.6, §3.7, §3.9). `tick.clock` carries `trigger`; `repo.enrolled`
+    carries `installation_id`; J85–J92 everywhere.
+  - **Dropped concepts.** STATUS annotated: shadow mode (three entries),
+    Postgres location (G16), h2c (J91), `release_go` (J70). Building blocks:
+    "claims jobs"; the integration and release branches by configuration.
+    Glossary §1.2: "other upkeep" reworded to the maintenance lane.
+  - **Register.** J97–J99 added with a history section; J55 superseded; J80,
+    J86, J92 updated. "Open" and "Pending work" now say flows 1, 5 and 6 are
+    ready for the user's review and list the remaining setup verifications.
+  - **Checks.** `python3 tools/check-links.py .`: 1037 links, 0 broken. No
+    commit.
