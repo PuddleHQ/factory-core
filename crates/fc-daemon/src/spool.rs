@@ -314,9 +314,4 @@ impl Outbox {
     pub async fn changed(&self) {
         self.notify.notified().await;
     }
-
-    /// Wakes the sender without a new message, e.g. after a reconnect.
-    pub fn poke(&self) {
-        self.notify.notify_one();
-    }
 }
