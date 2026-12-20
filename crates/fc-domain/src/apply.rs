@@ -2,6 +2,7 @@
 //! fit the state (an answer for an attempt that is not current, an unknown
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
+use crate::brief::Brief;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
 use crate::knobs;
@@ -21,7 +22,7 @@ use crate::state::{
     Refusal, Registration, Release, Repo, RepoSettings, Reservation, Revoke, Run, Sample, State,
     Stop, Stray, Task, Token,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl State {
     pub fn apply(&mut self, event: &Event) {
@@ -33,6 +34,10 @@ impl State {
         self.apply_body(self.last_seq + 1, body);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fold is one match with an arm per event type"
+    )]
     fn apply_body(&mut self, seq: u64, body: &EventBody) {
         self.last_seq = seq;
         match body {
@@ -69,7 +74,7 @@ impl State {
                     spec_paths: e.spec_paths.clone(),
                     own: e.own,
                     settings: None,
-                    branch_runs: Default::default(),
+                    branch_runs: BTreeMap::default(),
                     last_poll: None,
                     rate_limited_until: None,
                 });
@@ -104,7 +109,7 @@ impl State {
                     registration: None,
                     pending_register: None,
                     finished: Vec::new(),
-                    spool_acked: Default::default(),
+                    spool_acked: BTreeMap::default(),
                     last_seen: None,
                     last_cmd_acked: 0,
                     session_opened_at: None,
@@ -150,7 +155,7 @@ impl State {
                     host.last_seen = Some(now);
                     host.last_cmd_acked = e.last_cmd_seq_applied;
                     host.pending_register = Some(e.running.clone());
-                    host.finished = e.finished.clone();
+                    host.finished.clone_from(&e.finished);
                 }
             }
             EventBody::HostSessionOpened(e) => {
@@ -172,7 +177,7 @@ impl State {
                 if let Some(host) = self.touch(&e.host_id) {
                     host.load = Some(e.load);
                     if let Some(registration) = &mut host.registration {
-                        registration.runtimes = e.runtimes.clone();
+                        registration.runtimes.clone_from(&e.runtimes);
                     }
                 }
             }
@@ -625,19 +630,16 @@ impl State {
 
     /// §1.3: a class keeps its last `CLASS_PEAKS_KEPT` peaks.
     fn peak_measured(&mut self, class: TaskClass, peak: Size) {
-        let index = if let Some(index) = self.class_peaks.iter().position(|c| c.class == class) {
-            index
+        if let Some(entry) = self.class_peaks.iter_mut().find(|c| c.class == class) {
+            entry.peaks.push(peak);
+            if entry.peaks.len() > knobs::CLASS_PEAKS_KEPT {
+                entry.peaks.remove(0);
+            }
         } else {
             self.class_peaks.push(ClassPeaks {
                 class,
-                peaks: Vec::new(),
+                peaks: vec![peak],
             });
-            self.class_peaks.len() - 1
-        };
-        let peaks = &mut self.class_peaks[index].peaks;
-        peaks.push(peak);
-        if peaks.len() > knobs::CLASS_PEAKS_KEPT {
-            peaks.remove(0);
         }
     }
 
@@ -700,7 +702,7 @@ impl State {
             unstick: None,
             backoff_step: 0,
             infra_streak: 0,
-            brief: Default::default(),
+            brief: Brief::default(),
             cleanups: Vec::new(),
         });
     }
@@ -862,7 +864,7 @@ impl State {
             .ok()
             .map(|result| result.brief_final.clone());
         if e.outcome == WorkerOutcome::Finish {
-            attempt.reported_head_sha = head.clone();
+            attempt.reported_head_sha.clone_from(&head);
         }
         if let Some(task) = self.task_of_mut(e.at.job_id) {
             if let Some(last) = last {

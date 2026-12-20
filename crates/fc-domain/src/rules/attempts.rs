@@ -118,6 +118,10 @@ pub(crate) fn results(state: &State) -> Batch {
         .unwrap_or_default()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match over every worker outcome, each arm beside its refusals"
+)]
 fn apply_result(
     state: &State,
     task: &Task,
@@ -208,12 +212,10 @@ fn apply_result(
                     && claim.name == task.branch()
             });
             if attested.is_none() {
-                let seen = received
-                    .attestation
-                    .as_ref()
-                    .map_or("nothing".to_owned(), |a| {
-                        format!("{} at {}", a.branch, a.remote_head_sha)
-                    });
+                let seen = received.attestation.as_ref().map_or_else(
+                    || "nothing".to_owned(),
+                    |a| format!("{} at {}", a.branch, a.remote_head_sha),
+                );
                 return refuse(
                     ResultRefusal::UnattestedHead,
                     format!(
@@ -412,7 +414,12 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
             return Some(plain(Cause::BudgetExceeded, AttestedBy::Daemon));
         }
         // Refusal 11: an infrastructure cause that is not attested counts.
-        _ => {}
+        Cause::Usage
+        | Cause::HostLost
+        | Cause::CoreRestart
+        | Cause::Cancelled
+        | Cause::Checkpoint
+        | Cause::Unknown => {}
     }
 
     // §7.2: the first sample of the pool recorded after the death decides,

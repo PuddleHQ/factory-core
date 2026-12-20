@@ -12,7 +12,7 @@ use crate::state::{LandingRecord, Repo, State, Task};
 pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: Option<&[String]>) {
     if seen.head_sha != record.head_sha {
         // A new head is checked and pre-checked afresh (F6-J7).
-        record.head_sha = seen.head_sha.clone();
+        record.head_sha.clone_from(&seen.head_sha);
         record.arm_requested = false;
         record.armed = false;
         record.was_queued = false;

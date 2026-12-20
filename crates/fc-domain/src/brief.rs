@@ -143,7 +143,7 @@ impl Brief {
         self.assumed.extend(last.assumed.iter().cloned());
         self.decisions.extend(last.decisions.iter().cloned());
         self.dead_ends.extend(last.dead_ends.iter().cloned());
-        self.open_questions = last.open_questions.clone();
-        self.next_step = last.next_step.clone();
+        self.open_questions.clone_from(&last.open_questions);
+        self.next_step.clone_from(&last.next_step);
     }
 }

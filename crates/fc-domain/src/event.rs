@@ -257,20 +257,23 @@ impl EventBody {
     /// input from the CLI, a decision when the core creates a follow-up.
     #[must_use]
     pub fn kind(&self) -> Kind {
-        match self {
-            Self::TaskCreated(task) if task.source != crate::model::TaskSource::Cli => {
-                Kind::Decision
-            }
-            other => other.catalogue_kind(),
+        if let Self::TaskCreated(task) = self
+            && task.source != crate::model::TaskSource::Cli
+        {
+            return Kind::Decision;
         }
+        self.catalogue_kind()
     }
 
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "payloads are plain derived data with string map keys, which always serialise"
+    )]
     pub fn to_envelope(&self) -> Envelope {
         Envelope {
             event_type: self.type_name().to_owned(),
             version: self.version(),
-            // Payloads are plain data with string map keys, which always serialise.
             payload: self.payload().expect("an event payload serialises to JSON"),
         }
     }
