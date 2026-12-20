@@ -2,7 +2,14 @@
 //! keeps one TLS `Link` stream, runs each assigned attempt at most once in its
 //! own worktree and process group, and spools every message until acked.
 
+pub mod attempt;
+pub mod config;
+pub mod cred;
+pub mod git;
+pub mod host;
 pub mod ledger;
+pub mod link;
+pub mod runtime;
 pub mod spool;
 pub mod stream;
 

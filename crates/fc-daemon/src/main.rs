@@ -1,0 +1,40 @@
+//! `factory-daemon run --config <file>`, and the git credential helper mode
+//! `factory-daemon git-credential --socket <s> --job <id> --attempt <n> <op>`.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+
+fn flag(args: &[String], name: &str) -> anyhow::Result<String> {
+    args.windows(2)
+        .find(|w| w[0] == name)
+        .map(|w| w[1].clone())
+        .with_context(|| format!("missing {name}"))
+}
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("run") => {
+            let cfg = fc_daemon::config::Config::load(&PathBuf::from(flag(&args, "--config")?))?;
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(fc_daemon::link::run(cfg))
+        }
+        Some("git-credential") => {
+            let op = args.last().cloned().unwrap_or_default();
+            let attempt = flag(&args, "--attempt")?.parse().context("--attempt")?;
+            fc_daemon::cred::helper_main(
+                &PathBuf::from(flag(&args, "--socket")?),
+                &flag(&args, "--job")?,
+                attempt,
+                &op,
+            )?;
+            Ok(())
+        }
+        _ => bail!(
+            "usage: factory-daemon run --config <file> | git-credential --socket <s> --job <id> --attempt <n> <op>"
+        ),
+    }
+}

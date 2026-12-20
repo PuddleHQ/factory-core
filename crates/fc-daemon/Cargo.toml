@@ -5,6 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "factory-daemon"
+path = "src/main.rs"
+
+[[bin]]
+name = "fc-fake-runtime"
+path = "src/bin/fc-fake-runtime.rs"
+
 [dependencies]
 fc-proto.workspace = true
 anyhow = "=1.0.105"

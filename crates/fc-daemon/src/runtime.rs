@@ -1,0 +1,219 @@
+//! Runtime adapters (flow 5 §4). Both adapters speak `claude -p`'s
+//! stream-json, so they differ only in the process they start; the stream
+//! parser (`stream`) and the supervisor (`attempt`) are shared.
+
+use std::path::{Path, PathBuf};
+
+use fc_proto::hostlink::v1::{Assign, RuntimeInfo};
+use tokio::process::Command;
+
+use crate::config::RuntimeConfig;
+
+/// The oldest `claude` the adapter runs (J103: the documented
+/// `system/api_retry` `usage_limit` event).
+pub const CLAUDE_MIN_VERSION: (u32, u32, u32) = (2, 1, 348);
+
+/// The turn cap of the bounded result resume (§7.4).
+pub const RESUME_MAX_TURNS: u32 = 3;
+
+pub trait Runtime: Send + Sync {
+    fn info(&self) -> &RuntimeInfo;
+    /// The process for `assign`, or for its bounded result resume when
+    /// `resume_session` is set. The caller sets cwd, env and stdio.
+    fn command(&self, assign: &Assign, attempt_dir: &Path, resume_session: Option<&str>)
+    -> Command;
+    /// Extra environment for the runtime, on top of the allowlist.
+    fn env(&self) -> &[(&'static str, &'static str)] {
+        &[]
+    }
+}
+
+pub struct ClaudeCli {
+    bin: PathBuf,
+    info: RuntimeInfo,
+}
+
+impl ClaudeCli {
+    /// Resolves the binary once and asks it for its version (F5-J7: no auth
+    /// probe). Unavailable when missing or older than 2.1.348.
+    pub fn detect(cfg: &RuntimeConfig) -> ClaudeCli {
+        let unavailable = |detail: String| RuntimeInfo {
+            runtime: "claude-cli".to_owned(),
+            available: false,
+            slots: cfg.slots,
+            probe_detail: detail,
+            ..RuntimeInfo::default()
+        };
+        let Some(bin) = resolve_claude(cfg.bin.as_deref()) else {
+            return ClaudeCli {
+                bin: PathBuf::new(),
+                info: unavailable("claude not found".to_owned()),
+            };
+        };
+        let version = std::process::Command::new(&bin)
+            .arg("--version")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default();
+        let info = match parse_version(&version) {
+            Some(v) if v >= CLAUDE_MIN_VERSION => RuntimeInfo {
+                runtime: "claude-cli".to_owned(),
+                version: format!("{}.{}.{}", v.0, v.1, v.2),
+                available: true,
+                slots: cfg.slots,
+                probe_detail: bin.display().to_string(),
+            },
+            Some(v) => RuntimeInfo {
+                version: format!("{}.{}.{}", v.0, v.1, v.2),
+                ..unavailable(format!("{} is older than 2.1.348", bin.display()))
+            },
+            None => unavailable(format!("{} --version answered {version:?}", bin.display())),
+        };
+        ClaudeCli { bin, info }
+    }
+}
+
+/// The `claude -p` argv of flow 5 §4.1, as corrected by the 2026-12-20 checks.
+pub fn claude_args(
+    assign: &Assign,
+    attempt_dir: &Path,
+    resume_session: Option<&str>,
+) -> Vec<String> {
+    let limits = assign.limits.unwrap_or_default();
+    let tools = assign.tools.clone().unwrap_or_default();
+    let max_turns = match resume_session {
+        Some(_) => RESUME_MAX_TURNS,
+        None => limits.turn_ceiling,
+    };
+    let mut a: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        &assign.model,
+        "--json-schema",
+        &assign.result_schema_json,
+        "--max-turns",
+        &max_turns.to_string(),
+        "--setting-sources",
+        "project,local",
+        "--mcp-config",
+        &attempt_dir.join("mcp.json").to_string_lossy(),
+        "--strict-mcp-config",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        &tools.tools.join(","),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if !tools.allow.is_empty() {
+        a.extend(["--allowedTools".to_owned(), tools.allow.join(",")]);
+    }
+    if !tools.deny.is_empty() {
+        a.extend(["--disallowedTools".to_owned(), tools.deny.join(",")]);
+    }
+    if let Some(session) = resume_session {
+        a.extend(["--resume".to_owned(), session.to_owned()]);
+    }
+    a
+}
+
+impl Runtime for ClaudeCli {
+    fn info(&self) -> &RuntimeInfo {
+        &self.info
+    }
+    fn command(
+        &self,
+        assign: &Assign,
+        attempt_dir: &Path,
+        resume_session: Option<&str>,
+    ) -> Command {
+        let mut c = Command::new(&self.bin);
+        c.args(claude_args(assign, attempt_dir, resume_session));
+        c
+    }
+    fn env(&self) -> &[(&'static str, &'static str)] {
+        &[("CLAUDE_CODE_RETRY_WATCHDOG", "1")]
+    }
+}
+
+/// `fc-fake-runtime`: a scripted stand-in for `claude -p` (tests only).
+pub struct Fake {
+    bin: PathBuf,
+    info: RuntimeInfo,
+}
+
+impl Fake {
+    pub fn new(cfg: &RuntimeConfig) -> Fake {
+        let bin = cfg.bin.clone().expect("checked at config load");
+        let available = bin.exists();
+        Fake {
+            info: RuntimeInfo {
+                runtime: "fake".to_owned(),
+                version: "fake".to_owned(),
+                available,
+                slots: cfg.slots,
+                probe_detail: bin.display().to_string(),
+            },
+            bin,
+        }
+    }
+}
+
+impl Runtime for Fake {
+    fn info(&self) -> &RuntimeInfo {
+        &self.info
+    }
+    fn command(
+        &self,
+        _assign: &Assign,
+        attempt_dir: &Path,
+        resume_session: Option<&str>,
+    ) -> Command {
+        let mut c = Command::new(&self.bin);
+        c.arg("--state-dir").arg(attempt_dir);
+        if let Some(s) = resume_session {
+            c.args(["--resume", s]);
+        }
+        c
+    }
+}
+
+/// `claude --version` prints `2.1.353 (Claude Code)`.
+pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    let mut it = s
+        .split_whitespace()
+        .next()?
+        .split('.')
+        .map(|p| p.parse::<u32>().ok());
+    Some((it.next()??, it.next()??, it.next()??))
+}
+
+/// The real `claude` binary: the configured path or the first on `PATH`,
+/// with symlinks resolved and a mise shim replaced by `mise which claude`.
+pub fn resolve_claude(configured: Option<&Path>) -> Option<PathBuf> {
+    let found = match configured {
+        Some(p) => p.to_owned(),
+        None => std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|d| d.join("claude"))
+            .find(|p| p.is_file())?,
+    };
+    let real = std::fs::canonicalize(&found).ok()?;
+    let is_shim = real.file_name().is_some_and(|n| n == "mise")
+        || found.components().any(|c| c.as_os_str() == "shims");
+    if !is_shim {
+        return Some(real);
+    }
+    let out = std::process::Command::new("mise")
+        .args(["which", "claude"])
+        .output()
+        .ok()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    std::fs::canonicalize(path).ok()
+}
