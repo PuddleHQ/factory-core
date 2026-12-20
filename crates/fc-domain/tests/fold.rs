@@ -10,7 +10,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::state::{AttemptState, Pool, ReceivedResult, Stop, Stray};
+use fc_domain::state::{AttemptState, BriefRefusal, Pool, ReceivedResult, Stop, Stray};
 use fc_domain::*;
 use serde_json::json;
 
@@ -428,4 +428,72 @@ fn an_applied_finish_records_the_attested_head_even_when_the_task_is_gone() {
     attempt.reported_head_sha = Some(HEAD.into());
 
     assert_eq!(fold(&state, applied(at, WorkerOutcome::Finish)), expected);
+}
+
+#[test]
+fn a_refusal_answer_or_a_superseded_kill_settles_only_its_own_entry() {
+    let mut state = Sim::ready().state;
+    let refusal = |n: u32, request: &str| BriefRefusal {
+        at: at(13, n),
+        brief_key: "T-1".into(),
+        request_id: request.into(),
+        errors: vec![],
+    };
+    let stray = |n: u32, host: &str| Stray {
+        at: at(13, n),
+        host_id: host.into(),
+    };
+    state.brief_refusals = vec![refusal(1, "r1"), refusal(1, "r2"), refusal(2, "r1")];
+    state.strays = vec![stray(1, "h1"), stray(1, "h2"), stray(2, "h1")];
+
+    let answered = fold(
+        &state,
+        EventBody::BriefUpdateRefused(BriefUpdateRefused {
+            at: at(13, 1),
+            brief_key: "T-1".into(),
+            request_id: "r1".into(),
+            errors: vec![],
+        }),
+    );
+    let killed = fold(
+        &state,
+        EventBody::AttemptKillOrdered(AttemptKillOrdered {
+            at: at(13, 1),
+            host_id: "h1".into(),
+            reason: KillReason::Superseded,
+        }),
+    );
+
+    assert_eq!(
+        answered.brief_refusals,
+        vec![refusal(1, "r2"), refusal(2, "r1")]
+    );
+    assert_eq!(killed.strays, vec![stray(1, "h2"), stray(2, "h1")]);
+}
+
+#[test]
+fn an_attempt_takes_the_pool_of_its_runtime_and_model() {
+    let mut state = Sim::ready().state;
+    let choice = |model: &str, pool: &str| RuntimeChoice {
+        runtime: "claude-cli".into(),
+        model: model.into(),
+        pool: Some(pool.into()),
+    };
+    state.config.tiers = [(
+        Tier::Standard,
+        vec![choice("opus", "pool:opus"), choice("sonnet", "pool:sonnet")],
+    )]
+    .into();
+    let state = fold(&state, add_task(1, Priority::P2));
+    let state = fold(&state, job_created(50, 1));
+
+    let state = fold(
+        &state,
+        attempt_created(at(50, 1), "h1", AttemptReason::First),
+    );
+
+    assert_eq!(
+        state.attempt(at(50, 1)).expect("attempt").pool,
+        Some(PoolId::from("pool:sonnet"))
+    );
 }
