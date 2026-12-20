@@ -775,6 +775,29 @@ decided you were sure about"). Rules adopted as a result:
     repo** (confirmed), so the merge queue is available. Merge-queue
     eligibility is unverified and must be checked at setup.
 
+- **2026-12-20** — **Usage feed: probe only, hard fail** (user via cards).
+  User: "How about probe only, hard fail if it dies and doesnt update the status
+  limits anymore?"
+  - **Verified (docs, 2026-12-20):** `rate_limits.five_hour` and
+    `rate_limits.seven_day` (`used_percentage`, `resets_at`) reach the status
+    line only for Pro, Max and Ultra plans, and "only after the first API
+    response in the session". `refreshInterval` re-runs the script, but the docs
+    do not say whether the numbers refresh without a new response. `claude -p`
+    has no per-response usage field and no headless usage command. The user's
+    plan does deliver the data: `~/.claude/usage.json` was written by
+    `statusline.sh` on 2026-12-20.
+  - **Design (confirmed; interpretation noted):** a host daemon supervises an
+    interactive `claude` session in tmux whose status line writes
+    `usage.json`. Every N minutes (default 10) it clears the context and sends a
+    cheap prompt so the numbers stay fresh, and it ships each sample to the
+    core as an event. The daemon restarts a dead probe automatically.
+  - **Hard fail:** if no fresh sample arrives within the freshness window
+    (default 2 × N), the subscription pool goes `stale` and launches no new
+    jobs, P0 included. Running jobs continue, and the user is alerted. Local
+    runtime pools are unaffected. No estimation fallback. This replaces J55
+    ("pace on the last sample 30 min, then P0 only"). Excluding P0 too is this
+    record's reading of "hard fail".
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J96;
