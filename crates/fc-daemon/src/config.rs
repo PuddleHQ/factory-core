@@ -38,6 +38,9 @@ pub struct Config {
     pub runtimes: BTreeMap<String, RuntimeConfig>,
     #[serde(default)]
     pub probe: ProbeConfig,
+    /// How often a running attempt's process group and worktree are sampled.
+    #[serde(default = "default_resource_sample_ms")]
+    pub resource_sample_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -91,6 +94,10 @@ impl Default for ProbeConfig {
 fn default_repo_url() -> String {
     "https://github.com/{repo}.git".to_owned()
 }
+fn default_resource_sample_ms() -> u64 {
+    10_000
+}
+
 fn yes() -> bool {
     true
 }

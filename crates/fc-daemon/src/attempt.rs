@@ -23,6 +23,7 @@ use crate::cred::Creds;
 use crate::git;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
 use crate::runtime::Runtime;
+use crate::sample::Sampler;
 use crate::spool::Outbox;
 use crate::stream::{Out, StreamParser, Verdict, verdict};
 
@@ -209,6 +210,7 @@ async fn drive(
             vec![format!("attempt dir: {e}")],
         )));
     }
+    let mut sampler = Sampler::default();
     let run = Run {
         ctx,
         rt: rt.as_ref(),
@@ -224,6 +226,7 @@ async fn drive(
             &assign.rendered_prompt,
             StreamParser::default(),
             ctl,
+            &mut sampler,
             Some(rec),
         )
         .await
@@ -262,7 +265,10 @@ async fn drive(
         let prompt = format!("submit your result: {}", errors.join("; "));
         let session = last.parser.session_ref.clone().unwrap_or_default();
         let parser = StreamParser::continuing(&last.parser);
-        match run.once(Some(&session), &prompt, parser, ctl, None).await {
+        match run
+            .once(Some(&session), &prompt, parser, ctl, &mut sampler, None)
+            .await
+        {
             Ok(second) => {
                 add_totals(&mut totals, &second.totals());
                 v = verdict(&second.parser, second.ordered, true, max_tokens);
@@ -368,6 +374,7 @@ impl Run<'_> {
         prompt: &str,
         mut parser: StreamParser,
         ctl: &mut mpsc::UnboundedReceiver<Control>,
+        sampler: &mut Sampler,
         started: Option<&mut AttemptRecord>,
     ) -> std::io::Result<RunEnd> {
         let stderr = std::fs::OpenOptions::new()
@@ -391,6 +398,9 @@ impl Run<'_> {
         let mut child = cmd.spawn()?;
         let pid = child.id().unwrap_or_default() as i32;
         let pgid = Pid::from_raw(pid);
+        sampler.begin(std::time::Instant::now());
+        let every = Duration::from_millis(self.ctx.cfg.resource_sample_ms.max(100));
+        let mut sample_tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         if let Some(rec) = started {
             rec.phase = Phase::Started {
                 placed: self.placed.clone(),
@@ -454,6 +464,13 @@ impl Run<'_> {
                 _ = sleep_until(sigkill_at), if sigkill_at.is_some() => {
                     let _ = killpg(pgid, Signal::SIGKILL);
                     sigkill_at = None;
+                }
+                _ = sample_tick.tick() => {
+                    if let Some(mut sample) = sampler.sample(pid, &self.placed.worktree) {
+                        sample.job_id = self.key.job_id.clone();
+                        sample.attempt = self.key.attempt;
+                        self.ctx.send(Body::ResourceSample(sample));
+                    }
                 }
             }
         };

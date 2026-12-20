@@ -9,7 +9,7 @@ mod common;
 
 use common::*;
 use fc_domain::model::TaskState;
-use fc_domain::{RepoName, TaskId};
+use fc_domain::{RepoName, Size, TaskId};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -156,6 +156,7 @@ tags = ["linux"]
 state_dir = "{state}"
 work_root = "{work_root}"
 mirror_root = "{mirrors}"
+resource_sample_ms = 200
 [resources]
 cores = 16
 ram_mb = 65536
@@ -299,6 +300,7 @@ async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
     let script = json!({"steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}},
         {"commit_push": {"file": "health.txt", "content": "ok\n", "message": "add a health endpoint"}},
+        {"sleep_ms": 600},
         {"replay": fifo.display().to_string()}
     ]});
     std::fs::write(rig.work.path().join("script.json"), script.to_string()).unwrap();
@@ -329,6 +331,19 @@ async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
     let pushed = watcher.await.unwrap();
     let landed = rig.landed(Duration::from_secs(60)).await;
     assert_eq!(landed, pushed, "the PR is the pushed head");
+
+    // The daemon's resource samples reach the class history (§1.3).
+    let state = rig.h.db.store().await.rebuild().await.unwrap();
+    let peaks: Vec<Size> = state
+        .class_peaks
+        .iter()
+        .flat_map(|c| c.peaks.clone())
+        .collect();
+    assert_eq!(peaks.len(), 1, "one measured run: {peaks:?}");
+    assert!(
+        peaks[0].ram_mb > 0,
+        "the runtime's resident memory: {peaks:?}"
+    );
 }
 
 /// The same path with the real `claude -p` as the worker, on the prompt,

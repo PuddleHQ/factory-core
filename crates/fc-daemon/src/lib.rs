@@ -11,6 +11,7 @@ pub mod ledger;
 pub mod link;
 pub mod probe;
 pub mod runtime;
+pub mod sample;
 pub mod spool;
 pub mod stream;
 

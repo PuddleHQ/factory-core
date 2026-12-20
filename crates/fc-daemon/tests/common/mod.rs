@@ -238,6 +238,11 @@ impl Host {
     /// `extra` is appended to the daemon config: its `[runtimes.*]` and any
     /// other table.
     pub fn with_config(core: &Core, extra: &str) -> Host {
+        Host::with_top_config(core, "", extra)
+    }
+
+    /// As `with_config`, with `top` among the config's top-level keys.
+    pub fn with_top_config(core: &Core, top: &str, extra: &str) -> Host {
         let mut dir = tempfile::tempdir().unwrap();
         if std::env::var_os("FC_KEEP_TEST_DIRS").is_some() {
             dir.disable_cleanup(true);
@@ -286,6 +291,7 @@ state_dir = "{state}"
 work_root = "{work}"
 mirror_root = "{mirrors}"
 max_jobs = 2
+{top}
 [resources]
 cores = 4
 ram_mb = 8192

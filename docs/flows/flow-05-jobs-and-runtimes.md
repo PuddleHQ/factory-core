@@ -138,7 +138,16 @@ glossary ([§1.3](../05-glossary.md#13-host_tags); **judgment**, J69, F5-J4).
 - **Peaks** come from the daemon's `ResourceSample`s and are written to the
   reservation on release. The class size is the p90 of the class's last 20 peaks
   once 5 samples exist, else the per-kind default (worker: 4 cores, 8 GB RAM,
-  20 GB disk) (J56). [S] records peaks; [MWE] admits on them (confirmed, batch 1).
+  20 GB disk) (J56). [S] records peaks; [MWE] admits on them (confirmed, batch 1;
+  built 2026-12-20). A peak counts only when the attempt sent at least one
+  `ResourceSample`; the p90 is the nearest rank, taken per dimension; the last
+  20 are the class's last 20 releases (**judgment**, J107).
+- **Sampling** (daemon): every `resource_sample_ms` (default 10 s) the daemon
+  reads the attempt's process group from `/proc` (CPU as utime + stime of each
+  process plus its reaped children's, over the interval; resident memory) and
+  the allocated size of its worktree. It sends a `ResourceSample` only when a
+  dimension passes the peak sent so far, since the core keeps only the peak
+  (**judgment**, J108).
 - **Task view** (J56): from creation the task shows its expected size from its
   class; while it waits, the binding wait ("waiting for 4 cores / 8 GB on tags
   X"); while it runs, the attempt's reservation next to the measured peaks.
