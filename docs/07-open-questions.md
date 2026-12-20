@@ -31,6 +31,9 @@ resolved, and J95–J96 were added
 Later that day the usage probe replaced J55, and the final review of flows 1,
 5 and 6 added J97–J99
 ([below](#usage-probe-and-the-final-review-of-flows-1-5-and-6-2026-12-20)).
+The user's review of flows 1, 5 and 6 (2026-12-20) revised J89, revised the
+`claude -p` adapter after the setup checks, and added J100 onward
+([below](#flow-review-and-the-code-gate-2026-12-20)).
 Flows 5 and 6 also keep their own numbered judgments (F5-J*n*, F6-J*n*) in
 their §13, as reversible defaults that come up with the flow review.
 
@@ -135,6 +138,7 @@ their §13, as reversible defaults that come up with the flow review.
 | J97 | The usage probe's daemon side (new, 2026-12-20) | [§1.14](05-glossary.md#114-usage_state), [flow 5 §1.6, §7.2](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied (the probe, its 10 min interval, the 2 × N freshness window, the automatic restart and the hard fail `confirmed` 2026-12-20) | One probe per subscription pool, on the host enrolled with `core host add … --usage-probe <pool>`, told by `RegisterReply.usage_probe_pool`; `/clear` then a cheap prompt with no tools and no repo; a sample is shipped only when `usage.json` was rewritten after the prompt's response, with `sampled_at` = the write time; a probe gone, or two prompts with no refresh, is `usage.probe_down`, then a restart with backoff 1, 2, 4 … 10 min and `usage.probe_restarted`; the core alerts `usage-stale`; the setup checks (plan, tmux, the status-line file, `refreshInterval`, a refresh after the prompt); the §7.2 feed check waits up to USAGE_FRESH_MIN for the next sample (F5-J24 revised) | The record names the probe and the hard fail; the docs do not say whether `refreshInterval` refreshes `rate_limits` without a new response (verified, 2026-12-20) |
 | J98 | The `unstick` job and the skeleton's relaunch cap (new, 2026-12-20) | [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), [flow 5 §7.3, §9](flows/flow-05-jobs-and-runtimes.md#73-counting-rules), [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied | `core task unstick` creates a **new worker job** on the task's branch (its PR branch when it has one) whose first attempt has reason `unstick`; it is placed outside the launch-queue check (host placement and pool admission still apply) and is not counted; the skeleton has no investigator, so at the relaunch cap the task blocks and alerts, and the driver's `unstick` clears `blocked: relaunch-cap` (`blocked → running`), the new job starting with no counted deaths | The final review: J80's "fresh attempt of the task's worker job" would have inherited the job's death count, and the skeleton had no exit from the cap |
 | J99 | `dead` is read from the structured death signal (new, 2026-12-20) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules), [flow 5 §7](flows/flow-05-jobs-and-runtimes.md#7-deaths) | `judgment` — default applied | A `running` row is `dead` when its current attempt ended dead by a `death.classified` event; LIVE_STAMP_H and BRIEF_UPDATE_MIN are no death inputs (they existed because the experiment's orchestrator could not see its workers); the stale-brief alert stays; capacity counts a row live while its current attempt is `assigned`, `accepted` or `running` | The final review: flow 1's five-evidence test contradicted flow 5's death model |
+| J100 | Token mint and revoke are intents with read-backs (new, 2026-12-20) | [flow 5 §2.2, §3.6, §3.9, §9](flows/flow-05-jobs-and-runtimes.md#39-github-tokens-per-job) | `judgment` — default applied | The core decides `token.mint_ordered` and `token.revoke_ordered`; the effect runner calls GitHub and records `token.minted` (fingerprint, expiry) and `token.revoked` (`outcome: revoked \| failed`) as **input** read-backs. `token.mint_ordered` is the sixth event of the dispatch transaction; `Assign` goes out once `token.minted` is recorded; a refresh is a new mint intent | The flow review: a random token's fingerprint and expiry cannot be recomputed by a replay, so `token.minted` as a decision would fail the replay test |
 
 ### Reversible judgments applied as defaults
 
@@ -178,6 +182,7 @@ confirmed except J42; J67 and J77 were confirmed on 2026-12-20. The list is now:
 - **J97** — the usage probe's daemon side: the probe host, the refresh and ship rules, restart with backoff, the setup checks, the feed check's wait.
 - **J98** — `unstick` creates a new worker job (attempt reason `unstick`, outside the launch-queue check, not counted); in the skeleton it also clears `blocked: relaunch-cap`.
 - **J99** — `dead` is read from the attempt's structured death signal; no stamp or brief-age death inputs.
+- **J100** — token mint and revoke are decision intents; `token.minted` and `token.revoked` are input read-backs.
 
 Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
 round 8: reversible decisions default straight away), **J27** (superseded,
@@ -760,3 +765,18 @@ and D-rt. The daemon-side details are **J97**.
   the skeleton holes are J85–J92 everywhere.
 
 New judgments J97–J99.
+
+### Flow review and the code gate, 2026-12-20
+
+The user reviewed flows 1, 5 and 6 with J79–J99 in the build kickoff session
+and opened the code gate ("yes, pin 2.1.348 or newer, flows are review so
+proceed"; `STATUS.md` 2026-12-20, "Flow review, first cards" to "Code gate
+opened"). Applied with labels:
+
+- **J89 revised** (confirmed, "Pause idle clock in tool calls"): the idle
+  clock does not run while a tool call is open; only the wall clock applies.
+  The daemon reports `runtime.tool_result` so the core can pair calls by
+  `tool_use_id`.
+- **J100:** token mint and revoke are decision intents; `token.minted` and
+  `token.revoked` are input read-backs, since a replay cannot recompute a
+  random token's fingerprint.

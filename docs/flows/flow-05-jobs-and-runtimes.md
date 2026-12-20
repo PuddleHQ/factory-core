@@ -253,10 +253,12 @@ records", G3; the transaction's content **judgment**, F5-J8):
 3. `reservation.charged {job_id, attempt, task_id?, host_id, class, size}`;
 4. the task's `task.state_changed {queued → running}` (flow 1's event), when the
    job links a task and the task is `queued`;
-5. `job.assign_pending {job_id, attempt, host_id}` — the outbox entry.
+5. `job.assign_pending {job_id, attempt, host_id}` — the outbox entry;
+6. `token.mint_ordered {job_id, attempt, repo, permissions}` — the intent to
+   mint the job's GitHub token (§3.9; **judgment**, J100).
 
-After the commit, the core mints the GitHub token (§3.9) and sends `Assign` on
-the host's stream. Sending is not an event: on reconnect or core restart, the
+After the commit, the effect runner mints the token and records
+`token.minted` (§3.9), and the core sends `Assign` on the host's stream. Sending is not an event: on reconnect or core restart, the
 core re-sends `Assign` for every attempt that is `assigned` and not `accepted`.
 The daemon dedupes (§2.3).
 
@@ -531,7 +533,8 @@ epoch are refused (refusal 4).
   keep their reservations (J57, F5-J5).
 - `lost`: the core appends, in one transaction, `host.lost`, then for each
   attempt `death.classified {cause: host-lost, counted: false}` (confirmed G17),
-  `reservation.released`, and `token.revoked` (best effort, §3.9); the task
+  `reservation.released`, and `token.revoke_ordered` (revocation is best
+  effort, §3.9); the task
   requeues with no timer,
   eligible once a fitting host is available (confirmed, G12).
 - **A zombie returns.** If a lost host's daemon reconnects, the core answers
@@ -599,8 +602,15 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
 - The daemon serves the token to git through a credential helper on its local
   socket; it never lands in the worktree, the environment of the agent's shell,
   or the spool (**judgment**, F5-J11).
-- `token.minted` records the job, attempt, repo, permissions, expiry and a
-  fingerprint, never the token (**judgment**, F5-J11).
+- **Minting and revoking are intents with read-backs** (**judgment**, J100).
+  The core decides `token.mint_ordered` or `token.revoke_ordered`; the effect
+  runner calls GitHub and records the outcome as an input:
+  `token.minted {job_id, attempt, repo, permissions, expires_at, fingerprint}`
+  or `token.revoked {job_id, attempt, fingerprint, outcome: revoked | failed}`.
+  `token.minted` cannot be a decision: the token is random, so a replay cannot
+  recompute its fingerprint or expiry. It records a fingerprint, never the
+  token (**judgment**, F5-J11). A refresh after a `TokenRequest` is a new
+  `token.mint_ordered` for the same attempt.
 
 ### 3.10 Worktrees
 
@@ -1161,7 +1171,9 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`) | attempt `assigned`; `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
 | `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
 | `job.assign_pending` | decision | core | `job_id`, `attempt`, `host_id` | outbox |
-| `token.minted` / `token.revoked` | decision | core | `job_id`, `attempt`, `repo`, `permissions`, `expires_at`, `fingerprint` | — |
+| `token.mint_ordered` / `token.revoke_ordered` | decision | core | `job_id`, `attempt`, `repo`, `permissions` (mint); `fingerprint` (revoke) | outbox: the effect runner calls GitHub (§3.9, J100) |
+| `token.minted` | input | core (effect runner read-back) | `job_id`, `attempt`, `repo`, `permissions`, `expires_at`, `fingerprint` | the attempt's current token; `Assign` can go out (§2.2, J100) |
+| `token.revoked` | input | core (effect runner read-back) | `job_id`, `attempt`, `fingerprint`, `outcome` (`revoked` \| `failed`) | — (best effort, F5-J13; J100) |
 | `attempt.accepted` | input | daemon | `job_id`, `attempt`, `boot_id` | attempt `accepted` |
 | `attempt.rejected` | input | daemon | `job_id`, `attempt`, `reason`, `detail` | attempt `rejected` (not a death, J81); reservation released; `host-rejected` alert; the job is placed again |
 | `attempt.started` | input | daemon | `job_id`, `attempt`, `pgid`, `pid`, `worktree_path`, `branch`, `base_sha` | attempt `running` |
@@ -1341,5 +1353,6 @@ J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
 comparison-mode briefs), J83 (one spool per daemon; one token per job), J85–J92
 (the skeleton holes), J93 (event and branch naming); later the same day J97
 (the usage probe's daemon side), J98 (the `unstick` job and the skeleton's
-relaunch cap) and J99 (`dead` from the structured death signal); see
+relaunch cap) and J99 (`dead` from the structured death signal); in the flow
+review J100 (token mint and revoke as intents with read-backs); see
 [07-open-questions.md](../07-open-questions.md#judgment-register).
