@@ -8,6 +8,7 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -31,9 +32,16 @@ pub const WAIT: Duration = Duration::from_secs(30);
 // ---------- the stand-in core ----------
 
 pub struct Link {
-    pub inbound: Streaming<DaemonMsg>,
+    inbound: Streaming<DaemonMsg>,
     pub out: mpsc::Sender<Result<CoreMsg, Status>>,
     pub epoch: String,
+    /// The command acks received, in order. The daemon acks a command once
+    /// its number is on disk, while other tasks spool the messages the
+    /// command causes. Where an ack falls among those is not fixed, so the
+    /// acks are read apart from every other message.
+    pub acks: Vec<DaemonMsg>,
+    /// Received and not yet handed out by `next`.
+    held: VecDeque<DaemonMsg>,
 }
 
 pub struct Stub {
@@ -89,6 +97,8 @@ impl HostLink for Stub {
                 inbound: req.into_inner(),
                 out,
                 epoch,
+                acks: Vec::new(),
+                held: VecDeque::new(),
             })
             .map_err(|_| Status::unavailable("test gone"))?;
         Ok(Response::new(ReceiverStream::new(rx)))
@@ -164,12 +174,47 @@ impl Link {
             .unwrap();
     }
 
-    pub async fn next(&mut self) -> Option<DaemonMsg> {
-        tokio::time::timeout(WAIT, self.inbound.message())
+    /// Reads one message off the stream, within `within`: a command ack
+    /// into `acks`, any other into `held`.
+    async fn pull(&mut self, within: Duration) -> Option<()> {
+        let m = tokio::time::timeout(within, self.inbound.message())
             .await
             .ok()
             .and_then(Result::ok)
-            .flatten()
+            .flatten()?;
+        if matches!(m.body, Some(Body::CmdAck(_))) {
+            self.acks.push(m);
+        } else {
+            self.held.push_back(m);
+        }
+        Some(())
+    }
+
+    /// The next message that is not a command ack.
+    pub async fn next(&mut self) -> Option<DaemonMsg> {
+        while self.held.is_empty() {
+            self.pull(WAIT).await?;
+        }
+        self.held.pop_front()
+    }
+
+    /// Waits for the ack of command `cmd_seq`. Other messages that arrive
+    /// meanwhile stay queued for `next`.
+    pub async fn ack(&mut self, cmd_seq: u64) -> DaemonMsg {
+        loop {
+            let acked = self
+                .acks
+                .iter()
+                .find(|m| matches!(&m.body, Some(Body::CmdAck(c)) if c.cmd_seq == cmd_seq));
+            if let Some(ack) = acked {
+                return ack.clone();
+            }
+            assert!(
+                self.pull(WAIT).await.is_some(),
+                "command {cmd_seq} was not acked; acks: {:?}",
+                shapes(&self.acks)
+            );
+        }
     }
 
     /// Every message up to and including the first that `stop` accepts.
@@ -188,13 +233,11 @@ impl Link {
         }
     }
 
-    /// Messages that arrive within `d`.
+    /// The messages, command acks apart, that arrive until the stream has
+    /// been silent for `d`.
     pub async fn quiet_for(&mut self, d: Duration) -> Vec<DaemonMsg> {
-        let mut got = Vec::new();
-        while let Ok(Ok(Some(m))) = tokio::time::timeout(d, self.inbound.message()).await {
-            got.push(m);
-        }
-        got
+        while self.pull(d).await.is_some() {}
+        self.held.drain(..).collect()
     }
 }
 

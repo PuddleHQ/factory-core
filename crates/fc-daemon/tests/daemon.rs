@@ -59,7 +59,6 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
     assert_eq!(
         shapes(&msgs),
         [
-            "cmd_ack 1",
             "accept J-1",
             "started J-1",
             "init sess-1",
@@ -70,15 +69,21 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
             "result J-1",
         ]
     );
+    // With the ack of the Assign, wherever it fell, the series has no gap.
+    let ack = link.ack(1).await;
+    let mut series: Vec<(&str, u64)> = msgs
+        .iter()
+        .chain([&ack])
+        .map(|m| (m.boot_id.as_str(), m.seq))
+        .collect();
+    series.sort_unstable();
     assert_eq!(
-        msgs.iter()
-            .map(|m| (m.boot_id.as_str(), m.seq))
-            .collect::<Vec<_>>(),
+        series,
         (1..=9).map(|s| (boot.as_str(), s)).collect::<Vec<_>>()
     );
 
     let worktree = host.dir.path().join("work/T-1/a1");
-    let Some(Body::Started(started)) = &msgs[2].body else {
+    let Some(Body::Started(started)) = &msgs[1].body else {
         unreachable!()
     };
     assert_eq!(
@@ -94,7 +99,7 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
         )
     );
     assert_eq!(started.pgid, started.pid);
-    let Some(Body::Result(r)) = &msgs[8].body else {
+    let Some(Body::Result(r)) = &msgs[7].body else {
         unreachable!()
     };
     let pushed = host.remote_head("task/T-1");
@@ -164,8 +169,10 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
     let Some(Body::CleanupDone(c)) = &done.last().unwrap().body else {
         unreachable!()
     };
-    assert_eq!(c.removed, vec![worktree.display().to_string()]);
-    assert_eq!(c.kept, vec![]);
+    assert_eq!(
+        (c.removed.clone(), c.kept.clone()),
+        (vec![worktree.display().to_string()], vec![])
+    );
     assert!(!worktree.exists());
 }
 
@@ -189,7 +196,6 @@ async fn a_daemon_killed_mid_run_restarts_without_a_second_spawn_and_replays_its
     assert_eq!(
         shapes(&before),
         [
-            "cmd_ack 1",
             "accept J-2",
             "started J-2",
             "init sess-2",
@@ -197,9 +203,10 @@ async fn a_daemon_killed_mid_run_restarts_without_a_second_spawn_and_replays_its
             "tool_use Bash tu-1"
         ]
     );
-    let Some(Body::Started(started)) = before[2].body.clone() else {
+    let Some(Body::Started(started)) = before[1].body.clone() else {
         unreachable!()
     };
+    let cmd_ack = link.ack(1).await;
 
     // kill -9 mid-run; nothing was acked.
     first.0.kill().unwrap();
@@ -241,10 +248,11 @@ async fn a_daemon_killed_mid_run_restarts_without_a_second_spawn_and_replays_its
     let after = link.until(is_terminal).await;
     // The old series first, byte for byte under its own boot_id, then the
     // disposition's death under the new one.
-    assert_eq!(after[..6], before[..]);
-    assert_eq!(shapes(&after[6..]), ["death J-2 CoreRestart"]);
+    assert_eq!(after[..5], before[..]);
+    assert_eq!(link.acks, [cmd_ack]);
+    assert_eq!(shapes(&after[5..]), ["death J-2 CoreRestart"]);
     assert_eq!(
-        (after[6].boot_id.as_str(), after[6].seq),
+        (after[5].boot_id.as_str(), after[5].seq),
         (reg2.boot_id.as_str(), 1)
     );
     assert!(
@@ -256,8 +264,11 @@ async fn a_daemon_killed_mid_run_restarts_without_a_second_spawn_and_replays_its
     // once as a new command (cmd 2). Neither spawns again.
     link.send(1, host.assign("J-2", "T-2", &script)).await;
     link.send(2, host.assign("J-2", "T-2", &script)).await;
+    link.ack(2).await;
+    // The replayed ack of the old series, then one per re-sent Assign.
+    assert_eq!(shapes(&link.acks), ["cmd_ack 1", "cmd_ack 1", "cmd_ack 2"]);
     let rest = link.quiet_for(Duration::from_secs(3)).await;
-    assert_eq!(shapes(&rest), ["cmd_ack 1", "cmd_ack 2"]);
+    assert_eq!(shapes(&rest), Vec::<String>::new());
     assert_eq!(host.spawns().len(), 1);
 }
 
@@ -271,7 +282,7 @@ async fn a_kill_ends_a_hung_run_with_the_ordered_cause() {
     let script = json!({"steps": [init("sess-3"), {"hang": true}]});
     link.send(1, host.assign("J-3", "T-3", &script)).await;
     let msgs = link.until(|b| matches!(b, Body::RuntimeEvent(_))).await;
-    let Some(Body::Started(started)) = msgs[2].body.clone() else {
+    let Some(Body::Started(started)) = msgs[1].body.clone() else {
         unreachable!()
     };
     link.send(
@@ -285,8 +296,9 @@ async fn a_kill_ends_a_hung_run_with_the_ordered_cause() {
     )
     .await;
     let end = link.until(is_terminal).await;
-    assert_eq!(shapes(&end), ["cmd_ack 2", "death J-3 Cancelled"]);
-    let Some(Body::Death(d)) = &end[1].body else {
+    assert_eq!(shapes(&end), ["death J-3 Cancelled"]);
+    link.ack(2).await;
+    let Some(Body::Death(d)) = &end[0].body else {
         unreachable!()
     };
     assert_eq!(d.exit.clone().unwrap().signal, Some(15));
@@ -338,7 +350,6 @@ async fn a_run_without_structured_output_is_resumed_once() {
     assert_eq!(
         shapes(&msgs),
         [
-            "cmd_ack 1",
             "accept J-4",
             "started J-4",
             "init sess-4",
@@ -351,7 +362,7 @@ async fn a_run_without_structured_output_is_resumed_once() {
             "result J-4",
         ]
     );
-    let Some(Body::Result(r)) = &msgs[10].body else {
+    let Some(Body::Result(r)) = &msgs[9].body else {
         unreachable!()
     };
     assert!(r.result_resumed);
@@ -394,6 +405,8 @@ async fn a_run_that_ends_while_the_core_is_unreachable_is_reported_finished_and_
     let before = link
         .until(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::ToolUse(_)))))
         .await;
+    // Five messages and the ack are in the spool, so the Result will be 7.
+    let cmd_ack = link.ack(1).await;
 
     // The stream drops mid-run, and no Register succeeds until the run has
     // ended: its record says so once the Result is in the spool.
@@ -429,9 +442,10 @@ async fn a_run_that_ends_while_the_core_is_unreachable_is_reported_finished_and_
     // at the seq the Register named, and nothing runs twice.
     let mut link = core.reply(register_reply(2)).await;
     let replayed = link.until(is_terminal).await;
-    assert_eq!(replayed[..6], before[..]);
-    assert_eq!(shapes(&replayed[6..]), ["result J-5"]);
-    assert_eq!((replayed[6].boot_id.as_str(), replayed[6].seq), (boot, 7));
+    assert_eq!(replayed[..5], before[..]);
+    assert_eq!(link.acks, [cmd_ack]);
+    assert_eq!(shapes(&replayed[5..]), ["result J-5"]);
+    assert_eq!((replayed[5].boot_id.as_str(), replayed[5].seq), (boot, 7));
     assert_eq!(host.spawns().len(), 1);
 
     // Once the Result is acked, the next Register no longer names the attempt.
