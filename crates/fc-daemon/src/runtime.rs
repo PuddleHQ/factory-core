@@ -49,9 +49,9 @@ impl ClaudeCli {
     pub fn detect(cfg: &RuntimeConfig) -> Self {
         let unavailable = |detail: String| RuntimeInfo {
             runtime: "claude-cli".to_owned(),
-            available: false,
             slots: cfg.slots,
             probe_detail: detail,
+            // `available` defaults to false.
             ..RuntimeInfo::default()
         };
         let Some(bin) = resolve_claude(cfg.bin.as_deref()) else {
