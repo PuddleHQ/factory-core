@@ -7,6 +7,7 @@
 use clap::{Args, Parser, Subcommand};
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_client::OperatorClient;
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::PathBuf;
 use tonic::metadata::MetadataValue;
@@ -135,7 +136,7 @@ fn operator_token(file: Option<&PathBuf>) -> Result<String, Error> {
 fn new_key() -> Result<String, Error> {
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
 type Auth = Box<dyn FnMut(tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> + Send>;
@@ -179,6 +180,10 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         Some(key) => key.clone(),
         None => new_key()?,
     };
+    #[expect(
+        clippy::print_stderr,
+        reason = "the key goes to stderr so stdout stays the command's output"
+    )]
     if !matches!(cli.command, Command::Status) {
         eprintln!("idempotency key: {key} (retry with --idem-key {key})");
     }
@@ -235,38 +240,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 )
             }
         }
-        Command::Task(TaskCommand::Add(add)) => {
-            let text = match &add.text_file {
-                Some(path) => std::fs::read_to_string(path)?,
-                None => String::new(),
-            };
-            let lane = match add.goal {
-                Some(goal) => pb::task_add_request::Lane::Goal(goal),
-                None => pb::task_add_request::Lane::Maintenance(add.maintenance),
-            };
-            let reply = client
-                .task_add(pb::TaskAddRequest {
-                    idempotency_key: key,
-                    repo: add.repo,
-                    title: add.title,
-                    kind: add.kind,
-                    lane: Some(lane),
-                    priority: add.priority,
-                    footprint_files: add.footprint_files,
-                    footprint_area: add.footprint_area,
-                    tags: add.tags,
-                    deps: add.deps,
-                    text,
-                })
-                .await?
-                .into_inner();
-            format!(
-                "created {} as event {}{}\n",
-                reply.task_id,
-                reply.event_seq,
-                duplicate_note(reply.duplicate)
-            )
-        }
+        Command::Task(TaskCommand::Add(add)) => task_add(&mut client, key, add).await?,
         Command::Task(TaskCommand::Unstick { task, reason }) => {
             let reply = client
                 .task_unstick(pb::TaskUnstickRequest {
@@ -282,49 +256,88 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 duplicate_note(reply.duplicate)
             )
         }
-        Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
+        Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner())?,
     };
     Ok(out)
 }
 
-fn status(reply: &pb::StatusReply) -> String {
-    let mut out = format!("last event {}\n", reply.last_event_seq);
+async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<String, Error> {
+    let text = match &add.text_file {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => String::new(),
+    };
+    let lane = match add.goal {
+        Some(goal) => pb::task_add_request::Lane::Goal(goal),
+        None => pb::task_add_request::Lane::Maintenance(add.maintenance),
+    };
+    let reply = client
+        .task_add(pb::TaskAddRequest {
+            idempotency_key: key,
+            repo: add.repo,
+            title: add.title,
+            kind: add.kind,
+            lane: Some(lane),
+            priority: add.priority,
+            footprint_files: add.footprint_files,
+            footprint_area: add.footprint_area,
+            tags: add.tags,
+            deps: add.deps,
+            text,
+        })
+        .await?
+        .into_inner();
+    Ok(format!(
+        "created {} as event {}{}\n",
+        reply.task_id,
+        reply.event_seq,
+        duplicate_note(reply.duplicate)
+    ))
+}
+
+fn status(reply: &pb::StatusReply) -> Result<String, std::fmt::Error> {
+    let mut out = String::new();
+    writeln!(out, "last event {}", reply.last_event_seq)?;
     for t in &reply.tasks {
-        out.push_str(&format!(
+        write!(
+            out,
             "task {} [{}] {} {}",
             t.task_id, t.priority, t.state, t.title
-        ));
+        )?;
         if !t.blocked_reason.is_empty() {
-            out.push_str(&format!(" blocked: {}", t.blocked_reason));
+            write!(out, " blocked: {}", t.blocked_reason)?;
         }
         if !t.current_job.is_empty() {
-            out.push_str(&format!(
+            write!(
+                out,
                 " | {}/{} {} on {} ({} counted deaths)",
                 t.current_job, t.attempt, t.attempt_state, t.host_id, t.counted_deaths
-            ));
+            )?;
         }
         for pr in &t.prs {
-            out.push_str(&format!(
+            write!(
+                out,
                 " | {}#{} {} at {}",
                 pr.repo, pr.number, pr.landing_state, pr.head_sha
-            ));
+            )?;
         }
         out.push('\n');
     }
     for h in &reply.hosts {
-        out.push_str(&format!(
-            "host {} {} ({} live attempts)\n",
+        writeln!(
+            out,
+            "host {} {} ({} live attempts)",
             h.host_id, h.state, h.live_attempts
-        ));
+        )?;
     }
     for p in &reply.pools {
-        out.push_str(&format!(
-            "pool {} {} 5h {}% 7d {}%\n",
+        writeln!(
+            out,
+            "pool {} {} 5h {}% 7d {}%",
             p.pool, p.state, p.five_h_pct, p.seven_d_pct
-        ));
+        )?;
     }
     for a in &reply.alerts {
-        out.push_str(&format!("alert {} {} {}\n", a.kind, a.subject, a.detail));
+        writeln!(out, "alert {} {} {}", a.kind, a.subject, a.detail)?;
     }
-    out
+    Ok(out)
 }
