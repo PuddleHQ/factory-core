@@ -1,0 +1,474 @@
+//! The core's GitHub side on a scripted GitHub: the effect runner records
+//! each intent's read-back and retries a failure with a doubling wait, and
+//! the poller records what changed at its cadence. Time is tokio's paused
+//! clock once the writer runs, so every wait is measured exactly.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use fc_core::effects;
+use fc_core::poller::{self, Cadence};
+use fc_core::writer::{Writer, now};
+use fc_domain::model::{Conclusion, CoreConfig, RevokeOutcome};
+use fc_domain::payload::{
+    BranchRunObserved, CoreBooted, GhPoll, GhRateLimited, RepoEnrolled, RepoSettingsApplied,
+};
+use fc_domain::{Actor, Event, EventBody, PrRef, RepoName, Timestamp};
+use fc_github::{
+    AppliedSettings, FileFake, GitHub, GitHubError, MintedToken, NewPr, PrHandle, RepoSnapshot,
+    Secret,
+};
+use fc_store::NewEvent;
+use fc_testkit::TestDb;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
+
+const MAIN_HEAD: &str = "1111111111111111111111111111111111111111";
+
+fn repo() -> RepoName {
+    RepoName("acme/widgets".into())
+}
+
+/// The file GitHub, with failures scripted per call and the time of every call.
+struct Scripted {
+    fake: FileFake,
+    _dir: tempfile::TempDir,
+    failures: Mutex<VecDeque<(&'static str, GitHubError)>>,
+    calls: Mutex<Vec<(&'static str, Instant)>>,
+}
+
+impl Scripted {
+    fn new() -> Arc<Self> {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FileFake::open(dir.path().join("github.json"));
+        fake.push(&repo(), "main", MAIN_HEAD).unwrap();
+        Arc::new(Self {
+            fake,
+            _dir: dir,
+            failures: Mutex::new(VecDeque::new()),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn fail(&self, call: &'static str, error: GitHubError) {
+        self.failures.lock().unwrap().push_back((call, error));
+    }
+
+    fn enter(&self, call: &'static str) -> Result<(), GitHubError> {
+        self.calls.lock().unwrap().push((call, Instant::now()));
+        let mut failures = self.failures.lock().unwrap();
+        match failures.front() {
+            Some((next, _)) if *next == call => Err(failures.pop_front().unwrap().1),
+            _ => Ok(()),
+        }
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| *c == call)
+            .count()
+    }
+
+    /// The waits between the calls named `call`, in milliseconds.
+    fn gaps(&self, call: &str) -> Vec<u128> {
+        let times: Vec<Instant> = self
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| *c == call)
+            .map(|(_, at)| *at)
+            .collect();
+        times
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_millis())
+            .collect()
+    }
+
+    /// The waits between the calls named `call`, in whole seconds: a timer
+    /// fires at the first millisecond at or after its deadline.
+    fn gap_secs(&self, call: &str) -> Vec<u128> {
+        self.gaps(call)
+            .iter()
+            .map(|ms| (ms + 500) / 1_000)
+            .collect()
+    }
+}
+
+impl GitHub for Scripted {
+    async fn find_open_pr(
+        &self,
+        repo: &RepoName,
+        head: &str,
+    ) -> fc_github::Result<Option<PrHandle>> {
+        self.enter("find_open_pr")?;
+        self.fake.find_open_pr(repo, head).await
+    }
+
+    async fn create_pr(&self, pr: &NewPr) -> fc_github::Result<PrHandle> {
+        self.enter("create_pr")?;
+        self.fake.create_pr(pr).await
+    }
+
+    async fn update_pr(
+        &self,
+        repo: &RepoName,
+        number: u64,
+        title: &str,
+        body: &str,
+    ) -> fc_github::Result<PrHandle> {
+        self.enter("update_pr")?;
+        self.fake.update_pr(repo, number, title, body).await
+    }
+
+    async fn observe(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        tracked: &[u64],
+    ) -> fc_github::Result<RepoSnapshot> {
+        self.enter("observe")?;
+        self.fake.observe(repo, integration_branch, tracked).await
+    }
+
+    async fn branch_head(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+    ) -> fc_github::Result<Option<String>> {
+        self.enter("branch_head")?;
+        self.fake.branch_head(repo, branch).await
+    }
+
+    async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
+        self.enter("enable_auto_merge")?;
+        self.fake.enable_auto_merge(pr, expected_head).await
+    }
+
+    async fn disable_auto_merge(&self, pr: &PrRef) -> fc_github::Result<()> {
+        self.enter("disable_auto_merge")?;
+        self.fake.disable_auto_merge(pr).await
+    }
+
+    async fn dequeue(&self, pr: &PrRef) -> fc_github::Result<()> {
+        self.enter("dequeue")?;
+        self.fake.dequeue(pr).await
+    }
+
+    async fn merge(&self, pr: &PrRef, sha: &str) -> fc_github::Result<String> {
+        self.enter("merge")?;
+        self.fake.merge(pr, sha).await
+    }
+
+    async fn apply_settings(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        required_checks: &[String],
+    ) -> fc_github::Result<AppliedSettings> {
+        self.enter("apply_settings")?;
+        self.fake
+            .apply_settings(repo, integration_branch, required_checks)
+            .await
+    }
+
+    async fn mint_token(
+        &self,
+        repo: &RepoName,
+        permissions: &[String],
+    ) -> fc_github::Result<MintedToken> {
+        self.enter("mint_token")?;
+        self.fake.mint_token(repo, permissions).await
+    }
+
+    async fn revoke_token(&self, fingerprint: &str) -> fc_github::Result<RevokeOutcome> {
+        self.enter("revoke_token")?;
+        self.fake.revoke_token(fingerprint).await
+    }
+
+    fn token(&self, fingerprint: &str) -> Option<Secret> {
+        self.fake.token(fingerprint)
+    }
+}
+
+async fn start(db: &TestDb) -> Writer {
+    let store = db.store().await;
+    let state = store.load_state().await.unwrap();
+    let booted = CoreBooted {
+        core_version: "0.1.0".into(),
+        boot_id: "boot-1".into(),
+        at: now(),
+        config: CoreConfig::default(),
+    };
+    Writer::start(store, state, booted).await.unwrap()
+}
+
+async fn enrol(writer: &Writer) {
+    writer
+        .submit(NewEvent::new(
+            Actor::User,
+            EventBody::RepoEnrolled(RepoEnrolled {
+                repo: repo(),
+                integration_branch: "main".into(),
+                installation_id: None,
+                spec_paths: Vec::new(),
+                own: true,
+            }),
+        ))
+        .await
+        .unwrap();
+}
+
+/// Waits on the writer's state until `done` holds.
+async fn until(writer: &Writer, done: impl Fn(&fc_domain::State) -> bool) {
+    let mut watch = writer.watch();
+    while !done(&watch.borrow_and_update()) {
+        watch.changed().await.unwrap();
+    }
+}
+
+async fn recorded(db: &TestDb, pick: impl Fn(&EventBody) -> bool) -> Vec<Event> {
+    db.store()
+        .await
+        .load_events()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| pick(&e.body))
+        .collect()
+}
+
+fn api_error() -> GitHubError {
+    GitHubError::Api {
+        status: 502,
+        message: "bad gateway".into(),
+    }
+}
+
+fn rate_limited(until: Timestamp) -> GitHubError {
+    GitHubError::RateLimited {
+        status: 429,
+        retry_after_s: Some(60),
+        until,
+    }
+}
+
+fn settings_applied(state: &fc_domain::State) -> bool {
+    state
+        .repos
+        .get(&repo())
+        .is_some_and(|r| r.settings.is_some())
+}
+
+#[tokio::test]
+async fn an_enrolled_repo_gets_its_settings_applied_and_read_back() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let applied = recorded(&db, |b| matches!(b, EventBody::RepoSettingsApplied(_))).await;
+    assert_eq!(
+        (applied.len(), &applied[0].actor, &applied[0].body),
+        (
+            1,
+            &Actor::Core,
+            &EventBody::RepoSettingsApplied(RepoSettingsApplied {
+                repo: repo(),
+                ruleset: "factory".into(),
+                required_checks: vec!["ci".into()],
+                auto_delete_branches: true,
+                merge_queue: true,
+            })
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_failed_effect_is_retried_with_a_wait_doubling_to_five_minutes() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    for _ in 0..10 {
+        gh.fail("apply_settings", api_error());
+    }
+    enrol(&writer).await;
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, settings_applied).await;
+    let seconds: Vec<u128> = gh
+        .gaps("apply_settings")
+        .iter()
+        .map(|ms| ms / 1_000)
+        .collect();
+    assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]);
+}
+
+#[tokio::test]
+async fn a_rate_limited_effect_waits_until_the_limit_ends() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    // A limit already over waits the first retry; one a minute out waits
+    // the minute, and the wait after it doubles from there.
+    gh.fail("apply_settings", rate_limited(Timestamp(0)));
+    gh.fail("apply_settings", rate_limited(Timestamp(now().0 + 60_000)));
+    gh.fail("apply_settings", api_error());
+    enrol(&writer).await;
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, settings_applied).await;
+    let gaps = gh.gaps("apply_settings");
+    assert_eq!(gaps.len(), 3, "{gaps:?}");
+    assert!(
+        (1_000..=1_002).contains(&gaps[0])
+            && (59_000..=60_002).contains(&gaps[1])
+            && gaps[2].abs_diff(2 * gaps[1]) <= 2,
+        "{gaps:?}"
+    );
+}
+
+const FAST: Duration = Duration::from_secs(1);
+const SLOW: Duration = Duration::from_secs(10);
+
+fn spawn_poller(gh: &Arc<Scripted>, writer: &Writer) {
+    tokio::spawn(poller::run(
+        gh.clone(),
+        writer.clone(),
+        Cadence {
+            fast: FAST,
+            slow: SLOW,
+        },
+    ));
+}
+
+#[tokio::test]
+async fn a_quiet_repo_is_polled_at_the_slow_cadence_and_records_each_poll() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |state| {
+        state.repos[&repo()]
+            .last_poll
+            .as_ref()
+            .is_some_and(|_| gh.count("observe") >= 3)
+    })
+    .await;
+    assert_eq!(gh.gap_secs("observe")[..2], [10, 10]);
+    let quiet = recorded(&db, |b| matches!(b, EventBody::GhPoll(_))).await;
+    let EventBody::GhPoll(GhPoll {
+        repo: polled,
+        rate_remaining,
+        polled_at,
+    }) = &quiet[0].body
+    else {
+        unreachable!()
+    };
+    assert_eq!((polled, *rate_remaining), (&repo(), 5_000));
+    assert!((now().0 - polled_at.0).abs() < 60_000, "{polled_at:?}");
+}
+
+#[tokio::test]
+async fn a_failed_poll_is_tried_again_at_the_fast_cadence() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    gh.fail("observe", api_error());
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |_| gh.count("observe") >= 3).await;
+    assert_eq!(gh.gap_secs("observe")[..2], [1, 10]);
+}
+
+#[tokio::test]
+async fn a_rate_limited_poll_is_recorded_and_waits_until_the_limit_ends() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    let until_limit = Timestamp(now().0 + 60_000);
+    gh.fail("observe", rate_limited(until_limit));
+    gh.fail("observe", rate_limited(Timestamp(0)));
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |_| gh.count("observe") >= 3).await;
+    let gaps = gh.gaps("observe");
+    assert!(
+        (59_000..=60_002).contains(&gaps[0]) && (1_000..=1_002).contains(&gaps[1]),
+        "{gaps:?}"
+    );
+    until(&writer, |state| state.repos[&repo()].last_poll.is_some()).await;
+    let limited = recorded(&db, |b| matches!(b, EventBody::GhRateLimited(_))).await;
+    assert_eq!(
+        limited.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::GhRateLimited(GhRateLimited {
+                repo: repo(),
+                status: 429,
+                retry_after_s: Some(60),
+                until: until_limit,
+            }),
+            &EventBody::GhRateLimited(GhRateLimited {
+                repo: repo(),
+                status: 429,
+                retry_after_s: Some(60),
+                until: Timestamp(0),
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_new_branch_run_is_recorded_once() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    let run = BranchRunObserved {
+        repo: repo(),
+        branch: "main".into(),
+        head_sha: MAIN_HEAD.into(),
+        workflow: "ci".into(),
+        conclusion: Conclusion::Success,
+        run_id: 7,
+    };
+    gh.fake
+        .with_world(|world| {
+            world
+                .repos
+                .get_mut(&repo())
+                .unwrap()
+                .branch_runs
+                .push(run.clone());
+        })
+        .unwrap();
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |state| {
+        state.repos[&repo()].last_poll.is_some() && gh.count("observe") >= 2
+    })
+    .await;
+    let observed = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::GhBranchRunObserved(_) | EventBody::GhPoll(_) | EventBody::GhPrObserved(_)
+        )
+    })
+    .await;
+    let kinds: Vec<&str> = observed.iter().map(|e| e.body.type_name()).collect();
+    assert_eq!(kinds[..2], ["gh.branch_run_observed", "gh.poll"]);
+    assert_eq!(observed[0].body, EventBody::GhBranchRunObserved(run));
+}
