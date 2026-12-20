@@ -400,6 +400,41 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_type_is_refused() {
+        let stored = Envelope {
+            event_type: "task.vanished".into(),
+            version: 1,
+            payload: json!({}),
+        };
+
+        let error = EventBody::from_envelope(stored).unwrap_err();
+
+        assert_eq!(error.to_string(), "unknown event type \"task.vanished\"");
+        assert_eq!(
+            EventBody::decode_current("task.vanished", json!({}))
+                .unwrap_err()
+                .to_string(),
+            "unknown event type \"task.vanished\""
+        );
+    }
+
+    #[test]
+    fn a_payload_that_does_not_fit_its_type_is_refused() {
+        let stored = Envelope {
+            event_type: "task.unstuck".into(),
+            version: 1,
+            payload: json!({"task_id": "T-7"}),
+        };
+
+        let error = EventBody::from_envelope(stored).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "task.unstuck payload does not decode: missing field `reason`"
+        );
+    }
+
+    #[test]
     fn a_version_with_no_upcaster_is_refused() {
         let stored = Envelope {
             event_type: "task.unstuck".into(),
