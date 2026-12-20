@@ -709,7 +709,7 @@ impl State {
 
     fn attempt_created(&mut self, e: &AttemptCreated) {
         let now = self.now;
-        let Some(job) = self.jobs.get(&e.at.job_id) else {
+        let Some(job) = self.jobs.get_mut(&e.at.job_id) else {
             return;
         };
         let pool = self
@@ -720,15 +720,11 @@ impl State {
             .flatten()
             .find(|choice| choice.runtime == e.runtime && choice.model == e.model)
             .and_then(|choice| choice.pool.clone());
-        let task_id = job.task_id;
         if e.reason == AttemptReason::Unstick
-            && let Some(task) = self.tasks.get_mut(&task_id)
+            && let Some(task) = self.tasks.get_mut(&job.task_id)
         {
             task.unstick = None;
         }
-        let Some(job) = self.jobs.get_mut(&e.at.job_id) else {
-            return;
-        };
         job.attempts.push(Attempt {
             no: e.at.attempt,
             host_id: e.host_id.clone(),
