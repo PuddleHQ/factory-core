@@ -379,10 +379,11 @@ impl<G: GitHub> Session<G> {
     /// Sends what the state owes this host and this session has not sent.
     /// A newer session of the host ends this one.
     async fn sync(&mut self, state: &State) -> bool {
-        let Some(host) = state.hosts.get(&self.host) else {
-            return false;
-        };
-        if host.session_epoch != self.epoch {
+        if state
+            .hosts
+            .get(&self.host)
+            .is_none_or(|host| host.session_epoch != self.epoch)
+        {
             return false;
         }
         for intent in state.outbox() {

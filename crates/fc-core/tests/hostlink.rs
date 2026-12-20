@@ -5,6 +5,7 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "test support: a panic is how a test fails"
 )]
 
@@ -120,6 +121,21 @@ impl Session {
             .unwrap();
     }
 
+    /// The core's next `n` messages, in a fixed order: an ack and the
+    /// command a message causes can arrive either way round.
+    async fn take(&mut self, n: usize) -> Vec<pb::CoreMsg> {
+        let mut got = Vec::new();
+        for _ in 0..n {
+            let next = tokio::time::timeout(Duration::from_secs(30), self.inbound.message()).await;
+            let Ok(Ok(Some(msg))) = next else {
+                panic!("after {got:?} the core sent no message, but {next:?}");
+            };
+            got.push(msg);
+        }
+        got.sort_by_key(|m| format!("{m:?}"));
+        got
+    }
+
     /// The core's next message, or the status the stream ended with.
     async fn next(&mut self) -> Result<Option<pb::CoreMsg>, tonic::Status> {
         tokio::time::timeout(Duration::from_secs(30), self.inbound.message())
@@ -139,14 +155,18 @@ async fn link(
         .await
         .unwrap()
         .into_inner();
+    let session = open(client, token, reply.session_epoch).await;
+    (reply, session)
+}
+
+/// Links a session registered under `epoch`.
+async fn open(client: &mut HostLinkClient<Channel>, token: &str, epoch: u64) -> Session {
     let (out, rx) = mpsc::channel(16);
     let mut req = bearer(ReceiverStream::new(rx), token);
-    req.metadata_mut().insert(
-        "x-session-epoch",
-        reply.session_epoch.to_string().parse().unwrap(),
-    );
+    req.metadata_mut()
+        .insert("x-session-epoch", epoch.to_string().parse().unwrap());
     let inbound = client.link(req).await.unwrap().into_inner();
-    (reply, Session { out, inbound })
+    Session { out, inbound }
 }
 
 fn heartbeat() -> Body {
@@ -365,6 +385,22 @@ async fn a_message_the_core_cannot_read_ends_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_that_closes_its_stream_ends_the_session() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    session.send(1, Some(heartbeat())).await;
+    assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+
+    let Session { out, mut inbound } = session;
+    drop(out);
+    let ended = tokio::time::timeout(Duration::from_secs(30), inbound.message())
+        .await
+        .expect("the core ends the session within 30 s");
+    assert_eq!(ended.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_brief_update_is_answered_before_its_ack() {
     let (h, token) = enrolled(&[]).await;
     let mut client = client(&h).await;
@@ -394,4 +430,239 @@ async fn a_brief_update_is_answered_before_its_ack() {
         })
     );
     assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+}
+
+const TASK_ADD: &[&str] = &[
+    "task",
+    "add",
+    "--repo",
+    REPO,
+    "--title",
+    "add a health endpoint",
+    "--maintenance",
+    "--priority",
+    "P2",
+    "--footprint-files",
+    "src/**",
+    "--footprint-area",
+    "core",
+    "--tags",
+    "linux",
+    "--idem-key",
+    "task-1",
+];
+
+async fn wait_for_event(h: &Harness, type_name: &str) {
+    for _ in 0..300 {
+        if types(&h.events().await).contains(&type_name) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no {type_name} within 30 s:\n{}", h.log());
+}
+
+fn cmd(cmd_seq: u64, body: Cmd) -> pb::CoreMsg {
+    pb::CoreMsg {
+        cmd_seq,
+        body: Some(body),
+    }
+}
+
+fn kill(job: &str, reason: &str) -> Cmd {
+    Cmd::Kill(pb::Kill {
+        job_id: job.into(),
+        attempt: 1,
+        reason: reason.into(),
+        grace_s: 30,
+    })
+}
+
+fn sorted(mut msgs: Vec<pb::CoreMsg>) -> Vec<pb::CoreMsg> {
+    msgs.sort_by_key(|m| format!("{m:?}"));
+    msgs
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one attempt through three sessions: what each is sent, in order"
+)]
+async fn each_session_is_sent_what_the_state_owes_its_host_once() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let first = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "token.minted").await;
+
+    // GitHub cannot be read when the session opens: the Assign goes without
+    // a token and without a base.
+    let github = std::fs::read(h.fake.path()).unwrap();
+    std::fs::write(h.fake.path(), "not json").unwrap();
+    let mut session = open(&mut client, &token, first.session_epoch).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign")
+    };
+    std::fs::write(h.fake.path(), &github).unwrap();
+    let worktree = assign.worktree.clone().unwrap();
+    assert_eq!(
+        (
+            assign.attempt,
+            assign.token,
+            worktree.base_sha.as_str(),
+            worktree.repo.as_str()
+        ),
+        (1, None, "", REPO)
+    );
+    let job = assign.job_id.as_str();
+
+    let at = |kind| {
+        Some(Body::RuntimeEvent(pb::RuntimeEvent {
+            job_id: job.into(),
+            attempt: 1,
+            job_seq: 0,
+            kind: Some(kind),
+        }))
+    };
+    session
+        .send(
+            1,
+            Some(Body::Accept(pb::Accept {
+                job_id: job.into(),
+                attempt: 1,
+            })),
+        )
+        .await;
+    assert_eq!(session.take(1).await, [ack(1)]);
+    session
+        .send(
+            2,
+            Some(Body::Started(pb::Started {
+                job_id: job.into(),
+                attempt: 1,
+                pgid: 4242,
+                pid: 4242,
+                worktree_path: "/work/T-1/a1".into(),
+                branch: "task/T-1".into(),
+                base_sha: BASE.into(),
+            })),
+        )
+        .await;
+    assert_eq!(session.take(1).await, [ack(2)]);
+    // A refreshed token for a running attempt.
+    session
+        .send(
+            3,
+            Some(Body::TokenRequest(pb::TokenRequest {
+                job_id: job.into(),
+                attempt: 1,
+            })),
+        )
+        .await;
+    let grant = Cmd::TokenGrant(pb::TokenGrant {
+        job_id: job.into(),
+        attempt: 1,
+        token: "fake-token-2".into(),
+        expires_at: None,
+    });
+    assert_eq!(session.take(2).await, sorted(vec![ack(3), cmd(2, grant)]));
+    // A usage limit has the core kill the run.
+    session
+        .send(
+            4,
+            at(pb::runtime_event::Kind::LimitError(pb::LimitError {
+                window: "five_hour".into(),
+                reset_at: Some((std::time::SystemTime::now() + Duration::from_secs(3600)).into()),
+            })),
+        )
+        .await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(4), cmd(3, kill(job, "usage-limit"))])
+    );
+    // An Accept for an attempt this host does not hold is answered Kill.
+    session
+        .send(
+            5,
+            Some(Body::Accept(pb::Accept {
+                job_id: "J-9".into(),
+                attempt: 1,
+            })),
+        )
+        .await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(5), cmd(4, kill("J-9", "superseded"))])
+    );
+    // A chunk of an attachment records nothing and is acked; the Kill and
+    // the grant already sent are not sent again.
+    session
+        .send(
+            6,
+            Some(Body::Attachment(pb::Attachment {
+                job_id: job.into(),
+                attempt: 1,
+                last: false,
+                ..pb::Attachment::default()
+            })),
+        )
+        .await;
+    assert_eq!(session.take(1).await, [ack(6)]);
+
+    // A second link under the same epoch is a new session: it is sent the
+    // Kill still owed, and the refreshed token, which has no secret while
+    // GitHub cannot be read, is not sent.
+    std::fs::write(h.fake.path(), "not json").unwrap();
+    let mut session = open(&mut client, &token, first.session_epoch).await;
+    session.send(7, Some(heartbeat())).await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(7), cmd(1, kill(job, "usage-limit"))])
+    );
+    std::fs::write(h.fake.path(), &github).unwrap();
+
+    // The daemon reports the run finished at seq 7, which the core has
+    // committed without its terminal message: the claim is settled.
+    let finished = pb::RegisterRequest {
+        spool: vec![pb::SpoolCursor {
+            boot_id: BOOT.into(),
+            last_seq: 7,
+        }],
+        finished: vec![pb::FinishedAttempt {
+            job_id: job.into(),
+            attempt: 1,
+            boot_id: BOOT.into(),
+            seq: 7,
+        }],
+        ..register_request()
+    };
+    client
+        .register(bearer(finished, &token))
+        .await
+        .unwrap()
+        .into_inner();
+    let acked: Vec<fc_domain::payload::HostSpoolAcked> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let fc_domain::EventBody::HostSpoolAcked(a) = e.body {
+                Some(a)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        acked,
+        [fc_domain::payload::HostSpoolAcked {
+            host_id: HOST.into(),
+            boot_id: BOOT.into(),
+            seq: 7,
+        }]
+    );
 }
