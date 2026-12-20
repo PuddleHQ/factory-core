@@ -148,6 +148,19 @@ async fn an_expired_token_or_none_is_no_credential_once_the_wait_is_over() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_forgotten_attempt_gets_no_credential() {
+    let rig = Rig::serving().await;
+    rig.grant("J-1", "tok-1", Some(in_minutes(60)));
+    rig.creds.forget(&fc_daemon::ledger::AttemptKey {
+        job_id: "J-1".into(),
+        attempt: 1,
+    });
+    let call = rig.ask("J-1").await;
+    tokio::time::advance(Duration::from_secs(21)).await;
+    assert_eq!(call.await.unwrap(), String::new());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_refresh_is_asked_once_for_each_grant_near_its_expiry() {
     let dir = tempfile::tempdir().unwrap();
     let outbox = Outbox::new(Spool::open(&dir.path().join("spool"), "boot-c").unwrap());
