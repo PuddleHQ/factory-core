@@ -203,6 +203,8 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
                "mergeQueueEntry": null, "mergeCommit": {"oid": "m0"}, "commits": {"nodes": []}},
         "ref": {"target": {"oid": "m0", "checkSuites": {"nodes": [
             {"status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": {"databaseId": 55, "workflow": {"name": "ci"}}},
+            // The merge queue's run on the same commit: a head it merged has two runs of a workflow.
+            {"status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": {"databaseId": 54, "workflow": {"name": "ci"}}},
             {"status": "QUEUED", "conclusion": null, "workflowRun": {"databaseId": 56, "workflow": {"name": "nightly"}}}
         ]}}}
     }}});

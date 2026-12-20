@@ -12,7 +12,7 @@ use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEn
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -487,7 +487,10 @@ impl GitHub for HttpGitHub {
             }
         }
         let head = str_at(repository, "/ref/target/oid").map(str::to_owned);
-        let branch_runs = repository
+        // A head the merge queue merged has two runs of each workflow, the
+        // queue's and the push's: the newest per workflow is the one.
+        let mut newest: BTreeMap<String, BranchRunObserved> = BTreeMap::new();
+        let completed = repository
             .pointer("/ref/target/checkSuites/nodes")
             .and_then(Value::as_array)
             .into_iter()
@@ -502,8 +505,16 @@ impl GitHub for HttpGitHub {
                     conclusion: str_at(suite, "/conclusion").and_then(conclusion)?,
                     run_id: suite.pointer("/workflowRun/databaseId")?.as_u64()?,
                 })
-            })
-            .collect();
+            });
+        for run in completed {
+            match newest.get(&run.workflow) {
+                Some(seen) if seen.run_id >= run.run_id => {}
+                _ => {
+                    newest.insert(run.workflow.clone(), run);
+                }
+            }
+        }
+        let branch_runs = newest.into_values().collect();
         Ok(RepoSnapshot {
             prs,
             branch_runs,
