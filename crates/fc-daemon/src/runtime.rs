@@ -34,9 +34,7 @@ pub trait Runtime: Send + Sync {
         resume_session: Option<&str>,
     ) -> Command;
     /// Extra environment for the runtime, on top of the allowlist.
-    fn env(&self) -> Vec<(&'static str, OsString)> {
-        Vec::new()
-    }
+    fn env(&self) -> Vec<(&'static str, OsString)>;
 }
 
 pub struct ClaudeCli {

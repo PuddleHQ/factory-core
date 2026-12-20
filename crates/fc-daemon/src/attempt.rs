@@ -434,11 +434,13 @@ impl Run<'_> {
         if let Some(rec) = started {
             self.mark_started(rec, pid);
         }
-        let mut stdin = child.stdin.take();
-        if let Some(w) = stdin.as_mut() {
-            // A runtime that cannot read its prompt shows that in its exit.
-            w.write_all(user_line(prompt).as_bytes()).await.ok();
-        }
+        let mut w = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("the runtime's stdin is not piped"))?;
+        // A runtime that cannot read its prompt shows that in its exit.
+        w.write_all(user_line(prompt).as_bytes()).await.ok();
+        let mut stdin = Some(w);
         let stdout = child
             .stdout
             .take()
@@ -601,11 +603,10 @@ fn signal_group(group: Pid, signal: Signal) {
     killpg(group, signal).ok();
 }
 
+/// Sleeps until `at`. Only the select branches that `sigkill_at.is_some()`
+/// enables poll it, so `None` is never awaited.
 async fn sleep_until(at: Option<tokio::time::Instant>) {
-    match at {
-        Some(at) => tokio::time::sleep_until(at).await,
-        None => std::future::pending().await,
-    }
+    tokio::time::sleep_until(at.unwrap_or_else(tokio::time::Instant::now)).await;
 }
 
 /// One stream-json user message (§4.1, corrected 2026-12-20).
@@ -646,10 +647,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
 /// SIGKILLs every process whose environment carries `FC_ATTEMPT=<marker>`.
 fn sweep_marked(marker: &str) {
     let needle = format!("{MARKER_VAR}={marker}");
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return;
-    };
-    for p in procs.flatten() {
+    for p in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = p.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
             continue;
         };

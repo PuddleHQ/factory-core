@@ -146,7 +146,8 @@ pub async fn prepare(
         std::fs::remove_dir_all(&path).ok();
     }
     git(&mirror, &["worktree", "prune"]).await?;
-    detach_siblings(&path).await;
+    let task_dir = path.parent().context("worktree path has a parent")?;
+    detach_siblings(task_dir, &path).await;
 
     let remote_ref = format!("refs/remotes/origin/{}^{{commit}}", wt.branch);
     let start = match git(&mirror, &["rev-parse", "--verify", "--quiet", &remote_ref]).await {
@@ -154,7 +155,7 @@ pub async fn prepare(
         Err(_) if !wt.start_from_sha.is_empty() => wt.start_from_sha.clone(),
         Err(_) => wt.base_sha.clone(),
     };
-    std::fs::create_dir_all(path.parent().context("worktree path has a parent")?)?;
+    std::fs::create_dir_all(task_dir)?;
     git(
         &mirror,
         &[
@@ -208,10 +209,7 @@ pub async fn prepare(
 /// An earlier attempt's worktree of the same task still has the branch
 /// checked out; detaching it lets the new attempt take the branch. Its
 /// commits stay reachable from its HEAD until cleanup.
-async fn detach_siblings(path: &Path) {
-    let Some(task_dir) = path.parent() else {
-        return;
-    };
+async fn detach_siblings(task_dir: &Path, path: &Path) {
     let Ok(entries) = std::fs::read_dir(task_dir) else {
         return;
     };
@@ -270,10 +268,9 @@ pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyh
 }
 
 fn has_process_under(path: &Path) -> bool {
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    procs
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
         .flatten()
         .any(|p| std::fs::read_link(p.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(path)))
 }

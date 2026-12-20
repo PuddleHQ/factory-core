@@ -64,10 +64,9 @@ fn main() {
         if serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "result") {
             emitted_result = true;
         }
-        // The daemon gone (a kill -9) closes the pipe; exit like a runtime would.
-        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
-            std::process::exit(141);
-        }
+        writeln!(out, "{line}")
+            .and_then(|()| out.flush())
+            .expect("stdout");
     };
     for step in script[steps_key].as_array().cloned().unwrap_or_default() {
         if let Some(ev) = step.get("emit") {
