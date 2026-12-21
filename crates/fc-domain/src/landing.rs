@@ -37,7 +37,10 @@ pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: O
         PrState::Closed => LandingState::Closed,
         PrState::Open if seen.mergeable == Mergeable::Conflicting => LandingState::Conflict,
         PrState::Open if seen.queue_entry.is_some() => LandingState::Queued,
-        PrState::Open if record.was_queued => LandingState::QueueFailed,
+        // A head the core's own pending disarm dequeued did not fail there.
+        PrState::Open if record.was_queued && record.disarm_requested.is_none() => {
+            LandingState::QueueFailed
+        }
         PrState::Open if required_check_failed(seen, required) => LandingState::Red,
         PrState::Open if record.refusal.is_some() => LandingState::Refused,
         PrState::Open if record.is_armed() => LandingState::Armed,

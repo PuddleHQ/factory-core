@@ -536,6 +536,40 @@ fn a_push_to_an_armed_pr_is_disarmed_and_the_new_head_is_pre_checked_before_any_
     assert_eq!(landing_intents(&sim), vec![]);
 }
 
+/// The disarm takes the head out of the queue before `lander.disarmed` is
+/// recorded. A poll in between once read the empty queue as a failure there
+/// and raised `pr-queue-failed` for a head the core itself had dequeued.
+#[test]
+fn a_head_the_pending_disarm_took_out_of_the_queue_did_not_fail_there() {
+    let (mut sim, _) = armed_at_head();
+    let mut in_queue = auto_merge_on(HEAD2, Some(Conclusion::Success));
+    in_queue.queue_entry = Some(QueueEntry {
+        state: "QUEUED".into(),
+    });
+
+    let on_push = sim.input(observed(in_queue));
+    let dequeued = sim.input(observed(auto_merge_on(HEAD2, Some(Conclusion::Success))));
+    let between = landing_state(&sim);
+    let on_read_back = sim.input(disarmed(HEAD2, DisarmReason::HeadMoved));
+
+    assert_eq!(
+        on_push,
+        vec![disarm_requested(HEAD2, DisarmReason::HeadMoved)]
+    );
+    assert_eq!(dequeued, vec![]);
+    assert_eq!(between, LandingState::Green);
+    // After the disarm the head is pre-checked like any green head.
+    assert_eq!(
+        on_read_back,
+        vec![refused(
+            HEAD2,
+            PrecheckRule::P1,
+            &format!("the current attempt attested {HEAD}")
+        )]
+    );
+    assert_eq!(sim.state.alerts, vec![]);
+}
+
 #[test]
 fn a_new_head_that_github_disarmed_itself_needs_no_disarm() {
     let (mut sim, _) = armed_at_head();

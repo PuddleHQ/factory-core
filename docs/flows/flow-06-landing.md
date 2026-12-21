@@ -196,7 +196,9 @@ pre-checked again.
   armed while auto-merge is still on from before. After the read-back the new
   head is pre-checked like any other and armed when it is green
   (**judgment**, F6-J7). A head the core took out of the queue this way is not
-  a queue failure.
+  a queue failure, from the `lander.disarm_requested` on: an observation that
+  comes between the dequeue and the `lander.disarmed` read-back finds the
+  queue empty and is not read as `queue-failed`.
 - **What the disarm cannot close.** Between a push and the core's next
   observation, GitHub may merge the pushed head if its required checks pass
   first. The `live-attempt` disarm closes this for the factory's own workers:
