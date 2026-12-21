@@ -170,6 +170,15 @@ gate_test() {
     rm -f "$cov_target/tests-passed"
     cargo llvm-cov clean --workspace
     cargo nextest run --workspace --locked --profile ci
+    # A test that leaves a process of ours running (a runtime that outlived
+    # its daemon) leaks it on every run: fail, and name the process.
+    local leaked
+    leaked=$(pgrep -af "^$cov_target/" || true)
+    if [ -n "$leaked" ]; then
+        echo "test: processes the tests left running:" >&2
+        echo "$leaked" >&2
+        return 1
+    fi
     touch "$cov_target/tests-passed"
 }
 

@@ -303,6 +303,19 @@ async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directive
     }
     link.ack(9).await;
     assert_eq!(link.quiet_for(Duration::from_secs(1)).await, vec![]);
+
+    // The test ends its other hung run, which would outlive the daemon.
+    link.send(
+        10,
+        core_msg::Body::Kill(Kill {
+            job_id: "J-602".into(),
+            attempt: 1,
+            reason: "superseded".into(),
+            grace_s: 0,
+        }),
+    )
+    .await;
+    link.until(is_terminal).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
