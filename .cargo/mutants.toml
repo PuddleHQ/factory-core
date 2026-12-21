@@ -29,11 +29,11 @@ exclude_globs = [
 ]
 
 exclude_re = [
-    # Safety, not equivalence: `kv == needle` turned into `!=` makes the
-    # orphan sweep SIGKILL every process of the user, the test runner and
-    # cargo-mutants included. The same regex drops the `*b == 0` mutant on
-    # that line, which the tests catch.
-    "replace == with != in sweep_marked$",
+    # Safety, not equivalence: `kv == needle` turned into `!=` makes every
+    # process of the user carry an attempt's marker, and the orphan sweep
+    # SIGKILLs them all, the test runner and cargo-mutants included. The same
+    # regex drops the `*b == 0` mutant on that line, which the tests catch.
+    "replace == with != in marked$",
     # The orphan kill's grace deadline: `<` and `<=` differ only when the
     # wall clock reads the deadline to the millisecond.
     "replace < with <= in kill_orphan$",

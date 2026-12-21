@@ -14,7 +14,7 @@ use fc_proto::hostlink::v1::{
     reject::Reason, runtime_event::Kind,
 };
 use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, getpgid};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -628,18 +628,35 @@ pub fn user_line(content: &str) -> String {
 /// Kills what is left of an attempt this daemon no longer supervises (a
 /// record from before a restart): its process group with grace, then every
 /// process carrying its marker. Reports the death and ends the record.
+///
+/// The record's pgid is from before the restart, and maybe from before a
+/// reboot. The kernel may have given the number to a process group of the
+/// user's that has nothing to do with the attempt. So the group is signalled
+/// only while one of its members carries the attempt's marker.
 pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace: Duration) {
+    let marker = marker(ctx, &rec.key);
     if let Phase::Started { pgid, .. } = rec.phase {
         let pg = Pid::from_raw(pgid);
-        if killpg(pg, Signal::SIGTERM).is_ok() {
+        let is_the_attempts = || {
+            marked(&marker)
+                .into_iter()
+                .any(|pid| getpgid(Some(pid)) == Ok(pg))
+        };
+        if is_the_attempts() {
+            signal_group(pg, Signal::SIGTERM);
             let deadline = tokio::time::Instant::now() + grace;
-            while killpg(pg, None).is_ok() && tokio::time::Instant::now() < deadline {
+            while is_the_attempts() && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            signal_group(pg, Signal::SIGKILL);
+            if is_the_attempts() {
+                signal_group(pg, Signal::SIGKILL);
+            }
         }
     }
-    sweep_marked(&marker(ctx, &rec.key));
+    for pid in marked(&marker) {
+        // The process may have exited since /proc was read.
+        nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+    }
     let death = Body::Death(Death {
         job_id: rec.key.job_id.clone(),
         attempt: rec.key.attempt,
@@ -649,19 +666,19 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     ctx.end(&mut rec, death);
 }
 
-/// SIGKILLs every process whose environment carries `FC_ATTEMPT=<marker>`.
-fn sweep_marked(marker: &str) {
+/// Every process whose environment carries `FC_ATTEMPT=<marker>`.
+fn marked(marker: &str) -> Vec<Pid> {
     let needle = format!("{MARKER_VAR}={marker}");
-    for p in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = p.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
-            continue;
-        };
-        let Ok(env) = std::fs::read(p.path().join("environ")) else {
-            continue;
-        };
-        if env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()) {
-            // The process may have exited since /proc was read.
-            nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGKILL).ok();
-        }
-    }
+    let carries = |pid: &i32| {
+        std::fs::read(format!("/proc/{pid}/environ"))
+            .is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
+    };
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(carries)
+        .map(Pid::from_raw)
+        .collect()
 }

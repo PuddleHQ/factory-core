@@ -1090,6 +1090,69 @@ async fn the_marker_sweep_kills_the_attempts_processes_and_not_another_attempts_
     assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
 }
 
+/// The pgid in the ledger is from before a daemon restart, and maybe a
+/// reboot: the kernel may have given it to a process of the user's that has
+/// nothing to do with the attempt.
+#[tokio::test]
+async fn a_ledger_pgid_that_now_names_an_unrelated_group_is_not_signalled() {
+    let rig = Rig::new(vec![]);
+    let job = "O5";
+    let mut unrelated = orphan(
+        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+        "/some/other/work:X-1/a1",
+        true,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&unrelated)));
+
+    attempt::kill_orphan(
+        &rig.ctx,
+        rec,
+        Cause::CoreRestart,
+        Duration::from_millis(300),
+    )
+    .await;
+
+    assert_eq!(
+        unrelated.try_wait().unwrap(),
+        None,
+        "the unrelated process group was signalled"
+    );
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
+}
+
+/// A process of the attempt that left the attempt's group, as a shell's
+/// job control makes them, does not make another group the attempt's.
+#[tokio::test]
+async fn a_marked_process_outside_the_ledger_group_is_swept_and_the_group_is_left_alone() {
+    let rig = Rig::new(vec![]);
+    let job = "O6";
+    let mut unrelated = orphan(
+        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+        "",
+        true,
+    )
+    .await;
+    let mut escaped = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &marker_of(&rig, job),
+        true,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&unrelated)));
+
+    attempt::kill_orphan(
+        &rig.ctx,
+        rec,
+        Cause::CoreRestart,
+        Duration::from_millis(300),
+    )
+    .await;
+
+    assert_eq!(escaped.wait().await.unwrap().signal(), Some(9));
+    assert_eq!(unrelated.try_wait().unwrap(), None);
+}
+
 #[tokio::test]
 async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
     let rig = Rig::new(vec![]);
