@@ -355,6 +355,10 @@ self_test() {
         echo "check self-test: $*" >&2
         exit 1
     }
+    # CI runs the `ci` set in one job and mutants in shard jobs beside it. A
+    # gate in `all` and in neither would run nowhere on a pull request.
+    [ "${ci_gates[*]} mutants" = "${all_gates[*]}" ] ||
+        fail "the ci set plus mutants is not the all set: ci is '${ci_gates[*]}', all is '${all_gates[*]}'"
     export CHECK_SELF_TEST=1
     out=$(bash "$self" fixture-pass 2>&1) || fail "a passing gate failed the run: $out"
     echo "$out" | grep -q '^  fixture-pass  *pass' || fail "the summary lacks the passing gate: $out"

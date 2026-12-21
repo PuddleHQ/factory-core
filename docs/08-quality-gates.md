@@ -23,7 +23,9 @@ Each rule comes from a puddle failure.
    `set -euo pipefail`. It passes only when it exits 0 and reaches its end.
    `scripts/check.sh --self-test` proves that a failing command, an errexit, a
    pipefail and an early `exit 0` each fail the run, and that the gates after a
-   failure still run and print their verdicts.
+   failure still run and print their verdicts. It also proves that the `ci`
+   set plus `mutants` is the `all` set, so no gate of `all` is missing from
+   what CI runs.
 4. **A rule that is only prose does not count.** Puddle's two agent reviews
    were prose rules and both faded (F6, b1, b2). The agent review here is a
    required commit status that a missing review fails (see
@@ -142,7 +144,9 @@ in-process code.
 - **Every added line covered.** `scripts/diff-coverage.py` reads the lines
   `git diff <base> HEAD` adds to `*.rs` files. Each one that the report lists
   with zero hits fails the gate, unless `scripts/coverage-exclusions.tsv`
-  names it (a11).
+  names it (a11). An added file under `crates/*/src/` that defines a function
+  and has no record in the report also fails: no instrumented test binary
+  compiled it, so nothing in it was measured.
 
 ### mutants
 
@@ -189,9 +193,12 @@ of them were error paths a test could reach (F5). Exclusions here are capped,
 keyed so they cannot drift, and fail when stale.
 
 - **Coverage.** `scripts/coverage-exclusions.tsv` has one row per line:
-  `file<TAB>line text<TAB>reason`, or `*` in place of the text for a whole
-  file. A row keyed by text survives edits above the line. A row that matches
-  no uncovered line any more fails the gate, so the list shrinks as tests
+  `file<TAB>enclosing fn<TAB>line text<TAB>reason`, or `*` for the function
+  and the text for a whole file. A row keyed by function and text survives
+  edits above the line. A row excuses one uncovered line: two uncovered lines
+  with the same function and text need two rows, so a new untested `}` or
+  `return;` beside an excused one fails the gate (J128). A row that excuses no
+  uncovered line any more fails the gate, so the list shrinks as tests
   grow. A row whose reason starts with `racy: ` is never stale: it names a
   line that runs or not by a race at process exit, so the same commit can
   cover it in one run and not in the next.
@@ -268,11 +275,10 @@ issue. Like the per-PR review, it needs the `review` job kind (J116).
 
 ## Open items
 
-- **Exclusion rows keyed by common text.** A coverage row matches every
-  uncovered line of its file with the same text. The rows for `}`,
-  `return;` and `return false;` in `fc-core` therefore also hide a new
-  uncovered line of that text in the same file. A key that adds the
-  enclosing function would close that gap.
+- **Lines the coverage report does not list.** A line with no entry in the
+  report passes as "not code". That is right for a comment or a type, and
+  wrong for a generic function that no test instantiates. The check for a
+  whole file with no record catches the larger case only.
 - **The fsync and wall-clock mutants.** Seven of the mutant exclusions are
   equivalent only because the code reads the wall clock or fsyncs directly.
   A clock and a sync point that tests can control would turn them into

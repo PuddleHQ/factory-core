@@ -231,9 +231,10 @@ def check_cov_exclusions(root, cap):
                 continue
             rows += 1
             cols = line.split("\t")
-            if len(cols) != 3 or len(cols[2].strip()) < 10:
+            if len(cols) != 4 or not cols[1].strip() or len(cols[3].strip()) < 10:
                 hits.append(("coverage-exclusion-reason", f"scripts/coverage-exclusions.tsv:{ln}",
-                             "a row is: file<TAB>line text<TAB>reason (the reason at least 10 characters)"))
+                             "a row is: file<TAB>enclosing fn<TAB>line text<TAB>reason "
+                             "(the reason at least 10 characters)"))
     if rows > cap:
         hits.append(("coverage-exclusion-cap", "scripts/coverage-exclusions.tsv",
                      f"{rows} rows, over the cap of {cap}: cover the lines instead"))
@@ -411,9 +412,11 @@ def self_test():
         os.makedirs(os.path.join(root, ".cargo"))
         os.makedirs(os.path.join(root, ".config"))
         with open(os.path.join(root, "scripts/coverage-exclusions.tsv"), "w") as f:
-            f.write("# file\tline\treason\na.rs\tx();\tthe main glue of the binary\nb.rs\ty();\t\n")
+            f.write("# file\tfn\tline\treason\na.rs\tmain\tx();\tthe main glue of the binary\n"
+                    "b.rs\tmain\ty();\t\nc.rs\tz();\ta row of the old shape, with no fn\n")
         hits, rows = check_cov_exclusions(root, 1)
-        if rows != 2 or sorted(h[0] for h in hits) != ["coverage-exclusion-cap", "coverage-exclusion-reason"]:
+        if rows != 3 or sorted(h[0] for h in hits) != [
+                "coverage-exclusion-cap", "coverage-exclusion-reason", "coverage-exclusion-reason"]:
             failures.append(f"coverage exclusions: rows {rows}, hits {hits}")
         with open(os.path.join(root, ".cargo/mutants.toml"), "w") as f:
             f.write('exclude_re = [\n    # a log line only\n    "a::log",\n    "b::c",\n]\n')
