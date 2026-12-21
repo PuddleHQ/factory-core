@@ -11,9 +11,10 @@
 # Each gate runs in its own bash process with `set -euo pipefail`, after the
 # gates before it whatever their verdict, and prints its own verdict. The run
 # ends with one summary line per gate and fails when any gate failed. A gate
-# passes only when its process exits 0 *and* reaches its end: an `exit 0`
-# halfway through a gate is a failure, not a pass (in puddle such an exit
-# skipped clippy and coverage for 16 days without anyone noticing).
+# passes only when its process exits 0 *and* reaches its last statement,
+# `end_of_gate`: an `exit 0` or a `return 0` halfway through a gate is a
+# failure, not a pass (in puddle such an exit skipped clippy and coverage for
+# 16 days without anyone noticing).
 #
 # DIFF_BASE names the commit a change is measured from (CI sets it); else the
 # merge base with origin/master. The diff gates (coverage of added lines,
@@ -86,23 +87,28 @@ gate_selftest() {
     RESULTS='{}' python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed no jobs"
     RESULTS='{"checks": {"result": "success"}}' python3 -I .github/gates-verdict.py >/dev/null
     echo "gates-verdict self-test: ok"
+    end_of_gate
 }
 
 gate_fmt() {
     cargo fmt --all --check
+    end_of_gate
 }
 
 gate_reasons() {
     python3 -I scripts/reasons.py "$root" --cov-cap "$cov_exclusion_cap" --mutants-cap "$mutants_exclusion_cap"
+    end_of_gate
 }
 
 gate_links() {
     python3 -I tools/check-links.py "$root"
+    end_of_gate
 }
 
 gate_shellcheck() {
     require_tool shellcheck shellcheck
     git ls-files -z '*.sh' | xargs -0 shellcheck --severity=style
+    end_of_gate
 }
 
 gate_secrets() {
@@ -124,6 +130,7 @@ gate_secrets() {
     else
         gitleaks git --no-banner --redact .
     fi
+    end_of_gate
 }
 
 gate_deny() {
@@ -140,20 +147,24 @@ gate_deny() {
     else
         echo "deny: Cargo.lock is unchanged since $base; advisories run nightly"
     fi
+    end_of_gate
 }
 
 gate_advisories() {
     require_tool cargo-deny cargo-deny
     cargo deny --locked check advisories
+    end_of_gate
 }
 
 gate_clippy() {
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    end_of_gate
 }
 
 gate_rustdoc() {
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
     cargo test --doc --workspace --locked
+    end_of_gate
 }
 
 # The tests, instrumented for coverage. LLVM's continuous mode (`%c` and
@@ -180,6 +191,7 @@ gate_test() {
         return 1
     fi
     touch "$cov_target/tests-passed"
+    end_of_gate
 }
 
 gate_coverage() {
@@ -201,7 +213,8 @@ gate_coverage() {
     else
         echo "coverage: no base commit; every line is measured by the totals only"
     fi
-    return "$rc"
+    [ "$rc" -eq 0 ] || return 1
+    end_of_gate
 }
 
 # Writes the change's Rust diff to $1 and prints the cargo-mutants arguments
@@ -234,22 +247,23 @@ gate_mutants() {
     scope=$(mutants_scope "$out/change.diff")
     if [ "$scope" = none ]; then
         echo "mutants: no Rust line changed since the base"
-        return 0
-    fi
-    python3 -I scripts/mutants-exclusions.py --check-stale
-    # Round-robin spreads each crate over every shard: an fc-core mutant runs
-    # the core's end-to-end tests (about 75 s on a CI runner), an fc-domain
-    # one about 10 s, and a slice of fc-core alone outran the job's hour.
-    local -a args=(--workspace --no-shuffle --output "$out" --shard "${MUTANTS_SHARD:-0/1}" --sharding round-robin)
-    # CI checks out a throwaway tree, so it mutates in place and reuses the
-    # cached build; a local run builds copies, MUTANTS_JOBS at a time.
-    if [ "${MUTANTS_IN_PLACE:-}" = 1 ]; then
-        args+=(--in-place)
     else
-        args+=(--jobs "${MUTANTS_JOBS:-4}")
+        python3 -I scripts/mutants-exclusions.py --check-stale
+        # Round-robin spreads each crate over every shard: an fc-core mutant runs
+        # the core's end-to-end tests (about 75 s on a CI runner), an fc-domain
+        # one about 10 s, and a slice of fc-core alone outran the job's hour.
+        local -a args=(--workspace --no-shuffle --output "$out" --shard "${MUTANTS_SHARD:-0/1}" --sharding round-robin)
+        # CI checks out a throwaway tree, so it mutates in place and reuses the
+        # cached build; a local run builds copies, MUTANTS_JOBS at a time.
+        if [ "${MUTANTS_IN_PLACE:-}" = 1 ]; then
+            args+=(--in-place)
+        else
+            args+=(--jobs "${MUTANTS_JOBS:-4}")
+        fi
+        # shellcheck disable=SC2086 # scope is two words on purpose
+        cargo mutants "${args[@]}" $scope
     fi
-    # shellcheck disable=SC2086 # scope is two words on purpose
-    cargo mutants "${args[@]}" $scope
+    end_of_gate
 }
 
 # Prints the JSON list of shard indexes for CI's mutants matrix: one shard per
@@ -272,26 +286,52 @@ mutants_plan() {
 }
 
 # Fixture gates of the self-test; they exist only while it runs.
-gate_fixture_pass() { true; }
-gate_fixture_fail() { false; }
+gate_fixture_pass() {
+    end_of_gate
+}
+gate_fixture_fail() {
+    false
+    end_of_gate
+}
 gate_fixture_errexit() {
     false
     true
+    end_of_gate
 }
 gate_fixture_exit0() {
     exit 0
     # shellcheck disable=SC2317 # unreachable on purpose: the gate must not pass
-    true
+    end_of_gate
+}
+gate_fixture_return0() {
+    return 0
+    # shellcheck disable=SC2317 # unreachable on purpose: the gate must not pass
+    end_of_gate
 }
 gate_fixture_pipefail() {
     false | cat
-    true
+    end_of_gate
+}
+
+# A gate passes only when it reaches its last statement, which is this call:
+# an early `return 0` or `exit 0` leaves no marker, and the run fails the gate.
+end_of_gate() {
+    : >"$gate_marker"
 }
 
 run_one() {
-    local gate=$1 marker=$2
-    "gate_${gate//-/_}"
-    : >"$marker"
+    gate_marker=$2
+    "gate_${1//-/_}"
+}
+
+# Prints each gate function of the script $1 whose body does not end with its
+# one call of end_of_gate.
+gates_without_end() {
+    awk '
+        /^gate_[a-z0-9_]+\(\) \{$/ { name = $1; calls = 0; last = ""; next }
+        name != "" && /^}$/ { if (calls != 1 || last != "    end_of_gate") print name; name = ""; next }
+        name != "" { if ($0 ~ /^ *end_of_gate$/) calls++; last = $0 }
+    ' "$1"
 }
 
 expand() {
@@ -350,7 +390,7 @@ run_gates() {
 }
 
 self_test() {
-    local out rc
+    local out rc fixture
     fail() {
         echo "check self-test: $*" >&2
         exit 1
@@ -362,13 +402,28 @@ self_test() {
     export CHECK_SELF_TEST=1
     out=$(bash "$self" fixture-pass 2>&1) || fail "a passing gate failed the run: $out"
     echo "$out" | grep -q '^  fixture-pass  *pass' || fail "the summary lacks the passing gate: $out"
-    for bad in fail errexit exit0 pipefail; do
+    for bad in fail errexit exit0 return0 pipefail; do
         rc=0
         out=$(bash "$self" fixture-$bad fixture-pass 2>&1) || rc=$?
         [ "$rc" -eq 1 ] || fail "fixture-$bad: the run exited $rc, not 1: $out"
         echo "$out" | grep -q "^  fixture-$bad  *FAIL" || fail "fixture-$bad: the summary lacks its FAIL: $out"
         echo "$out" | grep -q '^  fixture-pass  *pass' || fail "fixture-$bad: the gate after it did not run: $out"
     done
+    for bad in exit0 return0; do
+        out=$(bash "$self" fixture-$bad 2>&1) || true
+        grep -q "^  fixture-$bad  *FAIL (exited 0 before the gate's end)" <<<"$out" ||
+            fail "fixture-$bad: the summary does not name the early end: $out"
+    done
+    # The marker is each gate's last statement: a gate that calls end_of_gate
+    # early, twice or never is refused before it can run.
+    out=$(gates_without_end "$self")
+    [ -z "$out" ] || fail "gates that do not end with their one end_of_gate: $out"
+    fixture=$(mktemp)
+    printf '%s\n' 'gate_early() {' '    end_of_gate' '    cargo test' '}' 'gate_never() {' '    cargo test' '}' \
+        'gate_twice() {' '    end_of_gate' '    end_of_gate' '}' 'gate_good() {' '    cargo test' '    end_of_gate' '}' >"$fixture"
+    out=$(gates_without_end "$fixture" | tr '\n' ' ')
+    rm -f "$fixture"
+    [ "$out" = "gate_early() gate_never() gate_twice() " ] || fail "gates_without_end found '$out' in its fixture"
     rc=0
     bash "$self" no-such-gate >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "an unknown gate passed"

@@ -20,10 +20,12 @@ Each rule comes from a puddle failure.
 3. **A gate that stops early fails.** In puddle, one gate's `exit 0` ended the
    run as a pass and skipped clippy and coverage on 152 pre-checks over 16 days
    (F2). Each gate here runs in its own `bash` process under
-   `set -euo pipefail`. It passes only when it exits 0 and reaches its end.
+   `set -euo pipefail`. It passes only when it exits 0 and reaches its last
+   statement, `end_of_gate`, which writes the marker the run looks for.
    `scripts/check.sh --self-test` proves that a failing command, an errexit, a
-   pipefail and an early `exit 0` each fail the run, and that the gates after a
-   failure still run and print their verdicts. It also proves that the `ci`
+   pipefail, an early `exit 0` and an early `return 0` each fail the run, that
+   every gate function ends with its one `end_of_gate`, and that the gates
+   after a failure still run and print their verdicts. It also proves that the `ci`
    set plus `mutants` is the `all` set, so no gate of `all` is missing from
    what CI runs.
 4. **A rule that is only prose does not count.** Puddle's two agent reviews
