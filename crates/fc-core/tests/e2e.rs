@@ -192,7 +192,7 @@ async fn one_task_goes_from_task_add_to_merged_done_and_cleaned_up() {
     let (h, daemon) = task_to_done(None).await;
     let events = h.events().await;
     // The effect runner applies the repo's settings while the CLI enrols
-    // the host, so the two may land in either order; a job needs both.
+    // the host and the core dispatches, so the read-back is checked apart.
     let landmarks = [
         "repo.enrolled",
         "host.enrolled",
@@ -226,9 +226,11 @@ async fn one_task_goes_from_task_add_to_merged_done_and_cleaned_up() {
         );
     }
     let at = |landmark: &str| types(&events).iter().position(|t| *t == landmark);
+    // The landing needs the required checks the read-back brings.
     assert!(
-        at("repo.settings_applied") < at("job.created") && at("repo.settings_applied").is_some(),
-        "repo.settings_applied before job.created in {:?}",
+        at("repo.settings_applied").is_some()
+            && at("repo.settings_applied") < at("lander.arm_requested"),
+        "repo.settings_applied before lander.arm_requested in {:?}",
         types(&events)
     );
     assert_eq!(
