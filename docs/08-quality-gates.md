@@ -29,6 +29,20 @@ Each rule comes from a puddle failure.
    required commit status that a missing review fails (see
    [The review gate](#the-review-gate)).
 
+## What the gates cost
+
+Measured on 2026-12-21 for pull request 4, which adds the whole codebase, so
+every line and every mutant is in scope:
+
+| Where | Run | Time |
+|---|---|---|
+| Local, 16 cores, warm build | `scripts/check.sh ci` (every gate but mutants) | 73 s; `test` 65 s of it |
+| CI, `checks` job | the same gates, cold build | about 6 minutes |
+| CI, `mutants` | 1,851 mutants in 62 shards: 1,534 caught, 287 unviable, 0 missed, 0 timeouts | 22 minutes wall; the slowest shard 21 minutes; 830 runner-minutes in all |
+
+A later pull request mutates only the lines it changes, so it starts one
+shard per 30 of its mutants.
+
 ## Run the gates
 
 ```sh

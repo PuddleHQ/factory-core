@@ -984,7 +984,9 @@ decided you were sure about"). Rules adopted as a result:
   tests and two product races were root-caused and fixed. Coverage rose
   from 82.4 % lines and 78.8 % regions (50.9 % before continuous mode let
   killed subprocesses count) to 98.3 % and 95.6 %. 19 coverage exclusions
-  and 9 mutant regexes remain, each with its reason (caps 40 and 40).
+  and 9 mutant regexes remain, each with its reason (caps 40 and 40). On
+  CI, 1,851 mutants in 62 shards: 1,534 caught, 287 unviable, none missed,
+  in 22 minutes.
   Judgments J114–J122. **Proposals for the user:** J116 (a `review` job kind
   in the core) and J117 (pin who may post `gates` and `review`). Decision
   trail: `.audit/quality-gates.tsv`.
