@@ -17,6 +17,10 @@ use crate::state::{AttemptState, FinishedClaim, Host, State};
 ///
 /// J106: an attempt the daemon reports finished ended on its own, and its
 /// `Result` or `Death` comes with the spool replay. It stays until then.
+///
+/// An attempt whose `Result` or `Death` is recorded already has its end: the
+/// rule that applies or classifies it decides, and until then (a death that
+/// waits for the usage-feed check, §7.2) nothing here ends it uncounted.
 pub(crate) fn sessions(state: &State) -> Batch {
     let Some((host, running)) = state
         .hosts
@@ -38,7 +42,7 @@ pub(crate) fn sessions(state: &State) -> Batch {
     })];
     for (job, attempt) in state
         .live_attempts()
-        .filter(|(_, a)| a.host_id == host.host_id)
+        .filter(|(_, a)| a.host_id == host.host_id && !a.end_received())
     {
         let at = at(job, attempt);
         if host.finished_claim(at) == Some(FinishedClaim::Awaited) {
@@ -75,7 +79,7 @@ pub(crate) fn orphans(state: &State) -> Batch {
             continue;
         };
         let awaited = host.finished_claim(at(job, attempt)) == Some(FinishedClaim::Awaited);
-        if *accepted_by != registered.boot_id && !awaited {
+        if *accepted_by != registered.boot_id && !awaited && !attempt.end_received() {
             return death(
                 state,
                 job,
@@ -155,11 +159,12 @@ pub(crate) fn liveness(state: &State) -> Batch {
                 return vec![event(EventBody::HostRecovered)];
             }
             HostState::Suspect if silence >= knobs::HOST_LOST => {
-                // One transaction: the host, then each of its attempts (§3.6).
+                // One transaction: the host, then each of its attempts with
+                // no recorded end (§3.6).
                 let mut out = vec![event(EventBody::HostLost)];
                 for (job, attempt) in state
                     .live_attempts()
-                    .filter(|(_, a)| a.host_id == host.host_id)
+                    .filter(|(_, a)| a.host_id == host.host_id && !a.end_received())
                 {
                     out.extend(death(
                         state,
