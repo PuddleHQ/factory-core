@@ -232,6 +232,36 @@ async fn the_base_is_the_integration_branchs_remote_head_at_this_fetch() {
     assert_eq!(later, placed(&rig, "T-2", 1, &moved));
 }
 
+/// A branch name the wire check passes goes to git as it is.
+#[tokio::test]
+async fn an_integration_branch_with_a_plus_and_an_at_is_placed_from() {
+    let rig = Rig::new();
+    let base = "release+1/@stable";
+    let head = rig.push(base, "RELEASE");
+    let key = AttemptKey {
+        job_id: "J-1".into(),
+        attempt: 1,
+    };
+    let wt = Worktree {
+        base_branch: base.into(),
+        ..rig.wt("T-1", "")
+    };
+
+    assert_eq!(fc_daemon::wire::check(&assigned(wt.clone())), Ok(()));
+    let from = prepare(&rig.cfg, HELPER, &key, &wt).await.unwrap();
+
+    assert_eq!(from, placed(&rig, "T-1", 1, &head));
+}
+
+fn assigned(wt: Worktree) -> fc_proto::hostlink::v1::core_msg::Body {
+    fc_proto::hostlink::v1::core_msg::Body::Assign(fc_proto::hostlink::v1::Assign {
+        job_id: "J-1".into(),
+        attempt: 1,
+        worktree: Some(wt),
+        ..Default::default()
+    })
+}
+
 #[tokio::test]
 async fn an_integration_branch_the_remote_does_not_have_fails_the_placement() {
     let rig = Rig::new();

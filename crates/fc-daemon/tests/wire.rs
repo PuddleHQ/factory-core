@@ -60,3 +60,35 @@ fn a_start_commit_is_hex_of_at_most_64_characters() {
         Err("start_from_sha \"zz\" is not a commit id".into())
     );
 }
+
+/// The integration branch is a name of the repo's own choosing. The check
+/// once took only letters, digits, `-`, `_` and `.`, so every `Assign` for a
+/// repo on `release+1` was answered with a `Reject`.
+#[test]
+fn a_base_branch_may_be_any_branch_name_git_takes_that_needs_no_quoting() {
+    for name in [
+        "release+1",
+        "rel/2026.12",
+        "feature/@me",
+        "v1,2=x%#",
+        "ünïcode",
+    ] {
+        assert_eq!(check(&assign("J-1", name, "")), Ok(()), "{name}");
+    }
+}
+
+#[test]
+fn a_branch_git_refuses_or_the_shell_reads_is_refused_with_its_field() {
+    assert_eq!(
+        check(&assign("J-1", "-upload-pack=x", "")),
+        Err("base_branch \"-upload-pack=x\" is not a branch name the factory takes: it starts with '-'".into())
+    );
+    assert_eq!(
+        check(&assign("J-1", "main/../x", "")),
+        Err("base_branch \"main/../x\" is not a branch name the factory takes: it has a part between '/' that is empty, starts with '.' or ends with '.lock'".into())
+    );
+    assert_eq!(
+        check(&assign("J-1", "it's", "")),
+        Err("base_branch \"it's\" is not a branch name the factory takes: it has one of | & ; < > ( ) $ ` \" ', which a shell reads".into())
+    );
+}

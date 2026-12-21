@@ -112,6 +112,11 @@ impl Operator for OperatorService {
         if !valid {
             return Err(invalid(format!("{:?} is not owner/repo", r.repo)));
         }
+        // An empty branch is the domain's to refuse: no name is assumed.
+        if !r.integration_branch.is_empty() {
+            fc_proto::branch::check(&r.integration_branch)
+                .map_err(|why| invalid(format!("integration branch {why}")))?;
+        }
         if self.dev_mode && r.installation_id.is_some() {
             return Err(invalid(
                 "the dev credential mode takes no --installation-id (J105)",

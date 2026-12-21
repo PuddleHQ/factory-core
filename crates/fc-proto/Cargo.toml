@@ -17,6 +17,7 @@ tonic-prost-build.workspace = true
 
 # Not the workspace lints: this crate is the code tonic generates from the
 # .proto files, which carries its own #[allow]s and would fail pedantic and
-# allow_attributes everywhere. Its hand-written part is the two include!s.
+# allow_attributes everywhere. Its hand-written part is the two include!s and
+# src/branch.rs, which turns pedantic on for itself.
 [lints.rust]
 unsafe_code = "forbid"

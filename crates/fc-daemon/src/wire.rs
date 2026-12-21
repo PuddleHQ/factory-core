@@ -1,7 +1,8 @@
-//! The check of a command at the daemon's boundary. What a command names
-//! becomes a path segment (the ledger, the run directory, the worktree), an
-//! argument of git and part of the credential helper's shell command, so it
-//! is held to a narrow alphabet before anything uses it.
+//! The check of a command at the daemon's boundary. A job or task id becomes
+//! a path segment (the ledger, the run directory, the worktree), an argument
+//! of git and part of the credential helper's shell command, so it is held
+//! to a narrow alphabet before anything uses it. A branch is an argument of
+//! git only, and may be any name git takes that a shell would not read.
 
 use fc_proto::hostlink::v1::core_msg::Body;
 
@@ -19,9 +20,10 @@ fn segment(what: &str, value: &str) -> Result<(), String> {
     })
 }
 
-/// A branch name: segments joined by `/`.
+/// A branch name git takes that no shell reads: the rule the core held the
+/// integration branch to when the repo was enrolled.
 fn branch(what: &str, value: &str) -> Result<(), String> {
-    value.split('/').try_for_each(|part| segment(what, part))
+    fc_proto::branch::check(value).map_err(|why| format!("{what} {why}"))
 }
 
 /// A commit id, or nothing.

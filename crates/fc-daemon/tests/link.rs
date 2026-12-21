@@ -346,6 +346,7 @@ async fn a_command_that_names_a_path_or_an_option_is_refused_and_acked() {
         })
     };
     let rule = "must be letters, digits, '-', '_' or '.', starting with a letter or a digit";
+    let no_branch = "is not a branch name the factory takes";
 
     link.send(1, assign("../escape", "T-1", |_| {})).await;
     link.send(2, assign("J-2", "..", |_| {})).await;
@@ -390,8 +391,17 @@ async fn a_command_that_names_a_path_or_an_option_is_refused_and_acked() {
         [
             rejected("../escape", &format!("job_id \"../escape\" {rule}")),
             rejected("J-2", &format!("task_id \"..\" {rule}")),
-            rejected("J-3", &format!("branch \"--upload-pack=x\" {rule}")),
-            rejected("J-4", &format!("base_branch \"..\" {rule}")),
+            rejected(
+                "J-3",
+                &format!("branch \"--upload-pack=x\" {no_branch}: it starts with '-'")
+            ),
+            rejected(
+                "J-4",
+                &format!(
+                    "base_branch \"main/../x\" {no_branch}: it has a part between '/' that is \
+                     empty, starts with '.' or ends with '.lock'"
+                )
+            ),
             rejected("J-5", "start_from_sha \"-f\" is not a commit id"),
             rejected("J-6'x", &format!("job_id \"J-6'x\" {rule}")),
         ]

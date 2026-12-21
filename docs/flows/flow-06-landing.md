@@ -69,7 +69,11 @@ required workflow on the head of the repo's integration branch, the branch
 configured for the repo at `core repo add … --integration-branch`; the core
 assumes no branch name such as `develop` (**judgment**, J93): `{repo, branch,
 head_sha, workflow, conclusion, run_id}`. Flow 1's "red develop" means a red
-run on this branch.
+run on this branch. `core repo add` refuses a name that
+`git check-ref-format --branch` refuses, one longer than 255 bytes, `@`, and
+one with a character a shell reads (``| & ; < > ( ) $ ` " '``). The daemon
+holds the branches of every `Assign` to the same rule, so a name the core
+enrolled is never one the daemon rejects (**judgment**, J133).
 
 ## 2. PR creation from the branch report [S]
 

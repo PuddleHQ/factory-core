@@ -235,13 +235,22 @@ impl Core {
     }
 
     async fn repo_add(&self, key: &str, repo: &str) -> Result<pb::RepoAddReply, tonic::Status> {
+        self.repo_add_on(key, repo, "main").await
+    }
+
+    async fn repo_add_on(
+        &self,
+        key: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<pb::RepoAddReply, tonic::Status> {
         self.service
             .repo_add(request(
                 USER,
                 pb::RepoAddRequest {
                     idempotency_key: key.into(),
                     repo: repo.into(),
-                    integration_branch: "main".into(),
+                    integration_branch: branch.into(),
                     installation_id: None,
                     spec_paths: vec!["docs/spec.md".into()],
                 },
@@ -363,6 +372,42 @@ async fn a_repo_must_be_owner_slash_repo() {
             (Code::InvalidArgument, format!("{bad:?} is not owner/repo"))
         );
     }
+}
+
+/// The daemon holds every branch of an `Assign` to the same rule. A name
+/// enrolled here that it refused made every dispatch for the repo a `Reject`.
+#[tokio::test]
+async fn an_integration_branch_is_a_branch_name_git_and_the_daemon_take() {
+    let core = core().await;
+    for (bad, why) in [
+        ("-main", "starts with '-'"),
+        ("release..1", "ends with '.', or has '..' or '@{'"),
+        (
+            "it's",
+            "has one of | & ; < > ( ) $ ` \" ', which a shell reads",
+        ),
+    ] {
+        assert_eq!(
+            refusal(core.repo_add_on("k1", "acme/widgets", bad).await),
+            (
+                Code::InvalidArgument,
+                format!(
+                    "integration branch {bad:?} is not a branch name the factory takes: it {why}"
+                )
+            )
+        );
+    }
+    assert_eq!(core.writer.state().repos.len(), 0);
+
+    core.repo_add_on("k1", "acme/widgets", "release+1/@stable")
+        .await
+        .unwrap();
+
+    let repos = &core.writer.state().repos;
+    assert_eq!(
+        repos[&RepoName("acme/widgets".into())].integration_branch,
+        "release+1/@stable"
+    );
 }
 
 #[tokio::test]
