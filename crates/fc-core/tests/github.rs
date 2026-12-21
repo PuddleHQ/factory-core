@@ -13,14 +13,14 @@ use fc_core::effects;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    BranchAttestation, Conclusion, CoreConfig, Exit, Footprint, HostProperties, JobKind, Priority,
-    Protocol, RejectReason, Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier,
-    Totals,
+    BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint, HostProperties,
+    JobKind, LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason, Resources,
+    RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
-    GhRateLimited, HostEnrolled, HostRegistered, LanderArm, PrObserved, PrReadBack, RepoEnrolled,
-    RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
+    GhRateLimited, HostEnrolled, HostRegistered, LanderArm, LanderDisarm, PrObserved, PrReadBack,
+    RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::Revoke;
 use fc_domain::{
@@ -192,7 +192,8 @@ impl GitHub for Scripted {
 
     async fn disable_auto_merge(&self, pr: &PrRef) -> fc_github::Result<()> {
         self.enter("disable_auto_merge")?;
-        self.fake.disable_auto_merge(pr).await
+        let disabled = self.fake.disable_auto_merge(pr).await;
+        self.answer("disable_auto_merge", disabled)
     }
 
     async fn dequeue(&self, pr: &PrRef) -> fc_github::Result<()> {
@@ -1015,11 +1016,144 @@ async fn a_lost_answer_to_the_arm_is_read_back_and_not_enabled_again() {
         .unwrap();
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
     assert_eq!(
+        (gh.count("enable_auto_merge"), the_pr(&gh).auto_merge),
+        (1, true)
+    );
+}
+
+const PUSHED_HEAD: &str = "3333333333333333333333333333333333333333";
+
+/// T-1's PR armed at `TASK_HEAD` with no poller, then a push of a head
+/// nobody attested. GitHub keeps auto-merge on across it. CI takes
+/// `ci_polls` observations to report on a head.
+async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Writer {
+    let (writer, _runner) = finish(db, gh, serde_json::json!([]), None).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    writer
+        .submit(NewEvent::new(Actor::Core, observed_green(gh).await))
+        .await
+        .unwrap();
+    recorded_once(db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().ci.polls = ci_polls)
+        .unwrap();
+    gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
+    assert!(the_pr(gh).auto_merge, "the push kept auto-merge on");
+    writer
+}
+
+/// One step of the fake's CI and queue, recorded as the poller would.
+async fn observe_and_record(gh: &Scripted, writer: &Writer) {
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    let seen = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    input(writer, EventBody::GhPrObserved(seen)).await;
+}
+
+fn landing_of(writer: &Writer) -> fc_domain::state::LandingRecord {
+    writer.state().landing(&pr()).unwrap().clone()
+}
+
+/// J125, the P1 fence end to end: the pushed head goes green with
+/// auto-merge still on, and only the core's disarm keeps it from merging.
+#[tokio::test]
+async fn a_push_to_an_armed_pr_is_disarmed_and_does_not_merge_unattested() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 3).await;
+
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    for _ in 0..6 {
+        observe_and_record(&gh, &writer).await;
+    }
+
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.auto_merge, after.head_sha.as_str()),
+        (PrState::Open, false, PUSHED_HEAD)
+    );
+    assert_eq!(
         (
-            gh.count("enable_auto_merge"),
-            the_pr(&gh).auto_merge.as_deref()
+            gh.count("disable_auto_merge"),
+            gh.count("dequeue"),
+            gh.count("enable_auto_merge")
         ),
-        (1, Some(TASK_HEAD))
+        (1, 0, 1)
+    );
+    let disarms = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::LanderDisarmRequested(_) | EventBody::LanderDisarmed(_)
+        )
+    })
+    .await;
+    let disarm = LanderDisarm {
+        pr: pr(),
+        head_sha: PUSHED_HEAD.into(),
+        reason: DisarmReason::HeadMoved,
+    };
+    assert_eq!(
+        disarms.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::LanderDisarmRequested(disarm.clone()),
+            &EventBody::LanderDisarmed(disarm)
+        ]
+    );
+    // Green by its checks, and refused: nobody attested this head.
+    let record = landing_of(&writer);
+    assert_eq!(
+        (record.state, record.refusal.map(|r| r.rule)),
+        (LandingState::Refused, Some(PrecheckRule::P1))
+    );
+}
+
+/// With CI this fast the queue takes the pushed head at the runner's own
+/// read, before the disarm.
+#[tokio::test]
+async fn a_pushed_head_the_queue_already_holds_is_taken_out_of_it() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 0).await;
+
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    for _ in 0..3 {
+        observe_and_record(&gh, &writer).await;
+    }
+
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.queued, after.auto_merge),
+        (PrState::Open, false, false)
+    );
+    assert_eq!(
+        (gh.count("dequeue"), gh.count("disable_auto_merge")),
+        (1, 1)
+    );
+    // The core's own removal is not a queue failure.
+    assert_eq!(landing_of(&writer).state, LandingState::Refused);
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_disarm_is_read_back_and_not_disabled_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.lose("disable_auto_merge");
+    let writer = armed_then_pushed(&db, &gh, 3).await;
+
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    assert_eq!(
+        (gh.count("disable_auto_merge"), the_pr(&gh).auto_merge),
+        (1, false)
+    );
+    assert_eq!(
+        landing_of(&writer).auto_merge,
+        fc_domain::state::AutoMerge::Off
     );
 }
 
@@ -1043,7 +1177,7 @@ async fn a_pr_the_queue_already_holds_is_not_armed_again() {
         .with_world(|world| {
             let pr = &mut world.repos.get_mut(&repo()).unwrap().prs[0];
             pr.queued = true;
-            pr.auto_merge = None;
+            pr.auto_merge = false;
         })
         .unwrap();
     writer

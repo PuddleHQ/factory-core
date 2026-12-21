@@ -9,8 +9,8 @@ use crate::ids::{
     Tags, TaskId, Timestamp,
 };
 use crate::model::{
-    AttemptReason, AttestedBy, AutoMerge, BranchAttestation, BriefOp, Cause, Check, Conclusion,
-    CoreConfig, Disposition, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobKind,
+    AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion, CoreConfig,
+    DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobKind,
     JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState, PrecheckRule,
     Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources,
     ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
@@ -592,8 +592,9 @@ pub struct PrObserved {
     pub draft: bool,
     pub mergeable: Mergeable,
     pub checks: Vec<Check>,
-    /// `Some` while auto-merge is enabled.
-    pub auto_merge: Option<AutoMerge>,
+    /// Whether auto-merge is enabled. GitHub names no head for it: once
+    /// enabled, it merges whichever head turns green (J125).
+    pub auto_merge: bool,
     pub queue_entry: Option<QueueEntry>,
     pub merge_commit_sha: Option<String>,
     pub observed_at: Timestamp,
@@ -647,6 +648,15 @@ pub struct LanderPrecheckRefused {
 pub struct LanderArm {
     pub pr: PrRef,
     pub head_sha: String,
+}
+
+/// `lander.disarm_requested` and its read-back `lander.disarmed`.
+/// `head_sha` is the PR's head when the core asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanderDisarm {
+    pub pr: PrRef,
+    pub head_sha: String,
+    pub reason: DisarmReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

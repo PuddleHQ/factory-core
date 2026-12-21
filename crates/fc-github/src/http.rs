@@ -12,7 +12,7 @@ use crate::{
     PrHandle, PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome, Secret,
     Span, Timestamp, is_factory_branch,
 };
-use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEntry};
+use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -447,14 +447,11 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
             _ => Mergeable::Unknown,
         },
         checks,
-        // GraphQL does not expose the pinned oid. GitHub drops auto-merge
-        // when the head moves, so an enabled request is on this head.
+        // An enabled request names no head: GitHub keeps it when someone
+        // with write access pushes, and merges the head that turns green.
         auto_merge: node
             .get("autoMergeRequest")
-            .filter(|a| !a.is_null())
-            .map(|_| AutoMerge {
-                expected_head: head_sha.clone(),
-            }),
+            .is_some_and(|request| !request.is_null()),
         queue_entry: str_at(node, "/mergeQueueEntry/state").map(|state| QueueEntry {
             state: state.to_owned(),
         }),

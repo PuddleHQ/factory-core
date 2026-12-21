@@ -6,7 +6,9 @@
 
 use crate::kill;
 use crate::writer::Writer;
-use fc_domain::payload::{LanderArm, PrReadBack, RepoSettingsApplied, TokenMinted, TokenRevoked};
+use fc_domain::payload::{
+    LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied, TokenMinted, TokenRevoked,
+};
 use fc_domain::state::State;
 use fc_domain::{Actor, EventBody, Intent, PrRef, TaskId};
 use fc_github::{GitHub, GitHubError, NewPr};
@@ -29,6 +31,7 @@ fn is_github(intent: &Intent) -> bool {
             | Intent::RevokeToken { .. }
             | Intent::OpenPr { .. }
             | Intent::Arm { .. }
+            | Intent::Disarm { .. }
     )
 }
 
@@ -166,6 +169,28 @@ async fn execute<G: GitHub>(
             }
             Ok(EventBody::LanderArmed(LanderArm { pr, head_sha }))
         }
+        Intent::Disarm {
+            pr,
+            head_sha,
+            reason,
+        } => {
+            // The queue may hold the head already: auto-merge puts a green
+            // head there with no further call.
+            let branch = integration_branch(state, &pr.repo);
+            let snapshot = gh.observe(&pr.repo, &branch, &[pr.number]).await?;
+            let seen = snapshot.prs.iter().find(|seen| seen.pr == pr.number);
+            if seen.is_some_and(|seen| seen.queue_entry.is_some()) {
+                gh.dequeue(&pr).await?;
+            }
+            if seen.is_some_and(|seen| seen.auto_merge) {
+                gh.disable_auto_merge(&pr).await?;
+            }
+            Ok(EventBody::LanderDisarmed(LanderDisarm {
+                pr,
+                head_sha,
+                reason,
+            }))
+        }
         Intent::Assign { .. } | Intent::Kill { .. } | Intent::Cleanup { .. } => {
             unreachable!("filtered by is_github")
         }
@@ -184,9 +209,7 @@ async fn armed_on_github<G: GitHub>(
     Ok(snapshot.prs.iter().any(|seen| {
         seen.pr == pr.number
             && seen.head_sha == head_sha
-            && (seen.auto_merge.is_some()
-                || seen.queue_entry.is_some()
-                || seen.merge_commit_sha.is_some())
+            && (seen.auto_merge || seen.queue_entry.is_some() || seen.merge_commit_sha.is_some())
     }))
 }
 

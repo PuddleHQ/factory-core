@@ -527,7 +527,7 @@ pub fn observation(sha: &str, ci: Option<Conclusion>) -> PrObserved {
         draft: false,
         mergeable: Mergeable::Mergeable,
         checks: vec![check(ci)],
-        auto_merge: None,
+        auto_merge: false,
         queue_entry: None,
         merge_commit_sha: None,
         observed_at: T0,

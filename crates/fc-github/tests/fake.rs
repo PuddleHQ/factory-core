@@ -89,12 +89,7 @@ async fn a_pr_goes_through_ci_the_queue_and_merges_when_armed() {
             state: "QUEUED".into()
         })
     );
-    assert_eq!(
-        queued.prs[0].auto_merge,
-        Some(AutoMerge {
-            expected_head: HEAD.into()
-        })
-    );
+    assert!(queued.prs[0].auto_merge);
 
     // A merged PR is no longer open: it is read because the caller tracks it.
     assert_eq!(fake.observe(&repo(), "master", &[]).await.unwrap().prs, []);
@@ -382,10 +377,18 @@ async fn disarming_or_dequeueing_keeps_a_pr_out_of_the_merge() {
     let disarmed = fake.observe(&repo(), "master", &[]).await.unwrap();
     assert_eq!(
         (
-            disarmed.prs[0].auto_merge.clone(),
+            disarmed.prs[0].auto_merge,
             disarmed.prs[0].queue_entry.clone()
         ),
-        (None, None)
+        (false, None)
+    );
+    // As on GitHub, there is nothing to turn off a second time.
+    assert_eq!(
+        fake.disable_auto_merge(&pr_ref(1)).await.unwrap_err(),
+        GitHubError::Api {
+            status: 422,
+            message: "auto-merge is not enabled".into()
+        }
     );
 
     fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
@@ -487,12 +490,8 @@ async fn a_push_moves_only_the_open_pr_on_that_branch_and_restarts_it() {
     let pr = || fake.world().unwrap().repos[&repo()].prs[0].clone();
     let queued = pr();
     assert_eq!(
-        (
-            queued.queued,
-            queued.auto_merge.as_deref(),
-            queued.polls_on_head
-        ),
-        (true, Some(HEAD), 3)
+        (queued.queued, queued.auto_merge, queued.polls_on_head),
+        (true, true, 3)
     );
 
     fake.push(&repo(), "master", MOVED).unwrap();
@@ -507,12 +506,72 @@ async fn a_push_moves_only_the_open_pr_on_that_branch_and_restarts_it() {
             moved.auto_merge,
             moved.polls_on_head
         ),
-        (MOVED, false, None, 0)
+        (MOVED, false, true, 0)
     );
 
     fake.merge(&pr_ref(1), MOVED).await.unwrap();
     fake.push(&repo(), "task/T-1", HEAD).unwrap();
     assert_eq!(pr().head_sha, MOVED, "a merged PR keeps its head");
+}
+
+/// PR 1 with auto-merge enabled at `HEAD` and its checks passing at once.
+async fn armed_at_head(dir: &tempfile::TempDir) -> FileFake {
+    let fake = fake_with_branches(dir);
+    fake.apply_settings(&repo(), "master", &["ci".into()])
+        .await
+        .unwrap();
+    fake.create_pr(&new_pr()).await.unwrap();
+    set_ci(&fake, &[("ci", Conclusion::Success)]);
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    fake
+}
+
+/// GitHub's behaviour for a push by someone with write access, which every
+/// push of the factory is: auto-merge stays on and merges the new head once
+/// it is green, with no second arm (J125).
+#[tokio::test]
+async fn auto_merge_stays_on_across_a_push_and_merges_the_new_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+
+    fake.push(&repo(), "task/T-1", MOVED).unwrap();
+    let steps = three_steps(&fake).await;
+
+    // The new head's check reports on the first step.
+    assert_eq!(
+        steps,
+        [
+            (false, PrState::Open),
+            (true, PrState::Open),
+            (false, PrState::Merged)
+        ]
+    );
+    let merged = fake.world().unwrap().repos[&repo()].prs[0].clone();
+    assert_eq!(
+        (merged.head_sha.as_str(), merged.auto_merge),
+        (MOVED, false)
+    );
+}
+
+/// GitHub's behaviour for a push by someone without write access.
+#[tokio::test]
+async fn a_repo_set_to_drop_auto_merge_on_a_push_never_merges_the_new_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    fake.with_world(|world| {
+        world
+            .repos
+            .get_mut(&repo())
+            .unwrap()
+            .drop_auto_merge_on_push = true;
+    })
+    .unwrap();
+
+    fake.push(&repo(), "task/T-1", MOVED).unwrap();
+    let steps = three_steps(&fake).await;
+
+    assert_eq!(steps, vec![(false, PrState::Open); 3]);
+    assert!(!fake.world().unwrap().repos[&repo()].prs[0].auto_merge);
 }
 
 #[tokio::test]

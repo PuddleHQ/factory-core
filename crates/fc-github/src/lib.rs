@@ -188,8 +188,10 @@ pub trait GitHub: Send + Sync + 'static {
         branch: &str,
     ) -> impl Future<Output = Result<Option<String>>> + Send;
 
-    /// Auto-merge pinned to `expected_head` (GraphQL
-    /// `enablePullRequestAutoMerge` with `expectedHeadOid`).
+    /// Turns auto-merge on if the PR's head is `expected_head` at the call
+    /// (GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`). The
+    /// head is checked this once: GitHub keeps auto-merge on when someone
+    /// with write access pushes, and merges the head that turns green.
     fn enable_auto_merge(
         &self,
         pr: &PrRef,

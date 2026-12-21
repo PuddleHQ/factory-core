@@ -17,10 +17,10 @@ use crate::payload::{
 };
 use crate::result::parse_worker_result;
 use crate::state::{
-    Attempt, AttemptState, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup, DeathReport, Host,
-    Job, LandingRecord, LimitHit, LimitSignal, Poll, PrIntent, ProbeHealth, ReceivedResult,
-    Refusal, Registration, Release, Repo, RepoSettings, Reservation, Revoke, Run, Sample, State,
-    Stop, Stray, Task, Token,
+    Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
+    DeathReport, Host, Job, LandingRecord, LimitHit, LimitSignal, Poll, PrIntent, ProbeHealth,
+    ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings, Reservation, Revoke, Run,
+    Sample, State, Stop, Stray, Task, Token,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -567,11 +567,33 @@ impl State {
                 }
             }
             EventBody::LanderArmed(e) => {
-                if let Some(record) = self.landing_at_head(&e.pr, &e.head_sha)
-                    && record.state == LandingState::Green
-                {
-                    record.armed = true;
-                    record.state = LandingState::Armed;
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
+                    // The arm is a fact about GitHub whatever the record's
+                    // head and state are by now: a later disarm needs it.
+                    record.auto_merge = AutoMerge::Armed {
+                        head: e.head_sha.clone(),
+                    };
+                    if record.is_armed() && record.state == LandingState::Green {
+                        record.state = LandingState::Armed;
+                    }
+                }
+            }
+            EventBody::LanderDisarmRequested(e) => {
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
+                    record.disarm_requested = Some(e.clone());
+                }
+            }
+            EventBody::LanderDisarmed(e) => {
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
+                    // The head is armed afresh, after its own pre-check. A
+                    // head the disarm took out of the queue did not fail there.
+                    record.auto_merge = AutoMerge::Off;
+                    record.disarm_requested = None;
+                    record.arm_requested = false;
+                    record.was_queued = false;
+                    if record.state == LandingState::Armed {
+                        record.state = LandingState::Green;
+                    }
                 }
             }
             EventBody::CleanupRequested(e) => {
@@ -939,7 +961,8 @@ impl State {
             state: LandingState::Open,
             observation: None,
             arm_requested: false,
-            armed: false,
+            auto_merge: AutoMerge::Off,
+            disarm_requested: None,
             was_queued: false,
             refusal: None,
         });

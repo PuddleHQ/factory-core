@@ -15,7 +15,7 @@ use crate::model::{
     RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskSource, TaskState, Tier,
     Totals, UsageWindow,
 };
-use crate::payload::{InputRefused, PrObserved};
+use crate::payload::{InputRefused, LanderDisarm, PrObserved};
 use crate::result::WorkerResult;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 7;
+pub const STATE_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -475,9 +475,25 @@ pub enum Revoke {
     ReadBack { outcome: RevokeOutcome },
 }
 
+/// Auto-merge on a PR at GitHub, as far as the core knows. GitHub pins
+/// auto-merge to no head: once on, it merges whichever head turns green.
+/// So the core keeps the head it armed, and a PR is `armed` only while that
+/// is the PR's head (J125).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum AutoMerge {
+    #[default]
+    Off,
+    /// On, by GitHub's word, with no `lander.armed` behind it.
+    Unarmed,
+    /// On, and `lander.armed` read it back for `head`.
+    Armed { head: String },
+}
+
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
-/// newest observed head; the fields after `observation` hold for that head
-/// only and reset when it changes.
+/// newest observed head. `arm_requested`, `was_queued` and `refusal` hold
+/// for that head only and reset when it changes; `auto_merge` and
+/// `disarm_requested` are about the PR and outlive a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
     pub pr: PrRef,
@@ -486,9 +502,19 @@ pub struct LandingRecord {
     pub state: LandingState,
     pub observation: Option<PrObserved>,
     pub arm_requested: bool,
-    pub armed: bool,
+    pub auto_merge: AutoMerge,
+    /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
+    pub disarm_requested: Option<LanderDisarm>,
     pub was_queued: bool,
     pub refusal: Option<Refusal>,
+}
+
+impl LandingRecord {
+    /// Whether auto-merge is on for the PR's head by the core's own arm.
+    #[must_use]
+    pub fn is_armed(&self) -> bool {
+        matches!(&self.auto_merge, AutoMerge::Armed { head } if *head == self.head_sha)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

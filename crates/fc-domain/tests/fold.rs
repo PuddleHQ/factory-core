@@ -376,6 +376,28 @@ fn a_lander_event_applies_only_to_the_record_of_its_pr_at_its_head() {
 }
 
 #[test]
+fn an_arm_or_disarm_of_a_pr_with_no_landing_record_changes_nothing() {
+    let (mut sim, at) = Sim::running();
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    let disarm = || LanderDisarm {
+        pr: pr(8),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::HeadMoved,
+    };
+
+    assert_ignored(
+        &sim.state,
+        EventBody::LanderArmed(LanderArm {
+            pr: pr(8),
+            head_sha: HEAD.into(),
+        }),
+    );
+    assert_ignored(&sim.state, EventBody::LanderDisarmRequested(disarm()));
+    assert_ignored(&sim.state, EventBody::LanderDisarmed(disarm()));
+}
+
+#[test]
 fn only_an_unstick_attempt_clears_the_waiting_unstick() {
     let (mut sim, at) = Sim::running();
     sim.state = fold(

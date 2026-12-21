@@ -12,13 +12,14 @@ use crate::payload::{
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
     GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
     HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
-    JobFinished, LanderArm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
-    RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled,
-    ResultApplied, ResultReceived, ResultRefused, RuntimeApiError, RuntimeLimitError,
-    RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet,
-    TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck,
-    TickClock, TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked,
-    UsageLimitHit, UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    JobFinished, LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested,
+    PrReadBack, RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased,
+    ResourceSampled, ResultApplied, ResultReceived, ResultRefused, RuntimeApiError,
+    RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
+    StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
+    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
+    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
+    UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -120,6 +121,18 @@ const UPCASTERS: &[Upcaster] = &[
         apply: |mut old| {
             if let Value::Object(fields) = &mut old {
                 fields.insert("finished".into(), Value::Array(Vec::new()));
+            }
+            old
+        },
+    },
+    // J125: v1 named a head auto-merge was "pinned" to. GitHub pins none,
+    // so v2 records only whether auto-merge is on.
+    Upcaster {
+        event_type: "gh.pr_observed",
+        from_version: 1,
+        apply: |mut old| {
+            if let Some(auto_merge) = old.get_mut("auto_merge") {
+                *auto_merge = Value::Bool(!auto_merge.is_null());
             }
             old
         },
@@ -239,13 +252,15 @@ catalogue! {
     Decision "pr.open_requested"       v 1 => PrOpenRequested(PrOpenRequested),
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
-    Input    "gh.pr_observed"          v 1 => GhPrObserved(PrObserved),
+    Input    "gh.pr_observed"          v 2 => GhPrObserved(PrObserved),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
     Input    "gh.poll"                 v 1 => GhPoll(GhPoll),
     Input    "gh.rate_limited"         v 1 => GhRateLimited(GhRateLimited),
     Decision "lander.precheck_refused" v 1 => LanderPrecheckRefused(LanderPrecheckRefused),
     Decision "lander.arm_requested"    v 1 => LanderArmRequested(LanderArm),
     Input    "lander.armed"            v 1 => LanderArmed(LanderArm),
+    Decision "lander.disarm_requested" v 1 => LanderDisarmRequested(LanderDisarm),
+    Input    "lander.disarmed"         v 1 => LanderDisarmed(LanderDisarm),
     Decision "cleanup.requested"       v 1 => CleanupRequested(CleanupRequested),
     Input    "cleanup.done"            v 1 => CleanupDone(CleanupDone),
 
@@ -343,6 +358,56 @@ mod tests {
         from_version: 0,
         apply: |old| json!({"task_id": old["task"], "reason": old["why"]}),
     }];
+
+    fn observed_v1(auto_merge: &Value) -> Envelope {
+        let payload = json!({
+            "repo": "acme/widgets", "pr": 7, "head_sha": "h2", "base": "main",
+            "state": "open", "draft": false, "mergeable": "mergeable", "checks": [],
+            "auto_merge": auto_merge,
+            "queue_entry": null, "merge_commit_sha": null, "observed_at": 0
+        });
+        Envelope {
+            event_type: "gh.pr_observed".into(),
+            version: 1,
+            payload,
+        }
+    }
+
+    /// The current envelope of a stored v1 observation, as JSON.
+    fn upcast(stored: Envelope) -> Value {
+        let body = EventBody::from_envelope(stored).unwrap();
+        serde_json::to_value(body.to_envelope()).unwrap()
+    }
+
+    /// J125: v1 named the head auto-merge was "pinned" to, which GitHub
+    /// never told; v2 keeps only that auto-merge was on.
+    #[test]
+    fn a_v1_observation_keeps_whether_auto_merge_was_on() {
+        let pinned = json!({"expected_head": "h1"});
+
+        let was_on = upcast(observed_v1(&pinned));
+        let was_off = upcast(observed_v1(&Value::Null));
+
+        assert_eq!(
+            (&was_on["type"], &was_on["version"]),
+            (&json!("gh.pr_observed"), &json!(2))
+        );
+        assert_eq!(was_on["payload"]["auto_merge"], json!(true));
+        assert_eq!(was_off["payload"]["auto_merge"], json!(false));
+    }
+
+    #[test]
+    fn a_v1_observation_with_no_auto_merge_field_does_not_decode() {
+        let mut stored = observed_v1(&Value::Null);
+        stored.payload.as_object_mut().unwrap().remove("auto_merge");
+
+        let error = EventBody::from_envelope(stored).unwrap_err();
+
+        assert!(
+            matches!(&error, DecodeError::Payload { event_type, .. } if event_type == "gh.pr_observed"),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn an_older_version_is_upcast_to_the_current_shape() {

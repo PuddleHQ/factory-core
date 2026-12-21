@@ -10,6 +10,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
+use fc_domain::state::AutoMerge;
 use fc_domain::*;
 use serde_json::json;
 
@@ -46,6 +47,61 @@ fn armed(sha: &str) -> EventBody {
         pr: pr(7),
         head_sha: sha.into(),
     })
+}
+
+fn disarm_requested(sha: &str, reason: DisarmReason) -> EventBody {
+    EventBody::LanderDisarmRequested(LanderDisarm {
+        pr: pr(7),
+        head_sha: sha.into(),
+        reason,
+    })
+}
+
+fn disarmed(sha: &str, reason: DisarmReason) -> EventBody {
+    EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(7),
+        head_sha: sha.into(),
+        reason,
+    })
+}
+
+/// An observation of PR 7 at `sha` with auto-merge on at GitHub.
+fn auto_merge_on(sha: &str, ci: Option<Conclusion>) -> PrObserved {
+    PrObserved {
+        auto_merge: true,
+        ..observation(sha, ci)
+    }
+}
+
+fn auto_merge(sim: &Sim) -> AutoMerge {
+    sim.state
+        .landing(&pr(7))
+        .expect("PR 7 has a landing record")
+        .auto_merge
+        .clone()
+}
+
+fn disarms(decisions: &[EventBody]) -> Vec<EventBody> {
+    let is_disarm = |d: &&EventBody| matches!(d, EventBody::LanderDisarmRequested(_));
+    decisions.iter().filter(is_disarm).cloned().collect()
+}
+
+fn landing_intents(sim: &Sim) -> Vec<Intent> {
+    let of_the_lander = |i: &Intent| matches!(i, Intent::Arm { .. } | Intent::Disarm { .. });
+    sim.state
+        .outbox()
+        .into_iter()
+        .filter(of_the_lander)
+        .collect()
+}
+
+/// PR 7 armed at `HEAD` by the core, as GitHub then shows it.
+fn armed_at_head() -> (Sim, AttemptRef) {
+    let (mut sim, at) = linked();
+    sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+    sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+    (sim, at)
 }
 
 fn refused(sha: &str, rule: PrecheckRule, fact: &str) -> EventBody {
@@ -135,9 +191,7 @@ fn merged_by_githubs_word_closes_the_task_and_requests_cleanup() {
     sim.input(green(HEAD));
     sim.input(armed(HEAD));
     let mut queued_up = observation(HEAD, Some(Conclusion::Success));
-    queued_up.auto_merge = Some(AutoMerge {
-        expected_head: HEAD.into(),
-    });
+    queued_up.auto_merge = true;
     queued_up.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
     });
@@ -332,13 +386,9 @@ fn p5_holds_arming_while_a_landing_stop_is_on_and_arms_when_it_ends() {
 #[test]
 fn an_arm_github_dropped_is_requested_again() {
     let (mut sim, _) = linked();
-    let mut pinned = observation(HEAD, Some(Conclusion::Success));
-    pinned.auto_merge = Some(AutoMerge {
-        expected_head: HEAD.into(),
-    });
     sim.input(green(HEAD));
     sim.input(armed(HEAD));
-    sim.input(observed(pinned));
+    sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
 
     let decisions = sim.input(green(HEAD));
 
@@ -454,4 +504,150 @@ fn a_rate_limited_reader_is_an_alert() {
             "rate limited until 1797000120000"
         )]
     );
+}
+
+/// J125, the P1 fence: GitHub keeps auto-merge on when a writer pushes, and
+/// would merge the new head once it is green.
+#[test]
+fn a_push_to_an_armed_pr_is_disarmed_and_the_new_head_is_pre_checked_before_any_arm() {
+    let (mut sim, _) = armed_at_head();
+    let disarm = Intent::Disarm {
+        pr: pr(7),
+        head_sha: HEAD2.into(),
+        reason: DisarmReason::HeadMoved,
+    };
+
+    let on_push = sim.input(observed(auto_merge_on(HEAD2, Some(Conclusion::Success))));
+    let owed = landing_intents(&sim);
+    let still_on = sim.input(observed(auto_merge_on(HEAD2, None)));
+    let on_read_back = sim.input(disarmed(HEAD2, DisarmReason::HeadMoved));
+    sim.input(green(HEAD2));
+
+    assert_eq!(
+        on_push,
+        vec![disarm_requested(HEAD2, DisarmReason::HeadMoved)]
+    );
+    assert_eq!(owed, vec![disarm]);
+    assert_eq!(still_on, vec![]);
+    // The head nobody attested is refused, not armed.
+    assert_eq!(on_read_back, vec![]);
+    assert_eq!(landing_state(&sim), LandingState::Refused);
+    assert_eq!(auto_merge(&sim), AutoMerge::Off);
+    assert_eq!(landing_intents(&sim), vec![]);
+}
+
+#[test]
+fn a_new_head_that_github_disarmed_itself_needs_no_disarm() {
+    let (mut sim, _) = armed_at_head();
+
+    let decisions = sim.input(green(HEAD2));
+
+    assert_eq!(
+        decisions,
+        vec![refused(
+            HEAD2,
+            PrecheckRule::P1,
+            &format!("the current attempt attested {HEAD}")
+        )]
+    );
+    assert_eq!(auto_merge(&sim), AutoMerge::Off);
+}
+
+/// The reviewer's case: a red armed PR is unstuck, and the new worker's
+/// first push would merge as soon as it is green.
+#[test]
+fn a_live_attempt_on_an_armed_pr_disarms_it_before_it_can_push() {
+    let (mut sim, _) = armed_at_head();
+    sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Failure))));
+
+    let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    // The check passes on a rerun before the disarm is read back.
+    sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+    let armed_meanwhile = landing_state(&sim);
+    let on_read_back = sim.input(disarmed(HEAD, DisarmReason::LiveAttempt));
+
+    assert_eq!(
+        disarms(&on_unstick),
+        vec![disarm_requested(HEAD, DisarmReason::LiveAttempt)]
+    );
+    assert_eq!(armed_meanwhile, LandingState::Armed);
+    // The lander waits for the attempt, with auto-merge off.
+    assert_eq!(on_read_back, vec![]);
+    assert_eq!(landing_state(&sim), LandingState::Green);
+    assert_eq!(auto_merge(&sim), AutoMerge::Off);
+}
+
+#[test]
+fn auto_merge_that_the_core_did_not_arm_is_turned_off() {
+    let (mut sim, _) = linked();
+
+    let decisions = sim.input(observed(auto_merge_on(HEAD, None)));
+
+    assert_eq!(
+        decisions,
+        vec![disarm_requested(HEAD, DisarmReason::NotArmed)]
+    );
+    assert_eq!(auto_merge(&sim), AutoMerge::Unarmed);
+}
+
+/// The poller may see the core's own arm before its read-back is recorded.
+#[test]
+fn an_arm_seen_at_github_before_its_read_back_is_not_disarmed() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+
+    let seen_first = sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+    let unarmed = auto_merge(&sim);
+    let read_back = sim.input(armed(HEAD));
+
+    assert_eq!((seen_first, read_back), (vec![], vec![]));
+    assert_eq!(unarmed, AutoMerge::Unarmed);
+    assert_eq!(landing_state(&sim), LandingState::Armed);
+}
+
+/// The arm is a fact about GitHub whatever became of the checks, and a
+/// later disarm needs it.
+#[test]
+fn an_arm_read_back_after_the_head_turned_red_is_still_kept() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+
+    sim.input(armed(HEAD));
+
+    assert_eq!(landing_state(&sim), LandingState::Red);
+    assert_eq!(auto_merge(&sim), AutoMerge::Armed { head: HEAD.into() });
+}
+
+/// The push came between the arm and its read-back, and GitHub's flag has
+/// not been seen on the new head yet.
+#[test]
+fn an_arm_read_back_for_a_head_the_pr_left_is_disarmed() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+    sim.input(observed(observation(HEAD2, None)));
+
+    let decisions = sim.input(armed(HEAD));
+
+    assert_eq!(
+        decisions,
+        vec![disarm_requested(HEAD2, DisarmReason::HeadMoved)]
+    );
+    assert_eq!(landing_state(&sim), LandingState::Open);
+}
+
+#[test]
+fn a_merged_or_closed_pr_is_never_disarmed() {
+    for state in [PrState::Merged, PrState::Closed] {
+        let (mut sim, _) = linked();
+        let mut ended = auto_merge_on(HEAD, Some(Conclusion::Success));
+        ended.state = state;
+
+        let decisions = sim.input(observed(ended));
+
+        assert_eq!(disarms(&decisions), vec![], "{state:?}");
+    }
 }

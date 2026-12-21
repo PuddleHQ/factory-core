@@ -422,6 +422,7 @@ impl<G: GitHub> Session<G> {
                 | Intent::RevokeToken { .. }
                 | Intent::OpenPr { .. }
                 | Intent::Arm { .. }
+                | Intent::Disarm { .. }
                 | Intent::Cleanup { .. } => continue,
             };
             if !ok {

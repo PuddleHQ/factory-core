@@ -28,7 +28,7 @@ integration branch and links it in the task's `prs` column. The task stays
 `running` (`waiting-on-pr`). The core reads the PR's state from GitHub on a
 cadence, through one cached and rate-aware reader, and records every
 observation as an event. When every required check is green on the attested
-head and the pre-check passes, the core enables auto-merge pinned to that head,
+head and the pre-check passes, the core enables auto-merge for that head,
 and the GitHub merge queue merges it. The merge, read back from GitHub, is the
 truth: the task closes `done` by flow 1's computed path, and the core asks the
 daemons to remove the task's worktrees. A red or conflicting PR becomes a P0
@@ -50,7 +50,7 @@ core's own arm events (**judgment**, F6-J1):
 | `open` | PR exists; required checks pending on the head |
 | `green` | every required check passed on the head |
 | `refused` | the pre-check refused the head (§4); holds until the head changes |
-| `armed` | auto-merge enabled, pinned to `armed_head_sha` |
+| `armed` | auto-merge enabled by the core's `lander.armed` for this head (the record keeps that head; GitHub pins none, J125) |
 | `queued` | in the merge queue |
 | `merged` | GitHub reports it merged, with the merge commit |
 | `red` | a required check failed on the head |
@@ -59,8 +59,8 @@ core's own arm events (**judgment**, F6-J1):
 | `closed` | closed without merging |
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable,
-checks[{name, required, conclusion, run_id}], auto_merge{enabled,
-expected_head}, queue_entry{state}, merge_commit_sha?, observed_at}`, recorded as
+checks[{name, required, conclusion, run_id}], auto_merge (on or off; GitHub
+names no head for it), queue_entry{state}, merge_commit_sha?, observed_at}`, recorded as
 an event before any rule reads it (confirmed: merges reconciled from GitHub as
 recorded events, G9; J47).
 
@@ -175,15 +175,33 @@ pre-checked again.
 ## 5. Arming and the merge queue
 
 - **[S] Arm.** When the landing record is `green` and the pre-check passes, the
-  core appends `lander.arm_requested`, enables auto-merge pinned to the head
+  core appends `lander.arm_requested`, enables auto-merge for the head
   (GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`), and records the
-  read-back as `lander.armed {pr, armed_head_sha}`. Pinning to the head is the
-  experiment's rule (verified: `land.sh` armed with `gh pr merge --auto --squash
-  --match-head-commit`); the merge method is the queue's configured one. GitHub
-  then queues the PR and merges it after the merge-group checks pass.
-- **A new head disarms.** GitHub drops auto-merge when the head changes; the
-  core re-runs the pre-check on the new head and re-arms when it is green
-  (**judgment**, F6-J7).
+  read-back as `lander.armed {pr, armed_head_sha}`. `expectedHeadOid` checks the
+  head once, at the call (verified: `land.sh` armed with `gh pr merge --auto
+  --squash --match-head-commit`); the merge method is the queue's configured
+  one. GitHub then queues the PR and merges it after the merge-group checks
+  pass.
+- **GitHub pins auto-merge to no head** (**judgment**, J125). Once on, it
+  merges whichever head turns green, and it stays on when someone with write
+  access pushes; every push of the factory has write access. So the landing
+  record keeps the head of `lander.armed`, and a PR is `armed` only while that
+  is its head. The observation says only whether auto-merge is on.
+- **The core disarms** (**judgment**, J125). It appends
+  `lander.disarm_requested`, removes the PR from the queue if it is there,
+  disables auto-merge, and records the read-back as `lander.disarmed`, in three
+  cases: the head is no longer the armed one (`head-moved`); a live attempt
+  holds the PR and could push a head nobody attested (`live-attempt`);
+  auto-merge is on with no arm of the core behind it (`not-armed`). No head is
+  armed while auto-merge is still on from before. After the read-back the new
+  head is pre-checked like any other and armed when it is green
+  (**judgment**, F6-J7). A head the core took out of the queue this way is not
+  a queue failure.
+- **What the disarm cannot close.** Between a push and the core's next
+  observation, GitHub may merge the pushed head if its required checks pass
+  first. The `live-attempt` disarm closes this for the factory's own workers:
+  auto-merge is off before their first push. A required check that is a status
+  on the commit, such as `review`, also blocks a head nobody reviewed.
 - **No other merge path.** Where the merge queue is enabled, the core never
   calls a direct merge; the direct API merge is only the fallback of §3 for a
   repo without a queue (J84). The core never force-pushes (verified: no
@@ -237,8 +255,8 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   (`If-None-Match`).
 - **While backing off,** rules use the last recorded observation, and the UI
   shows "GitHub stale since <UTC>". Arming is safe on a stale observation
-  because the arm call is pinned to the head; a merge is never assumed from a
-  stale one (**judgment**, F6-J8).
+  because the arm call fails unless the head is the pre-checked one; a merge
+  is never assumed from a stale one (**judgment**, F6-J8).
 - **Recorded on change.** An observation is recorded as `gh.pr_observed` only
   when it differs from the last recorded one for that PR; a poll with no change
   records one `gh.poll` event per repo with the time and the rate budget. Rules
@@ -329,7 +347,8 @@ unstick is not a death and counts toward no relaunch cap. It is an event with
 | `open` → `green` | observation | all required checks pass on the head | pre-check | judgment (F6-J1) |
 | `open`/`green` → `red` | observation | a required check failed on the head | §9 | verified (flow 1 §3) |
 | `green` → `refused` | pre-check | a P-rule fails | §4 | per row of §4 |
-| `green` → `armed` | `lander.armed` | pre-check passed; no hold | auto-merge pinned to head | confirmed |
+| `green` → `armed` | `lander.armed` | pre-check passed; no hold; auto-merge off before | auto-merge on, the armed head recorded | confirmed |
+| `armed` → `green` | `lander.disarmed` | the head moved, a live attempt holds the PR, or the core did not arm it (§5) | auto-merge off; pre-check again | judgment (J125) |
 | `armed` → `queued` | observation | queue entry present | — | judgment |
 | `queued` → `merged` | observation | `merged` with a merge commit | flow 1 computed `done`; cleanup | confirmed (G9) |
 | `queued` → `queue-failed` | observation | removed from the queue | §5 | verified (T-2870) |
@@ -358,7 +377,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P7), `binding_fact` (e.g. the deleted ids) |
 | `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
 | `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
-| `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason` (`landing-stop`) (J84) |
+| `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason`: `head-moved`, `live-attempt` or `not-armed` (J125, built); `landing-stop` (J84, not built) |
 | `lander.merge_requested` / `lander.merged` | decision / read-back | core | `pr`, `head_sha` — the fallback direct merge on a repo without a queue (J84) |
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]` |

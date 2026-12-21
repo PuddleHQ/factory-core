@@ -42,6 +42,7 @@ pub(crate) const RULES: &[Rule] = &[
     landing::duplicates,
     landing::pr_links,
     landing::closed_prs,
+    landing::disarm,
     landing::lander,
     landing::done,
     landing::cleanup,

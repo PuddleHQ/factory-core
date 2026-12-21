@@ -580,9 +580,16 @@ pub struct Check {
     pub run_id: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AutoMerge {
-    pub expected_head: String,
+/// Why the core turns auto-merge off on a PR (flow 6 §5, J125).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisarmReason {
+    /// The head is no longer the one the core armed.
+    HeadMoved,
+    /// A live attempt holds the PR and may push a head nobody attested.
+    LiveAttempt,
+    /// Auto-merge is on with no arm of the core behind it.
+    NotArmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,13 +5,14 @@ use crate::event::EventBody;
 use crate::ids::{HostId, PrRef};
 use crate::landing::precheck;
 use crate::model::{
-    BlockedReason, DropReason, LandingState, StopScope, TaskState, TransitionCause, UnlinkReason,
+    BlockedReason, DisarmReason, DropReason, LandingState, StopScope, TaskState, TransitionCause,
+    UnlinkReason,
 };
 use crate::payload::{
-    CleanupRequested, LanderArm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
+    CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
     TaskStateChanged,
 };
-use crate::state::{State, Task};
+use crate::state::{AutoMerge, LandingRecord, State, Task};
 use std::collections::BTreeMap;
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
@@ -100,9 +101,42 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
     Vec::new()
 }
 
+/// J125: GitHub's auto-merge merges whichever head turns green, so it may
+/// be on only for a head the core armed and only while no attempt can push
+/// another. Anything else is turned off, and the head is armed afresh after
+/// its own pre-check (the P1 fence).
+pub(crate) fn disarm(state: &State) -> Batch {
+    let open = |l: &&LandingRecord| !matches!(l.state, LandingState::Merged | LandingState::Closed);
+    for record in state
+        .landings
+        .iter()
+        .filter(open)
+        .filter(|l| l.disarm_requested.is_none())
+    {
+        let live = state
+            .tasks
+            .get(&record.task_id)
+            .is_some_and(|task| state.has_live_attempt(task));
+        let reason = match &record.auto_merge {
+            AutoMerge::Armed { head } if *head != record.head_sha => DisarmReason::HeadMoved,
+            AutoMerge::Unarmed | AutoMerge::Armed { .. } if live => DisarmReason::LiveAttempt,
+            // An arm with no read-back yet is the core's own.
+            AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
+            AutoMerge::Off | AutoMerge::Unarmed | AutoMerge::Armed { .. } => continue,
+        };
+        return vec![EventBody::LanderDisarmRequested(LanderDisarm {
+            pr: record.pr.clone(),
+            head_sha: record.head_sha.clone(),
+            reason,
+        })];
+    }
+    Vec::new()
+}
+
 /// Pre-checks a green head and requests the arm (flow 6 §4, §5). It waits
 /// while a live attempt holds the PR, since that attempt will attest a new
-/// head, and while a landing STOP is on (P5).
+/// head, while a landing STOP is on (P5), and while auto-merge is still on
+/// from before (J125).
 pub(crate) fn lander(state: &State) -> Batch {
     if state.stop_is_on(StopScope::Landing) {
         return Vec::new();
@@ -110,7 +144,7 @@ pub(crate) fn lander(state: &State) -> Batch {
     for record in state
         .landings
         .iter()
-        .filter(|l| l.state == LandingState::Green)
+        .filter(|l| l.state == LandingState::Green && l.auto_merge == AutoMerge::Off)
     {
         let (Some(task), false) = (state.tasks.get(&record.task_id), record.arm_requested) else {
             continue;

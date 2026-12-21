@@ -107,16 +107,15 @@ fn a_head_is_never_green_before_the_ruleset_is_read_back() {
     );
 }
 
+/// J125: GitHub's auto-merge names no head, so only the core's own
+/// `lander.armed` makes a head armed.
 #[test]
-fn auto_merge_pinned_to_the_head_is_armed_and_one_pinned_elsewhere_is_not() {
+fn auto_merge_on_at_github_does_not_make_a_head_armed() {
     let sim = linked(true);
-    let pinned = |head: &str| PrObserved {
-        auto_merge: Some(AutoMerge {
-            expected_head: head.into(),
-        }),
+    let auto_merge_on = PrObserved {
+        auto_merge: true,
         ..observation(HEAD, PASS)
     };
 
-    assert_eq!(state_after(&sim, pinned(HEAD)), LandingState::Armed);
-    assert_eq!(state_after(&sim, pinned(HEAD2)), LandingState::Green);
+    assert_eq!(state_after(&sim, auto_merge_on), LandingState::Green);
 }

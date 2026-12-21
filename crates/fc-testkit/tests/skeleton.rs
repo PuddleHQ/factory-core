@@ -79,7 +79,7 @@ fn observation(ci: Option<Conclusion>) -> PrObserved {
             conclusion: ci,
             run_id: Some(1),
         }],
-        auto_merge: None,
+        auto_merge: false,
         queue_entry: None,
         merge_commit_sha: None,
         observed_at: T0,
@@ -412,9 +412,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
         }))
         .await;
     let mut queued = observation(Some(Conclusion::Success));
-    queued.auto_merge = Some(AutoMerge {
-        expected_head: HEAD.into(),
-    });
+    queued.auto_merge = true;
     queued.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
     });

@@ -232,6 +232,20 @@ fn detours() -> Vec<Sim> {
     let (mut undelivered, first) = Sim::running();
     undelivered.input(register_finished("h1-boot", first));
     undelivered.input(spool_acked(9));
+    // A push to an armed PR, with auto-merge still on at GitHub (J125).
+    let mut pushed = observation(HEAD2, Some(Conclusion::Success));
+    pushed.auto_merge = true;
+    overtaken.input(EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    }));
+    overtaken.input(observed(pushed));
+    overtaken.input(EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD2.into(),
+        reason: DisarmReason::HeadMoved,
+    }));
+
     // An input the core refused (J124).
     undelivered.input(EventBody::InputRefused(InputRefused {
         input: "LimitError".into(),

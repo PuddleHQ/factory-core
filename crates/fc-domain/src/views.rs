@@ -4,7 +4,7 @@
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
-use crate::model::{FinishedAttempt, HostState, KillReason, LandingState, TaskState};
+use crate::model::{DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, TaskState};
 use crate::payload::{HostSpoolAcked, TaskCreated};
 use crate::rules::dispatch::token_permissions;
 use crate::state::{AttemptState, Refused, State};
@@ -44,6 +44,12 @@ pub enum Intent {
     },
     /// Closed by `lander.armed`.
     Arm { pr: PrRef, head_sha: String },
+    /// Turn auto-merge off. Closed by `lander.disarmed`.
+    Disarm {
+        pr: PrRef,
+        head_sha: String,
+        reason: DisarmReason,
+    },
     /// Send `Cleanup`. Closed by `cleanup.done`.
     Cleanup {
         task_id: TaskId,
@@ -158,6 +164,13 @@ impl State {
                 out.push(Intent::Arm {
                     pr: record.pr.clone(),
                     head_sha: record.head_sha.clone(),
+                });
+            }
+            if let Some(asked) = &record.disarm_requested {
+                out.push(Intent::Disarm {
+                    pr: asked.pr.clone(),
+                    head_sha: asked.head_sha.clone(),
+                    reason: asked.reason,
                 });
             }
         }
@@ -317,6 +330,8 @@ impl State {
             | EventBody::LanderPrecheckRefused(_)
             | EventBody::LanderArmRequested(_)
             | EventBody::LanderArmed(_)
+            | EventBody::LanderDisarmRequested(_)
+            | EventBody::LanderDisarmed(_)
             | EventBody::CleanupRequested(_)
             | EventBody::CleanupDone(_)
             | EventBody::AlertRaised(_)

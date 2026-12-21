@@ -3,7 +3,7 @@
 
 use crate::model::{Check, Conclusion, LandingState, Mergeable, PrState, PrecheckRule, TaskState};
 use crate::payload::PrObserved;
-use crate::state::{LandingRecord, Repo, State, Task};
+use crate::state::{AutoMerge, LandingRecord, Repo, State, Task};
 
 /// Folds one observation into the record.
 ///
@@ -11,23 +11,25 @@ use crate::state::{LandingRecord, Repo, State, Task};
 /// `None` while the repo settings are not applied yet.
 pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: Option<&[String]>) {
     if seen.head_sha != record.head_sha {
-        // A new head is checked and pre-checked afresh (F6-J7).
+        // A new head is checked and pre-checked afresh (F6-J7). The head the
+        // core armed stays on the record: auto-merge may still be on, and
+        // `rules::landing::disarm` turns it off before the new head is armed.
         record.head_sha.clone_from(&seen.head_sha);
         record.arm_requested = false;
-        record.armed = false;
         record.was_queued = false;
         record.refusal = None;
     }
-    let pins_head = seen
-        .auto_merge
-        .as_ref()
-        .is_some_and(|auto| auto.expected_head == seen.head_sha);
-    if record.armed && !pins_head {
-        // Auto-merge is off again on GitHub: the head is armed afresh.
-        record.armed = false;
-        record.arm_requested = false;
+    match (seen.auto_merge, &record.auto_merge) {
+        (false, AutoMerge::Off) | (true, AutoMerge::Unarmed | AutoMerge::Armed { .. }) => {}
+        (true, AutoMerge::Off) => record.auto_merge = AutoMerge::Unarmed,
+        (false, AutoMerge::Unarmed | AutoMerge::Armed { .. }) => {
+            // Auto-merge is off again on GitHub: the head is armed afresh.
+            if record.is_armed() {
+                record.arm_requested = false;
+            }
+            record.auto_merge = AutoMerge::Off;
+        }
     }
-    record.armed |= pins_head;
     record.was_queued |= seen.queue_entry.is_some();
 
     record.state = match seen.state {
@@ -38,7 +40,7 @@ pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: O
         PrState::Open if record.was_queued => LandingState::QueueFailed,
         PrState::Open if required_check_failed(seen, required) => LandingState::Red,
         PrState::Open if record.refusal.is_some() => LandingState::Refused,
-        PrState::Open if record.armed => LandingState::Armed,
+        PrState::Open if record.is_armed() => LandingState::Armed,
         PrState::Open if is_green(seen, required) => LandingState::Green,
         PrState::Open => LandingState::Open,
     };

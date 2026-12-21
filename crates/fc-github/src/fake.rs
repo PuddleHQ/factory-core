@@ -5,15 +5,17 @@
 //!
 //! The world moves only when it is observed: each [`GitHub::observe`] of a
 //! repo is one step of its CI and its merge queue. A new head's checks report
-//! after `CiScript::polls` observations; an armed head whose required checks
-//! pass enters the queue on the next step and merges on the one after.
+//! after `CiScript::polls` observations; a PR with auto-merge on whose
+//! required checks pass enters the queue on the next step and merges on the
+//! one after. Auto-merge follows the PR, not a head: it stays on across a
+//! push, as on GitHub, unless `FakeRepo::drop_auto_merge_on_push` is set.
 
 use crate::{
     AppliedSettings, BranchRunObserved, Digest, GitHub, GitHubError, MintedToken, NewPr, PrHandle,
     PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, Sha256,
     Timestamp, fmt, is_factory_branch,
 };
-use fc_domain::model::{AutoMerge, Check, Conclusion, Mergeable, PrState, QueueEntry};
+use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -48,6 +50,11 @@ pub struct FakeRepo {
     /// The branch heads last taken in from `git_remote`.
     #[serde(default)]
     pub git_seen: BTreeMap<String, String>,
+    /// GitHub turns auto-merge off when someone without write access pushes
+    /// to the PR. Every push of the factory has write access, so the default
+    /// is GitHub's for those: auto-merge stays on across a push.
+    #[serde(default)]
+    pub drop_auto_merge_on_push: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,8 +90,8 @@ pub struct FakePr {
     pub body: String,
     pub state: PrState,
     pub draft: bool,
-    /// The head auto-merge is pinned to.
-    pub auto_merge: Option<String>,
+    /// Whether auto-merge is on. As on GitHub, it names no head.
+    pub auto_merge: bool,
     pub queued: bool,
     pub merge_commit: Option<String>,
     /// Observations since the head last changed.
@@ -206,6 +213,7 @@ fn derived_sha(seed: &str) -> String {
 impl FakeRepo {
     fn push(&mut self, branch: &str, sha: &str) {
         self.branches.insert(branch.to_owned(), sha.to_owned());
+        let keep_auto_merge = !self.drop_auto_merge_on_push;
         for pr in self
             .prs
             .iter_mut()
@@ -213,7 +221,7 @@ impl FakeRepo {
         {
             sha.clone_into(&mut pr.head_sha);
             pr.polls_on_head = 0;
-            pr.auto_merge = None;
+            pr.auto_merge &= keep_auto_merge;
             pr.queued = false;
         }
     }
@@ -305,8 +313,7 @@ impl FakeRepo {
             return Some(());
         }
         let pr = self.prs.get(index)?;
-        let pinned = pr.auto_merge.as_deref() == Some(&pr.head_sha);
-        let enqueue = pinned && merge_queue && self.required_pass(pr);
+        let enqueue = pr.auto_merge && merge_queue && self.required_pass(pr);
         let pr = self.prs.get_mut(index)?;
         if enqueue {
             pr.queued = true;
@@ -321,7 +328,7 @@ impl FakeRepo {
         let merge = derived_sha(&format!("merge {} {}", pr.number, pr.head_sha));
         pr.state = PrState::Merged;
         pr.queued = false;
-        pr.auto_merge = None;
+        pr.auto_merge = false;
         pr.merge_commit = Some(merge.clone());
         let (base, head, number) = (pr.base.clone(), pr.head.clone(), pr.number);
         self.branches.insert(base.clone(), merge.clone());
@@ -355,9 +362,7 @@ impl FakeRepo {
             draft: pr.draft,
             mergeable: Mergeable::Mergeable,
             checks,
-            auto_merge: pr.auto_merge.as_ref().map(|head| AutoMerge {
-                expected_head: head.clone(),
-            }),
+            auto_merge: pr.auto_merge,
             queue_entry: pr.queued.then(|| QueueEntry {
                 state: "QUEUED".into(),
             }),
@@ -413,7 +418,7 @@ impl GitHub for FileFake {
                 body: new.body.clone(),
                 state: PrState::Open,
                 draft: false,
-                auto_merge: None,
+                auto_merge: false,
                 queued: false,
                 merge_commit: None,
                 polls_on_head: 0,
@@ -496,14 +501,21 @@ impl GitHub for FileFake {
                     message: format!("head is {}, expected {expected_head}", fake.head_sha),
                 });
             }
-            fake.auto_merge = Some(expected_head.to_owned());
+            fake.auto_merge = true;
             Ok(())
         })
     }
 
     async fn disable_auto_merge(&self, pr: &PrRef) -> Result<()> {
         self.call(|world| {
-            pr_mut(repo_mut(world, &pr.repo)?, pr.number)?.auto_merge = None;
+            let fake = pr_mut(repo_mut(world, &pr.repo)?, pr.number)?;
+            if !fake.auto_merge {
+                return Err(GitHubError::Api {
+                    status: 422,
+                    message: "auto-merge is not enabled".into(),
+                });
+            }
+            fake.auto_merge = false;
             Ok(())
         })
     }
