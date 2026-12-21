@@ -991,6 +991,23 @@ decided you were sure about"). Rules adopted as a result:
   in the core) and J117 (pin who may post `gates` and `review`). Decision
   trail: `.audit/quality-gates.tsv`.
 
+- **2026-12-21 — The review of pull request 4 and its fixes.** Three
+  independent agent reviews returned `block`. Fixed on `skeleton`, each with a
+  test that failed first: a pushed head could merge unattested, because the
+  adapter took GitHub's auto-merge as pinned to the observed head (J125: the
+  landing record keeps the armed head, and the core disarms); 10,000
+  `follow_ups` in one result crashed the core on every restart (J123: at most
+  20; J124: a pass that does not settle is recorded as `input.refused`, never
+  a panic); the daemon signalled a stale process group id after a restart (it
+  now signals a group only while a member carries the attempt's marker).
+  Also fixed: a death waiting for the feed check ended uncounted on a
+  re-register; a daemon message the core could not read stalled its host
+  (J126); an `Assign` with an empty base (J127: the daemon resolves it); the
+  TLS key's mode; a result resume that ran out of turns; two ways a failed
+  spool write lost data; and three holes in the gates (J128). Notes not fixed
+  are issues 6 to 13, labelled `review-pr-4`. `STATE_VERSION` is 9, so a
+  stored projection is rebuilt from the events on the next boot.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J105;
