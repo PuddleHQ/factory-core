@@ -7,6 +7,7 @@
 )]
 
 use fc_core::tls::{TlsFiles, ensure};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 fn names() -> Vec<String> {
@@ -58,6 +59,49 @@ fn a_certificate_without_its_key_is_made_again() {
     ensure(dir.path(), &names()).unwrap();
     // Built from parts so the secret scan does not read a key header as a key.
     assert!(read(&files.key).starts_with(concat!("-----BEGIN PRIVATE", " KEY-----\n")));
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn the_private_key_is_readable_by_its_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = TlsFiles::in_dir(dir.path());
+
+    ensure(dir.path(), &names()).unwrap();
+
+    assert_eq!(mode(&files.key), 0o600);
+}
+
+#[test]
+fn a_key_file_left_readable_by_others_is_closed_when_the_key_is_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = TlsFiles::in_dir(dir.path());
+    std::fs::write(&files.key, "stale").unwrap();
+    std::fs::set_permissions(&files.key, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    ensure(dir.path(), &names()).unwrap();
+
+    assert_eq!(mode(&files.key), 0o600);
+    assert_ne!(read(&files.key), "stale");
+}
+
+#[test]
+fn a_key_file_that_cannot_be_written_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("key.pem")).unwrap();
+
+    let error = ensure(dir.path(), &names()).err().unwrap();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{}/key.pem: Is a directory (os error 21)",
+            dir.path().display()
+        )
+    );
 }
 
 #[test]

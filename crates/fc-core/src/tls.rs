@@ -3,6 +3,9 @@
 //! signed by it, and writes `ca.pem` for daemons and the CLI to trust.
 
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+use std::fs::{OpenOptions, Permissions};
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 pub struct TlsFiles {
@@ -40,6 +43,25 @@ fn write(path: &Path, contents: &str) -> Result<(), TlsError> {
     })
 }
 
+/// Writes a private key that only its owner can read, whatever mode a file
+/// of that name had before.
+fn write_private(path: &Path, contents: &str) -> Result<(), TlsError> {
+    let io = |source| TlsError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(io)?;
+    file.set_permissions(Permissions::from_mode(0o600))
+        .map_err(io)?;
+    file.write_all(contents.as_bytes()).map_err(io)
+}
+
 /// The server identity, generated for `names` when the directory has none.
 pub fn ensure(dir: &Path, names: &[String]) -> Result<TlsFiles, TlsError> {
     let files = TlsFiles::in_dir(dir);
@@ -67,7 +89,7 @@ pub fn ensure(dir: &Path, names: &[String]) -> Result<TlsFiles, TlsError> {
     let cert = params.signed_by(&key, &issuer)?;
 
     write(&files.ca, &ca_cert.pem())?;
-    write(&files.key, &key.serialize_pem())?;
+    write_private(&files.key, &key.serialize_pem())?;
     write(&files.cert, &cert.pem())?;
     Ok(files)
 }
