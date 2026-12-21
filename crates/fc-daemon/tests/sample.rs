@@ -57,6 +57,27 @@ fn a_reading_is_sent_only_when_it_raises_the_peak() {
     );
 }
 
+#[test]
+fn cores_are_the_cpu_seconds_over_the_wall_seconds_between_readings() {
+    let t0 = Instant::now();
+    let mut sampler = Sampler::default();
+    sampler.begin(t0);
+    let gib = 1u64 << 30;
+
+    // 600 ticks at 100 Hz over 4 s is 1.5 cores.
+    let reading = sampler.observe(t0 + Duration::from_secs(4), 600, 100, gib, gib);
+
+    assert_eq!(
+        reading,
+        Some(ResourceSample {
+            cores: 1.5,
+            rss_gb: 1.0,
+            disk_gb: 1.0,
+            ..ResourceSample::default()
+        })
+    );
+}
+
 /// A `/proc/<pid>/stat` line of a process in `pgrp`.
 fn stat(pgrp: i32, [user, system, children_user, children_system]: [u64; 4], rss: u64) -> String {
     format!(

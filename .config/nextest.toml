@@ -20,9 +20,12 @@ failure-output = "immediate-final"
 # mutant counts as caught by a failing test instead of as a timeout
 # (2026-12-20: `delete ! in settle` hung fc-domain's tests and cargo-mutants
 # stopped the run at 59 s, before nextest's kill).
+# The first failure ends the run and kills the tests still running: one
+# failing test is enough to catch a mutant, and a test the mutant made hang
+# would otherwise hold the run until its own kill.
 [profile.mutants]
 retries = 0
-fail-fast = true
+fail-fast = { max-fail = 1, terminate = "immediate" }
 slow-timeout = { period = "30s", terminate-after = 2, grace-period = "2s" }
 
 # The daemon end-to-end test builds the daemon's binaries itself when the

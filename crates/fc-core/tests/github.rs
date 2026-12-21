@@ -1024,6 +1024,37 @@ async fn a_lost_answer_to_the_arm_is_read_back_and_not_enabled_again() {
 }
 
 #[tokio::test]
+async fn a_pr_the_queue_already_holds_is_not_armed_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    gh.fake
+        .with_world(|world| {
+            if let Some(ruleset) = &mut world.repos.get_mut(&repo()).unwrap().ruleset {
+                ruleset.merge_queue = false;
+            }
+        })
+        .unwrap();
+    let green = observed_green(&gh).await;
+    // By the runner's read before the arm, a queue has taken the PR: GitHub
+    // reports a queue entry and no auto-merge request.
+    gh.fake
+        .with_world(|world| {
+            let pr = &mut world.repos.get_mut(&repo()).unwrap().prs[0];
+            pr.queued = true;
+            pr.auto_merge = None;
+        })
+        .unwrap();
+    writer
+        .submit(NewEvent::new(Actor::Core, green))
+        .await
+        .unwrap();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    assert_eq!(gh.count("enable_auto_merge"), 0);
+}
+
+#[tokio::test]
 async fn an_unchanged_red_pr_is_recorded_once() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
