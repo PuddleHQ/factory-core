@@ -74,16 +74,11 @@ impl Writer {
             state: state_rx,
             events: events.clone(),
         };
-        let task = tokio::spawn(run(store, state, inbox, state_tx, events));
-        // A core without its writer records nothing and still answers; a
-        // writer that panicked ends the process, and the restart rebuilds
-        // from the store (J88).
-        tokio::spawn(async move {
-            if let Err(error) = task.await {
-                crate::diag(format_args!("the writer stopped, stopping: {error}"));
-                std::process::exit(70);
-            }
-        });
+        // A core without its writer records nothing and still answers.
+        crate::supervise(
+            "the writer",
+            tokio::spawn(run(store, state, inbox, state_tx, events)),
+        );
         Ok(writer)
     }
 
@@ -196,7 +191,10 @@ async fn run(
                     .submit(&mut state, now(), *input)
                     .await
                     .unwrap_or_else(|e| fatal(&e));
-                publish(&state, appended.events().to_vec(), &state_tx, &events);
+                // A duplicate key recorded nothing: its events went out once.
+                if let Appended::New(recorded) = &appended {
+                    publish(&state, recorded.clone(), &state_tx, &events);
+                }
                 // A submitter that hung up no longer wants the answer.
                 reply.send(appended).ok();
             }

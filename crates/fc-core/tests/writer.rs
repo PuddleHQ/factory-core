@@ -418,6 +418,56 @@ async fn a_store_failure_ends_the_process() {
     panic!("the writer answered after its store failed");
 }
 
+/// The effect runner and the poller are supervised like the writer: a core
+/// without one of them would run on, opening no PR or reading no GitHub.
+#[tokio::test]
+async fn a_supervised_task_that_panics_ends_the_process() {
+    if let Some(out) = in_child("a_supervised_task_that_panics_ends_the_process") {
+        assert_ended(&out, "factory-core: the poller stopped, stopping: ");
+        return;
+    }
+    fc_core::supervise(
+        "the poller",
+        tokio::spawn(async { panic!("the poll panicked") }),
+    );
+    // The monitor ends the process as soon as it runs; the bound only keeps
+    // a monitor that failed to end it from hanging the parent.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    panic!("the process outlived its poller");
+}
+
+#[tokio::test]
+async fn a_supervised_task_that_returns_leaves_the_process_running() {
+    let task = tokio::spawn(async {});
+    let done = task.abort_handle();
+
+    fc_core::supervise("the poller", task);
+
+    while !done.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test]
+async fn a_duplicate_input_is_answered_and_not_published_again() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let first = writer.submit(ack(7).with_key("h1/b1/1")).await.unwrap();
+    let mut events = writer.events();
+    let mut state = writer.watch();
+    state.borrow_and_update();
+
+    let again = writer.submit(ack(7).with_key("h1/b1/1")).await.unwrap();
+
+    assert_eq!(again, Appended::Duplicate(first.events()[1..].to_vec()));
+    assert_eq!(
+        events.try_recv().unwrap_err(),
+        tokio::sync::broadcast::error::TryRecvError::Empty
+    );
+    assert!(!state.has_changed().unwrap());
+}
+
 #[tokio::test]
 async fn a_writer_that_panics_ends_the_process() {
     if let Some(out) = in_child("a_writer_that_panics_ends_the_process") {

@@ -36,6 +36,24 @@ pub(crate) fn diag(message: std::fmt::Arguments<'_>) {
     eprintln!("factory-core: {message}");
 }
 
+/// Ends the process when `task` panics. The writer, the effect runner and
+/// the poller run for the life of the core: without one of them it would
+/// still answer and record or do nothing, so it stops, and the restart
+/// rebuilds from the store (J88). A task that returns has seen the writer
+/// stop, which is the shutdown.
+#[expect(
+    clippy::exit,
+    reason = "J88: a core task that panicked ends the process and the restart rebuilds from the store"
+)]
+pub fn supervise(name: &'static str, task: tokio::task::JoinHandle<()>) {
+    tokio::spawn(async move {
+        if let Err(error) = task.await {
+            diag(format_args!("{name} stopped, stopping: {error}"));
+            std::process::exit(70);
+        }
+    });
+}
+
 /// Lowercase hex, two digits per byte.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes
@@ -120,15 +138,18 @@ async fn serve<G: GitHub>(
         .add_service(OperatorServer::new(operator))
         .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
     // 3. Resume open intents; 4. the writer ticks, and GitHub is read.
-    tokio::spawn(effects::run(
-        gh.clone(),
-        writer.clone(),
-        config.required_checks.clone(),
-    ));
+    supervise(
+        "the effect runner",
+        tokio::spawn(effects::run(
+            gh.clone(),
+            writer.clone(),
+            config.required_checks.clone(),
+        )),
+    );
     let cadence = poller::Cadence {
         fast: config.poll_fast,
         slow: config.poll_slow,
     };
-    tokio::spawn(poller::run(gh, writer, cadence));
+    supervise("the poller", tokio::spawn(poller::run(gh, writer, cadence)));
     Ok(server.await?)
 }
