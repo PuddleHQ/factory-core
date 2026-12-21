@@ -88,6 +88,32 @@ fn a_key_file_left_readable_by_others_is_closed_when_the_key_is_made_again() {
     assert_ne!(read(&files.key), "stale");
 }
 
+/// A build before the key was written 0600 left it 0644, and an identity
+/// that exists is kept, so only a start can close it.
+#[test]
+fn the_key_of_an_existing_identity_is_closed_to_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ensure(dir.path(), &names()).unwrap();
+    let key = read(&files.key);
+    std::fs::set_permissions(&files.key, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    ensure(dir.path(), &names()).unwrap();
+
+    assert_eq!(mode(&files.key), 0o600);
+    assert_eq!(read(&files.key), key);
+}
+
+#[test]
+fn a_key_that_only_its_owner_can_read_keeps_its_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ensure(dir.path(), &names()).unwrap();
+    std::fs::set_permissions(&files.key, std::fs::Permissions::from_mode(0o400)).unwrap();
+
+    ensure(dir.path(), &names()).unwrap();
+
+    assert_eq!(mode(&files.key), 0o400);
+}
+
 #[test]
 fn a_key_file_that_cannot_be_written_is_named() {
     let dir = tempfile::tempdir().unwrap();

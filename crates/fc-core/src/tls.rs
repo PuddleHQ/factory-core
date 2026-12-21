@@ -36,42 +36,53 @@ pub enum TlsError {
     Generate(#[from] rcgen::Error),
 }
 
-fn write(path: &Path, contents: &str) -> Result<(), TlsError> {
-    std::fs::write(path, contents).map_err(|source| TlsError::Io {
+fn io_at(path: &Path) -> impl Fn(std::io::Error) -> TlsError {
+    move |source| TlsError::Io {
         path: path.to_owned(),
         source,
-    })
+    }
+}
+
+fn write(path: &Path, contents: &str) -> Result<(), TlsError> {
+    std::fs::write(path, contents).map_err(io_at(path))
 }
 
 /// Writes a private key that only its owner can read, whatever mode a file
 /// of that name had before.
 fn write_private(path: &Path, contents: &str) -> Result<(), TlsError> {
-    let io = |source| TlsError::Io {
-        path: path.to_owned(),
-        source,
-    };
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(path)
-        .map_err(io)?;
+        .map_err(io_at(path))?;
     file.set_permissions(Permissions::from_mode(0o600))
-        .map_err(io)?;
-    file.write_all(contents.as_bytes()).map_err(io)
+        .map_err(io_at(path))?;
+    file.write_all(contents.as_bytes()).map_err(io_at(path))
+}
+
+/// Closes a private key that its group or others can read: a build before
+/// `write_private` left the key 0644, and an identity that exists is kept.
+fn close_private(path: &Path) -> Result<(), TlsError> {
+    let mode = std::fs::metadata(path)
+        .map_err(io_at(path))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        std::fs::set_permissions(path, Permissions::from_mode(0o600)).map_err(io_at(path))?;
+    }
+    Ok(())
 }
 
 /// The server identity, generated for `names` when the directory has none.
 pub fn ensure(dir: &Path, names: &[String]) -> Result<TlsFiles, TlsError> {
     let files = TlsFiles::in_dir(dir);
     if files.cert.exists() && files.key.exists() {
+        close_private(&files.key)?;
         return Ok(files);
     }
-    std::fs::create_dir_all(dir).map_err(|source| TlsError::Io {
-        path: dir.to_owned(),
-        source,
-    })?;
+    std::fs::create_dir_all(dir).map_err(io_at(dir))?;
     let ca_key = KeyPair::generate()?;
     let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
     ca_params
