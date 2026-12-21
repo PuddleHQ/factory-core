@@ -493,3 +493,31 @@ async fn a_writer_that_panics_ends_the_process() {
     tokio::time::sleep(Duration::from_secs(30)).await;
     panic!("the process outlived its writer");
 }
+
+fn refusing_every_tick(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    if matches!(input, EventBody::TickClock(_)) {
+        return Err(Unsettled {
+            firing: "host.lost",
+        });
+    }
+    fc_domain::step(state, input)
+}
+
+/// J131: the writer once answered such an input as recorded, with an
+/// `input.refused` under its key, and the daemon's message was acked away.
+#[tokio::test]
+async fn an_input_behind_a_tick_that_does_not_settle_ends_the_process() {
+    if let Some(out) = in_child("an_input_behind_a_tick_that_does_not_settle_ends_the_process") {
+        assert_ended(
+            &out,
+            "factory-core: the event store failed, stopping: the tick before the input did not \
+             settle, so the input is not recorded: the pass did not settle in 10000 decisions: \
+             host.lost keeps firing",
+        );
+        return;
+    }
+    let db = fc_testkit::test_db().await;
+    let writer = start_with(&db, refusing_every_tick).await;
+    writer.submit(ack(1).with_key("h1/boot-1/1")).await.ok();
+    panic!("the writer answered an input whose tick did not settle");
+}

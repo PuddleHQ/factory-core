@@ -1389,7 +1389,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 |---|---|---|---|---|
 | `core.booted` | input | core | `core_version`, `boot_id` | starts a core-up interval (§1.4) |
 | `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
-| `input.refused` | input | the refused input's producer | `input` (its event type or daemon message name), `reason` | recorded in the input's place, under its idempotency key, when a pass does not settle or a daemon message cannot be read; raises one `input-refused` alert (J124) |
+| `input.refused` | input | the refused input's producer | `input` (its event type or daemon message name), `reason` | recorded in the input's place, under its idempotency key, when the input's own pass does not settle or a daemon message cannot be read; raises one `input-refused` alert (J124). An input whose preceding tick does not settle is not recorded at all (J131) |
 | `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
 | `host.revoked` | input | user | `host_id` | host `revoked` |
 | `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `finished[]`, `spool[]` | host `online`; a `finished` attempt waits for its spooled `Result` or `Death` (§3.5, J106) |

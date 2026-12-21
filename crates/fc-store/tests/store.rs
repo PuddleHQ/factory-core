@@ -488,7 +488,10 @@ fn refusing_ticks(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>
     step(state, input)
 }
 
-fn settling_nothing(_: &mut State, _: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+fn settling_only_ticks(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    if matches!(input, EventBody::TickClock(_)) {
+        return step(state, input);
+    }
     Err(Unsettled {
         firing: "alert.raised",
     })
@@ -559,35 +562,58 @@ async fn an_input_whose_pass_does_not_settle_is_recorded_as_refused_under_its_ke
     assert_eq!(again, Appended::Duplicate(recorded));
 }
 
+/// A tick that does not settle is a fault of the state and the time, not of
+/// the input behind it. The store once recorded that input as refused under
+/// its key: a `Result` or an operator command was gone for good, and a
+/// replay after the rule was fixed was a duplicate of the refusal.
 #[tokio::test]
-async fn a_tick_whose_pass_does_not_settle_refuses_the_input_it_precedes() {
+async fn an_input_behind_a_tick_that_does_not_settle_is_not_recorded_and_is_recorded_once_it_does()
+{
     let db = test_db().await;
     let (store, mut state) = started(&db).await;
     let mut store = store.with_step(refusing_ticks);
+    let before = state.clone();
     let reason = "the pass did not settle in 10000 decisions: host.lost keeps firing";
 
-    let appended = store
-        .submit(&mut state, T0, repo_add("acme/other"))
+    let error = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
         .await
-        .unwrap();
-    let ticked = store.tick(&mut state, T0).await.unwrap();
+        .unwrap_err();
 
+    assert!(matches!(error, StoreError::TickUnsettled(_)), "{error:?}");
     assert_eq!(
-        appended.events()[0].body,
-        EventBody::InputRefused(refused("repo.enrolled", reason))
+        error.to_string(),
+        format!("the tick before the input did not settle, so the input is not recorded: {reason}")
     );
+    assert_eq!(state, before);
+    assert_eq!(store.find_key("cmd-2").await.unwrap(), None);
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+
+    let ticked = store.tick(&mut state, T0).await.unwrap();
     assert_eq!(
         ticked[0].body,
         EventBody::InputRefused(refused("tick.clock", reason))
     );
-    assert_eq!((state.tick_no, state.repos.len()), (1, 1));
+
+    let mut store = store.with_step(step);
+    let appended = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
+        .await
+        .unwrap();
+    let Appended::New(recorded) = appended else {
+        panic!("the input was recorded before: {appended:?}");
+    };
+    let types: Vec<&str> = recorded.iter().map(|e| e.body.type_name()).collect();
+    assert_eq!(types, ["tick.clock", "repo.enrolled"]);
+    assert_eq!(recorded[1].idem_key.as_deref(), Some("cmd-2"));
+    assert_eq!(state.repos.len(), 2);
 }
 
 #[tokio::test]
-async fn a_state_that_settles_on_no_input_fails_the_submit_and_records_nothing() {
+async fn a_refusal_whose_own_pass_does_not_settle_fails_the_submit_and_records_nothing() {
     let db = test_db().await;
     let (store, mut state) = started(&db).await;
-    let mut store = store.with_step(settling_nothing);
+    let mut store = store.with_step(settling_only_ticks);
     let before = state.clone();
 
     let error = store

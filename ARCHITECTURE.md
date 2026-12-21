@@ -50,7 +50,9 @@ decision, compare with the recorded ones byte for byte.
   fixpoint (calling it again on the state with its own output applied returns
   nothing). No input makes it panic. A pass of more than 10,000 decisions ends
   as `Unsettled`: the store records nothing of it and records `input.refused`
-  in the input's place (J124).
+  in the input's place (J124). When the `tick.clock` in front of an input is
+  the pass that does not settle, the input is not at fault: it is not
+  recorded, and the core stops (J131).
 - Ids are allocated from state (`J-<n>` from the next event seq, F5-J1), never
   random. Time is `state.now`. Jitter derives from the task id (G12).
 - Types make illegal states unrepresentable: task state, attempt state, host

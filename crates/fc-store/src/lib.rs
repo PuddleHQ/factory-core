@@ -38,6 +38,10 @@ pub enum StoreError {
     /// input at all, which is a defect in a rule.
     #[error("{0}")]
     Unsettled(#[from] Unsettled),
+    /// The tick in front of an input did not settle: the state does not
+    /// settle at this time, whatever the input. The input is not recorded.
+    #[error("the tick before the input did not settle, so the input is not recorded: {0}")]
+    TickUnsettled(Unsettled),
 }
 
 /// An event to record: everything but its sequence number and time, which
@@ -349,9 +353,14 @@ impl Store {
     /// A duplicate idempotency key records nothing, not even the tick, and
     /// leaves `state` as it was.
     ///
-    /// J124: when the tick's pass or the input's does not settle, nothing of
-    /// them is recorded. An `input.refused` takes the input's place, with
+    /// J124: when the input's pass does not settle, nothing of it or of its
+    /// tick is recorded. An `input.refused` takes the input's place, with
     /// its actor and its idempotency key.
+    ///
+    /// J131: when the tick's own pass does not settle, the fault is the
+    /// state's at this time and not the input's. Nothing is recorded, the
+    /// key stays free, and the error is [`StoreError::TickUnsettled`], so
+    /// the same input can be recorded once the rule is fixed.
     pub async fn submit(
         &mut self,
         state: &mut State,
@@ -405,7 +414,12 @@ impl Store {
                     trigger: TickTrigger::Input,
                 }),
             );
-            events.extend(pass(&tx, now, &mut next, &tick, step).await?);
+            match pass(&tx, now, &mut next, &tick, step).await {
+                Err(StoreError::Unsettled(unsettled)) => {
+                    return Err(StoreError::TickUnsettled(unsettled));
+                }
+                ticked => events.extend(ticked?),
+            }
         }
         events.extend(pass(&tx, now, &mut next, input, step).await?);
         if let Some(hook) = &self.before_commit {
