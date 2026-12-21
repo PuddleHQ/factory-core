@@ -33,7 +33,9 @@ self=$root/scripts/check.sh
 all_gates=(selftest fmt reasons links shellcheck secrets deny clippy rustdoc test coverage mutants)
 fast_gates=(selftest fmt reasons links shellcheck)
 # The CI `checks` job runs every gate but mutants, which runs in shard jobs
-# beside it (.github/workflows/ci.yml); `gates` requires both.
+# beside it (.github/workflows/ci.yml); `gates` requires both. The selftest
+# gate holds the workflow and the gates table of docs/08 to these sets
+# (scripts/ci-workflow.py).
 ci_gates=(selftest fmt reasons links shellcheck secrets deny clippy rustdoc test coverage)
 
 # Coverage floors (percent). The baseline, which may only rise, is scripts/coverage-baseline.json.
@@ -104,6 +106,9 @@ gate_selftest() {
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
     python3 -I scripts/coverage-totals.py --self-test
+    python3 -I scripts/ci-workflow.py --self-test
+    python3 -I scripts/ci-workflow.py --workflow .github/workflows/ci.yml --doc docs/08-quality-gates.md \
+        --all "${all_gates[*]}" --ci "${ci_gates[*]}"
     RESULTS='{"checks": {"result": "success"}, "mutants": {"result": "skipped"}}' \
         python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed a skipped job"
     RESULTS='{}' python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed no jobs"

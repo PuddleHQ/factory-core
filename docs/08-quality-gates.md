@@ -17,6 +17,8 @@ Each rule comes from a puddle failure.
    runs in three weeks (F1).
 2. **One script runs the gates.** `scripts/check.sh` is what CI, the git hooks
    and agents run, so the gates cannot drift apart (§g principle 2).
+   `scripts/ci-workflow.py` holds the workflow to that: see
+   [The required checks](#the-required-checks).
 3. **A gate that stops early fails.** In puddle, one gate's `exit 0` ended the
    run as a pass and skipped clippy and coverage on 152 pre-checks over 16 days
    (F2). Each gate here runs in its own `bash` process under
@@ -25,9 +27,7 @@ Each rule comes from a puddle failure.
    `scripts/check.sh --self-test` proves that a failing command, an errexit, a
    pipefail, an early `exit 0` and an early `return 0` each fail the run, that
    every gate function ends with its one `end_of_gate`, and that the gates
-   after a failure still run and print their verdicts. It also proves that the `ci`
-   set plus `mutants` is the `all` set, so no gate of `all` is missing from
-   what CI runs.
+   after a failure still run and print their verdicts.
 4. **A rule that is only prose does not count.** Puddle's two agent reviews
    were prose rules and both faded (F6, b1, b2). The agent review here is a
    required commit status that a missing review fails (see
@@ -78,7 +78,7 @@ through the one required check, `gates`.
 
 | Gate | What it checks | Why (research) | Where | Blocks |
 |---|---|---|---|---|
-| `selftest` | The self-tests of `check.sh` and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py` | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
+| `selftest` | The self-tests of `check.sh` and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`; and `ci-workflow.py` over `ci.yml`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
 | `fmt` | `cargo fmt --all --check` | a3 | L, CI | yes |
 | `reasons` | Every risky site carries its reason where it is. See [Written reasons](#written-reasons). | Puddle's most-failed preflight gate, 180 failures (§d quality gate, f rank 3) | L, CI | yes |
 | `links` | Every relative Markdown link and anchor resolves (`tools/check-links.py`) | The repository's design docs are its specification | L, CI | yes |
@@ -263,6 +263,27 @@ closes that hole once the App posts the status (J117).
 `.github/workflows/ci.yml` has four jobs: `checks` (every gate but mutants),
 `mutants-plan`, the `mutants` shards, and `gates`. The `gates` job needs the
 other three, runs whatever they ended with, and fails unless each succeeded.
+
+`scripts/ci-workflow.py` ties the workflow, the script and this page together
+(J130). It runs in the `selftest` gate and fails unless all of these hold:
+
+- `ci.yml` runs on `pull_request` and `merge_group` with no branch or path
+  filter;
+- one step's whole script is `scripts/check.sh ci` and one's is
+  `scripts/check.sh mutants`, with no `if` on the step or its job, and nothing
+  in the workflow sets `continue-on-error`;
+- `gates` needs every other job, runs under `if: always()`, and runs
+  `.github/gates-verdict.py` on `toJSON(needs)`;
+- the gates that [the table above](#the-gates) marks `CI` are exactly the
+  `all` set of `check.sh`, each blocks, and the `ci` set is `all` without
+  `mutants`.
+
+The table is the pinned list of gates. A change that takes a gate out of both
+sets of `check.sh` fails, because the table still names it. A change that
+also takes it out of the table passes these checks: it then shows in the diff
+of this page, which the review gate reads. Nothing here checks the ruleset,
+which the next paragraph describes.
+
 The ruleset requires `gates` and `review`, and a `code_scanning` rule blocks on
 a CodeQL alert of high severity or above (a14). `crates/fc-github`
 `apply_settings` writes those rules on an enrolled repository.
