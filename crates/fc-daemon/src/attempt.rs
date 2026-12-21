@@ -300,7 +300,7 @@ async fn drive(
     };
     let mut totals = first.totals();
     let (mut last, mut resumed) = (first, false);
-    let mut v = verdict(&last.parser, last.ordered, false, max_tokens);
+    let mut v = verdict(&last.parser, last.ordered, None, max_tokens);
     if let Verdict::Resume {
         errors,
         context_tokens,
@@ -324,7 +324,7 @@ async fn drive(
         {
             Ok(second) => {
                 add_totals(&mut totals, &second.totals());
-                v = verdict(&second.parser, second.ordered, true, max_tokens);
+                v = verdict(&second.parser, second.ordered, Some(errors), max_tokens);
                 last = second;
                 resumed = true;
             }

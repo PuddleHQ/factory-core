@@ -254,12 +254,13 @@ pub enum Verdict {
 }
 
 /// `ordered` is the cause the core named in a `Kill` this run received; it
-/// wins over the exit code (§3.8). `resumed` is true for the resume run.
+/// wins over the exit code (§3.8). For the resume run, `resume_of` holds the
+/// errors the first run ended with.
 #[must_use]
 pub fn verdict(
     p: &StreamParser,
     ordered: Option<Cause>,
-    resumed: bool,
+    resume_of: Option<&[String]>,
     resume_max_tokens: u64,
 ) -> Verdict {
     let death = |cause, errors| Verdict::Death {
@@ -284,7 +285,13 @@ pub fn verdict(
         return death(Cause::Unknown, Vec::new());
     };
     if result.subtype == "error_max_turns" {
-        return death(Cause::BudgetExceeded, Vec::new());
+        return match resume_of {
+            // §7.4: the resume ran into its own three-turn cap, not the
+            // job's turn ceiling. It still has no valid result, for the
+            // reasons the first run ended with.
+            Some(first_errors) => death(Cause::InvalidResult, first_errors.to_vec()),
+            None => death(Cause::BudgetExceeded, Vec::new()),
+        };
     }
     let errors = if result.errors.is_empty() {
         vec![format!(
@@ -294,7 +301,7 @@ pub fn verdict(
     } else {
         result.errors.clone()
     };
-    if !resumed && p.session_ref.is_some() && p.context_tokens < resume_max_tokens {
+    if resume_of.is_none() && p.session_ref.is_some() && p.context_tokens < resume_max_tokens {
         return Verdict::Resume {
             errors,
             context_tokens: p.context_tokens,

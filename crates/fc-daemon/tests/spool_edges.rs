@@ -165,14 +165,14 @@ fn the_errors_a_result_names_are_the_ones_the_resume_carries() {
     );
 
     assert_eq!(
-        verdict(&p, None, false, 1000),
+        verdict(&p, None, None, 1000),
         Verdict::Resume {
             errors: vec!["the tool failed".into()],
             context_tokens: 0
         }
     );
     assert_eq!(
-        verdict(&p, None, true, 1000),
+        verdict(&p, None, Some(&[]), 1000),
         Verdict::Death {
             cause: Cause::InvalidResult,
             limit_reset_at: None,

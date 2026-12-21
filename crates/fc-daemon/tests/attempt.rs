@@ -653,6 +653,33 @@ async fn a_resumed_run_adds_both_runs_totals_to_its_result() {
     assert_eq!(rig.spawns(), ["steps", "resume_steps"]);
 }
 
+/// §7.4: the resume's three-turn cap is its own, not the job's turn
+/// ceiling. A resume that runs into it still has no valid result, for the
+/// reasons the first run ended with.
+#[tokio::test]
+async fn a_resume_that_hits_its_turn_cap_dies_invalid_with_the_first_runs_errors() {
+    let rig = Rig::new(vec![]);
+    let out_of_turns = json!({"emit": {"type": "result", "subtype": "error_max_turns",
+        "num_turns": 3, "errors": ["Reached maximum number of turns (3)"]}});
+    let script = json!({"spawn_log": rig.spawn_log(),
+        "steps": [init("sess-1"), result(&Value::Null)],
+        "resume_steps": [init("sess-1"), out_of_turns]});
+
+    let bodies = rig.run(rig.assign("A12-1", "fake", &script)).await;
+
+    let Some(Body::Death(died)) = bodies.last() else {
+        panic!("no death: {bodies:#?}");
+    };
+    assert_eq!(
+        (died.cause(), died.schema_errors_json.as_str()),
+        (
+            Cause::InvalidResult,
+            r#"["the run ended `success` without structured_output"]"#
+        )
+    );
+    assert_eq!(rig.spawns(), ["steps", "resume_steps"]);
+}
+
 #[tokio::test]
 async fn a_run_past_the_resume_token_limit_dies_invalid_without_a_resume() {
     let rig = Rig::new(vec![]);

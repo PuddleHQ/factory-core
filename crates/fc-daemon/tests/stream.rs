@@ -116,7 +116,7 @@ fn a_successful_run_normalises_to_init_turns_tools_and_one_sample() {
         }
     );
     assert_eq!(
-        verdict(&p, None, false, 100_000),
+        verdict(&p, None, None, 100_000),
         Verdict::Valid {
             payload: json!({"outcome": "finish", "note": "hello"})
         }
@@ -146,14 +146,15 @@ fn a_result_without_structured_output_is_resumed_once_then_invalid() {
     let (p, _) = parse("fx2-schema-invalid.jsonl");
     let errors = vec!["the run ended `success` without structured_output".to_owned()];
     assert_eq!(
-        verdict(&p, None, false, 100_000),
+        verdict(&p, None, None, 100_000),
         Verdict::Resume {
             errors: errors.clone(),
             context_tokens: 33179
         }
     );
+    // The resume run ends the same way: invalid, with its own errors.
     assert_eq!(
-        verdict(&p, None, true, 100_000),
+        verdict(&p, None, Some(&["the first run's".to_owned()]), 100_000),
         Verdict::Death {
             cause: Cause::InvalidResult,
             limit_reset_at: None,
@@ -162,7 +163,7 @@ fn a_result_without_structured_output_is_resumed_once_then_invalid() {
     );
     // A session at or over RESULT_RESUME_MAX_TOKENS is not resumed.
     assert_eq!(
-        verdict(&p, None, false, 33179),
+        verdict(&p, None, None, 33179),
         Verdict::Death {
             cause: Cause::InvalidResult,
             limit_reset_at: None,
@@ -179,7 +180,7 @@ fn max_turns_dies_budget_exceeded_without_a_resume() {
         vec!["Reached maximum number of turns (1)".to_owned()]
     );
     assert_eq!(
-        verdict(&p, None, false, 100_000),
+        verdict(&p, None, None, 100_000),
         Verdict::Death {
             cause: Cause::BudgetExceeded,
             limit_reset_at: None,
@@ -189,11 +190,26 @@ fn max_turns_dies_budget_exceeded_without_a_resume() {
 }
 
 #[test]
+fn a_resume_that_runs_out_of_turns_is_invalid_with_the_first_runs_errors() {
+    let (p, _) = parse("fx6-maxturns.jsonl");
+    let first_errors = vec!["the run ended `success` without structured_output".to_owned()];
+
+    assert_eq!(
+        verdict(&p, None, Some(&first_errors), 100_000),
+        Verdict::Death {
+            cause: Cause::InvalidResult,
+            limit_reset_at: None,
+            errors: first_errors.clone()
+        }
+    );
+}
+
+#[test]
 fn a_sigterm_run_has_no_result_and_takes_the_ordered_cause() {
     let (p, _) = parse("fx5-sigterm.jsonl");
     assert_eq!(p.result, None);
     assert_eq!(
-        verdict(&p, Some(Cause::Cancelled), false, 100_000),
+        verdict(&p, Some(Cause::Cancelled), None, 100_000),
         Verdict::Death {
             cause: Cause::Cancelled,
             limit_reset_at: None,
@@ -201,7 +217,7 @@ fn a_sigterm_run_has_no_result_and_takes_the_ordered_cause() {
         }
     );
     assert_eq!(
-        verdict(&p, None, false, 100_000),
+        verdict(&p, None, None, 100_000),
         Verdict::Death {
             cause: Cause::Unknown,
             limit_reset_at: None,
@@ -228,7 +244,7 @@ fn a_rejected_window_is_a_sample_and_a_limit_error() {
     assert_eq!((s.five_h_pct, s.seven_d_pct), (100.0, 50.0));
     assert_eq!(outs[1], ev(0, Kind::LimitError(limit)));
     assert_eq!(
-        verdict(&p, None, false, 100_000),
+        verdict(&p, None, None, 100_000),
         Verdict::Death {
             cause: Cause::Usage,
             limit_reset_at: Some(epoch_ts(1_797_790_800)),
