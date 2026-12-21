@@ -25,6 +25,10 @@ struct BootLog {
     file: File,
     pending: VecDeque<DaemonMsg>,
     last_seq: u64,
+    /// The bytes of whole lines this process wrote to `file`.
+    len: u64,
+    /// A failed append may have left part of a line after `len`.
+    torn: bool,
 }
 
 pub struct Spool {
@@ -79,12 +83,15 @@ impl Spool {
             }
             let last_seq = pending.back().map_or(0, |m| m.seq);
             let file = OpenOptions::new().append(true).open(&path)?;
+            // An earlier series is only acked, which rewrites its file.
             earlier.push(BootLog {
                 boot_id: old_boot,
                 path,
                 file,
                 pending,
                 last_seq,
+                len: 0,
+                torn: false,
             });
         }
         let started_ms = SystemTime::now()
@@ -103,6 +110,8 @@ impl Spool {
                 file,
                 pending: VecDeque::new(),
                 last_seq: 0,
+                len: 0,
+                torn: false,
             },
             dirty: false,
         })
@@ -110,6 +119,11 @@ impl Spool {
 
     /// Gives `body` this boot's next seq, writes it, and fsyncs it if it is
     /// one of the durable kinds. Returns the seq.
+    ///
+    /// A failed append spools nothing and its seq goes to the next message.
+    /// It may leave part of a line in the file. The next line written behind
+    /// that part would not parse on a reload, and its message would be lost,
+    /// so the file is first cut back to its last whole line.
     pub fn append(&mut self, body: Body) -> io::Result<u64> {
         let fsync = durable(&body);
         let log = &mut self.current;
@@ -123,12 +137,23 @@ impl Spool {
             seq: msg.seq,
             pb: hex(&msg.encode_to_vec()),
         })?;
-        log.file.write_all(format!("{line}\n").as_bytes())?;
-        if fsync {
-            log.file.sync_data()?;
+        let line = format!("{line}\n");
+        if log.torn {
+            log.file.set_len(log.len)?;
+            log.torn = false;
+        }
+        let written = log.file.write_all(line.as_bytes());
+        let written = if fsync {
+            written.and_then(|()| log.file.sync_data())
         } else {
             self.dirty = true;
+            written
+        };
+        if let Err(e) = written {
+            log.torn = true;
+            return Err(e);
         }
+        log.len += line.len() as u64;
         log.last_seq = msg.seq;
         log.pending.push_back(msg);
         Ok(log.last_seq)
@@ -171,17 +196,21 @@ impl Spool {
         }
         let tmp = log.path.with_extension("tmp");
         let mut out = File::create(&tmp)?;
+        let mut len = 0;
         for m in &log.pending {
             let line = serde_json::to_string(&Line {
                 seq: m.seq,
                 pb: hex(&m.encode_to_vec()),
             })?;
-            out.write_all(format!("{line}\n").as_bytes())?;
+            let line = format!("{line}\n");
+            out.write_all(line.as_bytes())?;
+            len += line.len() as u64;
         }
         out.sync_all()?;
         fs::rename(&tmp, &log.path)?;
         sync_dir(&self.dir)?;
         log.file = OpenOptions::new().append(true).open(&log.path)?;
+        (log.len, log.torn) = (len, false);
         if earlier.is_none() {
             self.dirty = false;
         }

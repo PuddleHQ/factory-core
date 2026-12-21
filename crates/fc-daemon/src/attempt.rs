@@ -93,9 +93,19 @@ impl Ctx {
     /// Ends an attempt: spools its terminal message, then records it as
     /// `Ended`. The spool comes first, so a `Register` in between names the
     /// attempt running, finished or both (J106).
+    ///
+    /// A terminal message that is not in the spool never reaches the core.
+    /// The record then stays live: the next `Register` names the attempt
+    /// running, and the core ends it (§3.5).
     fn end(&self, rec: &mut AttemptRecord, terminal: Body) {
         let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
-        self.send(terminal);
+        if let Err(e) = self.outbox.send(terminal) {
+            crate::log(&format!(
+                "the end of {:?} could not be spooled, so it stays live: {e}",
+                rec.key
+            ));
+            return;
+        }
         rec.phase = Phase::Ended {
             placed: rec.phase.placed().cloned(),
         };

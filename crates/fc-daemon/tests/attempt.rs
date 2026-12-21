@@ -1194,6 +1194,44 @@ async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
     assert_eq!(rig.bodies(), [orphan_death(job, Cause::HostLost)]);
 }
 
+/// The spool write is failed by this process's file size limit, set to the
+/// size the spool file already has: the ledger's small files still fit. The
+/// limit holds for the whole process, which under nextest is this test's.
+#[tokio::test]
+async fn an_attempt_whose_end_cannot_be_spooled_stays_live() {
+    let rig = Rig::new(vec![]);
+    let job = "O7";
+    let accepted = Phase::Accepted {
+        placed: rig.placed(job),
+    };
+    let rec = orphan_record(&rig, job, accepted.clone());
+    for n in 0..40 {
+        rig.ctx.send(Body::Accept(Accept {
+            job_id: format!("pad-{n}"),
+            attempt: 1,
+        }));
+    }
+    let spool_dir = rig.dir.path().join("state/spool");
+    let spool = std::fs::read_dir(spool_dir).unwrap().next().unwrap();
+    let full = spool.unwrap().metadata().unwrap().len();
+    // With SIGXFSZ handled, a write past the limit fails with EFBIG instead
+    // of ending the process.
+    let _xfsz = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(25));
+    let limited = std::process::Command::new("prlimit")
+        .arg(format!("--pid={}", std::process::id()))
+        .arg(format!("--fsize={full}:"))
+        .status()
+        .unwrap();
+    assert!(limited.success(), "prlimit sets the file size limit");
+
+    attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
+
+    // No Death reached the spool, so the attempt has not ended: the next
+    // Register names it running, and the core ends it again.
+    assert_eq!(rig.bodies().len(), 40);
+    assert_eq!(rig.record(job).unwrap().phase, accepted);
+}
+
 #[test]
 fn an_attempts_marker_and_mcp_config_name_it() {
     let rig = Rig::new(vec![]);
