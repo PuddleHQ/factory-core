@@ -36,8 +36,8 @@ pub(crate) fn brief_refusals(state: &State) -> Batch {
 
 /// J103: on the first typed limit signal of an attempt the pool enters
 /// `stop` until the reset time and the run, which would wait on the limit,
-/// is killed. J126: a signal with no reset time kills the run and leaves the
-/// pool to the usage feed, which knows when the window resets.
+/// is killed. J126: a signal with no reset time kills the run too. J132:
+/// the pool then stops when that kill's death is classified.
 pub(crate) fn limit_signals(state: &State) -> Batch {
     for (job, attempt) in state.live_attempts() {
         let Some(limit) = &attempt.limit else {
@@ -378,7 +378,7 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
     };
     // A typed limit signal with its reset time explains the death, whatever
     // the daemon mapped the exit to. Its `usage.limit_hit` is recorded
-    // already. One with no reset time leaves the death to the checks below.
+    // already. One with no reset time leaves the death to the arms below.
     if let Some(reset_at) = attempt.limit.as_ref().and_then(|limit| limit.reset_at) {
         return Some(Verdict {
             cause: Cause::Usage,
@@ -394,6 +394,16 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
                 cause: Cause::Usage,
                 attested_by: AttestedBy::Daemon,
                 reset_at: report.limit_reset_at,
+                limit_hit: Some(LimitSource::Runtime),
+            });
+        }
+        // J132: the core ordered this kill on the runtime's limit signal,
+        // which named no reset time. The pool stops for a default span.
+        Cause::Usage if core_ordered(KillReason::UsageLimit) => {
+            return Some(Verdict {
+                cause: Cause::Usage,
+                attested_by: AttestedBy::Core,
+                reset_at: Some(report.at + knobs::LIMIT_RESET_DEFAULT),
                 limit_hit: Some(LimitSource::Runtime),
             });
         }

@@ -917,9 +917,11 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   next attempt waits for the reset (§7.1). A run left waiting would hold its
   reservation and slot for up to a weekly window, and each `api_retry` event
   would also keep the idle clock of §7.5 from firing. A `LimitError` that
-  names no reset time is recorded too and kills the run the same way, with no
-  `usage.limit_hit`: the usage feed decides the death's cause and when the
-  pool opens again (§7.2; **judgment**, J126). Parsing a runtime's protocol message at
+  names no reset time is recorded too and kills the run the same way
+  (**judgment**, J126). The core attests the death of that kill itself: the
+  cause is `usage`, not counted, and `usage.limit_hit` puts the pool in
+  `stop` for LIMIT_RESET_DEFAULT (1 h) from the death, which is also how long
+  the next attempt waits (**judgment**, J132). Parsing a runtime's protocol message at
   the boundary into a typed `LimitError` is not string-scanning a rule input
   (confirmed 2026-12-13, Q2, which forbids scanning free-text fields); a shape
   outside the fixtures parses to nothing (**judgment**, F5-J19).

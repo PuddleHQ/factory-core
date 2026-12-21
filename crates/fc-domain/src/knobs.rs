@@ -28,6 +28,9 @@ pub const START_DEADLINE: Span = Span::mins(10);
 /// `USAGE_FRESH_MIN`: 2 × `USAGE_PROBE_MIN`.
 pub const USAGE_FRESH: Span = Span::mins(20);
 pub const USAGE_STOP: Bp = Bp::pct(90);
+/// How long a pool stops after a limit signal that named no reset time,
+/// counted from the death of the run the core killed for it (J132).
+pub const LIMIT_RESET_DEFAULT: Span = Span::hours(1);
 pub const USAGE_JUDGE: Bp = Bp::pct(70);
 
 /// The network schedule (G12): 5, 15, 45, then 120 min, capped at 6 h.

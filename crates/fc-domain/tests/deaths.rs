@@ -348,16 +348,20 @@ fn a_run_ended_at_the_turn_ceiling_dies_budget_exceeded_with_no_feed_check_and_n
 }
 
 /// J126: the runtime may name no reset time. The run still waits on the
-/// limit, so it is killed; when the pool opens again is the feed's to say.
+/// limit, so it is killed. J132: the kill is the core's own, so the core
+/// attests the death it caused. The death once waited for the feed check,
+/// and a sample under the stop line made it `unknown` and counted.
 #[test]
-fn a_limit_error_with_no_reset_time_kills_the_run_and_leaves_the_pool_to_the_feed() {
+fn a_limit_error_with_no_reset_time_kills_the_run_and_the_core_attests_the_usage_death() {
     let (mut sim, at) = running_on_subscription();
 
     let on_limit = sim.input(limit_error_resetting(at, None));
     let pool_after_limit = sim.state.pools[&pool()].limit.clone();
+    sim.wait(Span::secs(20));
     let on_death = sim.input(death(at, Cause::Usage));
+    let pool_after_death = sim.state.pools[&pool()].state(sim.state.now);
     sim.wait(Span::secs(40));
-    let on_sample = sim.input(sample(95, 10, sim.clock));
+    let on_sample = sim.input(sample(12, 10, sim.clock));
 
     assert_eq!(
         on_limit,
@@ -368,19 +372,32 @@ fn a_limit_error_with_no_reset_time_kills_the_run_and_leaves_the_pool_to_the_fee
         })]
     );
     assert_eq!(pool_after_limit, None);
-    assert_eq!(on_death, vec![]);
+    // No reset time is known: the pool stops for LIMIT_RESET_DEFAULT from
+    // the death, and the next attempt waits as long.
+    let reset = T0 + Span::secs(20) + Span::hours(1);
     assert_eq!(
-        on_sample[..2],
-        [
+        on_death,
+        vec![
             EventBody::UsageLimitHit(UsageLimitHit {
                 pool: pool(),
-                reset_at: T0 + Span::hours(5),
-                source: LimitSource::FeedCheck,
+                reset_at: reset,
+                source: LimitSource::Runtime,
                 at,
             }),
-            classified(at, Cause::Usage, AttestedBy::FeedCheck, false),
+            classified(at, Cause::Usage, AttestedBy::Core, false),
+            released(at, ReleaseCause::Dead),
+            changed(
+                1,
+                TaskState::Running,
+                queued(Some(reset)),
+                TransitionCause::Relaunch
+            ),
+            revoke_ordered(at),
         ]
     );
+    assert_eq!(pool_after_death, PoolState::Stop);
+    assert_eq!(on_sample, vec![]);
+    assert_eq!(sim.state.jobs[&at.job_id].counted_deaths, 0);
 }
 
 #[test]
