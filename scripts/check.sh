@@ -79,6 +79,25 @@ require_tool() {
     grep -qE "(^|[ v])${want//./\\.}([ ]|$)" <<<"$got" || die "$bin is not version $want (mise.toml): $got"
 }
 
+# Names the tree a test run measured: HEAD, and a hash of the working
+# directory's files (the tracked ones and those git does not ignore).
+tree_key() {
+    local index tree
+    index=$(mktemp)
+    cp "$(git rev-parse --git-path index)" "$index"
+    tree=$(GIT_INDEX_FILE=$index git add -A . && GIT_INDEX_FILE=$index git write-tree)
+    rm -f "$index"
+    echo "$(git rev-parse HEAD) $tree"
+}
+
+# Fails unless the last passing instrumented test run measured this tree.
+require_test_run() {
+    [ -f "$cov_target/tests-passed" ] ||
+        die "coverage: no passing instrumented test run in $cov_target; run \`scripts/check.sh test coverage\`"
+    [ "$(cat "$cov_target/tests-passed")" = "$(tree_key)" ] ||
+        die "coverage: the passing test run in $cov_target measured another tree (HEAD or a file changed since); run \`scripts/check.sh test coverage\`"
+}
+
 gate_selftest() {
     bash "$self" --self-test
     python3 -I scripts/reasons.py --self-test
@@ -177,6 +196,8 @@ gate_rustdoc() {
 gate_test() {
     require_tool cargo-nextest cargo-nextest
     require_tool cargo-llvm-cov cargo-llvm-cov
+    local tree
+    tree=$(tree_key)
     export CARGO_TARGET_DIR=$cov_target
     eval "$(cargo llvm-cov show-env --sh 2>/dev/null)"
     export LLVM_PROFILE_FILE="$cov_target/fc-%p-%16m%c.profraw"
@@ -193,15 +214,14 @@ gate_test() {
         echo "$leaked" >&2
         return 1
     fi
-    touch "$cov_target/tests-passed"
+    echo "$tree" >"$cov_target/tests-passed"
     end_of_gate
 }
 
 gate_coverage() {
     require_tool cargo-llvm-cov cargo-llvm-cov
     export CARGO_TARGET_DIR=$cov_target
-    [ -f "$cov_target/tests-passed" ] ||
-        die "coverage: no passing instrumented test run in $cov_target; run \`scripts/check.sh test coverage\`"
+    require_test_run
     eval "$(cargo llvm-cov show-env --sh 2>/dev/null)"
     cargo llvm-cov report --lcov --output-path "$cov_target/lcov.info"
     cargo llvm-cov report --json --summary-only --output-path "$cov_target/summary.json"
@@ -462,6 +482,32 @@ SHIM
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -q 'the scope is unknown' <<<"$out" && grep -q '^  mutants  *FAIL' <<<"$out"; } ||
         fail "the mutants gate passed a git diff that failed (exit $rc): $out"
+    # The coverage gate reads a test run only of the tree it stands on: a
+    # commit, an edit or a new file since the run makes the run stale.
+    fixture=$(mktemp -d)
+    out=$(
+        cd "$fixture"
+        cov_target=$fixture/cov
+        mkdir cov
+        stale() { ! (require_test_run) 2>/dev/null; }
+        git init -q
+        echo cov >.gitignore
+        echo 1 >a
+        git add . && git -c user.name=t -c user.email=t@t commit -qm one
+        stale || echo "no test run passed"
+        tree_key >cov/tests-passed
+        (require_test_run) || echo "an unchanged tree is stale"
+        echo 2 >a
+        stale || echo "an edited file passed"
+        tree_key >cov/tests-passed
+        echo 3 >b
+        stale || echo "a new file passed"
+        tree_key >cov/tests-passed
+        git add . && git -c user.name=t -c user.email=t@t commit -qm two
+        stale || echo "a new commit passed"
+    ) || fail "the tree key fixture failed: $out"
+    rm -rf "$fixture"
+    [ -z "$out" ] || fail "the test run's tree key: $out"
     rc=0
     bash "$self" no-such-gate >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "an unknown gate passed"

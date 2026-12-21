@@ -135,7 +135,10 @@ in-process code.
 
 ### coverage
 
-`cargo llvm-cov report` over the `test` run, then three checks.
+`cargo llvm-cov report` over the `test` run, then three checks. The `test`
+gate records the tree it measured: HEAD and a hash of the working directory's
+files. The `coverage` gate refuses a run whose record is not the tree it
+stands on, so a commit or an edit after the tests needs a new test run.
 
 - **Floors.** Lines and regions stay at or above the floors in
   `scripts/check.sh`.
