@@ -120,8 +120,9 @@ retries. The tests need no service: Postgres is the bundled embedded server of
 `fc-testkit` (J104), and the probe tests drive `tmux`, which the CI setup
 installs when the runner lacks it.
 
-The `test` gate runs the tests instrumented, so the `coverage` gate reads the
-same run. The instrumentation uses LLVM's continuous mode: each counter is
+The `test` gate fails when a process of the build outlives the suite, such as
+a runtime that a test's daemon left running, and names it. The `test` gate
+runs the tests instrumented, so the `coverage` gate reads the same run. The instrumentation uses LLVM's continuous mode: each counter is
 written to its file as it changes. Most of `fc-core` and `fc-daemon` is tested
 through `factory-core` and `factory-daemon` processes that a test kills, or
 that abort at a kill point. Without continuous mode those processes record
