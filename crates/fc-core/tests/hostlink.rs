@@ -500,6 +500,40 @@ async fn a_brief_update_is_answered_before_its_ack() {
     assert_eq!(session.next().await.unwrap(), Some(ack(1)));
 }
 
+/// J124 records such an update as `input.refused`, which changes no brief.
+/// The reply once said `ok: true`, and the runtime took its update as done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_update_recorded_as_refused_is_answered_not_ok_with_the_reason() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+
+    let update = pb::BriefUpdate {
+        job_id: "J-9".into(),
+        attempt: 1,
+        request_id: "boot-1-1".into(),
+        ops: vec![pb::BriefOp {
+            op: pb::brief_op::Op::Set as i32,
+            field: "next_step".into(),
+            value_json: "{not json".into(),
+        }],
+    };
+    session.send(1, Some(Body::BriefUpdate(update))).await;
+    assert_eq!(
+        session.next().await.unwrap(),
+        Some(pb::CoreMsg {
+            cmd_seq: 0,
+            body: Some(Cmd::BriefReply(pb::BriefUpdateReply {
+                request_id: "boot-1-1".into(),
+                ok: false,
+                errors: vec!["brief op next_step: key must be a string at line 1 column 2".into()],
+                directives: vec![],
+            })),
+        })
+    );
+    assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+}
+
 const TASK_ADD: &[&str] = &[
     "task",
     "add",

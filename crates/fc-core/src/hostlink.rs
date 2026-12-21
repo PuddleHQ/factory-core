@@ -350,6 +350,10 @@ impl<G: GitHub> Session<G> {
                         && Some(&r.request_id) == brief_request.as_ref()
                     {
                         Some(r.errors.clone())
+                    } else if let EventBody::InputRefused(r) = &e.body {
+                        // J124: the update was recorded as refused and
+                        // changed no brief.
+                        Some(vec![r.reason.clone()])
                     } else {
                         None
                     }

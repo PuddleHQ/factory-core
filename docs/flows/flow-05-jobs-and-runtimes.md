@@ -534,7 +534,9 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
   A message the core cannot read is recorded as `input.refused` under the same
   key and acked like any other; the session goes on. Ending the session on it
   would leave it unacked, and the daemon would replay it, with everything
-  behind it in the spool, on every reconnect (**judgment**, J124).
+  behind it in the spool, on every reconnect (**judgment**, J124). A
+  `brief_update` recorded as refused changed no brief, so its
+  `BriefUpdateReply` is `ok: false` with the refusal's reason.
 - **Core → daemon.** Every command carries the next per-host `cmd_seq`; the
   daemon applies commands in order, records the last applied `cmd_seq` on disk,
   and returns `CmdAck`. On `Register` it reports `last_cmd_seq_applied`, and
