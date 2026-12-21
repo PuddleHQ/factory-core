@@ -89,7 +89,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
         }
         retry.retain(|id, _| state.outbox().iter().any(|i| format!("{i:?}") == *id));
     }
-}
+} // the writer stopped
 
 /// One intent, read first; returns the read-back to record.
 async fn execute<G: GitHub>(

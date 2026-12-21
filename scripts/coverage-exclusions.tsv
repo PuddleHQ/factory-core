@@ -1,10 +1,11 @@
 # Lines no test can run, each with its reason (scripts/diff-coverage.py; docs/08-quality-gates.md, "Exclusions").
 # One row excuses one uncovered line: two such lines with the same fn and text need two rows.
-# A reason that starts with `racy: ` marks a line a race may cover in one run and not in the next.
+# A reason that starts with `racy: ` marks a line a race may cover in one run and not in the next. Such a row passes
+# covered or not, so its fn and text must match exactly one line of the file: give the line a trailing comment.
 # file	enclosing fn, or * for the whole file	line text, trimmed, or *	reason
 crates/fc-domain/src/rules/dispatch.rs	dispatch	return out;	runs only after a job has u32::MAX attempts; each attempt is an event and an Attempt in memory, so no test can build that state
-crates/fc-core/src/effects.rs	run	}	racy: the end of run, reached only when the writer stops, which ends the process (J88); the task may or may not run in between
-crates/fc-core/src/poller.rs	run	}	racy: the end of run, reached only when the writer stops, which ends the process (J88); the task may or may not run in between (CI ran it once)
+crates/fc-core/src/effects.rs	run	} // the writer stopped	racy: the end of run, reached only when the writer stops, which ends the process (J88); the task may or may not run in between
+crates/fc-core/src/poller.rs	run	} // the writer stopped	racy: the end of run, reached only when the writer stops, which ends the process (J88); the task may or may not run in between (CI ran it once)
 crates/fc-core/src/lib.rs	serve	}	the end of serve: the server future never finishes without an error, which returns early
 crates/fc-core/src/effects.rs	execute	unreachable!("filtered by is_github")	the is_github filter in front of the match keeps these intents out
 crates/fc-core/src/effects.rs	pr_text	return (task_id.to_string(), String::new());	an OpenPr intent comes from a task in the same state, so the task is never missing
@@ -13,14 +14,14 @@ crates/fc-testkit/src/postgres.rs	start	let log = std::fs::read_to_string(postgr
 crates/fc-testkit/src/postgres.rs	start	.unwrap_or_else(|e| format!("(no start.log: {e})"));	runs only when the test server fails to start, and a green test run has no such start
 crates/fc-testkit/src/postgres.rs	start	panic!("the embedded Postgres starts: {error}\nits log:\n{log}");	runs only when the test server fails to start, and a green test run has no such start
 crates/fc-core/src/hostlink.rs	receive	return false;	the writer stopped while it recorded the message, which ends the process (J88)
-crates/fc-core/src/hostlink.rs	receive	return false;	racy: the brief reply could not be sent because the daemon's stream is gone; a test cannot drop the daemon's side between the commit and the reply without a race
+crates/fc-core/src/hostlink.rs	receive	return false; // the brief reply could not be sent	racy: the brief reply could not be sent because the daemon's stream is gone; a test cannot drop the daemon's side between the commit and the reply without a race
 crates/fc-core/src/hostlink.rs	receive	return false;	the writer stopped while it settled a finished attempt before the ack, which ends the process (J88)
-crates/fc-core/src/hostlink.rs	sync	return false;	racy: a command could not be sent because the daemon's stream is gone; a test cannot drop the daemon's side between two sends of one session without a race
-crates/fc-core/src/hostlink.rs	sync	return false;	racy: the token grant could not be sent because the daemon's stream is gone; a test cannot drop the daemon's side between two sends of one session without a race
+crates/fc-core/src/hostlink.rs	sync	return false; // a command could not be sent	racy: a command could not be sent because the daemon's stream is gone; a test cannot drop the daemon's side between two sends of one session without a race
+crates/fc-core/src/hostlink.rs	sync	return false; // the token grant could not be sent	racy: the token grant could not be sent because the daemon's stream is gone; a test cannot drop the daemon's side between two sends of one session without a race
 crates/fc-core/src/hostlink.rs	superseded	return false;	racy: the superseded Kill could not be sent because the daemon's stream is gone; a test cannot drop the daemon's side at that send without a race
-crates/fc-core/src/hostlink.rs	run	return;	racy: the session's first sync could not send because the daemon's stream is gone; no test can place the drop there without a race
-crates/fc-core/src/hostlink.rs	run	return;	racy: receive ended the session: the writer stopped or the daemon's stream is gone between two sends, which no test can place without a race
-crates/fc-core/src/hostlink.rs	run	return;	racy: the superseded Kill could not be sent because the daemon's stream is gone; no test can place the drop there without a race
+crates/fc-core/src/hostlink.rs	run	return; // the first sync could not send	racy: the session's first sync could not send because the daemon's stream is gone; no test can place the drop there without a race
+crates/fc-core/src/hostlink.rs	run	return; // receive ended the session	racy: receive ended the session: the writer stopped or the daemon's stream is gone between two sends, which no test can place without a race
+crates/fc-core/src/hostlink.rs	run	return; // the superseded Kill could not be sent	racy: the superseded Kill could not be sent because the daemon's stream is gone; no test can place the drop there without a race
 crates/fc-core/src/hostlink.rs	send_assign	return true;	an Assign intent comes from an attempt and a task in the same state, so neither is missing
 crates/fc-core/src/hostlink.rs	register	.ok_or_else(|| Status::internal("the registration opened no session"))?;	the domain answers every host registration with a session-opened event, unless its pass does not settle (J124), which no input of the skeleton makes the rules do
 crates/fc-core/src/hostlink.rs	write_status	WriteError::Stopped => Status::unavailable("the core is stopping"),	every caller holds a Writer, so the writer's loop cannot stop while it runs, and a writer panic ends the process

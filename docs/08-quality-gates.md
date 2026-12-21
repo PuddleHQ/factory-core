@@ -204,9 +204,14 @@ keyed so they cannot drift, and fail when stale.
   with the same function and text need two rows, so a new untested `}` or
   `return;` beside an excused one fails the gate (J128). A row that excuses no
   uncovered line any more fails the gate, so the list shrinks as tests
-  grow. A row whose reason starts with `racy: ` is never stale: it names a
-  line that runs or not by a race at process exit, so the same commit can
-  cover it in one run and not in the next.
+  grow. A row whose reason starts with `racy: ` is for a line that runs or
+  not by a race at process exit, so the same commit can cover it in one run
+  and not in the next. Such a row passes whether its line is covered or not.
+  It must therefore name exactly one line of the source: its function and
+  text match one line of the file, which a trailing comment on the line
+  makes sure of. A racy row that matches two lines fails, and so does one
+  that matches none, so a new untested line cannot pass on a racy row in a
+  run where the race covered the row's own line (J129).
 - **Mutants.** `.cargo/mutants.toml` `exclude_re` holds one regex per line,
   each under a comment that argues why no test can tell the mutant from the
   original. A regex keyed to a line number, or one that matches no mutant,

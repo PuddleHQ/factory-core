@@ -57,7 +57,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
             () = tokio::time::sleep_until(wake) => {}
         }
     }
-}
+} // the writer stopped
 
 fn landing_active(state: &State, repo: &RepoName) -> bool {
     state.landings.iter().any(|l| {

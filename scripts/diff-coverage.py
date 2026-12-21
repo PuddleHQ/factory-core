@@ -19,9 +19,14 @@ A row is keyed by function and text, not by line number, so it survives edits ab
 excuses one line: two uncovered lines with the same function and text need two rows, so a new
 uncovered `}` or `return;` beside an excused one fails. A row that excuses no uncovered line of
 the report any more is stale and fails, so the list shrinks as tests grow (scripts/reasons.py
-checks each row's reason and the cap). The one exception is a row whose reason starts with
-`racy: `: a line that runs or not depending on a race at process exit, so a run may cover it;
-such a row is never stale.
+checks each row's reason and the cap).
+
+A row whose reason starts with `racy: ` is for a line that runs or not depending on a race at
+process exit, so one run covers it and the next does not. Such a row passes whether its line is
+covered or not, and so it must name exactly one line of the source: its function and text match
+one line of the file, covered or not. A row that names two lines fails, as does one that names
+none. Give the line a text of its own, for example with a trailing comment. A new line beside
+it then has another key, or makes the row fail.
 """
 import os
 import re
@@ -107,6 +112,12 @@ def check(base, lcov_path, exclusions_path, root="."):
     def key(path, n):
         return (path, enclosing_fn(lines_of(path), n), text(path, n))
 
+    def named(k):
+        """The lines of the source a row's key matches, covered or not."""
+        if not os.path.exists(os.path.join(root, k[0])):
+            return []
+        return [n for n, line in enumerate(lines_of(k[0]), 1) if line.strip() == k[2] and key(k[0], n) == k]
+
     # Every uncovered line of the report, by the key a row would excuse it with.
     zero, zero_files = {}, set()
     for path, counts in hits.items():
@@ -119,10 +130,16 @@ def check(base, lcov_path, exclusions_path, root="."):
     by_key = {}
     for ln, k, racy in rows:
         by_key.setdefault(k, []).append((ln, racy))
+    racy_lines = {k: named(k) for k, of_key in by_key.items()
+                  if k[1:] != ("*", "*") and any(racy for _, racy in of_key)}
 
     def excused(path, n):
         k = key(path, n)
-        return (path, "*", "*") in by_key or len(by_key.get(k, [])) >= len(zero[k])
+        if (path, "*", "*") in by_key:
+            return True
+        if k in racy_lines:
+            return racy_lines[k] == [n]
+        return len(by_key.get(k, [])) >= len(zero[k])
 
     uncovered, total, measured = [], 0, 0
     for path in sorted(added):
@@ -142,26 +159,42 @@ def check(base, lcov_path, exclusions_path, root="."):
                 k = key(path, n)
                 rows_for = len(by_key.get(k, []))
                 note = f" ({rows_for} row(s) excuse {len(zero[k])} such lines in {k[1]})" if rows_for else ""
+                if k in racy_lines:
+                    note = f" (the racy row for this text in {k[1]} excuses one line and names {len(racy_lines[k])})"
                 uncovered.append(f"{path}:{n}: {text(path, n)}{note}")
-    stale = []
+    bad_rows = []
     for k, of_key in by_key.items():
+        row = f"{k[0]}\t{k[1]}\t{k[2]}"
+        if k in racy_lines:
+            lines = racy_lines[k]
+            if len(lines) > 1:
+                at = ", ".join(str(n) for n in lines)
+                why = (f"racy exclusion names {len(lines)} lines ({at}); it excuses one, so give that line a text "
+                       f"of its own in {k[1]}, for example with a trailing comment")
+                bad_rows += [f"{why}: {exclusions_path}:{ln}: {row}" for ln, _ in of_key]
+            elif not lines:
+                bad_rows += [f"stale exclusion (no line of the file matches it; delete the row): "
+                             f"{exclusions_path}:{ln}: {row}" for ln, _ in of_key]
+            else:
+                bad_rows += [f"stale exclusion (another row excuses its one line; delete the row): "
+                             f"{exclusions_path}:{ln}: {row}" for ln, _ in of_key[1:]]
+            continue
         needed = len(zero.get(k, [])) if k[1:] != ("*", "*") else int(k[0] in zero_files)
-        for ln, racy in of_key[needed:]:
-            if not racy:
-                stale.append(f"{exclusions_path}:{ln}: {k[0]}\t{k[1]}\t{k[2]}")
-    return uncovered, sorted(stale), total, measured
+        bad_rows += [f"stale exclusion (no uncovered line matches it; delete the row): "
+                     f"{exclusions_path}:{ln}: {row}" for ln, _ in of_key[needed:]]
+    return uncovered, sorted(bad_rows), total, measured
 
 
 def main(argv):
     args = dict(zip(argv[::2], argv[1::2]))
-    uncovered, stale, total, measured = check(args["--base"], args["--lcov"], args["--exclusions"])
+    uncovered, bad_rows, total, measured = check(args["--base"], args["--lcov"], args["--exclusions"])
     for line in uncovered:
         print(f"uncovered: {line}")
-    for line in stale:
-        print(f"stale exclusion (no uncovered line matches it; delete the row): {line}")
+    for line in bad_rows:
+        print(line)
     print(f"diff-coverage: {total} added lines, {measured} of them code, {len(uncovered)} uncovered, "
-          f"{len(stale)} stale exclusion(s)")
-    return 1 if uncovered or stale else 0
+          f"{len(bad_rows)} bad exclusion row(s)")
+    return 1 if uncovered or bad_rows else 0
 
 
 def self_test():
@@ -236,6 +269,33 @@ def self_test():
                 "crates/x/src/unbuilt.rs: no coverage record: it defines functions, and no instrumented test binary "
                 "compiled it"] or len(uncovered) != 2:
             failures.append(f"a source file with no coverage record: got {uncovered}")
+
+        # A racy row names one line of the source. A second line with its function and text is
+        # not excused by it, in the run where the race covered the first line or in any other.
+        write("src/b.rs", "fn exit() {\n    flush();\n    if late() {\n        flush();\n    }\n"
+                          "    drain(); // at exit\n}\n")
+        git("add", ".")
+        git("commit", "-qm", "a line beside a racy one")
+        with open(lcov, "a", encoding="utf-8") as f:
+            f.write(f"SF:{os.path.join(root, 'src/b.rs')}\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,0\nDA:6,0\nend_of_record\n")
+        flush = ("src/b.rs", "exit", "flush();", "racy: runs or not at process exit")
+        drain = ("src/b.rs", "exit", "drain(); // at exit", "racy: runs or not at process exit")
+
+        def of_b(found):
+            return [line for line in found if "src/b.rs" in line]
+
+        uncovered, bad_rows, _, _ = run([glue, *rest, flush, drain])
+        if [u.split(" (")[0] for u in of_b(uncovered)] != ["src/b.rs:4: flush();"] or len(of_b(bad_rows)) != 1 \
+                or "names 2 lines (2, 4)" not in of_b(bad_rows)[0]:
+            failures.append(f"a racy row excused a second line: {of_b(uncovered)} {of_b(bad_rows)}")
+        uncovered, bad_rows, _, _ = run([glue, *rest, drain, flush[:3] + ("the late flush has no test",)])
+        if of_b(uncovered) or of_b(bad_rows):
+            failures.append(f"a racy row with one line, and an exact row: {of_b(uncovered)} {of_b(bad_rows)}")
+        uncovered, bad_rows, _, _ = run([glue, *rest, drain, drain, ("src/b.rs", "exit", "gone();", "racy: was here")])
+        if of_b(uncovered) != ["src/b.rs:4: flush();"] or len(of_b(bad_rows)) != 2 \
+                or not any("gone();" in row and "no line of the file" in row for row in bad_rows) \
+                or not any("drain();" in row and "another row" in row for row in bad_rows):
+            failures.append(f"a racy row with no line, and two for one line: {of_b(uncovered)} {of_b(bad_rows)}")
     for f in failures:
         print(f"diff-coverage self-test: {f}", file=sys.stderr)
     if failures:

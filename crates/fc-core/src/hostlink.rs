@@ -245,14 +245,14 @@ impl<G: GitHub> Session<G> {
         let mut events = self.writer.events();
         let state = watch.borrow_and_update().clone();
         if !self.sync(&state).await {
-            return;
+            return; // the first sync could not send
         }
         loop {
             tokio::select! {
                 msg = inbound.next() => match msg {
                     Some(Ok(msg)) => {
                         if !self.receive(msg).await {
-                            return;
+                            return; // receive ended the session
                         }
                     }
                     _ => return,
@@ -268,7 +268,7 @@ impl<G: GitHub> Session<G> {
                 }
                 Ok(recorded) = events.recv() => {
                     if !self.superseded(&recorded).await {
-                        return;
+                        return; // the superseded Kill could not be sent
                     }
                 }
             }
@@ -368,7 +368,7 @@ impl<G: GitHub> Session<G> {
                 directives: Vec::new(),
             };
             if !self.reply(Cmd::BriefReply(reply)).await {
-                return false;
+                return false; // the brief reply could not be sent
             }
         }
         if settle_finished(&self.writer, &self.host, &boot_id, seq)
@@ -434,7 +434,7 @@ impl<G: GitHub> Session<G> {
                 | Intent::Cleanup { .. } => continue,
             };
             if !ok {
-                return false;
+                return false; // a command could not be sent
             }
         }
         // A refreshed token for a running attempt (F5-J15). The first token
@@ -467,7 +467,7 @@ impl<G: GitHub> Session<G> {
             };
             let grant = convert::token_grant(at, secret.expose(), expires_at);
             if !self.send(Cmd::TokenGrant(grant)).await {
-                return false;
+                return false; // the token grant could not be sent
             }
         }
         true
