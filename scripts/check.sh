@@ -22,6 +22,9 @@
 # MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them);
 # MUTANTS_FULL=1 tests every mutant, not only the changed lines (nightly).
 set -euo pipefail
+# bash drops errexit inside $(...) unless told to keep it; without this a
+# failing command in a function called as $(fn) is ignored.
+shopt -s inherit_errexit
 
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -218,7 +221,8 @@ gate_coverage() {
 }
 
 # Writes the change's Rust diff to $1 and prints the cargo-mutants arguments
-# that restrict a run to it; prints `none` when no Rust line changed.
+# that restrict a run to it; prints `none` when no Rust line changed. Fails
+# when git cannot produce the diff: an unknown scope is not an empty one.
 mutants_scope() {
     local base
     if [ "${MUTANTS_FULL:-}" = 1 ]; then
@@ -230,7 +234,11 @@ mutants_scope() {
         echo "mutants: no base commit; every mutant is in scope" >&2
         return 0
     fi
-    git diff "$base" HEAD -- '*.rs' >"$1"
+    if ! git diff "$base" HEAD -- '*.rs' >"$1.new"; then
+        echo "mutants: git diff $base HEAD failed; the scope is unknown" >&2
+        return 1
+    fi
+    mv "$1.new" "$1"
     if [ -s "$1" ]; then
         echo "--in-diff $1"
     else
@@ -306,6 +314,15 @@ gate_fixture_exit0() {
 gate_fixture_return0() {
     return 0
     # shellcheck disable=SC2317 # unreachable on purpose: the gate must not pass
+    end_of_gate
+}
+gate_fixture_subst() {
+    local out
+    out=$(
+        false
+        echo reached
+    )
+    echo "$out"
     end_of_gate
 }
 gate_fixture_pipefail() {
@@ -390,7 +407,7 @@ run_gates() {
 }
 
 self_test() {
-    local out rc fixture
+    local out rc fixture shim
     fail() {
         echo "check self-test: $*" >&2
         exit 1
@@ -402,7 +419,7 @@ self_test() {
     export CHECK_SELF_TEST=1
     out=$(bash "$self" fixture-pass 2>&1) || fail "a passing gate failed the run: $out"
     echo "$out" | grep -q '^  fixture-pass  *pass' || fail "the summary lacks the passing gate: $out"
-    for bad in fail errexit exit0 return0 pipefail; do
+    for bad in fail errexit exit0 return0 subst pipefail; do
         rc=0
         out=$(bash "$self" fixture-$bad fixture-pass 2>&1) || rc=$?
         [ "$rc" -eq 1 ] || fail "fixture-$bad: the run exited $rc, not 1: $out"
@@ -424,6 +441,27 @@ self_test() {
     out=$(gates_without_end "$fixture" | tr '\n' ' ')
     rm -f "$fixture"
     [ "$out" = "gate_early() gate_never() gate_twice() " ] || fail "gates_without_end found '$out' in its fixture"
+    # A git that cannot diff leaves the mutants scope unknown: the plan and the
+    # gate fail, and neither reads the failure as "no Rust line changed".
+    shim=$(mktemp -d)
+    cat >"$shim/git" <<SHIM
+#!/usr/bin/env bash
+if [ "\${1:-}" = diff ]; then
+    echo "fatal: bad object" >&2
+    exit 128
+fi
+exec $(command -v git) "\$@"
+SHIM
+    chmod +x "$shim/git"
+    rc=0
+    out=$(MUTANTS_FULL='' DIFF_BASE=HEAD PATH=$shim:$PATH bash "$self" --mutants-plan 2>&1) || rc=$?
+    { [ "$rc" -ne 0 ] && grep -q 'the scope is unknown' <<<"$out"; } ||
+        { rm -rf "$shim"; fail "--mutants-plan passed a git diff that failed (exit $rc): $out"; }
+    rc=0
+    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL='' DIFF_BASE=HEAD PATH=$shim:$PATH bash "$self" mutants 2>&1) || rc=$?
+    rm -rf "$shim"
+    { [ "$rc" -eq 1 ] && grep -q 'the scope is unknown' <<<"$out" && grep -q '^  mutants  *FAIL' <<<"$out"; } ||
+        fail "the mutants gate passed a git diff that failed (exit $rc): $out"
     rc=0
     bash "$self" no-such-gate >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "an unknown gate passed"
