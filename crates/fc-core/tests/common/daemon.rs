@@ -321,7 +321,7 @@ fn handle(config: &Config, shared: &Arc<Mutex<Shared>>, msg: pb::CoreMsg) {
                         pid: 4243,
                         worktree_path: format!("/work/{}/a{}", worktree.task_id, key.1),
                         branch: worktree.branch,
-                        base_sha: worktree.base_sha,
+                        base_sha: super::BASE.into(),
                     }),
                 );
                 emit(

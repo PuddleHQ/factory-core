@@ -621,14 +621,15 @@ pub fn render_prompt(task: &Task, brief: &Brief) -> String {
 pub const FAKE_RUNTIME: &str = "fake";
 
 /// `remote` is where the daemon clones and pushes: the repo name, or the
-/// path or URL the config maps it to.
+/// path or URL the config maps it to. `base_branch` is the repo's
+/// integration branch, whose head the daemon resolves on the remote (J127).
 #[must_use]
 pub fn assign(
     task: &Task,
     at: AttemptRef,
     attempt: &Attempt,
     remote: String,
-    base_sha: String,
+    base_branch: String,
     token: Option<pb::TokenGrant>,
 ) -> pb::Assign {
     let limits = knobs::WORKER_LIMITS;
@@ -653,7 +654,7 @@ pub fn assign(
         }),
         worktree: Some(pb::Worktree {
             repo: remote,
-            base_sha,
+            base_branch,
             branch: task.branch(),
             start_from_sha: task.brief.state.head_sha.clone().unwrap_or_default(),
             task_id: task.task_id.to_string(),

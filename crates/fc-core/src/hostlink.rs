@@ -493,24 +493,19 @@ impl<G: GitHub> Session<G> {
             }
             Some(convert::token_grant(at, secret?.expose(), token.expires_at))
         });
-        let branch = state
+        // The daemon resolves the branch's head and reports it in `Started`,
+        // so the core sends nothing it read from GitHub and did not record.
+        let base_branch = state
             .repos
             .get(&task.repo)
             .map(|repo| repo.integration_branch.clone())
             .unwrap_or_default();
-        let base_sha = match self.gh.branch_head(&task.repo, &branch).await {
-            Ok(head) => head.unwrap_or_default(),
-            Err(e) => {
-                crate::diag(format_args!("reading {} {branch}: {e}", task.repo));
-                String::new()
-            }
-        };
         let remote = self
             .remotes
             .get(&task.repo)
             .cloned()
             .unwrap_or_else(|| task.repo.0.clone());
-        let assign = convert::assign(task, at, attempt, remote, base_sha, token);
+        let assign = convert::assign(task, at, attempt, remote, base_branch, token);
         kill::at("assign-before-send");
         let sent = self.send(Cmd::Assign(assign)).await;
         if kill::armed("assign-after-send") {

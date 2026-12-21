@@ -170,7 +170,7 @@ message Assign {
   string result_schema_json = 7;       // §5
   Limits limits = 8;                   // turn_ceiling, token_budget,
                                        // token_ceiling, result_resume_max_tokens
-  Worktree worktree = 9;               // repo, base_sha, branch, start_from_sha
+  Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha
   ToolProfile tools = 10;              // per kind, in code (§4.1)
   TokenGrant token = 11;               // never written to the spool
 }
@@ -226,8 +226,12 @@ message KeptPath { string path = 1; string reason = 2; }
 message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
                  uint64 token_ceiling = 3; uint64 result_resume_max_tokens = 4; }
 // task_id names the worktree directory `<root>/<task_id>/a<attempt>` (§3.10).
-message Worktree { string repo = 1; string base_sha = 2; string branch = 3;
-                   string start_from_sha = 4; string task_id = 5; }
+// base_branch is the repo's integration branch: the daemon resolves its head
+// on the remote and reports it in `Started.base_sha` (J127). Field 2 was a
+// base_sha the core read from GitHub at send time.
+message Worktree { reserved 2; string repo = 1; string branch = 3;
+                   string start_from_sha = 4; string task_id = 5;
+                   string base_branch = 6; }
 message ToolProfile { repeated string tools = 1; repeated string allow = 2;
                       repeated string deny = 3; }
 message Cleanup { string task_id = 1; repeated string paths = 2; }

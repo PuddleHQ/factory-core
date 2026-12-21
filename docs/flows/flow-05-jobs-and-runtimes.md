@@ -505,7 +505,7 @@ message Assign {
   string result_schema_json = 7;       // §5
   Limits limits = 8;                   // turn_ceiling, token_budget,
                                        // token_ceiling, result_resume_max_tokens
-  Worktree worktree = 9;               // repo, base_sha, branch, start_from_sha
+  Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha
   ToolProfile tools = 10;              // per kind, in code (§4.1)
   TokenGrant token = 11;               // never written to the spool
 }
@@ -718,10 +718,15 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
 
 The daemon keeps a mirror clone per repo and creates one worktree per attempt at
 `<root>/<task_id>/a<attempt>` on the branch `task/<task_id>`, starting from the
-branch's remote head when it exists, else from `base_sha`: the head, at
-dispatch, of the integration branch configured for the repo (`core repo add …
+branch's remote head when it exists, else from the remote head of
+`base_branch`: the integration branch configured for the repo (`core repo add …
 --integration-branch`; no branch name such as `develop` is assumed)
-(**judgment**, F5-J16, J93). A `fix_of` row works on the branch of the task in
+(**judgment**, F5-J16, J93). The daemon resolves that head from the fetch it
+makes for the worktree and reports it as `Started.base_sha`, which the core
+records. The core sends the branch by name and reads no sha from GitHub for
+the `Assign`: a read it does not record is an input it must not use, and a
+failed read sent an empty base that the daemon could only reject
+(**judgment**, J127). A `fix_of` row works on the branch of the task in
 its `fix_of`, not on a branch of its own (J79). Each job has its own
 worktree, and a PR branch is written only by the attempt that holds it
 (confirmed, G11). Uncommitted work of a dead attempt is lost unless the death is

@@ -175,7 +175,7 @@ bin = "{FAKE}"
             rendered_prompt: script.to_string(),
             worktree: Some(Worktree {
                 repo: self.remote.display().to_string(),
-                base_sha: self.base_sha.clone(),
+                base_branch: "main".into(),
                 branch: format!("task/{job}"),
                 start_from_sha: String::new(),
                 task_id: job.into(),

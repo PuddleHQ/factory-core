@@ -1273,7 +1273,7 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
         AT,
         &attempt,
         "/srv/remote.git".into(),
-        "base1".into(),
+        "main".into(),
         Some(token.clone()),
     );
     let schema: serde_json::Value = serde_json::from_str(&sent.result_schema_json).unwrap();
@@ -1306,7 +1306,7 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
             }),
             worktree: Some(pb::Worktree {
                 repo: "/srv/remote.git".into(),
-                base_sha: "base1".into(),
+                base_branch: "main".into(),
                 branch: "task/T-1".into(),
                 start_from_sha: "cafe".into(),
                 task_id: "T-1".into(),

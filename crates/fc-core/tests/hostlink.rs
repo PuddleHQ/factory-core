@@ -572,7 +572,8 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
     assert_eq!(other.take(1).await, [ack(1)]);
 
     // GitHub cannot be read when the session opens: the Assign goes without
-    // a token and without a base.
+    // a token. Its base is the integration branch by name, which the daemon
+    // resolves, so it needs no read (J127).
     let github = std::fs::read(h.fake.path()).unwrap();
     std::fs::write(h.fake.path(), "not json").unwrap();
     let mut session = open(&mut client, &token, first.session_epoch).await;
@@ -590,10 +591,10 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
         (
             assign.attempt,
             assign.token,
-            worktree.base_sha.as_str(),
+            worktree.base_branch.as_str(),
             worktree.repo.as_str()
         ),
-        (1, None, "", REPO)
+        (1, None, "master", REPO)
     );
     let job = assign.job_id.as_str();
 

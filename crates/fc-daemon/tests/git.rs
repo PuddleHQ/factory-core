@@ -79,7 +79,7 @@ impl Rig {
     fn wt(&self, task: &str, start_from_sha: &str) -> Worktree {
         Worktree {
             repo: self.remote.display().to_string(),
-            base_sha: self.base_sha.clone(),
+            base_branch: "main".into(),
             branch: format!("task/{task}"),
             start_from_sha: start_from_sha.into(),
             task_id: task.into(),
@@ -212,6 +212,44 @@ async fn a_worktree_starts_from_the_remote_branch_else_the_start_sha_else_the_ba
     assert_eq!(from_start, placed(&rig, "T-2", 1, &pushed));
     let from_base = rig.place("T-3", 1, "").await;
     assert_eq!(from_base, placed(&rig, "T-3", 1, &rig.base_sha));
+}
+
+/// J127: the daemon resolves the base itself, from the fetch it has just
+/// made, so the Assign needs no sha the core read somewhere.
+#[tokio::test]
+async fn the_base_is_the_integration_branchs_remote_head_at_this_fetch() {
+    let rig = Rig::new();
+    rig.place("T-1", 1, "").await;
+    std::fs::write(rig.seed.join("NEWS"), "moved on\n").unwrap();
+    git(&rig.seed, &["add", "NEWS"]);
+    git(&rig.seed, &["commit", "-q", "-m", "main moves on"]);
+    git(&rig.seed, &["push", "-q", "origin", "HEAD:main"]);
+    let moved = git(&rig.seed, &["rev-parse", "HEAD"]);
+
+    let later = rig.place("T-2", 1, "").await;
+
+    assert_ne!(moved, rig.base_sha);
+    assert_eq!(later, placed(&rig, "T-2", 1, &moved));
+}
+
+#[tokio::test]
+async fn an_integration_branch_the_remote_does_not_have_fails_the_placement() {
+    let rig = Rig::new();
+    let key = AttemptKey {
+        job_id: "J-1".into(),
+        attempt: 1,
+    };
+    let wt = Worktree {
+        base_branch: "develop".into(),
+        ..rig.wt("T-1", "")
+    };
+
+    let error = prepare(&rig.cfg, HELPER, &key, &wt).await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        r#"the remote has no integration branch "develop""#
+    );
 }
 
 #[tokio::test]

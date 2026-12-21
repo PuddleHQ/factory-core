@@ -82,8 +82,8 @@ pub fn worktree_path(cfg: &Config, task_id: &str, attempt: u32) -> PathBuf {
 }
 
 /// Creates the attempt's worktree on `task/<task_id>` (`wt.branch`), from the
-/// branch's remote head when it exists, else `start_from_sha`, else
-/// `base_sha`. Idempotent: a leftover directory of the same attempt is
+/// branch's remote head when it exists, else `start_from_sha`, else the
+/// remote head of `base_branch` as this fetch found it. Idempotent: a leftover directory of the same attempt is
 /// replaced, since nothing was spawned in it.
 pub async fn prepare(
     cfg: &Config,
@@ -149,11 +149,17 @@ pub async fn prepare(
     let task_dir = path.parent().context("worktree path has a parent")?;
     detach_siblings(task_dir).await;
 
-    let remote_ref = format!("refs/remotes/origin/{}^{{commit}}", wt.branch);
-    let start = match git(&mirror, &["rev-parse", "--verify", "--quiet", &remote_ref]).await {
+    let remote_head = |branch: &str| {
+        let commit = format!("refs/remotes/origin/{branch}^{{commit}}");
+        let mirror = mirror.clone();
+        async move { git(&mirror, &["rev-parse", "--verify", "--quiet", &commit]).await }
+    };
+    let start = match remote_head(&wt.branch).await {
         Ok(sha) => sha,
         Err(_) if !wt.start_from_sha.is_empty() => wt.start_from_sha.clone(),
-        Err(_) => wt.base_sha.clone(),
+        Err(_) => remote_head(&wt.base_branch).await.with_context(|| {
+            format!("the remote has no integration branch {:?}", wt.base_branch)
+        })?,
     };
     std::fs::create_dir_all(task_dir)?;
     git(

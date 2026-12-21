@@ -405,7 +405,7 @@ disk_gb_total = 100
             result_schema_json: r#"{"type":"object"}"#.into(),
             worktree: Some(Worktree {
                 repo: self.remote.display().to_string(),
-                base_sha: self.base_sha.clone(),
+                base_branch: "main".into(),
                 branch: format!("task/{task}"),
                 start_from_sha: String::new(),
                 task_id: task.into(),
