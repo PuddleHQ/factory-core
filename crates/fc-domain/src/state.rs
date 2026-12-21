@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 8;
+pub const STATE_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -436,7 +436,8 @@ pub struct Release {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitSignal {
-    pub reset_at: Timestamp,
+    /// `None` when the runtime named no reset time (J126).
+    pub reset_at: Option<Timestamp>,
     /// Whether `usage.limit_hit` recorded it on the pool.
     pub hit_recorded: bool,
 }

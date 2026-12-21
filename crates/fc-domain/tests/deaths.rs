@@ -347,6 +347,42 @@ fn a_run_ended_at_the_turn_ceiling_dies_budget_exceeded_with_no_feed_check_and_n
     assert_eq!(sim.state.jobs[&at.job_id].counted_deaths, 1);
 }
 
+/// J126: the runtime may name no reset time. The run still waits on the
+/// limit, so it is killed; when the pool opens again is the feed's to say.
+#[test]
+fn a_limit_error_with_no_reset_time_kills_the_run_and_leaves_the_pool_to_the_feed() {
+    let (mut sim, at) = running_on_subscription();
+
+    let on_limit = sim.input(limit_error_resetting(at, None));
+    let pool_after_limit = sim.state.pools[&pool()].limit.clone();
+    let on_death = sim.input(death(at, Cause::Usage));
+    sim.wait(Span::secs(40));
+    let on_sample = sim.input(sample(95, 10, sim.clock));
+
+    assert_eq!(
+        on_limit,
+        vec![EventBody::AttemptKillOrdered(AttemptKillOrdered {
+            at,
+            host_id: "h1".into(),
+            reason: KillReason::UsageLimit,
+        })]
+    );
+    assert_eq!(pool_after_limit, None);
+    assert_eq!(on_death, vec![]);
+    assert_eq!(
+        on_sample[..2],
+        [
+            EventBody::UsageLimitHit(UsageLimitHit {
+                pool: pool(),
+                reset_at: T0 + Span::hours(5),
+                source: LimitSource::FeedCheck,
+                at,
+            }),
+            classified(at, Cause::Usage, AttestedBy::FeedCheck, false),
+        ]
+    );
+}
+
 #[test]
 fn an_unknown_death_on_the_subscription_waits_for_the_next_usage_sample() {
     let (mut sim, at) = running_on_subscription();

@@ -36,17 +36,19 @@ pub(crate) fn brief_refusals(state: &State) -> Batch {
 
 /// J103: on the first typed limit signal of an attempt the pool enters
 /// `stop` until the reset time and the run, which would wait on the limit,
-/// is killed.
+/// is killed. J126: a signal with no reset time kills the run and leaves the
+/// pool to the usage feed, which knows when the window resets.
 pub(crate) fn limit_signals(state: &State) -> Batch {
     for (job, attempt) in state.live_attempts() {
         let Some(limit) = &attempt.limit else {
             continue;
         };
         let mut out = Vec::new();
-        if let Some(pool) = attempt.pool.as_ref().filter(|_| !limit.hit_recorded) {
+        let unrecorded = attempt.pool.as_ref().filter(|_| !limit.hit_recorded);
+        if let (Some(pool), Some(reset_at)) = (unrecorded, limit.reset_at) {
             out.push(EventBody::UsageLimitHit(UsageLimitHit {
                 pool: pool.clone(),
-                reset_at: limit.reset_at,
+                reset_at,
                 source: LimitSource::Runtime,
                 at: at(job, attempt),
             }));
@@ -374,13 +376,14 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
         reset_at: None,
         limit_hit: None,
     };
-    // A typed limit signal in the stream explains the death, whatever the
-    // daemon mapped the exit to. Its `usage.limit_hit` is recorded already.
-    if let Some(limit) = &attempt.limit {
+    // A typed limit signal with its reset time explains the death, whatever
+    // the daemon mapped the exit to. Its `usage.limit_hit` is recorded
+    // already. One with no reset time leaves the death to the checks below.
+    if let Some(reset_at) = attempt.limit.as_ref().and_then(|limit| limit.reset_at) {
         return Some(Verdict {
             cause: Cause::Usage,
             attested_by: AttestedBy::Runtime,
-            reset_at: Some(limit.reset_at),
+            reset_at: Some(reset_at),
             limit_hit: None,
         });
     }

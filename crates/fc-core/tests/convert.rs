@@ -405,13 +405,6 @@ fn a_message_without_a_body_or_kind_is_refused() {
         })),
         "a RuntimeEvent without a kind"
     );
-    assert_eq!(
-        refused(runtime_event(Kind::LimitError(pb::LimitError {
-            window: "5h".into(),
-            reset_at: None,
-        }))),
-        "a LimitError without reset_at"
-    );
 }
 
 #[test]
@@ -570,7 +563,20 @@ fn each_runtime_signal_records_its_own_event() {
                 host_id: host(),
                 at: AT,
                 window: "5h".into(),
-                reset_at: Timestamp(1_797_000_600_000),
+                reset_at: Some(Timestamp(1_797_000_600_000)),
+            }),
+        ),
+        // J126: a limit signal that names no reset time is still recorded.
+        (
+            Kind::LimitError(pb::LimitError {
+                window: "seven_day".into(),
+                reset_at: None,
+            }),
+            EventBody::RuntimeLimitError(RuntimeLimitError {
+                host_id: host(),
+                at: AT,
+                window: "seven_day".into(),
+                reset_at: None,
             }),
         ),
         (

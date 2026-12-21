@@ -410,6 +410,10 @@ pub fn tool_result(at: AttemptRef, id: &str) -> EventBody {
 }
 
 pub fn limit_error(at: AttemptRef, reset_at: Timestamp) -> EventBody {
+    limit_error_resetting(at, Some(reset_at))
+}
+
+pub fn limit_error_resetting(at: AttemptRef, reset_at: Option<Timestamp>) -> EventBody {
     EventBody::RuntimeLimitError(RuntimeLimitError {
         host_id: "h1".into(),
         at,

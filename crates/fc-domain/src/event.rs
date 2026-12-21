@@ -125,6 +125,13 @@ const UPCASTERS: &[Upcaster] = &[
             old
         },
     },
+    // J126: v1 always had a `reset_at`; in v2 it may be null. Every v1
+    // payload is a v2 payload.
+    Upcaster {
+        event_type: "runtime.limit_error",
+        from_version: 1,
+        apply: |old| old,
+    },
     // J125: v1 named a head auto-merge was "pinned" to. GitHub pins none,
     // so v2 records only whether auto-merge is on.
     Upcaster {
@@ -230,7 +237,7 @@ catalogue! {
     Input    "runtime.tool_use"        v 1 => RuntimeToolUse(RuntimeToolUse),
     Input    "runtime.tool_result"     v 1 => RuntimeToolResult(RuntimeToolResult),
     Input    "runtime.api_error"       v 1 => RuntimeApiError(RuntimeApiError),
-    Input    "runtime.limit_error"     v 1 => RuntimeLimitError(RuntimeLimitError),
+    Input    "runtime.limit_error"     v 2 => RuntimeLimitError(RuntimeLimitError),
     Input    "resource.sampled"        v 1 => ResourceSampled(ResourceSampled),
     Input    "brief.updated"           v 1 => BriefUpdated(BriefUpdated),
     Decision "brief.update_refused"    v 1 => BriefUpdateRefused(BriefUpdateRefused),
@@ -394,6 +401,32 @@ mod tests {
         );
         assert_eq!(was_on["payload"]["auto_merge"], json!(true));
         assert_eq!(was_off["payload"]["auto_merge"], json!(false));
+    }
+
+    #[test]
+    fn a_v1_limit_error_is_read_with_its_reset_time() {
+        let stored = Envelope {
+            event_type: "runtime.limit_error".into(),
+            version: 1,
+            payload: json!({
+                "host_id": "h1", "job_id": "J-5", "attempt": 1, "window": "5h", "reset_at": 7
+            }),
+        };
+
+        let body = EventBody::from_envelope(stored).unwrap();
+
+        assert_eq!(
+            body,
+            EventBody::RuntimeLimitError(RuntimeLimitError {
+                host_id: "h1".into(),
+                at: crate::ids::AttemptRef {
+                    job_id: crate::ids::JobId(5),
+                    attempt: 1
+                },
+                window: "5h".into(),
+                reset_at: Some(Timestamp(7)),
+            })
+        );
     }
 
     #[test]

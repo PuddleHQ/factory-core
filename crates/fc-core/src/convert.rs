@@ -267,8 +267,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                     host_id,
                     at,
                     window: k.window,
-                    reset_at: timestamp(k.reset_at.as_ref())
-                        .ok_or("a LimitError without reset_at")?,
+                    reset_at: timestamp(k.reset_at.as_ref()),
                 }),
                 RuntimeKind::ApiError(k) => EventBody::RuntimeApiError(RuntimeApiError {
                     host_id,

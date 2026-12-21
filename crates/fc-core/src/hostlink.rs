@@ -10,7 +10,7 @@ use crate::convert;
 use crate::kill;
 use crate::writer::{WriteError, Writer};
 use fc_domain::model::KillReason;
-use fc_domain::payload::HostSessionOpened;
+use fc_domain::payload::{HostSessionOpened, InputRefused};
 use fc_domain::state::{AttemptState, Host, State};
 use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, TaskId, knobs};
 use fc_github::GitHub;
@@ -294,14 +294,17 @@ impl<G: GitHub> Session<G> {
     }
 
     /// Commit, then ack (flow 5 §3.2).
+    ///
+    /// J124: a message the core cannot read is recorded as `input.refused`
+    /// and acked like any other. A session that ended on it instead would
+    /// leave it unacked, and the daemon would replay it on every reconnect
+    /// with everything behind it in the spool.
     async fn receive(&mut self, msg: pb::DaemonMsg) -> bool {
-        if let Err(why) = convert::key_segment("boot_id", &msg.boot_id) {
-            // The session ends here whether or not the daemon still listens.
-            self.out.send(Err(Status::invalid_argument(why))).await.ok();
-            return false;
-        }
         let (boot_id, seq) = (msg.boot_id.clone(), msg.seq);
-        let key = format!("{}/{boot_id}/{seq}", self.host);
+        // A boot id that cannot be a key segment makes no key: its refusal
+        // is recorded without one.
+        let key = convert::key_segment("boot_id", &boot_id)
+            .map(|()| format!("{}/{boot_id}/{seq}", self.host));
         let kill_point = match &msg.body {
             Some(pb::daemon_msg::Body::Accept(_)) => Some("accept-after-commit"),
             Some(pb::daemon_msg::Body::RuntimeEvent(pb::RuntimeEvent {
@@ -315,22 +318,27 @@ impl<G: GitHub> Session<G> {
             Some(pb::daemon_msg::Body::BriefUpdate(update)) => Some(update.request_id.clone()),
             _ => None,
         };
-        let event = match convert::daemon_event(&self.host, &self.writer.state(), msg) {
-            Ok(mut event) => {
-                if let Some(body) = &mut event {
-                    repo_names(body, &self.remotes);
-                }
-                event
+        let read = key
+            .clone()
+            .and_then(|_| convert::daemon_event(&self.host, &self.writer.state(), msg));
+        let event = match read {
+            Ok(Some(mut body)) => {
+                repo_names(&mut body, &self.remotes);
+                Some(body)
             }
-            Err(why) => {
-                // The session ends here whether or not the daemon still listens.
-                self.out.send(Err(Status::invalid_argument(why))).await.ok();
-                return false;
-            }
+            Ok(None) => None,
+            Err(reason) => Some(EventBody::InputRefused(InputRefused {
+                input: "DaemonMsg".to_owned(),
+                reason,
+            })),
         };
         let mut refused = Vec::new();
         if let Some(body) = event {
-            let input = NewEvent::new(Actor::Daemon(self.host.clone()), body).with_key(key);
+            let input = NewEvent {
+                actor: Actor::Daemon(self.host.clone()),
+                idem_key: key.ok(),
+                body,
+            };
             let Ok(appended) = self.writer.submit(input).await else {
                 return false;
             };

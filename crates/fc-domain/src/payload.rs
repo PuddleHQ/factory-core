@@ -392,7 +392,9 @@ pub struct RuntimeLimitError {
     #[serde(flatten)]
     pub at: AttemptRef,
     pub window: String,
-    pub reset_at: Timestamp,
+    /// `None` when the runtime named no reset time: the run is killed, and
+    /// the usage feed decides about the pool (J126).
+    pub reset_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -397,26 +397,58 @@ async fn link_refuses_a_missing_or_stale_session_epoch() {
     );
 }
 
+/// J124: a session that ended on such a message never acked it, so the
+/// daemon replayed it from its spool on every reconnect and nothing behind
+/// it was ever read.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_the_core_cannot_read_ends_the_session() {
+async fn a_message_the_core_cannot_read_is_recorded_as_refused_and_acked() {
     let (h, token) = enrolled(&[]).await;
     let mut client = client(&h).await;
-
     let (_, mut session) = link(&mut client, &token, register_request()).await;
-    session.send_as("boot/1", 1, Some(heartbeat())).await;
-    assert_eq!(
-        refusal(session.next().await),
-        (
-            Code::InvalidArgument,
-            r#"boot_id "boot/1" must be letters, digits, '-', '_' or '.'"#.into()
-        )
-    );
+    let no_kind = Body::RuntimeEvent(pb::RuntimeEvent {
+        job_id: "J-5".into(),
+        attempt: 1,
+        job_seq: 1,
+        kind: None,
+    });
 
-    let (_, mut session) = link(&mut client, &token, register_request()).await;
     session.send(1, None).await;
+    session.send(2, Some(no_kind)).await;
+    session.send_as("boot/1", 3, Some(heartbeat())).await;
+    session.send(1, None).await;
+    session.send(4, Some(heartbeat())).await;
+
     assert_eq!(
-        refusal(session.next().await),
-        (Code::InvalidArgument, "a DaemonMsg without a body".into())
+        session.take(5).await,
+        [ack(1), ack(1), ack(2), ack(4), ack_as("boot/1", 3)]
+    );
+    let refused: Vec<(Option<String>, fc_domain::Actor, fc_domain::EventBody)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter(|e| matches!(e.body, fc_domain::EventBody::InputRefused(_)))
+        .map(|e| (e.idem_key, e.actor, e.body))
+        .collect();
+    let refusal = |key: Option<&str>, reason: &str| {
+        (
+            key.map(str::to_owned),
+            fc_domain::Actor::Daemon(HOST.into()),
+            fc_domain::EventBody::InputRefused(fc_domain::payload::InputRefused {
+                input: "DaemonMsg".into(),
+                reason: reason.into(),
+            }),
+        )
+    };
+    assert_eq!(
+        refused,
+        [
+            refusal(Some("work-1/boot-1/1"), "a DaemonMsg without a body"),
+            refusal(Some("work-1/boot-1/2"), "a RuntimeEvent without a kind"),
+            refusal(
+                None,
+                r#"boot_id "boot/1" must be letters, digits, '-', '_' or '.'"#
+            ),
+        ]
     );
 }
 
