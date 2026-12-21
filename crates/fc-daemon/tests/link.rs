@@ -98,25 +98,25 @@ async fn commands_apply_once_in_order_and_a_gap_ends_the_session() {
     assert_eq!(shapes(&link.acks), ["cmd_ack 1", "cmd_ack 1", "cmd_ack 2"]);
     assert_eq!(credential(&host, "J-607"), password("tok-1"));
 
+    // Each credential asked for spools a token request. Both are read here,
+    // before the gap: the gap ends the session, and with it the task that
+    // ships the spool, so a request still unsent then waits for the next link.
+    let request = Body::TokenRequest(TokenRequest {
+        job_id: "J-607".into(),
+        attempt: 1,
+    });
+    for _ in 0..2 {
+        assert_eq!(link.next().await.unwrap().body, Some(request.clone()));
+    }
+
     // Command 4 after 2: the daemon drops the session and registers again
     // with the last command it applied.
     link.send(4, grant("J-607", "tok-4")).await;
     let (reg, _) = core.register().await;
     assert_eq!(reg.last_cmd_seq_applied, 2);
     assert_eq!(credential(&host, "J-607"), password("tok-1"));
-    // Each credential asked for spools a token request; the old link got
-    // the two asked before the gap.
-    let asked: Vec<Body> = link
-        .quiet_for(Duration::from_secs(1))
-        .await
-        .into_iter()
-        .map(|m| m.body.unwrap())
-        .collect();
-    let request = Body::TokenRequest(TokenRequest {
-        job_id: "J-607".into(),
-        attempt: 1,
-    });
-    assert_eq!(asked, [request.clone(), request]);
+    // The request asked after the gap is not the old link's to carry.
+    assert_eq!(link.quiet_for(Duration::from_secs(1)).await, []);
 }
 
 #[tokio::test(flavor = "multi_thread")]
