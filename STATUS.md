@@ -1008,6 +1008,27 @@ decided you were sure about"). Rules adopted as a result:
   are issues 6 to 13, labelled `review-pr-4`. `STATE_VERSION` is 9, so a
   stored projection is rebuilt from the events on the next boot.
 
+- **2026-12-21 — The re-review of pull request 4 and its fixes.** Two
+  independent agent re-reviews of the fix round returned notes. All thirteen
+  were fixed on `skeleton`, each with a test or self-test case that failed
+  first. In the core: a rule that faults on the clock no longer makes the
+  store refuse every later input under its key (J131: the input is not
+  recorded and the core stops, so the daemon replays it after the fix); a
+  refused `brief_update` is answered `ok: false`; the core attests the death
+  of its own `usage-limit` kill and stops the pool for 1 h when no reset time
+  is known (J132); `core repo add` and the daemon hold a branch name to one
+  rule, git's own (J133), so `release+1` is no longer a `Reject` on every
+  `Assign`; a head the core's pending disarm took out of the queue is not
+  `queue-failed`; an existing TLS key that others can read is set to 0600
+  at start; one daemon test that lowers its file size limit has its own
+  binary. In the gates: a racy coverage exclusion excuses the one line it
+  names (J129); a gate that returns 0 early fails; a failing `git diff` no
+  longer empties the mutants scope; `scripts/ci-workflow.py` holds the
+  workflow, `check.sh` and the gates table of docs/08 together (J130); the
+  coverage gate reads only a test run of its own tree. `STATE_VERSION` is
+  10, because the fold of a PR observation changed, so a stored projection is
+  rebuilt from the events on the next boot.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J105;
