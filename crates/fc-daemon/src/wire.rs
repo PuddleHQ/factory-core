@@ -1,0 +1,56 @@
+//! The check of a command at the daemon's boundary. What a command names
+//! becomes a path segment (the ledger, the run directory, the worktree), an
+//! argument of git and part of the credential helper's shell command, so it
+//! is held to a narrow alphabet before anything uses it.
+
+use fc_proto::hostlink::v1::core_msg::Body;
+
+/// A name that is one path segment and no option: letters, digits, `-`, `_`
+/// and `.`, starting with a letter or a digit.
+fn segment(what: &str, value: &str) -> Result<(), String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let ok = value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value.len() <= 100
+        && value.chars().all(plain);
+    ok.then_some(()).ok_or_else(|| {
+        format!(
+            "{what} {value:?} must be letters, digits, '-', '_' or '.', starting with a letter or a digit"
+        )
+    })
+}
+
+/// A branch name: segments joined by `/`.
+fn branch(what: &str, value: &str) -> Result<(), String> {
+    value.split('/').try_for_each(|part| segment(what, part))
+}
+
+/// A commit id, or nothing.
+fn sha_or_empty(what: &str, value: &str) -> Result<(), String> {
+    let ok = value.len() <= 64 && value.chars().all(|c| c.is_ascii_hexdigit());
+    ok.then_some(())
+        .ok_or_else(|| format!("{what} {value:?} is not a commit id"))
+}
+
+/// Refuses a command whose job, task, branch or commit could leave its
+/// directory, read as an option, or end a quoted string.
+pub fn check(body: &Body) -> Result<(), String> {
+    match body {
+        Body::Assign(a) => {
+            segment("job_id", &a.job_id)?;
+            let wt = a.worktree.clone().unwrap_or_default();
+            segment("task_id", &wt.task_id)?;
+            branch("branch", &wt.branch)?;
+            // An empty base is left to the placement, which names it.
+            if !wt.base_branch.is_empty() {
+                branch("base_branch", &wt.base_branch)?;
+            }
+            sha_or_empty("start_from_sha", &wt.start_from_sha)
+        }
+        Body::Kill(k) => segment("job_id", &k.job_id),
+        Body::Directive(d) => segment("job_id", &d.job_id),
+        Body::Interrupt(i) => segment("job_id", &i.job_id),
+        Body::TokenGrant(g) => segment("job_id", &g.job_id),
+        Body::Cleanup(c) => segment("task_id", &c.task_id),
+        Body::Ack(_) | Body::BriefReply(_) => Ok(()),
+    }
+}

@@ -26,7 +26,7 @@ use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase};
 use crate::runtime::{ClaudeCli, Fake, Runtime};
 use crate::spool::{Outbox, Spool};
 use crate::stream::cause_of_kill_reason;
-use crate::{git, host, probe};
+use crate::{git, host, probe, wire};
 
 pub const PROTOCOL_MAJOR: u32 = 1;
 pub const PROTOCOL_MINOR: u32 = 0;
@@ -328,6 +328,21 @@ impl Daemon {
 
     fn apply(self: &Arc<Self>, body: core_msg::Body) -> anyhow::Result<()> {
         use core_msg::Body as B;
+        // A command that names something unsafe is refused and still acked:
+        // an error here would end the session, and the core would send the
+        // same command again on the next one.
+        if let Err(why) = wire::check(&body) {
+            crate::log(&format!("a command of the core is refused: {why}"));
+            if let B::Assign(a) = body {
+                self.ctx.send(Body::Reject(Reject {
+                    job_id: a.job_id,
+                    attempt: a.attempt,
+                    reason: Reason::Other as i32,
+                    detail: why,
+                }));
+            }
+            return Ok(());
+        }
         match body {
             B::Assign(a) => self.assign(a)?,
             B::Kill(k) => {

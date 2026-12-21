@@ -18,7 +18,7 @@ use std::time::Duration;
 use common::*;
 use fc_proto::hostlink::v1::{
     Accept, Cleanup, CoreMsg, Directive, Disposition, Interrupt, KeptPath, Kill, Reject,
-    RunningAttempt, RuntimeInfo, TokenGrant, TokenRequest, core_msg, daemon_msg::Body,
+    RunningAttempt, RuntimeInfo, TokenGrant, TokenRequest, Worktree, core_msg, daemon_msg::Body,
     disposition::Action, reject::Reason,
 };
 use serde_json::{Value, json};
@@ -316,6 +316,96 @@ async fn an_assign_beyond_max_jobs_is_rejected_and_a_running_pair_gets_directive
     )
     .await;
     link.until(is_terminal).await;
+}
+
+/// What a command names becomes a path, an argument of git and part of a
+/// shell command. One that could leave its directory or read as an option is
+/// refused, and acked so the core does not send it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_names_a_path_or_an_option_is_refused_and_acked() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let outside = host.dir.path().join("state/escape.a1.json");
+    let script = hang("s-1");
+    let assign = |job: &str, task: &str, change: fn(&mut Worktree)| {
+        let core_msg::Body::Assign(mut a) = host.assign(job, task, &script) else {
+            unreachable!()
+        };
+        change(a.worktree.as_mut().unwrap());
+        core_msg::Body::Assign(a)
+    };
+    let rejected = |job: &str, detail: &str| {
+        Body::Reject(Reject {
+            job_id: job.into(),
+            attempt: 1,
+            reason: Reason::Other as i32,
+            detail: detail.into(),
+        })
+    };
+    let rule = "must be letters, digits, '-', '_' or '.', starting with a letter or a digit";
+
+    link.send(1, assign("../escape", "T-1", |_| {})).await;
+    link.send(2, assign("J-2", "..", |_| {})).await;
+    link.send(
+        3,
+        assign("J-3", "T-3", |wt| wt.branch = "--upload-pack=x".into()),
+    )
+    .await;
+    link.send(
+        4,
+        assign("J-4", "T-4", |wt| wt.base_branch = "main/../x".into()),
+    )
+    .await;
+    link.send(
+        5,
+        assign("J-5", "T-5", |wt| wt.start_from_sha = "-f".into()),
+    )
+    .await;
+    link.send(6, assign("J-6'x", "T-6", |_| {})).await;
+    let mut refusals = Vec::new();
+    for _ in 0..6 {
+        refusals.push(link.next().await.unwrap().body.unwrap());
+    }
+    for (seq, job) in [(7, "../escape"), (8, "J-8")] {
+        let kill = Kill {
+            job_id: job.into(),
+            attempt: 1,
+            ..Kill::default()
+        };
+        link.send(seq, core_msg::Body::Kill(kill)).await;
+    }
+    let cleanup = Cleanup {
+        task_id: "../escape".into(),
+        paths: vec![],
+    };
+    link.send(9, core_msg::Body::Cleanup(cleanup)).await;
+    link.send(10, grant("a/b", "tok")).await;
+    link.ack(10).await;
+
+    assert_eq!(
+        refusals,
+        [
+            rejected("../escape", &format!("job_id \"../escape\" {rule}")),
+            rejected("J-2", &format!("task_id \"..\" {rule}")),
+            rejected("J-3", &format!("branch \"--upload-pack=x\" {rule}")),
+            rejected("J-4", &format!("base_branch \"..\" {rule}")),
+            rejected("J-5", "start_from_sha \"-f\" is not a commit id"),
+            rejected("J-6'x", &format!("job_id \"J-6'x\" {rule}")),
+        ]
+    );
+    // Every one was acked, and none left a record or answered anything more.
+    assert_eq!(link.acks.len(), 10);
+    assert_eq!(link.quiet_for(Duration::from_millis(300)).await.len(), 0);
+    assert!(!outside.exists());
+    assert_eq!(
+        std::fs::read_dir(host.dir.path().join("state/attempts"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

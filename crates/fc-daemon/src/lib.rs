@@ -15,6 +15,7 @@ pub mod runtime;
 pub mod sample;
 pub mod spool;
 pub mod stream;
+pub mod wire;
 
 /// One line on stderr with a UTC timestamp.
 #[expect(clippy::print_stderr, reason = "the daemon's log is its stderr")]
