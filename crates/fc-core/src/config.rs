@@ -63,6 +63,10 @@ fn default_required_checks() -> Vec<String> {
     vec!["gates".into(), "review".into()]
 }
 
+/// The shortest poll interval the config may set. An interval of 0 would
+/// read GitHub in a loop with no pause.
+const MIN_POLL_MS: u64 = 10;
+
 fn default_poll_fast_ms() -> u64 {
     60_000
 }
@@ -171,6 +175,16 @@ impl Config {
                 "operator token hash {:?} is not sha256:<hex>",
                 bad.hash
             )));
+        }
+        for (name, ms) in [
+            ("poll_fast_ms", file.poll_fast_ms),
+            ("poll_slow_ms", file.poll_slow_ms),
+        ] {
+            if ms < MIN_POLL_MS {
+                return Err(ConfigError::Invalid(format!(
+                    "{name} = {ms}: the least is {MIN_POLL_MS}"
+                )));
+            }
         }
         let tiers = file
             .tiers
@@ -395,6 +409,29 @@ mod tests {
         assert!(
             unknown_key.to_string().contains("unknown field `colour`"),
             "{unknown_key}"
+        );
+    }
+
+    #[test]
+    fn a_poll_interval_under_the_minimum_is_refused() {
+        let with = |fast: u64, slow: u64| {
+            try_load(&format!(
+                "{BASE}poll_fast_ms = {fast}\npoll_slow_ms = {slow}\n{FAKE}"
+            ))
+        };
+
+        assert_eq!(
+            with(0, 300_000).unwrap_err().to_string(),
+            "poll_fast_ms = 0: the least is 10"
+        );
+        assert_eq!(
+            with(60_000, 9).unwrap_err().to_string(),
+            "poll_slow_ms = 9: the least is 10"
+        );
+        let least = with(10, 10).unwrap();
+        assert_eq!(
+            (least.poll_fast, least.poll_slow),
+            (Duration::from_millis(10), Duration::from_millis(10))
         );
     }
 
