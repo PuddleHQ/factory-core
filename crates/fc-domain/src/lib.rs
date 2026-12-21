@@ -33,7 +33,7 @@ mod rules;
 pub mod state;
 mod views;
 
-pub use decide::{decide, step};
+pub use decide::{Unsettled, decide, step};
 pub use event::{DecodeError, Envelope, Event, EventBody, Kind};
 pub use ids::*;
 pub use state::State;

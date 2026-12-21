@@ -11,14 +11,14 @@ use crate::payload::{
     AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
     GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
-    HostSessionOpened, HostSilence, HostSpoolAcked, JobAssignPending, JobCreated, JobFinished,
-    LanderArm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack, RepoEnrolled,
-    RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied,
-    ResultReceived, ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
-    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated,
-    TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
-    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
-    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
+    JobFinished, LanderArm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
+    RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled,
+    ResultApplied, ResultReceived, ResultRefused, RuntimeApiError, RuntimeLimitError,
+    RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet,
+    TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck,
+    TickClock, TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked,
+    UsageLimitHit, UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -172,6 +172,7 @@ macro_rules! catalogue {
 catalogue! {
     Input    "core.booted"             v 1 => CoreBooted(CoreBooted),
     Input    "tick.clock"              v 1 => TickClock(TickClock),
+    Input    "input.refused"           v 1 => InputRefused(InputRefused),
 
     Input    "repo.enrolled"           v 1 => RepoEnrolled(RepoEnrolled),
     Input    "host.enrolled"           v 1 => HostEnrolled(HostEnrolled),

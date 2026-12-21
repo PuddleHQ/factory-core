@@ -133,10 +133,10 @@ impl Sim {
 
     fn pass(&mut self, body: EventBody) -> Vec<EventBody> {
         let first_seq = self.state.last_seq + 1;
-        let decisions = step(&mut self.state, &body);
+        let decisions = step(&mut self.state, &body).expect("the pass settles");
         assert_eq!(
             decide(&self.state),
-            vec![],
+            Ok(vec![]),
             "decide reaches a fixpoint after {body:?}"
         );
         let bodies = std::iter::once(body).chain(decisions.iter().cloned());

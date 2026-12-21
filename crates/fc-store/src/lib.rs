@@ -8,9 +8,11 @@
 mod nul;
 mod schema;
 
-use fc_domain::payload::{TickClock, TickTrigger};
+use fc_domain::payload::{InputRefused, TickClock, TickTrigger};
 use fc_domain::state::STATE_VERSION;
-use fc_domain::{Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, step};
+use fc_domain::{
+    Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, Unsettled,
+};
 use tokio_postgres::{Client, GenericClient, NoTls, Row, Transaction};
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +34,10 @@ pub enum StoreError {
     NotAnInput(&'static str),
     #[error("a number does not fit between a column and the domain: {0}")]
     OutOfRange(#[from] std::num::TryFromIntError),
+    /// Only from the pass of an `input.refused`: the state settles on no
+    /// input at all, which is a defect in a rule.
+    #[error("{0}")]
+    Unsettled(#[from] Unsettled),
 }
 
 /// An event to record: everything but its sequence number and time, which
@@ -218,9 +224,13 @@ pub async fn append(
 /// Called with a pass's events inside its transaction, before the commit.
 pub type BeforeCommit = Box<dyn Fn(&[Event]) + Send + Sync>;
 
+/// One pass of the rules: `fc_domain::step`.
+pub type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
+
 pub struct Store {
     client: Client,
     before_commit: Option<BeforeCommit>,
+    step: Step,
 }
 
 impl Store {
@@ -230,7 +240,16 @@ impl Store {
         Self {
             client,
             before_commit: None,
+            step: fc_domain::step,
         }
+    }
+
+    /// Replaces the rules' pass. The tests of a pass that does not settle
+    /// use it: no input of the skeleton makes the real rules do that.
+    #[must_use]
+    pub fn with_step(mut self, step: Step) -> Self {
+        self.step = step;
+        self
     }
 
     /// Runs `hook` in every [`Store::submit`] after the events are written
@@ -329,12 +348,39 @@ impl Store {
     ///
     /// A duplicate idempotency key records nothing, not even the tick, and
     /// leaves `state` as it was.
+    ///
+    /// J124: when the tick's pass or the input's does not settle, nothing of
+    /// them is recorded. An `input.refused` takes the input's place, with
+    /// its actor and its idempotency key.
     pub async fn submit(
         &mut self,
         state: &mut State,
         now: Timestamp,
         input: NewEvent,
     ) -> Result<Appended, StoreError> {
+        match self.transact(state, now, &input).await {
+            Err(StoreError::Unsettled(unsettled)) => {
+                let refused = EventBody::InputRefused(InputRefused {
+                    input: input.body.type_name().to_owned(),
+                    reason: unsettled.to_string(),
+                });
+                let refusal = NewEvent {
+                    body: refused,
+                    ..input
+                };
+                self.transact(state, now, &refusal).await
+            }
+            done => done,
+        }
+    }
+
+    async fn transact(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+        input: &NewEvent,
+    ) -> Result<Appended, StoreError> {
+        let step = self.step;
         let tx = self.client.transaction().await?;
         tx.batch_execute("lock table events in exclusive mode")
             .await?;
@@ -345,9 +391,11 @@ impl Store {
         }
         let mut next = state.clone();
         let mut events = Vec::new();
+        // A refusal stands in for a pass that did not settle, which may be
+        // the tick's own, so no tick precedes it.
         if !matches!(
             input.body,
-            EventBody::CoreBooted(_) | EventBody::TickClock(_)
+            EventBody::CoreBooted(_) | EventBody::TickClock(_) | EventBody::InputRefused(_)
         ) {
             let tick = NewEvent::new(
                 Actor::Core,
@@ -357,9 +405,9 @@ impl Store {
                     trigger: TickTrigger::Input,
                 }),
             );
-            events.extend(pass(&tx, now, &mut next, &tick).await?);
+            events.extend(pass(&tx, now, &mut next, &tick, step).await?);
         }
-        events.extend(pass(&tx, now, &mut next, &input).await?);
+        events.extend(pass(&tx, now, &mut next, input, step).await?);
         if let Some(hook) = &self.before_commit {
             hook(&events);
         }
@@ -393,8 +441,9 @@ async fn pass(
     now: Timestamp,
     state: &mut State,
     input: &NewEvent,
+    step: Step,
 ) -> Result<Vec<Event>, StoreError> {
-    let decisions = step(state, &input.body);
+    let decisions = step(state, &input.body)?;
     match append(tx, now, input, &decisions, state).await? {
         Appended::New(events) | Appended::Duplicate(events) => Ok(events),
     }

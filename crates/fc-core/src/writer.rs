@@ -4,7 +4,7 @@
 //! publishes the new state and the events, and only then answers, so a
 //! caller that awaited its input reads a state that includes it.
 
-use fc_domain::payload::CoreBooted;
+use fc_domain::payload::{CoreBooted, InputRefused};
 use fc_domain::{Actor, Event, EventBody, State, Timestamp, knobs};
 use fc_store::{Appended, NewEvent, Store, StoreError};
 use std::sync::Arc;
@@ -165,10 +165,16 @@ async fn run(
     state_tx: watch::Sender<Arc<State>>,
     events: broadcast::Sender<Arc<[Event]>>,
 ) {
+    // A refused tick leaves the due time that asked for it standing. The next
+    // tick waits TICK_S, or the writer would record refusals without a pause.
+    let mut not_before = now();
     loop {
         // J87: the earliest due time in the state, TICK_S as the backstop.
         let backstop = now() + knobs::TICK;
-        let due = state.next_due().map_or(backstop, |due| due.min(backstop));
+        let due = state
+            .next_due()
+            .map_or(backstop, |due| due.min(backstop))
+            .max(not_before);
         let wait = Duration::from_millis(u64::try_from((due - now()).0).unwrap_or(0));
         let request = tokio::select! {
             request = inbox.recv() => match request {
@@ -177,6 +183,9 @@ async fn run(
             },
             () = tokio::time::sleep(wait) => {
                 let recorded = store.tick(&mut state, now()).await.unwrap_or_else(|e| fatal(&e));
+                if refusal(&recorded).is_some() {
+                    not_before = now() + knobs::TICK;
+                }
                 publish(&state, recorded, &state_tx, &events);
                 continue;
             }
@@ -202,7 +211,7 @@ async fn run(
                     publish(&state, recorded.clone(), &state_tx, &events);
                 }
                 // A caller that hung up no longer wants the answer.
-                reply.send(answer).ok();
+                reply.send(answer.and_then(admitted)).ok();
             }
             Request::LastKeyNumber { prefix, reply } => {
                 let n = store
@@ -235,6 +244,27 @@ async fn command(
         .submit(state, now(), input)
         .await
         .unwrap_or_else(|e| fatal(&e)))
+}
+
+/// A command the store recorded as refused is answered as refused, on its
+/// first call and on every retry of its key (J124).
+fn admitted(appended: Appended) -> Result<Appended, WriteError> {
+    match refusal(appended.events()) {
+        Some(refused) => Err(WriteError::Refused(refused.reason.clone())),
+        None => Ok(appended),
+    }
+}
+
+/// The `input.refused` among the events of one input, if the store recorded
+/// one in the input's place (J124).
+fn refusal(events: &[Event]) -> Option<&InputRefused> {
+    events.iter().find_map(|event| {
+        if let EventBody::InputRefused(refused) = &event.body {
+            Some(refused)
+        } else {
+            None
+        }
+    })
 }
 
 fn publish(

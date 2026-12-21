@@ -37,7 +37,7 @@ fn a_running_task_with_no_attempt_decides_nothing() {
         ),
     );
 
-    assert_eq!(decide(&state), vec![]);
+    assert_eq!(decide(&state), Ok(vec![]));
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn an_active_job_with_no_attempt_gets_its_first_attempt() {
 
     assert_eq!(
         decide(&state),
-        redispatch(at(50, 1), 1, queued(None), AttemptReason::First)
+        Ok(redispatch(at(50, 1), 1, queued(None), AttemptReason::First))
     );
 }
 
@@ -72,7 +72,7 @@ fn an_attempt_on_a_host_the_state_does_not_hold_is_left_alone() {
     );
     fold(&mut state, minted(at(50, 1)));
 
-    assert_eq!(decide(&state), vec![]);
+    assert_eq!(decide(&state), Ok(vec![]));
 }
 
 #[test]
@@ -101,11 +101,11 @@ fn a_death_of_a_task_that_is_no_longer_running_only_ends_the_attempt() {
 
     assert_eq!(
         decide(&state),
-        vec![
+        Ok(vec![
             classified(at, Cause::Network, AttestedBy::Daemon, false),
             released(at, ReleaseCause::Dead),
             revoke_ordered(at),
-        ]
+        ])
     );
 }
 
@@ -119,5 +119,5 @@ fn a_green_landing_of_a_repo_that_is_not_enrolled_is_not_armed() {
     record.pr.repo = "acme/elsewhere".into();
     record.state = LandingState::Green;
 
-    assert_eq!(decide(&state), vec![]);
+    assert_eq!(decide(&state), Ok(vec![]));
 }

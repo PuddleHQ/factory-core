@@ -232,6 +232,11 @@ fn detours() -> Vec<Sim> {
     let (mut undelivered, first) = Sim::running();
     undelivered.input(register_finished("h1-boot", first));
     undelivered.input(spool_acked(9));
+    // An input the core refused (J124).
+    undelivered.input(EventBody::InputRefused(InputRefused {
+        input: "LimitError".into(),
+        reason: "no attempt".into(),
+    }));
 
     vec![rejected, limited, stuck, overtaken, undelivered]
 }

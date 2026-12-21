@@ -13,7 +13,9 @@ use fc_domain::model::{CoreConfig, SampleSource, UsageWindow};
 use fc_domain::payload::{
     CoreBooted, HostCmdAcked, RepoEnrolled, TickClock, TickTrigger, UsageSampled,
 };
-use fc_domain::{Actor, Bp, Event, EventBody, HostId, PoolId, RepoName, Timestamp};
+use fc_domain::{
+    Actor, Bp, Event, EventBody, HostId, PoolId, RepoName, State, Timestamp, Unsettled,
+};
 use fc_store::{Appended, NewEvent};
 use fc_testkit::TestDb;
 use std::process::Output;
@@ -21,7 +23,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast::error::RecvError;
 
 async fn start(db: &TestDb) -> Writer {
-    let store = db.store().await;
+    start_with(db, fc_domain::step).await
+}
+
+async fn start_with(db: &TestDb, step: fc_store::Step) -> Writer {
+    let store = db.store().await.with_step(step);
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
         core_version: "0.1.0".into(),
@@ -251,6 +257,107 @@ async fn the_periodic_tick_comes_at_the_earliest_due_time() {
         (Duration::from_secs(2)..=Duration::from_millis(3_010)).contains(&waited),
         "{waited:?}"
     );
+}
+
+fn refusing_periodic_ticks(
+    state: &mut State,
+    input: &EventBody,
+) -> Result<Vec<EventBody>, Unsettled> {
+    let refused = matches!(
+        input,
+        EventBody::TickClock(TickClock {
+            trigger: TickTrigger::Periodic,
+            ..
+        }) | EventBody::RepoEnrolled(_)
+    );
+    if refused {
+        return Err(Unsettled {
+            firing: "host.lost",
+        });
+    }
+    fc_domain::step(state, input)
+}
+
+fn types(events: &[Event]) -> Vec<&'static str> {
+    events.iter().map(|e| e.body.type_name()).collect()
+}
+
+fn refusals(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e.body, EventBody::InputRefused(_)))
+        .count()
+}
+
+/// J124: the due time that asked for the refused tick still stands, and the
+/// writer does not answer it with tick after tick.
+#[tokio::test]
+async fn a_refused_tick_is_not_tried_again_before_tick_s() {
+    let db = fc_testkit::test_db().await;
+    let writer = start_with(&db, refusing_periodic_ticks).await;
+    let mut events = writer.events();
+    writer
+        .submit(NewEvent::new(
+            Actor::Core,
+            EventBody::UsageSampled(UsageSampled {
+                host_id: HostId("h1".into()),
+                pool: PoolId("sub".into()),
+                source: SampleSource::Probe,
+                five_h: UsageWindow {
+                    used: Bp(100),
+                    resets_at: Some(Timestamp(now().0 + 200)),
+                },
+                seven_d: UsageWindow {
+                    used: Bp(100),
+                    resets_at: None,
+                },
+                sampled_at: now(),
+            }),
+        ))
+        .await
+        .unwrap();
+    while refusals(&events.recv().await.unwrap()) == 0 {}
+
+    // Long enough for hundreds of ticks if each refusal asked for the next.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let recorded = db.store().await.load_events().await.unwrap();
+    assert_eq!(refusals(&recorded), 1, "{:?}", types(&recorded));
+    assert_eq!(writer.state().tick_no, 1);
+}
+
+#[tokio::test]
+async fn a_command_whose_pass_does_not_settle_is_answered_as_refused_on_every_try() {
+    let db = fc_testkit::test_db().await;
+    let writer = start_with(&db, refusing_periodic_ticks).await;
+    let mut events = writer.events();
+    let reason = "the pass did not settle in 10000 decisions: host.lost keeps firing";
+
+    let first = writer
+        .command(
+            "op/k1".into(),
+            Actor::User,
+            Box::new(|_| Ok(enrol("acme/widgets", "main"))),
+        )
+        .await;
+    let published = events.try_recv().unwrap();
+    let again = writer
+        .command(
+            "op/k1".into(),
+            Actor::User,
+            Box::new(|_| panic!("a recorded key is not built again")),
+        )
+        .await;
+
+    for answer in [first, again] {
+        assert!(
+            matches!(&answer, Err(WriteError::Refused(why)) if why == reason),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(types(&published), ["input.refused", "alert.raised"]);
+    let state = writer.state();
+    assert_eq!((state.repos.len(), state.alerts.len()), (0, 1));
 }
 
 #[tokio::test]

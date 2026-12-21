@@ -24,6 +24,23 @@ pub(crate) fn raise(state: &State) -> Batch {
     ended.into_iter().chain(new).collect()
 }
 
+/// J124: a refused input is recorded and raises one alert. A refusal with
+/// the same input and reason as one already alerted raises nothing more.
+pub(crate) fn refused_input(state: &State) -> Batch {
+    state
+        .refused_input
+        .as_ref()
+        .map(|refused| Alert {
+            kind: AlertKind::InputRefused,
+            subject: Subject::Core,
+            detail: format!("{}: {}", refused.input, refused.reason),
+        })
+        .filter(|alert| !state.alerts.contains(alert))
+        .map(EventBody::AlertRaised)
+        .into_iter()
+        .collect()
+}
+
 fn wanted(state: &State) -> Vec<Alert> {
     let mut out = Vec::new();
 

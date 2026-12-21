@@ -415,6 +415,17 @@ pub struct BriefUpdated {
     pub ts_host: Timestamp,
 }
 
+/// An input the core did not apply (J124): a daemon message it could not
+/// read, or an input whose pass did not settle. It is recorded in the
+/// input's place and under its idempotency key, so a second delivery of the
+/// input is a duplicate and not a second try.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputRefused {
+    /// The event type of the input, or the name of the daemon message.
+    pub input: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BriefUpdateRefused {
     #[serde(flatten)]

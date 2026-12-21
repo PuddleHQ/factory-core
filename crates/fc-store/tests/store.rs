@@ -346,7 +346,7 @@ async fn an_append_that_is_not_committed_leaves_no_trace() {
     let mut sql = raw(&db).await;
     let input = repo_add("acme/other");
     let mut next = state.clone();
-    let decisions = step(&mut next, &input.body);
+    let decisions = step(&mut next, &input.body).unwrap();
 
     let tx = sql.transaction().await.unwrap();
     let appended = append(&tx, T0, &input, &decisions, &next).await.unwrap();
@@ -468,4 +468,135 @@ async fn the_before_commit_hook_sees_the_events_of_the_pass() {
         .unwrap();
 
     assert_eq!(*seen.lock().unwrap(), ["tick.clock", "repo.enrolled"]);
+}
+
+fn refusing_repos(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    if matches!(input, EventBody::RepoEnrolled(_)) {
+        return Err(Unsettled {
+            firing: "alert.raised",
+        });
+    }
+    step(state, input)
+}
+
+fn refusing_ticks(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    if matches!(input, EventBody::TickClock(_)) {
+        return Err(Unsettled {
+            firing: "host.lost",
+        });
+    }
+    step(state, input)
+}
+
+fn settling_nothing(_: &mut State, _: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    Err(Unsettled {
+        firing: "alert.raised",
+    })
+}
+
+const UNSETTLED: &str = "the pass did not settle in 10000 decisions: alert.raised keeps firing";
+
+fn refused(input: &str, reason: &str) -> InputRefused {
+    InputRefused {
+        input: input.into(),
+        reason: reason.into(),
+    }
+}
+
+/// J124: the input is not applied and nothing of its pass is kept, the tick
+/// before it included. The refusal has the input's actor and key.
+#[tokio::test]
+async fn an_input_whose_pass_does_not_settle_is_recorded_as_refused_under_its_key() {
+    let db = test_db().await;
+    let (store, mut state) = started(&db).await;
+    let mut store = store.with_step(refusing_repos);
+    let before = state.clone();
+
+    let appended = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
+        .await
+        .unwrap();
+
+    let refusal = refused("repo.enrolled", UNSETTLED);
+    let alert = Alert {
+        kind: AlertKind::InputRefused,
+        subject: Subject::Core,
+        detail: format!("repo.enrolled: {UNSETTLED}"),
+    };
+    let recorded = vec![
+        Event {
+            seq: 4,
+            recorded_at: T0,
+            actor: Actor::Driver,
+            idem_key: Some("cmd-2".into()),
+            body: EventBody::InputRefused(refusal.clone()),
+        },
+        Event {
+            seq: 5,
+            recorded_at: T0,
+            actor: Actor::Core,
+            idem_key: None,
+            body: EventBody::AlertRaised(alert.clone()),
+        },
+    ];
+    assert_eq!(appended, Appended::New(recorded.clone()));
+    assert_eq!(
+        state,
+        State {
+            last_seq: 5,
+            refused_input: Some(refusal),
+            alerts: vec![alert],
+            ..before
+        }
+    );
+    assert_eq!(store.load_events().await.unwrap()[3..], recorded);
+    assert_eq!(store.load_state().await.unwrap(), state);
+
+    let again = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
+        .await
+        .unwrap();
+    assert_eq!(again, Appended::Duplicate(recorded));
+}
+
+#[tokio::test]
+async fn a_tick_whose_pass_does_not_settle_refuses_the_input_it_precedes() {
+    let db = test_db().await;
+    let (store, mut state) = started(&db).await;
+    let mut store = store.with_step(refusing_ticks);
+    let reason = "the pass did not settle in 10000 decisions: host.lost keeps firing";
+
+    let appended = store
+        .submit(&mut state, T0, repo_add("acme/other"))
+        .await
+        .unwrap();
+    let ticked = store.tick(&mut state, T0).await.unwrap();
+
+    assert_eq!(
+        appended.events()[0].body,
+        EventBody::InputRefused(refused("repo.enrolled", reason))
+    );
+    assert_eq!(
+        ticked[0].body,
+        EventBody::InputRefused(refused("tick.clock", reason))
+    );
+    assert_eq!((state.tick_no, state.repos.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_state_that_settles_on_no_input_fails_the_submit_and_records_nothing() {
+    let db = test_db().await;
+    let (store, mut state) = started(&db).await;
+    let mut store = store.with_step(settling_nothing);
+    let before = state.clone();
+
+    let error = store
+        .submit(&mut state, T0, repo_add("acme/other"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StoreError::Unsettled(_)), "{error:?}");
+    assert_eq!(error.to_string(), UNSETTLED);
+    assert_eq!(state, before);
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
 }

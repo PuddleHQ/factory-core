@@ -27,7 +27,7 @@ fn decide_returns_the_pass_for_a_folded_input_and_leaves_the_state_alone() {
     state.apply(&recorded(seq + 2, add_task(1, Priority::P2)));
     let before = state.clone();
 
-    let decisions = decide(&state);
+    let decisions = decide(&state).unwrap();
 
     assert_eq!(
         decisions,

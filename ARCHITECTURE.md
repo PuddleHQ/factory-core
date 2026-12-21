@@ -45,9 +45,12 @@ decision, compare with the recorded ones byte for byte.
 - `State` is the fold of every event, one `apply(&mut self, &Event)`, total over every variant.
   It holds tasks, jobs, attempts, reservations, hosts, pools, briefs, repos,
   landing records, outbox entries and `now` (the latest `tick.clock`).
-- `decide(&State) -> Vec<EventBody>` returns the decisions for the state as it
-  stands; it is called after every input and must reach a fixpoint (calling it
-  again on the state with its own output applied returns nothing).
+- `decide(&State) -> Result<Vec<EventBody>, Unsettled>` returns the decisions
+  for the state as it stands; it is called after every input and must reach a
+  fixpoint (calling it again on the state with its own output applied returns
+  nothing). No input makes it panic. A pass of more than 10,000 decisions ends
+  as `Unsettled`: the store records nothing of it and records `input.refused`
+  in the input's place (J124).
 - Ids are allocated from state (`J-<n>` from the next event seq, F5-J1), never
   random. Time is `state.now`. Jitter derives from the task id (G12).
 - Types make illegal states unrepresentable: task state, attempt state, host

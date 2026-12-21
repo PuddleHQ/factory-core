@@ -65,6 +65,7 @@ impl State {
                 self.tick_no = e.tick_no;
                 self.now = self.now.max(e.now);
             }
+            EventBody::InputRefused(e) => self.refused_input = Some(e.clone()),
 
             EventBody::RepoEnrolled(e) => {
                 self.repos.entry(e.repo.clone()).or_insert_with(|| Repo {

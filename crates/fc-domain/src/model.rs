@@ -631,6 +631,7 @@ pub enum AlertKind {
     CleanupKept,
     GithubStale,
     StartDeadline,
+    InputRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -641,6 +642,7 @@ pub enum Subject {
     Pool { pool: PoolId },
     Pr { pr: PrRef },
     Repo { repo: RepoName },
+    Core,
 }
 
 impl AlertKind {
@@ -658,9 +660,11 @@ impl AlertKind {
             | Self::IntegrationRed
             | Self::CleanupKept
             | Self::GithubStale => true,
-            Self::InfraRequeues | Self::HostRejected | Self::RelaunchCap | Self::StartDeadline => {
-                false
-            }
+            Self::InfraRequeues
+            | Self::HostRejected
+            | Self::RelaunchCap
+            | Self::StartDeadline
+            | Self::InputRefused => false,
         }
     }
 }

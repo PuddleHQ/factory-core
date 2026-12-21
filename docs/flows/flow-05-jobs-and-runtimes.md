@@ -1006,7 +1006,7 @@ as the last update (§6).
                 "properties": {"name": {"type": "string"}, "head_sha": {"type": "string"}}},
     "pr":      {"type": ["object", "null"],
                 "properties": {"title": {"type": "string"}, "body_md": {"type": "string"}}},
-    "follow_ups": {"type": "array", "items": {
+    "follow_ups": {"type": "array", "maxItems": 20, "items": {
        "required": ["name", "text", "footprint", "required_tags"],
        "properties": {
          "name": {"type": "string"}, "text": {"type": "string"},
@@ -1040,7 +1040,7 @@ typed field):
 | `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)). The typed `outcome: checkpoint` is the only checkpoint signal; there is no text marker | verified + confirmed (D-180); the typed field **judgment** (F5-J21) |
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
 | `finish-needs-decision` | follow-up carrying the context with `needs` on the decision; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
-| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone | confirmed (round 4) for the source; inheritance J10 |
+| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone. At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; the cap **judgment** (J123) |
 | fixer | additionally: the attested head must differ from the head the round started on, and equal `branch.head_sha` (T-2072); the core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
 
 The PR title and body are display text only; no rule reads them (confirmed, Q2).
@@ -1377,6 +1377,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 |---|---|---|---|---|
 | `core.booted` | input | core | `core_version`, `boot_id` | starts a core-up interval (§1.4) |
 | `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
+| `input.refused` | input | the refused input's producer | `input` (its event type or daemon message name), `reason` | recorded in the input's place, under its idempotency key, when a pass does not settle or a daemon message cannot be read; raises one `input-refused` alert (J124) |
 | `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
 | `host.revoked` | input | user | `host_id` | host `revoked` |
 | `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `finished[]`, `spool[]` | host `online`; a `finished` attempt waits for its spooled `Result` or `Death` (§3.5, J106) |

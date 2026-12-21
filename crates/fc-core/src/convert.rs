@@ -550,7 +550,8 @@ fn worker_result_schema() -> String {
             "pr": {"type": "object",
                 "description": "The text of the pull request the factory opens from the branch.",
                 "properties": {"title": text(), "body_md": text()}},
-            "follow_ups": list(follow_up),
+            "follow_ups": {"type": "array", "items": follow_up, "maxItems": knobs::MAX_FOLLOW_UPS,
+                "description": "Work this task leaves for a new task. A result with more entries is refused."},
             "hold": {"type": "object", "required": ["reason"], "properties": {
                 "reason": {"enum": ["not-reproducible", "duplicate"]},
                 "check": object(&["kind", "name"],

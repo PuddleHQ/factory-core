@@ -83,7 +83,7 @@ async fn append_answers_a_recorded_key_with_its_first_result() {
     tokio::spawn(connection);
     let retried = repo_add("acme/widgets").with_key("cmd-1");
     let mut next = state.clone();
-    let decisions = step(&mut next, &retried.body);
+    let decisions = step(&mut next, &retried.body).unwrap();
 
     let tx = sql.transaction().await.unwrap();
     let appended = append(&tx, T0, &retried, &decisions, &next).await.unwrap();

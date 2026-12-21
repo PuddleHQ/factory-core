@@ -4,7 +4,7 @@
 
 use crate::brief::BriefFinal;
 use crate::ids::{DecisionId, Tags, TaskId};
-use crate::knobs::WORKER_SCHEMA;
+use crate::knobs::{MAX_FOLLOW_UPS, WORKER_SCHEMA};
 use crate::model::{Footprint, HoldCheck, JobKind, WorkerOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +99,12 @@ pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
         ));
     }
     let JobKind::Worker = raw.kind;
+    let follow_ups = raw.payload.follow_ups.len();
+    if follow_ups > MAX_FOLLOW_UPS {
+        return Err(format!(
+            "follow_ups has {follow_ups} entries, at most {MAX_FOLLOW_UPS}"
+        ));
+    }
     let outcome = match raw.payload.outcome {
         WorkerOutcome::Finish => Outcome::Finish {
             branch: raw.payload.branch,

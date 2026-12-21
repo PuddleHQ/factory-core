@@ -66,3 +66,7 @@ pub const WORKER_LIMITS: Limits = Limits {
 
 /// The result schema id and version of a worker job (flow 5 §5).
 pub const WORKER_SCHEMA: &str = "worker/1";
+
+/// The most `follow_ups` one result may carry. Each entry becomes a task row
+/// in the same pass, so the list is bounded where it is parsed (J123).
+pub const MAX_FOLLOW_UPS: usize = 20;

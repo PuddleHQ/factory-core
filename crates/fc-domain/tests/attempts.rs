@@ -462,6 +462,58 @@ fn each_follow_up_of_a_result_becomes_a_row_with_the_parents_priority() {
     assert_eq!(sim.task_state(2), TaskState::Running);
 }
 
+fn follow_ups(n: usize) -> serde_json::Value {
+    let entry = json!({
+        "name": "x",
+        "text": "",
+        "footprint": {"files": [], "area": "a"},
+        "required_tags": []
+    });
+    worker_payload(&json!({"outcome": "finish", "follow_ups": vec![entry; n]}))
+}
+
+fn created(decisions: &[EventBody]) -> usize {
+    decisions
+        .iter()
+        .filter(|d| matches!(d, EventBody::TaskCreated(_)))
+        .count()
+}
+
+#[test]
+fn a_result_with_more_follow_ups_than_the_cap_is_refused_and_creates_no_row() {
+    let (mut sim, at) = Sim::running();
+
+    let decisions = sim.input(result(at, follow_ups(10_000), None));
+
+    assert_eq!(
+        decisions[0],
+        EventBody::ResultRefused(ResultRefused {
+            at,
+            refusal: ResultRefusal::Schema,
+            reason: "follow_ups has 10000 entries, at most 20".into(),
+        })
+    );
+    assert_eq!(
+        decisions[1],
+        classified(at, Cause::InvalidResult, AttestedBy::Core, true)
+    );
+    assert_eq!(created(&decisions), 0);
+}
+
+#[test]
+fn a_result_with_exactly_the_cap_of_follow_ups_is_applied() {
+    let (mut sim, at) = Sim::running();
+
+    let at_the_cap = sim.input(result(at, follow_ups(knobs::MAX_FOLLOW_UPS), None));
+
+    assert_eq!(knobs::MAX_FOLLOW_UPS, 20);
+    assert_eq!(created(&at_the_cap), 20);
+
+    let (mut sim, at) = Sim::running();
+    let one_over = sim.input(result(at, follow_ups(21), None));
+    assert_eq!(created(&one_over), 0);
+}
+
 #[test]
 fn a_result_for_an_attempt_that_is_not_current_is_recorded_and_never_applied() {
     let (mut sim, at) = Sim::running();

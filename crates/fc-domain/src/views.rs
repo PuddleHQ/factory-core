@@ -5,7 +5,7 @@ use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{FinishedAttempt, HostState, KillReason, LandingState, TaskState};
-use crate::payload::HostSpoolAcked;
+use crate::payload::{HostSpoolAcked, TaskCreated};
 use crate::rules::dispatch::token_permissions;
 use crate::state::{AttemptState, Refused, State};
 
@@ -214,6 +214,23 @@ impl State {
         due.into_iter().filter(|t| *t > self.now).min()
     }
 
+    fn admit_task(&self, e: &TaskCreated) -> Result<(), Refused> {
+        let refuse = |why: String| Err(Refused(why));
+        if e.task_id != self.next_task_id() {
+            return refuse(format!("{} is not the next task id", e.task_id));
+        }
+        if !self.repos.contains_key(&e.repo) {
+            return refuse(format!("{} is not an enrolled repo", e.repo));
+        }
+        if let Some(goal) = &e.goal {
+            return refuse(format!("{goal} is not an open goal"));
+        }
+        match e.deps.iter().find(|dep| !self.tasks.contains_key(dep)) {
+            Some(dep) => refuse(format!("dep {dep} is not a task")),
+            None => Ok(()),
+        }
+    }
+
     /// Flow 1's creation checks for an operator command (J86). The writer
     /// calls it before it records the command; a refused command is answered
     /// with the refusal and records nothing.
@@ -229,27 +246,14 @@ impl State {
             EventBody::HostEnrolled(e) if self.hosts.contains_key(&e.host_id) => {
                 refuse(format!("host {} is already enrolled", e.host_id))
             }
-            EventBody::TaskCreated(e) => {
-                if e.task_id != self.next_task_id() {
-                    return refuse(format!("{} is not the next task id", e.task_id));
-                }
-                if !self.repos.contains_key(&e.repo) {
-                    return refuse(format!("{} is not an enrolled repo", e.repo));
-                }
-                if let Some(goal) = &e.goal {
-                    return refuse(format!("{goal} is not an open goal"));
-                }
-                match e.deps.iter().find(|dep| !self.tasks.contains_key(dep)) {
-                    Some(dep) => refuse(format!("dep {dep} is not a task")),
-                    None => Ok(()),
-                }
-            }
+            EventBody::TaskCreated(e) => self.admit_task(e),
             EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
+            | EventBody::InputRefused(_)
             | EventBody::RepoEnrolled(_)
             | EventBody::HostEnrolled(_)
             | EventBody::TaskUnstickCancelled(_)

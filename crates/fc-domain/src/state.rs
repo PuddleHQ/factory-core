@@ -15,7 +15,7 @@ use crate::model::{
     RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskSource, TaskState, Tier,
     Totals, UsageWindow,
 };
-use crate::payload::PrObserved;
+use crate::payload::{InputRefused, PrObserved};
 use crate::result::WorkerResult;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 6;
+pub const STATE_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -48,6 +48,8 @@ pub struct State {
     /// Answers from a host for an attempt it does not hold, each waiting for
     /// its `Kill` (refusal 2).
     pub strays: Vec<Stray>,
+    /// The last `input.refused`. Its alert is raised once (J124).
+    pub refused_input: Option<InputRefused>,
     /// Refused `brief_update` calls waiting for `brief.update_refused`.
     pub brief_refusals: Vec<BriefRefusal>,
     /// The measured peaks of each task class, what admission sizes the

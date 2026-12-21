@@ -1279,6 +1279,10 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
         )
     );
     assert_eq!(
+        schema["properties"]["payload"]["properties"]["follow_ups"]["maxItems"],
+        json!(20)
+    );
+    assert_eq!(
         sent,
         pb::Assign {
             job_id: "J-5".into(),

@@ -49,6 +49,7 @@ pub(crate) const RULES: &[Rule] = &[
     dispatch::unstick,
     dispatch::launch,
     alerts::raise,
+    alerts::refused_input,
 ];
 
 fn at(job: &Job, attempt: &Attempt) -> AttemptRef {
