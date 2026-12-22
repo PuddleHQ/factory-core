@@ -45,11 +45,11 @@ defaults that come up with the flow review:
 | 2 | F2-J1 to F2-J19 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
 | 4 | F4-J1 to F4-J21 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
 | 5 | F5-J1 to F5-J29 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
-| 6 | F6-J1 to F6-J16 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
+| 6 | F6-J1 to F6-J17 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
 | 8 | F8-J1 to F8-J14 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
 | 11 | F11-J1 to F11-J29 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
-The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). F6-J14 to F6-J16
+The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). F6-J14 to F6-J17
 and those of flows 2, 4, 8 and 11 are new and unreviewed.
 
 | # | Item | Where | Status | Resolution | Evidence |

@@ -14,7 +14,7 @@ pub use fake::{CiScript, FakePr, FakeRepo, FakeRuleset, FileFake, World};
 pub use http::{HttpGitHub, install_crypto_provider};
 
 use fc_domain::model::RevokeOutcome;
-use fc_domain::payload::{BranchRunObserved, PrObserved};
+use fc_domain::payload::{BranchRunObserved, PrObserved, PrUnreadable};
 use fc_domain::{PrRef, RepoName, Span, Timestamp};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -102,10 +102,12 @@ pub struct NewPr {
 /// One poll of one repo: every open factory PR and every PR the caller still
 /// tracks, the newest completed run per workflow on the integration branch's
 /// head, and the rate budget left. `observed_at` is left at zero: the poller
-/// stamps the time it records.
+/// stamps the time it records. A tracked PR is in `prs` or in `unreadable`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoSnapshot {
     pub prs: Vec<PrObserved>,
+    /// The tracked PRs GitHub could not read while it read the rest (F6-J17).
+    pub unreadable: Vec<PrUnreadable>,
     pub branch_runs: Vec<BranchRunObserved>,
     pub rate_remaining: u32,
 }
@@ -173,7 +175,8 @@ pub trait GitHub: Send + Sync + 'static {
 
     /// One query per repo (F6-J8): every open PR whose head starts with
     /// `task/`, each PR in `tracked` whatever its state, and the integration
-    /// branch's head runs.
+    /// branch's head runs. A tracked PR that cannot be read is reported in
+    /// the snapshot; an error is a failure of the whole poll.
     fn observe(
         &self,
         repo: &RepoName,

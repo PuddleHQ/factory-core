@@ -345,6 +345,14 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   the reader also reads the paths each PR changes, the jobs that a goal's static
   check names, and the release run of a `releasing` milestone
   ([flow 11 §8.2](flow-11-generators-goals.md#82-the-release-run)).
+- **One PR that cannot be read** (**judgment**, F6-J17). GitHub answers a query
+  in which one tracked PR does not resolve (it was deleted, or the token cannot
+  see it) with the data of the other PRs and an error whose `path` names that
+  PR's alias. The reader keeps the others and records `gh.pr_unreadable` for
+  that PR, on change like an observation. The landing record keeps its last
+  observation, and the alert `pr-unreadable` names the PR until an observation
+  of it is recorded again. An error with no path, or with a path that names no
+  tracked PR, fails the whole poll.
 - **Cadence** (**judgment**, F6-J8): every 60 s per repo while any of its PRs is
   `open`, `green`, `armed` or `queued`, or a fix row waits on an integration-branch run
   (§7); every 5 min otherwise. 60 s is the experiment's TTL (verified). There
@@ -492,6 +500,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (the head or the queue commit), `head_sha`, `state`, `judgment_id` (F6-J15) [MWE] |
 | `gh.pr_observed` | input | GitHub via core | the observation of §1. The built version has no `changed_files[]`; adding it is MWE work |
+| `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (GitHub's message): a tracked PR that one poll could not read (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
 | `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
@@ -503,7 +512,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]` |
 | `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]` |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `cleanup-kept`, `github-stale`, and `review-mismatch` [MWE]), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-unreadable`, `cleanup-kept`, `github-stale`, and `review-mismatch` [MWE]), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -586,6 +595,9 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 - **F6-J16** — for a PR with a landing record, `green` and P8 need the core's own review
   verdict on that head. The check `review` stays unpinned in the MWE, with the risk of §3.2
   (accepted by the user 2026-12-22) and the alert `review-mismatch`.
+- **F6-J17** — a tracked PR that one poll cannot read is recorded as
+  `gh.pr_unreadable` and raises `pr-unreadable` for that PR alone; the rest of
+  the poll is recorded as usual.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

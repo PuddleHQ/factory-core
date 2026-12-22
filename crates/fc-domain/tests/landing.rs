@@ -506,6 +506,68 @@ fn a_rate_limited_reader_is_an_alert() {
     );
 }
 
+fn unreadable(reason: &str) -> EventBody {
+    EventBody::GhPrUnreadable(PrUnreadable {
+        repo: REPO.into(),
+        pr: 7,
+        reason: reason.into(),
+    })
+}
+
+/// F6-J17: the alert names the PR and its reason, is raised once, and the
+/// last observation that did read stands meanwhile.
+#[test]
+fn a_pr_that_a_poll_cannot_read_is_an_alert_until_it_reads_again() {
+    let gone = "Could not resolve to a PullRequest with the number of 7.";
+    let (mut sim, _) = linked();
+    sim.input(observed(observation(HEAD, None)));
+
+    let on_failure = sim.input(unreadable(gone));
+    let again = sim.input(unreadable(gone));
+    let standing = landing_state(&sim);
+    let another_reason = sim.input(unreadable("Resource not accessible"));
+    let on_read = sim.input(observed(observation(HEAD, None)));
+
+    assert_eq!(on_failure, vec![pr_alert(AlertKind::PrUnreadable, gone)]);
+    assert_eq!(again, vec![]);
+    assert_eq!(standing, LandingState::Open);
+    assert_eq!(
+        another_reason,
+        vec![
+            EventBody::AlertCleared(Alert {
+                kind: AlertKind::PrUnreadable,
+                subject: Subject::Pr { pr: pr(7) },
+                detail: gone.into(),
+            }),
+            pr_alert(AlertKind::PrUnreadable, "Resource not accessible"),
+        ]
+    );
+    assert_eq!(
+        on_read,
+        vec![EventBody::AlertCleared(Alert {
+            kind: AlertKind::PrUnreadable,
+            subject: Subject::Pr { pr: pr(7) },
+            detail: "Resource not accessible".into(),
+        })]
+    );
+    assert_eq!(sim.state.alerts, vec![]);
+}
+
+/// A PR the core does not track has no record to hold the failure.
+#[test]
+fn an_unreadable_pr_with_no_landing_record_is_ignored() {
+    let (mut sim, _) = linked();
+
+    let decisions = sim.input(EventBody::GhPrUnreadable(PrUnreadable {
+        repo: REPO.into(),
+        pr: 8,
+        reason: "gone".into(),
+    }));
+
+    assert_eq!(decisions, vec![]);
+    assert_eq!(sim.state.alerts, vec![]);
+}
+
 /// J125, the P1 fence: GitHub keeps auto-merge on when a writer pushes, and
 /// would merge the new head once it is green.
 #[test]

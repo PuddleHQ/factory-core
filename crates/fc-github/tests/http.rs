@@ -408,6 +408,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         snapshot,
         RepoSnapshot {
             prs: vec![open(7), merged],
+            unreadable: vec![],
             branch_runs: vec![fc_domain::payload::BranchRunObserved {
                 repo: repo(),
                 branch: "master".into(),
@@ -1217,6 +1218,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     observed_at: Timestamp(0),
                 },
             ],
+            unreadable: vec![],
             branch_runs: vec![fc_domain::payload::BranchRunObserved {
                 repo: repo(),
                 branch: "master".into(),
@@ -1257,6 +1259,7 @@ async fn a_poll_of_a_repo_with_no_branch_or_no_answer() {
         gh.observe(&repo(), "master", &[3]).await.unwrap(),
         RepoSnapshot {
             prs: vec![],
+            unreadable: vec![unreadable(3, "the answer has no such pull request")],
             branch_runs: vec![],
             rate_remaining: u32::MAX,
         }
@@ -1334,4 +1337,140 @@ async fn the_app_mode_makes_no_call_and_knows_no_token() {
         unsupported
     );
     assert_eq!(gh.token(&key.fingerprint()), None);
+}
+
+/// A closed tracked PR as GraphQL returns it, and what a poll reads from it.
+fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved) {
+    let head = format!("h{number}");
+    let node = json!({"number": number, "headRefName": "task/T-1", "headRefOid": head,
+        "baseRefName": "master", "state": "CLOSED", "commits": {"nodes": []}});
+    let observed = fc_domain::payload::PrObserved {
+        repo: repo(),
+        pr: number,
+        head_sha: head,
+        base: "master".into(),
+        state: PrState::Closed,
+        draft: false,
+        mergeable: Mergeable::Unknown,
+        checks: vec![],
+        auto_merge: false,
+        queue_entry: None,
+        merge_commit_sha: None,
+        observed_at: Timestamp(0),
+    };
+    (node, observed)
+}
+
+fn unreadable(pr: u64, reason: &str) -> fc_domain::payload::PrUnreadable {
+    fc_domain::payload::PrUnreadable {
+        repo: repo(),
+        pr,
+        reason: reason.into(),
+    }
+}
+
+/// GitHub's answer for a PR it cannot resolve, as read from the real API.
+fn not_found(number: u64) -> serde_json::Value {
+    json!({"type": "NOT_FOUND", "path": ["repository", format!("t{number}")],
+        "locations": [{"line": 1, "column": 101}],
+        "message": format!("Could not resolve to a PullRequest with the number of {number}.")})
+}
+
+/// One such PR once failed the whole poll, so no PR of the repo was
+/// observed and none landed.
+#[tokio::test]
+async fn a_pr_that_cannot_be_read_is_reported_alone_and_the_others_are_read() {
+    let (seven, observed) = closed_pr(7);
+    let (five, _) = closed_pr(5);
+    let graphql = json!({
+        "data": {"repository": {
+            "open": {"nodes": []}, "t7": seven, "t9": null, "t5": five, "t6": null, "ref": null}},
+        "errors": [
+            not_found(9),
+            {"path": ["repository", "t5", "commits"], "message": "Something went wrong"},
+            {"path": ["repository", "t5", "mergeable"], "message": "and again"},
+            {"path": ["repository", "t6"]},
+        ]
+    });
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7, 9, 5, 6, 3])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        snapshot,
+        RepoSnapshot {
+            prs: vec![observed],
+            unreadable: vec![
+                unreadable(
+                    9,
+                    "Could not resolve to a PullRequest with the number of 9."
+                ),
+                unreadable(5, "Something went wrong"),
+                unreadable(6, r#"{"path":["repository","t6"]}"#),
+                unreadable(3, "the answer has no such pull request"),
+            ],
+            branch_runs: vec![],
+            rate_remaining: u32::MAX,
+        }
+    );
+}
+
+/// The open list read the PR whole, so the failed alias took nothing away.
+#[tokio::test]
+async fn a_pr_the_open_list_read_is_observed_whatever_its_alias_answered() {
+    let (mut seven, mut observed) = closed_pr(7);
+    seven["state"] = json!("OPEN");
+    observed.state = PrState::Open;
+    let graphql = json!({
+        "data": {"repository": {"open": {"nodes": [seven]}, "t7": null, "ref": null}},
+        "errors": [not_found(7)]
+    });
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (snapshot.prs, snapshot.unreadable),
+        (vec![observed], vec![])
+    );
+}
+
+/// Only an error whose path names the alias of a tracked PR is that PR's
+/// alone. Any other leaves the rest of the answer in doubt.
+#[tokio::test]
+async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
+    let (seven, _) = closed_pr(7);
+    let repository = json!({"open": {"nodes": []}, "t7": seven, "t9": null, "ref": null});
+    for other in [
+        json!({"message": "Something went wrong while executing your query."}),
+        json!({"type": "NOT_FOUND", "path": ["repository"], "message": "no repository"}),
+        json!({"path": ["repository", "ref", "target"], "message": "no ref"}),
+        json!({"path": ["repository", "open", "nodes", 0], "message": "no node"}),
+        json!({"path": ["repository", "t8"], "message": "an alias nobody asked for"}),
+        json!({"path": ["repository", "tracked"], "message": "no alias"}),
+    ] {
+        let errors = json!([not_found(9), other]);
+        let graphql = json!({"data": {"repository": repository}, "errors": errors});
+        let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+        let error = client(&base)
+            .observe(&repo(), "master", &[7, 9])
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            GitHubError::Api {
+                status: 200,
+                message: errors.to_string()
+            },
+            "{other}"
+        );
+    }
 }

@@ -13,14 +13,15 @@ use fc_core::effects;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint, HostProperties,
-    JobKind, LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason, Resources,
-    RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier, Totals,
+    Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
+    HostProperties, JobKind, LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason,
+    Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, Subject, TaskSource, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
     GhRateLimited, HostEnrolled, HostRegistered, LanderArm, LanderDisarm, PrObserved, PrReadBack,
-    RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
+    PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted,
+    TokenRevoked,
 };
 use fc_domain::state::Revoke;
 use fc_domain::{
@@ -565,9 +566,14 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
         }),
     )
     .await;
+    add_task(writer, 1).await
+}
+
+/// Adds task T-`n`, which is dispatched to `h1`.
+async fn add_task(writer: &Writer, n: u64) -> AttemptRef {
     writer
         .command(
-            "op/t1".into(),
+            format!("op/t{n}"),
             Actor::User,
             Box::new(|state| {
                 Ok(EventBody::TaskCreated(TaskCreated {
@@ -589,7 +595,7 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
         .await
         .unwrap();
     let state = writer.state();
-    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(n)]).unwrap();
     AttemptRef {
         job_id: job.job_id,
         attempt: attempt.no,
@@ -703,13 +709,27 @@ async fn finish(
     enrol(&writer).await;
     until(&writer, settings_applied).await;
     let at = dispatch_one(&writer).await;
-    until(&writer, |state| {
+    report_finish(&writer, gh, at, 1, verified).await;
+    (writer, runner)
+}
+
+/// Runs the attempt `at` of T-`n`, once its token is minted, to a `finish`
+/// result on the pushed branch `task/T-<n>`.
+async fn report_finish(
+    writer: &Writer,
+    gh: &Scripted,
+    at: AttemptRef,
+    n: u64,
+    verified: serde_json::Value,
+) {
+    let branch = format!("task/T-{n}");
+    until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
     })
     .await;
-    gh.fake.push(&repo(), "task/T-1", TASK_HEAD).unwrap();
+    gh.fake.push(&repo(), &branch, TASK_HEAD).unwrap();
     input(
-        &writer,
+        writer,
         EventBody::AttemptAccepted(AttemptAccepted {
             host_id: HostId("h1".into()),
             at,
@@ -718,14 +738,14 @@ async fn finish(
     )
     .await;
     input(
-        &writer,
+        writer,
         EventBody::AttemptStarted(AttemptStarted {
             host_id: HostId("h1".into()),
             at,
             pgid: 1,
             pid: 2,
-            worktree_path: "/w/T-1".into(),
-            branch: "task/T-1".into(),
+            worktree_path: format!("/w/T-{n}"),
+            branch: branch.clone(),
             base_sha: MAIN_HEAD.into(),
         }),
     )
@@ -735,7 +755,7 @@ async fn finish(
         "kind": "worker",
         "payload": {
             "outcome": "finish",
-            "branch": {"name": "task/T-1", "head_sha": TASK_HEAD},
+            "branch": {"name": branch, "head_sha": TASK_HEAD},
             "pr": {"title": "ignored", "body_md": "Adds GET /health."}
         },
         "brief_final": {
@@ -748,7 +768,7 @@ async fn finish(
         }
     });
     input(
-        &writer,
+        writer,
         EventBody::ResultReceived(ResultReceived {
             host_id: HostId("h1".into()),
             at,
@@ -757,7 +777,7 @@ async fn finish(
             totals: Totals::default(),
             branch_attestation: Some(BranchAttestation {
                 repo: repo(),
-                branch: "task/T-1".into(),
+                branch,
                 remote_head_sha: TASK_HEAD.into(),
                 read_at: now(),
             }),
@@ -766,7 +786,6 @@ async fn finish(
         }),
     )
     .await;
-    (writer, runner)
 }
 
 /// Waits until the core recorded an event `pick` matches.
@@ -1216,5 +1235,108 @@ async fn an_unchanged_red_pr_is_recorded_once() {
         (red, checks.last()),
         (1, Some(&vec![Conclusion::Failure])),
         "{checks:?}"
+    );
+}
+
+/// What GitHub says of PR 1 while it cannot resolve it, or `None` to let
+/// it be read again.
+fn make_unreadable(gh: &Scripted, reason: Option<&str>) {
+    gh.fake
+        .with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().prs[0].unreadable = reason.map(str::to_owned);
+        })
+        .unwrap();
+}
+
+fn is_done(state: &fc_domain::State, task: u64) -> bool {
+    matches!(
+        state.tasks[&TaskId(task)].state,
+        fc_domain::model::TaskState::Done { .. }
+    )
+}
+
+/// The observations of `number` the poller recorded, without their times.
+async fn observations_of(db: &TestDb, number: u64) -> Vec<PrObserved> {
+    recorded(db, |_| true)
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let EventBody::GhPrObserved(seen) = e.body else {
+                return None;
+            };
+            Some(PrObserved {
+                observed_at: Timestamp(0),
+                ..seen
+            })
+        })
+        .filter(|seen| seen.pr == number)
+        .collect()
+}
+
+/// One PR that GitHub could not resolve once failed every poll of its repo,
+/// so no PR of the repo was observed and none landed (F6-J17).
+#[tokio::test]
+async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_lands() {
+    let gone = "Could not resolve to a PullRequest with the number of 1.";
+    let unreadable = Alert {
+        kind: AlertKind::PrUnreadable,
+        subject: Subject::Pr { pr: pr() },
+        detail: gone.into(),
+    };
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+    // A draft is refused by the pre-check, so PR 1 waits with one unchanged
+    // observation.
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().prs[0].draft = true)
+        .unwrap();
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_FAST);
+    until(&writer, |state| {
+        state.landing(&pr()).unwrap().state == LandingState::Refused
+    })
+    .await;
+    let read_before = observations_of(&db, 1).await;
+
+    make_unreadable(&gh, Some(gone));
+    until(&writer, |state| !state.alerts.is_empty()).await;
+    let second = add_task(&writer, 2).await;
+    report_finish(&writer, &gh, second, 2, serde_json::json!([])).await;
+    until(&writer, |state| is_done(state, 2)).await;
+    let while_unreadable = writer.state();
+    let failures = recorded(&db, |b| matches!(b, EventBody::GhPrUnreadable(_))).await;
+    make_unreadable(&gh, None);
+    until(&writer, |state| state.alerts.is_empty()).await;
+
+    assert_eq!(while_unreadable.alerts, vec![unreadable.clone()]);
+    assert_eq!(gh.fake.world().unwrap().repos[&repo()].merged, [2]);
+    // Every poll since found the PR unreadable; the failure is recorded once.
+    assert_eq!(
+        failures.into_iter().map(|e| e.body).collect::<Vec<_>>(),
+        vec![EventBody::GhPrUnreadable(PrUnreadable {
+            repo: repo(),
+            pr: 1,
+            reason: gone.into(),
+        })]
+    );
+    // The PR reads again as it read before: that observation is recorded
+    // all the same, and ends the alert.
+    let read_after = observations_of(&db, 1).await;
+    assert_eq!(
+        read_after,
+        [
+            read_before.clone(),
+            vec![read_before[read_before.len() - 1].clone()]
+        ]
+        .concat()
+    );
+    assert_eq!(
+        recorded(&db, |b| matches!(b, EventBody::AlertCleared(_)))
+            .await
+            .into_iter()
+            .map(|e| e.body)
+            .collect::<Vec<_>>(),
+        vec![EventBody::AlertCleared(unreadable)]
     );
 }

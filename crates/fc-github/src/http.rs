@@ -9,8 +9,8 @@
 
 use crate::{
     AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken, NewPr,
-    PrHandle, PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome, Secret,
-    Span, Timestamp, is_factory_branch,
+    PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName, RepoSnapshot, Result,
+    RevokeOutcome, Secret, Span, Timestamp, is_factory_branch,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -105,6 +105,22 @@ impl Path {
         write!(self.0, "{number}").ok();
         self
     }
+}
+
+fn graphql_failed(errors: &[Value]) -> GitHubError {
+    GitHubError::Api {
+        status: 200,
+        message: Value::from(errors).to_string(),
+    }
+}
+
+/// The tracked PR a GraphQL error is about. GitHub names the failed field
+/// in the entry's `path`: `["repository", "t7"]` for the alias of PR 7, or a
+/// longer path for a field below it. An entry with no path, or with a path
+/// elsewhere, is about the whole answer.
+fn alias_of(error: &Value, tracked: &[u64]) -> Option<u64> {
+    let number = str_at(error, "/path/1")?.strip_prefix('t')?.parse().ok()?;
+    tracked.contains(&number).then_some(number)
 }
 
 fn missing(what: &str) -> GitHubError {
@@ -276,17 +292,31 @@ impl HttpGitHub {
         })
     }
 
+    /// One GraphQL call that fails on any entry in the answer's `errors`.
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        let (data, errors) = self.graphql_parts(query, variables).await?;
+        if !errors.is_empty() {
+            return Err(graphql_failed(&errors));
+        }
+        data.ok_or_else(|| missing("data"))
+    }
+
+    /// One GraphQL call: the answer's `data` and the entries of its
+    /// `errors`. GitHub sends both when only some fields failed.
+    async fn graphql_parts(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<(Option<Value>, Vec<Value>)> {
         let body = json!({"query": query, "variables": variables});
         let graphql = Path::fixed("/graphql");
         let answer = self.call(Method::POST, &graphql, Some(&body)).await?;
-        if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
-            return Err(GitHubError::Api {
-                status: 200,
-                message: errors.to_string(),
-            });
-        }
-        answer.get("data").cloned().ok_or_else(|| missing("data"))
+        let errors = answer
+            .get("errors")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok((answer.get("data").cloned(), errors))
     }
 
     async fn pr_node_id(&self, pr: &PrRef) -> Result<String> {
@@ -577,12 +607,23 @@ impl GitHub for HttpGitHub {
                  checkSuites(first: 50) {{ nodes {{ status conclusion \
                    workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
         );
-        let data = self
-            .graphql(
+        let (data, errors) = self
+            .graphql_parts(
                 &query,
                 json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")}),
             )
             .await?;
+        // GitHub answers a PR it cannot resolve with the data of the others
+        // and an error for that alias: one such PR is not the repo's failure.
+        let mut failed: BTreeMap<u64, String> = BTreeMap::new();
+        for error in &errors {
+            let Some(number) = alias_of(error, tracked) else {
+                return Err(graphql_failed(&errors));
+            };
+            let reason = str_at(error, "/message").map_or_else(|| error.to_string(), str::to_owned);
+            failed.entry(number).or_insert(reason);
+        }
+        let data = data.ok_or_else(|| missing("data"))?;
         let repository = data
             .get("repository")
             .ok_or_else(|| missing("repository"))?;
@@ -594,13 +635,25 @@ impl GitHub for HttpGitHub {
             .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
             .filter_map(|node| parse_pr(repo, node, &required))
             .collect();
+        let mut unreadable = Vec::new();
         for n in tracked {
-            if let Some(pr) = repository
-                .get(format!("t{n}"))
-                .and_then(|node| parse_pr(repo, node, &required))
-                .filter(|pr| !prs.iter().any(|seen| seen.pr == pr.pr))
-            {
-                prs.push(pr);
+            if prs.iter().any(|seen| seen.pr == *n) {
+                continue;
+            }
+            let read = match failed.remove(n) {
+                Some(reason) => Err(reason),
+                None => repository
+                    .get(format!("t{n}"))
+                    .and_then(|node| parse_pr(repo, node, &required))
+                    .ok_or_else(|| "the answer has no such pull request".to_owned()),
+            };
+            match read {
+                Ok(pr) => prs.push(pr),
+                Err(reason) => unreadable.push(PrUnreadable {
+                    repo: repo.clone(),
+                    pr: *n,
+                    reason,
+                }),
             }
         }
         let head = str_at(repository, "/ref/target/oid").map(str::to_owned);
@@ -634,6 +687,7 @@ impl GitHub for HttpGitHub {
         let branch_runs = newest.into_values().collect();
         Ok(RepoSnapshot {
             prs,
+            unreadable,
             branch_runs,
             rate_remaining: self.budget().remaining.unwrap_or(u32::MAX),
         })

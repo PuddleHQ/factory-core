@@ -778,3 +778,43 @@ async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
         ))
     );
 }
+
+/// As GitHub answers a PR it cannot resolve: the rest of the poll reads.
+#[tokio::test]
+async fn a_pr_made_unreadable_is_reported_when_tracked_and_never_observed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    let make_unreadable = |reason: Option<&str>| {
+        fake.with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().prs[0].unreadable = reason.map(str::to_owned);
+        })
+        .unwrap();
+    };
+
+    make_unreadable(Some("gone"));
+    let untracked = fake.observe(&repo(), "master", &[]).await.unwrap();
+    let tracked = fake.observe(&repo(), "master", &[1]).await.unwrap();
+    make_unreadable(None);
+    let read_again = fake.observe(&repo(), "master", &[1]).await.unwrap();
+
+    assert_eq!((untracked.prs, untracked.unreadable), (vec![], vec![]));
+    assert_eq!(
+        (tracked.prs, tracked.unreadable),
+        (
+            vec![],
+            vec![fc_domain::payload::PrUnreadable {
+                repo: repo(),
+                pr: 1,
+                reason: "gone".into(),
+            }]
+        )
+    );
+    assert_eq!(
+        (
+            read_again.prs.iter().map(|pr| pr.pr).collect::<Vec<_>>(),
+            read_again.unreadable
+        ),
+        (vec![1], vec![])
+    );
+}
