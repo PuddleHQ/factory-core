@@ -1075,6 +1075,10 @@ decided you were sure about"). Rules adopted as a result:
     choice made by the factory is wrong according to the driver, thats
     something to flag". Reading (judgment): judging passes run inside the
     factory; their verdicts are visible, and the driver flags wrong ones.
+  - Follow-up, driver disagreement: "When the drivers disagrees, it is allowed
+    to interject by at first just driving as the user would. If the problem
+    resolves that way its almost as intended... if that doesnt work it should do
+    deeper surgery to get the factory unstuck".
   - Open: whether flow designs and second redesigns are always `fundamental`;
     whether a milestone proceeds without the release run; which decisions the
     driver may approve (J75 says it answers no open decision); `held` in the
