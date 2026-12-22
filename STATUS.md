@@ -1091,9 +1091,11 @@ decided you were sure about"). Rules adopted as a result:
     can interject hard to make sure they're marked fundamental. Actually I think
     we've been mixing two flows together. I drive the driver and do a final
     signoff on flows... the driver drives the application so I dont see it".
-  - Open: what reaches the user past the driver;
-    whether a milestone proceeds without the release run; which decisions the
-    driver may approve (J75 says it answers no open decision); `held` in the
+  - Two loops confirmed: the driver is the factory's user and approves what the
+    factory holds for "the user", `fundamental` decisions included (widens
+    J75). Irreversible actions go from the driver to the user: "Ofcourse it is
+    expected that the driver brings those to me, thats why it exists".
+  - Open: whether a milestone proceeds without the release run; `held` in the
     MWE (F2-Q8), since "modify" uses the steer; J52-Q3.
 
 ## Open
