@@ -8,7 +8,10 @@ Build step 1, the walking skeleton, is on `master` and ran live on 2026-12-20
 **To take over:** read this section, "Open", "The MWE build plan" and "Pending work", then
 `DESIGN.md`, `ARCHITECTURE.md` and the Driver section of `docs/06-building-blocks.md`.
 `DESIGN.md` is the index of the design. A code gate opens per build step, once the flows
-that the step needs are signed off (round 12, 2026-12-19).
+that the step needs are signed off (round 12, 2026-12-19). The driver's working notes
+(who is building what, notes for the next report) are in
+`~/.claude/orchestrate/factory-core-mwe/progress.md` on this machine, and the decision trail
+is `.audit/mwe.tsv`.
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -1234,6 +1237,8 @@ starts when the units it needs have merged. Agents build in worktrees under
 `~/repos/factory-core-wt/`, one branch `mwe/<unit>` each. An agent that did not write the
 change reviews it. The driver posts the verdict and puts the pull request in the merge
 queue. The state of a unit is the state of its pull request, so this table names no states.
+A unit is done when no open issue or pull request names it. Merged on 2026-12-22: 2 (#23), 3
+(#26) and 4 (#24).
 
 The rules for every agent are in `.audit/mwe-standing-orders.md`, and the reviewers' brief is
 `.audit/mwe-review-brief.md`. What the code lacks is listed in
@@ -1261,6 +1266,9 @@ of that list removes the row.
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
+| 21 | `landing-gaps` | issues 29 and 30, before unit 8: what the core believes about auto-merge, and GitHub answers of the wrong shape | 4 |
+| 22 | `run-end` | issue 25: a run ends when its runtime exits, also when another process holds its stdout | 3 |
+| 23 | `gate-leftovers` | issue 33 | 1 |
 | 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying | 3 |
 
 **Milestones for the user's reports:** a task that the factory reviews and lands by itself

@@ -40,20 +40,22 @@ first live run adds J107 onward ([below](#mwe-prep-2026-12-20)).
 Each flow drawn since 2026-12-19 also keeps its own numbered judgments, as reversible
 defaults that come up with the flow review:
 
-| flow | judgments | list |
-|---|---|---|
-| 2 | F2-J1 to F2-J21 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
-| 4 | F4-J1 to F4-J21 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
-| 5 | F5-J1 to F5-J30 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
-| 6 | F6-J1 to F6-J17 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
-| 8 | F8-J1 to F8-J15 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
-| 11 | F11-J1 to F11-J33 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
+| flow | list |
+|---|---|
+| 2 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
+| 4 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
+| 5 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
+| 6 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
+| 8 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
+| 11 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
-The user has reviewed F5-J1 to F5-J29, and F6-J1 to F6-J13 (2026-12-20). The user signed
-off flows 2, 4, 8 and 11 on 2026-12-22 and named one of their judgments, the end of the filler
-band (F4-J20), which is confirmed. The others stay judgments. F6-J14 to F6-J16 were not part of
-that signoff. F2-J20, F2-J21, F5-J30, F6-J17, F8-J15, F11-J30 to F11-J33 and the revisions of
-the twelve notes and of the two reviews of pull request 23 below came after it.
+The lists are the register: this file names no ranges. **The user has seen** F5-J1 to F5-J29 and
+F6-J1 to F6-J13 (reviewed 2026-12-20), and the judgments that flows 2, 4, 8 and 11 held when
+they were signed off on 2026-12-22: F2-J1 to F2-J19, F4-J1 to F4-J21, F8-J1 to F8-J14 and F11-J1
+to F11-J29. Of those the user named one, the end of the filler band (F4-J20), which is
+`confirmed`. The others stay judgments. **The user has not seen** any other number, nor the
+revisions that the twelve notes and the reviews of pull request 23 made after the signoff
+(below).
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -1281,5 +1283,5 @@ three of the section above:
    the first row of the new option.
 5. **An exit check that asks a question on every run** sends its goal back to `open` each
    time, and each question is a new decision. The check is told the decisions about its
-   goal, so it does not repeat an answered question. No rule limits new ones.
+   goal, so it should not repeat an answered question. No rule limits new ones.
 
