@@ -255,7 +255,8 @@ irreversible actions stay with the user; each surgery files a factory bug.
 records `surgery.opened` and returns an id `S-<n>`. In the same transaction the
 core creates the factory bug: a maintenance task at P2 on the factory-core repo
 with `source: surgery`. `core surgery close <S-n> --outcome
-<resolved|failed|escalated>` records `surgery.closed`.
+<resolved|failed|escalated>` records `surgery.closed`. It also cancels an `unstick` of this
+surgery that has not launched ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33).
 
 **A second surgery for the same fault.** Flow 11's exact duplicate key is
 `(repo, file, symbol, category)`. A surgery knows none of these, so the core

@@ -315,10 +315,14 @@ The exemptions of a P0 fixer are the same.
 - **The driver sees why.** The core records `queue.held` for the row, with the gate's
   binding, for example `stop` with its scope and end. `core queue` lists held `unstick`
   requests above the rows, with the binding and since when.
-- The wait ends with the launch. It also ends when the row no longer needs the command, for
-  example because its PR merged. The core then records `task.unstick_cancelled` with the
-  reason [S].
-- It is not a candidate, so it counts neither for a dry queue nor for the idle reason.
+- The wait ends with the launch. It also ends without one, and the core then records
+  `task.unstick_cancelled` with the reason:
+  - the row no longer needs the command, for example because its PR merged [S];
+  - the surgery that the request names was closed, with any outcome (`surgery-closed`). That
+    is also how the driver takes a request back
+    ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
+- It is not a candidate, so it counts neither for a dry queue nor for the idle reason. It
+  does count for the alert `reservation-wait` (§6).
 
 **Usage with several runtimes.** Gates 2 to 4 are read per (runtime, model)
 choice of the job's tier. They bind only if no choice passes them. If every choice is
@@ -466,7 +470,7 @@ F4-J22). Each clears when its condition ends
 |---|---|---|
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
 | `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same idle reason has stood as long. Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
-| `reservation-wait` | a candidate has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
+| `reservation-wait` | a candidate or a held `unstick` has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
 | `dep-dropped` | a row waits on a `done` edge to a dropped task, or to a row of a replaced ruling with no successor (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
 
@@ -501,7 +505,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | event | type | producer | fields |
 |---|---|---|---|
 | `queue.held` | decision | core | `subject` (task or job), `binding` with its fields (§1). A launch, a terminal state or `task.unstick_cancelled` ends it in the fold |
-| `task.unstick_cancelled` | decision | core | `task_id`, `reason` [S] (§4) |
+| `task.unstick_cancelled` | decision | core | `task_id`, `reason`: the condition that no longer holds, as text [S], or `surgery-closed` [MWE] (§4) |
 | `fill.stopped` | decision | core | `idle_reason` with its fields, `held` (count per binding), `waiting` (count per filter), `live_attempts` |
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
@@ -637,7 +641,7 @@ time ([open question 3](#open-questions)).
   waits for the end of a backoff too.
 - **F4-J33** (2026-12-22): the STOP, usage, `judge`, pacing and host gates hold
   `core task unstick` as they hold a launch. It waits with its binding and is tried on every
-  pass. This changes J98, by which only a hard STOP, the pool's admission and the host held it.
+  pass, until it launches, the row no longer needs it or its surgery is closed. This changes J98, by which only a hard STOP, the pool's admission and the host held it.
 - **F4-J34** (2026-12-22, adds to F4-J15): what is the subject of a binding and what is a
   number.
 
@@ -661,16 +665,20 @@ is not a decision.
      driver (confirmed 2026-12-22).
    - [Flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision), which the
      user signed off, lists `core task drop` among the commands. This flow names a drop as one
-     of the driver's ways out ([§2](#2-waiting-filters)).
+     of the driver's ways out ([§2](#2-waiting-filters)), and
+     [flow 8 §7](flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck) names it among
+     the driver's ordinary actions.
 
    The MWE has no page to drop a task.
    **Default:** `core task drop` accepts the driver's token and the user's. If the answer is
    "only the user", it accepts the user's token alone. Some `dep-later-milestone` alerts then
-   need the user, because `remove-dep` and a goal move do not end every such wait: not one
-   over an `ended` edge, and not one without an edge.
+   need the user, because for a wait over an `ended` edge or with no edge a drop can be the
+   only way out.
 3. **Must a STOP be able to end on a condition?** By the glossary a STOP ends when a command
    or a file condition holds, or when the user lifts it
-   ([§1.6](../05-glossary.md#16-knobs)). A condition needs a place to run the command and an
+   ([§1.6](../05-glossary.md#16-knobs)). Both forms are confirmed
+   ([03-context.md](../03-context.md), "lifting a STOP"), so the default below narrows them. A
+   condition needs a place to run the command and an
    event for its result.
    **Default:** a STOP ends at a time, and the user can clear it earlier. A user who does not
    know the end sets a late one.

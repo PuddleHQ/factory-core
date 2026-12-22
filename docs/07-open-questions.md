@@ -1292,7 +1292,7 @@ three of the section above:
 Flow 4 was read against the code before unit 7 of the
 [build plan](../STATUS.md#the-mwe-build-plan). Issue 27 and the points that the text left
 open are settled as new judgments in the lists of flows 4, 5 and 6. The user has seen none of
-them. Four of them narrow something that is confirmed:
+them. Five of them narrow something that is confirmed:
 
 - **F5-J38, on round 8d** (the replayable core). The diff of a new version over the recorded
   events reports only up to the first difference. The replay check recomputes only what was
@@ -1303,6 +1303,9 @@ them. Four of them narrow something that is confirmed:
   PR until the core can close that PR.
 - **F4-J28, on F4-Q6 A** (the area cap of 2). The cap counts per repo and leaves out a row
   without an area, so with several repos more than 2 rows of an area can run.
+- **F4-J22, on round 9** (a goal joins the current or the next milestone, and the driver may
+  name either). A `core goal edit` that moves a goal to the next milestone is refused while a
+  row that keeps the current one depends on a row of that goal over an edge.
 - **F4-J23, on J22** (the user's pause and its wait condition). Nothing in the MWE pauses a
   row. The pause comes with the v1 pages.
 
