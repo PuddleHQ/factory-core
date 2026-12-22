@@ -1,0 +1,384 @@
+{
+  ".github/actions/setup/action.yml": {
+    "name": "setup",
+    "description": "The pinned toolchain (rust-toolchain.toml) and gate tools (mise.toml) that scripts/check.sh checks for, plus the build cache.",
+    "inputs": {
+      "cache-key": {
+        "description": "The rust-cache key of the calling job",
+        "required": "true"
+      }
+    },
+    "runs": {
+      "using": "composite",
+      "steps": [
+        {
+          "name": "Rust toolchain",
+          "shell": "bash",
+          "run": "channel=$(sed -n 's/^channel = \"\\(.*\\)\"/\\1/p' rust-toolchain.toml)\nrustup toolchain install \"$channel\" --profile minimal --component clippy,rustfmt,llvm-tools-preview\n"
+        },
+        {
+          "name": "mise",
+          "shell": "bash",
+          "env": {
+            "MISE_VERSION": "v2026.11.8",
+            "MISE_SHA256": "32b6abe844efa43d37d7ac4ed21d2ec41e9479d66feb19b0db8d2c548cd6e36d"
+          },
+          "run": "mkdir -p \"$HOME/.local/bin\"\ncurl -fsSL --retry 5 --retry-all-errors -o \"$HOME/.local/bin/mise\" \\\n  \"https://github.com/jdx/mise/releases/download/$MISE_VERSION/mise-$MISE_VERSION-linux-x64\"\necho \"$MISE_SHA256  $HOME/.local/bin/mise\" | sha256sum -c -\nchmod +x \"$HOME/.local/bin/mise\"\necho \"$HOME/.local/bin\" >>\"$GITHUB_PATH\"\necho \"$HOME/.local/share/mise/shims\" >>\"$GITHUB_PATH\"\necho \"MISE_TRUSTED_CONFIG_PATHS=$GITHUB_WORKSPACE\" >>\"$GITHUB_ENV\"\n"
+        },
+        {
+          "name": "Gate tools cache",
+          "uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+          "with": {
+            "path": "~/.local/share/mise/installs",
+            "key": "mise-${{ runner.os }}-${{ hashFiles('mise.toml') }}"
+          }
+        },
+        {
+          "name": "Gate tools",
+          "shell": "bash",
+          "env": {
+            "GITHUB_TOKEN": "${{ github.token }}"
+          },
+          "run": "mise install || { sleep 10 && mise install; } || { sleep 30 && mise install; }\nmise reshim\nmise ls --current\n"
+        },
+        {
+          "name": "tmux (the daemon's usage probe tests drive it)",
+          "shell": "bash",
+          "run": "command -v tmux || { sudo apt-get update -q && sudo apt-get install -yq tmux; }"
+        },
+        {
+          "name": "Build cache",
+          "uses": "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+          "with": {
+            "shared-key": "${{ inputs.cache-key }}"
+          }
+        }
+      ]
+    }
+  },
+  ".github/workflows/ci.yml": {
+    "name": "ci",
+    "on": {
+      "pull_request": null,
+      "merge_group": null,
+      "push": {
+        "branches": [
+          "master"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "concurrency": {
+      "group": "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}",
+      "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"
+    },
+    "env": {
+      "CARGO_TERM_COLOR": "always",
+      "CARGO_INCREMENTAL": "\"0\"",
+      "DIFF_BASE": "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
+    },
+    "jobs": {
+      "checks": {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "45",
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "fetch-depth": "0",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "uses": "./.github/actions/setup",
+            "with": {
+              "cache-key": "checks"
+            }
+          },
+          {
+            "name": "scripts/check.sh ci",
+            "env": {
+              "GITHUB_TOKEN": "${{ github.token }}"
+            },
+            "run": "scripts/check.sh ci"
+          },
+          {
+            "name": "Coverage report",
+            "if": "always()",
+            "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+            "with": {
+              "name": "coverage",
+              "path": "target/cov/lcov.info\ntarget/cov/summary.json\n",
+              "if-no-files-found": "ignore"
+            }
+          }
+        ]
+      },
+      "mutants-plan": {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "15",
+        "outputs": {
+          "shards": "${{ steps.plan.outputs.shards }}",
+          "count": "${{ steps.plan.outputs.count }}"
+        },
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "fetch-depth": "0",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "uses": "./.github/actions/setup",
+            "with": {
+              "cache-key": "mutants"
+            }
+          },
+          {
+            "id": "plan",
+            "run": "shards=$(scripts/check.sh --mutants-plan)\necho \"shards=$shards\" >>\"$GITHUB_OUTPUT\"\necho \"count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' \"$shards\")\" >>\"$GITHUB_OUTPUT\"\n"
+          }
+        ]
+      },
+      "mutants": {
+        "needs": "mutants-plan",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "60",
+        "strategy": {
+          "fail-fast": "false",
+          "matrix": {
+            "shard": "${{ fromJSON(needs.mutants-plan.outputs.shards) }}"
+          }
+        },
+        "name": "mutants (${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }})",
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "fetch-depth": "0",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "uses": "./.github/actions/setup",
+            "with": {
+              "cache-key": "mutants"
+            }
+          },
+          {
+            "name": "scripts/check.sh mutants",
+            "env": {
+              "GITHUB_TOKEN": "${{ github.token }}",
+              "MUTANTS_SHARD": "${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}",
+              "MUTANTS_IN_PLACE": "\"1\""
+            },
+            "run": "scripts/check.sh mutants"
+          },
+          {
+            "name": "Mutants report",
+            "if": "always()",
+            "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+            "with": {
+              "name": "mutants-${{ matrix.shard }}",
+              "path": "target/mutants/mutants.out",
+              "if-no-files-found": "ignore"
+            }
+          }
+        ]
+      },
+      "gates": {
+        "needs": [
+          "checks",
+          "mutants-plan",
+          "mutants"
+        ],
+        "if": "always()",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "5",
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Every gate job succeeded",
+            "env": {
+              "RESULTS": "${{ toJSON(needs) }}"
+            },
+            "run": "python3 -I .github/gates-verdict.py"
+          }
+        ]
+      }
+    }
+  },
+  ".github/workflows/nightly.yml": {
+    "name": "nightly",
+    "on": {
+      "schedule": [
+        {
+          "cron": "\"17 3 * * *\""
+        }
+      ],
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "env": {
+      "CARGO_TERM_COLOR": "always",
+      "CARGO_INCREMENTAL": "\"0\""
+    },
+    "jobs": {
+      "advisories": {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "20",
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "uses": "./.github/actions/setup",
+            "with": {
+              "cache-key": "checks"
+            }
+          },
+          {
+            "run": "scripts/check.sh advisories"
+          }
+        ]
+      },
+      "coverage-baseline": {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "45",
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "uses": "./.github/actions/setup",
+            "with": {
+              "cache-key": "checks"
+            }
+          },
+          {
+            "run": "scripts/check.sh test coverage"
+          },
+          {
+            "name": "Report a baseline that can rise",
+            "run": "cp scripts/coverage-baseline.json target/cov/baseline-before.json\npython3 -I scripts/coverage-totals.py target/cov/summary.json scripts/coverage-baseline.json --write\nif ! git diff --quiet -- scripts/coverage-baseline.json; then\n  git diff -- scripts/coverage-baseline.json\n  echo \"::error::the coverage baseline can rise; commit the diff above in a pull request\"\n  exit 1\nfi\n"
+          }
+        ]
+      },
+      "mutants-plan": {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "15",
+        "outputs": {
+          "shards": "${{ steps.plan.outputs.shards }}",
+          "count": "${{ steps.plan.outputs.count }}"
+        },
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "uses": "./.github/actions/setup",
+            "with": {
+              "cache-key": "mutants"
+            }
+          },
+          {
+            "id": "plan",
+            "env": {
+              "MUTANTS_FULL": "\"1\""
+            },
+            "run": "shards=$(scripts/check.sh --mutants-plan)\necho \"shards=$shards\" >>\"$GITHUB_OUTPUT\"\necho \"count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' \"$shards\")\" >>\"$GITHUB_OUTPUT\"\n"
+          }
+        ]
+      },
+      "mutants": {
+        "needs": "mutants-plan",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "90",
+        "strategy": {
+          "fail-fast": "false",
+          "matrix": {
+            "shard": "${{ fromJSON(needs.mutants-plan.outputs.shards) }}"
+          }
+        },
+        "name": "mutants (${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }})",
+        "steps": [
+          {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "uses": "./.github/actions/setup",
+            "with": {
+              "cache-key": "mutants"
+            }
+          },
+          {
+            "env": {
+              "MUTANTS_FULL": "\"1\"",
+              "MUTANTS_SHARD": "${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}",
+              "MUTANTS_IN_PLACE": "\"1\""
+            },
+            "run": "scripts/check.sh mutants"
+          },
+          {
+            "if": "always()",
+            "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+            "with": {
+              "name": "nightly-mutants-${{ matrix.shard }}",
+              "path": "target/mutants/mutants.out",
+              "if-no-files-found": "ignore"
+            }
+          }
+        ]
+      },
+      "report": {
+        "needs": [
+          "advisories",
+          "coverage-baseline",
+          "mutants-plan",
+          "mutants"
+        ],
+        "if": "always()",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "5",
+        "permissions": {
+          "issues": "write"
+        },
+        "steps": [
+          {
+            "name": "Open or update an issue per red job",
+            "env": {
+              "GH_TOKEN": "${{ github.token }}",
+              "GH_REPO": "${{ github.repository }}",
+              "RESULTS": "${{ toJSON(needs) }}",
+              "RUN_URL": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            },
+            "run": "red=$(echo \"$RESULTS\" | python3 -c 'import json,sys; print(\" \".join(k for k, v in json.load(sys.stdin).items() if v[\"result\"] != \"success\"))')\nfor job in $red; do\n  title=\"Nightly red: $job\"\n  number=$(gh issue list --state open --search \"\\\"$title\\\" in:title\" --json number,title \\\n    --jq \"map(select(.title == \\\"$title\\\"))[0].number // empty\")\n  if [ -n \"$number\" ]; then\n    gh issue comment \"$number\" --body \"Red again: $RUN_URL\"\n  else\n    gh issue create --title \"$title\" --body \"The nightly job \\`$job\\` is red: $RUN_URL. A fix counts once the next nightly run of the job is green.\"\n  fi\ndone\n[ -z \"$red\" ] || { echo \"red: $red\"; exit 1; }\n"
+          }
+        ]
+      }
+    }
+  }
+}
