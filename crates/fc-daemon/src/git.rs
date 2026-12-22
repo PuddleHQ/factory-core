@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anyhow::{Context, bail};
 use fc_proto::hostlink::v1::Worktree;
+use fc_proto::judged;
 use tokio::process::Command;
 
 use crate::config::Config;
@@ -56,6 +57,30 @@ async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<S
     git(dir, &all).await
 }
 
+/// The empty tree, which every repository has. Named as the source of
+/// attributes, it makes git read no `.gitattributes` of the commit it checks
+/// out or compares.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Git on a commit somebody else wrote. The commit's attributes select no
+/// filter, diff driver or text conversion, and no hook, file monitor or
+/// submodule the config names runs for it. An older git that has no
+/// `--attr-source` fails here, and so places nothing.
+async fn git_inert(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let no_attributes = format!("--attr-source={EMPTY_TREE}");
+    let mut all = vec![
+        no_attributes.as_str(),
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "submodule.recurse=false",
+    ];
+    all.extend_from_slice(args);
+    git(dir, &all).await
+}
+
 static MIRROR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
@@ -83,8 +108,9 @@ pub fn worktree_path(cfg: &Config, task_id: &str, attempt: u32) -> PathBuf {
 
 /// Creates the attempt's worktree on `task/<task_id>` (`wt.branch`), from the
 /// branch's remote head when it exists, else `start_from_sha`, else the
-/// remote head of `base_branch` as this fetch found it. Idempotent: a leftover directory of the same attempt is
-/// replaced, since nothing was spawned in it.
+/// remote head of `base_branch` as this fetch found it. A judged head is
+/// placed by `place_judged` instead. Idempotent: a leftover directory of
+/// the same attempt is replaced, since nothing was spawned in it.
 pub async fn prepare(
     cfg: &Config,
     helper: &str,
@@ -146,6 +172,9 @@ pub async fn prepare(
         std::fs::remove_dir_all(&path).ok();
     }
     git(&mirror, &["worktree", "prune"]).await?;
+    if wt.judged_head {
+        return place_judged(&mirror, &path, wt).await;
+    }
     let task_dir = path.parent().context("worktree path has a parent")?;
     detach_siblings(task_dir).await;
 
@@ -218,6 +247,69 @@ pub async fn prepare(
         worktree: path,
         branch: wt.branch.clone(),
         base_sha: start,
+    })
+}
+
+/// Places the commit a run judges (`Worktree.judged_head`) in `dir`: the
+/// commit itself, detached and on no branch, in `head`, and its diff against
+/// the merge base with the integration branch in `base.diff`. The run starts
+/// in `dir`, which is no repository, so the runtime reads the checkout as
+/// files and takes no settings from it. The daemon writes the diff, because
+/// the run has no shell to ask git for it. No branch of the remote is
+/// preferred over the commit, and no credential is configured.
+async fn place_judged(mirror: &Path, dir: &Path, wt: &Worktree) -> anyhow::Result<Placed> {
+    let head = wt.start_from_sha.as_str();
+    let checkout = dir.join(judged::CHECKOUT);
+    std::fs::create_dir_all(dir)?;
+    git_inert(
+        mirror,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            &checkout.to_string_lossy(),
+            head,
+        ],
+    )
+    .await?;
+    // The empty value drops every helper configured elsewhere.
+    git(
+        &checkout,
+        &[
+            "config",
+            "--worktree",
+            "--replace-all",
+            "credential.helper",
+            "",
+        ],
+    )
+    .await?;
+    let integration = format!("refs/remotes/origin/{}", wt.base_branch);
+    let base = git(mirror, &["merge-base", &integration, head])
+        .await
+        .with_context(|| {
+            format!(
+                "the head has no base on the integration branch {:?}",
+                wt.base_branch
+            )
+        })?;
+    let output = format!("--output={}", dir.join(judged::DIFF).display());
+    git_inert(
+        mirror,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            &output,
+            &base,
+            head,
+        ],
+    )
+    .await?;
+    Ok(Placed {
+        worktree: dir.to_owned(),
+        branch: String::new(),
+        base_sha: head.to_owned(),
     })
 }
 

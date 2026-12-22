@@ -500,16 +500,18 @@ impl<G: GitHub> Session<G> {
         });
         // The daemon resolves the branch's head and reports it in `Started`,
         // so the core sends nothing it read from GitHub and did not record.
-        let base_branch = state
-            .repos
-            .get(repo)
+        let base_branch = repo
+            .and_then(|repo| state.repos.get(repo))
             .map(|repo| repo.integration_branch.clone())
             .unwrap_or_default();
-        let remote = self
-            .remotes
-            .get(repo)
-            .cloned()
-            .unwrap_or_else(|| repo.0.clone());
+        let remote = repo
+            .map(|repo| {
+                self.remotes
+                    .get(repo)
+                    .cloned()
+                    .unwrap_or_else(|| repo.0.clone())
+            })
+            .unwrap_or_default();
         let assign = convert::assign(work, at, attempt, remote, base_branch, token);
         kill::at("assign-before-send");
         let sent = self.send(Cmd::Assign(assign)).await;

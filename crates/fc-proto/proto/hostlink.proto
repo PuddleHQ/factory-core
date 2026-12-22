@@ -229,9 +229,17 @@ message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
 // base_branch is the repo's integration branch: the daemon resolves its head
 // on the remote and reports it in `Started.base_sha` (J127). Field 2 was a
 // base_sha the core read from GitHub at send time.
+//
+// judged_head: the run judges the commit `start_from_sha`, which somebody
+// else wrote (flow 5 §4.1, F5-J33). `branch` is empty. The directory
+// `<root>/<task_id>/a<attempt>` is then no worktree: it holds the commit
+// checked out detached in `head` and its diff against the merge base with
+// `base_branch` in `base.diff`, and the runtime starts in it. The daemon
+// configures no credential there, and nothing in the checkout configures
+// the runtime or the daemon's git.
 message Worktree { reserved 2; string repo = 1; string branch = 3;
                    string start_from_sha = 4; string task_id = 5;
-                   string base_branch = 6; }
+                   string base_branch = 6; bool judged_head = 7; }
 message ToolProfile { repeated string tools = 1; repeated string allow = 2;
                       repeated string deny = 3; }
 message Cleanup { string task_id = 1; repeated string paths = 2; }

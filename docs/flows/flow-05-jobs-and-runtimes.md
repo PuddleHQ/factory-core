@@ -887,7 +887,9 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
   `curl *`. `investigator`/`exit-check`/`judge`: `--tools "Read Glob Grep
   Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
-  commands, and `brief_update`. **Consequence of the read-only `Bash`
+  commands, and `brief_update`. A kind that judges a head somebody else wrote
+  runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
+  open for the other three. **Consequence of the read-only `Bash`
   auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
   of the allow list, so no profile is a read boundary. A job can read
   whatever the daemon's user can read; the boundary is the host account and
@@ -1690,17 +1692,61 @@ Reversible defaults, for the register in
   its row's `queued.not_before` holds the time. After a `Reject` (J81) the job
   is a candidate again one tick later. No event carries that time: the fold
   of `attempt.rejected` sets it.
-- **F5-J33** — the first read-only job, `review`. Its reservation default is
-  the worker's until its class has measured peaks. Its tools are `Read`,
-  `Glob`, `Grep` and `Bash`, with `git diff`, `git log`, `git show` and
-  `git status` approved and `git push`, `gh` and `curl` denied. It has no
-  `brief_update` tool, since a job without a task has no brief (F5-J22 keys a
-  brief by job; that is not built). Its worktree is `<job_id>/a<n>` on the
-  local branch `review/<job_id>`, from the reviewed head. No rule removes
-  that worktree yet.
+- **F5-J33** (2026-12-22, replaces the first read-only profile) — a kind that judges
+  a head somebody else wrote runs under one rule, `JobKind::judges_a_head`.
+  `review` is the first such kind. `exit-check`, `judge` and `investigator` take
+  the same property when they are built.
+  - **Tools.** `Read`, `Glob` and `Grep`. No shell, and nothing pre-approved. A
+    prefix rule on a shell command is no boundary: `git log --output=<file>` passed
+    the first profile and wrote files. Under `dontAsk` a read inside the working
+    directory needs no approval and a read outside it is denied.
+  - **The commit, not a branch.** The `Assign` names the commit and no branch
+    (`Worktree.judged_head`), so no branch on the remote can stand in for the head.
+  - **The directory.** The daemon checks the commit out detached in
+    `<job_id>/a<n>/head` and writes its diff against the merge base with the
+    integration branch to `<job_id>/a<n>/base.diff`. The runtime starts in
+    `<job_id>/a<n>`, which is no repository. The run cannot ask git for the diff,
+    so the daemon supplies it.
+  - **The daemon's git** reads no attributes of the commit for that checkout and
+    that diff, and runs no hook, file monitor, external diff or text conversion.
+  - **The runtime** loads no settings file (`--setting-sources ""`), so no hook,
+    skill or MCP server of the head. It excludes the head's instruction files at
+    every depth and gets no MCP server. It has no `brief_update` tool, since a job
+    without a task has no brief (F5-J22 keys a brief by job; that is not built).
+  - **Credentials.** The checkout names no credential helper. The attempt's token
+    serves the daemon's fetch only, and the run has no tool that could ask for it.
+  - **Checked** with `claude` 2.1.355 on 2026-12-22: a `SessionStart` hook, an MCP
+    server, a skill and instruction files in the head, a shell command, and a read
+    outside the directory all came to nothing
+    (`fc-daemon/tests/claude_smoke.rs`, ignored by default).
+  - **Not covered.** The reviewer still reads the author's text, so the head it
+    judges can argue for a `pass`. In the `dev` credential mode the token the daemon
+    fetches with has full rights. A kind that must run the head's tests
+    (`exit-check`) needs a sandbox, which this rule does not give, and §4.1 still
+    lists a read-only `Bash` for `investigator`, `exit-check` and `judge`. The unit
+    that builds each of them settles that.
+  - The reservation default is the worker's until the class has measured peaks. No
+    rule removes the directory yet.
 - **F5-J34** — until flow 6 §3.1 creates the `review` job with the position of
   its row (F4-J1), a `review` job sorts by its own `priority` (P1 when it has
   none) and then by `created_seq`.
+- **F5-J35** (2026-12-22) — the text of `result.refused.reason` is a recorded
+  decision, and replay recomputes it. So the text for a payload never changes. A
+  worker result of another kind keeps the skeleton's text, `` unknown variant
+  `<kind>`, expected `worker` ``, whatever kinds exist. A result of a later kind is
+  refused as `kind "<got>", expected "<kind>"`, then for its schema, then for its
+  payload. `tests/refusal_texts.rs` holds the texts, and `tests/stored_v1.rs`
+  replays logs that the code of 044e0be recorded. Other stored texts still come
+  from serde or from `Debug`: the other fields of a result (`outcome`,
+  `hold.reason`, `check.kind`, `verdict`, and the type names `RawEnvelope`,
+  `RawPayload`, `RawReview` and `BriefFinal`), `brief.update_refused.errors`, and
+  `task.unstick_cancelled.reason`, which holds the `Debug` form of the task's
+  state. Tests pin them. A new variant of one of those enums, a new name for one of
+  those types or a serde upgrade can change such a text, and the pinning test then
+  fails.
+- **F5-J36** (2026-12-22) — the relaunch of a job without a task carries
+  `last_failure` (§7.1) in its prompt. A task's brief holds the hint. A job without
+  a task has no brief, so the job holds it beside its backoff.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

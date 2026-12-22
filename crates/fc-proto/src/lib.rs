@@ -4,6 +4,15 @@
 
 pub mod branch;
 
+/// Where the run of a `Worktree.judged_head` finds its subject, relative to
+/// its working directory: the checkout of the head, and the diff of the head
+/// against its base. The core names both in the prompt and the daemon makes
+/// both.
+pub mod judged {
+    pub const CHECKOUT: &str = "head";
+    pub const DIFF: &str = "base.diff";
+}
+
 /// `factory.hostlink.v1`: `Register` and the bidirectional `Link` stream.
 pub mod hostlink {
     pub mod v1 {

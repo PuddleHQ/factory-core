@@ -488,7 +488,7 @@ async fn request_review(rig: &Rig, head: &str) -> Store {
 /// unit), so the test records its request in the store while the core is
 /// down. The restarted core places the job on the daemon, and the scripted
 /// runtime reads its script from the checkout of the reviewed head, which is
-/// the only place that holds it.
+/// the only place that holds it. The run starts beside that checkout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict() {
     let mut rig = Rig::start(
@@ -553,17 +553,25 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
         }
     }
     assert_eq!(minted, Some(vec!["contents:read".to_owned()]));
-    assert_eq!(branch, Some((format!("review/{}", job.job_id), true)));
+    // No branch: the head is checked out at its commit.
+    assert_eq!(branch, Some((String::new(), true)));
     assert_eq!(
         applied,
         Some(Applied::Review {
             verdict: ReviewVerdict::Notes
         })
     );
+    let dir = rig.work.path().join(&worktree);
     assert_eq!(
-        git(&rig.work.path().join(&worktree), &["rev-parse", "HEAD"]),
+        git(&dir.join("head"), &["rev-parse", "HEAD"]),
         head,
-        "the worktree is the reviewed head"
+        "the checkout is the reviewed head"
+    );
+    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
+    assert_eq!(
+        diff.lines().find(|line| line.starts_with("+++ ")),
+        Some("+++ b/fake-script.json"),
+        "the daemon wrote the diff of the head against its base"
     );
     assert_eq!(
         git(&rig.remote, &["for-each-ref", "--format=%(refname)"]),

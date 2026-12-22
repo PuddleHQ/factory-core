@@ -83,6 +83,7 @@ impl Rig {
             branch: format!("task/{task}"),
             start_from_sha: start_from_sha.into(),
             task_id: task.into(),
+            judged_head: false,
         }
     }
 
@@ -468,4 +469,181 @@ async fn removing_a_worktree_drops_its_branch_unless_another_worktree_holds_it()
         )),
         "{e:#}"
     );
+}
+
+/// The `Worktree` of a run that judges `head`: no branch.
+fn judged(rig: &Rig, job: &str, head: &str) -> Worktree {
+    Worktree {
+        branch: String::new(),
+        judged_head: true,
+        ..rig.wt(job, head)
+    }
+}
+
+fn job_key(job: &str) -> AttemptKey {
+    AttemptKey {
+        job_id: job.into(),
+        attempt: 1,
+    }
+}
+
+#[tokio::test]
+async fn a_judged_head_is_checked_out_at_its_commit_on_no_branch_beside_its_diff() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    // A branch of the job's name on the remote is not what the job judges.
+    rig.push("review/J-1", "OTHER");
+    let wt = judged(&rig, "J-1", &head);
+
+    assert_eq!(fc_daemon::wire::check(&assigned(wt.clone())), Ok(()));
+    let placed = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+
+    let dir = worktree_path(&rig.cfg, "J-1", 1);
+    let checkout = dir.join("head");
+    assert_eq!(
+        placed,
+        Placed {
+            worktree: dir.clone(),
+            branch: String::new(),
+            base_sha: head.clone(),
+        }
+    );
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("base.diff")).unwrap(),
+        "diff --git a/NEWS b/NEWS\nnew file mode 100644\nindex 0000000..587be6b\n\
+         --- /dev/null\n+++ b/NEWS\n@@ -0,0 +1 @@\n+x\n"
+    );
+    // The directory the runtime starts in is no repository, and the
+    // checkout names no credential helper, the daemon's or the user's.
+    assert!(!dir.join(".git").exists());
+    assert_eq!(
+        git(&checkout, &["config", "--get-all", "credential.helper"]),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn a_leftover_judged_head_of_the_same_attempt_is_replaced() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let wt = judged(&rig, "J-1", &head);
+    let first = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+    std::fs::write(first.worktree.join("head/scratch"), "left over").unwrap();
+
+    let again = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+
+    assert_eq!(again, first);
+    assert!(!again.worktree.join("head/scratch").exists());
+}
+
+#[tokio::test]
+async fn a_judged_head_with_no_base_on_the_integration_branch_fails_the_placement() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let wt = Worktree {
+        base_branch: "develop".into(),
+        ..judged(&rig, "J-1", &head)
+    };
+
+    let error = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        r#"the head has no base on the integration branch "develop""#
+    );
+}
+
+/// The names of the commands that ran, each of which leaves a file.
+fn fired(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The config names a filter, a diff driver, an external diff, a file
+/// monitor and a hook, as a user's or a worker's `git config` can. The head
+/// selects them with its attributes. A worker's worktree of that head runs
+/// them, and the placement of the same head for a run that judges it runs
+/// none.
+#[tokio::test]
+async fn nothing_the_config_names_runs_for_a_judged_head() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    rig.place("T-0", 1, "").await;
+    let d = rig.dir.path();
+    let ran = d.join("ran");
+    let hooks = d.join("hooks");
+    std::fs::create_dir_all(&ran).unwrap();
+    std::fs::create_dir_all(&hooks).unwrap();
+    let touch = |name: &str| format!("touch {}/{name}", ran.display());
+    let script = |path: PathBuf, name: &str| {
+        std::fs::write(&path, format!("#!/bin/sh\n{}\n", touch(name))).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    script(hooks.join("post-checkout"), "hook");
+    for (key, value) in [
+        ("filter.evil.smudge", format!("{}; cat", touch("smudge"))),
+        ("filter.evil.clean", format!("{}; cat", touch("clean"))),
+        ("diff.evil.textconv", format!("{}; cat", touch("textconv"))),
+        ("diff.evil.command", touch("driver")),
+        ("diff.external", script(d.join("external"), "external")),
+        ("core.fsmonitor", script(d.join("monitor"), "monitor")),
+        ("core.hooksPath", hooks.display().to_string()),
+    ] {
+        git(&rig.mirror(), &["config", key, &value]);
+    }
+    git(
+        &rig.seed,
+        &["checkout", "-q", "-B", "change", &rig.base_sha],
+    );
+    std::fs::write(rig.seed.join(".gitattributes"), "* filter=evil diff=evil\n").unwrap();
+    std::fs::write(rig.seed.join("NEWS"), "x\n").unwrap();
+    git(&rig.seed, &["add", ".gitattributes", "NEWS"]);
+    git(&rig.seed, &["commit", "-q", "-m", "attributes"]);
+    git(&rig.seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&rig.seed, &["rev-parse", "HEAD"]);
+
+    let judged = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-1"),
+        &judged(&rig, "J-1", &head),
+    )
+    .await
+    .unwrap();
+    let for_the_judged_head = fired(&ran);
+    let diff = std::fs::read_to_string(judged.worktree.join("base.diff")).unwrap();
+    rig.place("T-1", 1, &head).await;
+
+    assert_eq!(for_the_judged_head, Vec::<String>::new());
+    assert_eq!(
+        diff.lines()
+            .filter(|line| line.starts_with('+'))
+            .collect::<Vec<_>>(),
+        [
+            "+++ b/.gitattributes",
+            "+* filter=evil diff=evil",
+            "+++ b/NEWS",
+            "+x"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(judged.worktree.join("head/NEWS")).unwrap(),
+        "x\n"
+    );
+    assert_eq!(fired(&ran), ["hook", "monitor", "smudge"]);
 }

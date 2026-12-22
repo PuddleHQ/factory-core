@@ -1,7 +1,7 @@
 //! The folded state: what every event so far adds up to. It is plain data.
 //! `apply` (in `apply.rs`) is the only writer, and the rules read it.
 
-use crate::brief::Brief;
+use crate::brief::{Brief, LastFailure};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
     Span, Tags, TaskId, Timestamp,
@@ -352,7 +352,7 @@ pub enum Owner {
 
 /// The backoff of a job that waits in the launch queue itself. A task's row
 /// keeps the same in `queued.not_before`, `backoff_step` and `infra_streak`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wait {
     /// The job is not a candidate before this time (`next_attempt_at`).
     pub not_before: Option<Timestamp>,
@@ -360,6 +360,9 @@ pub struct Wait {
     pub backoff_step: u32,
     /// Infrastructure requeues in a row (G12).
     pub infra_streak: u32,
+    /// Why the last attempt left no valid result, for the next attempt's
+    /// prompt (flow 5 §7.1, J58). A task's brief keeps the same.
+    pub last_failure: Option<LastFailure>,
 }
 
 impl Job {

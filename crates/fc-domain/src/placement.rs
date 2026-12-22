@@ -5,7 +5,7 @@
 use crate::ids::{HostId, RuntimeName, Size, Tags, TaskId};
 use crate::knobs;
 use crate::model::{
-    HostState, JobKind, JobState, Priority, Subject, TaskClass, TaskState, Taskless,
+    HostState, JobKind, JobState, Priority, Subject, TaskClass, TaskState, Taskless, Tier,
 };
 use crate::state::{Host, Job, Owner, Registration, State, Task};
 use std::cmp::Reverse;
@@ -19,14 +19,6 @@ pub enum Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    #[must_use]
-    pub fn kind(&self) -> JobKind {
-        match self {
-            Self::Row(task) => task.kind.into(),
-            Self::Job(_, taskless) => taskless.work.kind(),
-        }
-    }
-
     /// §1.3: the class its reservation is sized by. A job without a task
     /// has no area and requires no tag.
     #[must_use]
@@ -52,10 +44,21 @@ impl Candidate<'_> {
         }
     }
 
+    /// §1.10: the tier of the candidate's work.
+    #[must_use]
+    pub fn tier(&self) -> Tier {
+        match self {
+            Self::Row(task) => task.kind.tier(),
+            Self::Job(_, taskless) => taskless.work.tier(),
+        }
+    }
+
     /// Flow 4 §3, cut to the keys the code has: the priority, then the
     /// sequence number of the event that created the row or the job. A
-    /// job's id is that number (F5-J1).
-    fn sort_key(&self) -> (Priority, u64) {
+    /// job's id is that number (F5-J1). The keys not built yet read the
+    /// state: a review sorts at the row of its PR (F4-J1), and a row sorts
+    /// by its milestone.
+    fn sort_key(&self, _state: &State) -> (Priority, u64) {
         match self {
             Self::Row(task) => (task.priority, task.created_seq),
             Self::Job(job, taskless) => (taskless.priority(), job.job_id.0),
@@ -167,7 +170,7 @@ pub fn candidates(state: &State) -> impl Iterator<Item = Candidate<'_>> {
 #[must_use]
 pub fn launch_queue(state: &State) -> Vec<Candidate<'_>> {
     let mut queue: Vec<Candidate<'_>> = candidates(state).collect();
-    queue.sort_by_key(Candidate::sort_key);
+    queue.sort_by_key(|candidate| candidate.sort_key(state));
     queue
 }
 
@@ -227,7 +230,7 @@ pub fn place(state: &State, candidate: &Candidate<'_>) -> Result<Placement, Bind
     let choices = state
         .config
         .tiers
-        .get(&candidate.kind().tier())
+        .get(&candidate.tier())
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut binding = None;

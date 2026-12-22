@@ -132,6 +132,16 @@ pub enum TaskKind {
     Worker,
 }
 
+impl TaskKind {
+    /// §1.10: the tier a row of this kind runs on (J5).
+    #[must_use]
+    pub fn tier(self) -> Tier {
+        match self {
+            Self::Worker => Tier::Standard,
+        }
+    }
+}
+
 /// Every job kind the code runs (flow 5 §1.1). A kind is added here, in
 /// [`TaskKind`] or [`TasklessWork`], and in the matches the compiler then
 /// names.
@@ -161,12 +171,17 @@ pub enum Tier {
 }
 
 impl JobKind {
-    /// The fixed kind → tier map (J5).
+    /// Whether a run of this kind judges a head somebody else wrote (a
+    /// review, and later an exit check, a judge and an investigator). The
+    /// author of that head must not reach anything through the run, so it
+    /// gets a checkout of the commit, no shell, no settings, hooks or
+    /// instructions from the checkout, and no credential helper
+    /// (flow 5 §4.1, F5-J33).
     #[must_use]
-    pub fn tier(self) -> Tier {
+    pub fn judges_a_head(self) -> bool {
         match self {
-            Self::Worker => Tier::Standard,
-            Self::Review => Tier::Complex,
+            Self::Worker => false,
+            Self::Review => true,
         }
     }
 
@@ -215,11 +230,20 @@ impl TasklessWork {
         }
     }
 
-    /// The repo the job reads, which its token is scoped to (§3.9).
+    /// The repo the job reads, which its token is scoped to (§3.9). `None`
+    /// for a subject that holds no repo (a goal, a decision, an ingest).
     #[must_use]
-    pub fn repo(&self) -> &RepoName {
+    pub fn repo(&self) -> Option<&RepoName> {
         match self {
-            Self::Review { subject } => &subject.repo,
+            Self::Review { subject } => Some(&subject.repo),
+        }
+    }
+
+    /// §1.10: the tier this work runs on (J5).
+    #[must_use]
+    pub fn tier(&self) -> Tier {
+        match self {
+            Self::Review { .. } => Tier::Complex,
         }
     }
 }
@@ -258,6 +282,16 @@ impl Work {
         match self {
             Self::Task { kind, .. } => (*kind).into(),
             Self::Taskless(job) => job.work.kind(),
+        }
+    }
+
+    /// §1.10: the tier comes from the work, so that a later kind can run
+    /// one subject on a higher tier than another.
+    #[must_use]
+    pub fn tier(&self) -> Tier {
+        match self {
+            Self::Task { kind, .. } => kind.tier(),
+            Self::Taskless(job) => job.work.tier(),
         }
     }
 }

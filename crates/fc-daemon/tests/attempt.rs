@@ -179,6 +179,7 @@ bin = "{FAKE}"
                 branch: format!("task/{job}"),
                 start_from_sha: String::new(),
                 task_id: job.into(),
+                judged_head: false,
             }),
             ..Assign::default()
         }
@@ -1128,6 +1129,61 @@ async fn a_branch_whose_remote_cannot_be_read_is_attested_with_no_head() {
     assert_eq!(
         (b.branch.as_str(), b.remote_head_sha.as_str()),
         ("task/A17-1", "")
+    );
+}
+
+/// A run that judges a head starts beside the checkout and the diff, in a
+/// directory that is no repository. It gets no MCP server, and nothing is
+/// attested for it: it has no branch.
+#[tokio::test]
+async fn a_run_that_judges_a_head_starts_beside_its_checkout_and_attests_no_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    let script = format!(
+        "{{ pwd; ls; git -C head rev-parse HEAD; }} > {seen}; echo {init}; echo {result}; cat >/dev/null",
+        seen = seen.display(),
+        init = init_line(),
+        result = sh_line(result(&json!({"verdict": "pass"})).get("emit").unwrap()),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let mut assign = rig.assign("J-7", "sh", &json!({}));
+    assign.worktree = Some(Worktree {
+        branch: String::new(),
+        start_from_sha: rig.base_sha.clone(),
+        judged_head: true,
+        ..assign.worktree.unwrap()
+    });
+
+    let bodies = rig.run(assign).await;
+
+    let at = rig.worktree("J-7").display().to_string();
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("{at}\nbase.diff\nhead\n{}\n", rig.base_sha)
+    );
+    let started = bodies.iter().find_map(|body| {
+        let Body::Started(started) = body else {
+            return None;
+        };
+        Some((
+            started.worktree_path.clone(),
+            started.branch.clone(),
+            started.base_sha.clone(),
+        ))
+    });
+    assert_eq!(started, Some((at, String::new(), rig.base_sha.clone())));
+    let Some(Body::Result(result)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert_eq!(result.branch, None);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.payload_json).unwrap(),
+        json!({"verdict": "pass"})
+    );
+    let servers = rig.ctx.cfg.state_dir.join("runs/J-7.a1/mcp.json");
+    assert_eq!(
+        std::fs::read_to_string(servers).unwrap(),
+        r#"{"mcpServers":{}}"#
     );
 }
 

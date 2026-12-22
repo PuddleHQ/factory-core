@@ -423,9 +423,7 @@ impl State {
                     kind: "invalid-result".into(),
                     schema_errors: vec![e.reason.clone()],
                 };
-                if let Some(task) = self.task_of_mut(e.at.job_id) {
-                    task.brief.last_failure = Some(failure);
-                }
+                self.failed(e.at.job_id, failure);
             }
             EventBody::DeathReported(e) => {
                 let now = self.now;
@@ -627,6 +625,17 @@ impl State {
         match &mut self.jobs.get_mut(&job_id)?.owner {
             Owner::Own { wait, .. } => Some(wait),
             Owner::Task { .. } => None,
+        }
+    }
+
+    /// Keeps the hint the job's relaunch carries (flow 5 §7.1): in the
+    /// brief of its task, or with the job that waits by itself.
+    fn failed(&mut self, job_id: JobId, failure: crate::brief::LastFailure) {
+        if let Some(wait) = self.wait_of_mut(job_id) {
+            wait.last_failure = Some(failure.clone());
+        }
+        if let Some(task) = self.task_of_mut(job_id) {
+            task.brief.last_failure = Some(failure);
         }
     }
 
@@ -955,6 +964,15 @@ impl State {
         {
             job.counted_deaths += 1;
         }
+        if e.cause == Cause::InvalidResult
+            && let Some(schema_errors) = schema_errors
+        {
+            let failure = crate::brief::LastFailure {
+                kind: "invalid-result".into(),
+                schema_errors,
+            };
+            self.failed(e.at.job_id, failure);
+        }
         if let Some(wait) = self.wait_of_mut(e.at.job_id) {
             wait.not_before = e.next_attempt_at;
             wait.infra_streak = if e.cause.is_infrastructure() {
@@ -976,14 +994,6 @@ impl State {
         };
         if matches!(e.cause, Cause::Network | Cause::Unknown) {
             task.backoff_step += 1;
-        }
-        if e.cause == Cause::InvalidResult
-            && let Some(schema_errors) = schema_errors
-        {
-            task.brief.last_failure = Some(crate::brief::LastFailure {
-                kind: "invalid-result".into(),
-                schema_errors,
-            });
         }
     }
 

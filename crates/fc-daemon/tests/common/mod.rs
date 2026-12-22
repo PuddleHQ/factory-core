@@ -405,6 +405,7 @@ disk_gb_total = 100
                 branch: format!("task/{task}"),
                 start_from_sha: String::new(),
                 task_id: task.into(),
+                judged_head: false,
             }),
             token: Some(TokenGrant {
                 job_id: job.into(),

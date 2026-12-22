@@ -30,22 +30,20 @@ pub(crate) fn token_permissions(task: &Task) -> Vec<String> {
 }
 
 /// §3.9, F5-J15: a job that writes no branch only reads its repo.
-fn read_only(job: &Taskless) -> (RepoName, Vec<String>) {
-    (
-        job.work.repo().clone(),
-        vec![knobs::READ_PERMISSION.to_owned()],
-    )
+fn read_only(job: &Taskless) -> Option<(RepoName, Vec<String>)> {
+    let repo = job.work.repo()?.clone();
+    Some((repo, vec![knobs::READ_PERMISSION.to_owned()]))
 }
 
 /// The repo and the permissions of a job's GitHub token. `None` for the
-/// job of a task the state does not hold.
+/// job of a task the state does not hold, and for a job that reads no repo.
 pub(crate) fn token_scope(state: &State, job: &Job) -> Option<(RepoName, Vec<String>)> {
     match &job.owner {
         Owner::Task { task_id, .. } => {
             let task = state.tasks.get(task_id)?;
             Some((task.repo.clone(), token_permissions(task)))
         }
-        Owner::Own { job, .. } => Some(read_only(job)),
+        Owner::Own { job, .. } => read_only(job),
     }
 }
 
@@ -56,8 +54,8 @@ fn job_created(state: &State, work: Work) -> (JobId, EventBody) {
     let kind = work.kind();
     let created = EventBody::JobCreated(JobCreated {
         job_id,
+        tier: work.tier(),
         work,
-        tier: kind.tier(),
         limits: kind.limits(),
         schema: kind.schema().to_owned(),
     });
@@ -99,14 +97,14 @@ fn relaunch_reason(job: &Job) -> AttemptReason {
 fn dispatch(state: &State, candidate: Candidate<'_>, placement: Placement, unstick: bool) -> Batch {
     let mut out = Vec::new();
     // The job the attempt belongs to, or the row that needs a new job.
-    let (job, task, (repo, permissions)) = match candidate {
+    let (job, task, token) = match candidate {
         Candidate::Row(task) => {
             let active = task
                 .current_job
                 .and_then(|id| state.jobs.get(&id))
                 .filter(|job| job.state == JobState::Active && !unstick);
             let token = (task.repo.clone(), token_permissions(task));
-            (active.ok_or(task), Some(task), token)
+            (active.ok_or(task), Some(task), Some(token))
         }
         Candidate::Job(job, taskless) => (Ok(job), None, read_only(taskless)),
     };
@@ -164,10 +162,13 @@ fn dispatch(state: &State, candidate: Candidate<'_>, placement: Placement, unsti
         at,
         host_id: placement.host_id,
     }));
-    out.push(EventBody::TokenMintOrdered(TokenMintOrdered {
-        at,
-        repo,
-        permissions,
+    // A job that reads no repo gets no token.
+    out.extend(token.map(|(repo, permissions)| {
+        EventBody::TokenMintOrdered(TokenMintOrdered {
+            at,
+            repo,
+            permissions,
+        })
     }));
     out
 }

@@ -6,6 +6,9 @@
 //! Each parser takes the payload of one kind and refuses any other, and the
 //! rule that applies a result parses it where it matches the job's kind. So
 //! a result of one kind never reaches a job of another.
+//!
+//! A refusal's text is stored and replayed, so it must never change for a
+//! payload a log already holds (`tests/refusal_texts.rs`).
 
 use crate::brief::BriefFinal;
 use crate::ids::{DecisionId, Tags, TaskId};
@@ -105,30 +108,48 @@ pub struct ReviewResult {
     pub brief_final: BriefFinal,
 }
 
+/// The envelope of §5.1 around a payload `P`, with its `kind` read as `K`.
+///
+/// The text of a refusal is a recorded decision (`result.refused.reason`),
+/// and replay recomputes it. A text that serde derives from an enum lists
+/// the enum's variants, so no enum that can grow is parsed here: `kind` is
+/// a [`WorkerTag`] for a worker and a string for every later kind. The
+/// names `RawEnvelope` and `RawPayload` are in stored texts too.
 #[derive(Deserialize)]
-struct RawEnvelope<P> {
+struct RawEnvelope<K, P> {
     schema: String,
-    kind: JobKind,
+    kind: K,
     payload: P,
     brief_final: BriefFinal,
 }
 
-/// The envelope of §5.1 around the payload of `kind`. A result of another
-/// kind is refused as such, before its payload is read.
-fn envelope<P: DeserializeOwned>(kind: JobKind, payload: &Value) -> Result<RawEnvelope<P>, String> {
-    let of_another_kind = payload
-        .get("kind")
-        .filter(|got| JobKind::deserialize(*got).is_ok_and(|got| got != kind));
-    if let Some(got) = of_another_kind {
-        return Err(format!("kind {got}, expected {}", serde_json::json!(kind)));
+/// The `kind` of a worker result. It keeps its one variant for ever: the
+/// logs since the skeleton hold `` unknown variant `<kind>`, expected
+/// `worker` `` for every other string.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WorkerTag {
+    Worker,
+}
+
+/// The payload and the final brief of a result of a kind later than
+/// `worker`, named `kind` on the wire. A result of any other kind is
+/// refused with one text, whatever kinds exist, before its payload is read.
+fn envelope_of<P: DeserializeOwned>(
+    kind: &str,
+    schema: &str,
+    payload: &Value,
+) -> Result<(P, BriefFinal), String> {
+    let raw: RawEnvelope<String, Value> =
+        serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+    if raw.kind != kind {
+        return Err(format!("kind {:?}, expected {kind:?}", raw.kind));
     }
-    let raw: RawEnvelope<P> = serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
-    debug_assert_eq!(raw.kind, kind, "another kind was refused above");
-    let expected = kind.schema();
-    if raw.schema != expected {
-        return Err(format!("schema {:?}, expected {expected:?}", raw.schema));
+    if raw.schema != schema {
+        return Err(format!("schema {:?}, expected {schema:?}", raw.schema));
     }
-    Ok(raw)
+    let payload = serde_json::from_value(raw.payload).map_err(|e| e.to_string())?;
+    Ok((payload, raw.brief_final))
 }
 
 #[derive(Deserialize)]
@@ -145,7 +166,13 @@ struct RawPayload {
 /// The core's own validation of a worker result; its verdict is authoritative
 /// (flow 5 §3.11). The error names what failed.
 pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
-    let raw: RawEnvelope<RawPayload> = envelope(JobKind::Worker, payload)?;
+    let raw: RawEnvelope<WorkerTag, RawPayload> =
+        serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+    let expected = JobKind::Worker.schema();
+    if raw.schema != expected {
+        return Err(format!("schema {:?}, expected {expected:?}", raw.schema));
+    }
+    let WorkerTag::Worker = raw.kind;
     let follow_ups = raw.payload.follow_ups.len();
     if follow_ups > MAX_FOLLOW_UPS {
         return Err(format!(
@@ -187,9 +214,10 @@ struct RawReview {
 
 /// The core's own validation of a review result (flow 5 §5.6).
 pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
-    let raw: RawEnvelope<RawReview> = envelope(JobKind::Review, payload)?;
-    let blocking = raw.payload.findings.iter().any(|f| f.blocking);
-    match raw.payload.verdict {
+    let (review, brief_final): (RawReview, BriefFinal) =
+        envelope_of("review", JobKind::Review.schema(), payload)?;
+    let blocking = review.findings.iter().any(|f| f.blocking);
+    match review.verdict {
         ReviewVerdict::Block if !blocking => {
             return Err("verdict block requires a blocking finding".into());
         }
@@ -199,10 +227,10 @@ pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
         ReviewVerdict::Pass | ReviewVerdict::Notes | ReviewVerdict::Block => {}
     }
     Ok(ReviewResult {
-        verdict: raw.payload.verdict,
-        findings: raw.payload.findings,
-        previous: raw.payload.previous,
-        summary: raw.payload.summary,
-        brief_final: raw.brief_final,
+        verdict: review.verdict,
+        findings: review.findings,
+        previous: review.previous,
+        summary: review.summary,
+        brief_final,
     })
 }

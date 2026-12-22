@@ -14,6 +14,7 @@ fn assign(job: &str, base_branch: &str, start_from_sha: &str) -> Body {
             start_from_sha: start_from_sha.into(),
             task_id: "T-1".into(),
             base_branch: base_branch.into(),
+            judged_head: false,
         }),
         ..Assign::default()
     })
@@ -90,5 +91,29 @@ fn a_branch_git_refuses_or_the_shell_reads_is_refused_with_its_field() {
     assert_eq!(
         check(&assign("J-1", "it's", "")),
         Err("base_branch \"it's\" is not a branch name the factory takes: it has one of | & ; < > ( ) $ ` \" ', which a shell reads".into())
+    );
+}
+
+/// A run that judges a head is given the commit and no branch, so that no
+/// branch of the remote can stand in for the commit.
+#[test]
+fn a_judged_head_names_its_commit_and_no_branch() {
+    let judged = |branch: &str, start_from_sha: &str| {
+        let Body::Assign(mut assign) = assign("J-1", "main", start_from_sha) else {
+            unreachable!("assign() makes an Assign");
+        };
+        let worktree = assign.worktree.as_mut().unwrap();
+        worktree.branch = branch.into();
+        worktree.judged_head = true;
+        check(&Body::Assign(assign))
+    };
+    let refused = Err("a judged head names its commit and no branch".to_owned());
+
+    assert_eq!(judged("", "0a1B2c"), Ok(()));
+    assert_eq!(judged("review/J-1", "0a1B2c"), refused);
+    assert_eq!(judged("", ""), refused);
+    assert_eq!(
+        judged("", "zz"),
+        Err("start_from_sha \"zz\" is not a commit id".to_owned())
     );
 }

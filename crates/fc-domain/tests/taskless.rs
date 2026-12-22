@@ -308,7 +308,8 @@ fn a_review_result_is_refused_by_a_worker_job() {
         EventBody::ResultRefused(ResultRefused {
             at,
             refusal: ResultRefusal::Schema,
-            reason: "kind \"review\", expected \"worker\"".into(),
+            // The text the skeleton stored for this payload (tests/stored_v1.rs).
+            reason: "unknown variant `review`, expected `worker`".into(),
         })
     );
 }
@@ -675,4 +676,152 @@ fn a_run_of_a_job_without_a_task_replays() {
         serde_json::from_value::<State>(projection).unwrap(),
         sim.state
     );
+}
+
+/// The backoff and the hint of J-13, which waits in the queue itself.
+fn wait_of(sim: &Sim) -> state::Wait {
+    let own = |job: &state::Job| match &job.owner {
+        state::Owner::Own { wait, .. } => Some(wait.clone()),
+        state::Owner::Task { .. } => None,
+    };
+    sim.state
+        .jobs
+        .get(&JobId(13))
+        .and_then(own)
+        .unwrap_or_default()
+}
+
+fn invalid(errors: &[&str]) -> brief::LastFailure {
+    brief::LastFailure {
+        kind: "invalid-result".into(),
+        schema_errors: errors.iter().map(|e| (*e).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_refused_result_is_the_hint_of_the_jobs_next_attempt() {
+    let mut sim = running();
+    let before = wait_of(&sim).last_failure;
+
+    sim.input(result(
+        J,
+        worker_payload(&json!({"outcome": "finish"})),
+        None,
+    ));
+
+    assert_eq!(before, None);
+    assert_eq!(
+        wait_of(&sim).last_failure,
+        Some(invalid(&["kind \"worker\", expected \"review\""]))
+    );
+}
+
+#[test]
+fn the_schema_errors_of_an_invalid_result_death_are_the_hint_of_the_next_attempt() {
+    let mut sim = running();
+    let EventBody::DeathReported(mut report) = death(J, Cause::InvalidResult) else {
+        panic!("death() makes a death.reported");
+    };
+    report.schema_errors = vec!["no StructuredOutput call".into()];
+
+    sim.input(EventBody::DeathReported(report));
+
+    assert_eq!(
+        wait_of(&sim).last_failure,
+        Some(invalid(&["no StructuredOutput call"]))
+    );
+}
+
+#[test]
+fn a_death_of_another_cause_leaves_the_hint_as_it_was() {
+    let mut sim = running();
+
+    sim.input(death(J, Cause::Network));
+
+    assert_eq!(wait_of(&sim).last_failure, None);
+}
+
+#[test]
+fn a_death_that_is_no_infrastructure_fault_ends_the_streak_of_requeues() {
+    let mut sim = running();
+    for attempt in 1..=4 {
+        let at = at(13, attempt);
+        if attempt > 1 {
+            start(&mut sim, at);
+        }
+        sim.input(register("h1", 16, &[at]));
+    }
+    let after_four = wait_of(&sim).infra_streak;
+
+    // The fifth attempt dies of its own result, the sixth of a restart.
+    start(&mut sim, at(13, 5));
+    sim.input(result(
+        at(13, 5),
+        worker_payload(&json!({"outcome": "finish"})),
+        None,
+    ));
+    let after_the_refusal = wait_of(&sim).infra_streak;
+    start(&mut sim, at(13, 6));
+    sim.input(register("h1", 16, &[at(13, 6)]));
+
+    assert_eq!(after_four, 4);
+    assert_eq!(after_the_refusal, 0);
+    assert_eq!(wait_of(&sim).infra_streak, 1);
+    assert_eq!(sim.state.alerts, vec![]);
+}
+
+#[test]
+fn only_a_death_with_a_timed_backoff_moves_the_job_along_the_schedule() {
+    let mut sim = running();
+
+    // A refused result relaunches at once and takes no step.
+    sim.input(result(
+        J,
+        worker_payload(&json!({"outcome": "finish"})),
+        None,
+    ));
+    let after_the_refusal = wait_of(&sim).backoff_step;
+    let second = at(13, 2);
+    start(&mut sim, second);
+    let died_at = sim.clock;
+    let decisions = sim.input(death(second, Cause::Network));
+
+    assert_eq!(after_the_refusal, 0);
+    assert_eq!(
+        decisions[0],
+        died(
+            second,
+            Cause::Network,
+            AttestedBy::Daemon,
+            Some(died_at + BACKOFF_1)
+        )
+    );
+    assert_eq!(wait_of(&sim).backoff_step, 1);
+}
+
+#[test]
+fn a_lost_host_kills_the_attempt_uncounted_and_the_job_waits_for_a_host() {
+    let mut sim = running();
+
+    sim.advance(Span::secs(30)).tick();
+    let lost = sim.advance(Span::secs(570)).tick();
+    let waiting = queue(&sim);
+    let back = sim.input(register("h1", 16, &[]));
+
+    assert_eq!(
+        lost,
+        vec![
+            EventBody::HostLost(HostSilence {
+                host_id: "h1".into(),
+                silence_s: 600,
+            }),
+            died(J, Cause::HostLost, AttestedBy::Core, None),
+            released(J, ReleaseCause::Dead),
+            revoke_ordered(J),
+        ]
+    );
+    assert_eq!(waiting, vec![job_subject()]);
+    assert_eq!(back[1..], dispatched(at(13, 2), AttemptReason::Infra));
+    assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 0);
+    assert_eq!(wait_of(&sim).infra_streak, 1);
 }

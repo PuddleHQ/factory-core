@@ -10,7 +10,7 @@ use fc_daemon::ledger::AttemptKey;
 use fc_daemon::runtime::{ancestor_memory_excludes, claude_args, parse_version};
 use fc_daemon::spool::{Outbox, Spool};
 use fc_proto::hostlink::v1::{
-    Assign, Limits, TokenGrant, TokenRequest, ToolProfile, daemon_msg::Body,
+    Assign, Limits, TokenGrant, TokenRequest, ToolProfile, Worktree, daemon_msg::Body,
 };
 
 #[test]
@@ -50,6 +50,46 @@ fn the_claude_argv_follows_flow_5_section_4_1() {
         resume[resume.len() - 2..],
         ["--resume".to_owned(), "sess-1".to_owned()]
     );
+}
+
+/// A run that judges a head loads no settings file, so no hook, and no
+/// instruction file of the head at any depth.
+#[test]
+fn the_claude_argv_of_a_judged_head_loads_nothing_from_the_checkout() {
+    let assign = Assign {
+        model: "m".into(),
+        result_schema_json: "{}".into(),
+        worktree: Some(Worktree {
+            judged_head: true,
+            ..Worktree::default()
+        }),
+        tools: Some(ToolProfile {
+            tools: vec!["Read".into(), "Glob".into(), "Grep".into()],
+            ..ToolProfile::default()
+        }),
+        ..Assign::default()
+    };
+
+    let run = claude_args(
+        &assign,
+        std::path::Path::new("/s/runs/J-1.a1"),
+        std::path::Path::new("/w/a1"),
+        None,
+    );
+
+    assert_eq!(
+        run.join(" "),
+        "-p --input-format stream-json --output-format stream-json --verbose --model m \
+         --json-schema {} --max-turns 0 --setting-sources  \
+         --settings {\"claudeMdExcludes\":[\
+         \"/w/CLAUDE.md\",\"/w/CLAUDE.local.md\",\"/w/.claude/CLAUDE.md\",\
+         \"/w/.claude/rules/**\",\"/w/AGENTS.md\",\"/w/.claude/AGENTS.md\",\
+         \"/w/a1/**/CLAUDE.md\",\"/w/a1/**/CLAUDE.local.md\",\"/w/a1/**/.claude/CLAUDE.md\",\
+         \"/w/a1/**/.claude/rules/**\",\"/w/a1/**/AGENTS.md\",\"/w/a1/**/.claude/AGENTS.md\"]} \
+         --mcp-config /s/runs/J-1.a1/mcp.json --strict-mcp-config --permission-mode dontAsk \
+         --tools Read,Glob,Grep"
+    );
+    assert_eq!(run[13], "");
 }
 
 #[test]

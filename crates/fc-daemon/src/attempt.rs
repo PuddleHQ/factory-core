@@ -265,8 +265,14 @@ async fn drive(
     }
 
     let dir = ctx.run_dir(&key);
+    // A run that judges a head has no brief, so it gets no MCP server.
+    let servers = if wt.judged_head {
+        serde_json::json!({"mcpServers": {}})
+    } else {
+        mcp_config(ctx, &key)
+    };
     if let Err(e) = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(dir.join("mcp.json"), mcp_config(ctx, &key).to_string()))
+        .and_then(|()| std::fs::write(dir.join("mcp.json"), servers.to_string()))
     {
         return End::Terminal(Box::new(death(
             Cause::Unknown,
@@ -351,28 +357,14 @@ async fn drive(
     }
     let (cause, errors) = match v {
         Verdict::Valid { payload } => {
-            let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
-                .await
-                .unwrap_or_else(|e| {
-                    crate::log(&format!("ls-remote for {key:?}: {e:#}"));
-                    String::new()
-                });
+            let attested = attest(assign, &placed, &key).await;
             return End::Terminal(Box::new(Body::Result(RunResultMsg {
                 job_id: key.job_id.clone(),
                 attempt: key.attempt,
                 payload_json: serde_json::to_vec(&payload).unwrap_or_default(),
                 exit: Some(last.exit.clone()),
                 totals: Some(totals),
-                branch: Some(BranchAttestation {
-                    repo: assign
-                        .worktree
-                        .as_ref()
-                        .map(|w| w.repo.clone())
-                        .unwrap_or_default(),
-                    branch: placed.branch.clone(),
-                    remote_head_sha,
-                    read_at: Some(SystemTime::now().into()),
-                }),
+                branch: attested,
                 result_resumed: resumed,
                 raw_tail_ref: String::new(),
             })));
@@ -387,6 +379,30 @@ async fn drive(
         Some(&last.parser),
         errors,
     )))
+}
+
+/// §3.7: the remote head of the attempt's branch. A run that judges a head
+/// has no branch, so nothing is attested for it.
+async fn attest(assign: &Assign, placed: &Placed, key: &AttemptKey) -> Option<BranchAttestation> {
+    if placed.branch.is_empty() {
+        return None;
+    }
+    let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
+        .await
+        .unwrap_or_else(|e| {
+            crate::log(&format!("ls-remote for {key:?}: {e:#}"));
+            String::new()
+        });
+    Some(BranchAttestation {
+        repo: assign
+            .worktree
+            .as_ref()
+            .map(|w| w.repo.clone())
+            .unwrap_or_default(),
+        branch: placed.branch.clone(),
+        remote_head_sha,
+        read_at: Some(SystemTime::now().into()),
+    })
 }
 
 struct RunEnd {
