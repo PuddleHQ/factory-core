@@ -6,7 +6,7 @@
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
 use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved};
-use fc_domain::state::{BranchRun, Repo, State};
+use fc_domain::state::{BranchRun, LandingRecord, Repo, State};
 use fc_domain::{Actor, EventBody, PrRef, RepoName};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};
 use fc_store::NewEvent;
@@ -169,8 +169,11 @@ fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBo
             repo: failed.repo.clone(),
             number: failed.pr,
         };
-        let recorded = state.landing(&pr).map(|record| record.unreadable.as_ref());
-        if recorded.is_some_and(|reason| reason != Some(&failed.reason)) {
+        // The first reason stands until the PR reads again. GitHub's message
+        // may differ from poll to poll, and each new one would end the alert
+        // and raise it again.
+        let readable = |record: &LandingRecord| record.unreadable.is_none();
+        if state.landing(&pr).is_some_and(readable) {
             out.push(EventBody::GhPrUnreadable(failed.clone()));
         }
     }

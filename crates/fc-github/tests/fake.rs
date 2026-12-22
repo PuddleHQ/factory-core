@@ -779,6 +779,32 @@ async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
     );
 }
 
+/// A tracked PR is read or reported: a number GitHub has no PR for is not
+/// left out of the answer.
+#[tokio::test]
+async fn a_tracked_number_with_no_pr_is_reported_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+
+    let snapshot = fake.observe(&repo(), "master", &[7, 1]).await.unwrap();
+
+    assert_eq!(
+        (
+            snapshot.prs.iter().map(|pr| pr.pr).collect::<Vec<_>>(),
+            snapshot.unreadable
+        ),
+        (
+            vec![1],
+            vec![fc_domain::payload::PrUnreadable {
+                repo: repo(),
+                pr: 7,
+                reason: "Could not resolve to a PullRequest with the number of 7.".into(),
+            }]
+        )
+    );
+}
+
 /// As GitHub answers a PR it cannot resolve: the rest of the poll reads.
 #[tokio::test]
 async fn a_pr_made_unreadable_is_reported_when_tracked_and_never_observed() {

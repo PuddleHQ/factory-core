@@ -471,15 +471,20 @@ impl GitHub for FileFake {
                 .filter(|pr| pr.unreadable.is_none())
                 .map(|pr| fake.observed(repo, pr))
                 .collect();
-            let unreadable = fake
-                .prs
+            // A tracked PR is read or reported, a number with no PR too.
+            let unreadable = tracked
                 .iter()
-                .filter(|pr| tracked.contains(&pr.number))
-                .filter_map(|pr| {
+                .filter_map(|number| {
+                    let reason = match fake.prs.iter().find(|pr| pr.number == *number) {
+                        Some(pr) => pr.unreadable.clone()?,
+                        None => format!(
+                            "Could not resolve to a PullRequest with the number of {number}."
+                        ),
+                    };
                     Some(PrUnreadable {
                         repo: repo.clone(),
-                        pr: pr.number,
-                        reason: pr.unreadable.clone()?,
+                        pr: *number,
+                        reason,
                     })
                 })
                 .collect();

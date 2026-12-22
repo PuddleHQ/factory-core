@@ -349,10 +349,22 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   in which one tracked PR does not resolve (it was deleted, or the token cannot
   see it) with the data of the other PRs and an error whose `path` names that
   PR's alias. The reader keeps the others and records `gh.pr_unreadable` for
-  that PR, on change like an observation. The landing record keeps its last
-  observation, and the alert `pr-unreadable` names the PR until an observation
-  of it is recorded again. An error with no path, or with a path that names no
-  tracked PR, fails the whole poll.
+  that PR once, with the reason of the first poll that failed. A later poll
+  that fails for another reason records nothing, so the alert does not end and
+  start again. The landing record keeps its last observation, and the alert
+  `pr-unreadable` names the PR until an observation of it is recorded again. An
+  error with no path, or with a path that names no tracked PR, fails the whole
+  poll.
+  - **No read is no fact.** A PR that an answer does not hold was not read. The
+    arm and the disarm read the PR first (§2 step 5); while it is unreadable
+    they fail, write nothing and record nothing. The intent stays in the outbox
+    and is tried again, with the wait of any failed effect. So `lander.disarmed`
+    is recorded only after GitHub showed auto-merge off or accepted the call
+    that turns it off (J125).
+  - **A PR deleted for good** never reads again. Its alert stays, and the core
+    does not clear it. Its task stays `running`. `unstick` refuses the task
+    unless the PR was last seen red, conflicting or queue-failed (J98): the
+    record keeps the state of its last observation.
 - **Cadence** (**judgment**, F6-J8): every 60 s per repo while any of its PRs is
   `open`, `green`, `armed` or `queued`, or a fix row waits on an integration-branch run
   (§7); every 5 min otherwise. 60 s is the experiment's TTL (verified). There
@@ -500,7 +512,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (the head or the queue commit), `head_sha`, `state`, `judgment_id` (F6-J15) [MWE] |
 | `gh.pr_observed` | input | GitHub via core | the observation of §1. The built version has no `changed_files[]`; adding it is MWE work |
-| `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (GitHub's message): a tracked PR that one poll could not read (F6-J17) |
+| `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (GitHub's message at the first poll that failed): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
 | `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
@@ -597,7 +609,10 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   (accepted by the user 2026-12-22) and the alert `review-mismatch`.
 - **F6-J17** — a tracked PR that one poll cannot read is recorded as
   `gh.pr_unreadable` and raises `pr-unreadable` for that PR alone; the rest of
-  the poll is recorded as usual.
+  the poll is recorded as usual. The first reason stands until the PR reads
+  again. An arm or a disarm of an unreadable PR waits and records nothing. A
+  PR deleted for good keeps its alert, its task stays `running`, and `unstick`
+  refuses it unless the PR was last seen red, conflicting or queue-failed.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

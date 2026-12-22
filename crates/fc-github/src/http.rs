@@ -8,9 +8,9 @@
 //! cache and costs no budget.
 
 use crate::{
-    AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken, NewPr,
-    PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName, RepoSnapshot, Result,
-    RevokeOutcome, Secret, Span, Timestamp, is_factory_branch,
+    AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
+    NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName,
+    RepoSnapshot, Result, RevokeOutcome, Secret, Span, Timestamp, is_factory_branch,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -645,7 +645,7 @@ impl GitHub for HttpGitHub {
                 None => repository
                     .get(format!("t{n}"))
                     .and_then(|node| parse_pr(repo, node, &required))
-                    .ok_or_else(|| "the answer has no such pull request".to_owned()),
+                    .ok_or_else(|| NOT_IN_ANSWER.to_owned()),
             };
             match read {
                 Ok(pr) => prs.push(pr),
