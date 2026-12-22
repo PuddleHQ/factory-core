@@ -224,13 +224,13 @@ stateDiagram-v2
 | `defaulted` → `open` | its `fundamental` or `irreversible` field is set: the driver marks it, or a duplicate hands the field over ([§8.1](#81-every-path-that-could-settle-a-decision)) | the ruling is suspended ([§8](#8-what-the-driver-can-do)), and the decision waits for the user | judgment (F2-J8, F2-J15, F2-J19) |
 | `open` or `held`, unchanged | a steered default is still in force, and a new draft, the judge or a mark makes the decision fundamental or irreversible | the ruling is suspended ([§1.2](#12-entry)). The state stays | judgment (F2-J8, F2-J15, F2-J18) |
 | `defaulted` → `answered` | the driver keeps the default or picks another option | keep: nothing changes but the state. Another option: [§7](#7-replacing-a-ruling) | confirmed (§1.8, J75); the state change judgment (F2-J8) |
-| `held` → `open` | the trigger is `done` and did its work: it has no `finished_by` and belongs to no replaced ruling | a new draft is made from the trigger's brief ([§4](#4-drafting)) | confirmed (§1.7) |
-| `held` → `open` | the trigger was dropped, or it belongs to a replaced ruling in any state, also `running`, and the hold cannot follow it (below) | no new draft. The gate runs on the current entry | confirmed (J20) for a dropped trigger that nothing replaces. Following narrows J20 and is judgment (F2-J9) |
+| `held` → `open` | the trigger is `done` and did its work: it has no `finished_by` and belongs to no replaced ruling | a new draft is made from the trigger's brief ([§4](#4-drafting)). Outcome `done` | confirmed (§1.7) for a trigger that did its work. The condition narrows §1.7, which releases on every `done`, and is judgment (F2-J9) |
+| `held` → `open` | the hold cannot follow the trigger's work (below): the trigger was dropped and no row has its work, or it belongs to a replaced ruling in any state, also `running` or `done`, and has no successor or more than one | no new draft. The gate runs on the current entry. Outcome `dropped`, or `ruling-replaced` for a trigger of a replaced ruling | confirmed (J20) for a dropped trigger that nothing replaces. Following narrows J20 and is judgment (F2-J9) |
 | `held` → `open` | the trigger has come to wait for this decision (below) | the same, with the outcome `cycle` | judgment (F2-J9) |
-| `held`, unchanged | the work of the trigger moved to one row that does not wait for this decision | the hold moves to that row, `decision.held` with the cause `trigger-moved` | judgment (F2-J9) |
+| `held`, unchanged | the hold can follow the trigger's work (below): the trigger closed `done` with `finished_by`, also when a redesign made several rows; it was dropped as a duplicate; or it belongs to a replaced ruling and has one successor. The row that the hold follows to does not wait for this decision | the hold moves to that row, `decision.held` with the cause `trigger-moved` | judgment (F2-J9, F2-J21) |
 | `raised` → `answered` | the drafter found the same question under another id | closed as superseded; needs follow the other decision, and so do the `fundamental` and `irreversible` fields | judgment (F2-J10, F2-J19) |
 | `raised`, `open`, `held` → `answered` | withdrawn, by the driver only if the decision is the driver's | only while it has no ruling and no unfinished row needs it. Closed with no option. An ingest item that waited on it is `returned` ([flow 11 §5.5](flow-11-generators-goals.md#55-item-states)) | judgment (F2-J10, F2-J19) |
-| `raised`, `open`, `held` → `answered` | its subject ended: the redesigned row was dropped, its row belongs to a replaced ruling and the decision did not move to the copy ([§7.1](#71-what-happens-to-each-row)), the goal was withdrawn, or the ingest item was returned | only while it has no ruling, and **only if the decision is the driver's**. Closed with no option, and the needs on it are removed ([§1.1](#11-decision)). An unrated one closes when its rating makes it the driver's. The user's stays as it is and waits for the user ([§8.1](#81-every-path-that-could-settle-a-decision)) | judgment (F2-J10, F2-J19; a row of a replaced ruling F2-J20) |
+| `raised`, `open`, `held` → `answered` | its subject ended: the redesigned row was dropped, its row belongs to a replaced ruling, the goal was withdrawn, or the ingest item was returned. A redesign decision that moved to the copy of its row ([§7.1](#71-what-happens-to-each-row)) still counts: its question came up in work for the old option | only while it has no ruling, and **only if the decision is the driver's**. Closed with no option, and the needs on it are removed ([§1.1](#11-decision)). An unrated one closes when its rating makes it the driver's, and a copy that was `blocked` for it is then `queued` (test 10 of [§7.4](#74-tests-that-the-code-must-have)). The user's stays as it is and waits for the user ([§8.1](#81-every-path-that-could-settle-a-decision)) | judgment (F2-J10, F2-J19; a row of a replaced ruling F2-J20; the copy F2-J21) |
 | `raised`, `open`, `held`, `defaulted` → `answered` | the ruling that its subject rests on was replaced: its row belongs to that ruling, or its ingest item is read again | as in the row above, but also with a default. That default ends at once and its undo plan runs ([§7](#7-replacing-a-ruling)), whether the decision closes or stays. A `defaulted` decision that stays is `open` | judgment (F2-J20, F11-J25, F2-J19) |
 
 No other event closes a decision.
@@ -245,28 +245,39 @@ entry is posted.
 F2-J9). The work of a row can move to another row in three ways, and the table of
 [flow 4 §2](flow-04-scheduling.md#2-waiting-filters) lists them: a close with
 `finished_by`, a drop as a duplicate, and a replaced ruling, where the work goes to the
-successor ([§7.2](#72-who-waits-for-whom)). Three things point at a row. Each follows by
-that one table, so no path has a rule of its own:
+successor ([§7.2](#72-who-waits-for-whom)). Four things point at a row. Each follows by
+that one table, so no path has a rule of its own. This table is the only statement of how
+far each one follows, and the state table above, [§4](#4-drafting),
+[§7.2](#72-who-waits-for-whom) and
+[flow 11 §5.5](flow-11-generators-goals.md#55-item-states) refer to it:
 
 | what points at the row | it follows | when it cannot follow |
 |---|---|---|
 | a `done` edge | to every row that the table names | it stays and is not met, with the alert `dep-dropped` |
-| the hold of a decision | to the row that the table names, if that is one row and it does not wait for this decision | the decision opens, with no new draft |
+| the hold of a decision | to one row. After `finished_by` that is the row which `finished_by` names, also when a redesign made several rows: it is the first of them ([§6](#6-carrying-a-ruling-out)). After a duplicate it is the row that the drop names. Under a replaced ruling it is the successor, and only if there is exactly one. In each case the row must not wait for this decision | the decision opens, with no new draft. If the row waits for this decision, the outcome is `cycle` |
+| the research row of an ingest item in `researching` | as a hold does | the item is `returned` ([flow 11 §5.5](flow-11-generators-goals.md#55-item-states)) |
 | the subject of a redesign decision that stays open | to the copy of its row, which is `blocked` for the redesign ([§7.1](#71-what-happens-to-each-row)) | the subject has ended (table above) |
 
 What a row itself waits for goes with it: a copy has the `needs` and the pause of its
 original, and the block of an open redesign about it. Without the second line a decision
-would open on a dropped trigger while the copy still had the work to do. Without the third
-the user's answer to a redesign would build the work beside the copy, twice.
+would open on a dropped trigger while the copy still had the work to do. It would also
+open, with no new draft, when the research row of a steer was redesigned into two rows,
+and an `easy` recommendation would then apply without the findings that the steer asked
+for. Without the last line the user's answer to a redesign would build the work beside the
+copy, twice.
+
+**The limit of "exactly one"** applies only under a replaced ruling, where the successor
+can be all rows of another option. Then no single row has the trigger's work, and the
+decision opens with the outcome `ruling-replaced`.
 
 **A hold never stands on a trigger that waits for its own decision** (**judgment**,
 F2-J9). A row *waits for a decision* in four ways: it names the decision in `needs`; it
 has an edge to a row that waits for it; it needs a decision that is `held` on a row that
-waits for it; or it links a goal of a milestone that is not reached, while a goal of an
-earlier milestone waits for the decision
-([flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)) or has
-an unfinished row that waits for it. That goal cannot close, so its milestone cannot end,
-and the row cannot launch. The core
+waits for it; or it links a goal of a milestone that is not reached, while the decision
+*holds* an earlier milestone
+([flow 11 §8.1](flow-11-generators-goals.md#81-states)). That milestone cannot end before
+the decision is settled, so the row cannot launch. Flow 11 lists what can hold a
+milestone: a goal, an ingest item and a release row. The core
 refuses a command that would make such a hold. It tests every hold again on every pass,
 because a duplicate, a moved edge or a new `needs` can close the circle later, and it
 then opens the decision.
@@ -353,9 +364,9 @@ open then ([§8.1](#81-every-path-that-could-settle-a-decision)). A refused entr
 
 **A redesign of a `research` row stays research** (**judgment**, F2-J3). `kind` is
 `worker` when it is absent. If the original row is of kind `research`, the first row
-of every option must be too, and the core refuses an entry where it is not. An
-ingest item or a held decision that waited for the findings follows `finished_by` to
-that row.
+of every option must be too, and the core refuses an entry where it is not. So the
+row that `finished_by` names is a `research` row, and an ingest item or a held decision
+that waited for the findings follows to it ([§2](#2-states-and-transitions), F2-J21).
 
 **An entry about an ingest item has no `rows[]`** in any option, and the core
 refuses one that has them (**judgment**, F2-J3). Its undo plan does have rows. The
@@ -473,6 +484,14 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   `open` when the ruling applies, the row goes to the maintenance lane, because
   J32 refuses a row on a closed goal. Rows of a redesign take the original's
   priority, goal and milestone (confirmed, J10).
+- **`covers`, from its subject.** If the decision is about a task, the row takes that
+  task's `covers`. If it is a goal redesign, the row covers every item of the goal that
+  no planner result named in `already_met`. Every other carried row covers nothing. So a
+  goal's item stays covered when its row was redesigned, also when that row was dropped
+  for a replaced ruling before the answer, and
+  [flow 11 §6.2](flow-11-generators-goals.md#62-the-goal-rule-a-goal-is-never-idle) starts
+  no `decompose` for work that the answer's rows already have. Without it the item would
+  be built twice.
 - The chosen option and the answer's note in its prompt. Every row that needs the
   decision gets these, also one that was waiting for it.
 - `rulings[]`, a list of `{decision_id, ruling_no}`: the rulings that the row
@@ -672,7 +691,9 @@ the fold also gets a property test: random walks over these tables with up to th
 replacements, holds, paused rows, drops and ingest items, which check that nothing
 deadlocks, no work is lost or built twice, no row has two live copies, no row launches on
 a decision that is the user's or suspended, no row is planned for a goal that waits for a
-decision, and no edge is both met and waiting.
+decision, no goal closes while it waits for one, no `decompose` starts for an item that the
+rows of an answer cover, no hold stands on a row that cannot launch before its decision is
+settled, and no edge is both met and waiting.
 
 1. **Two replacements under a running row.** A row that waits on D-1 launches under
    ruling 1. Ruling 1 is replaced, then ruling 2, while the row still runs. The row
@@ -698,8 +719,10 @@ decision, and no edge is both met and waiting.
 8. **A new item beside a waiting decision.** A goal has a typed criterion a2 and a
    criterion a1 that rests on D-1. A row that covers both is `blocked` for redesign with
    D-2, the user's. D-1 is overridden, so the row is dropped and a1 is taken back. No
-   planner job starts for a2. After the user answers D-2, the `decompose` starts, and its
-   rows name D-2 in `needs`.
+   planner job starts for a2. The driver adds a criterion a3, and no planner job starts
+   for it. The user answers D-2. The rows of the answer have the `covers` of the dropped
+   row and name D-1 and D-2 in `needs`. No `decompose` starts for a2. One starts for a3,
+   and its rows do not name D-2, which is `answered`.
 9. **A duplicate of a decision elsewhere.** A row of a goal raises D-2 with a follow-up
    that needs it. D-2 closes as a duplicate of D-7, the user's, whose subject is in no
    goal. The driver drops the follow-up. The goal is not planned again until D-7 has a
@@ -718,6 +741,22 @@ decision, and no edge is both met and waiting.
 12. **A re-plan under a default that is marked later.** D-2 is about a row of a goal and
     `defaulted`. A re-plan makes a row, which names D-2 in `needs`. The driver marks D-2
     `fundamental`. The row does not launch.
+13. **A hold on a trigger that is redesigned into two rows.** D-1 is `defaulted` and
+    steered, so it is `held` on the research row R. R is redesigned, and the ruling makes
+    r1 and r2. D-1 stays `held`, now on r1, with `decision.held` and the cause
+    `trigger-moved`. When r1 is `done`, D-1 is `open` with the outcome `done`, and it does
+    not default before the new draft. The same with a default of the redesign that is then
+    replaced by an option of two rows: D-1 is `open` with the outcome `ruling-replaced`.
+14. **A goal that comes to wait while it closes.** A goal is `closing` and its agent check
+    runs. The driver marks a `defaulted` decision about the goal `fundamental`. The goal is
+    `open`, the check job is cancelled, no spec status is written, and no planner job
+    starts. After the user's answer and its rows, the goal is `closing` again with the next
+    `check_no`. The same when the check's own result carries a question: the result is not
+    applied, and the goal is `open`.
+15. **A hold across a milestone that an item or a release row holds.** An ingest item
+    aimed at the active milestone is `deciding` on D-2, the user's. Deferring D-2 until a
+    row of the pending milestone is refused. The same while the milestone is `releasing`
+    and a follow-up of its release row names D-2 in `needs`.
 
 ## 8. What the driver can do
 
@@ -828,7 +867,7 @@ means the driver's token.
 | the core ends the subject: it drops the row for a replaced ruling or a withdrawn goal, withdraws a goal with no criterion left, returns the item or reads it again | as for the commands above: the decision stays open | as for the commands above |
 | the replacement of a ruling ([§7](#7-replacing-a-ruling)) | only the user's answer replaces its suspended default | a steered default stays in force until the decision is rated |
 | the replacement of the ruling that its subject row belongs to ([§7.1](#71-what-happens-to-each-row)) | the decision stays open. A suspended default that it had ends and is undone. The rows of a later answer stay ([§6](#6-carrying-a-ruling-out)). If the decision is a redesign and its row is copied, the copy is `blocked` and is the subject, so the answer builds the work once | closes when its rating makes it the driver's, and a `blocked` copy is then `queued`. A steered default that it had ends and is undone |
-| every job or rule that makes a row for a goal ([flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)) | nothing is planned for a goal and it does not close while a decision about it has no ruling in force. That table lists every path. A planned row needs every decision about its goal that is not `answered`. The survey gets every decision that is not `answered`, and a proposal that covers this one waits | the same |
+| every job or rule that makes a row for a goal ([flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)) | nothing is planned for a goal and it does not close while a decision about it has no ruling in force. A goal that is `closing` goes back to `open` ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). That table lists every path. A planned row needs every decision about its goal that is not `answered`. The survey gets every decision that is not `answered`, and a proposal that covers this one waits | the same |
 | a hold on a trigger that waits for the decision ([§2](#2-states-and-transitions)) | refused, and opened if it becomes one later | the same |
 | the decay guard | flags only | flags only |
 | **Outside the core** | | |
@@ -858,20 +897,23 @@ stays open and in the user's list.
 
 One list, two sort orders, and the first is the default (confirmed 2026-12-22,
 F2-Q6). It holds every `open` decision, plus the `defaulted` ones that the decay
-guard flagged. Both views put flagged defaults first, by built-on count.
+guard flagged. Both views put flagged defaults first, by built-on count. The first sort
+key of "Most blocking" is not in the answer that the user confirmed, which went from the
+flags straight to the count. It is a **judgment** (F2-J14) that the user has not seen.
 
 | view | then sorted by | good for |
 |---|---|---|
-| **Most blocking** (default) | first the decisions that a goal of the active milestone waits for ([flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)); then the number of unfinished rows that wait on the decision, with their dependents through `deps`, highest first; then the oldest; then the id | unblocking the most work now. The core computes it, so it is never out of date |
+| **Most blocking** (default) | first the decisions that hold the current milestone ([flow 11 §8.1](flow-11-generators-goals.md#81-states)); then the number of unfinished rows that wait on the decision, with their dependents through `deps`, highest first; then the oldest; then the id | unblocking the most work now. The core computes it, so it is never out of date |
 | **By priority** | the drafter's `priority`; then the oldest; then the id | judging importance. P1 unblocks work, P2 is MWE work, P3 blocks nothing |
 
 - The count covers `queued`, `paused` and `blocked` rows (**judgment**, F2-J14).
   F2-Q6 A says "queued rows", but a redesign decision holds a `blocked` row and
   would otherwise count as zero.
-- **A goal that waits for a decision is shown with it**, in both views (**judgment**,
-  F2-J14). Such a decision can have no waiting row at all, because its row was dropped,
-  and still hold the goal, its milestone and every milestone after it. So it sorts
-  before the count, and the entry names each goal that waits.
+- **What a decision holds is shown with it**, in both views (**judgment**, F2-J14): each
+  goal, ingest item and release row through which it holds the milestone. Such a decision
+  can have no waiting row at all, because its row was dropped or it holds only an ingest
+  item, and still hold the milestone and every milestone after it. So it sorts before the
+  count.
 - **One at a time** (confirmed). `core decision next [--sort blocking|priority]`
   prints the top decision in full, and the page shows one decision per screen.
   There is no command that answers several.
@@ -904,7 +946,7 @@ events, appended in the same transaction.
 | `decision.steered` | input | driver / user | `decision_id`, `proposal` |
 | `decision.deferred` | input | driver / user | `decision_id`, `until` |
 | `decision.held` | decision | core | `decision_id`, `until`, `cause`: `posted`, `steered`, `deferred` or `trigger-moved` |
-| `decision.released` | decision | core | `decision_id`, `trigger`, `outcome`: `done`, `dropped` or `cycle` |
+| `decision.released` | decision | core | `decision_id`, `trigger`, `outcome`: `done`, `dropped`, `ruling-replaced` or `cycle`. Only `done` orders a new draft ([§2](#2-states-and-transitions)) |
 | `decision.marked_fundamental` | input | driver / user | `decision_id`, `reason` |
 | `decision.marked_irreversible` | input | driver / user | `decision_id`, `reason` |
 | `decision.withdrawn` | input | driver / user | `decision_id`, `reason` |
@@ -990,13 +1032,18 @@ its first event (J85). A second answer to an `answered` decision is refused.
 20. **Dropping the rows of an answer for a ruling that was replaced before the answer** has
     no code path (F2-J20).
 21. **Opening a `held` decision whose trigger handed its work to one row that does not
-    wait for the decision** has no code path. The hold moves (F2-J9).
+    wait for the decision** has no code path. The hold moves. "One row" is the row that
+    `finished_by` or a duplicate names, or the only successor under a replaced ruling
+    ([§2](#2-states-and-transitions); F2-J9, F2-J21).
 22. **A `queued` copy of a `paused` row** has no code path (F2-J17).
 23. **A `queued` copy of the row that an open redesign decision is about** has no code
-    path. The copy is `blocked`, and the decision is about it (F2-J21).
+    path. The copy is `blocked`, and the decision is about it (F2-J21). A copy is `blocked`
+    for no other reason.
 24. **A row made for a goal by a path that is not in the table of
     [flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)**
     has no code path (F11-J31).
+25. **A carried row of a decision about a task, or of a goal redesign, without `covers`**
+    has no code path (F2-J11).
 
 ## 12. UI view
 
@@ -1033,14 +1080,16 @@ user can open the same page to answer the decisions that wait for them.
 - **F2-J8**: a mark suspends a default in force; keeping a default makes it
   `answered`.
 - **F2-J9**: a release waits for the new draft before it can default; a hold follows
-  its trigger as a `done` edge does, through `finished_by`, a duplicate and the copy
-  under a new ruling, which narrows J20; no circular holds, tested on every pass and
-  also through a milestone; `held` can be answered; answers name their draft.
+  its trigger to one row, through `finished_by`, a duplicate and the one successor
+  under a new ruling, which narrows J20; a trigger that is `done` releases with a new
+  draft only when it did its work, which narrows §1.7; no circular holds, tested on every
+  pass and also through a milestone that the decision holds; `held` can be answered;
+  answers name their draft.
 - **F2-J10**: closing without an option: duplicates, withdrawals, dropped
   originals, withdrawn goals. The needs on it are removed. A decision with a ruling
   cannot be withdrawn. Which decisions may close this way is F2-J19.
-- **F2-J11**: what a carried row gets, above all `needs` on its decision; the
-  maintenance lane when its goal is no longer `open`.
+- **F2-J11**: what a carried row gets, above all `needs` on its decision and the
+  `covers` of its subject; the maintenance lane when its goal is no longer `open`.
 - **F2-J12**: how a ruling is replaced: the tables of [§7](#7-replacing-a-ruling). Drop
   unstarted rows, let running ones finish, revert only if something ran, then build the
   new option. The `ended` edges of a revert row are fixed when it is created. The
@@ -1048,8 +1097,9 @@ user can open the same page to answer the decisions that wait for them.
   current option's rows for each replaced ruling that it names, and an edge with no
   successor is not met.
 - **F2-J13**: the driver event class `decide`.
-- **F2-J14**: `paused` and `blocked` rows count as waiting; a decision that a goal waits
-  for sorts first and names the goal; the page layout.
+- **F2-J14**: `paused` and `blocked` rows count as waiting; a decision that holds the
+  current milestone sorts first and names what it holds, which changes the order that the
+  user confirmed in F2-Q6; the page layout.
 - **F2-J15**: irreversible is a field of the decision, set by a class in any draft, by
   the judge's rating or by the driver's `mark-irreversible`, and never cleared. Each of
   the three suspends a default in force, with an alert while a row still runs on it.
@@ -1080,7 +1130,9 @@ user can open the same page to answer the decisions that wait for them.
   the rulings of its subject that are current, so the rows of a later answer stay.
 
 - **F2-J21**: what points at a row follows the row's work by one table: a `done` edge, a
-  hold, and the subject of a redesign decision that stays open. A copy stands where its
+  hold, the research row of an ingest item, and the subject of a redesign decision that
+  stays open. A hold follows to one row: the row that `finished_by` or a duplicate names,
+  or the only successor under a replaced ruling. A copy stands where its
   original stood, so the copy of the row that such a redesign is about is `blocked` and
   is the decision's subject, and the answer closes it `done` with `finished_by`. If the
   decision closes with no option, the copy is `queued`.

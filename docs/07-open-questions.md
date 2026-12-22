@@ -47,13 +47,13 @@ defaults that come up with the flow review:
 | 5 | F5-J1 to F5-J30 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
 | 6 | F6-J1 to F6-J16 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
 | 8 | F8-J1 to F8-J15 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
-| 11 | F11-J1 to F11-J31 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
+| 11 | F11-J1 to F11-J33 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
 The user has reviewed F5-J1 to F5-J29, and F6-J1 to F6-J13 (2026-12-20). The user signed
 off flows 2, 4, 8 and 11 on 2026-12-22 and named one of their judgments, the end of the filler
 band (F4-J20), which is confirmed. The others stay judgments. F6-J14 to F6-J16 were not part of
-that signoff. F2-J20, F2-J21, F5-J30, F6-J17, F8-J15, F11-J30, F11-J31 and the revisions of
-the twelve notes and of the review of pull request 23 below came after it.
+that signoff. F2-J20, F2-J21, F5-J30, F6-J17, F8-J15, F11-J30 to F11-J33 and the revisions of
+the twelve notes and of the two reviews of pull request 23 below came after it.
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -1080,7 +1080,9 @@ The third review left seven notes, and the review after it five more (issue 19).
 twelve are fixed in the flows. Each fix is a **judgment** and a reversible default. One of
 them narrows a confirmed rule: J20 returns a held decision to `open` when its trigger is
 dropped, and F2-J9 (note 4) first lets the hold follow the trigger's work to its copy.
-The user has not confirmed that. Two of the notes could launch work before the user had answered
+The user has not confirmed that. It is one of four confirmed things that these rounds
+changed, and [the second review](#the-second-review-of-pull-request-23-2026-12-22) lists
+all four. Two of the notes could launch work before the user had answered
 (notes 8 and 10 below), so they were settled first.
 
 Three earlier rounds had patched the replacement of a ruling by reading the text, and each
@@ -1188,7 +1190,7 @@ be planned safely. Notes 4, 5, 8, 9, 10 and 11 are about wording and were fixed 
 | Note 10. The restore brief took a PR title that the recorded observation does not have | the title is left out | F8-J15 (revised) |
 | Note 11. "That replacement made its copy" was false for a *made* row | the cell says that the earlier replacement provided for the work: a copy for a *ran* row, the option's rows for a *made* one | F2-J17 (revised) |
 | Also. A later re-plan did not see an answered decision whose rows were dropped | `decompose` and `replan` get the decisions about the goal, each with the option that applies | F11-J31 |
-| Also. "No confirmed rule changed" was false | F2-J9 narrows J20. The register and the section above say so | J20 (narrowed, unconfirmed) |
+| Also. "No confirmed rule changed" was false | F2-J9 narrows J20. The register and the section above say so. The second review found two more, listed below | J20 (narrowed, unconfirmed) |
 | Found with the new rule. A row planned under a default kept building after a mark had handed that default to the user | a planned row needs every decision about its goal that is not `answered`. Test 12 | F11-J31 |
 | Found with the new rule. A follow-up could need an existing decision of the user's, be dropped, and leave the goal free to be planned | the `needs` of any row of the goal, in any state, make the decision about the goal | F11-J31 |
 
@@ -1202,4 +1204,82 @@ be planned safely. Notes 4, 5, 8, 9, 10 and 11 are about wording and were fixed 
 3. A redesign that the user answers after a replacement redesigns the copy. The alternative
    drops the question with the old option and lets the copy start the work over, as it
    does for the driver's decisions.
+
+### The second review of pull request 23, 2026-12-22
+
+The review of the head `9c96974` judged the two shared rules sound and found four blockers
+and nine notes in the text around them. Each blocker was one fact that several places
+stated differently: a section, a table, a refusal, a test. So this round changed neither
+rule. It gave each fact one statement and made the other places refer to it:
+
+| fact | its one statement | places that now refer to it |
+|---|---|---|
+| how far a hold follows its trigger | the table under F2-J21 in [flow 2 §2](flows/flow-02-decisions.md#2-states-and-transitions) | the state table of §2, §4, §7.2, refusal 21, test 13, [flow 4 §2](flows/flow-04-scheduling.md#2-waiting-filters), [flow 11 §5.5](flows/flow-11-generators-goals.md#55-item-states) |
+| what a carried row gets | [flow 2 §6](flows/flow-02-decisions.md#6-carrying-a-ruling-out) | the table of [flow 11 §6.3](flows/flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made), refusals 22 of flow 11 and 25 of flow 2, test 8 |
+| when a goal may close | the state table of [flow 11 §6.1](flows/flow-11-generators-goals.md#61-states) | the table of flow 11 §6.3, refusal 21 of flow 11, the table of flow 2 §8.1, test 14 |
+| when a decision holds a milestone | the list in [flow 11 §8.1](flows/flow-11-generators-goals.md#81-states) | the fourth way of flow 2 §2, refusal 8, the sort of flow 2 §9, tests 11 and 15 |
+
+The reviewer had extended the model with a live exit check and with ingest items that hold
+their milestone. Both are merged into the model, with the release run and its red rows.
+They are on in every mode, so the numbers below are not those of the table above. Four
+switches stand for the guards of this round. The numbers are in `.audit/mwe-flow-notes.tsv`:
+
+| text | walks | failing walks |
+|---|---|---|
+| at `5e15df0` | 60,000 | 9,418 |
+| at `9c96974`, the head that was reviewed | 60,000 | 3,616. A hold opened with no new draft in 3,416 walks, a hold could not end in 139, a goal closed over a user's decision in 65, and a `decompose` started for work that the rows of an answer had in 1 |
+| with the guards of this round | 60,000 | 0 |
+| with one guard left out, for each of four in turn | 20,000 each; 60,000 for the first | 1, 1,173, 23 and 48. The hole of that guard returns each time |
+
+Five scripted states, one per blocker and two for blocker 4, fail at `9c96974` and pass
+with the guards. The guard of blocker 1 rests on its scripted state: random walks reach
+that state once in 60,000. One walk in 60,000 ends in a `done` edge from the active
+milestone into a pending one, in every mode. That is the open point of the section above
+(issue 27), reached here by an edge that moved to a successor. The model counts it apart
+and does not judge it. The model still has no PRs, no live planner, drafter or judge job,
+no fault rows and no research rows of an item, and it gates a whole goal.
+
+| finding | settled as | number |
+|---|---|---|
+| Blocker 1. Test 8 gave planner rows a `needs` on an answered decision, and nothing said what the rows of an answer cover. Without `covers` an item was built twice, and with it no `decompose` starts | a carried row takes the `covers` of its subject row, and the rows of a goal redesign cover the goal's items. Test 8 is corrected: the rows of the answer cover the item, no `decompose` starts for it, and a planner row never needs an `answered` decision | F2-J11 (revised) |
+| Blocker 2. A hold whose trigger was redesigned into two rows followed `finished_by` by §4 and opened by F2-J21, with no line in the state table and no outcome. An `easy` recommendation then applied without the findings of the steer | a hold follows `finished_by` to the one row that it names. "Exactly one" is the limit only under a replaced ruling. The state table has the line, and `decision.released` gains the outcome `ruling-replaced`. Test 13 | F2-J21 (revised), F2-J9 (revised) |
+| Blocker 3. A goal that came to wait for a decision while `closing` could not close by the text, but had no guard on the close and no exit | the close has the guard, and a `closing` goal that comes to wait goes back to `open`. Its live check is cancelled and no result is applied, also a passing one. Test 14 | F11-J32 |
+| Blocker 4. "Waits for a decision in four ways" missed an ingest item in `deciding` and a release row, so a hold on a row of the next milestone could stand for ever with no alert | the fourth way is: the decision holds an earlier milestone. One list says what holds a milestone: a goal, an ingest item, a release row. Test 15 | F11-J33; F2-J9 (revised) |
+| Note 1. The label `confirmed (§1.7)` stood on a narrowed condition, the confirmed sort of F2-Q6 had changed, and the register named only J20 | the label and the glossary say what is confirmed and what is judgment. All three changes are listed below, with a fourth that blocker 3 adds | F2-J9, F2-J14 |
+| Note 2. A decision that holds only an ingest item sorted last | "Most blocking" puts first the decisions that hold the current milestone, by the same list | F2-J14 (revised), F11-J33 |
+| Note 3. The table of flow 11 §6.3 said that a copy is `blocked` as its original was | it is `blocked` only for a redesign decision about the original that is still open | F2-J21 |
+| Note 4. The row for a subject that ended excluded a decision that moved to the copy, against §7.1, §8.1 and test 10 | such a decision still counts. An unrated one closes when its rating makes it the driver's, and the copy is then `queued` | F2-J21, F2-J19 |
+| Note 5. The planner's `survey` had no line in the table of flow 11 §6.3 | it has one. The core refuses `tasks[]` in a `survey` result. Refusal 23 of flow 11 | F11-J31 (revised) |
+| Note 6. An ingest item whose research row belonged to a replaced ruling had no rule | the item follows its research row as a hold follows its trigger, and is `returned` where it cannot | F2-J21 (revised) |
+| Note 7. The price of F11-J31 was not stated in full | flow 11 §6.3 states both parts. The second is below | F11-J31 |
+| Note 8. The glossary's transition table lacked `blocked` → `queued` for a redesign that closes with no option | added | F2-J21 |
+| Note 9. This file names F6-J17, which pull request 24 adds | kept. The two land in either order | none |
+
+**Left to the user.** These are reversible defaults that the user has not seen, beside the
+three of the section above:
+
+1. **Four things that the user confirmed are changed by a judgment.** J20: a hold follows
+   its dropped trigger where it can, and opens only when it cannot (F2-J9). §1.7: a trigger
+   that is `done` releases the hold with a new draft only when it did its work, and hands
+   the hold on when it closed with `finished_by` or belongs to a replaced ruling (F2-J9).
+   F2-Q6: "Most blocking" puts the decisions that hold the current milestone before the
+   count of waiting rows (F2-J14). Round 7: a goal whose exit check passes does not close
+   while it waits for a decision (F11-J32, item 3 below). The first three were in the head
+   that was reviewed, and the fourth is new in this round.
+2. **The price of F11-J31.** A planned row needs every decision about its goal that is not
+   `answered`. So overriding one small default copies and redoes every planned row of the
+   goal that ran since. The alternative ties a planned row only to the decisions behind
+   the items that it covers. It redoes less, and it brings back the hole of test 12.
+3. **A passing exit check can be thrown away** (F11-J32). The goal went back to `open`
+   because it came to wait, and the check runs again after the ruling. The alternative
+   keeps the goal `closing` and holds the result until the ruling. It saves one check, and
+   the rows of the answer then go to the maintenance lane and can outlive the goal.
+4. **A hold whose trigger has several successors under a replaced ruling opens with no new
+   draft** (F2-J21). This is the case of blocker 2 one step further: the research row of a
+   steer was redesigned, and the default of that redesign was then replaced by an option
+   of two rows. The findings of the steer are not waited for. The alternative follows to
+   the first row of the new option.
+5. **An exit check that asks a question on every run** sends its goal back to `open` each
+   time, and each question is a new decision. Nothing limits that but the decisions
+   themselves. No rule was added for it.
 
