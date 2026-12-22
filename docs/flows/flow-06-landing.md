@@ -447,7 +447,7 @@ progress.)
 
 | signal | [S] | [MWE] | [v1] |
 |---|---|---|---|
-| `red` PR (a required check failed on the head, no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, J52-Q3: J52's single-round cut is dropped) | same |
+| `red` PR (a required check failed on the head, with `review` read from the core's own verdict as in §1, and no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, J52-Q3: J52's single-round cut is dropped) | same |
 | `conflict` | an alert; the driver's `unstick` (J80) | a fixer round: a `fix_of` row (a conflict counts as a round, flow 1 §3; confirmed 2026-12-20, decision F) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134; v1 confirmed 2026-12-20, decision F), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
 | `queue-failed` | an alert; the driver's `unstick` (J80) | §5 | — |
 | `closed` unmerged by a non-core actor | requeue fresh, not counted (§7; J80) | same; its open `fix_of` rows are dropped (F6-J14) | same |
@@ -604,8 +604,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 - **F6-J15** — the `review` job in the MWE (the job itself confirmed 2026-12-22): once
   per head, after the other required checks; its payload, the previous verdict in its prompt, its status on the head and on
   the queue commit, and the `statuses:write` permission.
-- **F6-J16** — for a PR with a landing record, `green` and P8 need the core's own review
-  verdict on that head. The check `review` stays unpinned in the MWE, with the risk of §3.2
+- **F6-J16** — for a PR with a landing record, `green`, `red` and P8 read the core's own
+  review verdict on that head, and so does flow 1's `red` rule. The check `review` stays unpinned in the MWE, with the risk of §3.2
   (accepted by the user 2026-12-22) and the alert `review-mismatch`.
 - **F6-J17** — a tracked PR that one poll cannot read is recorded as
   `gh.pr_unreadable` and raises `pr-unreadable` for that PR alone; the rest of

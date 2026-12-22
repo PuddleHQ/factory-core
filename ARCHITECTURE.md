@@ -135,7 +135,7 @@ removes it here.
 | gates | `Binding` has `Usage`, `Runtime` and `Reservation`. `StopScope` has `Hard` and `Landing`, and a hard STOP holds every launch | the other bindings, scoped STOPs, the P0 fixer exemption, pacing, overlap and the area cap ([flow 4 §4](docs/flows/flow-04-scheduling.md#4-the-gates)) |
 | GitHub reader | `gh.pr_observed` v2 has no `changed_files` | a new version with them, and the release run ([flow 6 §1, §6](docs/flows/flow-06-landing.md#1-objects)) |
 | landing | the core closes no PR and posts no status. It reads any passing `review` status as green | `pr.close_requested` for a row that ended, the `review` job with its status, and green only on the core's own verdict ([flow 6 §3 to §4, §7](docs/flows/flow-06-landing.md#31-the-review-job-mwe)) |
-| state | no decisions, judgments, goals, milestones, generators, proposals, ingest items or surgeries | the objects of flows 2, 8 and 11 |
+| state | no decisions, judgments, goals, milestones, generators, proposals, ingest items or surgeries | the objects of flows 2, 8 and 11, on two rules that all their paths share: what points at a row follows the row's work (F2-J21), and when rows are made for a goal (F11-J31) |
 | recovery | `find_open_pr` finds only open PRs. The core exits when Postgres is unreachable at boot, and the writer exits with code 70 on a store error | wait for Postgres at boot, the clock-gap restart, the crash-loop marker, and a lookup of merged PRs after a restore ([flow 8](docs/flows/flow-08-recovery.md)) |
 | death causes | no `surgery` | the cause and the kill reason ([flow 8 §10](docs/flows/flow-08-recovery.md#10-event-catalogue)) |
 | CLI | `repo`, `host`, `task` and `status`; no command sets a STOP or revokes a host | the commands of the four flows |
