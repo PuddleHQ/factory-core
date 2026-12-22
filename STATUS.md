@@ -1059,8 +1059,20 @@ decided you were sure about"). Rules adopted as a result:
   - Follow-up, F11-Q2: "as long as they arent duplicates, your 'fault' is just
     the system working as intended". So B, no `max_open`; `dedupe_key` (Q5)
     covers duplicates.
-  - Open: whether flow designs and second redesigns are always `fundamental`,
-    the reading of F11-Q6 and Q7, J52-Q1 and J52-Q3.
+  - Follow-up, F11-Q6: "if each goal has the full gates (similar to the old
+    'full' ci mode) then thats fine... except for puddle we made the choice to
+    accept some faults to go faster and fix them after. In that case a goal can
+    be done without meeting the release gate bar". So a goal can close below
+    the release bar.
+  - Follow-up, F11-Q7: "no: the driver just drives the application as a user
+    would. Giving goals and comments in the ingest, and approving decisions if
+    they're good or having the factory modify them". So ingest is part of the
+    factory, and the driver is one of its users (reading, judgment: J52-Q1 is
+    B, ingest is in the MWE).
+  - Open: whether flow designs and second redesigns are always `fundamental`;
+    whether a milestone proceeds without the release run; which decisions the
+    driver may approve (J75 says it answers no open decision); `held` in the
+    MWE (F2-Q8), since "modify" uses the steer; J52-Q3.
 
 ## Open
 
