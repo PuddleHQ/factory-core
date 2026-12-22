@@ -1084,7 +1084,14 @@ decided you were sure about"). Rules adopted as a result:
     merge gates; irreversible actions stay with the user; each surgery files a
     factory bug. Exception: a factory too broken to accept commands is repaired
     directly and the repair recorded afterwards.
-  - Open: whether flow designs and second redesigns are always `fundamental`;
+  - Big designs and second redesigns: "Rate and judge them" (no forced
+    `fundamental`).
+  - Round 10's review of the drafted flows 3, 7, 9 and 10: "Drop the old rule,
+    though if the factory doesnt flag them as fundamental by itself, the driver
+    can interject hard to make sure they're marked fundamental. Actually I think
+    we've been mixing two flows together. I drive the driver and do a final
+    signoff on flows... the driver drives the application so I dont see it".
+  - Open: what reaches the user past the driver;
     whether a milestone proceeds without the release run; which decisions the
     driver may approve (J75 says it answers no open decision); `held` in the
     MWE (F2-Q8), since "modify" uses the steer; J52-Q3.
