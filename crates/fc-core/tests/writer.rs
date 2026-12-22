@@ -34,6 +34,7 @@ async fn start_with(db: &TestDb, step: fc_store::Step) -> Writer {
         boot_id: "boot-1".into(),
         at: now(),
         config: CoreConfig::default(),
+        rules_version: fc_domain::RULES_VERSION,
     };
     Writer::start(store, state, booted).await.unwrap()
 }

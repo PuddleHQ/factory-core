@@ -668,7 +668,7 @@ fn a_run_of_a_job_without_a_task_replays() {
     start(&mut sim, at(13, 2));
     sim.input(result(at(13, 2), pass(), None));
 
-    assert_eq!(replay(&sim.log), Ok(sim.state.clone()));
+    assert_eq!(replay(&sim.log).unwrap().state, sim.state);
     let json = serde_json::to_string(&sim.log).unwrap();
     assert_eq!(serde_json::from_str::<Vec<Event>>(&json).unwrap(), sim.log);
     let projection = serde_json::to_value(&sim.state).unwrap();

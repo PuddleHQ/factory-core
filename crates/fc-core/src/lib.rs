@@ -94,6 +94,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
         boot_id: boot_id(),
         at: writer::now(),
         config: config.runtime.clone(),
+        rules_version: fc_domain::RULES_VERSION,
     };
     let writer = Writer::start(store, state, booted).await?;
     match &config.github {

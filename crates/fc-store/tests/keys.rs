@@ -22,6 +22,7 @@ fn boot() -> NewEvent {
             boot_id: "boot-1".into(),
             at: T0,
             config: model::CoreConfig::default(),
+            rules_version: RULES_VERSION,
         }),
     )
 }

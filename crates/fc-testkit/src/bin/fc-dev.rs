@@ -6,9 +6,16 @@
 //! leaves the server running. `fc-dev postgres stop --dir <dir>` stops it.
 //!
 //! `fc-dev replay-check --url-file <file>` runs the replay check on the
-//! events and the projection of that database and prints the event counts
-//! by type. Run it while no core writes to the database.
+//! events and the projection of that database. It prints the event counts by
+//! type, how much of the log it folded because older rules decided it, and
+//! how much it recomputed. Run it while no core writes to the database.
+//!
+//! With `--diff` it recomputes the whole log with the current rules, whatever
+//! version decided it, and reports the first difference. A difference is a
+//! result, so it exits 0. Only a log it cannot read or walk fails.
 
+use fc_domain::replay::{Diff, ReplayError, diff};
+use fc_domain::{Event, RULES_VERSION};
 use fc_store::Store;
 use postgresql_embedded::{PostgreSQL, Settings, Status};
 use std::collections::BTreeMap;
@@ -22,7 +29,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const USAGE: &str = "usage: fc-dev postgres start --dir <dir> --port <port> [--database <name>]
        fc-dev postgres stop --dir <dir>
-       fc-dev replay-check --url-file <file>";
+       fc-dev replay-check --url-file <file> [--diff]";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find_map(|pair| match pair {
@@ -108,7 +115,7 @@ async fn stop(dir: PathBuf) -> Result<(), Error> {
 }
 
 #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
-async fn replay_check(url_file: PathBuf) -> Result<(), Error> {
+async fn replay_check(url_file: PathBuf, diff_only: bool) -> Result<(), Error> {
     let url = std::fs::read_to_string(&url_file)?;
     let store = Store::connect(url.trim()).await?;
     let events = store.load_events().await?;
@@ -120,8 +127,52 @@ async fn replay_check(url_file: PathBuf) -> Result<(), Error> {
         println!("{count:>6}  {name}");
     }
     println!("{:>6}  events in all", events.len());
-    fc_testkit::replay_check_store(&store).await?;
-    println!("replay: the recorded decisions and the stored projection are reproduced");
+    if diff_only {
+        return print_diff(&events);
+    }
+    let replayed = fc_testkit::replay_check_store(&store).await?;
+    println!(
+        "replay: folded {} events that older rules decided, recomputed the decisions of {} inputs",
+        replayed.folded_to, replayed.recomputed
+    );
+    if replayed.recomputed == 0 {
+        println!("replay: no decision was checked");
+    }
+    println!("replay: the stored projection is reproduced");
+    Ok(())
+}
+
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+fn print_diff(events: &[Event]) -> Result<(), Error> {
+    let Diff { recomputed, first } = diff(events)?;
+    println!(
+        "diff: version {RULES_VERSION} of the rules decides what was recorded for the first {recomputed} inputs"
+    );
+    let Some(difference) = first else {
+        println!("diff: no difference in the whole log");
+        return Ok(());
+    };
+    println!("diff: first difference: {difference}");
+    if let ReplayError::Diverged {
+        recorded,
+        recomputed,
+        ..
+    } = difference
+    {
+        let same = recorded
+            .iter()
+            .zip(&recomputed)
+            .take_while(|(old, new)| old == new)
+            .count();
+        println!(
+            "  recorded:   {}",
+            serde_json::to_string(&recorded.get(same))?
+        );
+        println!(
+            "  recomputed: {}",
+            serde_json::to_string(&recomputed.get(same))?
+        );
+    }
     Ok(())
 }
 
@@ -134,7 +185,10 @@ async fn run(args: &[String]) -> Result<(), Error> {
             start(required(args, "--dir")?.into(), port, database).await
         }
         ["postgres", "stop"] => stop(required(args, "--dir")?.into()).await,
-        ["replay-check", ..] => replay_check(required(args, "--url-file")?.into()).await,
+        ["replay-check", ..] => {
+            let diff_only = args.iter().any(|arg| arg == "--diff");
+            replay_check(required(args, "--url-file")?.into(), diff_only).await
+        }
         _ => Err(USAGE.into()),
     }
 }

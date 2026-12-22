@@ -35,7 +35,7 @@ fn a_refused_input_raises_one_alert_that_names_it_and_stays() {
     assert_eq!(other, vec![alert("tick.clock: the pass did not settle")]);
     assert_eq!(sim.state.alerts.len(), 2);
     assert!(!AlertKind::InputRefused.clears());
-    assert_eq!(replay(&sim.log).as_ref(), Ok(&sim.state));
+    assert_eq!(replay(&sim.log).unwrap().state, sim.state);
 }
 
 #[test]

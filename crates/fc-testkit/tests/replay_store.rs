@@ -7,6 +7,7 @@
 
 use fc_domain::model::*;
 use fc_domain::payload::*;
+use fc_domain::replay::Replayed;
 use fc_domain::*;
 use fc_store::NewEvent;
 use fc_testkit::{ReplayCheckError, TestDb, replay_check_store, test_db};
@@ -23,6 +24,7 @@ async fn booted() -> (TestDb, tokio_postgres::Client) {
         boot_id: "boot-1".into(),
         at: T0,
         config: CoreConfig::default(),
+        rules_version: RULES_VERSION,
     });
     store
         .submit(
@@ -42,7 +44,11 @@ async fn an_empty_store_passes() {
     let db = test_db().await;
     assert!(matches!(
         replay_check_store(&db.store().await).await,
-        Ok(())
+        Ok(Replayed {
+            folded_to: 0,
+            recomputed: 0,
+            ..
+        })
     ));
 }
 

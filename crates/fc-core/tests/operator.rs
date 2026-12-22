@@ -50,6 +50,7 @@ async fn core_in(dev_mode: bool) -> Core {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
         at: now(),
+        rules_version: fc_domain::RULES_VERSION,
         config: CoreConfig {
             tiers: [(
                 Tier::Standard,

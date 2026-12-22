@@ -26,6 +26,7 @@ async fn booted(db: &TestDb) -> (Store, State, Client, State) {
         boot_id: "boot-1".into(),
         at: T0,
         config: model::CoreConfig::default(),
+        rules_version: RULES_VERSION,
     });
     store
         .submit(&mut state, T0, NewEvent::new(Actor::Core, boot))

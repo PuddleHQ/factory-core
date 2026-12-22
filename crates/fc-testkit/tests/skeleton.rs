@@ -112,6 +112,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
         at: T0,
+        rules_version: RULES_VERSION,
         config: CoreConfig {
             tiers: [(Tier::Standard, vec![choice])].into(),
         },
@@ -555,7 +556,7 @@ async fn the_replay_check_fails_on_a_projection_that_is_not_the_fold_of_the_log(
 
     assert!(matches!(error, ReplayCheckError::ProjectionDiverged { .. }));
     assert_eq!(
-        replay_check(&events, &script.state).map_err(|e| e.to_string()),
-        Ok(())
+        replay_check(&events, &script.state).unwrap().state,
+        script.state
     );
 }

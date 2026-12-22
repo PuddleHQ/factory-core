@@ -16,7 +16,11 @@ and calls `decide`, which returns decision events. Input and decisions are
 appended in **one transaction**. Effects (send `Assign`, call GitHub) are
 driven by decision events that are *intents*; their outcomes come back as
 new input events (read-backs). Replay = refold the inputs, recompute every
-decision, compare with the recorded ones byte for byte.
+decision, compare with the recorded ones byte for byte. `core.booted` records
+the version of the rules (`RULES_VERSION`). What an older version decided is
+folded as recorded and not recomputed (F5-J38). `fc-dev replay-check` prints how
+much it folded and how much it recomputed. With `--diff` it recomputes the whole
+log with the current rules and reports the first difference.
 
 ```
  input ─▶ append(input) ─▶ fold ─▶ decide(state) ─▶ append(decisions) ─▶ commit

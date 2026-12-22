@@ -98,6 +98,7 @@ impl Sim {
             boot_id: "core-boot".into(),
             at: self.clock,
             config,
+            rules_version: RULES_VERSION,
         }))
     }
 

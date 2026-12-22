@@ -23,6 +23,21 @@ pub(crate) type Batch = Vec<EventBody>;
 
 pub(crate) type Rule = fn(&State) -> Batch;
 
+/// The version of what the rules decide (F5-J38). `core.booted` records it,
+/// and `replay` recomputes only what this version decided.
+///
+/// Raise it by one with any change after which an input that a log can
+/// already hold gives other decisions: a rule, the order of `RULES`, a knob,
+/// the placement, a stored text, or what `State::apply` keeps for a rule.
+/// Leave it for a change that decides the same, and for a new event type
+/// that no log holds yet.
+///
+/// `tests/replay.rs` replays a log that this version recorded, so a change
+/// without a raise fails there, as far as that log reaches the changed rule.
+/// After a raise the same test asks for a new recording. While the version
+/// is 1, the logs of `tests/stored_v1.rs` replay in full too.
+pub const RULES_VERSION: u32 = 1;
+
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.
 pub(crate) const RULES: &[Rule] = &[

@@ -171,11 +171,17 @@ async fn the_core_boots_on_the_http_backend_and_says_where_it_listens() {
         "{booted:?}"
     );
     assert_eq!(
-        (booted_pid, booted.core_version.as_str(), &booted.config),
+        (
+            booted_pid,
+            booted.core_version.as_str(),
+            &booted.config,
+            booted.rules_version
+        ),
         (
             pid.to_string().as_str(),
             fc_core::VERSION,
-            &fc_domain::model::CoreConfig::default()
+            &fc_domain::model::CoreConfig::default(),
+            fc_domain::RULES_VERSION
         )
     );
 }

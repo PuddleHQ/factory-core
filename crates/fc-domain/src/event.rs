@@ -166,6 +166,12 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| with_field(old, "next_attempt_at", Value::Null),
     },
+    // F5-J38: the rules of a v1 boot had no version yet. They count as 1.
+    Upcaster {
+        event_type: "core.booted",
+        from_version: 1,
+        apply: |old| with_field(old, "rules_version", Value::from(1)),
+    },
 ];
 
 fn with_field(mut payload: Value, name: &str, value: Value) -> Value {
@@ -219,7 +225,7 @@ macro_rules! catalogue {
 }
 
 catalogue! {
-    Input    "core.booted"             v 1 => CoreBooted(CoreBooted),
+    Input    "core.booted"             v 2 => CoreBooted(CoreBooted),
     Input    "tick.clock"              v 1 => TickClock(TickClock),
     Input    "input.refused"           v 1 => InputRefused(InputRefused),
 
