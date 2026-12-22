@@ -514,6 +514,10 @@ run_gates() {
         pid=$!
         running=$pid
         tail -f -n +1 -s 0.1 --pid="$pid" "$tmp/$gate.log"
+        # `tail` ends before the gate when its reader has gone. Some versions,
+        # that of the CI runner among them, then exit 0. The wait below would
+        # last as long as the gate, which nobody reads any more.
+        ! kill -0 "$pid" 2>/dev/null || exit 141
         wait "$pid" || status=$?
         running=
         secs=$((SECONDS - start))
@@ -588,7 +592,14 @@ self_test() {
     { [ "$rc" -eq 0 ] && [ -n "$leaked" ] && grep -q '^  fixture-leak  *pass' <<<"$out"; } ||
         fail "fixture-leak: the run waited for a process that the gate left running (exit $rc): $out"
     # A run whose output closes ends, and takes the gate and its child along.
-    out=$(bash "$self" fixture-slow 2>&1 | head -n 2) || true
+    # The `tail` here exits 0 when its reader has gone, as that of the CI runner.
+    shim=$(mktemp -d)
+    printf '#!/bin/sh\n%s "$@" || exit 0\n' "$(command -v tail)" >"$shim/tail"
+    chmod +x "$shim/tail"
+    out=$(PATH="$shim:$PATH" timeout 10 bash "$self" fixture-slow 2>&1 | head -n 2
+        echo "exit ${PIPESTATUS[0]}") || true
+    rm -rf "$shim"
+    grep -qx 'exit 141' <<<"$out" || fail "fixture-slow: the run did not end with its reader: $out"
     leaked=$(sed -n '2s/^fixture-slow: process \([0-9]*\) runs$/\1/p' <<<"$out")
     [ -n "$leaked" ] || fail "fixture-slow: the run did not print the gate's process: $out"
     for _ in {1..50}; do
