@@ -1069,6 +1069,12 @@ decided you were sure about"). Rules adopted as a result:
     they're good or having the factory modify them". So ingest is part of the
     factory, and the driver is one of its users (reading, judgment: J52-Q1 is
     B, ingest is in the MWE).
+  - Follow-up (given under "F11-Q2", after the proposal of an exact key plus a
+    judging pass for near duplicates): "decisions are created by the factory,
+    and thus the factory judges them. The driver then evaluates them. If the
+    choice made by the factory is wrong according to the driver, thats
+    something to flag". Reading (judgment): judging passes run inside the
+    factory; their verdicts are visible, and the driver flags wrong ones.
   - Open: whether flow designs and second redesigns are always `fundamental`;
     whether a milestone proceeds without the release run; which decisions the
     driver may approve (J75 says it answers no open decision); `held` in the
