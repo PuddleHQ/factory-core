@@ -627,6 +627,34 @@ fn auto_merge_that_the_core_did_not_arm_is_turned_off() {
     assert_eq!(auto_merge(&sim), AutoMerge::Unarmed);
 }
 
+/// The disarm turns auto-merge off at GitHub before `lander.disarmed` is
+/// recorded. A poll in between once had the lander request an arm that the
+/// rest of the same disarm then undid.
+#[test]
+fn a_head_whose_disarm_waits_for_its_read_back_is_not_armed() {
+    let (mut sim, _) = linked();
+
+    let on_foreign_arm = sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+    let off_at_github = sim.input(green(HEAD));
+    let between = landing_intents(&sim);
+    let on_read_back = sim.input(disarmed(HEAD, DisarmReason::NotArmed));
+
+    assert_eq!(
+        on_foreign_arm,
+        vec![disarm_requested(HEAD, DisarmReason::NotArmed)]
+    );
+    assert_eq!(off_at_github, vec![]);
+    assert_eq!(
+        between,
+        vec![Intent::Disarm {
+            pr: pr(7),
+            head_sha: HEAD.into(),
+            reason: DisarmReason::NotArmed,
+        }]
+    );
+    assert_eq!(on_read_back, vec![arm_requested(HEAD)]);
+}
+
 /// The poller may see the core's own arm before its read-back is recorded.
 #[test]
 fn an_arm_seen_at_github_before_its_read_back_is_not_disarmed() {
