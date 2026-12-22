@@ -70,6 +70,25 @@ pub const WORKER_LIMITS: Limits = Limits {
 /// The result schema id and version of a worker job (flow 5 §5).
 pub const WORKER_SCHEMA: &str = "worker/1";
 
+/// The default reservation of a `review` job. It reads a checkout of the repo
+/// and runs nothing, since it has no shell. It takes the worker's until its
+/// class is measured.
+pub const REVIEW_SIZE: Size = WORKER_SIZE;
+
+/// §8.1: the budgets of a kind that writes no branch.
+pub const READER_LIMITS: Limits = Limits {
+    turn_budget: 75,
+    turn_ceiling: 150,
+    token_budget: 400_000,
+    token_ceiling: 600_000,
+    result_resume_max_tokens: 100_000,
+};
+
+pub const REVIEW_SCHEMA: &str = "review/1";
+
+/// What a job that writes no branch may do with its GitHub token (§3.9).
+pub const READ_PERMISSION: &str = "contents:read";
+
 /// The most `follow_ups` one result may carry. Each entry becomes a task row
 /// in the same pass, so the list is bounded where it is parsed (J123).
 pub const MAX_FOLLOW_UPS: usize = 20;

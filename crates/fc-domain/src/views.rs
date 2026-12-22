@@ -8,8 +8,8 @@ use crate::model::{
     DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, StopScope, TaskState,
 };
 use crate::payload::{HostSpoolAcked, TaskCreated};
-use crate::rules::dispatch::token_permissions;
-use crate::state::{AttemptState, Refused, State};
+use crate::rules::dispatch::token_scope;
+use crate::state::{AttemptState, Owner, Refused, State};
 
 /// An effect the core decided and has no read-back for yet. The effect
 /// runner executes each idempotently (read first, then write) and records
@@ -96,7 +96,7 @@ impl State {
             });
         }
         for job in self.jobs.values() {
-            let Some(task) = self.tasks.get(&job.task_id) else {
+            let Some((repo, permissions)) = token_scope(self, job) else {
                 continue;
             };
             for attempt in &job.attempts {
@@ -108,8 +108,8 @@ impl State {
                 if live && attempt.mint_pending {
                     out.push(Intent::MintToken {
                         at,
-                        repo: task.repo.clone(),
-                        permissions: token_permissions(task),
+                        repo: repo.clone(),
+                        permissions: permissions.clone(),
                     });
                 }
                 if attempt.state == AttemptState::Assigned && !attempt.tokens.is_empty() {
@@ -207,6 +207,11 @@ impl State {
                 due.push(t);
             }
         }
+        for job in self.jobs.values() {
+            if let Owner::Own { wait, .. } = &job.owner {
+                due.extend(wait.not_before);
+            }
+        }
         for (_, attempt) in self.live_attempts() {
             due.extend(self.start_deadline(attempt));
             if let Some(report) = &attempt.death_report {
@@ -289,6 +294,7 @@ impl State {
             | EventBody::UsageProbeDown(_)
             | EventBody::UsageProbeRestarted(_)
             | EventBody::UsageLimitHit(_)
+            | EventBody::JobRequested(_)
             | EventBody::JobCreated(_)
             | EventBody::AttemptCreated(_)
             | EventBody::ReservationCharged(_)

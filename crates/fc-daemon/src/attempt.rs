@@ -5,8 +5,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fc_proto::hostlink::v1::{
@@ -14,10 +16,12 @@ use fc_proto::hostlink::v1::{
     Result as RunResultMsg, ResultResume, RuntimeEvent, Started, Totals, daemon_msg::Body,
     reject::Reason, runtime_event::Kind,
 };
+use fc_proto::judged;
+use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::ChildStdin;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
 use crate::config::Config;
@@ -265,8 +269,14 @@ async fn drive(
     }
 
     let dir = ctx.run_dir(&key);
+    // A run that judges a head has no brief, so it gets no MCP server.
+    let servers = if wt.judged_head {
+        serde_json::json!({"mcpServers": {}})
+    } else {
+        mcp_config(ctx, &key)
+    };
     if let Err(e) = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(dir.join("mcp.json"), mcp_config(ctx, &key).to_string()))
+        .and_then(|()| std::fs::write(dir.join("mcp.json"), servers.to_string()))
     {
         return End::Terminal(Box::new(death(
             Cause::Unknown,
@@ -327,7 +337,7 @@ async fn drive(
                 context_tokens: *context_tokens,
             })),
         }));
-        let prompt = format!("submit your result: {}", errors.join("; "));
+        let prompt = resume_prompt(wt.judged_head.then_some(placed.worktree.as_path()), errors);
         let session = last.parser.session_ref.clone().unwrap_or_default();
         let parser = StreamParser::continuing(&last.parser);
         match run
@@ -351,28 +361,14 @@ async fn drive(
     }
     let (cause, errors) = match v {
         Verdict::Valid { payload } => {
-            let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
-                .await
-                .unwrap_or_else(|e| {
-                    crate::log(&format!("ls-remote for {key:?}: {e:#}"));
-                    String::new()
-                });
+            let attested = attest(assign, &placed, &key).await;
             return End::Terminal(Box::new(Body::Result(RunResultMsg {
                 job_id: key.job_id.clone(),
                 attempt: key.attempt,
                 payload_json: serde_json::to_vec(&payload).unwrap_or_default(),
                 exit: Some(last.exit.clone()),
                 totals: Some(totals),
-                branch: Some(BranchAttestation {
-                    repo: assign
-                        .worktree
-                        .as_ref()
-                        .map(|w| w.repo.clone())
-                        .unwrap_or_default(),
-                    branch: placed.branch.clone(),
-                    remote_head_sha,
-                    read_at: Some(SystemTime::now().into()),
-                }),
+                branch: attested,
                 result_resumed: resumed,
                 raw_tail_ref: String::new(),
             })));
@@ -387,6 +383,30 @@ async fn drive(
         Some(&last.parser),
         errors,
     )))
+}
+
+/// §3.7: the remote head of the attempt's branch. A run that judges a head
+/// has no branch, so nothing is attested for it.
+async fn attest(assign: &Assign, placed: &Placed, key: &AttemptKey) -> Option<BranchAttestation> {
+    if placed.branch.is_empty() {
+        return None;
+    }
+    let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
+        .await
+        .unwrap_or_else(|e| {
+            crate::log(&format!("ls-remote for {key:?}: {e:#}"));
+            String::new()
+        });
+    Some(BranchAttestation {
+        repo: assign
+            .worktree
+            .as_ref()
+            .map(|w| w.repo.clone())
+            .unwrap_or_default(),
+        branch: placed.branch.clone(),
+        remote_head_sha,
+        read_at: Some(SystemTime::now().into()),
+    })
 }
 
 struct RunEnd {
@@ -428,8 +448,9 @@ struct Run<'a> {
 
 impl Run<'_> {
     /// Spawns one process (the run, or its resume), feeds it `prompt`, and
-    /// normalises its stream until it exits. `started` is the record to move
-    /// to `Started` (first run only).
+    /// normalises its stream until it exits. Its exit ends the stream, with
+    /// what the pipe holds then (F5-J37). `started` is the record to move to
+    /// `Started` (first run only).
     async fn once(
         &self,
         resume: Option<&str>,
@@ -463,18 +484,20 @@ impl Run<'_> {
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("the runtime's stdout is not piped"))?;
-        let mut lines = BufReader::new(stdout).lines();
+        let mut stdout = BufReader::new(Stdout {
+            pipe: stdout,
+            tail: None,
+        });
+        let mut partial = Vec::new();
         let mut stdout_open = true;
         let mut ordered: Option<Cause> = None;
         let mut sigkill_at: Option<tokio::time::Instant> = None;
         let mut ctl_open = true;
         let status: ExitStatus = loop {
             tokio::select! {
-                line = lines.next_line(), if stdout_open => match line {
-                    Ok(Some(l)) => {
-                        for out in parser.feed(&l, SystemTime::now()) {
-                            self.emit(out);
-                        }
+                line = next_line(&mut stdout, &mut partial), if stdout_open => match line {
+                    Some(l) => {
+                        self.feed(&mut parser, &l);
                         // With stdin open, `claude -p` never exits after its
                         // result (fixtures fx3, fx3b).
                         if parser.result.is_some() {
@@ -483,10 +506,9 @@ impl Run<'_> {
                     }
                     // The stream is over. The process may run on, and a kill
                     // still reaches it.
-                    _ => stdout_open = false,
+                    None => stdout_open = false,
                 },
-                // Not before the stream is over: every line is read first.
-                status = child.wait(), if !stdout_open => break status?,
+                status = child.wait() => break status?,
                 c = ctl.recv(), if ctl_open => match c {
                     Some(Control::Kill { cause, grace }) if ordered.is_none() => {
                         ordered = Some(cause);
@@ -517,8 +539,15 @@ impl Run<'_> {
                 }
             }
         };
-        // Nothing of the attempt outlives its runtime process.
+        // Neither the runtime's group nor a process that carries the
+        // attempt's marker outlives the runtime process. A process that left
+        // the group and dropped the marker does.
         signal_group(group, Signal::SIGKILL);
+        stdout.get_mut().end();
+        kill_marked(marker(self.ctx, self.key)).await;
+        while let Some(l) = next_line(&mut stdout, &mut partial).await {
+            self.feed(&mut parser, &l);
+        }
         let exit = Exit {
             code: status.code(),
             signal: std::os::unix::process::ExitStatusExt::signal(&status),
@@ -586,6 +615,14 @@ impl Run<'_> {
         }));
     }
 
+    /// A line that is not UTF-8 is not JSON, and is fed as such a line.
+    fn feed(&self, parser: &mut StreamParser, line: &[u8]) {
+        let line = std::str::from_utf8(line).unwrap_or_default();
+        for out in parser.feed(line, SystemTime::now()) {
+            self.emit(out);
+        }
+    }
+
     fn emit(&self, out: Out) {
         let body = match out {
             Out::Event { job_seq, kind } => Body::RuntimeEvent(RuntimeEvent {
@@ -602,6 +639,83 @@ impl Run<'_> {
         };
         self.ctx.send(body);
     }
+}
+
+/// The line that asks a run for its result once more, with what was wrong
+/// with the last one. The errors quote what the run returned. A run that
+/// judges a head gets them as a file in `judged_dir` that the line names:
+/// the CLI reads the file that an `@path` in a prompt names, without a tool
+/// call and past the run's read boundary. A worker has a shell, so its
+/// prompt is no boundary and holds the errors.
+fn resume_prompt(judged_dir: Option<&Path>, errors: &[String]) -> String {
+    let Some(dir) = judged_dir else {
+        return format!("submit your result: {}", errors.join("; "));
+    };
+    // Best effort: without the file the run still learns that its result
+    // was not valid, and the schema is in its session.
+    std::fs::write(
+        dir.join(judged::LAST_FAILURE),
+        format!("{}\n", errors.join("\n")),
+    )
+    .ok();
+    format!(
+        "submit your result: the file `{}` says what was wrong with the last one",
+        judged::LAST_FAILURE
+    )
+}
+
+/// The runtime's stdout, which ends with the runtime's exit (F5-J37).
+///
+/// A process that left the runtime's group and dropped the attempt's marker
+/// can hold the pipe open for as long as it lives, and no kill of the
+/// daemon's reaches it. So the end of the file is not waited for once the
+/// runtime has exited.
+struct Stdout {
+    pipe: ChildStdout,
+    /// After the runtime's exit: what the pipe held then.
+    tail: Option<Cursor<Vec<u8>>>,
+}
+
+impl Stdout {
+    /// The runtime has exited. Takes what the pipe holds now, which is all
+    /// the runtime wrote and nobody read yet; nothing after it is read.
+    fn end(&mut self) {
+        let capacity = fcntl(&self.pipe, FcntlArg::F_GETPIPE_SZ)
+            .ok()
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .unwrap_or_default();
+        let mut tail = vec![0; capacity];
+        // One read takes all of it: a pipe holds no more than its capacity.
+        // The read never waits: tokio made the pipe non-blocking, and an
+        // empty pipe that someone still holds is an error here.
+        let held = nix::unistd::read(&self.pipe, &mut tail).unwrap_or_default();
+        tail.truncate(held);
+        self.tail = Some(Cursor::new(tail));
+    }
+}
+
+impl AsyncRead for Stdout {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        match &mut this.tail {
+            None => Pin::new(&mut this.pipe).poll_read(cx, buf),
+            Some(tail) => Pin::new(tail).poll_read(cx, buf),
+        }
+    }
+}
+
+/// The next line of `stdout`, with its newline if it has one; `None` once the
+/// stream is over or cannot be read.
+///
+/// A select branch: dropped part-way, the next call goes on with what
+/// `partial` holds of the line.
+async fn next_line(stdout: &mut BufReader<Stdout>, partial: &mut Vec<u8>) -> Option<Vec<u8>> {
+    stdout.read_until(b'\n', partial).await.ok()?;
+    (!partial.is_empty()).then(|| std::mem::take(partial))
 }
 
 /// The runtime's stdin and the lines that wait for it: the prompt, then the
@@ -683,11 +797,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     let marker = marker(ctx, &rec.key);
     if let Phase::Started { pgid, .. } = rec.phase {
         let pg = Pid::from_raw(pgid);
-        let is_the_attempts = || {
-            marked(&marker)
-                .into_iter()
-                .any(|pid| getpgid(Some(pid)) == Ok(pg))
-        };
+        let is_the_attempts = || marked(&marker).any(|pid| getpgid(Some(pid)) == Ok(pg));
         if is_the_attempts() {
             signal_group(pg, Signal::SIGTERM);
             let deadline = tokio::time::Instant::now() + grace;
@@ -699,10 +809,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
             }
         }
     }
-    for pid in marked(&marker) {
-        // The process may have exited since /proc was read.
-        nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
-    }
+    kill_marked(marker).await;
     let death = Body::Death(Death {
         job_id: rec.key.job_id.clone(),
         attempt: rec.key.attempt,
@@ -712,10 +819,34 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     ctx.end(&mut rec, death);
 }
 
-/// Every process whose environment carries `FC_ATTEMPT=<marker>`.
-fn marked(marker: &str) -> Vec<Pid> {
+/// SIGKILLs every process that carries `marker`. The kernel lists `/proc`
+/// before the first kill lands, so a walk misses a child forked during it.
+/// The walks after it find that child, whose parent is dead by then.
+///
+/// A walk reads the environment of every process of the host: 4 ms with 130
+/// processes and 125 ms with 2,100 (measured, 2026-12-22). So it runs off the
+/// async threads. Such a read can block on a process that is stuck in the
+/// kernel, and the end of a run must not wait for that.
+async fn kill_marked(marker: String) {
+    let walks = tokio::task::spawn_blocking(move || {
+        for _ in 0..MARKED_WALKS {
+            for pid in marked(&marker) {
+                // The process may have exited since /proc was read.
+                nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+            }
+        }
+    });
+    tokio::time::timeout(MARKED_LIMIT, walks).await.ok();
+}
+
+const MARKED_WALKS: usize = 3;
+const MARKED_LIMIT: Duration = Duration::from_secs(10);
+
+/// Every process whose environment carries `FC_ATTEMPT=<marker>`, by rising
+/// pid, each read when the iterator comes to it.
+fn marked(marker: &str) -> impl Iterator<Item = Pid> {
     let needle = format!("{MARKER_VAR}={marker}");
-    let carries = |pid: &i32| {
+    let carries = move |pid: &i32| {
         std::fs::read(format!("/proc/{pid}/environ"))
             .is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
     };
@@ -726,5 +857,4 @@ fn marked(marker: &str) -> Vec<Pid> {
         .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
         .filter(carries)
         .map(Pid::from_raw)
-        .collect()
 }

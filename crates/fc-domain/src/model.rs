@@ -6,8 +6,10 @@
 //! the rules.
 
 use crate::ids::{
-    AttemptRef, Bp, HostId, PoolId, PrRef, RepoName, RuntimeName, Size, Tags, TaskId, Timestamp,
+    AttemptRef, Bp, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size, Tags, TaskId,
+    Timestamp,
 };
+use crate::knobs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -122,12 +124,40 @@ pub enum TaskSource {
 
 // ---------- jobs and attempts (flow 5) ----------
 
-/// The job kinds the skeleton runs. The MWE adds `fixer`, `investigator` and
-/// `exit-check`, each with its tier, size and wall cap.
+/// The kinds of job a task row launches (flow 5 §1.1). The MWE adds `fixer`
+/// and `research`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskKind {
+    Worker,
+}
+
+impl TaskKind {
+    /// §1.10: the tier a row of this kind runs on (J5).
+    #[must_use]
+    pub fn tier(self) -> Tier {
+        match self {
+            Self::Worker => Tier::Standard,
+        }
+    }
+}
+
+/// Every job kind the code runs (flow 5 §1.1). A kind is added here, in
+/// [`TaskKind`] or [`TasklessWork`], and in the matches the compiler then
+/// names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JobKind {
     Worker,
+    Review,
+}
+
+impl From<TaskKind> for JobKind {
+    fn from(kind: TaskKind) -> Self {
+        match kind {
+            TaskKind::Worker => Self::Worker,
+        }
+    }
 }
 
 /// §1.10: capability tiers. The tier → (runtime, model) map is user config.
@@ -141,11 +171,127 @@ pub enum Tier {
 }
 
 impl JobKind {
-    /// The fixed kind → tier map (J5).
+    /// Whether a run of this kind judges a head somebody else wrote (a
+    /// review, and later an exit check, a judge and an investigator). The
+    /// author of that head must not reach anything through the run, so it
+    /// gets a checkout of the commit, no shell, no settings, hooks or
+    /// instructions from the checkout, and no credential helper
+    /// (flow 5 §4.1, F5-J33).
     #[must_use]
-    pub fn tier(self) -> Tier {
+    pub fn judges_a_head(self) -> bool {
         match self {
-            Self::Worker => Tier::Standard,
+            Self::Worker => false,
+            Self::Review => true,
+        }
+    }
+
+    /// §8.1: the budgets of a run of this kind.
+    #[must_use]
+    pub fn limits(self) -> Limits {
+        match self {
+            Self::Worker => knobs::WORKER_LIMITS,
+            Self::Review => knobs::READER_LIMITS,
+        }
+    }
+
+    /// The id and version of the kind's result schema (§5.1).
+    #[must_use]
+    pub fn schema(self) -> &'static str {
+        match self {
+            Self::Worker => knobs::WORKER_SCHEMA,
+            Self::Review => knobs::REVIEW_SCHEMA,
+        }
+    }
+}
+
+/// The PR head a `review` job judges: the subject `review {repo, pr,
+/// head_sha}` of flow 5 §1.1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename = "review")]
+pub struct ReviewSubject {
+    pub repo: RepoName,
+    pub pr: u64,
+    pub head_sha: String,
+}
+
+/// What a job without a task works on: one variant per kind, each with the
+/// subject its kind has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum TasklessWork {
+    Review { subject: ReviewSubject },
+}
+
+impl TasklessWork {
+    #[must_use]
+    pub fn kind(&self) -> JobKind {
+        match self {
+            Self::Review { .. } => JobKind::Review,
+        }
+    }
+
+    /// The repo the job reads, which its token is scoped to (§3.9). `None`
+    /// for a subject that holds no repo (a goal, a decision, an ingest).
+    #[must_use]
+    pub fn repo(&self) -> Option<&RepoName> {
+        match self {
+            Self::Review { subject } => Some(&subject.repo),
+        }
+    }
+
+    /// §1.10: the tier this work runs on (J5).
+    #[must_use]
+    pub fn tier(&self) -> Tier {
+        match self {
+            Self::Review { .. } => Tier::Complex,
+        }
+    }
+}
+
+/// A job without a task (flow 5 §1.1): what it works on and its place in
+/// the launch queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taskless {
+    #[serde(flatten)]
+    pub work: TasklessWork,
+    /// `None` when no flow sets one, which sorts as P1 (flow 4 §3).
+    pub priority: Option<Priority>,
+}
+
+impl Taskless {
+    /// Flow 4 §3: a job for which no flow sets a priority is P1.
+    #[must_use]
+    pub fn priority(&self) -> Priority {
+        self.priority.unwrap_or(Priority::P1)
+    }
+}
+
+/// What a job is for (flow 5 §1.1): a task or a subject, never both. It
+/// also fixes who waits in the launch queue for the job's attempts
+/// (flow 4 §1): the task's row, or the job itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Work {
+    Task { kind: TaskKind, task_id: TaskId },
+    Taskless(Taskless),
+}
+
+impl Work {
+    #[must_use]
+    pub fn kind(&self) -> JobKind {
+        match self {
+            Self::Task { kind, .. } => (*kind).into(),
+            Self::Taskless(job) => job.work.kind(),
+        }
+    }
+
+    /// §1.10: the tier comes from the work, so that a later kind can run
+    /// one subject on a higher tier than another.
+    #[must_use]
+    pub fn tier(&self) -> Tier {
+        match self {
+            Self::Task { kind, .. } => kind.tier(),
+            Self::Taskless(job) => job.work.tier(),
         }
     }
 }
@@ -301,6 +447,24 @@ pub enum WorkerOutcome {
     Checkpoint,
     Hold,
     FinishNeedsDecision,
+}
+
+/// The verdict of a `review` result (flow 5 §5.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewVerdict {
+    Pass,
+    Notes,
+    Block,
+}
+
+/// What an applied result was, per job kind: the summary `result.applied`
+/// records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Applied {
+    Worker { outcome: WorkerOutcome },
+    Review { verdict: ReviewVerdict },
 }
 
 /// Why the core refused a result it received (refusals 7 and flow 6 refusal 1).
@@ -640,12 +804,15 @@ pub enum AlertKind {
     GithubStale,
     StartDeadline,
     InputRefused,
+    /// A job without a task failed at its relaunch cap (flow 11 §2, F5-J1).
+    SubjectJobFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Subject {
     Task { task_id: TaskId },
+    Job { job_id: JobId },
     Host { host_id: HostId },
     Pool { pool: PoolId },
     Pr { pr: PrRef },
@@ -673,7 +840,8 @@ impl AlertKind {
             | Self::HostRejected
             | Self::RelaunchCap
             | Self::StartDeadline
-            | Self::InputRefused => false,
+            | Self::InputRefused
+            | Self::SubjectJobFailed => false,
         }
     }
 }

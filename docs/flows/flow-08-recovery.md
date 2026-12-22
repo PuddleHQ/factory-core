@@ -74,7 +74,7 @@ Steps 2 to 6 are J88's order. Steps 1 and 3b are new.
 |---|---|---|---|
 | 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet | [MWE] |
 | 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5 | [S] |
-| 3 | Append `core.booted {core_version, boot_id, at, config}` | exit; §5 | [S] |
+| 3 | Append `core.booted` ([flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue)) | exit; §5 | [S] |
 | 3b | If the crash-loop marker file exists, append `core.crash_looped` from it, then rename the file (§5) | exit; §5 | [MWE] |
 | 4 | Open the listener. Take back the daemons that register, and accept operator commands | — | [S] |
 | 5 | Resume the open GitHub intents: read GitHub first, record the read-back, and repeat the call only if the read shows that it did not happen | retry with backoff, 1 s doubling to 5 min (verified, `effects.rs`) | [S] |
@@ -255,7 +255,8 @@ irreversible actions stay with the user; each surgery files a factory bug.
 records `surgery.opened` and returns an id `S-<n>`. In the same transaction the
 core creates the factory bug: a maintenance task at P2 on the factory-core repo
 with `source: surgery`. `core surgery close <S-n> --outcome
-<resolved|failed|escalated>` records `surgery.closed`.
+<resolved|failed|escalated>` records `surgery.closed`. It also cancels an `unstick` of this
+surgery that has not launched ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33).
 
 **A second surgery for the same fault.** Flow 11's exact duplicate key is
 `(repo, file, symbol, category)`. A surgery knows none of these, so the core
@@ -282,7 +283,7 @@ the fix.
 
 | command | records | use |
 |---|---|---|
-| `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). In the MWE the fixer ladder and the investigator come first |
+| `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). In the MWE the fixer ladder and the investigator come first. A STOP, the usage limits and pacing hold it as they hold a launch, and it then waits with its binding ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33) |
 | `core attempt kill <job>/<attempt> --surgery <S-n> --reason <text>` | `attempt.kill_requested`, then `attempt.kill_ordered {reason: surgery}` | a run that is stuck in a way the hung-run rules do not see. The attempt relaunches fresh, not counted |
 | `core host revoke <host> --surgery <S-n> --reason <text>` | `host.revoked` | a host that keeps breaking its attempts. They die `host-lost`, not counted |
 
@@ -402,7 +403,14 @@ be undone.
    merged after the dump would run again. The core records each merged PR that the task does
    not list yet, links it, and closes the task `done` by the computed path. The task's new
    job is `cancelled`. The brief in the dump may be older than the finish, so it only has
-   to exist, as for a `finished_by` close. A `fix_of` row has no branch of its own. If the
+   to exist, as for a `finished_by` close. A task that had not started at the dump has no
+   brief at all, and `done` needs one
+   ([flow 1 §8](flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic), refusal
+   14). For such a task the core writes a *restore brief* in the same transaction, from
+   the recorded observation of the merged PR: its number, merge commit and changed
+   files, and the note that the task's own brief was lost with the period after the dump
+   (**judgment**, F8-J15). So every `done` row still has a brief, and a follow-up or a
+   new draft that reads it finds the PR. A `fix_of` row has no branch of its own. If the
    PR that it fixes has merged, it does not run again and waits for the green run of
    [flow 6 §7](flow-06-landing.md#7-done-semantics). If GitHub cannot be reached, the
    restored core waits and launches nothing.
@@ -432,7 +440,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 
 | event | type | producer | fields | tag |
 |---|---|---|---|---|
-| `core.booted` | input | core | `core_version`, `boot_id`, `at`, `config` | [S] |
+| `core.booted` | input | core | those of [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue) | [S] |
 | `core.crash_looped` | input | core, from the marker | `failed_at`, `core_version`, `exit_status`, `journal_tail` | [MWE] |
 | `surgery.opened` | input | driver, user | `surgery_id`, `mode` (`commands` \| `direct`), `reason`, `tried`, `same_as?`, `bug_task`, `crash_loop?` (its `failed_at`), `repair?` with `started_at`, `ended_at`, `steps[]`, `from_version`, `to_version`, `store_change` (`none` \| `projection-rebuilt` \| `restored`) and `dump_ref` | [MWE] |
 | `surgery.closed` | input | driver, user | `surgery_id`, `outcome` (`resolved` \| `failed` \| `escalated`), `detail` | [MWE] |
@@ -474,6 +482,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 10. **A new attempt of a job that a restored dump holds**: no code path (F8-J14).
 11. **A launch after a restore before the merged PRs are looked up**: no code path
     (F8-J14).
+12. **A task closed `done` after a restore without a brief**: no code path. The core
+    writes the restore brief (F8-J15).
 
 ## 12. Judgments introduced by this flow
 
@@ -504,6 +514,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J14** — a restored core replaces every active job of the dump with a new one
   above the floor, and closes the tasks whose PR merged after the dump before it launches
   anything.
+- **F8-J15**: a task that has no brief in the dump and whose PR merged after it gets a
+  restore brief, written by the core from the merged PR.
 
 ## 13. UI view
 
@@ -543,6 +555,9 @@ outside the core.
    The work starts again under a new job id, on a daemon that still has its ledger.
 9. Restore a dump that holds a running task whose PR merged after the dump. The task
    closes `done`, and nothing launches for it.
+10. Restore a dump that holds a `queued` task which had never started, and whose PR merged
+    after the dump. The task closes `done` with a restore brief that names the PR, it is
+    archived, and nothing launches for it.
 
 ## Open questions
 

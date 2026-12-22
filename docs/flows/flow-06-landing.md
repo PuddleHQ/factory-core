@@ -66,8 +66,13 @@ required, conclusion, run_id}], auto_merge (on or off; GitHub names no head for 
 queue_entry{state, commit_sha? [MWE]}, merge_commit_sha?, changed_files[] [MWE],
 observed_at}`, recorded as an event before any rule reads it (confirmed: merges
 reconciled from GitHub as recorded events, G9; J47). `changed_files[]` holds the
-paths in the PR's diff. The overlap gate of
-[flow 4 §4](flow-04-scheduling.md#4-the-gates) reads it (**judgment**, F4-J13).
+paths in the PR's diff, sorted. The overlap gate of
+[flow 4 §4](flow-04-scheduling.md#4-the-gates) reads it (**judgment**, F4-J13). The reader
+fetches every page of the list and compares the number of paths with the changed-file count
+that GitHub gives for the PR. If a page fails or the numbers differ, the PR counts as
+unreadable for that poll (F6-J17), because a partial list would let an overlapping row launch
+(**judgment**, F6-J22). A PR with more files than GitHub lists would stay unreadable, with
+the alert `pr-unreadable`.
 
 **Integration-branch run observation** — the newest completed run of each
 required workflow on the head of the repo's integration branch, the branch
@@ -495,7 +500,7 @@ progress.)
 
 | signal | [S] | [MWE] | [v1] |
 |---|---|---|---|
-| `red` PR (a required check failed on the head, no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, J52-Q3: J52's single-round cut is dropped) | same |
+| `red` PR (a required check failed on the head, with `review` read from the core's own verdict as in §1, and no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, J52-Q3: J52's single-round cut is dropped) | same |
 | `conflict` | an alert; the driver's `unstick` (J80) | a fixer round: a `fix_of` row (a conflict counts as a round, flow 1 §3; confirmed 2026-12-20, decision F) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134; v1 confirmed 2026-12-20, decision F), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
 | `queue-failed` | an alert; the driver's `unstick` (J80) | §5 | — |
 | `closed` unmerged by a non-core actor | requeue fresh, not counted (§7; J80) | same; its open `fix_of` rows are dropped (F6-J14) | same |
@@ -517,7 +522,8 @@ PR with `core task unstick <task> --reason …`: the core creates a **new worker
 job** for the task, working on the task's PR branch, whose first attempt has
 reason `unstick` and carries the brief and the failing run in its prompt. The
 job is placed outside the launch-queue check (the task is `running`, not
-`queued`), though host placement and the pool's admission still apply; the
+`queued`), though the gates of
+[flow 4 §4](flow-04-scheduling.md#4-the-gates) for it still apply (F4-J33); the
 unstick is not a death and counts toward no relaunch cap. It is an event with
 `actor=driver`, class `unstick`, and so counts against the handover
 ([06-building-blocks.md — Driver](../06-building-blocks.md#driver-bootstrap-operator)).
@@ -559,7 +565,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (the head or the queue commit), `head_sha`, `state`, `judgment_id` (F6-J15) [MWE] |
-| `gh.pr_observed` | input | GitHub via core | the observation of §1. The built version has no `changed_files[]`; adding it is MWE work |
+| `gh.pr_observed` | input | GitHub via core | the observation of §1. The built version, v2, has no `changed_files[]`; v3 adds it [MWE] |
 | `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (GitHub's message at the first poll that failed): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
@@ -654,8 +660,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 - **F6-J15** — the `review` job in the MWE (the job itself confirmed 2026-12-22): once
   per head, after the other required checks; its payload, the previous verdict in its prompt, its status on the head and on
   the queue commit, and the `statuses:write` permission.
-- **F6-J16** — for a PR with a landing record, `green` and P8 need the core's own review
-  verdict on that head. The check `review` stays unpinned in the MWE, with the risk of §3.2
+- **F6-J16** — for a PR with a landing record, `green`, `red` and P8 read the core's own
+  review verdict on that head, and so does flow 1's `red` rule. The check `review` stays unpinned in the MWE, with the risk of §3.2
   (accepted by the user 2026-12-22) and the alert `review-mismatch`.
 - **F6-J17** — a tracked PR that one poll cannot read is recorded as
   `gh.pr_unreadable` and raises `pr-unreadable` for that PR alone; the rest of
@@ -663,6 +669,9 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   again. An arm or a disarm of an unreadable PR waits and records nothing. A
   PR deleted for good keeps its alert, its task stays `running`, and `unstick`
   refuses it unless the PR was last seen red, conflicting or queue-failed.
+- **F6-J22** (2026-12-22): `changed_files[]` has as many paths as GitHub's changed-file count, or the
+  PR is unreadable for that poll.
+  The numbers between come with the unit `landing-gaps`.
 
 - **F6-J18** — a ruleset that requires no check makes no head `green`.
 - **F6-J19** — an answer of the wrong shape is never read with a default: a PR

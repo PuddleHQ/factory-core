@@ -41,7 +41,14 @@ pub fn check(body: &Body) -> Result<(), String> {
             segment("job_id", &a.job_id)?;
             let wt = a.worktree.clone().unwrap_or_default();
             segment("task_id", &wt.task_id)?;
-            branch("branch", &wt.branch)?;
+            if wt.judged_head {
+                // Checked out at its commit, on no branch.
+                if !wt.branch.is_empty() || wt.start_from_sha.is_empty() {
+                    return Err("a judged head names its commit and no branch".to_owned());
+                }
+            } else {
+                branch("branch", &wt.branch)?;
+            }
             // An empty base is left to the placement, which names it.
             if !wt.base_branch.is_empty() {
                 branch("base_branch", &wt.base_branch)?;

@@ -8,7 +8,10 @@ Build step 1, the walking skeleton, is on `master` and ran live on 2026-12-20
 **To take over:** read this section, "Open", "The MWE build plan" and "Pending work", then
 `DESIGN.md`, `ARCHITECTURE.md` and the Driver section of `docs/06-building-blocks.md`.
 `DESIGN.md` is the index of the design. A code gate opens per build step, once the flows
-that the step needs are signed off (round 12, 2026-12-19).
+that the step needs are signed off (round 12, 2026-12-19). The driver's working notes
+(who is building what, notes for the next report) are in
+`~/.claude/orchestrate/factory-core-mwe/progress.md` on this machine, and the decision trail
+is `.audit/mwe.tsv`.
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -1154,8 +1157,22 @@ above and in that file's history.
 - **The MWE extensions of flows 1, 5 and 6** (2026-12-22) follow from the four approved flows.
   The signoff did not name them. Their headers list the places, and they are built as
   reversible judgments.
-- **Notes on those flows** are in issue 19. They are settled in the docs before the code
-  that they touch.
+- **The twelve notes of issue 19** on those flows are settled in the docs, after the signoff,
+  as reversible judgments (`docs/07-open-questions.md`, "The twelve notes of issue 19" and
+  "The review of pull request 23" and "The second review of pull request 23"). Five of
+  them change something that the user confirmed, and wait for the user's yes: a hold
+  follows its dropped trigger where it can (F2-J9 on J20); a `done` trigger releases its
+  hold with a new draft only when it did its work (F2-J9 on §1.7); "Most blocking" puts
+  the decisions that hold the current milestone before the count of waiting rows (F2-J14 on
+  F2-Q6); a goal whose exit check passes does not close while it waits for a decision
+  (F11-J32 on round 7); and a dep on a `done` row of a replaced ruling is not met (F4-J19
+  on §1.9). A random-walk model of flows 2 and 11 checked the rules about rulings, holds, goal
+  rows, the exit check and the release run.
+- **Four questions on scheduling wait for the user** (2026-12-22): the size of the first usage
+  burst, who may drop a task, whether a STOP can end on a condition, and who may use the usage
+  reserve. They are the
+  [open questions of flow 4](docs/flows/flow-04-scheduling.md#open-questions), and none blocks
+  the build.
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
@@ -1225,6 +1242,8 @@ starts when the units it needs have merged. Agents build in worktrees under
 `~/repos/factory-core-wt/`, one branch `mwe/<unit>` each. An agent that did not write the
 change reviews it. The driver posts the verdict and puts the pull request in the merge
 queue. The state of a unit is the state of its pull request, so this table names no states.
+A unit is done when its pull requests have merged and none of its issues is open. Merged on 2026-12-22: 2 (#23), 3
+(#26) and 4 (#24).
 
 The rules for every agent are in `.audit/mwe-standing-orders.md`, and the reviewers' brief is
 `.audit/mwe-review-brief.md`. What the code lacks is listed in
@@ -1234,24 +1253,27 @@ of that list removes the row.
 | # | unit | builds | needs |
 |---|---|---|---|
 | 1 | `gate-scripts` | issues 15, 16 and 18: the review status on the queue commit, a self-test that cannot touch the real repo, a stricter workflow check | — |
-| 2 | `flow-notes` | issue 19: the twelve notes, in the docs | — |
+| 2 | `flow-notes` | issue 19: the twelve notes, and the findings of their review, in the docs | — |
 | 3 | `daemon-runs` | issues 5 and 11: every run can be killed, and cleanup works after a commit | — |
 | 4 | `github-adapter` | issues 7, 12, 14 and 17 | — |
 | 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |
 | 6 | `failed-effects` | issues 6 and 8: an effect that fails for good is recorded and raises an alert; a superseded kill is owed until answered | 4, 5 |
-| 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands | 2, 4, 5 |
-| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issue 13 | 2, 4, 5 |
-| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises | 7, 8, 10 |
-| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views | 2, 5, 7, 8 |
-| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test | 10 |
-| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check | 7, 10 |
-| 13 | `ingest` | flow 11 §5 | 11, 12 |
-| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates | 12, 13 |
-| 15 | `release-run` | flow 11 §8, and the release workflow of factory-core | 12 |
+| 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands, `core task drop`, and the STOP and pacing gates on `core task unstick` (F4-J33). Before any rule changes: replay by rules version (F5-J38). What needs facts of a later unit is in that unit's row | 2, 4, 5 |
+| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issue 13 | 2, 4, 5, 21 |
+| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises; the fixer exemptions of flow 4 §4 and failing signals in its order; the first wait of issue 32 | 7, 8, 10 |
+| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views; in flow 4 the filter on decisions in force and the `judge` gate | 2, 5, 7, 8 |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2 | 10 |
+| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22 | 7, 10 |
+| 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
+| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
+| 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
 | 16 | `recovery` | flow 8: the wait for Postgres, the clock gap, the crash-loop guard, service units, surgery, backup and restore. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | 2, 6 |
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
+| 21 | `landing-gaps` | issues 29 and 30, before unit 8: what the core believes about auto-merge, and GitHub answers of the wrong shape | 4 |
+| 22 | `run-end` | issues 25 and 35: a run ends when its runtime exits, also when another process holds its stdout | 3 |
+| 23 | `gate-leftovers` | issue 33 | 1 |
 | 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying | 3 |
 
 **Milestones for the user's reports:** a task that the factory reviews and lands by itself

@@ -31,6 +31,7 @@ use fc_proto::hostlink::v1::{
     Reject, Result as RunResult, ResultResume, RuntimeEvent, RuntimeInfo, SessionInit, Started,
     Totals, Turn, Worktree, daemon_msg::Body, reject::Reason, runtime_event::Kind,
 };
+use nix::fcntl::{FcntlArg, fcntl};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -179,6 +180,8 @@ bin = "{FAKE}"
                 branch: format!("task/{job}"),
                 start_from_sha: String::new(),
                 task_id: job.into(),
+                judged_head: false,
+                last_failure: String::new(),
             }),
             ..Assign::default()
         }
@@ -761,6 +764,16 @@ async fn kill_sh_once(
     kills: &[(Cause, Duration)],
 ) -> (Body, Duration) {
     let rig = Rig::new(vec![("sh", sh(script))]);
+    kill_run(&rig, job, ready, kills).await
+}
+
+/// As `kill_sh_once`, for the `sh` runtime of `rig`.
+async fn kill_run(
+    rig: &Rig,
+    job: &str,
+    ready: Option<&str>,
+    kills: &[(Cause, Duration)],
+) -> (Body, Duration) {
     let (run, tx) = rig.start(rig.assign(job, "sh", &json!({})));
     rig.until(has_init).await;
     if let Some(file) = ready {
@@ -855,9 +868,15 @@ async fn a_runtime_that_closes_its_stdout_on_sigterm_is_still_sigkilled_after_th
 }
 
 /// `sh`: wait until `file` is in the worktree. The wait also ends when the
-/// worktree is gone, so that no script outlives a test that failed.
+/// worktree is gone, so that no script outlives a test that failed. It ends
+/// after 180 s too, so that none outlives for long a test that was killed:
+/// nextest kills a test at 120 s (`.config/nextest.toml`), and a killed test
+/// leaves its worktree.
 fn sh_until(file: &str) -> String {
-    format!("until [ -e {file} ] || [ ! -e \"$PWD\" ]; do sleep 0.05; done")
+    format!(
+        "end=$(($(date +%s) + 180)); \
+         until [ -e {file} ] || [ ! -e \"$PWD\" ] || [ $(date +%s) -ge $end ]; do sleep 0.05; done"
+    )
 }
 
 /// Issue 11: the end of the stream is not the end of the run.
@@ -901,6 +920,369 @@ async fn a_runtime_that_closed_its_stdout_and_ignores_sigterm_is_sigkilled_after
         death("K17", Cause::BudgetExceeded, Some(exit_signal(9)), "")
     );
     assert!(took >= Duration::from_millis(300), "took {took:?}");
+}
+
+/// `sh`: start a background `sh` through `launch` that holds the runtime's
+/// stdout open until `released` is in the worktree, and wait until its pid
+/// is in `background.pid`.
+fn sh_background(launch: &str) -> String {
+    format!(
+        "{launch} sh -c 'echo $$ > background.tmp; mv background.tmp background.pid; {}' & {}",
+        sh_until("released"),
+        sh_until("background.pid")
+    )
+}
+
+/// `sh_background` outside the runtime's group (`setsid`) and without the
+/// attempt's marker: no kill of the daemon's reaches this process.
+fn sh_outsider() -> String {
+    sh_background("setsid env -u FC_ATTEMPT")
+}
+
+/// The pid of the process that `sh_background` started in the run of `job`.
+fn background_pid(rig: &Rig, job: &str) -> i32 {
+    std::fs::read_to_string(rig.worktree(job).join("background.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// Waits until process `pid` has gone; within 30 s.
+async fn gone(pid: i32) {
+    let deadline = Instant::now() + common::WAIT;
+    while common::alive(pid) {
+        assert!(Instant::now() < deadline, "process {pid} runs on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The outsider of `sh_outsider` still runs, and so still holds the stdout
+/// of the run that ended. Lets it go and waits until it has gone; within
+/// 30 s.
+async fn release_outsider(rig: &Rig, job: &str) {
+    let pid = background_pid(rig, job);
+    assert!(common::alive(pid), "the outsider ended before the run");
+    std::fs::write(rig.worktree(job).join("released"), "").unwrap();
+    gone(pid).await;
+}
+
+/// Runs `script` as runtime `sh` to the attempt's end, then waits until the
+/// process that its `sh_background` started has gone; within 30 s. The
+/// worktree is still there then, so the process did not end by itself.
+async fn run_ends_background(job: &str, script: &str) -> Vec<Body> {
+    let rig = Rig::new(vec![("sh", sh(script))]);
+    let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    gone(background_pid(&rig, job)).await;
+    assert!(rig.worktree(job).exists());
+    rig.bodies()
+}
+
+/// Waits until runtime `pid` has exited, without yielding. In a
+/// `current_thread` test the attempt's task reads nothing meanwhile, so all
+/// that the runtime wrote is still in the pipe at its exit.
+fn exits_unread(pid: i32) {
+    let deadline = Instant::now() + common::WAIT;
+    while common::alive(pid) {
+        assert!(Instant::now() < deadline, "the runtime runs on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The `job_seq` of each tool use among `bodies`.
+fn tool_use_seqs(bodies: &[Body]) -> Vec<u64> {
+    bodies
+        .iter()
+        .filter_map(|b| {
+            if let Body::RuntimeEvent(RuntimeEvent {
+                job_seq,
+                kind: Some(Kind::ToolUse(_)),
+                ..
+            }) = b
+            {
+                Some(*job_seq)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Runs `script` as runtime `sh` to the attempt's end, which comes while
+/// the outsider of `sh_outsider` still holds the runtime's stdout.
+async fn run_with_outsider(job: &str, script: &str) -> (Rig, Vec<Body>) {
+    let rig = Rig::new(vec![("sh", sh(script))]);
+    let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    release_outsider(&rig, job).await;
+    let bodies = rig.bodies();
+    (rig, bodies)
+}
+
+fn finish_line() -> String {
+    sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap())
+}
+
+/// Issue 25: the runtime's exit ends the run, whoever still holds its
+/// stdout (§7.6).
+#[tokio::test]
+async fn a_run_ends_with_its_result_while_a_process_outside_the_group_holds_stdout() {
+    let script = format!(
+        "{}; echo {}; echo {}",
+        sh_outsider(),
+        init_line(),
+        finish_line()
+    );
+    let (rig, bodies) = run_with_outsider("A25-1", &script).await;
+    let (_, started) = started_of(&rig, "A25-1", &bodies);
+    assert_eq!(
+        bodies[..bodies.len() - 1],
+        [accept("A25-1"), started, init_event("A25-1", 0, "sess-1")]
+    );
+    let Some(Body::Result(r)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert_eq!(
+        (r.payload_json.as_slice(), r.exit.clone()),
+        (
+            br#"{"outcome":"finish"}"#.as_slice(),
+            Some(Exit {
+                code: Some(0),
+                signal: None,
+                runtime_subtype: "success".into(),
+            })
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_run_without_a_result_dies_with_its_exit_while_a_process_outside_the_group_holds_stdout()
+{
+    let script = format!("{}; echo {}; exit 3", sh_outsider(), init_line());
+    let (rig, bodies) = run_with_outsider("A25-2", &script).await;
+    let (_, started) = started_of(&rig, "A25-2", &bodies);
+    assert_eq!(
+        bodies,
+        [
+            accept("A25-2"),
+            started,
+            init_event("A25-2", 0, "sess-1"),
+            death("A25-2", Cause::Unknown, Some(exit_code(3)), ""),
+        ]
+    );
+}
+
+/// The runtime writes three quarters of a pipe and exits while the daemon
+/// reads nothing. All of it is read after the exit.
+///
+/// The attempt's task runs on the test's thread (`current_thread`), so it
+/// reads nothing while the test waits for the exit without yielding.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_loses_none_of_the_output_that_is_in_the_pipe_when_the_runtime_exits() {
+    let stream = tempfile::NamedTempFile::new().unwrap();
+    let script = format!(
+        "{}; {}; exec cat {}",
+        sh_outsider(),
+        sh_until("go"),
+        stream.path().display()
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, _tx) = rig.start(rig.assign("A25-3", "sh", &json!({})));
+    let bodies = rig
+        .until(|b| b.iter().any(|b| matches!(b, Body::Started(_))))
+        .await;
+    let (pid, _) = started_of(&rig, "A25-3", &bodies);
+    let pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{pid}/fd/1"))
+        .unwrap();
+    // Four times the size a pipe starts with: what the daemon takes at the
+    // exit follows the pipe's size, whatever that is.
+    let default = fcntl(&pipe, FcntlArg::F_GETPIPE_SZ).unwrap();
+    fcntl(&pipe, FcntlArg::F_SETPIPE_SZ(default * 4)).unwrap();
+    let capacity = usize::try_from(fcntl(&pipe, FcntlArg::F_GETPIPE_SZ).unwrap()).unwrap();
+    assert_eq!(capacity, usize::try_from(default).unwrap() * 4);
+    drop(pipe);
+
+    let line = |step: Value| format!("{}\n", step.get("emit").unwrap());
+    let finish = line(result(&json!({"outcome": "finish"})));
+    let mut lines = line(init("sess-1"));
+    let mut sent = Vec::new();
+    loop {
+        let id = format!("tu-{}", sent.len());
+        let turn = line(assistant(&format!("msg-{}", sent.len()), "Bash", &id));
+        if lines.len() + turn.len() + finish.len() > capacity / 4 * 3 {
+            break;
+        }
+        lines.push_str(&turn);
+        sent.push(id);
+    }
+    lines.push_str(&finish);
+    std::fs::write(stream.path(), lines).unwrap();
+    std::fs::write(rig.worktree("A25-3").join("go"), "").unwrap();
+    exits_unread(pid);
+
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    release_outsider(&rig, "A25-3").await;
+    let bodies = rig.bodies();
+    let tool_uses: Vec<String> = bodies
+        .iter()
+        .filter_map(|b| {
+            if let Body::RuntimeEvent(RuntimeEvent {
+                kind: Some(Kind::ToolUse(t)),
+                ..
+            }) = b
+            {
+                Some(t.tool_use_id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(!sent.is_empty(), "a pipe of {capacity} bytes");
+    assert!(tool_uses == sent, "{} tool uses arrived", tool_uses.len());
+    assert!(matches!(bodies.last(), Some(Body::Result(_))));
+}
+
+#[tokio::test]
+async fn a_kill_ends_a_run_while_a_process_outside_the_group_holds_stdout() {
+    let script = format!(
+        "trap '' TERM; {}; echo {}; {}",
+        sh_outsider(),
+        init_line(),
+        sh_until("the-kill")
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (end, took) = kill_run(
+        &rig,
+        "K25",
+        None,
+        &[(Cause::Cancelled, Duration::from_millis(300))],
+    )
+    .await;
+    release_outsider(&rig, "K25").await;
+    assert_eq!(
+        end,
+        death("K25", Cause::Cancelled, Some(exit_signal(9)), "")
+    );
+    assert!(took >= Duration::from_millis(300), "took {took:?}");
+}
+
+/// The group's kill at the exit reaches a process that dropped the marker.
+#[tokio::test]
+async fn a_process_of_the_runtimes_group_is_gone_after_the_runtimes_exit() {
+    let script = format!(
+        "{}; echo {}; echo {}",
+        sh_background("env -u FC_ATTEMPT"),
+        init_line(),
+        finish_line()
+    );
+    let bodies = run_ends_background("G28", &script).await;
+    assert!(
+        matches!(bodies.last(), Some(Body::Result(_))),
+        "{bodies:#?}"
+    );
+}
+
+/// The marker's kill at the exit reaches a process that left the group.
+#[tokio::test]
+async fn a_marked_process_outside_the_group_is_gone_after_the_runtimes_exit() {
+    let script = format!(
+        "{}; echo {}; echo {}",
+        sh_background("setsid"),
+        init_line(),
+        finish_line()
+    );
+    let bodies = run_ends_background("M28", &script).await;
+    assert!(
+        matches!(bodies.last(), Some(Body::Result(_))),
+        "{bodies:#?}"
+    );
+}
+
+fn turn_line() -> String {
+    assistant("msg-1", "Bash", "tu-1")
+        .get("emit")
+        .unwrap()
+        .to_string()
+}
+
+/// A line that is not UTF-8 counts as a line that is not JSON: it takes its
+/// `job_seq`, and the lines after it are read.
+#[tokio::test]
+async fn a_line_that_is_not_utf8_is_passed_over_while_the_runtime_runs() {
+    let script = format!(
+        "echo {}; printf '\\377\\n'; echo '{}'; {}; echo {}",
+        init_line(),
+        turn_line(),
+        sh_until("go"),
+        finish_line()
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, _tx) = rig.start(rig.assign("U28-1", "sh", &json!({})));
+    let bodies = rig.until(|b| !tool_use_seqs(b).is_empty()).await;
+    assert_eq!(tool_use_seqs(&bodies), [2]);
+    std::fs::write(rig.worktree("U28-1").join("go"), "").unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    let bodies = rig.bodies();
+    assert!(
+        matches!(bodies.last(), Some(Body::Result(_))),
+        "{bodies:#?}"
+    );
+}
+
+/// The same line, in what the pipe holds at the runtime's exit.
+///
+/// 500 lines come before it. While the pipe has a line and the runtime has
+/// exited, the attempt takes either first, so it may read some lines before
+/// it sees the exit. It does not read 500.
+#[tokio::test(flavor = "current_thread")]
+async fn a_line_that_is_not_utf8_is_passed_over_in_what_the_pipe_holds_at_the_exit() {
+    let stream = tempfile::NamedTempFile::new().unwrap();
+    let script = format!("{}; exec cat {}", sh_until("go"), stream.path().display());
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, _tx) = rig.start(rig.assign("U28-2", "sh", &json!({})));
+    let bodies = rig
+        .until(|b| b.iter().any(|b| matches!(b, Body::Started(_))))
+        .await;
+    let (pid, _) = started_of(&rig, "U28-2", &bodies);
+    let mut lines = "x\n".repeat(500).into_bytes();
+    lines.extend_from_slice(b"\xff\n");
+    lines.extend_from_slice(format!("{}\n", turn_line()).as_bytes());
+    lines.extend_from_slice(
+        format!(
+            "{}\n",
+            result(&json!({"outcome": "finish"})).get("emit").unwrap()
+        )
+        .as_bytes(),
+    );
+    std::fs::write(stream.path(), lines).unwrap();
+    std::fs::write(rig.worktree("U28-2").join("go"), "").unwrap();
+    exits_unread(pid);
+
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    let bodies = rig.bodies();
+    assert_eq!(tool_use_seqs(&bodies), [501]);
+    assert!(
+        matches!(bodies.last(), Some(Body::Result(_))),
+        "{bodies:#?}"
+    );
 }
 
 /// A directive longer than any pipe's buffer.
@@ -1129,6 +1511,126 @@ async fn a_branch_whose_remote_cannot_be_read_is_attested_with_no_head() {
         (b.branch.as_str(), b.remote_head_sha.as_str()),
         ("task/A17-1", "")
     );
+}
+
+/// A run that judges a head starts beside the checkout and the diff, in a
+/// directory that is no repository. It gets no MCP server, and nothing is
+/// attested for it: it has no branch.
+#[tokio::test]
+async fn a_run_that_judges_a_head_starts_beside_its_checkout_and_attests_no_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    let script = format!(
+        "{{ pwd; ls; git -C head rev-parse HEAD; }} > {seen}; echo {init}; echo {result}; cat >/dev/null",
+        seen = seen.display(),
+        init = init_line(),
+        result = sh_line(result(&json!({"verdict": "pass"})).get("emit").unwrap()),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let mut assign = rig.assign("J-7", "sh", &json!({}));
+    assign.worktree = Some(Worktree {
+        branch: String::new(),
+        start_from_sha: rig.base_sha.clone(),
+        judged_head: true,
+        ..assign.worktree.unwrap()
+    });
+
+    let bodies = rig.run(assign).await;
+
+    let at = rig.worktree("J-7").display().to_string();
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("{at}\nbase.diff\nhead\n{}\n", rig.base_sha)
+    );
+    let started = bodies.iter().find_map(|body| {
+        let Body::Started(started) = body else {
+            return None;
+        };
+        Some((
+            started.worktree_path.clone(),
+            started.branch.clone(),
+            started.base_sha.clone(),
+        ))
+    });
+    assert_eq!(started, Some((at, String::new(), rig.base_sha.clone())));
+    let Some(Body::Result(result)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert_eq!(result.branch, None);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.payload_json).unwrap(),
+        json!({"verdict": "pass"})
+    );
+    let servers = rig.ctx.cfg.state_dir.join("runs/J-7.a1/mcp.json");
+    assert_eq!(
+        std::fs::read_to_string(servers).unwrap(),
+        r#"{"mcpServers":{}}"#
+    );
+}
+
+/// The errors of a result quote what the run returned, and the CLI reads the
+/// file that an `@path` in a prompt names, without a tool call and past the
+/// run's read boundary. So the resume of a run that judges a head names a
+/// file that holds the errors, and its line holds no word of them. A worker
+/// has a shell, so its prompt is no boundary, and its line holds the errors.
+#[tokio::test]
+async fn the_resume_of_a_run_that_judges_a_head_names_a_file_and_holds_no_word_of_the_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    let invalid = json!({"type": "result", "subtype": "error_during_execution",
+        "errors": ["unknown variant `@/etc/passwd`"]});
+    // Each run records the line it is fed. It ends with a valid result when
+    // it finds the file, which is in the resume of the judged head only.
+    let script = format!(
+        "head -n 1 >> {seen}; echo {init}; \
+         if [ -e last-failure.txt ]; then echo {valid}; else echo {invalid}; fi; cat >/dev/null",
+        seen = seen.display(),
+        init = init_line(),
+        valid = sh_line(result(&json!({"verdict": "pass"})).get("emit").unwrap()),
+        invalid = sh_line(&invalid),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let mut judged = rig.assign("J-8", "sh", &json!({}));
+    judged.worktree = Some(Worktree {
+        branch: String::new(),
+        start_from_sha: rig.base_sha.clone(),
+        judged_head: true,
+        ..judged.worktree.unwrap()
+    });
+
+    let of_the_judged_head = rig.run(judged).await;
+    let of_the_worker = rig.run(rig.assign("A19-1", "sh", &json!({}))).await;
+
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        [
+            "{}",
+            "submit your result: the file `last-failure.txt` says what was wrong with the last one",
+            "{}",
+            "submit your result: unknown variant `@/etc/passwd`",
+        ]
+        .map(attempt::user_line)
+        .concat()
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig.worktree("J-8").join("last-failure.txt")).unwrap(),
+        "unknown variant `@/etc/passwd`\n"
+    );
+    let Some(Body::Result(result)) = of_the_judged_head.last() else {
+        panic!("no result: {of_the_judged_head:#?}");
+    };
+    assert!(result.result_resumed);
+    let Some(Body::Death(death)) = of_the_worker.last() else {
+        panic!("no death: {of_the_worker:#?}");
+    };
+    assert_eq!(
+        (death.cause, death.schema_errors_json.as_str()),
+        (
+            Cause::InvalidResult as i32,
+            r#"["unknown variant `@/etc/passwd`"]"#
+        )
+    );
+    assert!(!rig.worktree("A19-1").join("last-failure.txt").exists());
 }
 
 #[tokio::test]

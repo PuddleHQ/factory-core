@@ -40,19 +40,23 @@ first live run adds J107 onward ([below](#mwe-prep-2026-12-20)).
 Each flow drawn since 2026-12-19 also keeps its own numbered judgments, as reversible
 defaults that come up with the flow review:
 
-| flow | judgments | list |
-|---|---|---|
-| 2 | F2-J1 to F2-J19 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
-| 4 | F4-J1 to F4-J21 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
-| 5 | F5-J1 to F5-J30 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
-| 6 | F6-J1 to F6-J21 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
-| 8 | F8-J1 to F8-J14 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
-| 11 | F11-J1 to F11-J29 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
+| flow | list |
+|---|---|
+| 2 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
+| 4 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
+| 5 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
+| 6 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
+| 8 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
+| 11 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
-The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). The user signed
-off flows 2, 4, 8 and 11 on 2026-12-22 and named one of their judgments, the end of the filler
-band (F4-J20), which is confirmed. The others stay judgments. F6-J14 to F6-J16 were not part of
-that signoff.
+The lists are the register: this file names no ranges. **The user has seen** F5-J1 to F5-J29
+and F6-J1 to F6-J13 (reviewed as they stood on 2026-12-20), and the judgments that flows 2,
+4, 8 and 11 held when they were signed off on 2026-12-22: F2-J1 to F2-J19, F4-J1 to F4-J21,
+F8-J1 to F8-J14 and F11-J1 to F11-J29. Of those the user named one, the end of the filler
+band (F4-J20), which is `confirmed`. The others stay judgments. **The user has not seen**
+any other number as a numbered judgment (F6-J14 to F6-J16 were not part of that signoff),
+nor the revisions that the MWE extensions of flows 5 and 6 made on 2026-12-22, nor those
+that the twelve notes and the reviews of pull request 23 made after the signoff (below).
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -75,7 +79,7 @@ that signoff.
 | J17 | Decision deferral without a `parked` decision state (new, round 4) | [§1.7](05-glossary.md#17-decisionhold) | `confirmed` 2026-12-19 (defaults review); settled with flow 2 | `open → held` (user event naming the trigger task) replaces `open → parked` | `decisions.md` had a `## Parked` section; J1 removed the row state |
 | J18 | `focus` meaning (new, round 5) | [§1.6](05-glossary.md#16-knobs), [§1.2](05-glossary.md#12-launch_queue), [flow 1 refusal 13](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `confirmed` 2026-12-19 (defaults review) | An eligibility filter only: rows in a focused-away area stay `queued`, ineligible, binding reason `focus`; new rows there are accepted; no queued → paused by focus; refusal 13 removed | The experiment's order 13 refused new rows in a paused area |
 | J19 | Generator filler band (new, round 5) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | **superseded** 2026-12-22 by the user's "Priority decides" (F4-J20, confirmed with the signoff of flow 4); was `confirmed` 2026-12-19 (defaults review) | Generator-origin rows sort after every other eligible row, ordered among themselves by milestone band, priority, started goals, overlap, age, id. Narrowed in round 8b: outranking rows (J37) and the planner's rows (J40) are not filler | Carries out the confirmed (2026-12-19) intent that generated work never pre-empts real work |
-| J20 | Held decision whose trigger row is dropped (new, round 5) | [§1.7](05-glossary.md#17-decisionhold) | `confirmed` 2026-12-19 (defaults review); settled with flow 2 | Returns to `open` | No precedent |
+| J20 | Held decision whose trigger row is dropped (new, round 5) | [§1.7](05-glossary.md#17-decisionhold) | `confirmed` 2026-12-19 (defaults review); settled with flow 2. **Narrowed 2026-12-22** by a judgment (F2-J9), which the user has not confirmed: the hold first follows the trigger's work to one row, and the decision returns to `open` only when it cannot | Returns to `open` | No precedent |
 | J21 | DEFAULT_AFTER_H (new, round 5) | [§1.7](05-glossary.md#17-decisionhold), [§1.8](05-glossary.md#18-reversibility) | **withdrawn** 2026-12-19 (round 8) | Withdrawn: a reversible decision defaults **straight away** (confirmed, round 8: "The proposed default for tasks that are somewhat easy to undo should just be implemented straight away, no waiting 24 hours"). J21 had contradicted §1.8, where the default applied with no wait. The decay it ignored is handled by the decay guard (J41, G27) | Experiment answers in its UI: median ~7 h; all answers: median ~27 h (`PuddleDarkFactory/05-steering/decisions-and-steering.md`) |
 | J22 | User pause and resume (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), refusal 27 | `confirmed` 2026-12-19 (defaults review) | A user pause carries a free-text reason (refused without one); a user `resume` event moves paused → queued | No precedent in the core's UI |
 | J23 | `redesign` blocked reason (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder) | `confirmed` 2026-12-19 (defaults review) (the escalation itself `confirmed` 2026-12-13, Q4) | A fixer-ladder escalation holds the row `blocked`/`redesign`; exit = the decision's answer or default → follow-ups, original `done` with `finished_by`; stale-blocked does not fire while the decision is `open`/`held`; J67 gives a task-caused relaunch cap the same shape | Trigger confirmed 2026-12-19 (G14): investigator verdict `needs-redesign`, or 2 investigator cycles with no merge |
@@ -153,7 +157,7 @@ that signoff.
 | J95 | The core token's `contents:write` (new, 2026-12-20) | [02-constraints.md](02-constraints.md#github-credentials), [flow 5 §3.9](flows/flow-05-jobs-and-runtimes.md#3-the-daemon-protocol), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied; verify at setup | The core's own token gets `contents:write` besides decision D's list, because enabling auto-merge and the fallback direct API merge need it | Decision D's list had no permission that covers a merge |
 | J96 | The landing STOP holds fixer PRs (new, 2026-12-20) | [§1.6](05-glossary.md#16-knobs), [flow 6 §4 P5, §5](flows/flow-06-landing.md#5-arming-and-the-merge-queue) | `judgment` — reversible default applied | A STOP scoped to `landing` holds all arming and merging, P0 fixer PRs included; fixer jobs keep running and their PRs wait. Unlike the launch STOP, there is no P0 exemption | Decision C named no exemption |
 | J97 | The usage probe's daemon side (new, 2026-12-20) | [§1.14](05-glossary.md#114-usage_state), [flow 5 §1.6, §7.2](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied (the probe, its 10 min interval, the 2 × N freshness window, the automatic restart and the hard fail `confirmed` 2026-12-20; **revised 2026-12-20**: the probe is no longer the only source, job streams are a second one, `confirmed`, J102) | One probe per subscription pool, on the host enrolled with `core host add … --usage-probe <pool>`, told by `RegisterReply.usage_probe_pool`; `/clear` then a cheap prompt with no tools and no repo; a sample is shipped only when `usage.json` was rewritten after the prompt's response, with `sampled_at` = the write time; a probe gone, or two prompts with no refresh, is `usage.probe_down`, then a restart with backoff 1, 2, 4 … 10 min and `usage.probe_restarted`; the core alerts `usage-stale`; the setup checks (plan, tmux, the status-line file, `refreshInterval`, a refresh after the prompt); the §7.2 feed check waits up to USAGE_FRESH_MIN for the next sample (F5-J24 revised) | The record names the probe and the hard fail; the docs do not say whether `refreshInterval` refreshes `rate_limits` without a new response (verified, 2026-12-20) |
-| J98 | The `unstick` job and the skeleton's relaunch cap (new, 2026-12-20) | [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), [flow 5 §7.3, §9](flows/flow-05-jobs-and-runtimes.md#73-counting-rules), [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied | `core task unstick` creates a **new worker job** on the task's branch (its PR branch when it has one) whose first attempt has reason `unstick`; it is placed outside the launch-queue check (host placement and pool admission still apply) and is not counted; the skeleton has no investigator, so at the relaunch cap the task blocks and alerts, and the driver's `unstick` clears `blocked: relaunch-cap` (`blocked → running`), the new job starting with no counted deaths | The final review: J80's "fresh attempt of the task's worker job" would have inherited the job's death count, and the skeleton had no exit from the cap |
+| J98 | The `unstick` job and the skeleton's relaunch cap (new, 2026-12-20) | [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), [flow 5 §7.3, §9](flows/flow-05-jobs-and-runtimes.md#73-counting-rules), [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied | `core task unstick` creates a **new worker job** on the task's branch (its PR branch when it has one) whose first attempt has reason `unstick`; it is placed outside the launch-queue check (host placement and pool admission still apply) and is not counted; the skeleton has no investigator, so at the relaunch cap the task blocks and alerts, and the driver's `unstick` clears `blocked: relaunch-cap` (`blocked → running`), the new job starting with no counted deaths. **Changed by F4-J33** (2026-12-22, judgment): every STOP that applies to the row and pacing hold it too | The final review: J80's "fresh attempt of the task's worker job" would have inherited the job's death count, and the skeleton had no exit from the cap |
 | J99 | `dead` is read from the structured death signal (new, 2026-12-20) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules), [flow 5 §7](flows/flow-05-jobs-and-runtimes.md#7-deaths) | `judgment` — default applied | A `running` row is `dead` when its current attempt ended dead by a `death.classified` event; LIVE_STAMP_H and BRIEF_UPDATE_MIN are no death inputs (they existed because the experiment's orchestrator could not see its workers); the stale-brief alert stays; capacity counts a row live while its current attempt is `assigned`, `accepted` or `running` | The final review: flow 1's five-evidence test contradicted flow 5's death model |
 | J100 | Token mint and revoke are intents with read-backs (new, 2026-12-20) | [flow 5 §2.2, §3.6, §3.9, §9](flows/flow-05-jobs-and-runtimes.md#39-github-tokens-per-job) | `judgment` — default applied | The core decides `token.mint_ordered` and `token.revoke_ordered`; the effect runner calls GitHub and records `token.minted` (fingerprint, expiry) and `token.revoked` (`outcome: revoked \| failed`) as **input** read-backs. `token.mint_ordered` is the sixth event of the dispatch transaction; `Assign` goes out once `token.minted` is recorded; a refresh is a new mint intent | The flow review: a random token's fingerprint and expiry cannot be recomputed by a replay, so `token.minted` as a decision would fail the replay test |
 | J101 | The task's current job (new, 2026-12-20) | [flow 5 §1.1, §7.3, §10](flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules), [§1.1](05-glossary.md#11-taskstate) | `judgment` — default applied | The folded state keeps `task.current_job`, set by every `job.created` linked to the task except a `deaths`-mode investigator; "the task's current attempt" (the `dead` rule J99, capacity, the head-sha fence, the task view) means the current attempt of that job; an attempt of a job the pointer has left is not current, so its result or death is recorded, never applied | The flow review: after `unstick` (J98) a task has several jobs, and "the task's current attempt" had no single meaning |
@@ -1072,3 +1076,242 @@ filler band (F4-J20). That opened the code gate of the MWE. The other judgments 
 flows keep their label. They are reversible defaults that the user has seen as part of the
 flows and did not name one by one. The notes of issue 19 are settled in the flows before
 the code that they touch.
+
+### The twelve notes of issue 19, 2026-12-22
+
+The third review left seven notes, and the review after it five more (issue 19). All
+twelve are fixed in the flows. Each fix is a **judgment** and a reversible default. One of
+them narrows a confirmed rule: J20 returns a held decision to `open` when its trigger is
+dropped, and F2-J9 (note 4) first lets the hold follow the trigger's work to its copy.
+The user has not confirmed that. It is one of five confirmed things that these rounds
+changed, and [the second review](#the-second-review-of-pull-request-23-2026-12-22) lists
+all five. Two of the notes could launch work before the user had answered
+(notes 8 and 10 below), so they were settled first.
+
+Three earlier rounds had patched the replacement of a ruling by reading the text, and each
+patch opened a hole. So this round used a throwaway model again, of
+[flow 2 §7](flows/flow-02-decisions.md#7-replacing-a-ruling) and
+[§8.1](flows/flow-02-decisions.md#81-every-path-that-could-settle-a-decision), the holds,
+the goal rule and the ingest item states. It random-walks up to four decisions with up to
+three replacements, holds, paused rows, drops, redesigned rows, duplicates and ingest
+items, then lets every actor finish, and checks five things: no deadlock, no lost work, no
+double copy, no row made or launched on a decision that is the user's or suspended, and no
+edge both met and waiting. The numbers are in `.audit/mwe-flow-notes.tsv`:
+
+| text | walks | failing walks |
+|---|---|---|
+| at `044e0be` | 40,000 | 9,291. Each of the ten notes on these tables was reproduced |
+| with the fixes below | 40,000 | 0 |
+| with one fix left out, for each fix in turn | 20,000 each | 12 to 2,327. The hole of that note returns each time. Notes 9 and 10 share one test and were left out together |
+
+About four walks in ten had no replacement and a quarter had three. The model has no PRs, no
+withdrawn goals and no second reading of an ingest item
+([flow 11 §5.6](flows/flow-11-generators-goals.md#56-when-a-ruling-behind-an-item-is-replaced)),
+so it says nothing about those. Notes 6 and 7 are not about these tables and were fixed by
+reading.
+
+| note | settled as | number |
+|---|---|---|
+| 1. Replacing an earlier decision could drop every option row of a decision still in force | a decision about a row of the replaced ruling loses its subject. Its default ends and is undone first. An answer stays. The alert `decision-rows-dropped` names both, and the core does not create the rows again | F2-J20 |
+| 2. "Waits and running: cannot occur" was false after two replacements | the row carries on. It ran with an earlier ruling, which made its copy. Test 1 of [flow 2 §7.4](flows/flow-02-decisions.md#74-tests-that-the-code-must-have) | F2-J17 (revised) |
+| 3. An edge to a `done` row of an old ruling with no successor was both met and waiting, and the successor lookup went one level up | a `done` edge is never met by a row of a replaced ruling. The successor is the copy, else that of the row it was split off from, as far up as the chain goes, else the current option's rows | F4-J19 (revised), F2-J12 (revised) |
+| 4. A hold did not move to the copy of its trigger | a hold follows its trigger as a `done` edge follows its task, and opens only when it cannot | F2-J9 (revised) |
+| 5. Copying a paused row removed the pause | the copy of a paused row is paused, with the same reason and wait condition | F2-J17 (revised) |
+| 6. After a restore, a task that was queued at the dump had no brief and could not close `done` | the core writes a restore brief from the merged PR. Test 10 of [flow 8 §14](flows/flow-08-recovery.md#14-tests-that-finish-this-flow) | F8-J15 |
+| 7. Flow 1's red rule read any `review` check | it reads the core's own verdict on that head, as flow 6 does | F6-J16 (revised) |
+| 8. After a redesigned row with the user's decision was dropped, a re-plan could add rows with no need on that decision | a decision about a row of a goal is about the goal, also after the row ended. The goal is not planned again and does not close before the ruling. The survey gets every decision that is not `answered` | F11-J30 |
+| 9. An ingest item could loop between `deciding` and `reading` | one test says whether a decision holds an item, and the item enters and leaves `deciding` by it | F11-J29 (revised) |
+| 10. A maintenance row could cover a `held` decision of the user's and launch | the same test has no list of states, so it covers `held` | F11-J29 (revised) |
+| 11. A duplicate could hand `fundamental` or `irreversible` to a `defaulted` decision that nothing reopened | a `defaulted` decision that gets either field is `open`, whichever way set it | F2-J19 (revised) |
+| 12. Answering a decision whose task was dropped as `ruling-replaced` made rows that were dropped at once | a carried row inherits only the rulings of its subject that are current, so the rows of a later answer stay | F2-J20 |
+
+Notes 1 to 7 are the issue's own, and notes 8 to 12 are the five of its comment, in
+order. The tests that the code must have are in
+[flow 2 §7.4](flows/flow-02-decisions.md#74-tests-that-the-code-must-have) and
+[flow 8 §14](flows/flow-08-recovery.md#14-tests-that-finish-this-flow).
+
+### The review of pull request 23, 2026-12-22
+
+The independent review of the twelve notes found three blockers and eight notes. Two of the
+blockers were work created around a decision that the user had not answered. That was the
+third review to find this hole, each time by another path: a re-plan after a dropped row
+(note 8 above), a `decompose` for a new item, and a duplicate that moved the question to
+another decision. The earlier fixes shared one premise: *a path is safe when it has its own
+guard.* So this round added no guard. It replaced the premise with two rules that every
+path derives from, and each has one table:
+
+- **every way a row of a goal is made**
+  ([flow 11 §6.3](flows/flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made),
+  F11-J31). Nothing is planned for a goal that waits for a decision, and a row that is made
+  without planning takes the `needs` of what it comes from;
+- **what points at a row follows the row's work**
+  ([flow 2 §2](flows/flow-02-decisions.md#2-states-and-transitions), F2-J21): a `done` edge,
+  a hold, and the subject of a redesign decision.
+
+The model of the last round could not see these holes, because its check used the same
+definition of "about the goal" as the rule it tested. The new model gives each decision a
+hidden topic: the criteria that its question is really about, taken from the row that
+raised it, from a duplicate that closed into it, and from a need that a job put on it.
+No rule reads the topic. The checks ask whether a row that was made after a question came
+up launched before the user answered it, whether a goal closed over it, whether a row and
+its redesign both ran, and whether a hold can never end. The model now has goals with
+criteria, every `decompose` trigger, two milestones, duplicates with a subject, redesigns
+of copied rows, withdrawn goals and a second reading of an ingest item. The numbers are in
+`.audit/mwe-flow-notes.tsv`:
+
+| text | walks | failing walks |
+|---|---|---|
+| at `5e15df0`, the head that was reviewed | 60,000 | 6,675. Work was planned around a user's decision in 4,632 walks and launched in 3,779, a goal closed over one in 498, work was built twice in 55, and a hold could not end in 673 |
+| with the rules of this round | 60,000 | 0 |
+| with one rule left out, for each of five in turn | 20,000 each | 15 to 1,331. The hole of that rule returns each time |
+
+Seven scripted states, one per blocker and per circular wait, fail at `5e15df0` and pass
+with the new rules. The model also found three things in the first wording of the new
+rules. Two are fixed: a hold across a milestone also counts a row that waits through
+`deps`, and a row of an old ruling that is dropped instead of `blocked` raises no redesign
+decision. The third was open then, and F4-J22 has settled it since: a `done` edge
+from a row of the active milestone to a row of
+a pending milestone holds the milestone, and no rule refused it. It is the shape of note
+6 through `deps`. It was not patched by reading.
+
+The copy that is `blocked` for an open redesign was reached in 116 of 60,000 walks, so its
+zero rests mostly on two scripted states. The model has no PRs, no `closing` state, no
+live planner, drafter or judge job, no release run, no fault rows and no research rows of
+an item, and it gates a whole goal, so it cannot say whether an unrelated new item could
+be planned safely. Notes 4, 5, 8, 9, 10 and 11 are about wording and were fixed by reading.
+
+| finding | settled as | number |
+|---|---|---|
+| Blocker 1. A `decompose` for a new item, or for an item whose rows went with a replaced ruling, ran "idle or not", so its rows launched before the user answered a decision about the goal | every planner dispatch, the goal redesign and the exit check have one condition: the goal waits for no decision. No kind of `decompose` is exempt, so an unrelated new item waits too. Test 8 of [flow 2 §7.4](flows/flow-02-decisions.md#74-tests-that-the-code-must-have) | F11-J31; F11-J16 (revised) |
+| Blocker 2. "About the goal" read only the decision's own subject, so a duplicate moved the question out of the goal's sight | a decision is about a goal through its subject, through the `needs` of any row of the goal, or through an item. A superseded decision hands that on, as a need follows it. Test 9 | F11-J31; F11-J30 (revised) |
+| Blocker 3. A row that was `blocked` for a redesign was copied as `queued`, and the user's answer built the work a second time | a copy stands where its original stood. The copy of the row that an open redesign decision is about is `blocked`, the decision is about it, and the answer closes it `done` with `finished_by`. This also covers a row that was `done` by a default which ends with the replacement. If the decision closes with no option, the copy is `queued`. Test 10 | F2-J21; flow 1 gains the exit `blocked` → `queued` |
+| Note 4. Step 3 of the successor did not say which decision, and could loop | for each replaced ruling that the row names, the rows of that decision's current option. Each further step uses a later replacement, so the walk ends | F2-J12 (revised) |
+| Note 5. A decision that holds a whole goal had no waiting row and sorted last | it sorts before the count in "Most blocking", and both views name the goals that wait | F2-J14 (revised) |
+| Note 6. A decision could be held until a row of a pending milestone, while the goal of the active milestone waited for the decision | a row waits for a decision also through its milestone. Such a hold is refused. Test 11 | F2-J9 (revised) |
+| Note 7. A duplicate could close a circle of holds after the hold was made | the core tests every hold again on every pass and opens the decision with the outcome `cycle` | F2-J9 (revised) |
+| Note 8. Refusal 21 was absolute, the row for a `done` trigger lacked the condition, and no row covered a running trigger of a replaced ruling | four rows in [flow 2 §2](flows/flow-02-decisions.md#2-states-and-transitions): the trigger did its work, the hold cannot follow, the trigger waits for the decision, the hold moves. Refusal 21 names the exception | F2-J9 (revised) |
+| Note 9. A superseded decision used the old second test for an ingest item | the one test says whether D-m holds the item | F11-J29 (revised) |
+| Note 10. The restore brief took a PR title that the recorded observation does not have | the title is left out | F8-J15 (revised) |
+| Note 11. "That replacement made its copy" was false for a *made* row | the cell says that the earlier replacement provided for the work: a copy for a *ran* row, the option's rows for a *made* one | F2-J17 (revised) |
+| Also. A later re-plan did not see an answered decision whose rows were dropped | `decompose` and `replan` get the decisions about the goal, each with the option that applies | F11-J31 |
+| Also. "No confirmed rule changed" was false | F2-J9 narrows J20. The register and the section above say so. The second review found two more, listed below | J20 (narrowed, unconfirmed) |
+| Found with the new rule. A row planned under a default kept building after a mark had handed that default to the user | a planned row needs every decision about its goal that is not `answered`. Test 12 | F11-J31 |
+| Found with the new rule. A follow-up could need an existing decision of the user's, be dropped, and leave the goal free to be planned | the `needs` of any row of the goal, in any state, make the decision about the goal | F11-J31 |
+
+**Left to the user.** Three choices are reversible defaults that the user has not seen:
+
+1. J20 is a confirmed rule, and F2-J9 narrows it (above).
+2. An item that is added to a goal while the goal waits for a decision is planned only
+   after the ruling, also when it has nothing to do with the question. The alternative
+   ties a decision to the criteria that its subject row covers and plans the others. It
+   lets more work start, and it has more cases.
+3. A redesign that the user answers after a replacement redesigns the copy. The alternative
+   drops the question with the old option and lets the copy start the work over, as it
+   does for the driver's decisions.
+
+### The second review of pull request 23, 2026-12-22
+
+The review of the head `9c96974` judged the two shared rules sound and found four blockers
+and nine notes in the text around them. Each blocker was one fact that several places
+stated differently: a section, a table, a refusal, a test. So this round changed neither
+rule. It gave each fact one statement and made the other places refer to it:
+
+| fact | its one statement | places that now refer to it |
+|---|---|---|
+| how far a hold follows its trigger | the table under F2-J21 in [flow 2 §2](flows/flow-02-decisions.md#2-states-and-transitions) | the state table of §2, §4, §7.2, refusal 21, test 13, [flow 4 §2](flows/flow-04-scheduling.md#2-waiting-filters), [flow 11 §5.5](flows/flow-11-generators-goals.md#55-item-states) |
+| what a carried row gets | [flow 2 §6](flows/flow-02-decisions.md#6-carrying-a-ruling-out) | the table of [flow 11 §6.3](flows/flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made), refusals 22 of flow 11 and 25 of flow 2, test 8 |
+| when a goal may close | the state table of [flow 11 §6.1](flows/flow-11-generators-goals.md#61-states) | the table of flow 11 §6.3, refusal 21 of flow 11, the table of flow 2 §8.1, test 14 |
+| when a decision holds a milestone | the list in [flow 11 §8.1](flows/flow-11-generators-goals.md#81-states) | the fourth way of flow 2 §2, refusal 8, the sort of flow 2 §9, tests 11 and 15 |
+
+The reviewer had extended the model with a live exit check and with ingest items that hold
+their milestone. Both are merged into the model, with the release run and its red rows.
+They are on in every mode, so the numbers below are not those of the table above. Four
+switches stand for the guards of this round. The numbers are in `.audit/mwe-flow-notes.tsv`:
+
+| text | walks | failing walks |
+|---|---|---|
+| at `5e15df0` | 60,000 | 9,418 |
+| at `9c96974`, the head that was reviewed | 60,000 | 3,616. A hold opened with no new draft in 3,416 walks, a hold could not end in 139, a goal closed over a user's decision in 65, and a `decompose` started for work that the rows of an answer had in 1 |
+| with the guards of this round | 60,000 | 0 |
+| with one guard left out, for each of four in turn | 20,000 each; 60,000 for the first | 1, 1,173, 23 and 48. The hole of that guard returns each time |
+
+Five scripted states, one per blocker and two for blocker 4, fail at `9c96974` and pass
+with the guards. The guard of blocker 1 rests on its scripted state: random walks reach
+that state once in 60,000. One walk in 60,000 ends in a `done` edge from the active
+milestone into a pending one, in every mode. That is the open point of the section above
+(issue 27, settled later as F4-J22), reached here by an edge that moved to a successor. The model counts it apart
+and does not judge it. The model still has no PRs, no live planner, drafter or judge job,
+no fault rows and no research rows of an item, and it gates a whole goal.
+
+| finding | settled as | number |
+|---|---|---|
+| Blocker 1. Test 8 gave planner rows a `needs` on an answered decision, and nothing said what the rows of an answer cover. Without `covers` an item was built twice, and with it no `decompose` starts | a carried row takes the `covers` of its subject row, and the rows of a goal redesign cover the items that the goal had when the draft was ordered. An item added later is uncovered (third review). Test 8 is corrected: the rows of the answer cover the item, no `decompose` starts for it, and a planner row never needs an `answered` decision | F2-J11 (revised) |
+| Blocker 2. A hold whose trigger was redesigned into two rows followed `finished_by` by §4 and opened by F2-J21, with no line in the state table and no outcome. An `easy` recommendation then applied without the findings of the steer | a hold follows `finished_by` to the one row that it names. "Exactly one" is the limit only under a replaced ruling. The state table has the line, and `decision.released` gains the outcome `ruling-replaced`. Test 13 | F2-J21 (revised), F2-J9 (revised) |
+| Blocker 3. A goal that came to wait for a decision while `closing` could not close by the text, but had no guard on the close and no exit | the close has the guard, and a `closing` goal that comes to wait goes back to `open`. Its live check is cancelled and no result is applied, also a passing one. Test 14 | F11-J32 |
+| Blocker 4. "Waits for a decision in four ways" missed an ingest item in `deciding` and a release row, so a hold on a row of the next milestone could stand for ever with no alert | the fourth way is: the decision holds an earlier milestone. One list says what holds a milestone: a goal, an ingest item, a release row. Test 15 | F11-J33; F2-J9 (revised) |
+| Note 1. The label `confirmed (§1.7)` stood on a narrowed condition, the confirmed sort of F2-Q6 had changed, and the register named only J20 | the label and the glossary say what is confirmed and what is judgment. All the changes are listed below | F2-J9, F2-J14 |
+| Note 2. A decision that holds only an ingest item sorted last | "Most blocking" puts first the decisions that hold the current milestone, by the same list | F2-J14 (revised), F11-J33 |
+| Note 3. The table of flow 11 §6.3 said that a copy is `blocked` as its original was | it is `blocked` only for a redesign decision about the original that is still open | F2-J21 |
+| Note 4. The row for a subject that ended excluded a decision that moved to the copy, against §7.1, §8.1 and test 10 | such a decision still counts. An unrated one closes when its rating makes it the driver's, and the copy is then `queued` | F2-J21, F2-J19 |
+| Note 5. The planner's `survey` had no line in the table of flow 11 §6.3 | it has one. The core refuses `tasks[]` in a `survey` result. Refusal 23 of flow 11 | F11-J31 (revised) |
+| Note 6. An ingest item whose research row belonged to a replaced ruling had no rule | the item follows its research row as a hold follows its trigger, and is `returned` where it cannot | F2-J21 (revised) |
+| Note 7. The price of F11-J31 was not stated in full | flow 11 §6.3 states both parts. The second is below | F11-J31 |
+| Note 8. The glossary's transition table lacked `blocked` → `queued` for a redesign that closes with no option | added | F2-J21 |
+| Note 9. This file names F6-J17, which pull request 24 adds | kept. The two land in either order | none |
+
+**Left to the user.** These are reversible defaults that the user has not seen, beside the
+three of the section above:
+
+1. **Five things that the user confirmed are changed by a judgment.** J20: a hold follows
+   its dropped trigger where it can, and opens only when it cannot (F2-J9). §1.7: a trigger
+   that is `done` releases the hold with a new draft only when it did its work, and hands
+   the hold on when it closed with `finished_by` or belongs to a replaced ruling (F2-J9).
+   F2-Q6: "Most blocking" puts the decisions that hold the current milestone before the
+   count of waiting rows (F2-J14). Round 7: a goal whose exit check passes does not close
+   while it waits for a decision (F11-J32, item 3 below). §1.9: a dep on a `done` row is
+   not met when the row belongs to a replaced ruling (F4-J19).
+2. **The price of F11-J31.** A planned row needs every decision about its goal that is not
+   `answered`. So overriding one small default copies and redoes every planned row of the
+   goal that ran since. The alternative ties a planned row only to the decisions behind
+   the items that it covers. It redoes less, and it brings back the hole of test 12.
+3. **A passing exit check can be thrown away** (F11-J32). The goal went back to `open`
+   because it came to wait, and the check runs again after the ruling. The alternative
+   keeps the goal `closing` and holds the result until the ruling. It saves one check, and
+   the rows of the answer then go to the maintenance lane and can outlive the goal.
+4. **A hold whose trigger has several successors under a replaced ruling opens with no new
+   draft** (F2-J21). This is the case of blocker 2 one step further: the research row of a
+   steer was redesigned, and the default of that redesign was then replaced by an option
+   of two rows. The findings of the steer are not waited for. The alternative follows to
+   the first row of the new option.
+5. **An exit check that asks a question on every run** sends its goal back to `open` each
+   time, and each question is a new decision. The check is told the decisions about its
+   goal, so it should not repeat an answered question. No rule limits new ones.
+
+### Scheduling, before the code, 2026-12-22
+
+Flow 4 was read against the code before unit 7 of the
+[build plan](../STATUS.md#the-mwe-build-plan). Issue 27 and the points that the text left
+open are settled as new judgments in the lists of flows 4, 5 and 6. The user has seen none of
+them. Five of them narrow something that is confirmed:
+
+- **F5-J38, on round 8d** (the replayable core). The diff of a new version over the recorded
+  events reports only up to the first difference. The replay check recomputes only what was
+  decided since the last older boot.
+- **F4-J24, on round 4** (a user drop, in the UI only and always available). Both halves
+  change. The MWE drops a task with a command, and whether the driver may give it is a
+  question for the user. The command is refused without a reason, and for a row with an open
+  PR until the core can close that PR.
+- **F4-J28, on F4-Q6 A** (the area cap of 2). The cap counts per repo and leaves out a row
+  without an area, so with several repos more than 2 rows of an area can run.
+- **F4-J22, on round 9** (a goal joins the current or the next milestone, and the driver may
+  name either). A `core goal edit` that moves a goal to the next milestone is refused while a
+  row that keeps the current one depends on a row of that goal over an edge.
+- **F4-J23, on J22** (the user's pause and its wait condition). Nothing in the MWE pauses a
+  row. The pause comes with the v1 pages.
+
+F4-J33 goes the other way. It removes the exceptions that `core task unstick` had from the
+STOP rule and from pacing.
+
+Four questions are the user's. They are the
+[open questions of flow 4](flows/flow-04-scheduling.md#open-questions), each with what the
+code does until the answer.

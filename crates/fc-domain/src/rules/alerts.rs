@@ -6,7 +6,7 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
-use crate::placement::{could_ever_fit, is_eligible};
+use crate::placement::{candidates, could_ever_fit};
 use crate::state::State;
 
 pub(crate) fn raise(state: &State) -> Batch {
@@ -107,13 +107,11 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(unreadable_prs(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
-    for task in state.tasks.values().filter(|task| is_eligible(state, task)) {
-        if any_registered && !could_ever_fit(state, task) {
+    for candidate in candidates(state) {
+        if any_registered && !could_ever_fit(state, &candidate) {
             out.push(Alert {
                 kind: AlertKind::Unfittable,
-                subject: Subject::Task {
-                    task_id: task.task_id,
-                },
+                subject: candidate.subject(),
                 detail: "no registered host has the tags and the capacity".to_owned(),
             });
         }
