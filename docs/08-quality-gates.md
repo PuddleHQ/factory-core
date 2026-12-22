@@ -97,7 +97,7 @@ through the one required check, `gates`.
 
 | Gate | What it checks | Why (research) | Where | Blocks |
 |---|---|---|---|---|
-| `selftest` | The self-tests of `check.sh` and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over the YAML files of `.github`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
+| `selftest` | The self-tests of `check.sh`, of `follow.py` (copies a gate's output) and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over the YAML files of `.github`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
 | `fmt` | `cargo fmt --all --check` | a3 | L, CI | yes |
 | `reasons` | Every risky site carries its reason where it is. See [Written reasons](#written-reasons). | Puddle's most-failed preflight gate, 180 failures (§d quality gate, f rank 3) | L, CI | yes |
 | `links` | Every relative Markdown link and anchor resolves (`tools/check-links.py`) | The repository's design docs are its specification | L, CI | yes |

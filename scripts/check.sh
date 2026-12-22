@@ -127,6 +127,7 @@ require_test_run() {
 
 gate_selftest() {
     bash "$self" --self-test
+    python3 -I scripts/follow.py --self-test
     python3 -I scripts/reasons.py --self-test
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
@@ -501,7 +502,7 @@ run_gates() {
         marker=$tmp/$gate.done
         start=$SECONDS
         status=0
-        # The gate writes to a file, and `tail` copies the file to the output
+        # The gate writes to a file, and follow.py copies the file to the output
         # until the gate ends. A pipe to `tee` stayed open while a process that
         # the gate left running held it, and the run waited for that process.
         # `setsid` gives the gate a process group of its own, which is what
@@ -513,11 +514,9 @@ run_gates() {
         setsid env --default-signal=INT,QUIT bash "$self" --one "$gate" "$marker" >>"$tmp/$gate.log" 2>&1 &
         pid=$!
         running=$pid
-        tail -f -n +1 -s 0.1 --pid="$pid" "$tmp/$gate.log"
-        # `tail` ends before the gate when its reader has gone. Some versions,
-        # that of the CI runner among them, then exit 0. The wait below would
-        # last as long as the gate, which nobody reads any more.
-        ! kill -0 "$pid" 2>/dev/null || exit 141
+        # It fails when the run's own reader has gone: the wait below would last
+        # as long as the gate, which nobody reads any more.
+        python3 -I "$root/scripts/follow.py" "$pid" "$tmp/$gate.log" || exit
         wait "$pid" || status=$?
         running=
         secs=$((SECONDS - start))
@@ -592,13 +591,8 @@ self_test() {
     { [ "$rc" -eq 0 ] && [ -n "$leaked" ] && grep -q '^  fixture-leak  *pass' <<<"$out"; } ||
         fail "fixture-leak: the run waited for a process that the gate left running (exit $rc): $out"
     # A run whose output closes ends, and takes the gate and its child along.
-    # The `tail` here exits 0 when its reader has gone, as that of the CI runner.
-    shim=$(mktemp -d)
-    printf '#!/bin/sh\n%s "$@" || exit 0\n' "$(command -v tail)" >"$shim/tail"
-    chmod +x "$shim/tail"
-    out=$(PATH="$shim:$PATH" timeout 10 bash "$self" fixture-slow 2>&1 | head -n 2
+    out=$(timeout 10 bash "$self" fixture-slow 2>&1 | head -n 2
         echo "exit ${PIPESTATUS[0]}") || true
-    rm -rf "$shim"
     grep -qx 'exit 141' <<<"$out" || fail "fixture-slow: the run did not end with its reader: $out"
     leaked=$(sed -n '2s/^fixture-slow: process \([0-9]*\) runs$/\1/p' <<<"$out")
     [ -n "$leaked" ] || fail "fixture-slow: the run did not print the gate's process: $out"
