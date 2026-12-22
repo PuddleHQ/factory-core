@@ -6,8 +6,8 @@
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
 use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved};
-use fc_domain::state::{BranchRun, Repo, State};
-use fc_domain::{Actor, EventBody, RepoName};
+use fc_domain::state::{BranchRun, LandingRecord, Repo, State};
+use fc_domain::{Actor, EventBody, PrRef, RepoName};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};
 use fc_store::NewEvent;
 use std::collections::{HashMap, HashSet};
@@ -139,7 +139,8 @@ async fn poll<G: GitHub>(
 }
 
 /// The observations that differ from the last recorded ones (F6-J9): a PR
-/// the core tracks, and the newest run per workflow on the integration branch.
+/// the core tracks, read or not, and the newest run per workflow on the
+/// integration branch.
 fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBody> {
     let at = now();
     let mut out = Vec::new();
@@ -154,11 +155,26 @@ fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBo
                     ..seen.clone()
                 }
         });
-        if !same {
+        // A PR that reads again is recorded even when nothing else changed:
+        // the observation is what ends its `pr-unreadable` alert (F6-J17).
+        if !same || record.unreadable.is_some() {
             out.push(EventBody::GhPrObserved(PrObserved {
                 observed_at: at,
                 ..seen.clone()
             }));
+        }
+    }
+    for failed in &snapshot.unreadable {
+        let pr = PrRef {
+            repo: failed.repo.clone(),
+            number: failed.pr,
+        };
+        // The first reason stands until the PR reads again. GitHub's message
+        // may differ from poll to poll, and each new one would end the alert
+        // and raise it again.
+        let readable = |record: &LandingRecord| record.unreadable.is_none();
+        if state.landing(&pr).is_some_and(readable) {
+            out.push(EventBody::GhPrUnreadable(failed.clone()));
         }
     }
     let known = &record.branch_runs;

@@ -634,6 +634,7 @@ pub enum AlertKind {
     PrRed,
     PrConflict,
     PrQueueFailed,
+    PrUnreadable,
     IntegrationRed,
     CleanupKept,
     GithubStale,
@@ -664,6 +665,7 @@ impl AlertKind {
             | Self::PrRed
             | Self::PrConflict
             | Self::PrQueueFailed
+            | Self::PrUnreadable
             | Self::IntegrationRed
             | Self::CleanupKept
             | Self::GithubStale => true,

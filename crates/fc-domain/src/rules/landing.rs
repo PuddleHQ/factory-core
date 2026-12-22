@@ -136,7 +136,8 @@ pub(crate) fn disarm(state: &State) -> Batch {
 /// Pre-checks a green head and requests the arm (flow 6 §4, §5). It waits
 /// while a live attempt holds the PR, since that attempt will attest a new
 /// head, while a landing STOP is on (P5), and while auto-merge is still on
-/// from before (J125).
+/// from before or its disarm has no read-back yet (J125): the rest of that
+/// disarm would undo the arm.
 pub(crate) fn lander(state: &State) -> Batch {
     if state.stop_is_on(StopScope::Landing) {
         return Vec::new();
@@ -145,6 +146,7 @@ pub(crate) fn lander(state: &State) -> Batch {
         .landings
         .iter()
         .filter(|l| l.state == LandingState::Green && l.auto_merge == AutoMerge::Off)
+        .filter(|l| l.disarm_requested.is_none())
     {
         let (Some(task), false) = (state.tasks.get(&record.task_id), record.arm_requested) else {
             continue;

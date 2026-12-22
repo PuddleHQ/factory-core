@@ -12,8 +12,8 @@
 
 use crate::{
     AppliedSettings, BranchRunObserved, Digest, GitHub, GitHubError, MintedToken, NewPr, PrHandle,
-    PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, Sha256,
-    Timestamp, fmt, is_factory_branch,
+    PrObserved, PrRef, PrUnreadable, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome,
+    Secret, Sha256, Timestamp, fmt, is_factory_branch,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,10 @@ pub struct FakePr {
     /// Observations since the head last changed.
     pub polls_on_head: u32,
     pub run_ids: Vec<u64>,
+    /// While set, `observe` cannot read the PR and reports this reason for
+    /// it when it is tracked, as GitHub does for a PR it cannot resolve.
+    #[serde(default)]
+    pub unreadable: Option<String>,
 }
 
 pub struct FileFake {
@@ -423,6 +427,7 @@ impl GitHub for FileFake {
                 merge_commit: None,
                 polls_on_head: 0,
                 run_ids: Vec::new(),
+                unreadable: None,
             });
             Ok(PrHandle { number, head_sha })
         })
@@ -455,14 +460,33 @@ impl GitHub for FileFake {
         self.call(|world| {
             let fake = repo_mut(world, repo)?;
             fake.step();
+            let seen = |pr: &&FakePr| {
+                (pr.state == PrState::Open && is_factory_branch(&pr.head))
+                    || tracked.contains(&pr.number)
+            };
             let prs = fake
                 .prs
                 .iter()
-                .filter(|pr| {
-                    (pr.state == PrState::Open && is_factory_branch(&pr.head))
-                        || tracked.contains(&pr.number)
-                })
+                .filter(seen)
+                .filter(|pr| pr.unreadable.is_none())
                 .map(|pr| fake.observed(repo, pr))
+                .collect();
+            // A tracked PR is read or reported, a number with no PR too.
+            let unreadable = tracked
+                .iter()
+                .filter_map(|number| {
+                    let reason = match fake.prs.iter().find(|pr| pr.number == *number) {
+                        Some(pr) => pr.unreadable.clone()?,
+                        None => format!(
+                            "Could not resolve to a PullRequest with the number of {number}."
+                        ),
+                    };
+                    Some(PrUnreadable {
+                        repo: repo.clone(),
+                        pr: *number,
+                        reason,
+                    })
+                })
                 .collect();
             let head = fake.branches.get(integration_branch);
             let mut newest: BTreeMap<&str, &BranchRunObserved> = BTreeMap::new();
@@ -482,14 +506,11 @@ impl GitHub for FileFake {
                 .collect();
             Ok(RepoSnapshot {
                 prs,
+                unreadable,
                 branch_runs,
                 rate_remaining: 5_000,
             })
         })
-    }
-
-    async fn branch_head(&self, repo: &RepoName, branch: &str) -> Result<Option<String>> {
-        self.call(|world| Ok(repo_mut(world, repo)?.branches.get(branch).cloned()))
     }
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {

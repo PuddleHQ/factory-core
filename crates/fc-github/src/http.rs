@@ -8,9 +8,9 @@
 //! cache and costs no budget.
 
 use crate::{
-    AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken, NewPr,
-    PrHandle, PrObserved, PrRef, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome, Secret,
-    Span, Timestamp, is_factory_branch,
+    AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
+    NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName,
+    RepoSnapshot, Result, RevokeOutcome, Secret, Span, Timestamp, is_factory_branch,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -56,6 +56,71 @@ fn owner_name(repo: &RepoName) -> Result<(&str, &str)> {
     repo.0
         .split_once('/')
         .ok_or_else(|| GitHubError::Unsupported(format!("{repo} is not owner/repo")))
+}
+
+/// A URL path with its query, built from fixed text and escaped names only.
+/// `call` takes no other path, so no name reaches a URL as it is.
+struct Path(String);
+
+impl Path {
+    fn fixed(text: &'static str) -> Self {
+        Self(text.to_owned())
+    }
+
+    /// `/repos/<owner>/<name>`.
+    fn repo(repo: &RepoName) -> Result<Self> {
+        let (owner, name) = owner_name(repo)?;
+        Self::fixed("/repos/").name(owner)?.then("/").name(name)
+    }
+
+    fn then(mut self, text: &'static str) -> Self {
+        self.0.push_str(text);
+        self
+    }
+
+    /// Adds `name` as one path part or query value: every byte is escaped
+    /// but the unreserved ones of RFC 3986, so a `/`, `#`, `?`, `%` or `+`
+    /// stays in the name. Escaping cannot keep an empty, `.` or `..` name
+    /// in its place, because a URL parser reads `%2E` as a dot: those are
+    /// refused.
+    fn name(mut self, name: &str) -> Result<Self> {
+        if matches!(name, "" | "." | "..") {
+            return Err(GitHubError::Unsupported(format!(
+                "{name:?} cannot be a part of a URL path"
+            )));
+        }
+        for byte in name.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                self.0.push(char::from(byte));
+            } else {
+                // Writing to a String cannot fail.
+                write!(self.0, "%{byte:02X}").ok();
+            }
+        }
+        Ok(self)
+    }
+
+    fn number(mut self, number: u64) -> Self {
+        // Writing to a String cannot fail.
+        write!(self.0, "{number}").ok();
+        self
+    }
+}
+
+fn graphql_failed(errors: &[Value]) -> GitHubError {
+    GitHubError::Api {
+        status: 200,
+        message: Value::from(errors).to_string(),
+    }
+}
+
+/// The tracked PR a GraphQL error is about. GitHub names the failed field
+/// in the entry's `path`: `["repository", "t7"]` for the alias of PR 7, or a
+/// longer path for a field below it. An entry with no path, or with a path
+/// elsewhere, is about the whole answer.
+fn alias_of(error: &Value, tracked: &[u64]) -> Option<u64> {
+    let number = str_at(error, "/path/1")?.strip_prefix('t')?.parse().ok()?;
+    tracked.contains(&number).then_some(number)
 }
 
 fn missing(what: &str) -> GitHubError {
@@ -118,9 +183,9 @@ impl HttpGitHub {
 
     /// One HTTP call with the budget rules. A GET is conditional when the
     /// URL was read before; a 304 returns the cached body.
-    async fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+    async fn call(&self, method: Method, path: &Path, body: Option<&Value>) -> Result<Value> {
         let token = self.bearer()?.expose().to_owned();
-        let url = format!("{}{path}", self.api);
+        let url = format!("{}{}", self.api, path.0);
         let backing_off = self.budget().until.filter(|until| now() < *until);
         if let Some(until) = backing_off {
             return Err(GitHubError::RateLimited {
@@ -227,16 +292,31 @@ impl HttpGitHub {
         })
     }
 
+    /// One GraphQL call that fails on any entry in the answer's `errors`.
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
-        let body = json!({"query": query, "variables": variables});
-        let answer = self.call(Method::POST, "/graphql", Some(&body)).await?;
-        if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
-            return Err(GitHubError::Api {
-                status: 200,
-                message: errors.to_string(),
-            });
+        let (data, errors) = self.graphql_parts(query, variables).await?;
+        if !errors.is_empty() {
+            return Err(graphql_failed(&errors));
         }
-        answer.get("data").cloned().ok_or_else(|| missing("data"))
+        data.ok_or_else(|| missing("data"))
+    }
+
+    /// One GraphQL call: the answer's `data` and the entries of its
+    /// `errors`. GitHub sends both when only some fields failed.
+    async fn graphql_parts(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<(Option<Value>, Vec<Value>)> {
+        let body = json!({"query": query, "variables": variables});
+        let graphql = Path::fixed("/graphql");
+        let answer = self.call(Method::POST, &graphql, Some(&body)).await?;
+        let errors = answer
+            .get("errors")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok((answer.get("data").cloned(), errors))
     }
 
     async fn pr_node_id(&self, pr: &PrRef) -> Result<String> {
@@ -256,13 +336,8 @@ impl HttpGitHub {
     /// The checks the rules in force on `branch` require, and whether one of
     /// them is the merge queue. Conditional, so an unchanged answer is free.
     async fn branch_rules(&self, repo: &RepoName, branch: &str) -> Result<(Vec<String>, bool)> {
-        let rules = self
-            .call(
-                Method::GET,
-                &format!("/repos/{repo}/rules/branches/{branch}"),
-                None,
-            )
-            .await?;
+        let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
+        let rules = self.call(Method::GET, &path, None).await?;
         let rules = rules.as_array().cloned().unwrap_or_default();
         let mut required = Vec::new();
         let mut merge_queue = false;
@@ -464,13 +539,12 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
 impl GitHub for HttpGitHub {
     async fn find_open_pr(&self, repo: &RepoName, head: &str) -> Result<Option<PrHandle>> {
         let (owner, _) = owner_name(repo)?;
-        let prs = self
-            .call(
-                Method::GET,
-                &format!("/repos/{repo}/pulls?state=open&head={owner}:{head}"),
-                None,
-            )
-            .await?;
+        let path = Path::repo(repo)?
+            .then("/pulls?state=open&head=")
+            .name(owner)?
+            .then(":")
+            .name(head)?;
+        let prs = self.call(Method::GET, &path, None).await?;
         Ok(prs.as_array().and_then(|prs| prs.first()).and_then(|pr| {
             Some(PrHandle {
                 number: pr.get("number")?.as_u64()?,
@@ -481,13 +555,8 @@ impl GitHub for HttpGitHub {
 
     async fn create_pr(&self, pr: &NewPr) -> Result<PrHandle> {
         let body = json!({"title": pr.title, "head": pr.head, "base": pr.base, "body": pr.body});
-        let created = self
-            .call(
-                Method::POST,
-                &format!("/repos/{}/pulls", pr.repo),
-                Some(&body),
-            )
-            .await?;
+        let path = Path::repo(&pr.repo)?.then("/pulls");
+        let created = self.call(Method::POST, &path, Some(&body)).await?;
         Ok(PrHandle {
             number: created
                 .get("number")
@@ -507,13 +576,8 @@ impl GitHub for HttpGitHub {
         body: &str,
     ) -> Result<PrHandle> {
         let patch = json!({"title": title, "body": body});
-        let updated = self
-            .call(
-                Method::PATCH,
-                &format!("/repos/{repo}/pulls/{number}"),
-                Some(&patch),
-            )
-            .await?;
+        let pull = Path::repo(repo)?.then("/pulls/").number(number);
+        let updated = self.call(Method::PATCH, &pull, Some(&patch)).await?;
         Ok(PrHandle {
             number,
             head_sha: str_at(&updated, "/head/sha")
@@ -543,12 +607,23 @@ impl GitHub for HttpGitHub {
                  checkSuites(first: 50) {{ nodes {{ status conclusion \
                    workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
         );
-        let data = self
-            .graphql(
+        let (data, errors) = self
+            .graphql_parts(
                 &query,
                 json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")}),
             )
             .await?;
+        // GitHub answers a PR it cannot resolve with the data of the others
+        // and an error for that alias: one such PR is not the repo's failure.
+        let mut failed: BTreeMap<u64, String> = BTreeMap::new();
+        for error in &errors {
+            let Some(number) = alias_of(error, tracked) else {
+                return Err(graphql_failed(&errors));
+            };
+            let reason = str_at(error, "/message").map_or_else(|| error.to_string(), str::to_owned);
+            failed.entry(number).or_insert(reason);
+        }
+        let data = data.ok_or_else(|| missing("data"))?;
         let repository = data
             .get("repository")
             .ok_or_else(|| missing("repository"))?;
@@ -560,13 +635,25 @@ impl GitHub for HttpGitHub {
             .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
             .filter_map(|node| parse_pr(repo, node, &required))
             .collect();
+        let mut unreadable = Vec::new();
         for n in tracked {
-            if let Some(pr) = repository
-                .get(format!("t{n}"))
-                .and_then(|node| parse_pr(repo, node, &required))
-                .filter(|pr| !prs.iter().any(|seen| seen.pr == pr.pr))
-            {
-                prs.push(pr);
+            if prs.iter().any(|seen| seen.pr == *n) {
+                continue;
+            }
+            let read = match failed.remove(n) {
+                Some(reason) => Err(reason),
+                None => repository
+                    .get(format!("t{n}"))
+                    .and_then(|node| parse_pr(repo, node, &required))
+                    .ok_or_else(|| NOT_IN_ANSWER.to_owned()),
+            };
+            match read {
+                Ok(pr) => prs.push(pr),
+                Err(reason) => unreadable.push(PrUnreadable {
+                    repo: repo.clone(),
+                    pr: *n,
+                    reason,
+                }),
             }
         }
         let head = str_at(repository, "/ref/target/oid").map(str::to_owned);
@@ -600,24 +687,10 @@ impl GitHub for HttpGitHub {
         let branch_runs = newest.into_values().collect();
         Ok(RepoSnapshot {
             prs,
+            unreadable,
             branch_runs,
             rate_remaining: self.budget().remaining.unwrap_or(u32::MAX),
         })
-    }
-
-    async fn branch_head(&self, repo: &RepoName, branch: &str) -> Result<Option<String>> {
-        match self
-            .call(
-                Method::GET,
-                &format!("/repos/{repo}/branches/{branch}"),
-                None,
-            )
-            .await
-        {
-            Ok(found) => Ok(str_at(&found, "/commit/sha").map(str::to_owned)),
-            Err(GitHubError::Api { status: 404, .. }) => Ok(None),
-            Err(e) => Err(e),
-        }
     }
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {
@@ -651,12 +724,12 @@ impl GitHub for HttpGitHub {
     }
 
     async fn merge(&self, pr: &PrRef, sha: &str) -> Result<String> {
+        let path = Path::repo(&pr.repo)?
+            .then("/pulls/")
+            .number(pr.number)
+            .then("/merge");
         let merged = self
-            .call(
-                Method::PUT,
-                &format!("/repos/{}/pulls/{}/merge", pr.repo, pr.number),
-                Some(&json!({"sha": sha})),
-            )
+            .call(Method::PUT, &path, Some(&json!({"sha": sha})))
             .await?;
         str_at(&merged, "/sha")
             .map(str::to_owned)
@@ -669,10 +742,9 @@ impl GitHub for HttpGitHub {
         integration_branch: &str,
         required_checks: &[String],
     ) -> Result<AppliedSettings> {
-        let rulesets = self
-            .call(Method::GET, &format!("/repos/{repo}/rulesets"), None)
-            .await?;
-        let existing = rulesets
+        let rulesets = Path::repo(repo)?.then("/rulesets");
+        let listed = self.call(Method::GET, &rulesets, None).await?;
+        let existing = listed
             .as_array()
             .into_iter()
             .flatten()
@@ -683,15 +755,10 @@ impl GitHub for HttpGitHub {
                 let ruleset = json!({"name": RULESET, "target": "branch", "enforcement": "active",
                     "conditions": {"ref_name": {"include": [format!("refs/heads/{integration_branch}")], "exclude": []}},
                     "rules": converge_rules(&[], required_checks)});
-                self.call(
-                    Method::POST,
-                    &format!("/repos/{repo}/rulesets"),
-                    Some(&ruleset),
-                )
-                .await?;
+                self.call(Method::POST, &rulesets, Some(&ruleset)).await?;
             }
             Some(id) => {
-                let path = format!("/repos/{repo}/rulesets/{id}");
+                let path = rulesets.then("/").number(id);
                 let current = self.call(Method::GET, &path, None).await?;
                 let rules = current
                     .get("rules")
@@ -706,13 +773,12 @@ impl GitHub for HttpGitHub {
             }
         }
         let settings = json!({"delete_branch_on_merge": true, "allow_auto_merge": true});
-        self.call(Method::PATCH, &format!("/repos/{repo}"), Some(&settings))
+        let repo_path = Path::repo(repo)?;
+        self.call(Method::PATCH, &repo_path, Some(&settings))
             .await?;
 
         let (required, merge_queue) = self.branch_rules(repo, integration_branch).await?;
-        let read = self
-            .call(Method::GET, &format!("/repos/{repo}"), None)
-            .await?;
+        let read = self.call(Method::GET, &repo_path, None).await?;
         Ok(AppliedSettings {
             ruleset: RULESET.into(),
             required_checks: required,
