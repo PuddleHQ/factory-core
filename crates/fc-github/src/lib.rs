@@ -181,13 +181,6 @@ pub trait GitHub: Send + Sync + 'static {
         tracked: &[u64],
     ) -> impl Future<Output = Result<RepoSnapshot>> + Send;
 
-    /// The head of `branch`, `None` when it does not exist.
-    fn branch_head(
-        &self,
-        repo: &RepoName,
-        branch: &str,
-    ) -> impl Future<Output = Result<Option<String>>> + Send;
-
     /// Turns auto-merge on if the PR's head is `expected_head` at the call
     /// (GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`). The
     /// head is checked this once: GitHub keeps auto-merge on when someone

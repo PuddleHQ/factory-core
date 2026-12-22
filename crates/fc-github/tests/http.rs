@@ -107,11 +107,22 @@ fn wall_clock() -> Timestamp {
     Timestamp(i64::try_from(since_epoch.as_millis()).unwrap())
 }
 
-/// Calls `branch_head` once and returns the rate limit it fails with, after
+/// One REST read, the probe of the tests of the budget and the transport:
+/// the open PR of `task/T-1`.
+async fn read(gh: &HttpGitHub) -> Result<Option<PrHandle>> {
+    gh.find_open_pr(&repo(), "task/T-1").await
+}
+
+/// The URL that `read` gets.
+fn read_url(base: &str) -> String {
+    format!("{base}/repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task/T-1")
+}
+
+/// Reads once and returns the rate limit the read fails with, after
 /// checking that it waits `secs` from the moment of the call.
 async fn rate_limit_waiting(gh: &HttpGitHub, secs: i64) -> GitHubError {
     let before = wall_clock();
-    let error = gh.branch_head(&repo(), "master").await.unwrap_err();
+    let error = read(gh).await.unwrap_err();
     let after = wall_clock();
     let GitHubError::RateLimited { until, .. } = error else {
         panic!("expected a rate limit, got {error:?}")
@@ -129,7 +140,7 @@ async fn a_429_with_retry_after_backs_off_without_calling_again() {
     let gh = client(&base);
 
     let first = rate_limit_waiting(&gh, 30).await;
-    let second = gh.branch_head(&repo(), "master").await.unwrap_err();
+    let second = read(&gh).await.unwrap_err();
 
     let GitHubError::RateLimited {
         status: 429,
@@ -246,10 +257,7 @@ async fn a_403_that_exhausted_the_budget_waits_for_the_reset() {
     )])
     .await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -270,10 +278,7 @@ async fn a_403_that_is_no_rate_limit_is_an_api_error() {
     )])
     .await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -286,22 +291,20 @@ async fn a_403_that_is_no_rate_limit_is_an_api_error() {
 
 #[tokio::test]
 async fn a_repeated_read_is_conditional_and_a_304_answers_from_the_cache() {
-    let branch = json!({"commit": {"sha": "abc"}}).to_string();
+    let prs = json!([{"number": 7, "head": {"sha": "abc"}}]).to_string();
     let (base, seen) = serve(vec![
-        (200, vec![("etag", "\"v1\"".into())], branch),
+        (200, vec![("etag", "\"v1\"".into())], prs),
         (304, vec![], String::new()),
     ])
     .await;
     let gh = client(&base);
+    let found = Some(PrHandle {
+        number: 7,
+        head_sha: "abc".into(),
+    });
 
-    assert_eq!(
-        gh.branch_head(&repo(), "master").await.unwrap(),
-        Some("abc".into())
-    );
-    assert_eq!(
-        gh.branch_head(&repo(), "master").await.unwrap(),
-        Some("abc".into())
-    );
+    assert_eq!(read(&gh).await.unwrap(), found);
+    assert_eq!(read(&gh).await.unwrap(), found);
 
     let seen = seen.lock().unwrap();
     assert!(
@@ -612,15 +615,13 @@ async fn a_server_that_refuses_the_connection_is_a_transport_error() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
         GitHubError::Transport(format!(
-            "error sending request for url ({base}/repos/PuddleHQ/factory-core/branches/master)"
+            "error sending request for url ({})",
+            read_url(&base)
         ))
     );
 }
@@ -628,19 +629,17 @@ async fn a_server_that_refuses_the_connection_is_a_transport_error() {
 #[tokio::test]
 async fn a_body_cut_short_is_a_transport_error() {
     let (base, _) = serve_raw(vec![
-        "HTTP/1.1 200 X\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"commit\"".into(),
+        "HTTP/1.1 200 X\r\ncontent-length: 100\r\nconnection: close\r\n\r\n[{\"number\"".into(),
     ])
     .await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
         GitHubError::Transport(format!(
-            "error decoding response body for url ({base}/repos/PuddleHQ/factory-core/branches/master)"
+            "error decoding response body for url ({})",
+            read_url(&base)
         ))
     );
 }
@@ -649,10 +648,7 @@ async fn a_body_cut_short_is_a_transport_error() {
 async fn a_body_that_is_not_json_is_a_transport_error() {
     let (base, _) = serve(vec![(200, vec![], "<html>".into())]).await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -664,10 +660,7 @@ async fn a_body_that_is_not_json_is_a_transport_error() {
 async fn a_304_for_a_url_never_read_is_an_error() {
     let (base, _) = serve(vec![(304, vec![], String::new())]).await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -701,9 +694,9 @@ async fn a_write_is_never_conditional() {
 
 #[tokio::test]
 async fn every_call_carries_the_token_and_the_api_version() {
-    let (base, seen) = serve(vec![ok(&json!({"commit": {"sha": "abc"}}))]).await;
+    let (base, seen) = serve(vec![ok(&json!([]))]).await;
 
-    client(&base).branch_head(&repo(), "master").await.unwrap();
+    read(&client(&base)).await.unwrap();
 
     let request = seen.lock().unwrap()[0].to_ascii_lowercase();
     for header in [
@@ -714,19 +707,6 @@ async fn every_call_carries_the_token_and_the_api_version() {
     ] {
         assert!(request.contains(header), "{header} in {request}");
     }
-}
-
-#[tokio::test]
-async fn a_branch_that_is_not_there_has_no_head() {
-    let (base, _) = serve(vec![
-        (404, vec![], r#"{"message":"Branch not found"}"#.into()),
-        ok(&json!({"name": "master"})),
-    ])
-    .await;
-    let gh = client(&base);
-
-    assert_eq!(gh.branch_head(&repo(), "gone").await.unwrap(), None);
-    assert_eq!(gh.branch_head(&repo(), "master").await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -1293,10 +1273,7 @@ async fn the_app_mode_makes_no_call_and_knows_no_token() {
         "the GitHub App credential mode is not built yet; run with credentials mode dev".into(),
     );
 
-    assert_eq!(
-        gh.branch_head(&repo(), "master").await.unwrap_err(),
-        unsupported
-    );
+    assert_eq!(read(&gh).await.unwrap_err(), unsupported);
     assert_eq!(
         gh.revoke_token(&key.fingerprint()).await.unwrap_err(),
         unsupported

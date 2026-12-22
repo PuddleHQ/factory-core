@@ -175,15 +175,6 @@ impl GitHub for Scripted {
         self.fake.observe(repo, integration_branch, tracked).await
     }
 
-    async fn branch_head(
-        &self,
-        repo: &RepoName,
-        branch: &str,
-    ) -> fc_github::Result<Option<String>> {
-        self.enter("branch_head")?;
-        self.fake.branch_head(repo, branch).await
-    }
-
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
         self.enter("enable_auto_merge")?;
         let enabled = self.fake.enable_auto_merge(pr, expected_head).await;

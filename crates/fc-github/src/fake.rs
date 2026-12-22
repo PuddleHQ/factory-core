@@ -488,10 +488,6 @@ impl GitHub for FileFake {
         })
     }
 
-    async fn branch_head(&self, repo: &RepoName, branch: &str) -> Result<Option<String>> {
-        self.call(|world| Ok(repo_mut(world, repo)?.branches.get(branch).cloned()))
-    }
-
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {
         self.call(|world| {
             let fake = pr_mut(repo_mut(world, &pr.repo)?, pr.number)?;

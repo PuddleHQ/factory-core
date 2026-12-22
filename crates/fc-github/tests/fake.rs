@@ -12,6 +12,7 @@ use fc_domain::model::*;
 use fc_domain::payload::BranchRunObserved;
 use fc_domain::{PrRef, RepoName};
 use fc_github::*;
+use std::collections::BTreeMap;
 
 const REPO: &str = "PuddleHQ/factory-core";
 const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -114,10 +115,9 @@ async fn a_pr_goes_through_ci_the_queue_and_merges_when_armed() {
         }]
     );
     assert_eq!(
-        fake.branch_head(&repo(), "master").await.unwrap(),
-        Some(merge)
+        fake.world().unwrap().repos[&repo()].branches,
+        BTreeMap::from([("master".to_owned(), merge)])
     );
-    assert_eq!(fake.branch_head(&repo(), "task/T-1").await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -237,7 +237,7 @@ async fn an_unknown_repo_or_pr_is_a_404() {
     let other: RepoName = "PuddleHQ/other".into();
 
     assert_eq!(
-        fake.branch_head(&other, "master").await.unwrap_err(),
+        fake.find_open_pr(&other, "task/T-1").await.unwrap_err(),
         not_found("repo PuddleHQ/other")
     );
     assert_eq!(
@@ -681,11 +681,11 @@ async fn a_world_file_that_cannot_be_read_fails_every_call() {
     std::fs::create_dir(&directory).unwrap();
 
     let corrupt = FileFake::open(corrupt)
-        .branch_head(&repo(), "master")
+        .find_open_pr(&repo(), "task/T-1")
         .await
         .unwrap_err();
     let directory = FileFake::open(directory)
-        .branch_head(&repo(), "master")
+        .find_open_pr(&repo(), "task/T-1")
         .await
         .unwrap_err();
 
@@ -742,11 +742,11 @@ async fn a_followed_git_repo_moves_the_branches_and_prs() {
 
     fake.follow_git(&repo(), &remote).unwrap();
     assert_eq!(
-        (
-            fake.branch_head(&repo(), "master").await.unwrap(),
-            fake.branch_head(&repo(), "task/T-1").await.unwrap()
-        ),
-        (Some(base), Some(first.clone()))
+        fake.world().unwrap().repos[&repo()].branches,
+        BTreeMap::from([
+            ("master".to_owned(), base),
+            ("task/T-1".to_owned(), first.clone())
+        ])
     );
     let pr = fake.create_pr(&new_pr()).await.unwrap();
     assert_eq!(pr.head_sha, first);
@@ -768,7 +768,7 @@ async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
     let missing = dir.path().join("missing");
 
     fake.follow_git(&repo(), &missing).unwrap();
-    let error = fake.branch_head(&repo(), "master").await.unwrap_err();
+    let error = fake.find_open_pr(&repo(), "task/T-1").await.unwrap_err();
 
     assert_eq!(
         error,

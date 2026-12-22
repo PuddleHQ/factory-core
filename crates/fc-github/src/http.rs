@@ -605,21 +605,6 @@ impl GitHub for HttpGitHub {
         })
     }
 
-    async fn branch_head(&self, repo: &RepoName, branch: &str) -> Result<Option<String>> {
-        match self
-            .call(
-                Method::GET,
-                &format!("/repos/{repo}/branches/{branch}"),
-                None,
-            )
-            .await
-        {
-            Ok(found) => Ok(str_at(&found, "/commit/sha").map(str::to_owned)),
-            Err(GitHubError::Api { status: 404, .. }) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {
         let id = self.pr_node_id(pr).await?;
         self.graphql(
