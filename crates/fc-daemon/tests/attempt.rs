@@ -31,6 +31,7 @@ use fc_proto::hostlink::v1::{
     Reject, Result as RunResult, ResultResume, RuntimeEvent, RuntimeInfo, SessionInit, Started,
     Totals, Turn, Worktree, daemon_msg::Body, reject::Reason, runtime_event::Kind,
 };
+use nix::fcntl::{FcntlArg, fcntl};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -761,6 +762,16 @@ async fn kill_sh_once(
     kills: &[(Cause, Duration)],
 ) -> (Body, Duration) {
     let rig = Rig::new(vec![("sh", sh(script))]);
+    kill_run(&rig, job, ready, kills).await
+}
+
+/// As `kill_sh_once`, for the `sh` runtime of `rig`.
+async fn kill_run(
+    rig: &Rig,
+    job: &str,
+    ready: Option<&str>,
+    kills: &[(Cause, Duration)],
+) -> (Body, Duration) {
     let (run, tx) = rig.start(rig.assign(job, "sh", &json!({})));
     rig.until(has_init).await;
     if let Some(file) = ready {
@@ -899,6 +910,201 @@ async fn a_runtime_that_closed_its_stdout_and_ignores_sigterm_is_sigkilled_after
     assert_eq!(
         end,
         death("K17", Cause::BudgetExceeded, Some(exit_signal(9)), "")
+    );
+    assert!(took >= Duration::from_millis(300), "took {took:?}");
+}
+
+/// `sh`: start a process outside the runtime's group (`setsid`) that holds
+/// the runtime's stdout open until `released` is in the worktree, and wait
+/// until its pid is in `outsider.pid`.
+fn sh_outsider() -> String {
+    format!(
+        "setsid sh -c 'echo $$ > outsider.tmp; mv outsider.tmp outsider.pid; {}' & {}",
+        sh_until("released"),
+        sh_until("outsider.pid")
+    )
+}
+
+/// The outsider of `sh_outsider` still runs, and so still holds the stdout
+/// of the run that ended. Lets it go and waits until it has gone; within
+/// 30 s.
+async fn release_outsider(rig: &Rig, job: &str) {
+    let wt = rig.worktree(job);
+    let pid: i32 = std::fs::read_to_string(wt.join("outsider.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(common::alive(pid), "the outsider ended before the run");
+    std::fs::write(wt.join("released"), "").unwrap();
+    let deadline = Instant::now() + common::WAIT;
+    while common::alive(pid) {
+        assert!(Instant::now() < deadline, "outsider {pid} runs on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Runs `script` as runtime `sh` to the attempt's end, which comes while
+/// the outsider of `sh_outsider` still holds the runtime's stdout.
+async fn run_with_outsider(job: &str, script: &str) -> (Rig, Vec<Body>) {
+    let rig = Rig::new(vec![("sh", sh(script))]);
+    let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    release_outsider(&rig, job).await;
+    let bodies = rig.bodies();
+    (rig, bodies)
+}
+
+fn finish_line() -> String {
+    sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap())
+}
+
+/// Issue 25: the runtime's exit ends the run, whoever still holds its
+/// stdout (§7.6).
+#[tokio::test]
+async fn a_run_ends_with_its_result_while_a_process_outside_the_group_holds_stdout() {
+    let script = format!(
+        "{}; echo {}; echo {}",
+        sh_outsider(),
+        init_line(),
+        finish_line()
+    );
+    let (rig, bodies) = run_with_outsider("A25-1", &script).await;
+    let (_, started) = started_of(&rig, "A25-1", &bodies);
+    assert_eq!(
+        bodies[..bodies.len() - 1],
+        [accept("A25-1"), started, init_event("A25-1", 0, "sess-1")]
+    );
+    let Some(Body::Result(r)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert_eq!(
+        (r.payload_json.as_slice(), r.exit.clone()),
+        (
+            br#"{"outcome":"finish"}"#.as_slice(),
+            Some(Exit {
+                code: Some(0),
+                signal: None,
+                runtime_subtype: "success".into(),
+            })
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_run_without_a_result_dies_with_its_exit_while_a_process_outside_the_group_holds_stdout()
+{
+    let script = format!("{}; echo {}; exit 3", sh_outsider(), init_line());
+    let (rig, bodies) = run_with_outsider("A25-2", &script).await;
+    let (_, started) = started_of(&rig, "A25-2", &bodies);
+    assert_eq!(
+        bodies,
+        [
+            accept("A25-2"),
+            started,
+            init_event("A25-2", 0, "sess-1"),
+            death("A25-2", Cause::Unknown, Some(exit_code(3)), ""),
+        ]
+    );
+}
+
+/// The runtime writes three quarters of a pipe and exits while the daemon
+/// reads nothing. All of it is read after the exit.
+///
+/// The attempt's task runs on the test's thread (`current_thread`), so it
+/// reads nothing while the test waits for the exit without yielding.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_loses_none_of_the_output_that_is_in_the_pipe_when_the_runtime_exits() {
+    let stream = tempfile::NamedTempFile::new().unwrap();
+    let script = format!(
+        "{}; {}; exec cat {}",
+        sh_outsider(),
+        sh_until("go"),
+        stream.path().display()
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, _tx) = rig.start(rig.assign("A25-3", "sh", &json!({})));
+    let bodies = rig
+        .until(|b| b.iter().any(|b| matches!(b, Body::Started(_))))
+        .await;
+    let (pid, _) = started_of(&rig, "A25-3", &bodies);
+    let pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{pid}/fd/1"))
+        .unwrap();
+    let capacity = usize::try_from(fcntl(&pipe, FcntlArg::F_GETPIPE_SZ).unwrap()).unwrap();
+    drop(pipe);
+
+    let line = |step: Value| format!("{}\n", step.get("emit").unwrap());
+    let finish = line(result(&json!({"outcome": "finish"})));
+    let mut lines = line(init("sess-1"));
+    let mut sent = Vec::new();
+    loop {
+        let id = format!("tu-{}", sent.len());
+        let turn = line(assistant(&format!("msg-{}", sent.len()), "Bash", &id));
+        if lines.len() + turn.len() + finish.len() > capacity / 4 * 3 {
+            break;
+        }
+        lines.push_str(&turn);
+        sent.push(id);
+    }
+    lines.push_str(&finish);
+    std::fs::write(stream.path(), lines).unwrap();
+    std::fs::write(rig.worktree("A25-3").join("go"), "").unwrap();
+    let deadline = Instant::now() + common::WAIT;
+    while common::alive(pid) {
+        assert!(Instant::now() < deadline, "the runtime runs on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    release_outsider(&rig, "A25-3").await;
+    let bodies = rig.bodies();
+    let tool_uses: Vec<String> = bodies
+        .iter()
+        .filter_map(|b| {
+            if let Body::RuntimeEvent(RuntimeEvent {
+                kind: Some(Kind::ToolUse(t)),
+                ..
+            }) = b
+            {
+                Some(t.tool_use_id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(!sent.is_empty(), "a pipe of {capacity} bytes");
+    assert!(tool_uses == sent, "{} tool uses arrived", tool_uses.len());
+    assert!(matches!(bodies.last(), Some(Body::Result(_))));
+}
+
+#[tokio::test]
+async fn a_kill_ends_a_run_while_a_process_outside_the_group_holds_stdout() {
+    let script = format!(
+        "trap '' TERM; {}; echo {}; {}",
+        sh_outsider(),
+        init_line(),
+        sh_until("the-kill")
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (end, took) = kill_run(
+        &rig,
+        "K25",
+        None,
+        &[(Cause::Cancelled, Duration::from_millis(300))],
+    )
+    .await;
+    release_outsider(&rig, "K25").await;
+    assert_eq!(
+        end,
+        death("K25", Cause::Cancelled, Some(exit_signal(9)), "")
     );
     assert!(took >= Duration::from_millis(300), "took {took:?}");
 }
