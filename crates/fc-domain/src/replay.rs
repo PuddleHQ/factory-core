@@ -262,19 +262,19 @@ mod tests {
     }
 
     fn boot(log: &mut Vec<Event>, rules_version: u32) {
-        let EventBody::CoreBooted(mut booted) = stored(1) else {
-            panic!("the stored log starts with a boot");
-        };
-        booted.rules_version = rules_version;
-        record(log, EventBody::CoreBooted(booted));
+        let mut body = stored(1);
+        if let EventBody::CoreBooted(booted) = &mut body {
+            booted.rules_version = rules_version;
+        }
+        record(log, body);
     }
 
     fn add_task(log: &mut Vec<Event>, id: u64) {
-        let EventBody::TaskCreated(mut task) = stored(12) else {
-            panic!("event 12 of the stored log creates T-1");
-        };
-        task.task_id = TaskId(id);
-        record(log, EventBody::TaskCreated(task));
+        let mut body = stored(12);
+        if let EventBody::TaskCreated(task) = &mut body {
+            task.task_id = TaskId(id);
+        }
+        record(log, body);
     }
 
     /// Events 1 to 13: a boot at version 1, a repo, a host, and T-1 launched
@@ -306,10 +306,12 @@ mod tests {
         log
     }
 
-    fn diverged_at(replayed: Result<Replayed, ReplayError>) -> u64 {
-        match replayed {
-            Err(ReplayError::Diverged { input_seq, .. }) => input_seq,
-            other => panic!("expected a divergence, got {other:?}"),
+    /// The input at which the replay diverged, if it did.
+    fn diverged_at(replayed: &Result<Replayed, ReplayError>) -> Option<u64> {
+        if let Err(ReplayError::Diverged { input_seq, .. }) = replayed {
+            Some(*input_seq)
+        } else {
+            None
         }
     }
 
@@ -329,7 +331,8 @@ mod tests {
 
     #[test]
     fn a_decision_the_current_rules_do_not_make_fails_the_replay() {
-        assert_eq!(diverged_at(replay_at(1, &older_decisions())), 7);
+        assert_eq!(diverged_at(&replay_at(1, &older_decisions())), Some(7));
+        assert_eq!(diverged_at(&replay_at(1, &one_boot())), None);
     }
 
     #[test]
@@ -357,7 +360,7 @@ mod tests {
             .seq;
         assert_eq!(log.pop().unwrap().body.type_name(), "token.mint_ordered");
 
-        assert_eq!(diverged_at(replay_at(2, &log)), input_seq);
+        assert_eq!(diverged_at(&replay_at(2, &log)), Some(input_seq));
     }
 
     #[test]
