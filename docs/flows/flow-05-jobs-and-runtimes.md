@@ -307,7 +307,7 @@ each job it picks a host by this deterministic rule (**judgment**, F5-J8):
    configured order.
 
 A job with no candidate stays eligible with binding reason `reservation`,
-`runtime` or `usage`, and smaller rows behind it may pass (fill mandate; J56).
+`runtime`, `usage` or `stop` ([flow 4 §4](flow-04-scheduling.md#4-the-gates)), and smaller rows behind it may pass (fill mandate; J56).
 A row no registered host could ever fit raises an alert (J56; flow 1 refusal 7).
 
 ### 2.2 The dispatch transaction
@@ -1514,9 +1514,27 @@ the recorded ones; a mismatch is a failed replay test (**judgment**, F5-J28).
 Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 (`core`, `daemon:<host>`, `user`, `driver`) (J47, G36).
 
+**Replay across a change of the rules** (**judgment**, F5-J38). A changed rule can decide
+something else for an input that is already in the log, and then every later sequence number
+and `job_id` moves. So `core.booted` records `rules_version`, the version of the rules that
+decide from that boot to the next. A boot from before the field counts as version 1. A change
+after which a recorded input gives other decisions raises the version.
+
+- **The check** recomputes what the current rules decided, and folds what older rules decided
+  as it was recorded. The recomputed part starts at the first boot after the last boot of an
+  older version. With no older boot that is the whole log. The check reports how many events
+  it folded and how many it recomputed, so a check that recomputed nothing does not look like
+  a pass. It refuses a log with a boot of newer rules.
+- **The diff** is a separate mode. It recomputes the whole log with the current rules and
+  reports the first decision that differs. A difference is its result and not a failure. It
+  stops there, because the later ids no longer match. So a new version can still be replayed
+  over a factory's recorded events and its outputs diffed, which
+  [02-constraints.md](../02-constraints.md#replayable-core) keeps possible (confirmed).
+- To check an old part in full, run the release that recorded it.
+
 | event | type | producer | fields | effect |
 |---|---|---|---|---|
-| `core.booted` | input | core | `core_version`, `boot_id` | starts a core-up interval (§1.4) |
+| `core.booted` | input | core | `core_version`, `boot_id`, `rules_version` (v2, F5-J38) | starts a core-up interval (§1.4), and the part of the log that these rules decide |
 | `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
 | `input.refused` | input | the refused input's producer | `input` (its event type or daemon message name), `reason` | recorded in the input's place, under its idempotency key, when the input's own pass does not settle or a daemon message cannot be read; raises one `input-refused` alert (J124). An input whose preceding tick does not settle is not recorded at all (J131) |
 | `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
@@ -1618,6 +1636,7 @@ verified or confirmed; one that only follows from a definition is judgment.
     (judgment, F5-J11).
 19. **Kill on STOP** — no code path: a STOP blocks launches only (confirmed,
     2026-12-13).
+20. **A replay check of a log with a boot of newer rules**: refused (judgment, F5-J38).
 
 ## 11. UI view
 
@@ -1726,6 +1745,12 @@ Reversible defaults, for the register in
   What the pipe holds at the exit needs no clock.
   At the exit the daemon also kills the group and every process that carries the
   attempt's marker, so that little of the attempt can run on without a reservation (§7.6 names what can).
+- **F5-J38** (2026-12-22): `core.booted` records the version of the rules. The replay check
+  folds what older rules decided and recomputes the rest, and a separate diff recomputes the
+  whole log (§9). The other choices were to keep every old rule in the code for ever, or to
+  drop the old logs. It narrows two judgments. The replay test of F5-J28 recomputes only the
+  decisions of the current rules. A stored text that F5-J35 fixes may change when the version
+  is raised (F5-J35 comes with the unit `taskless-jobs`).
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

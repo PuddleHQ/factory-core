@@ -1238,7 +1238,7 @@ Five scripted states, one per blocker and two for blocker 4, fail at `9c96974` a
 with the guards. The guard of blocker 1 rests on its scripted state: random walks reach
 that state once in 60,000. One walk in 60,000 ends in a `done` edge from the active
 milestone into a pending one, in every mode. That is the open point of the section above
-(issue 27), reached here by an edge that moved to a successor. The model counts it apart
+(issue 27, settled later as F4-J22), reached here by an edge that moved to a successor. The model counts it apart
 and does not judge it. The model still has no PRs, no live planner, drafter or judge job,
 no fault rows and no research rows of an item, and it gates a whole goal.
 
@@ -1286,3 +1286,18 @@ three of the section above:
    time, and each question is a new decision. The check is told the decisions about its
    goal, so it should not repeat an answered question. No rule limits new ones.
 
+### Scheduling, before the code, 2026-12-22
+
+Flow 4 was read against the code before unit 7 of the
+[build plan](../STATUS.md#the-mwe-build-plan). Issue 27 and the points that the text left
+open are settled as new judgments in the lists of flows 4, 5 and 6. The user has seen none of
+them. Two of them touch something that is confirmed:
+
+- F5-J38 limits the replay check to the decisions of the current rules. The confirmed replay
+  of a new version over the recorded events stays, as the separate diff.
+- F4-J24 adds a command that drops a task. The confirmed rule says that only the user drops
+  one, in the UI.
+
+Four questions are the user's. They are the
+[open questions of flow 4](flows/flow-04-scheduling.md#open-questions), each with what the
+code does until the answer.

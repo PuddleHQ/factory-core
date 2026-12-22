@@ -9,7 +9,8 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included.*
+the filler band included. F4-J22 to F4-J32 and open questions 2 to 4 were added after that,
+and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`. New judgments are numbered F4-J*n* and listed in
@@ -103,10 +104,51 @@ The first line that fits applies, and again if it fits the new task too:
   knows whether it is still needed.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
-- The wait condition of a `paused` row on a dep follows the same table. So do the hold
-  of a decision on its trigger, an ingest item on its research row and the subject of a
-  redesign decision, each with its own limit. A hold follows to one row, so after a
-  redesign it takes the row that `finished_by` names and not all rows of the ruling
+- **One edge per task** (**judgment**, F4-J23). A moved edge keeps its `until`. If the row
+  already has an edge to the new task, one edge stays. `done` wins over `ended`, because
+  it is the stricter one.
+- **The core's `ended` edges stay** (**judgment**, F4-J23). `core task remove-dep` takes a
+  `done` edge of a row that has not started. It refuses an `ended` edge, because without
+  it a row could launch before the undo that it waits for.
+- **`core task drop <task> --reason …`** (**judgment**, F4-J24) drops a `queued`, `paused`
+  or `blocked` row, and its active jobs end as `cancelled`. It is refused for a `running`
+  or ended row, without a reason, and for a row with an open PR while the core cannot close
+  that PR yet ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). Who may use it is
+  [open question 2](#open-questions).
+- **A wait for a later milestone never ends** (**judgment**, F4-J22, issue 27). A row
+  *keeps* a milestone when [flow 11 §8.1](flow-11-generators-goals.md#81-states) lists it
+  as what keeps it: an unfinished row of one of its goals, the research row of an item
+  aimed at it, or a release row with its follow-ups and named duplicates. Such a row, while
+  it has not started, must not depend on a row that has not started either and whose goal is
+  in a later milestone of the sequence. The later row launches only after the earlier
+  milestone is `done`, and that milestone waits for the first row.
+  - *Depend* means over one or more edges that are not met, of both kinds, through rows
+    that have not started. It also means with no edge at all, when the row that keeps the
+    milestone links a goal of the later one itself. That happens when a release row or a
+    research row is dropped as a duplicate of such a row.
+  - A `running` row of the later milestone is no fault, since it can finish. If it returns
+    to `queued`, the next pass finds it.
+  - Two commands are refused when they would make such a wait: `core task add`, and
+    `core goal edit` when it moves a goal. The refusal names the edge and both milestones.
+  - The core tests every row that has not started again on every pass, because the wait can
+    arise without those commands. A planner result, a follow-up or the rows of an answer can
+    bring the edge. The core can move an edge to a follow-up, to the original of a duplicate
+    or to the successor under a new ruling (the table above). Each such row raises the alert
+    `dep-later-milestone`, with the row, the edge if there is one, the later row and both
+    milestones. It clears when the wait ends.
+  - The way out is the driver's: `core task remove-dep`, a goal moved to the other
+    milestone, or a drop of one of the rows. The core does not remove the edge, because only
+    the one who set it knows whether the work is needed. It does not refuse a job's result
+    for it, since that would count as a death of a run that did its work.
+  - A maintenance row that keeps no milestone may wait for a later one. It only waits, and
+    its binding says for what.
+- [v1] The wait condition of a `paused` row on a dep follows the same table. Nothing in the
+  MWE pauses a row, because the pause is a UI action
+  ([flow 1 §2](flow-01-task-lifecycle.md#2-the-state-machine)) and the MWE's page shows
+  decisions only (**judgment**, F4-J23).
+- The hold of a decision on its trigger, an ingest item on its research row and the subject
+  of a redesign decision follow the table too, each with its own limit. A hold follows to
+  one row, so after a redesign it takes the row that `finished_by` names and not all rows of the ruling
   ([flow 2 §2](flow-02-decisions.md#2-states-and-transitions) has the one table of these
   limits).
 - **Each edge has one reading.** The filter and this table are one rule: an edge that the
@@ -182,6 +224,9 @@ finding would outrank goal work.
   failing signal, so it is in band 1.
 - **`created_seq`** is the sequence number of the event that created the row or
   job, so a relaunched row keeps its age (**judgment**, F4-J5).
+- **`id`** decides only between candidates with one `created_seq`: a row and the jobs that
+  take its position (below). The row comes first, then the jobs by number (**judgment**,
+  F4-J26).
 - **Overlap and the area cap** are key 6 of §1.2. They are gates (§4), not sort
   keys, because they compare a row with running work.
 - **The tie-break "product and alert work first"** (§1.2, key 4) is not applied.
@@ -193,7 +238,10 @@ source, area, severity and class. It stores no separate mark, so a changed class
 median takes effect at once (**judgment**, F4-J5). *Small* means a one-area row
 that is not generated and whose class has at least 5 runs with a median under
 `small_task_min`, 30 min (confirmed). A run counts when its result was applied, and the class keeps its
-last 20. A run that died early says nothing about size (**judgment**, F4-J5).
+last 20. A run that died early says nothing about size (**judgment**, F4-J5). A checkpoint
+is not a run of its own: its time is added to the run that finishes the job (**judgment**,
+F4-J25). Without that time a class of long tasks could look small, since the last run after
+a checkpoint can be short.
 
 **Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode takes
 its task's sort position. A `review` job takes that of the row whose attempt pushed
@@ -229,7 +277,8 @@ the binding.
 **P0 fixer** means a row with `fix_of`, which includes a `red`-mode investigator
 (**judgment**, F4-J7). Any other P0 row sorts first and may use the reserve, but
 STOP, overlap and the area cap apply to it. So nobody can pass a STOP by marking
-a task P0.
+a task P0. Whether every P0 row should have the reserve is
+[open question 4](#open-questions).
 
 **STOP** (**judgment** for the mechanics, F4-J8). A STOP on a host tag also
 takes every host with that tag out of placement, even for a row that does not
@@ -242,9 +291,19 @@ would go against the core objective". This flow reads that as "keep the refusal"
 (**judgment**, F4-J21). A driver that wants a STOP asks the user. The driver's `unstick` stays outside the queue, and
 a hard STOP still holds it (**judgment**, J98).
 
+**A STOP on a host tag at the host gate** (**judgment**, F4-J27). If a host would qualify
+but for such a STOP, and no other host qualifies, the binding is `stop` with that tag and
+not `runtime`. `runtime` would send the reader to the wrong cause. The stopped host takes
+no `unstick` either. A STOP on an area or a task class does not hold `unstick`.
+
 **Usage with several runtimes.** Gates 2 to 4 are read per (runtime, model)
-choice of the job's tier. They bind only if no choice passes them. The MWE has
-one pool.
+choice of the job's tier. They bind only if no choice passes them. If every choice is
+refused, the binding is that of the first choice in the user's order (**judgment**,
+F4-J30). The MWE has one pool.
+
+**`judge`** holds nothing until a job kind has the tier `frontier`. The first one is
+`research` ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)), and the gate
+and its binding are built with it (**judgment**, F4-J29).
 
 **Overlap** (**judgment** for the details, F4-J13):
 
@@ -261,11 +320,17 @@ one pool.
   could otherwise wait on each other for ever.
 - Jobs that write no branch neither hold nor are held (verified: read-only rows
   are exempt).
+- Files are compared within one repo, since one path in two repos is two files
+  (**judgment**, F4-J28). A path is literal when it has none of `*`, `?`, `[` and `{`. With
+  several shared files the binding names the first path in sort order, and of its holders
+  the lowest task id.
 
 **Area cap** (**judgment** for the count, F4-J14). The count takes every
 `running` row of the area, including one that waits on its PR, because the cap
 was made for concurrent landings (T-3628). A fixer row is not counted: the row
-it fixes already is.
+it fixes already is. The count is per repo, because each repo lands on its own, and a row
+without an area is exempt (**judgment**, F4-J28). A STOP on an area holds that area in every
+repo.
 
 **Not in the MWE:** PR back-pressure, 25 open PRs or 5 conflicts, is [v1]
 (confirmed, F4-Q6 A). Merge-queue depth is never a gate, a red integration
@@ -298,6 +363,8 @@ the effects and changes the line (**judgment**, F4-J9):
 - `used ≥ line` in either window: mode `hold`. No non-P0 attempt starts.
 - `used ≥ 85 % of the line` in either window: mode `slow`.
 - Otherwise there is no limit from pacing.
+- If both windows are over, the stricter mode applies and its window is named. With equal
+  modes that is the 5 h window (**judgment**, F4-J31).
 
 The factory may spend a large part of a fresh window at once, and it cannot
 spend the whole window early. The 80 % ceiling needs no rule of its own, since it
@@ -313,18 +380,21 @@ so launches would have held well before.
 **Slow mode** allows 2 non-P0 attempts per pool in any 30 min (**judgment**,
 F4-J10). The experiment allowed 2 rows a pass (`PACE_SLOW_ROWS`), and a pass came
 about every 30 min (verified). The core passes on every input, so "2 a pass"
-would limit nothing.
+would limit nothing. Pacing does not hold a non-P0 `unstick`, which is outside the queue,
+but its start counts. An attempt that the daemon rejected does not count, because it ran
+nothing (**judgment**, F4-J31).
 
 **Edges.** The elapsed share comes from `resets_at` and `tick.clock`. With no
 `resets_at` the share is 0, the strictest line. A window whose reset has passed
-holds nothing.
+holds nothing: not in pacing, and not as `stop` or `judge` (for `judge` **judgment**,
+F4-J29).
 
 **What pacing cannot see.** A sample is up to 20 min old, and a launch costs
 usage only later. Many launches on one sample can overshoot the line. The host
 reservations bound how many, and the 10 % between 80 % and 90 % absorbs the rest.
 
 The burst values are part of the `usage` knob, so they are user-only (confirmed
-for `usage`, G36).
+for `usage`, G36). Whether they are right is [open question 1](#open-questions).
 
 ## 6. The pass, the fill mandate and dry queues
 
@@ -343,7 +413,9 @@ for `usage`, G36).
 **Recorded on change** (**judgment**, F4-J15; the user chose to record the
 binding, F4-Q3 A). A pass runs on every heartbeat, so an event per pass would
 bury the log. A binding has changed when its kind or its subject differs, such
-as another pool, holder or decision. A changed number is not a change. The event
+as another pool, holder or decision. A changed number is not a change. The state of a pool,
+the window and the mode of pacing belong to the subject. An end, a reset time, a size and a
+percentage are numbers. The event
 keeps the numbers of its moment, and the UI computes the current ones.
 
 **The idle reason** is one of the four facts of
@@ -362,16 +434,18 @@ value exists for a cap the factory invents (verified, the idle night of
 2026-10-26). The core computes the reason afresh on every pass, so it cannot go
 stale as the prose line of 11-24 did.
 
-**Four alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16
-and F4-J17; `dep-dropped` **judgment**, F4-J19). Each clears when its condition ends
+**Five alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16,
+F4-J17 and F4-J32; `dep-dropped` **judgment**, F4-J19; `dep-later-milestone` **judgment**,
+F4-J22). Each clears when its condition ends
 (J109).
 
 | alert | condition | meaning |
 |---|---|---|
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
-| `idle` | no attempt is live and the same idle reason has stood for IDLE_REASON_STALE_H (2 h). Not for a STOP or a limit whose recorded end is still ahead | the factory needs input, for example goals or an answer |
+| `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same idle reason has stood as long. Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
 | `reservation-wait` | a candidate has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
 | `dep-dropped` | a row waits on a `done` edge to a dropped task, or to a row of a replaced ruling with no successor (§2) | the driver removes the edge or drops the row |
+| `dep-later-milestone` | a row that has not started keeps a milestone and depends on a row of a later one (§2) | neither can ever finish: the driver removes the edge, moves a goal or drops a row |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
 wait began has ended by then, so a longer wait shows that later launches took
@@ -407,8 +481,12 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `fill.stopped` | decision | core | `idle_reason` with its fields, `held` (count per binding), `waiting` (count per filter), `live_attempts` |
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
-| `stop.set` / `stop.cleared` | input | user | [S] events; `scope` gains `host-tag`, `area` and `task-class`, each with its value |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped` |
+| `task.drop_requested` | input | user, driver ([open question 2](#open-questions)) | `task_id`, `reason`. The core answers with `task.state_changed` to `dropped`, and `job.finished` with `cancelled` for each active job of the row |
+| `stop.set` / `stop.cleared` | input | user | v2 of the [S] events; `scope` gains `host-tag`, `area` and `task-class`, each with its value |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone` |
+
+`task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
+`done` edge.
 
 **Needed from other flows:**
 
@@ -452,6 +530,13 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
     (confirmed 2026-12-22; F4-J20).
 13. **A STOP set or cleared with the driver's token** — refused (confirmed, G36;
     F4-J21).
+14. **A `core task add` or `core goal edit` that makes a row wait for a later milestone than
+    the one it keeps**: refused. When the wait arises in another way, it raises
+    `dep-later-milestone` (F4-J22).
+15. **Removing an `ended` edge, or an edge of a row that has started, by command**: refused
+    (F4-J23).
+16. **Dropping a `running` or ended row by command, or any row without a reason**: refused. A
+    row with an open PR is refused until the core can close that PR (F4-J24).
 
 ## 10. UI view
 
@@ -462,10 +547,11 @@ Rendered from state (confirmed 2026-12-13). The layout is **judgment** (F4-J18).
 | Queue (`core queue` in the MWE) | every waiting and queued row and job in order, with its band, its binding with current numbers, and how long it has been bound | change a priority; remove a dep; drop a row |
 | Header line | "N running, M candidates; stopped by: <idle reason>" | — |
 | Pool | used % against the line for both windows, and the mode: free, slow or hold | — |
-| Alerts | the four alerts of §6 | acknowledge |
+| Alerts | the five alerts of §6 | acknowledge |
 
 `core stop set --scope … --until … --reason …` and `core stop clear --scope …`
-are new commands. The skeleton has the events but no command for them.
+are new commands. The skeleton has the events but no command for them. `--until` takes a
+time ([open question 3](#open-questions)).
 
 ## 11. Judgments introduced by this flow
 
@@ -506,15 +592,60 @@ are new commands. The skeleton has the events but no command for them.
   never small work. A follow-up of a generated row counts as generated. A generated row
   with no goal sorts with the goals that have not started.
 - **F4-J21**: the driver sets no STOP. The user's answer allows the other reading.
+- **F4-J22** (2026-12-22, issue 27): a row that keeps a milestone never waits in silence for a
+  later one. `core task add` and `core goal edit` are refused. A result, an answer or a moved
+  edge raises `dep-later-milestone`.
+- **F4-J23** (2026-12-22): one edge per task, where `done` wins; the driver removes no `ended`
+  edge; the wait condition of a paused row is [v1].
+- **F4-J24** (2026-12-22): `core task drop`, what it takes and what it refuses.
+- **F4-J25** (2026-12-22): the time of a checkpoint counts with the run that finishes the job.
+- **F4-J26** (2026-12-22): `id` orders a row before the jobs that take its position.
+- **F4-J27** (2026-12-22): a STOP on a host tag that leaves no host binds as `stop`, and holds
+  `unstick` on that host.
+- **F4-J28** (2026-12-22): overlap and the area cap are per repo; a row without an area has no
+  cap; which file and holder the binding names.
+- **F4-J29** (2026-12-22): `judge` ends at the reset of its window, and its gate is built with
+  the first `frontier` kind.
+- **F4-J30** (2026-12-22): when every choice of a tier is refused, the first choice's binding
+  is shown.
+- **F4-J31** (2026-12-22): slow mode counts an `unstick` and no rejected attempt; the stricter
+  window is named.
+- **F4-J32** (2026-12-22): `idle` needs 2 h without a live attempt and 2 h of one reason, and
+  waits for the end of a backoff too.
 
 All are reversible defaults.
 
 ## Open questions
 
-1. **Are the burst values right?** 40 % and 20 % are chosen, not measured.
-   **Default:** keep them and compare `pace` holds with unused window at each
-   reset during the first weeks of the MWE.
+Each question is the user's. The default is what the code does until the user answers. It
+is not a decision.
 
-The user answered the other two on 2026-12-22: generated work goes by its priority
+1. **How much of a fresh usage window may the factory spend at once?** The pacing line
+   starts at 40 % for the 5 h window and at 20 % for the week ([§5](#5-usage-pacing)). Both
+   values are chosen, not measured.
+   **Default:** keep them, and compare `pace` holds with unused window at each
+   reset during the first weeks of the MWE.
+2. **May the driver drop a task, or only the user?** The confirmed rule says only the user,
+   in the UI ([flow 1 §2](flow-01-task-lifecycle.md#2-the-state-machine), 2026-12-19). This
+   flow names a drop as one of the driver's ways out of a wait that never ends
+   ([§2](#2-waiting-filters)). The MWE has no page to drop a task.
+   **Default:** `core task drop` accepts the driver's token and the user's. If the answer is
+   "only the user", it accepts the user's token alone, and the driver can still remove the
+   edge.
+3. **Must a STOP be able to end on a condition?** By the glossary a STOP ends when a command
+   or a file condition holds, or when the user lifts it
+   ([§1.6](../05-glossary.md#16-knobs)). A condition needs a place to run the command and an
+   event for its result.
+   **Default:** a STOP ends at a time, and the user can clear it earlier. A user who does not
+   know the end sets a late one.
+4. **May a task that the driver marks P0 use the last 10 % of usage before the stop?** That
+   reserve is for P0 fixers and for the user's own use
+   ([§1.6](../05-glossary.md#16-knobs), confirmed 2026-12-19). This flow gives it to every P0
+   row ([§4](#4-the-gates)), and the driver can make a row P0. So the driver can spend usage
+   up to the stop at 90 %.
+   **Default:** every P0 row may use it. If the answer is "only fixers", any other P0 row
+   waits at the pacing line.
+
+The user answered two others on 2026-12-22: generated work goes by its priority
 ([§3](#3-the-total-order), F4-J20), and the driver sets no STOP
 ([§4](#4-the-gates), F4-J21).
