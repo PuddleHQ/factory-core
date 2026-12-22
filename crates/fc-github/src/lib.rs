@@ -238,7 +238,9 @@ pub trait GitHub: Send + Sync + 'static {
     /// every check in `required_checks` and blocks on CodeQL alerts of high
     /// severity or above, and that the repo deletes head branches on merge;
     /// then reads the settings back. Checks an existing ruleset already
-    /// requires stay required, so the read-back may list more.
+    /// requires stay required, so the read-back may list more. A read-back
+    /// that lacks one of `required_checks` is an error: the settings are
+    /// then not applied.
     fn apply_settings(
         &self,
         repo: &RepoName,

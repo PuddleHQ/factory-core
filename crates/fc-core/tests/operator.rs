@@ -400,6 +400,9 @@ async fn a_repo_is_one_that_github_can_name() {
         ),
         ("acme/.", "its name is '.' or '..'"),
         ("acme/..", "its name is '.' or '..'"),
+        ("acme/widgets.git", "its name ends in '.git'"),
+        ("acme/widgets.GIT", "its name ends in '.git'"),
+        ("acme/.git", "its name ends in '.git'"),
         (
             long_owner.as_str(),
             "its owner is longer than 39 bytes or its name longer than 100",
@@ -423,6 +426,7 @@ async fn a_repo_is_one_that_github_can_name() {
     for (key, good) in [
         ("k1", "Acme-HQ_1/wid.gets_2-x"),
         ("k2", "acme/..."),
+        ("k4", "acme/widgets.github"),
         ("k3", longest.as_str()),
     ] {
         core.repo_add(key, good).await.unwrap();
@@ -434,6 +438,7 @@ async fn a_repo_is_one_that_github_can_name() {
             &RepoName("Acme-HQ_1/wid.gets_2-x".into()),
             &RepoName(longest.clone()),
             &RepoName("acme/...".into()),
+            &RepoName("acme/widgets.github".into()),
         ]
     );
 }

@@ -186,6 +186,14 @@ impl Config {
                 )));
             }
         }
+        // A repo whose ruleset requires no check has no green head (F6-J18),
+        // and nothing would say why its PRs never land.
+        let checks = &file.required_checks;
+        if checks.is_empty() || checks.iter().any(String::is_empty) {
+            return Err(ConfigError::Invalid(
+                "required_checks must name at least one check, and none may be empty".into(),
+            ));
+        }
         let tiers = file
             .tiers
             .into_iter()
@@ -598,5 +606,19 @@ mod tests {
         assert_eq!(default.required_checks, ["gates", "review"]);
         let named = load(&format!("{BASE}required_checks = [\"ci\"]\n{FAKE}"));
         assert_eq!(named.required_checks, ["ci"]);
+    }
+
+    /// With no required check no head is green (F6-J18), so every PR of
+    /// every repo stayed `open` with nothing to say why.
+    #[test]
+    fn a_config_that_requires_no_check_is_refused() {
+        for none in ["[]", "[\"\"]", "[\"ci\", \"\"]"] {
+            let error = try_load(&format!("{BASE}required_checks = {none}\n{FAKE}")).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "required_checks must name at least one check, and none may be empty",
+                "{none}"
+            );
+        }
     }
 }
