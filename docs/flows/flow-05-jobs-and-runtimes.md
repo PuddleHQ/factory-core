@@ -1428,7 +1428,14 @@ issue 25).
   `job_seq` and gives no event. The lines after it are read, before the exit
   and in what the pipe holds at the exit.
 - A process that left the group (a child that called `setsid`) still carries
-  the marker. The daemon kills it at the exit.
+  the marker. The daemon kills it at the exit. It looks three times, because one
+  look misses a child that is forked during it. It gives up after 10 s, because
+  a process that is stuck in the kernel can block the look.
+- A shared server that an attempt starts, such as a build cache for the whole
+  user, carries that attempt's marker and dies with it, also when another attempt
+  uses it by then.
+- A daemon that runs inside an attempt gives its own runtimes its own marker. The
+  end of the outer attempt kills the inner daemon and not those runtimes.
 - A process that left the group and also dropped the marker (it was started
   with a cleaned environment) lives on. It can hold stdout open after the
   exit, and no kill of the daemon's reaches it. The daemon does not wait for
@@ -1718,7 +1725,7 @@ Reversible defaults, for the register in
   slow host it can end before a `result` that is already in the pipe is read.
   What the pipe holds at the exit needs no clock.
   At the exit the daemon also kills the group and every process that carries the
-  attempt's marker, so that nothing of the attempt runs on without a reservation.
+  attempt's marker, so that little of the attempt can run on without a reservation (§7.6 names what can).
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

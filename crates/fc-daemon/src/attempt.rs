@@ -779,25 +779,28 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     ctx.end(&mut rec, death);
 }
 
-/// SIGKILLs every process that carries `marker`, each one when the walk of
-/// `/proc` comes to it. The walk goes by rising pid and a child's pid comes
-/// after its parent's, so a process that forks before its kill lands leaves
-/// a child that the same walk comes to. Where the pid counter wraps between
-/// the two, the child is missed.
+/// SIGKILLs every process that carries `marker`. The kernel lists `/proc`
+/// before the first kill lands, so a walk misses a child forked during it.
+/// The walks after it find that child, whose parent is dead by then.
 ///
-/// The walk reads the environment of every process of the host: 4 ms with
-/// 130 processes and 125 ms with 2,100 (measured, 2026-12-22). So it runs off
-/// the async threads.
+/// A walk reads the environment of every process of the host: 4 ms with 130
+/// processes and 125 ms with 2,100 (measured, 2026-12-22). So it runs off the
+/// async threads. Such a read can block on a process that is stuck in the
+/// kernel, and the end of a run must not wait for that.
 async fn kill_marked(marker: String) {
-    tokio::task::spawn_blocking(move || {
-        for pid in marked(&marker) {
-            // The process may have exited since /proc was read.
-            nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+    let walks = tokio::task::spawn_blocking(move || {
+        for _ in 0..MARKED_WALKS {
+            for pid in marked(&marker) {
+                // The process may have exited since /proc was read.
+                nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+            }
         }
-    })
-    .await
-    .ok();
+    });
+    tokio::time::timeout(MARKED_LIMIT, walks).await.ok();
 }
+
+const MARKED_WALKS: usize = 3;
+const MARKED_LIMIT: Duration = Duration::from_secs(10);
 
 /// Every process whose environment carries `FC_ATTEMPT=<marker>`, by rising
 /// pid, each read when the iterator comes to it.
