@@ -7,11 +7,11 @@ held the whole design; it is now split into per-topic docs under `docs/`
 (Arc42-inspired, lean; decided 2026-12-13, see `STATUS.md`). This file is the
 index.
 
-**Status: build step 1 (the walking skeleton) started 2026-12-20.** The
+**Status: build step 2 (the MWE) started 2026-12-22.** The
 glossary was revised 2026-12-19. Flows 1, 5 and 6 (minimal) are drafted,
 cross-checked and reviewed by the user (2026-12-20), which passed the
-walking skeleton's code gate. Flows 2, 4, 8 and 11 are drafted (2026-12-22)
-and not yet reviewed; the code contract is
+walking skeleton's code gate. The user signed off flows 2, 4, 8 and 11 on 2026-12-22,
+which opened the gate of build step 2, the MWE. The code contract is
 [ARCHITECTURE.md](ARCHITECTURE.md); D-f1, D-f2 and D-rt (for v1) are decided. Build order (confirmed 2026-12-19, round 11): walking skeleton →
 cut-down MWE → self-hosting factory-factory builds the rest → one-time import
 of puddle's open state → single puddle cutover, in Rust (shadow mode was dropped
@@ -30,12 +30,12 @@ were closed on 2026-12-19 ([docs/07-open-questions.md](docs/07-open-questions.md
 | [docs/06-building-blocks.md](docs/06-building-blocks.md) | Scheduler, job runner, host agent daemon (gRPC protocol), action layer and core CLI, lander (GitHub merge queue) and CI policy, state store, watchdog, web UI, generators and planner, goals and exit checks, spec status (judged / verified built), the factory-factory and release path (the release gate defined once, probation rollback, feedback issues), upstream tracking (its own tab), the driver |
 | [docs/flows/README.md](docs/flows/README.md) | The eleven flows and what each must cover |
 | [docs/flows/flow-01-task-lifecycle.md](docs/flows/flow-01-task-lifecycle.md) | Flow 1, task lifecycle (draft, judgment audit applied; reviewed 2026-12-20) |
-| [docs/flows/flow-02-decisions.md](docs/flows/flow-02-decisions.md) | Flow 2, decisions: the default gate, judging, holds, the two "Blocked on you" views (draft 2026-12-22, not reviewed) |
-| [docs/flows/flow-04-scheduling.md](docs/flows/flow-04-scheduling.md) | Flow 4, scheduling and fill, minimal (draft 2026-12-22, not reviewed) |
+| [docs/flows/flow-02-decisions.md](docs/flows/flow-02-decisions.md) | Flow 2, decisions: the default gate, judging, holds, the two "Blocked on you" views (signed off 2026-12-22) |
+| [docs/flows/flow-04-scheduling.md](docs/flows/flow-04-scheduling.md) | Flow 4, scheduling and fill, minimal (signed off 2026-12-22) |
 | [docs/flows/flow-05-jobs-and-runtimes.md](docs/flows/flow-05-jobs-and-runtimes.md) | Flow 5, jobs and runtimes: dispatch, the daemon protocol, adapters, typed results, briefs, deaths, budgets (draft; reviewed 2026-12-20) |
 | [docs/flows/flow-06-landing.md](docs/flows/flow-06-landing.md) | Flow 6, landing in minimal form: PR creation, the merge queue, reading GitHub, done, cleanup (draft; reviewed 2026-12-20) |
-| [docs/flows/flow-08-recovery.md](docs/flows/flow-08-recovery.md) | Flow 8, recovery and resilience, minimal (draft 2026-12-22, not reviewed) |
-| [docs/flows/flow-11-generators-goals.md](docs/flows/flow-11-generators-goals.md) | Flow 11, generators, ingest, goals and milestones, minimal (draft 2026-12-22, not reviewed) |
+| [docs/flows/flow-08-recovery.md](docs/flows/flow-08-recovery.md) | Flow 8, recovery and resilience, minimal (signed off 2026-12-22) |
+| [docs/flows/flow-11-generators-goals.md](docs/flows/flow-11-generators-goals.md) | Flow 11, generators, ingest, goals and milestones, minimal (signed off 2026-12-22) |
 | [docs/decisions/](docs/decisions/) | ADRs: [D-f1](docs/decisions/D-f1-state-store.md), [D-f2](docs/decisions/D-f2-action-layer.md), [D-rt](docs/decisions/D-rt-agent-runtime.md), [D-seat](docs/decisions/D-seat.md), [D-tier (resolved)](docs/decisions/D-tier-resolved.md) |
 | [docs/07-open-questions.md](docs/07-open-questions.md) | Judgment register, open forks, known gaps, resolved history |
 | [docs/08-quality-gates.md](docs/08-quality-gates.md) | The quality gates that stand in for a human code review: each gate, why (from [the puddle research](docs/research-puddle-quality-gates.md)), where it runs, the required `gates` and `review` checks, the nightly jobs |

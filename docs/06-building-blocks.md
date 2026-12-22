@@ -13,7 +13,7 @@ and the final-review fixes of 2026-12-20 (J97–J99), and the user's flow
 review of 2026-12-20 (J100–J105), and the MWE flows
 [2](flows/flow-02-decisions.md), [4](flows/flow-04-scheduling.md),
 [8](flows/flow-08-recovery.md) and [11](flows/flow-11-generators-goals.md) of
-2026-12-22 (drafts, not reviewed yet), labelled per item.
+2026-12-22 (signed off the same day), labelled per item.
 
 ## Scheduler
 

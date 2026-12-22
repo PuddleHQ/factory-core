@@ -5,7 +5,8 @@ opinionated harness for one workflow — tasks → agent jobs → PRs → decisi
 owned by a deterministic service and steered through a web UI. There is no
 persistent LLM orchestrator session; the orchestrator is replaced by the core.
 
-**Current phase: design.** No implementation yet. See `DESIGN.md` and `STATUS.md`.
+**Current phase: build step 2, the cut-down MWE.** The walking skeleton is built and ran live.
+See `STATUS.md` and `DESIGN.md`.
 
 ## How to continue this work
 
