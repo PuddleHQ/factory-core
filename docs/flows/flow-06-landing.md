@@ -13,7 +13,10 @@ Lander](../06-building-blocks.md#lander) and [Spec
 status](../06-building-blocks.md#spec-status), and the experiment's machinery
 inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the
 user 2026-12-20** (flow 6 is drawn with the user, round 10; the code gate
-passed).*
+passed). **Extended 2026-12-22** for the MWE flows, and not yet reviewed in these
+places: `changed_files[]` (§1), the driver's own PRs (§4), the release gate (§3)
+and the release run in the reader (§6), and the full fixer ladder in the MWE
+(§9). None of this is built.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`; new judgments are numbered F6-J*n* and listed in
@@ -60,9 +63,12 @@ core's own arm events (**judgment**, F6-J1):
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable,
 checks[{name, required, conclusion, run_id}], auto_merge (on or off; GitHub
-names no head for it), queue_entry{state}, merge_commit_sha?, observed_at}`, recorded as
+names no head for it), queue_entry{state}, merge_commit_sha?, changed_files[] [MWE],
+observed_at}`, recorded as
 an event before any rule reads it (confirmed: merges reconciled from GitHub as
-recorded events, G9; J47).
+recorded events, G9; J47). `changed_files[]` holds the paths in the PR's diff. The
+overlap gate of [flow 4 §4](flow-04-scheduling.md#4-the-gates) reads it
+(**judgment**, F4-J13).
 
 **Integration-branch run observation** — the newest completed run of each
 required workflow on the head of the repo's integration branch, the branch
@@ -125,6 +131,11 @@ head the fixer's current attempt attested (J79).
   a recorded read-back.
 - **Which checks are required** is read from GitHub's ruleset and recorded; the
   core keeps no list of its own (**judgment**, F6-J4).
+- **The release gate is separate** [MWE] (confirmed 2026-12-22: each target repo
+  has its own merge gates and its own release gate). The required checks above
+  are the merge gates. The release gate is `release_gate {workflow, job}` on the
+  enrolled repo, and it never holds a merge
+  ([flow 11 §1.6](flow-11-generators-goals.md#16-release-gate-of-a-repo)).
 - **Green** = every required check on the head has a passing conclusion
   (success; skipped and neutral count as passing, following GitHub's own rule
   for required checks) (**judgment**, F6-J4).
@@ -164,8 +175,8 @@ fact and leaves the PR unarmed (**judgment** unless labelled, F6-J5):
 
 **P3 in detail** (confirmed 2026-12-19, gap closing batch 4, G31; mechanics
 **judgment**, F6-J6). The ids present in the repo's spec files at the merge
-base and absent at the head, intersected with the ids cited by any goal (open
-or closed), must be empty. Ids are parsed with the spec-status parser
+base and absent at the head, intersected with the ids cited by any goal that is
+not `withdrawn`, must be empty. Ids are parsed with the spec-status parser
 ([06-building-blocks.md — Spec status](../06-building-blocks.md#spec-status),
 J34), which reads the spec's id syntax, never row prose. On a refusal the core
 creates a P0 fixer row on the PR with the refused ids as a structured field;
@@ -175,6 +186,14 @@ in the MWE.
 
 A refused head stays `refused` until the PR's head changes; a new head is
 pre-checked again.
+
+**The driver's own PRs are not landed here** [MWE] (**judgment**, F8-J10). A PR
+that the driver writes belongs to no task, so it has no landing record. The core
+never arms, disarms or alerts on it, and P1 to P7 do not run. The driver puts it
+in GitHub's merge queue itself, and the same required checks decide
+([flow 8 §7.3](flow-08-recovery.md#73-a-code-fix-while-the-core-runs)). This way a
+code fix can land while the core is broken. P4 stays as it is: it refuses a PR
+that has a landing record but no running task.
 
 ## 5. Arming and the merge queue
 
@@ -247,7 +266,10 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   credentials; the single reader **judgment**, F6-J8).
 - **One query per repo per poll** reads every open factory PR (head, checks
   with their required flag, mergeability, auto-merge, queue entry, merge
-  commit), plus the integration branch's head runs (**judgment**, F6-J8).
+  commit), plus the integration branch's head runs (**judgment**, F6-J8). In the MWE
+  the reader also reads the paths each PR changes, the jobs that a goal's static
+  check names, and the release run of a `releasing` milestone
+  ([flow 11 §8.2](flow-11-generators-goals.md#82-the-release-run)).
 - **Cadence** (**judgment**, F6-J8): every 60 s per repo while any of its PRs is
   `open`, `green`, `armed` or `queued`, or a fix row waits on an integration-branch run
   (§7); every 5 min otherwise. 60 s is the experiment's TTL (verified). There
@@ -318,7 +340,7 @@ progress.)
 
 | signal | [S] | [MWE] | [v1] |
 |---|---|---|---|
-| `red` PR (a required check failed on the head, no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the number of rounds before the investigator is flow 1's, subject to J52's proposed single-round MWE cut (not confirmed) | the full ladder with the investigator and redesign escalation |
+| `red` PR (a required check failed on the head, no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, F11-Q7: J52's single-round cut is dropped) | same |
 | `conflict` | an alert; the driver's `unstick` (J80) | a fixer round: a `fix_of` row (a conflict counts as a round, flow 1 §3; confirmed 2026-12-20, decision F) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134; v1 confirmed 2026-12-20, decision F), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
 | `queue-failed` | an alert; the driver's `unstick` (J80) | §5 | — |
 | `closed` unmerged by a non-core actor | requeue fresh, not counted (§7; J80) | same | same |
@@ -344,6 +366,9 @@ job is placed outside the launch-queue check (the task is `running`, not
 unstick is not a death and counts toward no relaunch cap. It is an event with
 `actor=driver`, class `unstick`, and so counts against the handover
 ([06-building-blocks.md — Driver](../06-building-blocks.md#driver-bootstrap-operator)).
+In the MWE the fixer ladder clears these PRs, and `unstick` stays as a surgical
+command that needs an open surgery
+([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)).
 
 ## 10. Transitions of the landing record
 
@@ -376,7 +401,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `task.pr_linked` | decision | core | `task_id`, `repo`, `number` — the one event that adds a PR to `prs` (J93) |
 | `task.pr_unlinked` | decision | core | `task_id`, `repo`, `number`, `reason` (`closed-unmerged`) (J80) |
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
-| `gh.pr_observed` | input | GitHub via core | the observation of §1 |
+| `gh.pr_observed` | input | GitHub via core | the observation of §1. The built version has no `changed_files[]`; adding it is MWE work |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
 | `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
@@ -394,13 +419,18 @@ Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
 caused them.
 
+The release run's events, `release.run_requested`, `gh.release_run_observed` and
+`gh.job_observed`, are in
+[flow 11 §11](flow-11-generators-goals.md#11-event-catalogue).
+
 ## 12. Refusals
 
 1. **Opening a PR from an unattested head** — refused (confirmed: the core
    opens PRs from the daemon's branch report; the attestation judgment, F5-J13).
 2. **Arming a head that the current attempt did not attest** — refused, P1
    (J57).
-3. **A PR deleting a spec id a goal cites** — refused, P3 (confirmed, G31).
+3. **A PR deleting a spec id that a goal cites, `withdrawn` goals not counted** —
+   refused, P3 (confirmed, G31; the exception judgment, F11-J15).
 4. **Arming with a required check not passing, under a STOP scoped to
    `landing`, on a draft, or on a repo not configured as own** — refused (P2,
    P5–P7).
@@ -434,7 +464,8 @@ caused them.
   rule.
 - **F6-J5** — pre-check rules P2, P4, P6 and the refusal holding until the head
   changes.
-- **F6-J6** — spec-id deletion check against base, cited by any goal; refusal
+- **F6-J6** — spec-id deletion check against base, cited by any goal that is not
+  `withdrawn`; refusal
   → P0 fixer row with the ids.
 - **F6-J7** — a new head is pre-checked and re-armed.
 - **F6-J8** — the single GitHub reader: one query per repo, 60 s / 5 min

@@ -1,0 +1,503 @@
+# Flow 8 — Recovery and resilience (draft, minimal)
+
+*Draft, 2026-12-22, minimal scope for the cut-down MWE
+([04-strategy.md — Steps](../04-strategy.md#steps)). Sources: `STATUS.md`
+2026-12-22 (the answers F8-Q1 to F8-Q5, the core runner, the driver's surgery
+limits), [the prepared questions](questions-flows-02-04-08-11.md#flow-8-recovery-and-resilience-minimal),
+the skeleton's restart order (J88), [flow 5](flow-05-jobs-and-runtimes.md)
+(re-registration, death causes, the usage probe), [flow 6](flow-06-landing.md)
+(GitHub intents) and the code in `crates/`. Not reviewed yet.*
+
+**Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
+`confirmed`, `judgment`. New judgments are numbered F8-J*n* and listed in
+[§12](#12-judgments-introduced-by-this-flow). Every one is a reversible
+default. **Scope tags:** **[S]** built in the walking skeleton, **[MWE]**,
+**[v1]**.
+
+## 0. The flow in one paragraph
+
+The event log in Postgres is the only state the core needs. After a crash,
+a power loss or a sleep, the machine starts its services, the core waits for
+Postgres, loads its state, records `core.booted`, takes the daemons back,
+finishes its open GitHub intents and ticks. Running attempts are killed and
+relaunched from their briefs. A usage stop ends by itself after the reset.
+None of this needs a human step. When the core crashes again and again, systemd
+stops restarting it, and the driver repairs it. The driver repairs a core that
+still takes commands through recorded commands only. It repairs a core that
+takes none directly, and records the repair afterwards.
+
+## 1. Where the parts run [MWE]
+
+**Everything runs on this WSL machine for now**: the core, the daemon and the
+usage probe (confirmed 2026-12-22, core runner; the probe follows from F8-Q5 A,
+"on the core's host"). This temporarily overrides the confirmed rule that the
+core does not run on the user's desktop or WSL
+([02-constraints.md — Resilience](../02-constraints.md#resilience)). That rule
+is still the target. Deployment comes later, and `claude-sandbox` is available
+when separation is wanted.
+
+What the override costs until then: when the PC is off or asleep, the whole
+factory is down, and nothing on the machine can say so (§6).
+
+| part | runs as | restarts |
+|---|---|---|
+| Postgres | a system service | systemd |
+| `factory-core` | a system service with `Restart=always`, after Postgres | systemd, with the crash-loop guard (§5) |
+| `factory-daemon` | a system service with `Restart=always`, running as the user who is logged in to `claude` | systemd; the daemon restarts the usage probe itself (J97) |
+| WSL | a Windows boot task | Windows |
+
+- **System services, not user units** (confirmed, F8-Q1 A, F8-Q3 A). The
+  experiment's `systemctl --user` units died with the WSL login on 12-01
+  (verified, E3).
+- **The boot task starts WSL without a Windows login** (confirmed, F8-Q3 A) and
+  keeps one process open in it. Microsoft's documentation says that "systemd
+  services will NOT keep your WSL instance alive", and that an idle instance
+  stops after 15 s unless `instanceIdleTimeout` is -1 (verified, docs,
+  2026-12-22). So the setup does both: the boot task holds a process, and
+  `.wslconfig` turns the idle stop off (**judgment**, F8-J1).
+- **systemd already runs** in this WSL instance: `/etc/wsl.conf` sets
+  `systemd=true`, version 257 (verified on the machine, 2026-12-22). The
+  service units and the boot task do not exist yet. Today
+  `tools/dev-live.sh` starts the processes by hand.
+- **The daemon's unit kills its whole control group on stop**, which is
+  systemd's default. No runtime outlives its daemon, so nothing unsupervised
+  keeps running. Adoption in v1 needs `KillMode=process` instead
+  (**judgment**, F8-J1).
+- **The PC must not go to sleep on its own.** This is a Windows power setting
+  and part of the setup (**judgment**, F8-J1). If it sleeps anyway, §3 applies.
+
+## 2. The boot sequence
+
+Steps 2 to 6 are J88's order. Steps 1 and 3b are new.
+
+| step | action | if it fails | tag |
+|---|---|---|---|
+| 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet | [MWE] |
+| 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5 | [S] |
+| 3 | Append `core.booted {core_version, boot_id, at, config}` | exit; §5 | [S] |
+| 3b | If the crash-loop marker file exists, append `core.crash_looped` from it, then rename the file (§5) | exit; §5 | [MWE] |
+| 4 | Open the listener. Take back the daemons that register, and accept operator commands | — | [S] |
+| 5 | Resume the open GitHub intents: read GitHub first, record the read-back, and repeat the call only if the read shows that it did not happen | retry with backoff, 1 s doubling to 5 min (verified, `effects.rs`) | [S] |
+| 6 | Tick, and poll GitHub | — | [S] |
+
+What each part finds after the boot:
+
+- **Running attempts** are killed on re-registration and relaunched fresh from
+  the brief, with cause `core-restart`, not counted (confirmed, G17, batch 7;
+  counting J78). An attempt that ended while the core was down keeps its
+  result, because the daemon replays it from its spool (J106).
+- **Hosts** get no placement until they register in this boot. A host's silence
+  counts from the boot at the earliest, so no host is lost because the core was
+  down (J88).
+- **Merges** that happened meanwhile appear in the next GitHub poll
+  ([flow 6 §6](flow-06-landing.md#6-reading-github-the-truth-the-cadence-the-rate-limit-s)).
+- **Backoffs and usage resets** are times in the state, compared with the clock
+  on every pass. One that ended during the outage counts as ended on the first
+  tick.
+- **Repeating a boot is safe.** A crash at any step leaves the log whole,
+  because each pass commits as one transaction, and the next boot starts at
+  step 1 again.
+
+Every core restart costs the progress of the running attempts, a planned
+restart for a new version included. The driver therefore switches versions when
+few attempts run. Adoption removes this cost [v1].
+
+## 3. What fails and what recovers it
+
+"Human step" means a step by the driver or the user.
+
+| failure | noticed by | recovery | lost | human step |
+|---|---|---|---|---|
+| The core crashes once | systemd | restart, §2 | the progress of running attempts | none |
+| The core crashes again and again | the systemd start limit | stopped, then repaired (§5, §8) | the factory waits | the driver |
+| The daemon crashes | systemd; the core sees a new `boot_id` | restart; attempts relaunch, not counted | the progress of running attempts | none |
+| The usage probe dies | the daemon | restarted with backoff (J97) | nothing | none |
+| Postgres is down | the core's next query fails | the core exits once and waits at step 1; daemons spool; §2 when Postgres is back | nothing recorded | none, if Postgres restarts |
+| WSL stops, or the PC loses power and comes back | the boot task | all services start, §2 | the progress of running attempts | none |
+| The PC stays off | nobody, until §6 has a channel | — | time | the user turns it on |
+| The PC sleeps | the clock gap (below) | the core restarts itself, §2 | the progress of running attempts | none, once the PC wakes |
+| The network or GitHub is down | the effect runner, the poller, the daemon | intents retry; `network` deaths back off and do not count ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes)) | nothing | none |
+| A usage limit | the limit error or the feed | resume after the reset (§4) | time | none |
+| The `claude` login expires | the pool goes `stale` | — | time | the user logs in |
+| The database is lost or damaged | step 2 fails | restore a dump (§9) | the events since the dump | the driver |
+
+**Waiting for Postgres** (confirmed, J64: the core waits, with no launches and
+no state changes). The skeleton does not wait: `run` in
+`crates/fc-core/src/lib.rs` returns an error when the first connection fails,
+and the writer exits with code 70 on any store error (verified, code). With the
+start limit of §5, a Postgres outage of a few minutes would leave the core
+stopped for good, which needs a human step. So the core still exits on a store
+error, which drops a state it can no longer trust, but its next boot waits at
+step 1. An outage then costs one restart, however long it lasts
+(**judgment**, F8-J2).
+
+**A clock gap is a restart** (**judgment**, F8-J3). The core records a tick at
+least every 15 s. If the writer finds that more than CLOCK_GAP (2 min) passed
+since the last recorded tick, the process was not running: the PC slept, WSL
+was suspended, or a query hung. It records nothing, exits, and boots through
+§2. Without this rule the first tick after a sleep would see hours of silence.
+It would declare the host lost, and could kill a worker as past its 3 h wall
+clock, which counts against the task. An input that arrives in the gap is not
+lost: a daemon sends it again, and an operator repeats the command with the
+same key.
+
+## 4. Resume after a usage stop
+
+(Confirmed 2026-12-19: the core reads the reset time from the limit error and
+resumes by itself. Confirmed 2026-12-20: a stale feed launches nothing.)
+
+1. A limit error stops the pool until `reset_at`. Without a reset time the stop
+   lasts 1 h (J132).
+2. Each pass compares `reset_at` with the clock. No timer or one-shot wake
+   exists that a restart could lose (verified, `Pool::state`).
+3. After the reset, a sample older than 20 min makes the pool `stale`. The
+   probe prompts every 10 min, and a dead probe restarts within at most 10 min.
+   So the first fresh sample, and with it the first launch, comes about 20 min
+   after the reset at the latest (inferred from the intervals, not measured).
+4. If the machine was off at the reset, the same comparison runs after the
+   boot.
+
+The evidence for making this a rule: usage limits caused 158.8 h of the
+experiment's downtime against 17.9 h for session deaths, and every reset waited
+for a human to restart the loop (verified, M §1; E3 §6).
+
+## 5. The crash-loop guard [MWE]
+
+(Confirmed, F8-Q4 A: systemd restarts with backoff, and after N restarts in M
+minutes it stops and notifies.)
+
+- **The numbers** (**judgment**, F8-J4): the first restart waits 5 s, growing in
+  4 steps to 60 s (`RestartSec`, `RestartSteps`, `RestartMaxDelaySec`). At most
+  5 starts are allowed in 10 min (`StartLimitBurst`, `StartLimitIntervalSec`).
+  The next one is refused, and the unit is `failed`. That the unit fails only
+  at the limit, and not at each crash, is expected and checked by test 3 of §14.
+- **The marker** (**judgment**, F8-J4). The unit's `OnFailure=` starts a small
+  separate unit. It writes `crash-loop.json {failed_at, core_version,
+  exit_status, journal_tail}` to the core's state directory, and sends the
+  notice of §6 when a channel exists. The core cannot do this itself, because
+  it is not running.
+- **After the repair**, the boot records the marker as `core.crash_looped`,
+  with `failed_at` as its idempotency key, so a crash between the append and
+  the rename records it once. An alert `repair-unrecorded` stands until a
+  surgery names that crash loop (§8).
+- **What trips it.** A version that fails at startup, a failing migration, an
+  event that does not decode, or a rule that does not settle at the current
+  time (J131, exit 70). A Postgres outage does not (§3).
+- **A slow loop does not trip it**, for example a crash every 5 min. The UI
+  lists the boots of the last 24 h, and the driver reads that list.
+
+**The update path** (confirmed, F8-Q4: "C planned for the update path (not
+immediately for the normal keepalive)"). When a new version fails under
+probation, the deployer goes back to the previous version instead of stopping
+[v1] ([06-building-blocks.md — Release gate](../06-building-blocks.md#release-gate)).
+In the MWE the setup keeps the previous binary next to the current one, and the
+driver switches back by hand (§8). A crash that follows no version change never
+rolls back (**judgment**, F8-J5).
+
+## 6. Telling someone
+
+**The design** (confirmed, F8-Q1 A and F8-Q2 A): an outside check that the core
+pings every minute, and a push service on the user's phone.
+
+- **The ping proves work, not life** (**judgment**, F8-J6). The core pings only
+  if it committed a tick in the last minute. A wedged writer, a Postgres outage,
+  a crash loop, a sleeping PC and a lost connection all stop the ping. The ping
+  is not an event, since no decision reads it.
+- **This is also the alert for a Postgres outage** (J64 requires one). The core
+  cannot record an alert while its store is down.
+- **From inside the core**, `notice.requested` sends an alert to the channel,
+  and `notice.sent` is the read-back, as for every other effect. Only alerts
+  that need the user are sent: the default is a pool that has been `stale` for
+  2 h (**judgment**, F8-J7). Alerts that the driver can act on stay in the UI
+  and in `core status`.
+
+**There is no push service yet** (confirmed, user, 2026-12-22). Until one is
+configured, the core sends no ping and no notice. In that time:
+
+| event | what happens |
+|---|---|
+| The core was down and came back | An alert `core-was-down` gives the interval, when it was 10 min or longer. The log shows it exactly, from the last recorded tick to `core.booted` (**judgment**, F8-J7) |
+| A crash loop | The unit is `failed` and the marker is written. The driver finds it at its next check |
+| Postgres stays down | `core status` cannot connect. The driver finds it at its next check |
+| The PC or WSL is off | **Nobody is told.** The user notices that the PC is off |
+
+**The driver's check** (**judgment**, F8-J8): while its session runs, the driver
+calls `core status` every 15 min. If the call fails, it reads the service state
+and the journal. The driver's session runs on the same machine and the same
+subscription, so it is no substitute for the outside check.
+
+A channel configured later sends only alerts that still stand, never the
+backlog (**judgment**, F8-J7).
+
+## 7. The driver's path when something is stuck
+
+(Confirmed 2026-12-22, "Follow-up, driver disagreement" and "Driver surgery
+limits".) The driver takes the first step that works:
+
+1. **Ordinary user actions.** Give a comment or a goal, answer or change a
+   decision, drop a task. These are flows 2 and 11. Most cases end here.
+2. **Surgery through commands**, when step 1 did not solve it and the core
+   takes commands (below).
+3. **Direct repair**, when the core takes no commands (§8).
+
+Limits on every surgery (confirmed): state changes go through recorded core
+commands and never through database edits; code fixes pass the merge gates;
+irreversible actions stay with the user; each surgery files a factory bug.
+
+### 7.1 The surgery record [MWE]
+
+(**judgment**, F8-J9.) `core surgery open --reason <text> --tried <text>`
+records `surgery.opened` and returns an id `S-<n>`. In the same transaction the
+core creates the factory bug: a maintenance task at P2 on the factory-core repo
+with `source: surgery`. `core surgery close <S-n> --outcome
+<resolved|failed|escalated>` records `surgery.closed`.
+
+**A second surgery for the same fault.** Flow 11's exact duplicate key is
+`(repo, file, symbol, category)`. A surgery knows none of these, so the core
+computes no key for it. The driver names the existing bug instead, with
+`--same-as <T-n>`. The core then creates no task and adds the surgery to that one
+as evidence (`task.evidence_added`, flow 11's event). It refuses a task that is
+finished, or that did not come from a surgery. Without `--same-as` each surgery
+creates its own task, because a duplicate bug costs one task and a lost one costs
+the fix.
+
+- `--tried` names the ordinary actions of step 1. The core refuses an empty one.
+- The commands of §7.2 need the id of an open surgery.
+- If the driver's session dies halfway, the surgery stays open and visible, and
+  the next session continues it.
+- An opened surgery has the driver class `unstick`, so it counts against the
+  handover's "zero driver `unstick` actions"
+  ([06-building-blocks.md — Driver](../06-building-blocks.md#driver-bootstrap-operator)).
+- On a factory whose product is not factory-core, the bug is a feedback issue on
+  the factory-core repo (J61) [v1].
+
+### 7.2 The surgical commands for recovery [MWE]
+
+(**judgment**, F8-J10.)
+
+| command | records | use |
+|---|---|---|
+| `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). In the MWE the fixer ladder and the investigator come first |
+| `core attempt kill <job>/<attempt> --surgery <S-n> --reason <text>` | `attempt.kill_requested`, then `attempt.kill_ordered {reason: surgery}` | a run that is stuck in a way the hung-run rules do not see. The attempt relaunches fresh, not counted |
+| `core host revoke <host> --surgery <S-n> --reason <text>` | `host.revoked` | a host that keeps breaking its attempts. They die `host-lost`, not counted |
+
+There is no command that edits arbitrary state. If a repair needs a state change
+that no command offers, the missing command or the wrong rule is the bug, and
+the repair is a code fix. A hard STOP and the usage limits stay with the user
+(confirmed, G36).
+
+### 7.3 A code fix while the core runs
+
+The factory fixes its own bug task when it can. When the driver writes the fix
+itself, it opens the PR and puts it in GitHub's merge queue. The required
+checks `gates` and `review` apply as for every PR
+([08-quality-gates.md](../08-quality-gates.md#the-required-checks)), so the
+gates hold without the core's help (**judgment**, F8-J10).
+
+- **The lander does not handle these PRs.** They have no task and no landing
+  record, so the core neither arms nor disarms them, and the pre-checks of
+  [flow 6 §4](flow-06-landing.md#4-lander-pre-check) do not run. P4 there
+  would refuse them, since no running task owns them. The merge queue is still the
+  only way in, so the core and the driver share one order of merges.
+- **What the pre-checks would have caught.** A deleted spec id (P3) is the one
+  that no required check covers. The factory-core repo has no spec ids today.
+- **A `landing` STOP** does not reach the driver's PR through the core. The driver
+  checks for one with `core status` before it enters the queue. In a direct repair
+  (§8) the core cannot be asked, and the driver goes on.
+
+## 8. A core that cannot take commands
+
+**When this applies** (confirmed exception; the test **judgment**, F8-J11): the
+core's unit is `failed`, or the core does not record `core surgery open`, and
+Postgres is up. If only Postgres is down, repair Postgres: the core is waiting
+and is not broken.
+
+The driver works in this order and stops at the first step that gives a core
+which boots and ticks (**judgment**, F8-J11):
+
+1. **Stop the core's unit**, so that systemd does not start it halfway.
+2. **Save the evidence.** Take a `pg_dump`, and keep the journal and the marker.
+   No later step starts without the dump.
+3. **Repair the environment**: a full disk, a wrong config value, an expired
+   certificate, a port in use.
+4. **Go back to the previous binary**, if the failure began with a version
+   change. It can read the log, because no version writes what the previous one
+   cannot read (J45).
+5. **Fix the code.** The PR goes through GitHub's merge queue and the required
+   checks, which run without the core. The driver installs the build of the
+   merged commit. If the queue or CI is down too, the driver may run the build
+   of a branch that passed `scripts/check.sh` locally. The PR still lands
+   through the gates afterwards.
+6. **Repair the store.** Two changes are allowed: delete a `projection` row,
+   which the core rebuilds from the events, and restore a dump (§9).
+
+**The first boot after a direct repair rebuilds the state from the events.** The
+driver deletes the current projection row before it starts the core, so a
+damaged projection cannot survive the repair (**judgment**, F8-J12).
+
+**Record it afterwards** (confirmed). As soon as the core takes commands, the
+driver runs `core surgery open --direct` with the start and end time, the steps,
+the versions before and after, what changed in the store, and the dump's path.
+This files the factory bug like any other surgery. After a crash loop the
+`repair-unrecorded` alert holds the driver to it.
+
+**Never, also in a direct repair:**
+
+- change or delete a row of `events`. An event that does not decode gets an
+  upcaster, and an event that breaks a rule gets a fixed rule;
+- start jobs or merge PRs by hand to replace the core's work;
+- bypass a required check, or change the ruleset;
+- take an irreversible action. The driver brings it to the user. Deleting the
+  only copy of a database is one.
+
+**What the wait costs.** While the core is down, running attempts continue and
+their results wait in the spool. Armed PRs still merge, because GitHub merges
+them. Nothing new starts. If the driver itself has hit the usage limit, the
+repair waits for the reset, when the subscription jobs would wait too.
+
+## 9. Backup and restore [MWE]
+
+(Confirmed, J64: without atomic snapshots, a nightly `pg_dump`. Where the dump
+goes and the restore are **judgment**, F8-J13.)
+
+- Postgres survives a crash or a power loss by itself. A dump is only for a lost
+  disk, a damaged database or a wrong repair.
+- While Postgres runs on this machine, a systemd timer dumps it every night to
+  the Windows drive, outside the WSL disk image, and keeps 14 dumps. A failed or
+  missing dump raises the alert `backup-stale` after 48 h. The timer reports
+  each dump with `core backup report`, which records `store.dumped`.
+- The secrets in the dump are encrypted. Their key is not in the dump, so the
+  user keeps a copy of it elsewhere.
+
+**Restore.** The damaged database is renamed, never dropped, so the restore can
+be undone.
+
+1. Restore the dump into a new database.
+2. Find the highest task and job numbers in GitHub's branches and PRs and in the
+   daemons' ledgers. Boot the core with `--restored --id-floor <n>`. It records
+   `store.restored {dump_seq, id_floor}` right after `core.booted`, and gives
+   new tasks and jobs only ids above the floor.
+3. The driver adds the lost tasks again. Their PR titles carry the task ids.
+
+The floor is needed because ids come from the state (F5-J1). A restored core
+would otherwise give out a used job id, and the daemon would answer from its
+ledger that this job already ran. A task that is in the dump finds its open PR
+again by branch name (F6-J3).
+
+## 10. Event catalogue
+
+Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue).
+
+| event | type | producer | fields | tag |
+|---|---|---|---|---|
+| `core.booted` | input | core | `core_version`, `boot_id`, `at`, `config` | [S] |
+| `core.crash_looped` | input | core, from the marker | `failed_at`, `core_version`, `exit_status`, `journal_tail` | [MWE] |
+| `surgery.opened` | input | driver, user | `surgery_id`, `mode` (`commands` \| `direct`), `reason`, `tried`, `same_as?`, `bug_task`, `crash_loop?` (its `failed_at`), `repair?` with `started_at`, `ended_at`, `steps[]`, `from_version`, `to_version`, `store_change` (`none` \| `projection-rebuilt` \| `restored`) and `dump_ref` | [MWE] |
+| `surgery.closed` | input | driver, user | `surgery_id`, `outcome` (`resolved` \| `failed` \| `escalated`), `detail` | [MWE] |
+| `attempt.kill_requested` | input | driver, user | `job_id`, `attempt`, `surgery_id`, `reason` | [MWE] |
+| `store.dumped` | input | the backup timer | `dump_ref`, `at_seq`, `size` | [MWE] |
+| `store.restored` | input | core, at boot | `dump_seq`, `id_floor` | [MWE] |
+| `notice.requested` / `notice.sent` | decision / input (read-back) | core | `notice_id`, `alert`, `channel` / `notice_id`, `outcome` | when a channel exists |
+| `alert.raised` | decision | core | new kinds `core-was-down`, `repair-unrecorded`, `backup-stale` | [MWE] |
+
+Changes to existing events: `task.created` gets the source `surgery` and an
+optional `surgery_id`; `task.unstuck` and `host.revoked` get an optional
+`surgery_id`. `attempt.kill_ordered` gets the reason `surgery`, and flow 5's
+closed set of causes gets `surgery`: attested by the core, not counted, no
+backoff, relaunched fresh (**judgment**, F8-J10).
+
+`repair-unrecorded` and `backup-stale` clear when their condition ends (J109).
+`core-was-down` reports one occurrence and stays until someone acknowledges it.
+
+## 11. Refusals
+
+1. **Exiting because Postgres is unreachable at boot**: no code path. The core
+   waits (confirmed, J64; F8-J2).
+2. **Recording a tick after a clock gap**: refused. The core restarts (F8-J3).
+3. **Launching on a host that has not registered in this boot**: refused (J88).
+4. **Repeating a GitHub write without reading first**: no code path (J88,
+   F6-J3).
+5. **A surgical command without an open surgery, or a surgery in `commands` mode
+   with an empty `tried`**: refused (F8-J9).
+6. **A command that writes arbitrary state**: does not exist (confirmed, no
+   database edits; F8-J10).
+7. **An update or delete on `events`**: no code path in the core. The core's
+   database role has no such right (D-f1; the role **judgment**, F8-J11).
+8. **An automatic version rollback after an ordinary crash**: no code path
+   (confirmed, F8-Q4).
+9. **Resuming a killed run instead of relaunching it**: no code path (verified,
+   flow 1 §5).
+
+## 12. Judgments introduced by this flow
+
+- **F8-J1** — the service units, the boot task that holds WSL open, the idle stop
+  turned off, the control-group kill, and no automatic sleep.
+- **F8-J2** — the boot waits for Postgres without exiting; an outage costs one
+  restart.
+- **F8-J3** — a gap of more than 2 min between ticks makes the core restart.
+- **F8-J4** — the guard's numbers (5 s to 60 s, 5 starts in 10 min) and the
+  marker file, recorded as `core.crash_looped`.
+- **F8-J5** — in the MWE the driver switches back to the previous binary by hand;
+  only a version change can lead to a rollback.
+- **F8-J6** — the ping is sent only after a recently committed tick.
+- **F8-J7** — which alerts become notices, `core-was-down` from 10 min, and no
+  backlog when a channel is added.
+- **F8-J8** — the driver checks `core status` every 15 min.
+- **F8-J9** — the surgery record; one bug task per surgery unless the driver names
+  an existing one; its class `unstick`.
+- **F8-J10** — the three surgical commands, no general state edit, and the
+  driver's own PRs straight into GitHub's merge queue, outside the lander.
+- **F8-J11** — the test for a core that takes no commands, the repair order, and
+  the database role.
+- **F8-J12** — a rebuild from the events at the first boot after a direct
+  repair.
+- **F8-J13** — the dump's place and age limit, and the restore with an id floor.
+
+## 13. UI view
+
+Rendered from state (confirmed 2026-12-13); the layout is **judgment**.
+
+| where | what it shows | actions |
+|---|---|---|
+| Status bar | the core's version, up since, the last tick; "no notice channel configured" while there is none | — |
+| Boots | the boots of the last 24 h, each with its downtime, and the crash loops | acknowledge `core-was-down` |
+| Usage | per pool: the stop's reset time, or "waiting for a fresh sample" | — |
+| Surgeries | open and closed surgeries, with the reason, what was tried, the repair and the bug task | open the bug task |
+| Backup | the newest dump, its age and its place | — |
+
+When the core is down, the page does not load. That is why §6 needs a channel
+outside the core.
+
+## 14. Tests that finish this flow
+
+(Confirmed, J50: crash consistency is proven by fault injection.) The skeleton's
+`kill -9` tests of dispatch and merge stay. New for the MWE:
+
+1. Stop Postgres for 15 min while an attempt runs. The core comes back without a
+   human step, and the attempt's result is applied once.
+2. Run `wsl --shutdown`, then restart Windows without logging in. All services
+   start, and a queued task launches. This also checks the boot task, which is
+   unproven.
+3. Boot a version that always exits. The unit stops after 5 starts, and the
+   marker is recorded once after the repair.
+4. Move the clock 8 h forward under a running attempt. The death is
+   `core-restart`, not counted.
+5. Restore a dump that is older than the last task. New ids start above the
+   floor, and no second PR opens for a task that has one.
+6. End a usage stop while the machine is off. Launches resume after the boot.
+
+## Open questions
+
+None of these blocks the MWE. The default applies until the user answers.
+
+1. **Where does Postgres run while the core is on this machine?** The confirmed
+   place is the user's server (G16), and the 2026-12-22 answer names only the
+   core. Default: on this machine as a system service, with §9's dump. The live
+   run used a local instance. Moving it later is a dump and a restore. The dump
+   on the Windows drive does not survive the loss of the PC's disk. A second
+   copy on `claude-sandbox` or the user's server would.
+2. **Which push service and which outside check?** The user is looking into it
+   (F8-Q2). Until then, nobody is told when the PC is off.
+3. **Who starts the driver when its session has ended?** §6 and §8 need a running
+   driver session. No source says what starts it after a power loss. Default:
+   the user does.

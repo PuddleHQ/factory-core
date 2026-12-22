@@ -6,7 +6,9 @@ except the replayable-core constraint (confirmed 2026-12-19, round 8d), the
 implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 11), the UI delivery, the state-store placement and the code-execution boundary
 (confirmed 2026-12-19, gap closing), and the GitHub credentials (confirmed
-2026-12-19, walking-skeleton design points), which are defined here.
+2026-12-19, walking-skeleton design points), which are defined here. The temporary
+placement on the user's machine (confirmed 2026-12-22) is noted under
+[Resilience](#resilience).
 
 ## Implementation language
 
@@ -98,6 +100,12 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   ([principle 4](01-introduction.md#principles)).
 - The core runs on a separate small always-on VM / cloud box, not on the user's
   desktop or WSL (confirmed 2026-12-19, [§0 principle 4](01-introduction.md#principles)).
+  **Temporarily overridden** (confirmed 2026-12-22: "just have it run on this machine
+  for now, with the deploy handled later"): the core, the daemon and the usage probe
+  run on the user's WSL machine. The rule is the target again once the factory is
+  deployed, and `claude-sandbox` is available for that. Until then the factory is
+  down whenever the PC is off, and nobody is told
+  ([flow 8 §1 and §6](flows/flow-08-recovery.md#1-where-the-parts-run-mwe)).
 - On a usage-limit hit the core reads the reset time from the runtime's limit
   error and resumes automatically (confirmed 2026-12-19, [§1.14](05-glossary.md#114-usage_state)).
 - Resilience constrains every state-store option
@@ -111,7 +119,11 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   the core waits** (confirmed 2026-12-19, defaults review, J64): no launches and
   no state changes; the daemons spool; boot reconciliation catches up when the
   server returns, with no human step on the core's side; the user gets an
-  alert.
+  alert. **For now Postgres also runs on this machine**, with a nightly `pg_dump`
+  (**judgment**, F8-J13; the 2026-12-22 answer names only the core, so this is
+  [flow 8's open question 1](flows/flow-08-recovery.md#open-questions)). The alert
+  needs a channel outside the core, and no push service exists yet (confirmed
+  2026-12-22). Until one does, the driver's check finds the outage.
 - **Crash consistency between the core, the host daemon and GitHub is proven
   by fault-injection tests** (for example `kill -9` at each step of dispatch and
   merge), not argued (confirmed 2026-12-19 (defaults review), J50, from the Fable risk ranking of
@@ -153,13 +165,16 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
 
 ## No hand-edits
 
-- The core owns every write: nothing is hand-edited. The user writes only through
+- The core owns every write: nothing is hand-edited. The user and the driver write only through
   the web UI or the core CLI (`core task add …`; confirmed 2026-12-19,
   walking-skeleton design points), both of which emit events the core applies; a job writes only the
   content fields of its own brief, and the core stamps its system fields ([§1.15](05-glossary.md#115-brief); J82) and changes state only by a typed result the core checks ([§1.1](05-glossary.md#11-taskstate),
   [§1.13](05-glossary.md#113-dispatch)).
 - Hand edits are impossible because there is no file to edit; every write is an
   append-only event ([§1.16](03-context.md#dissolved-artifacts)).
+- **One exception** (confirmed 2026-12-22): the driver repairs a core that is too
+  broken to take commands directly, and records the repair afterwards. It never
+  changes a row of `events` ([flow 8 §8](flows/flow-08-recovery.md#8-a-core-that-cannot-take-commands)).
 - No free-text field is string-scanned for any rule input: PR linkage is the
   structured `prs` column (confirmed 2026-12-13, Q2; [§1.1](05-glossary.md#11-taskstate)).
 

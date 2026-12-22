@@ -5,8 +5,13 @@
 - **Inside:** the deterministic core — scheduler, job runner, lander, state
   store, web UI, generators ([06-building-blocks.md](06-building-blocks.md)). It
   runs on a separate small always-on VM / cloud box ([§0 principle 4](01-introduction.md#principles)).
-- **The user** writes only through the web UI, which emits events the core
-  applies ([glossary header](05-glossary.md)). Steering takes few forms: a
+  For now it runs on the user's WSL machine (confirmed 2026-12-22, a temporary
+  override).
+- **The driver** is the factory's user, and the user steers the driver (confirmed
+  2026-12-22, [two loops](01-introduction.md#two-loops)). "The user" below means the
+  driver, except for irreversible decisions and user-only knobs.
+- **The user** writes only through the web UI or the core CLI, which emit events the
+  core applies ([glossary header](05-glossary.md)). Steering takes few forms: a
   free-text input (tentatively "feedback") and answering decisions; no terminal
   chatting (confirmed 2026-12-13, Q3; `STATUS.md`). The user also creates goals
   and can hand in input documents that an `ingest` job turns into proposed goals
@@ -31,7 +36,7 @@
 | GitHub | PRs, checks, merge queue; the source of truth for merges (G9); a GitHub App owned by the user, whose short-lived per-job installation tokens are the only GitHub credential a host ever holds, while the core opens PRs and the minimal lander merges through the merge queue with auto-merge (confirmed 2026-12-19, walking-skeleton design points); the release-environment approval is the only owner-gated release step and the puddle release gate (round 12); a GitHub Actions workflow on factory-core builds releases; feedback issues on factory-core carry the puddle factory's input to the factory-factory (G28) | [§1.1](05-glossary.md#11-taskstate) (`prs`), [user contract](01-introduction.md#user-contract), [known gap G9](07-open-questions.md#known-gaps) |
 | Agent runtimes | run jobs: `claude -p` first, local Qwen through OpenCode on the Windows desktop; one usage pool per runtime | [D-rt](decisions/D-rt-agent-runtime.md), [§1.14](05-glossary.md#114-usage_state) |
 | Hosts | build boxes, a Windows host, remote workspaces — each runs a host agent daemon that enrols with a token and holds one outbound gRPC stream to the core | [§1.3](05-glossary.md#13-host_tags), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon) |
-| Postgres server | the user's NAS or existing server; holds each core instance's database; its existing backups are the durability (confirmed, gap closing batches 5–6) | [D-f1](decisions/D-f1-state-store.md), [02-constraints.md — Resilience](02-constraints.md#resilience) |
+| Postgres server | the user's NAS or existing server, and for now this machine (**judgment**, F8-J13); holds each core instance's database; its existing backups are the durability (confirmed, gap closing batches 5–6) | [D-f1](decisions/D-f1-state-store.md), [02-constraints.md — Resilience](02-constraints.md#resilience) |
 | Usage feed and limit errors | 5 h / 7 d usage samples; a limit error outranks the feed | [§1.14](05-glossary.md#114-usage_state) |
 | puddle-workspace | the experiment; its open tasks, decisions and spec status are imported once before the single cutover (build step 4), and its history stays a read-only archive (confirmed, gap closing batch 5, G32; shadow mode dropped) | [04-strategy.md — Build order](04-strategy.md#build-order) |
 | Product spec | `docs/arch/spec/*.md` (in puddle-workspace), 768 requirement ids such as `PX-12`; goals cite them, and their status is generated from goal closes | [§1.19](05-glossary.md#119-goal), [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) |
@@ -98,7 +103,7 @@ J66 rows were accepted as-is and are confirmed 2026-12-19 (defaults review).
 | a l.393 | close-merged cleanup lines | **Action on the daemon:** remove the worktree, kill the process group (daemon commands, G17) | J66, confirmed 2026-12-19 (defaults review) |
 | a l.408 | late red: create a P1 row | **Action:** a row with `late_red_of` (J25); ids from a core sequence | confirmed 2026-12-19 (defaults review; J25) |
 | a l.439–441 | harvest and planner when under 4 eligible | Harvest becomes the typed `follow_ups` field; the planner is a **generator** (job: planner) fired by its own cadence and when the queue runs dry | confirmed (round 4, J4); cadence and firing rule confirmed 2026-12-19 (defaults review, J4 changed) |
-| a l.443 | invent N rows from the 4b sources | **Action:** the row-source ladder (flow 4); the judgment parts are **generator jobs**: quality review, security review, e2e growth | generator set confirmed (round 4) |
+| a l.443 | invent N rows from the 4b sources | **Action:** rows are created when their events arrive, and the total order of [flow 4 §3](flows/flow-04-scheduling.md#3-the-total-order) decides what runs (the ladder is gone); the judgment parts are **generator jobs**: quality review in the MWE, security review and e2e growth in v1 | generator set confirmed (round 4; MWE set 2026-12-22, F11-Q1); the ladder dropped, confirmed 2026-12-22 (F4-Q7) |
 | b l.247 | fold a decision answer into board and docs | **Action:** answer → `carried_by` rows queued ([§1.12](05-glossary.md#112-carried_by)); doc edits are a carried **worker** task that opens a PR | J66, confirmed 2026-12-19 (defaults review) |
 | b l.249 | interpret a free-text steer | **Job: steward** (flow 7); a document goes to **job: ingest** | steward confirmed (Q3); ingest confirmed 2026-12-19 (defaults review; J29) |
 | b l.420 | file a fixer row per red CI | **Action:** a red result creates a row; flaky tests go to the outranking set | outranking set confirmed (round 8b); full-CI schedule confirmed (G6) |

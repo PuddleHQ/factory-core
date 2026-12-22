@@ -2,7 +2,9 @@
 
 ## Status and origin
 
-**Status: design phase. No implementation yet.** This design (the `docs/` tree) is the single
+**Status: the walking skeleton is built and ran live on 2026-12-20** ([the run
+record](skeleton-run-2026-12-20.md)). The flows of the next step, the cut-down MWE,
+are drafted and wait for the user's review. This design (the `docs/` tree) is the single
 reference the build starts from. It is a living document; [07-open-questions.md](07-open-questions.md) lists what is open.
 **Code gate per build step** (confirmed 2026-12-19, round 12; it replaces the
 2026-12-13 rule that every flow be drawn first): each build step's code starts
@@ -27,6 +29,16 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core
 (`README.md`). The build steps and the measure each one must meet are in
 [04-strategy.md — Build order](04-strategy.md#build-order).
 
+## Two loops
+
+(Confirmed 2026-12-22.) The user steers the **driver**, an agent session. The driver
+uses the **factory** as a user would: it submits goals and comments, and it answers
+the decisions that the factory raises. Inside the factory "the user" therefore
+means the driver, except where a rule says user-only. The user does not see the
+factory's queue. The user signs off the flows and answers irreversible decisions,
+which the driver brings to them
+([06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator)).
+
 ## Principles
 
 1. **One opinionated harness, for exactly this workflow.** No platform surface, no
@@ -48,7 +60,10 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core
    reconciliation, jobs in separate process groups, an external watchdog. Coming
    back from a dead machine needs no human step. **The core runs on a separate
    small always-on VM / cloud box, not on the user's desktop or WSL** (confirmed
-   2026-12-19). Evidence: 2026-12-01 the WSL user slice closed and systemd
+   2026-12-19). **Temporary override** (confirmed 2026-12-22): for now the core, the
+   daemon and the usage probe run on the user's WSL machine, and deployment comes
+   later. The rule stays the target
+   ([flow 8 §1](flows/flow-08-recovery.md#1-where-the-parts-run-mwe)). Evidence: 2026-12-01 the WSL user slice closed and systemd
    SIGKILLed `user@1000.service`, taking the lander, pr-watch, heartbeat and the
    agents with it; the user's PC was powered off on 12-13 and on 12-18 (~18:40Z,
    with uncommitted briefs and 2,045 unpushed trail lines); and after every
@@ -58,12 +73,13 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core
 5. **Decisions gate work; the loop never stalls.** Blocking is a real property of
    the task graph — a design decision gates the UI, and that is correct. What must
    never happen is the *loop* stalling: the scheduler routes around waiting items
-   and fills everything eligible, and easily reversible decisions proceed on a
-   default with correction later. "Never block" becomes "never stall."
+   and fills everything eligible, and decisions that are easy to undo proceed on a
+   default with correction later. A moderate one does so only after a separate
+   judging pass agrees (confirmed 2026-12-22, [§1.8](05-glossary.md#18-reversibility)). "Never block" becomes "never stall."
 6. **The factory never stops.** As long as nothing blocks it, the run continues —
    hands-off is the default operating mode, not a knob. When the queue runs dry,
-   generators ([§1.17](05-glossary.md#117-generator)) produce new work (more e2e tests, quality review, security
-   review) instead of idling, and milestones ([§1.18](05-glossary.md#118-milestone)) give the work a roadmap.
+   generators ([§1.17](05-glossary.md#117-generator)) produce new work (in the MWE the planner and a daily
+   quality review; later also security review and e2e tests) instead of idling, and milestones ([§1.18](05-glossary.md#118-milestone)) give the work a roadmap.
 7. **Single-purpose knobs.** Every knob has exactly one clear purpose and no vague
    interactions with the others — the failure mode of non-deterministic
    orchestration was vague, overlapping rules. "Standing orders" is not a settings
@@ -72,15 +88,16 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core
 
 ## User contract
 
-**User contract (preserved).** One-by-one decisions with effort and reversibility;
-a priority-sorted Open list; async wherever possible; IDs with names everywhere;
+**User contract (preserved).** The driver holds this contract with the factory
+(confirmed 2026-12-22, two loops). One-by-one decisions with effort and
+reversibility; an Open list in two views, most blocking first and by priority; async wherever possible; IDs with names everywhere;
 knobs as single-purpose data. A deterministic program changes *who* ticks, not
 *what the user owes or receives*. **Goals** (confirmed 2026-12-19, round 7): the
 user creates goals (features) and assigns them to milestones, and can hand in
 new input documents to be ingested as goals; the planner proposes goals too.
 Planner and ingested goals need no approval: they follow the ingest flow — clear
 input becomes a goal, unclear input goes to research and then a decision under
-the normal reversibility rules, and items the user paused or that wait on held
+the normal default rules, and items the user paused or that wait on held
 decisions are never proposed (confirmed 2026-12-19, rounds 7b and 8b; see
 [§1.19](05-glossary.md#119-goal)). **Broken and small work comes before new feature
 work** (confirmed 2026-12-19, round 8b; [§1.2](05-glossary.md#12-launch_queue)). Tasks without a goal
@@ -91,15 +108,19 @@ immediate tier (confirmed 2026-12-19, round 9; [§1.18](05-glossary.md#118-miles
 **Autonomy boundary** (verified, workspace
 `work/memory/feedback_orchestrator_merges_every_pr.md` at `816608f5f`, user
 2026-12-17: "Owner merges is the anti-thesis of this whole dark factory"): the
-factory merges every PR, including product PRs into `main`. The user is asked
+factory merges every PR, including product PRs into `main`. The driver puts the
+PRs that it writes itself into the same merge queue, behind the same required
+checks (**judgment**, F8-J10). The user is asked
 only for decisions that cannot be derived; the only owner-gated step of a
 release is the final publish approval in the GitHub release environment; it
 is the only go (no `release_go` knob, confirmed 2026-12-20, J70).
 **Hands-off is permanent** (confirmed 2026-12-19): there is no present/away
-switch; reversible decisions always default and log, and the user corrects
-afterwards. The default applies **straight away**, with no waiting period
-(confirmed 2026-12-19, round 8); a default that much merged work builds on is
-flagged to the top of the user's list, and nothing pauses (confirmed, round 8b;
+switch. How hard an option is to undo decides whether it defaults (confirmed
+2026-12-22; it narrows round 8's rule that every reversible decision defaults
+straight away). An `easy` one defaults at once, and a `moderate` one after a
+separate judging pass agrees. A `fundamental` one waits for the driver, and an
+irreversible one for the user. A default that much merged work builds on is
+flagged to the top of the driver's list, and nothing pauses (confirmed, round 8b;
 [§1.8](05-glossary.md#18-reversibility)).
 
 **Outward actions** (confirmed 2026-12-19): the factory may take a short, fixed

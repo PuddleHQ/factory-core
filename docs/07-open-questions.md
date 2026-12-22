@@ -3,7 +3,8 @@
 Everything open in the design, in one place: the judgment register, the open
 forks and the known gaps, followed by the record of what was resolved. The user
 reviewed flows 1, 5 and 6 with the register on 2026-12-20 (the code gate
-passed).
+passed). Flows 2, 4, 8 and 11 are drafted and wait for the user's review
+([below](#flows-2-4-8-and-11-2026-12-22)).
 
 ## Judgment register
 
@@ -14,8 +15,8 @@ pass was completed 2026-12-19 (round 4): every item below carries its final
 status, and the change is applied inline next to the decision. Citations are at
 workspace HEAD `27b7887b1` unless a commit is named. Items still `judgment` are
 reversible and apply as defaults ([below](#reversible-judgments-applied-as-defaults)),
-except the proposal J52 (the remaining MWE cuts), which is not applied, and those withdrawn or superseded (J16,
-J21, J27, J49). The gap closing of 2026-12-19 confirmed J44, overrode part of
+except those withdrawn or superseded (J16, J21, J27, J49) and J52, which the user's
+answers of 2026-12-22 closed. The gap closing of 2026-12-19 confirmed J44, overrode part of
 J52, superseded J16 and J49, updated J54, and added J55–J66
 ([below](#gap-closing-2026-12-19)). **The defaults review of 2026-12-19
 confirmed most reversible defaults** (status `confirmed` 2026-12-19 (defaults
@@ -36,8 +37,20 @@ The user's review of flows 1, 5 and 6 (2026-12-20) revised J89, revised the
 `claude -p` adapter after the setup checks, and added J100 onward
 ([below](#flow-review-and-the-code-gate-2026-12-20)). The MWE prep after the
 first live run adds J107 onward ([below](#mwe-prep-2026-12-20)).
-Flows 5 and 6 also keep their own numbered judgments (F5-J*n*, F6-J*n*) in
-their §13, as reversible defaults that come up with the flow review.
+Each flow drawn since 2026-12-19 also keeps its own numbered judgments, as reversible
+defaults that come up with the flow review:
+
+| flow | judgments | list |
+|---|---|---|
+| 2 | F2-J1 to F2-J14 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
+| 4 | F4-J1 to F4-J18 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
+| 5 | F5-J1 to F5-J29 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
+| 6 | F6-J1 to F6-J13 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
+| 8 | F8-J1 to F8-J13 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
+| 11 | F11-J1 to F11-J23 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
+
+The user has reviewed those of flows 5 and 6 (2026-12-20). Those of flows 2, 4, 8 and
+11 are new and unreviewed.
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -47,7 +60,7 @@ their §13, as reversible defaults that come up with the flow review.
 | J4 | Generator default set, firing rule, P3 default | [§1.17](05-glossary.md#117-generator) | `confirmed` 2026-12-19 (defaults review), **changed** (the set `confirmed` round 4) | Default enabled: planner, quality review, security review, e2e growth. Follow-ups are **not** a generator: a structured `follow_ups` field in the typed result. **Changed in the defaults review:** each generator has its own cadence and default priority (e.g. security weekly, quality daily, the planner whenever a milestone has no open goal) and also runs when the queue is dry; its output sorts in the filler band unless the outranking set or the user raises it | Harvest ran 29× (`work/README.md:77`, T-3316); quality review 7 runs then faded (`quality-review.tsv` last 11-12); security/e2e never recurring; planner reported spec drying up (T-3634) |
 | J5 | Job-kind → tier map | [§1.10](05-glossary.md#110-model_tier) | `verified` (+ tier abstraction `confirmed` 2026-12-13) | Map kept; never-mechanical list restored to the user's full rule; harvest removed as a job kind; rotation rule verified but lapsed | `work/memory/feedback_worker_model.md` (user 2026-10-06/08); `work/README.md:268,77-79`; `fix-unattended.sh:228`; `model-runs.tsv` last row 11-12 |
 | J6 | Milestone migration at import | [§1.18](05-glossary.md#118-milestone) | `confirmed` 2026-12-19 (round 4) | Deterministic rules (markers, plan tables, decision-driven labels), then an unassigned list for bulk assignment; unassigned tasks not launched | `cockpit/roadmap.py` (T-1697); D-48, D-345, D-398/D-416; ties to the import before the cutover (shadow mode dropped 2026-12-19, G32) |
-| J7 | Thresholds outside round 1's confirmed list | [§1.1](05-glossary.md#11-taskstate), [§1.2](05-glossary.md#12-launch_queue), [§1.3](05-glossary.md#13-host_tags), [§1.7](05-glossary.md#17-decisionhold), [§1.11](05-glossary.md#111-turn_budget), [§1.14](05-glossary.md#114-usage_state) | `verified` values; ANSWER_STALE_MIN as an alert and engine-side turn counting `confirmed` 2026-12-19 (defaults review) | All are defaults to re-measure on the core's runtime/hosts. STALE_BRIEF_H alert-only (confirmed 12-13) reverses the experiment's FAIL → relaunch. Back-pressure renamed to one knob, OPEN_PR_BACKPRESSURE | STALE_BRIEF_H 3 h `health.sh:71` (T-259), `:707`; LIVE_STAMP_H 6 h / BRIEF_COMMIT_MIN 60 `find-dead.sh:7,9` (T-901); RELAUNCH_MAX 2 + D-150; IDLE_REASON_STALE_H 2 h `health.sh:1446` (T-3316); ANSWER_STALE_MIN 60 `health.sh:991-1008` (T-1586); back-pressure `fill-to-cap.py:100-103,660-665`; BURN_HALF/PACE_SLOW_ROWS `:104-122`; TURN_BUDGET 75 D-180; TURN_CEILING 150 `work/README.md:266` |
+| J7 | Thresholds outside round 1's confirmed list | [§1.1](05-glossary.md#11-taskstate), [§1.2](05-glossary.md#12-launch_queue), [§1.3](05-glossary.md#13-host_tags), [§1.7](05-glossary.md#17-decisionhold), [§1.11](05-glossary.md#111-turn_budget), [§1.14](05-glossary.md#114-usage_state) | `verified` values; ANSWER_STALE_MIN as an alert and engine-side turn counting `confirmed` 2026-12-19 (defaults review) | All are defaults to re-measure on the core's runtime/hosts. STALE_BRIEF_H alert-only (confirmed 12-13) reverses the experiment's FAIL → relaunch. Back-pressure renamed to one knob, OPEN_PR_BACKPRESSURE. Since 2026-12-22: ANSWER_STALE_MIN has nothing left to catch (flow 2 §6), and the pacing line with a burst replaces BURN_HALF and PACE_SLOW_ROWS (F4-J9, F4-J10) | STALE_BRIEF_H 3 h `health.sh:71` (T-259), `:707`; LIVE_STAMP_H 6 h / BRIEF_COMMIT_MIN 60 `find-dead.sh:7,9` (T-901); RELAUNCH_MAX 2 + D-150; IDLE_REASON_STALE_H 2 h `health.sh:1446` (T-3316); ANSWER_STALE_MIN 60 `health.sh:991-1008` (T-1586); back-pressure `fill-to-cap.py:100-103,660-665`; BURN_HALF/PACE_SLOW_ROWS `:104-122`; TURN_BUDGET 75 D-180; TURN_CEILING 150 `work/README.md:266` |
 | J8 | The `user` class | [§1.3](05-glossary.md#13-host_tags), [flow 1 refusal 20](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `verified` + `confirmed` (hands-off permanent, 2026-12-19) | Removed; refusal 20 removed; "user wants the Windows host" = scoped STOP | ~15 rows, nearly all October, ended dropped / superseded by CI / done as "formality, settled by CI" (T-1825) |
 | J9 | Red develop does not hold builds | [§1.3](05-glossary.md#13-host_tags) | `verified` (user 2026-11-25) | Kept | `fill-to-cap.py:124-126`, `9a5bce59a` |
 | J10 | Follow-up task priority (and milestone, and goal) | [flow 1 creation table](flows/flow-01-task-lifecycle.md#1-creation), [§1.17](05-glossary.md#117-generator) | `confirmed` 2026-12-19 (defaults review) | Inherits the parent's priority and goal, and so the goal's milestone (the milestone is derived from the goal, never inherited on its own; a maintenance parent's follow-up is maintenance). The goal was added in round 7, so a `finished_by` close never closes a goal early | No precedent; reversible |
@@ -75,7 +88,7 @@ their §13, as reversible defaults that come up with the flow review.
 | J32 | Goal-link refusals at creation (new, round 7) | [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation), [refusals 21, 28](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic), [§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone) | `confirmed` 2026-12-19 (defaults review), then **revised** by round 9 (confirmed 2026-12-19); contradiction **resolved** 2026-12-20: round 9 governs; the defaults-review acceptance covered only the refusals it showed (an unknown or closed goal, a mismatched milestone, a generator row with a milestone and no goal), which round 9 keeps | Refused: an unknown or non-`open` goal; a milestone different from the goal's; **any row declaring a milestone without a goal** — since round 9 a user or imported row with a milestone and no goal is no longer allowed, because non-maintenance work must link a goal | ~29 rows rebuilt already-merged work; spec ids cited only in prose (265 of 3,669 rows) |
 | J33 | Upkeep generator rows in the filler band (new, round 7) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | `confirmed` 2026-12-19 (defaults review) | A generated row with no goal sorts in the filler band (J19), first within it (no milestone sorts first, as in the main order) | Operations work ≈ 44 % of the experiment's rows by keyword union |
 | J34 | Spec-status mechanics and the `spec-claims.py` checker (new, round 7) | [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status), [§1.19](05-glossary.md#119-goal) | `confirmed` 2026-12-19 (defaults review) (generated status and computed drift `confirmed`, round 7; *judged built* vs *verified built* `confirmed`, round 8) | Status per spec id is core data; spec `Status:` lines become a generated view written by a core PR; disagreement = drift report; a goal cites only existing, unique ids; `spec-claims.py` (T-3004) is reference only — its prose-scanning suspect rule is not ported | ~6 drift sweeps (T-817/T-819, T-849, T-1038/T-1062, T-3003, T-3027, T-3175); duplicate ids (UI-145 ×3, T-3499 → `next-spec-id.sh`); D-329 bar text never updated |
-| J35 | Outranking-set membership computed at creation (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `confirmed` 2026-12-19 (defaults review) (the set itself `confirmed` 2026-12-19, round 8b) | An `outranks` reason (`failing-signal` / `security` / `small`) set from structured fields: source, task class, footprint, Dependabot's semver level; a task class with < 5 measured runs is not small | No string-scanning (Q2); the 5-sample floor is §1.3's reservation floor |
+| J35 | Outranking-set membership computed at creation (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `confirmed` 2026-12-19 (defaults review) (the set itself `confirmed` 2026-12-19, round 8b) | An `outranks` reason (`failing-signal` / `security` / `small`) set from structured fields: source, task class, footprint, Dependabot's semver level; a task class with < 5 measured runs is not small. **Changed by F4-J5** (2026-12-22, judgment): the core computes the reason each time it sorts and stores no mark, so a changed class median counts at once | No string-scanning (Q2); the 5-sample floor is §1.3's reservation floor |
 | J36 | No-milestone rows outside the outranking set sort in the nearest active milestone's band (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority) | `confirmed` 2026-12-19 (defaults review) | Carries out "other upkeep sorts by priority together with goal work" (confirmed, round 8b), which names no milestone band | — |
 | J37 | The outranking set applies whatever the row's origin (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator) | **`confirmed`** 2026-12-19 (round 9), **replaced** | Replaced by the severity rule: a security finding with a failing signal or `high`/`critical` severity outranks goal work whatever its origin; `low` and `medium` generated findings stay in the filler band ("severity decides") | Round 8b lists security findings without naming a source; the security-review generator is their main source (round 4) |
 | J38 | Started-goal key and the `goal_wip` filter (new, round 7b) | [§1.2](05-glossary.md#12-launch_queue), [§1.6](05-glossary.md#16-knobs), [§1.19](05-glossary.md#119-goal) | `confirmed` 2026-12-19 (defaults review) (preference and knob `confirmed` 2026-12-19, round 7b, default unlimited) | Key placed after priority; no-goal rows rank with started goals; *in progress* = `open` with ≥ 1 linked task launched at least once; the cap is an eligibility filter, binding reason `goal_wip` | — |
@@ -91,7 +104,7 @@ their §13, as reversible defaults that come up with the flow review.
 | J49 | MWE decision page server-rendered from the Rust core (new, round 11) | [02-constraints.md](02-constraints.md#implementation-language), [06-building-blocks.md — Web UI](06-building-blocks.md#web-ui) | **superseded** 2026-12-19: Svelte (confirmed, the user's note), delivered as a SvelteKit static SPA served by the Rust core (confirmed, gap closing batch 6, G37) | Superseded: the UI is Svelte, a SvelteKit static SPA served by the Rust core over a typed JSON API and SSE (G37). The proposal was a decision page rendered by the core in Rust, with no second UI language | Keeps the MWE to one language; flow 10 is drafted later by the self-hosting factory |
 | J50 | Crash consistency proven by fault-injection tests (new, round 10) | [02-constraints.md — Resilience](02-constraints.md#resilience) | `confirmed` 2026-12-19 (defaults review) | `kill -9` and similar faults injected at each step of dispatch and merge across core, daemon and GitHub; the skeleton's `kill -9` measure is the first test | Fable risk ranking 2026-12-19, risk 2 ([04-strategy.md](04-strategy.md#complexity-and-risks)) |
 | J51 | A run without a valid typed result is a failed run (new, round 10) | [D-rt](decisions/D-rt-agent-runtime.md#research-round-10-2026-12-19), G7 | `confirmed` 2026-12-19 (defaults review) (the Qwen failure mode `verified`) | Both runtimes: no `structured_output` (`claude -p`) or no valid `submit_result` call (OpenCode) → the run failed; no partial result is applied | llama.cpp tool-call parsing failures with Qwen (round 10 research) |
-| J52 | MWE cuts (new, round 10) | [04-strategy.md — Steps](04-strategy.md#steps) | partly **overridden** 2026-12-19 (gap closing); the rest `judgment` (Fable) — **proposal, not applied**; confirm when the MWE is scoped | Fixed concurrency: **overridden** — the reservation ledger is built into the MWE (confirmed, batch 1, G3). No job adoption: **replaced** — re-attach is in the protocol and the MWE kills and relaunches (confirmed, batch 7). Still proposed: goals typed in, not ingested; daemon on the core host at first; a single fixer round | Fable complexity judgment, round 10 |
+| J52 | MWE cuts (new, round 10) | [04-strategy.md — Steps](04-strategy.md#steps) | **closed**: partly overridden 2026-12-19 (gap closing), the rest answered 2026-12-22 (`confirmed`; the ingest answer is a `judgment` reading of F11-Q7) | Fixed concurrency: **overridden** — the reservation ledger is built into the MWE (confirmed, batch 1, G3). No job adoption: **replaced** — re-attach is in the protocol and the MWE kills and relaunches (confirmed, batch 7). Answered 2026-12-22: the ingest is in the MWE, and goals can also be typed in; the core and the daemon run on the user's machine for now; the full fixer ladder stays | Fable complexity judgment, round 10 |
 | J53 | "Implementation after the flows are drawn" applies per build step (new, round 11) | [04-strategy.md — Which flows](04-strategy.md#which-flows-are-drawn-with-the-user) | `confirmed` 2026-12-19 (round 12) | A step's code starts once the user-drawn flows it needs are drawn and reviewed; flows 3, 7, 9, 10 (drafted by the factory) do not block steps 1–2 | Reconciles the 2026-12-13 rule with the confirmed build order and design split |
 | J54 | Driver usage (new, round 13) | [06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator) | `confirmed` 2026-12-19 (defaults review); **updated** 2026-12-19 | The driver's usage counts as the user's own, inside the reserve (now `confirmed`, gap closing batch 6, G36); still judgment: it defers heavy work while the subscription pool is in `stop` | The core cannot pace an outside session |
 | J55 | Stale usage feed (new, gap closing) | [§1.14](05-glossary.md#114-usage_state) | **superseded 2026-12-20** (`confirmed`, "probe only, hard fail": a stale feed launches nothing in the subscription pool, P0 included; running jobs continue; the user is alerted; local pools unaffected; no estimation). Was `confirmed` 2026-12-19 (defaults review) | Was: while the feed is `stale`, pace on the last sample for up to 30 min, then admit P0 only | The 12-12 feed lagged ~5.5 h behind the real limit (§1.14; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey); G30's draft text |
@@ -112,10 +125,10 @@ their §13, as reversible defaults that come up with the flow review.
 | J69 | Jobs keyed by (job_id, attempt); reservations released on host loss (new, review fixes) | [§1.3](05-glossary.md#13-host_tags), [§1.13](05-glossary.md#113-dispatch), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon) | `judgment` — default applied (the ledger tied to the spawning task `confirmed`, G3; claim once per (job, attempt) `confirmed`, G17) | Every job has a `job_id` and an optional task link, so rowless jobs (investigator, exit check, planner, ingest, judge, generators) reserve and claim like task jobs. A reservation is released on the attempt's end, a kill confirmation or the host declared lost after HOST_LOST_MIN — not on the 30 s lease; a `suspect` host keeps its reservations and gets no new placements | The lease-expiry release would double-book a host after a short network gap |
 | J70 | Fold `release_go` into the environment approval (new, review fixes) | [§1.6](05-glossary.md#16-knobs) | `confirmed` 2026-12-20 (conflicts from the 12-19 pass; proposed 2026-12-19) | The knob is removed. The GitHub release-environment approval is the only go; the factory prepares releases (tag, build, patch retries) whenever the release conditions hold — feedback rows done/dropped/held-with-reason, the integration branch green, no open task PR — as a fixed precondition of the release action; patch retries stay on the allow-list | The environment approval is already the only owner-gated release step (verified, user 2026-12-17) |
 | J71 | Event table and projections (registered 2026-12-19) | [D-f1](decisions/D-f1-state-store.md), [06-building-blocks.md — State store](06-building-blocks.md#state-store) | `judgment` — default applied | The event log is an append-only Postgres table; the board, queue and decision views are projections rebuilt from it or kept current in the same transaction | Was an unnumbered judgment in D-f1 |
-| J72 | Goal-id prefix (registered 2026-12-19) | [§1.19](05-glossary.md#119-goal) | `judgment` — default applied | Goals get their own id prefix, distinct from T-, D- and G*n*; chosen at implementation | Was an unnumbered judgment in §1.19 |
+| J72 | Goal-id prefix (registered 2026-12-19) | [§1.19](05-glossary.md#119-goal) | `judgment` — settled by F11-J1 (2026-12-22) | Goals get their own id prefix, distinct from T-, D- and G*n*: `GL-<n>` | Was an unnumbered judgment in §1.19 |
 | J73 | Dependency-cycle refusal (registered 2026-12-19) | [§1.9](05-glossary.md#19-deps), [flow 1 refusal 8](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `judgment` — default applied | A cycle in `deps`/`needs` is refused at creation; every member is ineligible and the cycle is reported with its members | Follows from §1.9; was unnumbered |
 | J74 | The reserve covers the user's interactive build sessions (registered 2026-12-19) | [§1.14](05-glossary.md#114-usage_state) | `judgment` — default applied (the driver's usage inside the reserve `confirmed`, G36) | The user's own factory-core build sessions on the same account draw on the reserve's top 10 % | Was labelled "inference" in §1.14 |
-| J75 | Driver bounds additions and its decision right (new, review fixes) | [06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator), [§1.6](05-glossary.md#16-knobs), [§1.8](05-glossary.md#18-reversibility) | `judgment` — default applied (the bounds table `confirmed`, G36; values of J65 `confirmed`, defaults review) | `focus` is user-only; TURN_BUDGET 50–100 turns (below TURN_CEILING); RESULT_RESUME_MAX_TOKENS 50k–200k; the bounds table is the one list of what the driver may change (§1.6 knobs and threshold config); the daily issue cap is gone (J61). The driver's right is to **override a reversible default** within its rights, not to answer open decisions | Round 13's "answer the MWE's reversible technical decisions" conflicted with reversible decisions defaulting straight away |
+| J75 | Driver bounds additions and its decision right (new, review fixes) | [06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator), [§1.6](05-glossary.md#16-knobs), [§1.8](05-glossary.md#18-reversibility) | `judgment` — default applied (the bounds table `confirmed`, G36; values of J65 `confirmed`, defaults review); the decision right **widened 2026-12-22** (`confirmed`) | `focus` is user-only; TURN_BUDGET 50–100 turns (below TURN_CEILING); RESULT_RESUME_MAX_TOKENS 50k–200k; the bounds table is the one list of what the driver may change (§1.6 knobs and threshold config); the daily issue cap is gone (J61). The driver answers open decisions, `fundamental` ones included, and overrides defaults; irreversible ones go to the user (confirmed 2026-12-22). Until then its right was only to override a reversible default | Round 13's "answer the MWE's reversible technical decisions" conflicted with reversible decisions defaulting straight away |
 | J76 | How a row is placed in a goal or the maintenance lane (new, round 9 applied) | [§1.5](05-glossary.md#15-priority), [§1.18](05-glossary.md#118-milestone), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `judgment` — default applied (the lane and "non-maintenance work becomes or joins a goal" `confirmed`, round 9) | The source declares it as a structured field: the user picks a goal (existing or new) or "maintenance" in the UI or the core CLI; a job's typed result names a goal or `maintenance`. At import, a task mapped to a milestone but no goal goes to the unassigned list, where the user puts it in a goal or marks it maintenance | No string-scanning (Q2) |
 | J77 | The outranking set lies inside the maintenance lane; severity is a structured field (new, round 9 applied) | [§1.2](05-glossary.md#12-launch_queue), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `confirmed` 2026-12-20 (conflicts from the 12-19 pass: only maintenance-lane tasks outrank goal work; a small task linked to a goal sorts by the normal order inside its goal; the severity rule `confirmed`, round 9) | A row that links a goal is never in the outranking set (round 9: "Inside it, broken work, high-severity security findings and small work outrank goal work"); a finding's severity comes from the scanner or the reviewing job's typed result, never from prose | Reading of the round-9 wording |
 | J78 | Attested death causes (new, review fixes) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §5](flows/flow-01-task-lifecycle.md#5-relaunch-not-resume), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon) | `judgment` — default applied (unknown counts and the four attested causes `confirmed`, walking-skeleton design points) | `usage` = a limit error in the runtime stream; `host-lost` = no heartbeat past HOST_LOST_MIN; `runtime-dropped` = the daemon's probe or an OpenCode session error; `network` = a structured transport error from the runtime or the daemon's connectivity check; `core-restart` = the MWE's kill-and-relaunch on re-register, an infrastructure death not counted. No log string-scanning (Q2): `find-dead.sh`'s `network` from a log line is not ported | `find-dead.sh:15-16,60-63` set `network` from log text |
@@ -127,8 +140,8 @@ their §13, as reversible defaults that come up with the flow review.
 | J84 | The merge path: queue fallback and the landing STOP (new, 2026-12-20) | [flow 6 §3, §5](flows/flow-06-landing.md#5-arming-and-the-merge-queue), [06-building-blocks.md — Lander](06-building-blocks.md#lander) | `judgment` — default applied (the merge queue, the public repo in a user-owned org and the landing STOP `confirmed` 2026-12-19/2026-12-20) | Merge-queue eligibility is checked at repo enrolment; without a queue the ruleset requires up-to-date branches and the core merges a green, pre-checked head through the API, pinned to the attested sha. When a STOP scoped to `landing` starts, the core disarms armed PRs and dequeues queued ones; when it ends, it pre-checks and re-arms; these removals do not count toward the re-arm limit | Merge-queue availability is unverified until setup |
 | J85 | Event store shape (new, skeleton, 2026-12-20) | [D-f1 — Event store shape](decisions/D-f1-state-store.md#event-store-shape) | `judgment` — default applied; extends J71 | One append-only `events` table (global `seq`, `type`, `version`, `payload` jsonb, `actor`, unique `idempotency_key`, `recorded_at`); projections maintained in the same transaction and rebuildable from the events; versioned event types with upcasters so the previous version stays readable (J45); idempotency keys for CLI commands and daemon messages | Skeleton hole a |
 | J86 | Core CLI commands (new, skeleton) | [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification), [06-building-blocks.md — Action layer](06-building-blocks.md#action-layer) | `judgment` — default applied (the CLI `confirmed` 2026-12-19) | The CLI calls the core's API with an operator token; `core repo add <owner/repo> --integration-branch <b> --installation-id <id>`, `core host add <name> --tags … [--usage-probe <pool>]` (J97), `core task add --repo --title --kind --goal\|--maintenance --priority --footprint-… ` (→ `task.created`), `core task unstick`; every command is an event with an idempotency key | Skeleton hole b |
-| J87 | Tick and minimal flow 4 (new, skeleton) | [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied | Reconcile on every recorded input event, plus a periodic tick every 15 s as the backstop; each pass records `tick.clock`; placement reads the launch queue; minimal flow 4 = eligible rows by priority, then FIFO, with reservation admission and no head-of-line blocking | Skeleton hole c |
-| J88 | Core restart order, minimal flow 8 (new, skeleton) | [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification), [06-building-blocks.md — External watchdog](06-building-blocks.md#external-watchdog) | `judgment` — default applied (kill-and-relaunch `confirmed`, batch 7) | Load projections → accept daemon re-registrations (kill and relaunch, cause `core-restart`, not counted) → resume GitHub intents idempotently, reading back first → tick; host-lost timers start only after the core has been up HOST_LOST_MIN | Skeleton hole d |
+| J87 | Tick and minimal flow 4 (new, skeleton) | [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied; the minimal flow 4 is replaced for the MWE by [flow 4](flows/flow-04-scheduling.md) (2026-12-22) | Reconcile on every recorded input event, plus a periodic tick every 15 s as the backstop; each pass records `tick.clock`; placement reads the launch queue; minimal flow 4 = eligible rows by priority, then FIFO, with reservation admission and no head-of-line blocking | Skeleton hole c |
+| J88 | Core restart order, minimal flow 8 (new, skeleton) | [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification), [06-building-blocks.md — External watchdog](06-building-blocks.md#external-watchdog) | `judgment` — default applied (kill-and-relaunch `confirmed`, batch 7); extended for the MWE by [flow 8](flows/flow-08-recovery.md) (2026-12-22) | Load projections → accept daemon re-registrations (kill and relaunch, cause `core-restart`, not counted) → resume GitHub intents idempotently, reading back first → tick; host-lost timers start only after the core has been up HOST_LOST_MIN | Skeleton hole d |
 | J89 | Hung runs (new, skeleton) | [flow 5 §7.5](flows/flow-05-jobs-and-runtimes.md#75-hung-runs) | `judgment` — default applied; **revised 2026-12-20** (the tool-call pause `confirmed`, "Pause idle clock in tool calls") | Kill an attempt with no runtime event for RUN_IDLE_MIN (20 min) or past a wall-clock cap per kind (3 h for a worker); cause `unknown` (counts) unless a usage signal makes it `usage`. The idle clock does not run while a tool call is open: from `runtime.tool_use` to the `runtime.tool_result` with the same `tool_use_id` (the pairing **judgment**); then only the wall clock applies | Skeleton hole e. Revised in the flow review: a long test run or build is one silent tool call |
 | J90 | The deliberate usage-limit hit procedure (new, skeleton) | [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification), [flow 5 §7.2](flows/flow-05-jobs-and-runtimes.md#72-an-unrecognised-exit-before-g33-is-captured) | `judgment` — default applied (the measure `confirmed`, round 11, G33) | At a user-chosen time, cheap jobs run until the 5 h limit hits; the hit confirms the documented `system/api_retry` `usage_limit` shape (Claude Code 2.1.348 or newer, `confirmed` 2026-12-20); exit code, stderr and stream tails, and timing against the usage samples are recorded and stored as an adapter test fixture. Until then the usage-feed check applies, and it only turns `unknown` into `usage`, because the feed can lag by hours (about 5.5 h on 12-12; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey) | Skeleton hole f |
 | J91 | Transport security (new, skeleton) | [flow 5 §3](flows/flow-05-jobs-and-runtimes.md#3-the-daemon-protocol), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon), [D-rt](decisions/D-rt-agent-runtime.md) | `judgment` — default applied | The daemon's gRPC stream is TLS end to end (traefik with TLS + h2, or TLS passthrough); never plaintext h2c with bearer tokens. Replaces "traefik needs h2c on the route" | Skeleton hole g |
@@ -177,8 +190,9 @@ their §13, as reversible defaults that come up with the flow review.
 
 ### Reversible judgments applied as defaults
 
-Per the user's own principle — reversible decisions proceed on a default and are
-corrected afterwards (hands-off permanent, confirmed 2026-12-19; [§1.8](05-glossary.md#18-reversibility)) — these
+Per the user's own principle — reversible choices in this design proceed on a default
+and are corrected afterwards; the factory's own default gate is stricter since
+2026-12-22 (hands-off permanent, confirmed 2026-12-19; [§1.8](05-glossary.md#18-reversibility)) — these
 judgments are **applied now as defaults**. They are shown to the user for review;
 they do not block flow 1 or flow 2. Each can be reversed by editing the cited
 section.
@@ -190,10 +204,10 @@ confirmed except J42; J67 and J77 were confirmed on 2026-12-20. The list is now:
 - **J68** — a late red on a closed goal's PR makes one `regression_of` row that also carries `late_red_of`; dedupe on both links.
 - **J69** — every job has a `job_id` and optional task link; reservations and claims keyed (job_id, attempt); released on host loss, not on the lease; `suspect` hosts get no placements.
 - **J71** — the event log is an append-only table; the board, queue and decision views are projections.
-- **J72** — goals get their own id prefix, chosen at implementation.
+- **J72** — goals get their own id prefix, `GL-<n>` (F11-J1).
 - **J73** — a dependency cycle is refused; its members are ineligible and reported.
 - **J74** — the reserve also covers the user's interactive build sessions on the same account.
-- **J75** — `focus` user-only; TURN_BUDGET 50–100 and RESULT_RESUME_MAX_TOKENS 50k–200k in the driver's bounds table; the driver overrides reversible defaults, it does not answer open decisions.
+- **J75** — `focus` user-only; TURN_BUDGET 50–100 and RESULT_RESUME_MAX_TOKENS 50k–200k in the driver's bounds table; the driver's decision right was widened and confirmed 2026-12-22.
 - **J76** — the source declares goal or maintenance as a structured field; at import a milestone without a goal goes to the unassigned list.
 - **J78** — attested death causes come from structured signals (`usage`, `host-lost`, `runtime-dropped`, `network`, `core-restart`); no log scanning.
 - **J79** — fixers and `red`-mode investigators are `fix_of` rows on the original task's PR branch; rounds counted per PR across all its heads (J11); one non-terminal fixer row per PR head.
@@ -204,8 +218,8 @@ confirmed except J42; J67 and J77 were confirmed on 2026-12-20. The list is now:
 - **J84** — merge-queue fallback (direct API merge of an up-to-date head); the landing STOP disarms and re-arms.
 - **J85** — event store shape: one `events` table, same-transaction projections, upcasters, idempotency keys.
 - **J86** — the skeleton's CLI commands.
-- **J87** — event-driven reconcile plus a 15 s tick; minimal flow 4.
-- **J88** — core restart order (minimal flow 8).
+- **J87** — event-driven reconcile plus a 15 s tick; minimal flow 4 (the skeleton's; flow 4 replaces it in the MWE).
+- **J88** — core restart order (minimal flow 8; flow 8 extends it in the MWE).
 - **J89** — hung runs: RUN_IDLE_MIN 20 min, paused while a tool call is open (confirmed 2026-12-20), 3 h worker wall clock, cause `unknown`.
 - **J90** — the deliberate usage-limit hit procedure; the feed check only ever turns `unknown` into `usage`.
 - **J91** — TLS end to end on the daemon stream.
@@ -251,16 +265,15 @@ confirmed except J42; J67 and J77 were confirmed on 2026-12-20. The list is now:
 - **J131** — an input whose preceding tick does not settle is not recorded and its key stays free; the core stops, and the input is recorded after the rule is fixed.
 
 Withdrawn or superseded, not applied: **J21** (DEFAULT_AFTER_H 24 h — withdrawn,
-round 8: reversible decisions default straight away), **J27** (superseded,
+round 8: no waiting period before a default), **J27** (superseded,
 round 7b: the planner re-plans a failed goal), **J16** (superseded 2026-12-19:
 STALE_BLOCKED_H per reason, confirmed) and **J49** (superseded 2026-12-19: the
 SvelteKit static SPA, confirmed). **J44** is now confirmed (G31) and **J53**
 confirmed (round 12), so neither is listed above. **J67**, **J70** and **J77** were
-confirmed 2026-12-20. **J52** (the remaining MWE
-cuts: goals typed in, daemon on the core host first, a single fixer round) is a
-proposal and is **not** applied: it is confirmed with the user when the MWE is
-scoped. Its fixed-concurrency cut was overridden and its no-adoption cut
-replaced by confirmed decisions (gap closing batches 1 and 7).
+confirmed 2026-12-20. **J52** (the MWE cuts) is closed: its fixed-concurrency cut
+was overridden and its no-adoption cut replaced by confirmed decisions (gap closing
+batches 1 and 7), and the user's answers of 2026-12-22 settled the other three
+([04-strategy.md](04-strategy.md#steps), step 2).
 
 ## Open forks
 
@@ -724,7 +737,8 @@ context, the strategy, D-rt and D-f1:
   infrastructure causes do not; until G33's shape is known an unrecognised exit
   is checked against the usage feed first (J58 partly superseded).
 - **Review fixes** (consistency review, 2026-12-19). Knob writers are the user
-  and the driver within its bounds table; driver PRs land through the lander;
+  and the driver within its bounds table; driver PRs land through the lander
+  (superseded 2026-12-22 by F8-J10: straight into the merge queue);
   reservations released on host loss, not on the lease (J69); death causes from
   structured signals, never a log scan (J78); `claude -p` results as
   `structured_output`, OpenCode's through `submit_result`, normalised by the
@@ -925,3 +939,65 @@ to the gate set), J131 (an input behind a tick that does not settle), J132
 (the death of a `usage-limit` kill with no reset time) and J133 (what a branch
 name may be). J124 and J126 were reworded where J131 and J132 change them.
 Decision trail: `.audit/quality-gates.tsv`.
+
+### Flows 2, 4, 8 and 11, 2026-12-22
+
+The user answered the [question file](flows/questions-flows-02-04-08-11.md) and its
+follow-ups (`STATUS.md`, 2026-12-22). Four drafts were written from the answers, and
+then made to agree with each other and with the older docs. The drafts are
+unreviewed, so the code gate for the MWE is still closed. No code changed. What the
+code lacks is listed in
+[ARCHITECTURE.md](../ARCHITECTURE.md#what-the-mwe-flows-change).
+
+**Confirmed answers that changed an older rule:**
+
+- The grade of the recommended option decides whether a decision defaults
+  ([§1.8](05-glossary.md#18-reversibility)). This narrows round 8.
+- The driver is the factory's user and answers open decisions, `fundamental` ones
+  included. This widens J75.
+- Drafted flows 3, 7, 9 and 10 are no longer held for the user's review before they
+  are applied. This drops part of round 10. The user still signs off flows.
+- The core, the daemon and the usage probe run on the user's WSL machine for now. This
+  is a temporary override of principle 4, and that rule stays the target.
+- The three open MWE cuts of J52 are settled ([above](#judgment-register)).
+- The row-source ladder is gone (F4-Q7 A).
+
+**Conflicts between the drafts, and how each was settled** (all **judgment**):
+
+| conflict | settled as | where |
+|---|---|---|
+| goal ids: G- or GL- | `GL-<n>` | F11-J1 |
+| when a goal goes to redesign | flow 11's two cases: a planner result that made no row, or 2 re-plans that did not close the goal | F11-J16, F2 §3 |
+| an entry about an ingest item has no goal to put rows on | such an entry has no `rows[]`, and its ruling is `work-only` | F2-J3, F11-J13 |
+| judgment records and judge modes defined twice | flow 2 §1.4 is the one definition, with the kinds `duplicate`, `ingest`, `exit-check` and `investigation` added | F2-J6, F2-J7 |
+| a surgery has no file, symbol or category for the duplicate key | each surgery makes its own bug task, unless the driver names an open surgery bug with `--same-as` | F8-J9 |
+| driver PRs: merge queue, lander or refused by P4 | straight into the merge queue with the same required checks, and outside the lander. This replaces a review fix of 2026-12-19 | F8-J10, flow 6 §4 |
+| "dry" with candidates that are held by a gate | not dry | F4-J2 |
+| "milestone reached" | the states `active`, `releasing` and `done` | F4-J3, F11-J20 |
+| a ruling could create rows on a goal that just closed | a goal does not enter `closing` while a decision about it waits; a late row goes to the maintenance lane | F11-J15, F2-J11 |
+| outranking stored at creation or computed | computed when the queue is sorted. This changes a detail of J35 | F4-J5 |
+
+**Open questions for the user, most important first.** Each has a default in force.
+The flows' own lists hold the smaller ones.
+
+1. **May small generated rows outrank goal work?** Default: yes, which is the
+   confirmed rule. Flow 11 recommends no, because the daily quality review has no
+   limit on open rows and could keep goal work waiting
+   ([flow 4, question 1](flows/flow-04-scheduling.md#open-questions)).
+2. **Who answers `fundamental` decisions after the handover?** Default: the driver,
+   and answering does not break the 7-day run
+   ([flow 2, question 2](flows/flow-02-decisions.md#14-open-questions)).
+3. **Where does Postgres run while the core is on this machine, and where does a
+   second dump copy go?** Default: on this machine, with a nightly dump to the Windows
+   drive. The confirmed place is the user's server (G16), and the dump does not
+   survive the loss of the PC's disk
+   ([flow 8, question 1](flows/flow-08-recovery.md#open-questions)).
+4. **How does the user's answer to an irreversible decision reach the core?** Default:
+   the user runs the command that the driver prepared, with the user's token
+   ([flow 2, question 1](flows/flow-02-decisions.md#14-open-questions)).
+5. **What is in factory-core's release run?** Default: every gate of
+   `scripts/check.sh`, the full mutants sweep, the regression and replay tests, and
+   the release build. The workflow must exist before the first milestone can end
+   ([flow 11, question 5](flows/flow-11-generators-goals.md#open-questions)).
+6. **May the driver set a STOP?** Default: no, G36 stands
+   ([flow 4, question 2](flows/flow-04-scheduling.md#open-questions)).

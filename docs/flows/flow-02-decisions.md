@@ -1,0 +1,604 @@
+# Flow 2 — Decisions (draft)
+
+*Draft, 2026-12-22, for the cut-down MWE
+([04-strategy.md, Steps](../04-strategy.md#steps), step 2). Sources:
+`STATUS.md`, the entry "Answers to the flow 2, 4, 8 and 11 questions"
+(2026-12-22), and the [question list](questions-flows-02-04-08-11.md) it
+answers; glossary [§1.7](../05-glossary.md#17-decisionhold),
+[§1.8](../05-glossary.md#18-reversibility),
+[§1.12](../05-glossary.md#112-carried_by); [flow 1](flow-01-task-lifecycle.md)
+and [flow 5](flow-05-jobs-and-runtimes.md). Where a 2026-12-22 answer differs
+from an older doc, this flow follows the answer. Not yet reviewed by the user.*
+
+**Labels** are those of [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
+`confirmed`, `judgment`. New judgments are numbered F2-J*n* and listed in
+[§13](#13-judgments-introduced-by-this-flow). **Scope tags:** the skeleton has no
+decisions, so everything here is **[MWE]** unless it is marked **[v1]**.
+
+**Who "you" is** (confirmed 2026-12-22, two loops). The driver is the factory's
+user. It works the decision list, `fundamental` decisions included. The user
+steers the driver and does not see this list. Only irreversible decisions go
+from the driver to the user.
+
+"Decision" here means a question with options. The event log's *decision events*
+(flow 5 §9) are a different thing: the type column of
+[§10](#10-event-catalogue) uses that sense.
+
+## 0. The flow in one paragraph
+
+A job that meets a question it cannot answer puts the question in its typed
+result. The core raises a decision, and a `decision-drafter` job writes the
+options, a recommendation, the reversibility grades and an undo plan. The core
+posts that entry. If the recommended option is `easy` to undo, it applies at
+once. If it is `moderate`, a separate judging pass must agree first. If it is
+`fundamental`, the decision stays open for the driver. An irreversible decision
+always waits for the user. A default or an answer creates queued rows in the
+same transaction, and rows that waited on the decision become eligible.
+Everything else keeps running meanwhile. The driver can answer, redirect,
+override or flag at any time, through recorded commands.
+
+## 1. Objects
+
+### 1.1 Decision
+
+| field | meaning | label |
+|---|---|---|
+| `decision_id` | `D-<n>`, the next free number in the state, allocated when the question is raised | judgment (F2-J1) |
+| `state` | [§2](#2-states-and-transitions) | confirmed (J17), plus `raised` (F2-J1) |
+| `source` | who raised it ([§3](#3-raising-a-question)) | judgment (F2-J2) |
+| `subject` | the task (`T-n`), goal (`GL-n`) or ingest item (`I-n.k`) it is about, if any. A redesign decision always has one | J67, J43; the ingest item F2-J2 |
+| `question`, `context` | the raiser's text. Display and prompt input only; no rule reads it (Q2) | confirmed (F2-Q1 B) |
+| `drafts[]` | the entries the drafter wrote, numbered by `draft_no`. The newest is current | judgment (F2-J3) |
+| `held_until` | the one trigger task, only in `held` | confirmed (J17, F2-Q7 A) |
+| `marked_fundamental` | set by the driver, never cleared | confirmed 2026-12-22; field judgment (F2-J8) |
+| `ruling` | the option that applies: `{option_id, draft_no, source: default or answer, carried_by, suspended}` | judgment (F2-J1) |
+
+**One rule says whether a need is met** (**judgment**, F2-J1). A decision is *in
+force* when it has a ruling that is not suspended. A row's `needs` entry is met
+when that decision is in force. A `defaulted` decision and one `answered` with an
+option are always in force, so this agrees with
+[§1.2](../05-glossary.md#12-launch_queue). The rule is needed because a steered
+default stays in force while the decision is `held` (F2-Q3 A), and the state word
+alone would stop the work. A need on a superseded decision follows the decision
+that replaced it.
+
+### 1.2 Entry
+
+The entry is the drafter's typed payload ([§4](#4-drafting)). Each option states:
+
+- `effort_days` and a reversibility grade, `easy`, `moderate` or `fundamental`,
+  with a reason (verified and confirmed, [§1.8](../05-glossary.md#18-reversibility));
+- `irreversible_class`, set when the option does something on the irreversible
+  list;
+- `rows[]`, the tasks that carry the option out.
+
+**Two different questions, two different fields.** The grade says how much work
+it is to undo an option. The class says that it cannot be undone.
+
+**Irreversible** (list confirmed, §1.8; the rule **judgment**, F2-J4). The classes
+are `outward`, `paid`, `user-data`, `security-model` and `credentials`. A
+decision is irreversible if **any** of its options has a class. This also stops
+defaults such as "do not spend the money", which costs some waiting. In return,
+a wrong recommendation cannot skip the user. Upstream filings are not decisions; they
+have their own tab [v1].
+
+### 1.3 Undo plan
+
+A reversible entry is refused without one (confirmed, J15). It covers the
+recommended option: `{files[], config[], knobs[], prs[], rows[]}`, where `rows[]`
+are the tasks that would undo it. PRs that do not exist yet cannot be listed at
+drafting time, so the core adds them when a revert happens
+([§7](#7-replacing-a-ruling)).
+
+### 1.4 Judgment record
+
+The factory makes the judgments, and the driver evaluates them and flags wrong
+ones (confirmed 2026-12-22). So each one is stored with its verdict and reason,
+in one shape for all flows (**judgment**, F2-J7):
+
+`{judgment_id: V-<n>, kind, job_id, subject, verdict, reason, evidence[], flag?}`
+
+| `kind` | verdicts | owner |
+|---|---|---|
+| `decision-draft` | the grade of the recommended option, or `irreversible` | this flow |
+| `decision-default` | `agree`, `disagree`, `unsure`, `failed` | this flow |
+| `duplicate` | `duplicate`, `distinct`, `unsure`, `failed` | [flow 11 §4](flow-11-generators-goals.md#4-duplicates) |
+| `ingest` | the item's verdict | [flow 11 §5.2](flow-11-generators-goals.md#52-items) |
+| `exit-check` | `pass`, `fail` | [flow 11 §7](flow-11-generators-goals.md#7-exit-check), agent checks only |
+| `investigation` | the investigator's verdict | [flow 5 §5.3](flow-05-jobs-and-runtimes.md#53-investigator-payload-mwe) |
+
+This table is the only list of kinds. A flow that adds a judgment adds a row
+here. `failed` means that the job reached its relaunch cap without a verdict.
+
+**The `judge` job kind** has these modes, and this table is their only
+definition (**judgment**, F2-J6):
+
+| mode | tier | asks | payload |
+|---|---|---|---|
+| `decision-default` [MWE] | `complex` | may this `moderate` recommendation apply? | [§5](#the-judging-pass) |
+| `duplicate` [MWE] | `standard` | is this proposal already on the board? | [flow 11 §4](flow-11-generators-goals.md#4-duplicates) |
+| `comparison` [v1] | one above the higher runner | which of two candidate results wins? | [flow 5 §5.5](flow-05-jobs-and-runtimes.md#55-judge-payloads-mwe) |
+
+Every mode is a fresh job that did not write what it judges, has no task link,
+and reads the repo without writing. The first two store their verdicts as
+judgment records under the mode's name.
+
+## 2. States and transitions
+
+| state | meaning |
+|---|---|
+| `raised` | the question exists and its first entry is being drafted |
+| `open` | posted, and it can be answered now |
+| `held` | posted, and it waits for exactly one trigger task |
+| `defaulted` | the recommendation applies; a revisit list, never a block |
+| `answered` | closed. By an answer, or with no option (superseded or withdrawn) |
+
+`raised` is new (**judgment**, F2-J1). A redesign row needs a decision id in its
+`needs` at once (J67), before any entry exists. The four confirmed states
+describe posted decisions and keep their meaning. There is no `parked`
+(confirmed, J17). The diagram shows the main paths, and the table has all of
+them.
+
+```mermaid
+stateDiagram-v2
+    [*] --> raised
+    raised --> open: entry posted
+    raised --> held: entry posted with a trigger
+    open --> defaulted: easy, or moderate and agreed
+    open --> answered: answer
+    open --> held: steer or defer
+    held --> open: trigger done or dropped
+    held --> answered: answer
+    defaulted --> held: steer
+    defaulted --> open: marked fundamental
+    defaulted --> answered: keep or override
+    answered --> [*]
+```
+
+| from → to | trigger | guard and action | label |
+|---|---|---|---|
+| (new) → `raised` | a source of [§3](#3-raising-a-question) | the core allocates the id and creates a drafter job | confirmed (F2-Q1 B) |
+| `raised` → `open` | the drafter's entry is accepted | `decision.posted`. The default gate ([§5](#5-the-default-gate)) runs in the same pass | confirmed (§1.7) |
+| `raised` → `held` | the same, and the question named a `held_until` task that is not finished | posted and held in one transaction | confirmed (README, flow 2 row) |
+| `open` → `defaulted` | the default gate passes | the recommended option becomes the ruling; [§6](#6-carrying-a-ruling-out) | confirmed 2026-12-22 |
+| `open`, `held` → `answered` | the driver or the user answers | [§8](#8-what-the-driver-can-do) | confirmed 2026-12-22; from `held` judgment (F2-J9) |
+| `open` → `held` | the driver defers it, naming the trigger task | the trigger is not finished and does not wait on this decision | confirmed (J17); the cycle rule judgment (F2-J9) |
+| `open` → `held` | a steer, "could we do X instead?" | the core creates the research row and the hold in one transaction | confirmed (§1.7) |
+| `defaulted` → `held` | a steer | the same. The default stays in force | confirmed (F2-Q3 A) |
+| `defaulted` → `open` | the driver marks it fundamental | the ruling is suspended ([§8](#8-what-the-driver-can-do)) | judgment (F2-J8) |
+| `defaulted` → `answered` | the driver keeps the default or picks another option | keep: nothing changes but the state. Another option: [§7](#7-replacing-a-ruling) | confirmed (§1.8, J75); the state change judgment (F2-J8) |
+| `held` → `open` | the trigger is `done` | a new draft is made from the trigger's brief ([§4](#4-drafting)) | confirmed (§1.7) |
+| `held` → `open` | the trigger is `dropped` | no new draft. The gate runs on the current entry | confirmed (J20) |
+| `raised` → `answered` | the drafter found the same question under another id | closed as superseded; needs follow the other decision | judgment (F2-J10) |
+| `raised`, `open`, `held` → `answered` | withdrawn, or its subject ended: the redesigned row was dropped, or the goal was withdrawn | closed with no option | judgment (F2-J10) |
+
+**A `held` decision never defaults** (confirmed, F2-Q2 A). After a trigger that
+finished, the default also waits for the new draft (**judgment**, F2-J9): the old
+recommendation is the one the hold was meant to improve. So the decision is
+`open` on the trigger's tick, as §1.7 says, and the gate runs when the new
+entry is posted.
+
+**A trigger that closed with `finished_by`** has not finished its work. The hold
+moves to the follow-up row, unless that row waits on this decision. In that case
+the decision opens (**judgment**, F2-J9).
+
+## 3. Raising a question
+
+Every decision starts as a question in a typed result, or from a core rule.
+Nobody writes an entry directly (confirmed, F2-Q1 B).
+
+| source | when | subject |
+|---|---|---|
+| `result` | any job's result carries a question. This includes the research rows of the ingest ([flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path)) | the job's task, its goal, or the ingest item it researched |
+| `redesign` | the investigator returns `needs-redesign`; 2 investigator cycles pass with no merge; a relaunch cap is task-caused (J67, G14) | the blocked task |
+| `goal-redesign` | the two cases of [flow 11 §6.2](flow-11-generators-goals.md#62-the-goal-rule-a-goal-is-never-idle), item 3: the planner's last result made no row for the goal (J43), or GOAL_REPLAN_MAX (2) re-plans did not close it (F11-J16) | the goal |
+| `steward` [v1] | a free-text steer becomes a question (flow 7) | per flow 7 |
+
+**The result field** (**judgment**, F2-J2). The shared envelope of
+[flow 5 §5.1](flow-05-jobs-and-runtimes.md#51-shared-envelope) gains `questions[]`,
+at most `MAX_QUESTIONS` = 5:
+
+```json
+{"key": "q1", "question": "...", "context": "...",
+ "options_seen": ["..."], "held_until": "T-12"}
+```
+
+`options_seen` and `held_until` are optional. `key` is local to the result. The
+result may use it wherever a decision id is allowed:
+
+- `needs_decision`, for a job that cannot finish without the answer. Q1's shape
+  applies: a follow-up row with `needs` on the decision, and the original closes
+  `done` with `finished_by`.
+- `follow_ups[].needs`, a new optional field, for the piece of the work that
+  waits while the rest finishes.
+
+The core replaces each key with the new id when it applies the result. An
+unknown key, or an unknown or withdrawn decision id, refuses the result.
+
+**A redesign question** takes its text from the investigator's
+`redesign_question`. For the 2-cycle backstop and the relaunch cap, the core
+writes a fixed sentence and points the drafter to the briefs and deaths.
+
+## 4. Drafting
+
+One `decision-drafter` job per draft writes the entry and the detail doc
+(confirmed, F2-Q1 B, J66). The rest of this section is **judgment** (F2-J3).
+
+- **Job.** Tier `complex` ([§1.10](../05-glossary.md#110-model_tier)). It has no
+  task link and read-only repo access. Flow 4 places it. Its priority is P1 if an
+  unfinished row needs the decision, otherwise P2.
+- **Input.** The question and context, the raising job's brief, and the ids and
+  questions of all other decisions. A new draft also gets the previous entry and
+  the brief of the trigger row.
+- **Output.** `entry` or `duplicate_of`:
+
+```json
+{
+  "entry": {
+    "question": "...",
+    "options": [{
+      "id": "A", "title": "...", "summary": "...",
+      "effort_days": 0.5,
+      "reversibility": "easy | moderate | fundamental", "why": "...",
+      "irreversible_class": null,
+      "rows": [{"key": "r1", "name": "...", "text": "...", "footprint": {},
+                "required_tags": [], "deps": [], "goal": "GL-3 | maintenance"}]
+    }],
+    "recommended": "A", "recommendation_why": "...",
+    "undo_plan": {"files": [], "config": [], "knobs": [], "prs": [], "rows": []},
+    "priority": "P1 | P2 | P3",
+    "detail_md": "..."
+  }
+}
+```
+
+The core refuses an entry with fewer than two options, an unknown `recommended`
+id, an option without effort, grade or reason, or a reversible entry without an
+undo plan. For the sources `redesign` and `goal-redesign` it also refuses an option
+with no rows. The original task closes `finished_by` one of them, and a goal
+without new tasks would raise the same decision again. A driver who wants to
+abandon the work drops the row or withdraws the goal. A refused entry is a death
+`invalid-result`, as in flow 5.
+
+**An entry about an ingest item has no `rows[]`** in any option, and the core
+refuses one that has them (**judgment**, F2-J3). The goal that would hold the rows
+does not exist yet. The ruling is carried as `work-only`, and
+[flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path) reads the item
+again with the answer.
+
+**A new draft keeps option ids.** An option that is still the same keeps its id,
+and the option in force must stay in the list. The core compares ids to see
+whether the recommendation changed.
+
+**Detail docs live in the core store**, like briefs, since the drafter writes no
+branch. If an answer needs a change to a doc in the repo, a carried worker task
+makes it (confirmed, J66).
+
+**A failed drafter.** Its deaths follow flow 5. At the cap the job fails, the
+decision keeps its state and cannot default, and a `decision-draft-failed` alert
+names it. The driver orders a new draft with `core decision redraft`.
+
+## 5. The default gate
+
+The core computes the gate on every pass, for each `open` decision whose newest
+draft is in and which the driver has not marked. The first matching row decides
+(confirmed 2026-12-22, from "a straight pass for easy and a judgement pass on
+moderate"):
+
+| current entry | result |
+|---|---|
+| irreversible | stays `open`, for the user |
+| recommended option graded `fundamental` | stays `open`, for the driver |
+| recommended option graded `moderate` | one judging pass. `agree` → `defaulted`. Anything else → stays `open`, for the driver |
+| recommended option graded `easy` | `defaulted` at once |
+
+- **There are no special cases** (confirmed 2026-12-22). Redesign decisions, second
+  redesigns and design decisions for flows are rated and judged like any other.
+  There is no lineage limit and no `review_required` field.
+- **The gate reads the grade of the recommended option**, since that is the one
+  that would apply (**judgment**, F2-J5). Nobody checks an `easy` grade before it
+  applies. The checks on it come later: the driver's mark, its flags and the
+  decay guard.
+- If a steered default is still in force and the new entry stays `open`, the old
+  default stays in force until the answer (**judgment**, F2-J5).
+- A decision that stays `open` blocks only the rows that need it. The scheduler
+  routes around them (principle 5).
+
+### The judging pass
+
+A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6).
+
+- **It is never the drafter** (from "a separate judging pass"). It is a new job
+  with a fresh session. It sees the entry, the question and the raiser's brief,
+  and it can read the repo. It does not see the drafter's brief.
+- **Tier `complex` and the same priority rule** as the drafter. If the driver often flags its
+  verdicts, the retro has the numbers to move it to `frontier`.
+- **It answers two questions:** is the recommendation sound, and is it really no
+  harder to undo than `moderate`?
+
+```json
+{"verdict": "agree | disagree | unsure",
+ "rated": "easy | moderate | fundamental | irreversible",
+ "reason": "...", "evidence": ["file, test, commit or decision id"]}
+```
+
+- The core refuses `agree` together with a `rated` of `fundamental` or
+  `irreversible`, and a verdict without a reason.
+- **One verdict per draft.** The core never asks again for the same draft, so it
+  cannot repeat the question until a judge agrees. An infrastructure death
+  relaunches the job as usual. If the job fails at its relaunch cap, the core
+  records the verdict `failed`.
+- `disagree`, `unsure` and `failed` leave the decision open. The driver sees the
+  verdict and its reason beside the entry.
+- If the driver answers first, the core cancels the judge (kill reason
+  `superseded`) and applies no verdict.
+
+## 6. Carrying a ruling out
+
+A default and an answer have the same effect, in one transaction:
+
+1. The option becomes the ruling.
+2. The core creates the option's `rows[]` as `queued` tasks, never launched
+   directly (confirmed, §1.5).
+3. The core logs `decision.carried` with `carried_by`. A ruling without it is
+   refused (confirmed, J13).
+4. Rows that need the decision become eligible in the same pass.
+
+`carried_by` is one of `tasks [T-…]`, `doc <path>`, `superseded by D-m`,
+`work-only` or `withdrawn`. The first four are §1.12's. `work-only` means that the
+option creates no rows, and the rows already waiting or the ingest item carry it.
+`withdrawn` is new
+(**judgment**, F2-J10). A decision closed with no option gets `superseded by D-m`
+or `withdrawn` from its closing event, with no `decision.carried`.
+
+**What a carried row gets** (**judgment**, F2-J11, except as labelled):
+
+- `needs` on the decision. The need is met at once. It makes the built-on count of
+  the decay guard see the row (J41), and makes the row wait again if the ruling is
+  suspended.
+- The priority of what it unblocks (confirmed, §1.5): the highest priority among
+  the waiting rows, else the raising task's, else P2.
+- The goal, or `maintenance`, that the entry names. If that goal is no longer
+  `open` when the ruling applies, the row goes to the maintenance lane, because
+  J32 refuses a row on a closed goal. Rows of a redesign take the original's
+  priority, goal and milestone (confirmed, J10).
+- The chosen option and the answer's note in its prompt.
+
+**Redesign** (confirmed, J67). The original row is `blocked` with reason
+`redesign` and `needs` on the decision, from `raised` on. The ruling creates the
+follow-ups, and the original closes `done` with `finished_by` the first of them.
+The stale-blocked alert stays off while the decision is `raised`, `open` or `held`.
+
+**The uncarried-answer alert has nothing to catch here.** ANSWER_STALE_MIN (J7)
+covered answers that nobody carried. Steps 1 to 3 are one transaction, so that
+state cannot occur.
+
+## 7. Replacing a ruling
+
+A ruling is replaced when the driver or the user overrides a default, or when a
+new draft leads to a different default (F2-Q3 A). If the option is the same,
+nothing is created and work goes on. Otherwise, in one transaction (**judgment**,
+F2-J12, except as labelled):
+
+1. **Rows of the old ruling that are not running and not finished** are dropped
+   with reason `ruling-replaced`. Without this step they would launch and build
+   the old option.
+2. **Rows that are running** carry to the end, as started work always does.
+3. **The core creates the revert rows** of the old ruling's undo plan as queued tasks
+   (confirmed, J15). It does so only if a row that needs the decision was ever
+   launched. Otherwise there is nothing to undo. Each revert row has `deps` on the
+   rows of step 2, and its prompt lists every task built on the old ruling with
+   its PRs, computed from the graph.
+4. **The new option is carried out** as in [§6](#6-carrying-a-ruling-out). Its
+   rows have `deps` on the revert rows.
+
+Waiting rows that the old ruling did not create stay queued and now follow the new
+one. A decision about an ingest item has no rows to replace. Its goal is withdrawn
+and the item is read again
+([flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path)).
+
+**The decay guard** (confirmed, round 8b, G27, J41). For each `defaulted`
+decision the core counts the `done` rows whose `needs` names it, plus their
+`done` dependents through `deps`, each once. At `decay_flag_n` (5) it moves to the
+top of the list as "getting expensive to undo". Nothing pauses. Keeping or
+overriding the default clears the flag. The count is computed, so it has no
+event.
+
+## 8. What the driver can do
+
+The driver acts as a user would, first (confirmed 2026-12-22). Each action is a
+core CLI command or a button on the decision page, and one recorded event with
+`actor=driver`.
+
+| action | command | allowed in | effect |
+|---|---|---|---|
+| approve or choose | `core decision answer D-n --option B --draft 2 [--note …]` | `open`, `held`, `defaulted` | `answered`. In `defaulted`, the same option keeps it and another overrides it |
+| have it modified | `core decision steer D-n "could we do X instead?"` | `open`, `defaulted` | a research row, and `held` on it |
+| defer | `core decision defer D-n --until T-m` | `open` | `held` on T-m |
+| mark fundamental | `core decision mark-fundamental D-n --reason …` | all but `answered` | it can no longer default |
+| withdraw | `core decision withdraw D-n --reason …` | `raised`, `open`, `held` | closed; refused while an unfinished row needs it |
+| draft again | `core decision redraft D-n` | `raised`, `open` | a new drafter job |
+| flag a judgment | `core judgment flag V-n --reason …` | any judgment | recorded for the retro; changes no state |
+
+- **An answer names the draft it was read from.** If a newer one was posted
+  meanwhile, the core refuses the answer (**judgment**, F2-J9). The `--note` goes
+  into the carried rows' prompts and no rule reads it. If the note would change what
+  gets built, use a steer. Answering a `held` decision does not stop its trigger
+  row. The driver drops that row if it is no longer useful.
+- **Irreversible decisions take only the user's answer** (confirmed 2026-12-22).
+  The core refuses an answer whose actor is `driver`. The token already decides the
+  actor (verified, `crates/fc-core/src/operator.rs`). The driver presents the
+  decision, and the user's token answers it (**judgment**, F2-J4). On one machine
+  this makes the record honest; it does not stop a driver that reads the user's
+  token.
+- **The mark** is for a decision that the factory graded too low (confirmed
+  2026-12-22). On a decision whose default is in force, it suspends the default
+  (**judgment**, F2-J8). Running rows finish, and queued ones wait for the answer.
+  The answer then continues or replaces the ruling by [§7](#7-replacing-a-ruling).
+- **A flag is not a correction.** To change the outcome, the driver also answers,
+  steers or marks. The daily retro reads flags, marks and overrides per judgment
+  kind and tier [v1]. Until flow 9 exists they are recorded and listed.
+- **The research row of a steer** is a `research` task (tier `frontier`, §1.10)
+  with the `{findings}` payload of
+  [flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path). It never needs
+  the decision it serves. It links the goal of the decision's subject while that
+  goal is `open`, and is in the maintenance lane otherwise. The new draft reads its
+  brief, which every finished row has.
+- **Surgery** comes only after these actions fail (confirmed 2026-12-22). It uses
+  recorded core commands, never a database edit, and files a factory bug.
+  [Flow 8 §7](flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck) owns
+  it: the commands `core surgery open` and `core surgery close`, and the events
+  `surgery.opened` and `surgery.closed` with driver class `unstick`. This flow adds
+  no surgical command. A decision has nothing to unstick that §8 cannot do.
+- **Event class.** These events carry a new driver class, `decide`
+  (**judgment**, F2-J13). They are ordinary use, so they are not `unstick` and do
+  not count against the handover.
+
+## 9. "Blocked on you": two views
+
+One list, two sort orders, and the first is the default (confirmed 2026-12-22,
+F2-Q6). It holds every `open` decision, plus the `defaulted` ones that the decay
+guard flagged. Both views put flagged defaults first, by built-on count.
+
+| view | then sorted by | good for |
+|---|---|---|
+| **Most blocking** (default) | the number of unfinished rows that wait on the decision, with their dependents through `deps`, highest first; then the oldest; then the id | unblocking the most work now. The core computes it, so it is never out of date |
+| **By priority** | the drafter's `priority`; then the oldest; then the id | judging importance. P1 unblocks work, P2 is MWE work, P3 blocks nothing |
+
+- The count covers `queued`, `paused` and `blocked` rows (**judgment**, F2-J14).
+  F2-Q6 A says "queued rows", but a redesign decision holds a `blocked` row and
+  would otherwise count as zero.
+- **One at a time** (confirmed). `core decision next [--sort blocking|priority]`
+  prints the top decision in full, and the page shows one decision per screen.
+  There is no command that answers several.
+- Each decision shows who can answer it, `driver` or `user`. The driver takes the
+  `user` ones to the user. No push service exists yet, so the user hears of them
+  only from the driver.
+- The chosen sort is a request parameter, not stored state.
+
+## 10. Event catalogue
+
+Inputs and decision events as in
+[flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue) (names **judgment**,
+F2-J1). `job.created`, `task.created` and `task.state_changed` are the existing
+events, appended in the same transaction.
+
+| event | type | producer | fields |
+|---|---|---|---|
+| `decision.raised` | decision | core | `decision_id`, `source`, `subject?`, `question`, `context`, `options_seen[]`, `raised_by {job_id, attempt}?`, `held_until?` |
+| `decision.redraft_requested` | input | driver / user | `decision_id` |
+| `decision.posted` | decision | core | `decision_id`, `draft_no`, `job_id`, `entry` |
+| `decision.defaulted` | decision | core | `decision_id`, `draft_no`, `option_id`, `judgment_id?` (the pass that agreed) |
+| `decision.answered` | input | driver / user | `decision_id`, `draft_no`, `option_id`, `note?` |
+| `decision.carried` | decision | core | `decision_id`, `option_id`, `carried_by`, `revert_tasks[]`, `dropped_tasks[]` |
+| `decision.steered` | input | driver / user | `decision_id`, `proposal` |
+| `decision.deferred` | input | driver / user | `decision_id`, `until` |
+| `decision.held` | decision | core | `decision_id`, `until`, `cause`: `posted`, `steered`, `deferred` or `trigger-moved` |
+| `decision.released` | decision | core | `decision_id`, `trigger`, `outcome`: `done`, `dropped` or `cycle` |
+| `decision.marked_fundamental` | input | driver / user | `decision_id`, `reason` |
+| `decision.withdrawn` | input | driver / user | `decision_id`, `reason` |
+| `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped` or `goal-withdrawn`, `by?` |
+| `judgment.recorded` | decision | core | the record of [§1.4](#14-judgment-record) |
+| `judgment.flagged` | input | driver / user | `judgment_id`, `reason` |
+| `alert.raised` / `alert.cleared` | decision | core | new kind `decision-draft-failed`; cleared by the next `decision.posted` or by a close |
+
+New values of existing types:
+
+- job kinds `decision-drafter` and `judge`, with the modes of
+  [§1.4](#14-judgment-record);
+- task sources `decision {decision_id, option_id}`, `revert {decision_id}` and
+  `steer {decision_id}`;
+- drop reason `ruling-replaced {decision_id}`, the one drop that the core makes for
+  a decision.
+
+**Crashes and repeats.** Each input and what it causes commit together, so a
+`kill -9` leaves either all of a ruling or none of it. A repeated command returns
+its first event (J85). A second answer to an `answered` decision is refused.
+
+## 11. Refusals
+
+1. **Defaulting an irreversible or `fundamental` decision, a marked one, or a
+   `held` one** has no code path (confirmed).
+2. **Defaulting a `moderate` decision without an `agree` for its current draft** is
+   refused (confirmed). A second judging pass on one draft has no code path
+   (F2-J6).
+3. **A reversible entry without an undo plan, or an option without effort and
+   reversibility**, is refused (confirmed, J15, §1.8).
+4. **An answer by the driver to an irreversible decision** is refused (the rule
+   confirmed 2026-12-22; the token check F2-J4).
+5. **An answer to a draft that is no longer the newest**, or to an `answered`
+   decision, is refused (F2-J9). A changed mind is new input for the ingest flow.
+6. **A ruling without `carried_by`, or a carried row created as `running`**, is
+   refused (confirmed, J13; verified, trap `decision-rows`).
+7. **A hold without a trigger, with more than one, or on a finished task**, is
+   refused (confirmed, J17, F2-Q7 A). To hold a group, hold each decision on the
+   same task.
+8. **A hold on a task that waits on this decision**, through `needs`, `deps` or
+   another hold, is refused. Neither could ever finish (F2-J9; extends J73).
+9. **A steer on a `held` decision** is refused and names the trigger it waits for.
+10. **Withdrawing a decision that an unfinished row needs** is refused.
+11. **`duplicate_of` for a redesign decision, or naming a closed decision without a
+    ruling**, is refused. A redesign must create its own follow-ups (F2-J10).
+12. **Lowering a grade or clearing the mark** has no command. The driver answers
+    instead.
+13. **A rule that reads the question, the note or the detail doc** has no code path
+    (confirmed, Q2).
+
+## 12. UI view
+
+The MWE ships a minimal decision page (step 2, G37). The CLI shows the same data.
+Everything is rendered from state (confirmed); the layout is **judgment** (F2-J14).
+
+| where | the driver sees | it can do |
+|---|---|---|
+| Blocked on you | one decision at a time: question, options with effort and reversibility, recommendation and why, undo plan, detail doc, the judge's verdict and reason, the rows that wait, who can answer, and the view switch | every action of §8 |
+| In progress | `raised` decisions with their drafter job; `open` ones being judged or redrafted; `held` ones with their trigger | mark; withdraw; answer once posted |
+| Defaulted | the ruling, its rows, the built-on count against `decay_flag_n`, and the undo plan | keep, override, steer, mark |
+| Judgments | newest first, with filters on kind, verdict and flagged | flag |
+| Task row | each decision it needs, and that decision's state | open the decision |
+
+## 13. Judgments introduced by this flow
+
+- **F2-J1**: `D-<n>` ids at raising, the `raised` state, the `ruling` field, "in
+  force" as the one test for a need, and the event names.
+- **F2-J2**: `questions[]` in the shared envelope, with local keys and a cap of 5;
+  the source list; an ingest item as a subject.
+- **F2-J3**: the drafter job: one per draft, no task link, `complex`, P1 or P2;
+  the entry's schema, with no rows for an ingest item; stable option ids; detail
+  docs in the core store; failure raises an alert and the driver orders a redraft.
+- **F2-J4**: irreversible if any option is; five classes; only the user's token
+  answers.
+- **F2-J5**: the gate reads the recommended option's grade; an old default stays in
+  force until it is replaced.
+- **F2-J6**: the job kind `judge` and its modes; the judging pass: mode
+  `decision-default`, tier `complex`, one verdict per draft, its own rating of the
+  grade.
+- **F2-J7**: one judgment record for all flows, with one list of kinds; a flag
+  changes no state.
+- **F2-J8**: the mark suspends a default in force; keeping a default makes it
+  `answered`.
+- **F2-J9**: a release waits for the new draft before it can default; holds
+  follow `finished_by`; no circular holds; `held` can be answered; answers name
+  their draft.
+- **F2-J10**: closing without an option: duplicates, withdrawals, dropped
+  originals, withdrawn goals.
+- **F2-J11**: what a carried row gets, above all `needs` on its decision; the
+  maintenance lane when its goal is no longer `open`.
+- **F2-J12**: how a ruling is replaced: drop unstarted rows, let running ones
+  finish, revert only if something launched, then build the new option.
+- **F2-J13**: the driver event class `decide`.
+- **F2-J14**: `paused` and `blocked` rows count as waiting; the page layout.
+
+## 14. Open questions
+
+Neither blocks the MWE. Each has a default in force.
+
+1. **How does your answer to an irreversible decision reach the factory?** Default:
+   you run the `core decision answer` command that the driver prepares, with your
+   token. The alternative is that the driver records your answer from the chat and
+   quotes it. That saves you a step, but the log then shows the driver's word for
+   it.
+2. **Who answers `fundamental` decisions after the handover?** The driver then
+   comes back only for incidents (G35), so these decisions would wait and their
+   rows with them. Default: the driver keeps answering them after the handover, and
+   doing so does not break the 7-day unattended run.

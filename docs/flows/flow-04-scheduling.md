@@ -1,0 +1,435 @@
+# Flow 4 — Scheduling and fill (draft, minimal)
+
+*Draft, 2026-12-22, minimal scope for the cut-down MWE
+([04-strategy.md, Steps](../04-strategy.md#steps)). It replaces the skeleton's
+minimal flow 4 (J87). Sources: `STATUS.md` 2026-12-22 (the user's answers, F4-Q1
+to F4-Q7 all A, with a note on Q5), the
+[questions file](questions-flows-02-04-08-11.md#flow-4-scheduling-and-fill-minimal-for-the-mwe),
+the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
+[§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
+[flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
+and the experiment's `fill-to-cap.py` at `dd33402d6`. Not reviewed.*
+
+**Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
+`confirmed`, `judgment`. New judgments are numbered F4-J*n* and listed in
+[§11](#11-judgments-introduced-by-this-flow). **Scope tags:** **[S]** built in
+the walking skeleton, **[MWE]**, **[v1]**. An item without a tag is [MWE].
+
+**"The user" in this flow is the factory's user, which is the driver**
+(confirmed 2026-12-22, two loops), except where a rule says user-only.
+
+## 0. The flow in one paragraph
+
+On every recorded input, and every 15 s, the core computes the launch queue from
+its state. Waiting filters decide which rows and jobs are candidates. One total
+order sorts them. The core walks the order, and each candidate either passes
+every gate and launches, or is held by one named binding constraint. A held
+candidate does not block a smaller one behind it. The pass repeats until nothing
+more launches, then records why it stopped. If there are no candidates at all,
+the queue is dry and flow 11 consults the generators.
+
+## 1. Objects
+
+**Candidate**: something the core could launch now if the gates admit it
+(**judgment**, F4-J1). There are two kinds:
+
+- a `queued` task row that passes the waiting filters (§2);
+- a job with no attempt yet and no `queued` row behind it: planner, ingest,
+  exit check, decision drafter, judging pass, quality review, and an
+  investigator in `deaths` mode, whose task is `blocked`. The flow that wants
+  such a job appends `job.created`. The job then waits here for its first
+  attempt. Rowless jobs reserve and claim like task jobs (**judgment**, J69).
+
+**Binding**: the one constraint that holds a row or job, the first that fails
+in the order of §2 and then §4. The code has the type already, with three
+values (`Binding` in `crates/fc-domain/src/placement.rs`).
+
+| binding | set by | carries |
+|---|---|---|
+| `backoff` | §2 | the time it ends |
+| `deps`, `needs` | §2 | the unfinished tasks, the unsettled decisions |
+| `milestone` | §2 | the milestone not reached yet |
+| `stop` | §4 | the scope and the end |
+| `usage` | §4 | the pool, `stop` (with its reset time) or `stale` |
+| `judge` | §4 | the pool |
+| `pace` | §4, §5 | the pool, the window, used %, the line %, `hold` or `slow` |
+| `overlap` | §4 | the file and the task that holds it |
+| `area-cap` | §4 | the area and its running count |
+| `runtime` | §4 | the runtime and tags that no online host offers with a free slot |
+| `reservation` | §4 | the size and the tags |
+
+**Idle reason**: why a pass stopped filling (§6). The glossary uses
+`idle_reason` for this and also for a row's binding wait
+([§1.3](../05-glossary.md#13-host_tags)). This flow keeps the two names apart
+(**judgment**, F4-J15).
+
+## 2. Waiting filters
+
+A row or job that fails a filter is *waiting*. It is not a candidate.
+
+| filter | passes when | label |
+|---|---|---|
+| state | the row is `queued`, or the job is `active` with no live attempt | confirmed ([§1.2](../05-glossary.md#12-launch_queue)) |
+| backoff | now is at or past `next_attempt_at` | confirmed (G12) |
+| `deps` | every dep is `done` | confirmed ([§1.9](../05-glossary.md#19-deps)) |
+| `needs` | every needed decision is in force, which `answered` and `defaulted` always are | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1) |
+| milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
+
+**`needs` during a second look.** A steer on a defaulted decision moves it to
+`held` while the default stays in force (confirmed, F2-Q3 A). Such a decision
+still counts as settled here, or the steer would stop work that the answer says
+keeps moving. If the driver marks it `fundamental`, the default is suspended and
+the row waits again. This flow reads flow 2's rule and adds none (**judgment**,
+F4-J4).
+
+**Milestone.** The milestones for this work end with a gate on the release run,
+"so moving on is going to be impossible by design" (user, 2026-12-22). So a row
+of a later milestone waits until the sequence has proceeded to it. A milestone is
+*reached* in the states `active`, `releasing` and `done` of
+[flow 11 §8.1](flow-11-generators-goals.md#81-states), and not in `pending`.
+Maintenance rows never wait on a milestone.
+
+**Not in the MWE** (confirmed, F4-Q1 A): `focus`, `goal_wip` and the import's
+unassigned list are [v1].
+
+**Dry** means there are no candidates (**judgment**, F4-J2). The glossary puts
+STOP and usage inside the eligibility predicate. Read literally, a usage stop
+would empty the eligible set and make the generators add work that cannot launch
+either. Here STOP and usage are gates (§4), so a queue held by them is not dry.
+What may launch is the same under both readings.
+
+## 3. The total order
+
+The full order applies (confirmed, F4-Q2 A). It is one sort key, compared left
+to right:
+
+`(band, milestone position, priority, goal not started, created_seq, id)`
+
+| band | who | label |
+|---|---|---|
+| 0 | priority P0 | confirmed (round 8b) |
+| 1 | the outranking set: no goal, and a failing signal, a `high` or `critical` security finding, or small work | confirmed (rounds 8b and 9, J77) |
+| 2 | goal work, and the rest of the maintenance lane | confirmed (J36, J40) |
+| 3 | filler: rows whose origin is a generator other than the planner, unless they are in band 0 or 1 or were raised | confirmed (J4, J19) |
+
+- **Milestone position** is the goal's place in the sequence. In band 2 a
+  maintenance row takes the active milestone's position (confirmed, J36). In
+  band 3 a maintenance row sorts first (confirmed, J33). Bands 0 and 1 ignore
+  this key.
+- **Goal not started** is true when no task of the row's goal was ever launched,
+  so work on a goal that is under way sorts first. It is false for a row with no
+  goal (confirmed, J38).
+- **Which sources are what** (settled with
+  [flow 11 §11](flow-11-generators-goals.md#11-event-catalogue)). Only the source
+  `generator` is filler. The sources `planner`, `ingest`, `fault`, `surgery`,
+  `decision`, `revert` and `steer` are not. A `release-red` row is a failing
+  signal, so it is in band 1.
+- **`created_seq`** is the sequence number of the event that created the row or
+  job, so a relaunched row keeps its age (**judgment**, F4-J5).
+- **Overlap and the area cap** are key 6 of §1.2. They are gates (§4), not sort
+  keys, because they compare a row with running work.
+- **The tie-break "product and alert work first"** (§1.2, key 4) is not applied.
+  No structured field says which row is product work, and the core does not read
+  text to find out (**judgment**, F4-J5).
+
+**Outranking.** The core computes membership when it sorts, from the row's
+source, area, severity and class. It stores no separate mark, so a changed class
+median takes effect at once (**judgment**, F4-J5). *Small* means a one-area row
+whose class has at least 5 runs with a median under `small_task_min`, 30 min
+(confirmed). A run counts when its result was applied, and the class keeps its
+last 20. A run that died early says nothing about size (**judgment**, F4-J5).
+
+**Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode
+takes its task's sort position. A quality review job sorts in band 3. Every
+other one sorts in band 2 at the active milestone's position, with the priority
+that its own flow sets: a decision drafter is P1 or P2 (F2-J3). Without one it is
+P1, because goal work or a decision waits on its result.
+
+**Raising a row.** `core task set-priority <task> <P0–P3>` records
+`task.priority_changed`. A filler row whose priority is now higher than at its
+creation leaves band 3 (confirmed, J4; the command **judgment**, F4-J6).
+
+**The experiment's row-source ladder is gone** (confirmed, F4-Q7 A). Rows are
+created when their events arrive, and this order alone decides launches.
+
+## 4. The gates
+
+The core checks each candidate in queue order. The first gate that refuses is
+the binding.
+
+| # | gate | refuses when | P0 fixer | label |
+|---|---|---|---|---|
+| 1 | STOP | a hard STOP is on, or a scoped STOP names one of the row's required tags, its area or its task class | exempt | confirmed (round 3, F4-Q1 A) |
+| 2 | usage | the pool is in `stop` or `stale` | **not exempt** | confirmed (Q5; the hard fail of 2026-12-20) |
+| 3 | judge | the pool is in `judge` and the job's tier is `frontier` | no fixer is `frontier` | verified effect; scope **judgment** (F4-J12) |
+| 4 | pace | the candidate is not P0 and the pool is over its line (§5) | exempt | confirmed (F4-Q5 A); the line **judgment** (F4-J9) |
+| 5 | overlap | a holder has the same file | exempt | verified (`44b8ac66f`), confirmed (F4-Q6 A) |
+| 6 | area cap | FILL_AREA_CAP (2) rows of the area are running | exempt | verified (T-3628), confirmed (F4-Q6 A) |
+| 7 | host | no host qualifies (`runtime`), or none has room (`reservation`) | **not exempt** | confirmed (J56); rule in [flow 5 §2.1](flow-05-jobs-and-runtimes.md#21-placement) |
+
+**P0 fixer** means a row with `fix_of`, which includes a `red`-mode investigator
+(**judgment**, F4-J7). Any other P0 row sorts first and may use the reserve, but
+STOP, overlap and the area cap apply to it. So nobody can pass a STOP by marking
+a task P0.
+
+**STOP** (**judgment** for the mechanics, F4-J8). A STOP on a host tag also
+takes every host with that tag out of placement, even for a row that does not
+require the tag, because its purpose is to free that host. A STOP blocks new
+attempts only. Running attempts, merges and closes continue, and new rows are
+still accepted (confirmed). The driver's `unstick` stays outside the queue, and
+a hard STOP still holds it (**judgment**, J98).
+
+**Usage with several runtimes.** Gates 2 to 4 are read per (runtime, model)
+choice of the job's tier. They bind only if no choice passes them. The MWE has
+one pool.
+
+**Overlap** (**judgment** for the details, F4-J13):
+
+- A holder is a `running` row or a row with an open PR. It holds the literal
+  file paths of its footprint and the files its open PR changes.
+- A glob such as `src/**` holds nothing and is held by nothing. Matching globs
+  would bring back the coarse groups that the user rejected on 2026-12-01, when
+  one big row held 85 rows behind 3 launches (verified). A glob row is covered
+  once its PR shows its real files.
+- A row that has an open PR of its own is never held by overlap. Two such rows
+  could otherwise wait on each other for ever.
+- Jobs that write no branch neither hold nor are held (verified: read-only rows
+  are exempt).
+
+**Area cap** (**judgment** for the count, F4-J14). The count takes every
+`running` row of the area, including one that waits on its PR, because the cap
+was made for concurrent landings (T-3628). A fixer row is not counted: the row
+it fixes already is.
+
+**Not in the MWE:** PR back-pressure, 25 open PRs or 5 conflicts, is [v1]
+(confirmed, F4-Q6 A). Merge-queue depth is never a gate, a red integration
+branch holds no other work, and there is no count cap or batch cap (verified,
+[flow 1 §8](flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic)).
+
+**Relaunches** are launches (**judgment**, F4-J11). An attempt that is running
+when a pool stops is carried to its end. If it dies, its relaunch is a new
+attempt and passes the same gates. This is what the skeleton does.
+
+## 5. Usage pacing
+
+**What is confirmed.** Non-P0 work paces against 80 % on both windows, and P0
+runs to the stop at 90 % (G1). Over the line nothing non-P0 launches. Over 85 %
+of the line, launches are slow (§1.14). The MWE applies both (F4-Q5 A).
+
+**What the user added** (2026-12-22): "burn rate pacing does not mean a 5h window
+has 20% per hour, just that starvation should be avoided". The glossary's rule,
+used % divided by the elapsed share of the window, is an even hourly quota: 30 %
+used after one hour projects to 150 % and stops everything. So this flow keeps
+the effects and changes the line (**judgment**, F4-J9):
+
+`line = burst + (80 − burst) × elapsed share of the window`
+
+| window | `burst` | line at the start | at half the window | at the end |
+|---|---|---|---|---|
+| 5 h | 40 % | 40 % | 60 % | 80 % |
+| 7 d | 20 % | 20 % | 50 % | 80 % |
+
+- `used ≥ line` in either window: mode `hold`. No non-P0 attempt starts.
+- `used ≥ 85 % of the line` in either window: mode `slow`.
+- Otherwise there is no limit from pacing.
+
+The factory may spend a large part of a fresh window at once, and it cannot
+spend the whole window early. The 80 % ceiling needs no rule of its own, since it
+is the end of the line. The week gets the smaller burst because running dry there
+costs days: the three weekly blackouts lasted 78.5 h, 80.1 h and 103 h
+(verified, §1.14).
+
+**Check against the incidents** (verified numbers). On 2026-11-17 the 5 h window
+was 66 % used at 40 % elapsed. The line there is 56 %, so launches hold. On
+2026-12-05 the weekly limit hit at 56 % of the week. The line there is 53.6 %,
+so launches would have held well before.
+
+**Slow mode** allows 2 non-P0 attempts per pool in any 30 min (**judgment**,
+F4-J10). The experiment allowed 2 rows a pass (`PACE_SLOW_ROWS`), and a pass came
+about every 30 min (verified). The core passes on every input, so "2 a pass"
+would limit nothing.
+
+**Edges.** The elapsed share comes from `resets_at` and `tick.clock`. With no
+`resets_at` the share is 0, the strictest line. A window whose reset has passed
+holds nothing.
+
+**What pacing cannot see.** A sample is up to 20 min old, and a launch costs
+usage only later. Many launches on one sample can overshoot the line. The host
+reservations bound how many, and the 10 % between 80 % and 90 % absorbs the rest.
+
+The burst values are part of the `usage` knob, so they are user-only (confirmed
+for `usage`, G36).
+
+## 6. The pass, the fill mandate and dry queues
+
+1. The input and `tick.clock` are folded (J47). Every rule that frees capacity
+   or settles a row runs before the launch rule ([S], `RULES` order).
+2. The core walks the queue and launches the first candidate that passes every
+   gate, with the transaction of
+   [flow 5 §2.2](flow-05-jobs-and-runtimes.md#22-the-dispatch-transaction). It
+   then recomputes the queue and walks again until nothing launches ([S],
+   `settle`). A job created earlier needs no second `job.created`.
+3. For every waiting or held row and job, the core records `queue.held` if its
+   binding changed.
+4. The core computes the idle reason and records `fill.stopped` if it changed.
+5. The alert rules run.
+
+**Recorded on change** (**judgment**, F4-J15; the user chose to record the
+binding, F4-Q3 A). A pass runs on every heartbeat, so an event per pass would
+bury the log. A binding has changed when its kind or its subject differs, such
+as another pool, holder or decision. A changed number is not a change. The event
+keeps the numbers of its moment, and the UI computes the current ones.
+
+**The idle reason** is one of the four facts of
+[§1.2](../05-glossary.md#12-launch_queue) (verified, T-3316):
+
+| `idle_reason` | from | cites |
+|---|---|---|
+| `stop` | binding `stop` | the scope and the end |
+| `usage` | binding `usage` | the pool, its state, the reset time |
+| `limit` | bindings `judge`, `pace`, `overlap`, `area-cap`, `runtime`, `reservation` | the binding and its number |
+| `shortage` | a dry queue | how many rows wait and on what; which generator runs, or when each may run next |
+
+If candidates are held by different bindings, the reason is the one that holds
+the most, and ties go to the earlier gate. The event carries all the counts. No
+value exists for a cap the factory invents (verified, the idle night of
+2026-10-26). The core computes the reason afresh on every pass, so it cannot go
+stale as the prose line of 11-24 did.
+
+**Three alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**,
+F4-J16 and F4-J17). Each clears when its condition ends (J109).
+
+| alert | condition | meaning |
+|---|---|---|
+| `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
+| `idle` | no attempt is live and the same idle reason has stood for IDLE_REASON_STALE_H (2 h). Not for a STOP or a limit whose recorded end is still ahead | the factory needs input, for example goals or an answer |
+| `reservation-wait` | a candidate has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
+
+The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
+wait began has ended by then, so a longer wait shows that later launches took
+the room. The core does nothing else about it: backfill stays pure (confirmed,
+F4-Q4 A). A row that no host could ever fit has its own alert, `unfittable` [S].
+
+**Dry queue.** Flow 4 gives flow 11 one predicate, `queue_is_dry`, on the state
+after step 2. Flow 11 decides which generator runs, with its interval between
+dry runs, and appends that generator's `job.created`. The job is then a
+candidate, so the queue is no longer dry and no second generator fires on the
+same pass.
+
+## 7. Transitions
+
+| from → to | trigger | guard | label |
+|---|---|---|---|
+| waiting → candidate | a filter's condition ends (§2) | all filters pass | confirmed |
+| candidate → launched | the walk (§6) | all gates pass | confirmed; the row goes `queued → running` ([flow 1 §2](flow-01-task-lifecycle.md#2-the-state-machine)) |
+| candidate → held | a gate refuses | — | confirmed; the row stays `queued` |
+| held → launched | a later pass | all gates pass | confirmed |
+| candidate or held → waiting | a filter fails again, for example a suspended default | — | judgment (F4-J2) |
+
+Waiting, candidate and held are computed. They are not task states.
+
+## 8. Event catalogue
+
+Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue).
+
+| event | type | producer | fields |
+|---|---|---|---|
+| `queue.held` | decision | core | `subject` (task or job), `binding` with its fields (§1). A launch or a terminal state ends it in the fold |
+| `fill.stopped` | decision | core | `idle_reason` with its fields, `held` (count per binding), `waiting` (count per filter), `live_attempts` |
+| `task.priority_changed` | input | user / driver | `task_id`, `from`, `to` |
+| `stop.set` / `stop.cleared` | input | user | [S] events; `scope` gains `host-tag`, `area` and `task-class`, each with its value |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait` |
+
+**Needed from other flows:**
+
+- Flow 2: whether a decision is in force, also while it is `held`
+  ([flow 2 §1.1](flow-02-decisions.md#11-decision)).
+- Flow 5: `job.created` for a job without a task, before its first attempt, with
+  an optional `subject` and `priority`
+  ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). `JobCreated.task_id` is
+  required in the code today, so this is MWE work.
+- Flow 6: `changed_files[]` in `gh.pr_observed`, for the overlap gate
+  ([flow 6 §1](flow-06-landing.md#1-objects)). The code does not read it yet.
+- Flow 11: the milestone states
+  ([§8.1](flow-11-generators-goals.md#81-states)), a row's source
+  ([§11](flow-11-generators-goals.md#11-event-catalogue)), and the time at which
+  each generator may next run
+  ([§2](flow-11-generators-goals.md#2-when-a-generator-runs)). Whether a goal has
+  started is computed from its tasks' attempts.
+
+## 9. Refusals
+
+1. **Launching a row or job that is not a candidate** — no code path except
+   `unstick` (confirmed, flow 1 refusal 2; J98).
+2. **Launching past a STOP that applies** — refused, P0 fixers exempt
+   (confirmed).
+3. **Launching on a pool in `stop` or `stale`, P0 included** — refused
+   (confirmed, Q5 and 2026-12-20).
+4. **Non-P0 work above the line, or any use of the reserve by it** — refused
+   (confirmed, G1 and G5).
+5. **A P0 row that skips the reservation** — refused (confirmed, J56).
+6. **Killing running work to make room for P0** — no code path (confirmed, J56).
+7. **A held row that blocks the rows behind it** — no code path (confirmed,
+   F4-Q4 A).
+8. **A hold without a binding** — raises `fill-violation` (confirmed, F4-Q3 A).
+9. **A count cap, a batch cap, or merge-queue depth as a gate** — no code path
+   (verified, LL §1.2 and §1.4).
+10. **Reading task text to order or hold a row** — no code path (confirmed, Q2).
+
+## 10. UI view
+
+Rendered from state (confirmed 2026-12-13). The layout is **judgment** (F4-J18).
+
+| where | the user sees | the user can do |
+|---|---|---|
+| Queue (`core queue` in the MWE) | every waiting and queued row and job in order, with its band, its binding with current numbers, and how long it has been bound | change a priority; drop a row |
+| Header line | "N running, M candidates; stopped by: <idle reason>" | — |
+| Pool | used % against the line for both windows, and the mode: free, slow or hold | — |
+| Alerts | the three alerts of §6 | acknowledge |
+
+`core stop set --scope … --until … --reason …` and `core stop clear --scope …`
+are new commands. The skeleton has the events but no command for them.
+
+## 11. Judgments introduced by this flow
+
+- **F4-J1**: candidates include jobs without a row, and their sort positions.
+- **F4-J2**: STOP and usage are gates, not filters; a queue is dry when it has
+  no candidates. A queue held only by overlap or the area cap is not dry.
+- **F4-J3**: a row waits until its goal's milestone is reached, which means
+  `active` or later.
+- **F4-J4**: a need is met by flow 2's "in force" rule, not by the state word.
+- **F4-J5**: age by creation event; the product tie-break is not applied;
+  outranking is computed at sort time; the runs that measure "small".
+- **F4-J6**: `core task set-priority` and `task.priority_changed`.
+- **F4-J7**: the P0 exemptions belong to rows with `fix_of`.
+- **F4-J8**: the mechanics of a scoped STOP.
+- **F4-J9**: the pacing line with a burst, 40 % for 5 h and 20 % for 7 d.
+- **F4-J10**: slow mode is 2 attempts per 30 min per pool.
+- **F4-J11**: a relaunch passes the same gates as a first launch.
+- **F4-J12**: `judge` holds only `frontier` jobs. "Long work" (§1.14) has no
+  structured definition and is not applied.
+- **F4-J13**: overlap on literal paths and PR files; globs hold nothing.
+- **F4-J14**: the area cap counts rows that wait on a PR, not fixers.
+- **F4-J15**: `queue.held` and `fill.stopped` on change; binding and idle reason
+  are two names; overlap, the area cap and `judge` count as limits, and `stale`
+  counts as a usage fact.
+- **F4-J16**: the conditions of `fill-violation` and `idle`.
+- **F4-J17**: `reservation-wait` after 3 h.
+- **F4-J18**: the UI layout and `core queue`.
+
+All are reversible defaults.
+
+## Open questions
+
+1. **Does small generated work outrank goal work?** The confirmed rule says yes
+   (§1.2: the set applies whatever the row's origin). The daily quality review is
+   now in the MWE (F11-Q1 B), and its run of 2026-11-12 made 27 rows (verified,
+   M §4). If their class measures under 30 min, they all go ahead of goal work.
+   **Default:** follow the confirmed rule. The driver can lower `small_task_min`
+   to 10 min. The alternative is to keep generated rows out of *small*.
+2. **May the driver set a STOP?** `stop` and `usage` are user-only (confirmed,
+   G36), but the driver is now the factory's user (confirmed 2026-12-22).
+   **Default:** G36 stands, and the driver asks the user.
+3. **Are the burst values right?** 40 % and 20 % are chosen, not measured.
+   **Default:** keep them and compare `pace` holds with unused window at each
+   reset during the first weeks of the MWE.

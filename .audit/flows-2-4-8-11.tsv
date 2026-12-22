@@ -1,0 +1,4 @@
+time	decision	why	evidence	result
+2026-12-22T18:44:19Z	parallel drafts, one file each, one writer for shared docs afterwards	four writers on glossary and register would collide	docs/flows/README.md one file per flow	judgment
+2026-12-22T18:52:20Z	4 drafts delivered; one opus writer reconciles them with the shared docs	authors reported cross-draft conflicts (goal ids, surgery key, driver PR path)	agent reports	in progress
+2026-12-22T19:04:17Z	reconciled drafts with shared docs; DESIGN.md index added	writer report: links 0 broken, fast set passed	1405 links checked	verified by writer, rerun before commit
