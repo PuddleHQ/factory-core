@@ -84,16 +84,24 @@ impl fmt::Display for ReplayError {
 impl std::error::Error for ReplayError {}
 
 /// A log that replayed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replayed {
     /// The state the log rebuilds.
     pub state: State,
     /// The last event that was folded as recorded and not checked, because
     /// older rules decided there. 0 when the whole log was recomputed.
     pub folded_to: u64,
-    /// The inputs whose recomputed decisions are the recorded ones. 0 when
-    /// nothing was checked.
-    pub recomputed: u64,
+    pub check: ReplayCheck,
+}
+
+/// What a replay that found no difference says about the current rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayCheck {
+    /// They make the recorded decisions of this many inputs, at least one.
+    Recomputed { inputs: u64 },
+    /// Nothing: no input follows the last boot with older rules, or the log
+    /// is empty. This is no pass.
+    NotChecked,
 }
 
 /// What the current rules make of a whole log, whatever version decided it.
@@ -122,8 +130,8 @@ pub fn replay(events: &[Event]) -> Result<Replayed, ReplayError> {
 /// for which they decide something else. That difference is a result, not an
 /// error: this is how a new version is tried on the events of a factory.
 pub fn diff(events: &[Event]) -> Result<Diff, ReplayError> {
-    let mut replayed = Replayed::default();
-    let first = match replayed.recompute(step, events) {
+    let mut walk = Walk::default();
+    let first = match walk.recompute(step, events) {
         Ok(()) => None,
         Err(difference @ (ReplayError::Diverged { .. } | ReplayError::Unsettled { .. })) => {
             Some(difference)
@@ -131,17 +139,25 @@ pub fn diff(events: &[Event]) -> Result<Diff, ReplayError> {
         Err(broken_log) => return Err(broken_log),
     };
     Ok(Diff {
-        recomputed: replayed.recomputed,
+        recomputed: walk.inputs,
         first,
     })
 }
 
 fn replay_at(rules_version: u32, events: &[Event]) -> Result<Replayed, ReplayError> {
     let (older, current) = events.split_at(older_rules_end(rules_version, events)?);
-    let mut replayed = Replayed::default();
-    replayed.fold(older)?;
-    replayed.recompute(step, current)?;
-    Ok(replayed)
+    let mut walk = Walk::default();
+    walk.fold(older)?;
+    let folded_to = walk.state.last_seq;
+    walk.recompute(step, current)?;
+    Ok(Replayed {
+        state: walk.state,
+        folded_to,
+        check: match walk.inputs {
+            0 => ReplayCheck::NotChecked,
+            inputs => ReplayCheck::Recomputed { inputs },
+        },
+    })
 }
 
 /// The number of events up to the first boot after the last boot with older
@@ -168,7 +184,14 @@ fn older_rules_end(rules_version: u32, events: &[Event]) -> Result<usize, Replay
 
 type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
 
-impl Replayed {
+/// The state after the events walked so far, and the inputs recomputed.
+#[derive(Default)]
+struct Walk {
+    state: State,
+    inputs: u64,
+}
+
+impl Walk {
     fn expect_next(&self, event: &Event) -> Result<(), ReplayError> {
         let expected_seq = self.state.last_seq + 1;
         if event.seq == expected_seq {
@@ -185,7 +208,6 @@ impl Replayed {
             self.expect_next(event)?;
             self.state.apply(event);
         }
-        self.folded_to = self.state.last_seq;
         Ok(())
     }
 
@@ -214,7 +236,7 @@ impl Replayed {
                     recomputed,
                 });
             }
-            self.recomputed += 1;
+            self.inputs += 1;
             rest = next;
         }
         Ok(())
@@ -324,7 +346,7 @@ mod tests {
             Ok(Replayed {
                 state: fold(&log),
                 folded_to: 0,
-                recomputed: 6,
+                check: ReplayCheck::Recomputed { inputs: 6 },
             })
         );
     }
@@ -345,7 +367,7 @@ mod tests {
             Ok(Replayed {
                 state: fold(&log),
                 folded_to: 12,
-                recomputed: 3,
+                check: ReplayCheck::Recomputed { inputs: 3 },
             })
         );
     }
@@ -373,7 +395,10 @@ mod tests {
 
         let replayed = replay_at(2, &log).unwrap();
 
-        assert_eq!((replayed.folded_to, replayed.recomputed), (3, 2));
+        assert_eq!(
+            (replayed.folded_to, replayed.check),
+            (3, ReplayCheck::Recomputed { inputs: 2 })
+        );
     }
 
     #[test]
@@ -398,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn a_log_with_only_older_boots_is_folded_whole() {
+    fn a_log_with_only_older_boots_is_folded_whole_and_not_checked() {
         let log = older_decisions();
 
         assert_eq!(
@@ -406,7 +431,7 @@ mod tests {
             Ok(Replayed {
                 state: fold(&log),
                 folded_to: 12,
-                recomputed: 0,
+                check: ReplayCheck::NotChecked,
             })
         );
     }
@@ -491,7 +516,7 @@ mod tests {
             }),
         };
 
-        let error = Replayed::default()
+        let error = Walk::default()
             .recompute(never_settles, &[tick])
             .unwrap_err();
 

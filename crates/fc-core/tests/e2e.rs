@@ -174,7 +174,7 @@ async fn assert_converged(
         "the PR is linked once"
     );
 
-    fc_testkit::replay_check_store(&store).await.unwrap();
+    fc_testkit::assert_replays(&store).await;
     if let Some(point) = kill_at {
         assert_eq!(h.deaths, 1, "the core died once");
         assert!(

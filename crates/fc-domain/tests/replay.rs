@@ -327,7 +327,7 @@ fn every_run() -> Vec<Sim> {
 #[test]
 fn replaying_a_log_recomputes_every_decision_and_rebuilds_the_state() {
     for sim in every_run() {
-        assert_eq!(replay(&sim.log).unwrap().state, sim.state);
+        sim.assert_replays();
         assert_eq!(fold(&sim.log), sim.state);
     }
 }
@@ -365,9 +365,11 @@ fn the_rules_decide_what_their_version_recorded() {
         "RULES_VERSION changed: record its log with `{RECORD}`"
     );
     for log in recorded().chunk_by(|_, next| next.seq != 1) {
-        if let Err(error) = replay(log) {
-            panic!("the rules changed, so raise RULES_VERSION: {error}");
-        }
+        assert_eq!(
+            replay(log).map_err(|error| error.to_string()),
+            Ok(in_full(log, &fold(log))),
+            "the rules changed, so raise RULES_VERSION"
+        );
     }
 }
 

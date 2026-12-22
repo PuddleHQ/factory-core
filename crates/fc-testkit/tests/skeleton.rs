@@ -14,7 +14,7 @@ use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::*;
 use fc_store::{Appended, NewEvent, Store};
-use fc_testkit::{ReplayCheckError, replay_check, replay_check_store, test_db};
+use fc_testkit::{ReplayCheckError, assert_replays, replay_check, test_db};
 use serde_json::json;
 
 const T0: Timestamp = Timestamp(1_797_000_000_000);
@@ -467,7 +467,7 @@ async fn one_task_goes_from_task_add_to_done_and_the_log_replays() {
     // What the store holds is what the writer holds, and it replays.
     assert_eq!(script.store.load_state().await.unwrap(), script.state);
     assert_eq!(script.store.rebuild().await.unwrap(), script.state);
-    replay_check_store(&script.store).await.unwrap();
+    assert_replays(&script.store).await;
 }
 
 #[tokio::test]
@@ -514,7 +514,7 @@ async fn a_daemon_message_replayed_from_the_spool_is_recorded_once() {
     );
     assert_eq!(script.state, after_first);
     assert_eq!(after_first.last_seq, before.last_seq + 2);
-    replay_check_store(&script.store).await.unwrap();
+    assert_replays(&script.store).await;
 }
 
 #[tokio::test]

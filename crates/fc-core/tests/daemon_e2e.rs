@@ -334,7 +334,7 @@ disk_gb_total = 1000
             !self.work.path().join("work/T-1/a1").exists(),
             "the worktree was cleaned up"
         );
-        fc_testkit::replay_check_store(&store).await.unwrap();
+        fc_testkit::assert_replays(&store).await;
         repo.prs[0].head_sha.clone()
     }
 }
@@ -578,5 +578,5 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
         "refs/heads/change\nrefs/heads/master",
         "the review pushed nothing"
     );
-    fc_testkit::replay_check_store(&store).await.unwrap();
+    fc_testkit::assert_replays(&store).await;
 }

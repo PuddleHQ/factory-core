@@ -9,7 +9,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{fold, replay};
+use fc_domain::replay::{ReplayCheck, fold, replay};
 use fc_domain::state::Owner;
 use fc_domain::*;
 use serde_json::{Value, json};
@@ -41,7 +41,10 @@ fn events(log: &str) -> Vec<Event> {
 /// its `inputs` are recomputed while `RULES_VERSION` is 1.
 fn replayed_in_full(log: &[Event], inputs: u64) -> State {
     let replayed = replay(log).unwrap();
-    assert_eq!((replayed.folded_to, replayed.recomputed), (0, inputs));
+    assert_eq!(
+        (replayed.folded_to, replayed.check),
+        (0, ReplayCheck::Recomputed { inputs })
+    );
     replayed.state
 }
 

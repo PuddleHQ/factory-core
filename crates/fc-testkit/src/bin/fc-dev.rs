@@ -9,12 +9,16 @@
 //! events and the projection of that database. It prints the event counts by
 //! type, how much of the log it folded because older rules decided it, and
 //! how much it recomputed. Run it while no core writes to the database.
+//! It exits 0 when it recomputed the decisions of at least one input and all
+//! agree, 1 on a difference or an error, and 2 when it checked nothing,
+//! because no boot follows the last boot with older rules.
 //!
 //! With `--diff` it recomputes the whole log with the current rules, whatever
 //! version decided it, and reports the first difference. A difference is a
-//! result, so it exits 0. Only a log it cannot read or walk fails.
+//! result, so it exits 0. A log it cannot read or walk exits 1, and an empty
+//! one exits 2.
 
-use fc_domain::replay::{Diff, ReplayError, diff};
+use fc_domain::replay::{Diff, ReplayCheck, ReplayError, diff};
 use fc_domain::{Event, RULES_VERSION};
 use fc_store::Store;
 use postgresql_embedded::{PostgreSQL, Settings, Status};
@@ -24,6 +28,9 @@ use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+/// The exit status of a replay check that checked nothing.
+const NOT_CHECKED: u8 = 2;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -115,7 +122,7 @@ async fn stop(dir: PathBuf) -> Result<(), Error> {
 }
 
 #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
-async fn replay_check(url_file: PathBuf, diff_only: bool) -> Result<(), Error> {
+async fn replay_check(url_file: PathBuf, diff_only: bool) -> Result<ExitCode, Error> {
     let url = std::fs::read_to_string(&url_file)?;
     let store = Store::connect(url.trim()).await?;
     let events = store.load_events().await?;
@@ -132,25 +139,35 @@ async fn replay_check(url_file: PathBuf, diff_only: bool) -> Result<(), Error> {
     }
     let replayed = fc_testkit::replay_check_store(&store).await?;
     println!(
-        "replay: folded {} events that older rules decided, recomputed the decisions of {} inputs",
-        replayed.folded_to, replayed.recomputed
+        "replay: folded {} events that older rules decided",
+        replayed.folded_to
     );
-    if replayed.recomputed == 0 {
-        println!("replay: no decision was checked");
-    }
     println!("replay: the stored projection is reproduced");
-    Ok(())
+    Ok(match replayed.check {
+        ReplayCheck::Recomputed { inputs } => {
+            println!("replay: recomputed the decisions of {inputs} inputs, all as recorded");
+            ExitCode::SUCCESS
+        }
+        ReplayCheck::NotChecked => {
+            println!("replay: NOT CHECKED: the current rules decided no part of this log");
+            ExitCode::from(NOT_CHECKED)
+        }
+    })
 }
 
 #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
-fn print_diff(events: &[Event]) -> Result<(), Error> {
+fn print_diff(events: &[Event]) -> Result<ExitCode, Error> {
+    if events.is_empty() {
+        println!("diff: NOT CHECKED: the log is empty");
+        return Ok(ExitCode::from(NOT_CHECKED));
+    }
     let Diff { recomputed, first } = diff(events)?;
     println!(
         "diff: version {RULES_VERSION} of the rules decides what was recorded for the first {recomputed} inputs"
     );
     let Some(difference) = first else {
         println!("diff: no difference in the whole log");
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     };
     println!("diff: first difference: {difference}");
     if let ReplayError::Diverged {
@@ -173,18 +190,22 @@ fn print_diff(events: &[Event]) -> Result<(), Error> {
             serde_json::to_string(&recomputed.get(same))?
         );
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn run(args: &[String]) -> Result<(), Error> {
+async fn run(args: &[String]) -> Result<ExitCode, Error> {
     let words: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
     match words.as_slice() {
         ["postgres", "start"] => {
             let port = required(args, "--port")?.parse()?;
             let database = flag(args, "--database").unwrap_or_else(|| "factory".into());
-            start(required(args, "--dir")?.into(), port, database).await
+            start(required(args, "--dir")?.into(), port, database).await?;
+            Ok(ExitCode::SUCCESS)
         }
-        ["postgres", "stop"] => stop(required(args, "--dir")?.into()).await,
+        ["postgres", "stop"] => {
+            stop(required(args, "--dir")?.into()).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         ["replay-check", ..] => {
             let diff_only = args.iter().any(|arg| arg == "--diff");
             replay_check(required(args, "--url-file")?.into(), diff_only).await
@@ -198,7 +219,7 @@ async fn run(args: &[String]) -> Result<(), Error> {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("fc-dev: {e}");
             ExitCode::FAILURE
