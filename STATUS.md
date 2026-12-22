@@ -1052,8 +1052,15 @@ decided you were sure about"). Rules adopted as a result:
     being good coverage, mutants run and a merge to dev/main (idk the exact
     structure, the merge implies the tests if everything is set up right)". Q7:
     "B, with the ingest flow being driven by the driver".
-  - Open: the default threshold on the effort scale (F2-Q4, Q5), `max_open`
-    (F11-Q2), the reading of F11-Q6 and Q7, J52-Q1 and J52-Q3.
+  - Follow-up, default threshold: "how about a straight pass for easy and a
+    judgement pass on moderate for reversibility before automatic allow?"
+    Reading (judgment): `easy` defaults at once, `moderate` defaults only after
+    a separate judging pass, `fundamental` waits for the user.
+  - Follow-up, F11-Q2: "as long as they arent duplicates, your 'fault' is just
+    the system working as intended". So B, no `max_open`; `dedupe_key` (Q5)
+    covers duplicates.
+  - Open: whether flow designs and second redesigns are always `fundamental`,
+    the reading of F11-Q6 and Q7, J52-Q1 and J52-Q3.
 
 ## Open
 
