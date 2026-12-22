@@ -23,9 +23,9 @@ on most days for about three weeks.
 
 | Key | Path |
 |---|---|
-| P | product repo `PuddleHQ/puddle`, local clone `/home/Tijs/repos/puddle-workspace/puddle` (develop, `bfa1da47f`; origin/develop `982a26736`, 2026-12-19) |
-| W | workspace `/home/Tijs/repos/puddle-workspace/work/` |
-| D | distillation `/home/Tijs/repos/PuddleDarkFactory/` |
+| P | product repo `PuddleHQ/puddle`, local clone `~/repos/puddle-workspace/puddle` (develop, `bfa1da47f`; origin/develop `982a26736`, 2026-12-19) |
+| W | workspace `~/repos/puddle-workspace/work/` |
+| D | distillation `~/repos/PuddleDarkFactory/` |
 | GH | `gh api` / `gh run list` against `PuddleHQ/puddle`, read 2026-12-20 |
 
 Main files:

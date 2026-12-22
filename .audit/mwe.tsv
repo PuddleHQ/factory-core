@@ -3,3 +3,13 @@ time	decision	why	evidence	result
 2026-12-22T20:51:33Z	units 1 to 5 run in parallel worktrees	no unit writes a file another one owns, except landing.rs and signature fallout	briefs of 2026-12-22; three of the five compile Rust	in progress
 2026-12-22T20:51:33Z	F2-J18 and F4-J21 stay judgments after the signoff	the user named only the filler band	user message 2026-12-22	judgment
 2026-12-22T21:00:58Z	PR 21 review block (4), all fixed; the App sentence is now the user quote	the reviewer was not given that quote, the claim itself was right	review of 58dc79c	fixed
+2026-12-22T22:45:10Z	PR 26 (issues 5, 11) landed after notes only	a kill reaches a run that closed stdout; no git maintenance in a worktree	review of b7776db	merged
+2026-12-22T22:45:10Z	PR 24 (issues 7, 12, 14, 17) blocked once, then landed	a disarm of an unreadable pull request was recorded as done, and an unattested head could merge	review of d8badf5 with a running test; db4d6ea waits and retries	merged
+2026-12-22T22:45:10Z	PR 23 (issue 19) blocked three times, then landed	guards per path kept leaving a path open; two rules replace them: F11-J31 and F2-J21	reviews of 5e15df0, 9c96974, 5dafee9; with the last model, 9,418 of 60,000 walks fail on the first text and 0 on 7aaeb6c, whose covers rule was added to it	merged
+2026-12-22T22:45:10Z	PR 23 narrows five confirmed rules by judgments	each closes a hole; all reversible	docs/07, Left to the user	waits for the user
+2026-12-22T22:45:10Z	PR 22 (issues 15, 16, 18) pins all CI files against one expected structure	a list of forbidden settings had failed twice	reviews of 3c26afd and cc72fb6	notes only at 0fe85ef
+2026-12-22T22:45:10Z	a job that judges a head has no shell, no settings and no credential	git log --output wrote files, and a hook of the reviewed head ran	review of db58c7e with the real claude; F5-J33	PR 31
+2026-12-22T22:45:10Z	the end of a runtime ends its run, with one last read of the pipe	a fixed wait holds the reservation and can still lose the result	F5-J37; issue 25	PR 28
+2026-12-22T22:45:10Z	docs/07 names no ranges of flow judgments	every pull request with a judgment conflicted on that table	four merges on 2026-12-22	this change
+2026-12-22T22:45:10Z	a hook denies risky rm commands in the user's Claude Code	a permission dialog of a background agent waits without end	the user's yes, 2026-12-22	installed
+2026-12-22T22:45:10Z	issues 25, 27, 29, 30, 32 and 33 filed	found by reviews and models, none blocks its pull request	the issues	open
