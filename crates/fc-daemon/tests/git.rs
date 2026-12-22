@@ -370,6 +370,54 @@ async fn a_worktree_is_kept_while_live_dirty_unpushed_or_unreadable() {
     );
 }
 
+/// Runs plain `git <args>` with its cwd in `dir`, as a runtime does, and
+/// returns the git commands that `GIT_TRACE` saw start, children included.
+fn traced(dir: &Path, args: &[&str]) -> Vec<String> {
+    let trace = tempfile::NamedTempFile::new().unwrap();
+    let status = std::process::Command::new("git")
+        .current_dir(dir)
+        .env("GIT_TRACE", trace.path())
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+    std::fs::read_to_string(trace.path())
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once("trace: built-in: git ")?.1.split(' ').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// git starts `git maintenance run --auto` detached after a commit, with
+/// its cwd where the commit ran: a live process under the worktree, which
+/// cleanup keeps (flow 6 §8).
+#[tokio::test]
+async fn a_commit_in_a_worktree_starts_no_maintenance_and_the_mirrors_fetch_still_does() {
+    const ME: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let rig = Rig::new();
+    let repo = rig.remote.display().to_string();
+    let wt = rig.place("T-1", 1, "").await.worktree;
+
+    std::fs::write(wt.join("one"), "x\n").unwrap();
+    git(&wt, &["add", "one"]);
+    let runtimes = traced(&wt, &[&ME[..], &["commit", "-q", "-m", "one"]].concat());
+    std::fs::write(wt.join("two"), "x\n").unwrap();
+    git(&wt, &["add", "two"]);
+    let daemons = [&ME[..], &["commit", "-q", "-m", "two"]].concat();
+    fc_daemon::git::git(&wt, &daemons).await.unwrap();
+    fc_daemon::git::git(&wt, &["push", "-q"]).await.unwrap();
+    let kept = keep_reason(&wt).await;
+    remove(&rig.cfg, &repo, &wt, "task/T-1").await.unwrap();
+
+    assert_eq!((runtimes, kept), (vec!["commit".to_owned()], None));
+    assert!(!wt.exists());
+    // The worktrees' objects are the mirror's, and the mirror's fetch, which
+    // every placement runs, still maintains them.
+    let fetch = traced(&rig.mirror(), &["fetch", "-q", "--prune", "origin"]);
+    assert!(fetch.contains(&"maintenance".to_owned()), "{fetch:?}");
+}
+
 #[tokio::test]
 async fn removing_a_worktree_drops_its_branch_unless_another_worktree_holds_it() {
     let rig = Rig::new();
