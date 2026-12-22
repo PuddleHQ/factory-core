@@ -10,7 +10,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{ReplayError, fold, replay};
+use fc_domain::replay::{Outcome, ReplayError, fold, replay};
 use fc_domain::*;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -317,9 +317,119 @@ fn one_slot() -> Sim {
     sim
 }
 
+/// Lets `span` pass on a host that stays online, with a pass one
+/// millisecond before its end and one at its end. So a deadline of `span`
+/// decides otherwise in the log once it moves either way.
+fn up_to(sim: &mut Sim, span: Span) {
+    let end = sim.clock + span;
+    let just_before = Timestamp(end.0 - 1);
+    while sim.clock < just_before {
+        sim.clock = (sim.clock + Span::mins(9)).min(just_before);
+        sim.input(heartbeat("h1"));
+    }
+    sim.clock = end;
+    sim.input(heartbeat("h1"));
+}
+
+/// One run per deadline that a tick can reach, each ending at it.
+fn deadlines() -> Vec<Sim> {
+    let mut silent = Sim::ready();
+    for lease in [knobs::LEASE_TTL, knobs::HOST_LOST] {
+        let end = T0 + lease;
+        silent.clock = Timestamp(end.0 - 1);
+        silent.tick();
+        silent.clock = end;
+        silent.tick();
+    }
+
+    let mut not_started = Sim::ready();
+    not_started.input(add_task(1, Priority::P2));
+    up_to(&mut not_started, knobs::START_DEADLINE);
+
+    let (mut idle, _) = Sim::running();
+    up_to(&mut idle, knobs::RUN_IDLE);
+
+    let (mut endless, at) = Sim::running();
+    let end = endless.clock + knobs::WALL_CAP_WORKER;
+    let mut turn_no = 0;
+    while endless.clock + Span::mins(18) < end {
+        up_to(&mut endless, Span::mins(18));
+        turn_no += 1;
+        endless.input(turn(at, turn_no));
+    }
+    let rest = Span(end.0 - endless.clock.0);
+    up_to(&mut endless, rest);
+
+    let mut stale = Sim::ready_on_subscription();
+    stale.input(sample(10, 10, T0));
+    up_to(&mut stale, knobs::USAGE_FRESH);
+
+    vec![silent, not_started, idle, endless, stale]
+}
+
+/// A row runs at 89 % of its pool, the next one waits at 90 %, and a limit
+/// signal that names no reset time holds the pool for the default time.
+fn usage_limits() -> Sim {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(89, 10, T0));
+    let first = sim.start_task(1);
+    sim.input(sample(90, 10, T0));
+    sim.input(add_task(2, Priority::P0));
+    assert_eq!(sim.task_state(2), queued(None));
+    sim.input(sample(10, 10, T0));
+    let second = sim.current(2);
+    sim.start(second);
+    sim.input(finish_with_branch(second, HEAD));
+    sim.input(limit_error_resetting(first, None));
+    sim.input(death(first, Cause::Usage));
+    for _ in 0..4 {
+        up_to(&mut sim, Span::mins(15));
+        sim.input(sample(10, 10, sim.clock));
+    }
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    sim
+}
+
+/// A review job that dies once, waits for its backoff and gives a verdict.
+fn review() -> Sim {
+    let mut config = config(None);
+    let choices = config.tiers.values().next().cloned().unwrap();
+    config.tiers.insert(Tier::Complex, choices);
+    let mut sim = Sim::ready_with(config);
+    sim.input(EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: HEAD.into(),
+                },
+            },
+            priority: None,
+        },
+    }));
+    sim.start(at(13, 1));
+    sim.input(death(at(13, 1), Cause::Unknown));
+    up_to(&mut sim, Span::mins(6));
+    sim.start(at(13, 2));
+    let verdict = json!({
+        "schema": "review/1",
+        "kind": "review",
+        "payload": {"verdict": "pass", "summary": "nothing to change"},
+        "brief_final": brief_final(),
+    });
+    sim.input(result(at(13, 2), verdict, None));
+    assert_eq!(
+        sim.state.jobs.get(&JobId(13)).unwrap().state,
+        JobState::Succeeded
+    );
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
-    runs.push(one_slot());
+    runs.extend([one_slot(), usage_limits(), review()]);
+    runs.extend(deadlines());
     runs.push(lifecycle());
     runs
 }
@@ -365,11 +475,11 @@ fn the_rules_decide_what_their_version_recorded() {
         "RULES_VERSION changed: record its log with `{RECORD}`"
     );
     for log in recorded().chunk_by(|_, next| next.seq != 1) {
-        assert_eq!(
-            replay(log).map_err(|error| error.to_string()),
-            Ok(in_full(log, &fold(log))),
-            "the rules changed, so raise RULES_VERSION"
-        );
+        let replayed = replay(log);
+        if let Outcome::Failed(error) = &replayed.outcome {
+            panic!("the rules changed, so raise RULES_VERSION: {error}");
+        }
+        assert_eq!(replayed, in_full(log, &fold(log)));
     }
 }
 
@@ -406,7 +516,7 @@ fn a_tampered_decision_fails_the_replay_at_its_input() {
         .unwrap();
     sim.log[job_created_at].body = job_created(13, 7);
 
-    let error = replay(&sim.log).unwrap_err();
+    let error = replay_error(&sim.log).unwrap();
 
     assert_eq!(
         error.to_string(),
@@ -425,7 +535,7 @@ fn a_decision_missing_from_the_log_fails_the_replay() {
     sim.input(add_task(1, Priority::P2));
     sim.log.pop();
 
-    let error = replay(&sim.log).unwrap_err();
+    let error = replay_error(&sim.log).unwrap();
 
     assert!(
         matches!(error, ReplayError::Diverged { input_seq: 12, ref recorded, .. } if recorded.len() == 5)
@@ -438,11 +548,11 @@ fn a_gap_in_the_sequence_fails_the_replay() {
     sim.log.remove(3);
 
     assert_eq!(
-        replay(&sim.log),
-        Err(ReplayError::Gap {
+        replay_error(&sim.log).unwrap(),
+        ReplayError::Gap {
             expected_seq: 4,
             found_seq: 5
-        })
+        }
     );
 }
 

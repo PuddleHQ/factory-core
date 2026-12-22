@@ -301,9 +301,16 @@ impl Store {
 
     /// Every event, in log order.
     pub async fn load_events(&self) -> Result<Vec<Event>, StoreError> {
-        let sql = format!("select {COLUMNS} from events order by seq");
+        self.load_events_to(u64::MAX).await
+    }
+
+    /// The events up to and including `to`, in log order. A later event is
+    /// not decoded, so a release can read a log up to the first event whose
+    /// type it does not know.
+    pub async fn load_events_to(&self, to: u64) -> Result<Vec<Event>, StoreError> {
+        let sql = format!("select {COLUMNS} from events where seq <= $1 order by seq");
         self.client
-            .query(&sql, &[])
+            .query(&sql, &[&i64::try_from(to).unwrap_or(i64::MAX)])
             .await?
             .iter()
             .map(decode)
@@ -331,14 +338,19 @@ impl Store {
         Ok(fc_domain::replay::fold(&self.load_events().await?))
     }
 
-    /// The state to start from: the projection when it stands at the end of
-    /// the log, else a rebuild from the events (J88 step 1).
-    pub async fn load_state(&self) -> Result<State, StoreError> {
-        let log_seq = self
+    /// The sequence number of the last event, 0 for an empty log.
+    pub async fn log_seq(&self) -> Result<u64, StoreError> {
+        let row = self
             .client
             .query_one("select coalesce(max(seq), 0) from events", &[])
             .await?;
-        let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
+        Ok(u64::try_from(row.get::<_, i64>(0))?)
+    }
+
+    /// The state to start from: the projection when it stands at the end of
+    /// the log, else a rebuild from the events (J88 step 1).
+    pub async fn load_state(&self) -> Result<State, StoreError> {
+        let log_seq = self.log_seq().await?;
         match self.load_projection().await? {
             Some((seq, state)) if seq == log_seq => Ok(state),
             _ => self.rebuild().await,

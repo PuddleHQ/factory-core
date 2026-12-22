@@ -9,7 +9,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{ReplayCheck, fold, replay};
+use fc_domain::replay::{Outcome, fold, replay};
 use fc_domain::state::Owner;
 use fc_domain::*;
 use serde_json::{Value, json};
@@ -39,11 +39,16 @@ fn events(log: &str) -> Vec<Event> {
 
 /// The state the log rebuilds. Version 1 of the rules decided it, so all of
 /// its `inputs` are recomputed while `RULES_VERSION` is 1.
+///
+/// The first raise of `RULES_VERSION` changes this function and nothing else
+/// in this file: the log is then one folded `Part` of version 1, with the
+/// outcome `NotChecked` and 0 inputs recomputed. Every assertion on the
+/// state stays, since it then is what still tests the upcasters and the fold.
 fn replayed_in_full(log: &[Event], inputs: u64) -> State {
-    let replayed = replay(log).unwrap();
+    let replayed = replay(log);
     assert_eq!(
-        (replayed.folded_to, replayed.check),
-        (0, ReplayCheck::Recomputed { inputs })
+        (replayed.outcome, replayed.recomputed, replayed.folded),
+        (Outcome::Passed, inputs, vec![])
     );
     replayed.state
 }

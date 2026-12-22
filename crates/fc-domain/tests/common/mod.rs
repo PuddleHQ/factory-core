@@ -10,7 +10,7 @@
 
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{ReplayCheck, Replayed, replay};
+use fc_domain::replay::{Outcome, ReplayError, Replayed, replay};
 use fc_domain::*;
 use serde_json::{Value, json};
 
@@ -106,7 +106,7 @@ impl Sim {
     /// Asserts that a replay recomputes every input of the log and rebuilds
     /// the state.
     pub fn assert_replays(&self) {
-        assert_eq!(replay(&self.log), Ok(in_full(&self.log, &self.state)));
+        assert_eq!(replay(&self.log), in_full(&self.log, &self.state));
     }
 
     /// Lets `span` pass with every online host heartbeating, so that only
@@ -704,10 +704,19 @@ pub fn redispatch(
 pub fn in_full(log: &[Event], state: &State) -> Replayed {
     let inputs = log.iter().filter(|e| e.body.kind() == Kind::Input).count();
     Replayed {
+        outcome: Outcome::Passed,
         state: state.clone(),
-        folded_to: 0,
-        check: ReplayCheck::Recomputed {
-            inputs: inputs as u64,
-        },
+        recomputed: inputs as u64,
+        folded: vec![],
+        cut_input: None,
+    }
+}
+
+/// Why the replay of the log fails, if it does.
+pub fn replay_error(log: &[Event]) -> Option<ReplayError> {
+    if let Outcome::Failed(error) = replay(log).outcome {
+        Some(error)
+    } else {
+        None
     }
 }

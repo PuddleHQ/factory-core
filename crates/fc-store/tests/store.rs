@@ -629,3 +629,27 @@ async fn a_refusal_whose_own_pass_does_not_settle_fails_the_submit_and_records_n
     assert_eq!(state, before);
     assert_eq!(store.load_events().await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn a_log_loads_up_to_an_event_whatever_follows_it() {
+    let db = test_db().await;
+    assert_eq!(db.store().await.log_seq().await.unwrap(), 0);
+    let (store, _) = started(&db).await;
+    let events = store.load_events().await.unwrap();
+    raw(&db)
+        .await
+        .batch_execute(
+            "insert into events (seq, type, version, payload, actor, recorded_at) \
+             values (4, 'task.vanished', 1, '{}', 'core', now())",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.load_events().await.unwrap_err().to_string(),
+        "stored event 4 does not decode: unknown event type \"task.vanished\""
+    );
+    assert_eq!(store.load_events_to(3).await.unwrap(), events);
+    assert_eq!(store.load_events_to(2).await.unwrap(), events[..2]);
+    assert_eq!(store.log_seq().await.unwrap(), 4);
+}

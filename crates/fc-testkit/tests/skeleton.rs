@@ -12,9 +12,10 @@
 
 use fc_domain::model::*;
 use fc_domain::payload::*;
+use fc_domain::replay::{Outcome, replay};
 use fc_domain::*;
 use fc_store::{Appended, NewEvent, Store};
-use fc_testkit::{ReplayCheckError, assert_replays, replay_check, test_db};
+use fc_testkit::{assert_replays, test_db};
 use serde_json::json;
 
 const T0: Timestamp = Timestamp(1_797_000_000_000);
@@ -534,29 +535,15 @@ async fn the_replay_check_fails_on_a_decision_the_rules_would_not_make() {
         head_sha: MERGE.into(),
     });
 
-    let error = replay_check(&events, &script.state).unwrap_err();
+    let Outcome::Failed(error) = replay(&events).outcome else {
+        panic!("the tampered decision is not the one the rules make")
+    };
 
     assert_eq!(
         error.to_string(),
         format!(
-            "replay: the decisions after input {input_seq} diverge: \
+            "the decisions after input {input_seq} diverge: \
              recorded [lander.arm_requested], recomputed [lander.arm_requested]"
         )
-    );
-}
-
-#[tokio::test]
-async fn the_replay_check_fails_on_a_projection_that_is_not_the_fold_of_the_log() {
-    let (script, _) = one_task_to_done().await;
-    let events = script.store.load_events().await.unwrap();
-    let mut drifted = script.state.clone();
-    drifted.tasks.get_mut(&TaskId(1)).unwrap().state = TaskState::Running;
-
-    let error = replay_check(&events, &drifted).unwrap_err();
-
-    assert!(matches!(error, ReplayCheckError::ProjectionDiverged { .. }));
-    assert_eq!(
-        replay_check(&events, &script.state).unwrap().state,
-        script.state
     );
 }

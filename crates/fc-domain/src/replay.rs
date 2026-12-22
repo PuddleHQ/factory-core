@@ -1,24 +1,24 @@
 //! Replay: refold the inputs, recompute every decision, and compare with
 //! what was recorded (F5-J28). A mismatch is a failed replay.
 //!
-//! The rules change, and a log keeps what the old ones decided. So
-//! [`replay`] folds what an older version of the rules decided and
-//! recomputes the rest (F5-J38). [`diff`] recomputes the whole log with the
-//! current rules and tells where they first decide something else.
+//! The rules change, and a log keeps what other versions decided. A part of
+//! a log runs from one boot to the next, and one version decided all of it.
+//! [`replay`] recomputes every part of the current version and folds every
+//! other part as recorded (F5-J38). That is sound because each boot starts
+//! from the fold of the log before it, whoever recorded that log.
+//! [`diff`] recomputes the whole log with the current rules and tells where
+//! they first decide something else.
 
 use crate::decide::{Unsettled, step};
 use crate::event::{Event, EventBody, Kind};
 use crate::rules::RULES_VERSION;
 use crate::state::State;
-use std::cmp::Ordering;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayError {
     /// The log does not start at 1 or skips a number.
     Gap { expected_seq: u64, found_seq: u64 },
-    /// Newer rules than this code's decided a part of the log.
-    NewerRules { seq: u64, rules_version: u32 },
     /// A decision is recorded where the rules decide nothing, at the start
     /// of the log.
     DecisionBeforeInput { seq: u64 },
@@ -44,12 +44,6 @@ impl fmt::Display for ReplayError {
                 found_seq,
             } => {
                 write!(f, "expected event {expected_seq}, found {found_seq}")
-            }
-            Self::NewerRules { seq, rules_version } => {
-                write!(
-                    f,
-                    "event {seq} boots with version {rules_version} of the rules, which is newer than this code's"
-                )
             }
             Self::DecisionBeforeInput { seq } => {
                 write!(f, "event {seq} is a decision with no input before it")
@@ -83,25 +77,50 @@ impl fmt::Display for ReplayError {
 
 impl std::error::Error for ReplayError {}
 
-/// A log that replayed.
+/// The version of the rules before `core.booted` recorded one. It also
+/// decided what a log holds before its first boot.
+const FIRST_RULES: u32 = 1;
+
+/// What a replay found, and how far it looked.
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replayed {
-    /// The state the log rebuilds.
+    pub outcome: Outcome,
+    /// The state after the last event that was walked.
     pub state: State,
-    /// The last event that was folded as recorded and not checked, because
-    /// older rules decided there. 0 when the whole log was recomputed.
-    pub folded_to: u64,
-    pub check: ReplayCheck,
+    /// The inputs whose recomputed decisions are the recorded ones.
+    pub recomputed: u64,
+    /// The parts that were folded as recorded and not checked, in log order.
+    pub folded: Vec<Part>,
+    /// The input whose decisions a cut log holds only in part. They were
+    /// folded and not checked.
+    pub cut_input: Option<u64>,
 }
 
-/// What a replay that found no difference says about the current rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplayCheck {
-    /// They make the recorded decisions of this many inputs, at least one.
-    Recomputed { inputs: u64 },
-    /// Nothing: no input follows the last boot with older rules, or the log
-    /// is empty. This is no pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The current rules make the recorded decisions in every part of their
+    /// version, for at least one input.
+    Passed,
+    Failed(ReplayError),
+    /// No input was recomputed. This is no pass.
     NotChecked,
+}
+
+/// A part of the log: a boot up to the next boot, or what precedes the
+/// first boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub first_seq: u64,
+    pub last_seq: u64,
+    pub rules_version: u32,
+}
+
+impl Part {
+    #[must_use]
+    pub fn events(&self) -> u64 {
+        self.last_seq - self.first_seq + 1
+    }
 }
 
 /// What the current rules make of a whole log, whatever version decided it.
@@ -116,14 +135,25 @@ pub struct Diff {
     pub first: Option<ReplayError>,
 }
 
-/// Rebuilds the state from the log, checking that every decision recorded
-/// by the current version of the rules is the one they make.
-///
-/// Everything before the first boot that follows the last boot with older
-/// rules is folded as recorded. To check that part, run the release that
-/// wrote it.
-pub fn replay(events: &[Event]) -> Result<Replayed, ReplayError> {
-    replay_at(RULES_VERSION, events)
+/// Rebuilds the state from the whole log, checking that every decision
+/// recorded by the current version of the rules is the one they make. To
+/// check the parts of another version, run a release that has it.
+pub fn replay(events: &[Event]) -> Replayed {
+    replay_at(RULES_VERSION, events, End::Log)
+}
+
+/// As [`replay`], for a log whose later events were left out. The cut can
+/// fall between an input and its decisions, so the last input may lack some
+/// of them ([`Replayed::cut_input`]).
+pub fn replay_cut(events: &[Event]) -> Replayed {
+    replay_at(RULES_VERSION, events, End::Cut)
+}
+
+/// Whether the last event is the last of its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Log,
+    Cut,
 }
 
 /// Recomputes the whole log with the current rules, up to the first input
@@ -131,7 +161,7 @@ pub fn replay(events: &[Event]) -> Result<Replayed, ReplayError> {
 /// error: this is how a new version is tried on the events of a factory.
 pub fn diff(events: &[Event]) -> Result<Diff, ReplayError> {
     let mut walk = Walk::default();
-    let first = match walk.recompute(step, events) {
+    let first = match walk.recompute(step, events, End::Log) {
         Ok(()) => None,
         Err(difference @ (ReplayError::Diverged { .. } | ReplayError::Unsettled { .. })) => {
             Some(difference)
@@ -139,59 +169,69 @@ pub fn diff(events: &[Event]) -> Result<Diff, ReplayError> {
         Err(broken_log) => return Err(broken_log),
     };
     Ok(Diff {
-        recomputed: walk.inputs,
+        recomputed: walk.recomputed,
         first,
     })
 }
 
-fn replay_at(rules_version: u32, events: &[Event]) -> Result<Replayed, ReplayError> {
-    let (older, current) = events.split_at(older_rules_end(rules_version, events)?);
+fn replay_at(rules_version: u32, events: &[Event], end: End) -> Replayed {
     let mut walk = Walk::default();
-    walk.fold(older)?;
-    let folded_to = walk.state.last_seq;
-    walk.recompute(step, current)?;
-    Ok(Replayed {
+    let outcome = match walk.parts(rules_version, events, end) {
+        Err(error) => Outcome::Failed(error),
+        Ok(()) if walk.recomputed == 0 => Outcome::NotChecked,
+        Ok(()) => Outcome::Passed,
+    };
+    Replayed {
+        outcome,
         state: walk.state,
-        folded_to,
-        check: match walk.inputs {
-            0 => ReplayCheck::NotChecked,
-            inputs => ReplayCheck::Recomputed { inputs },
-        },
-    })
+        recomputed: walk.recomputed,
+        folded: walk.folded,
+        cut_input: walk.cut_input,
+    }
 }
 
-/// The number of events up to the first boot after the last boot with older
-/// rules: 0 without such a boot, the whole log when no boot follows it.
-fn older_rules_end(rules_version: u32, events: &[Event]) -> Result<usize, ReplayError> {
-    let mut end = 0;
-    for (index, event) in events.iter().enumerate() {
-        let EventBody::CoreBooted(boot) = &event.body else {
-            continue;
-        };
-        match boot.rules_version.cmp(&rules_version) {
-            Ordering::Less => end = events.len(),
-            Ordering::Equal => end = end.min(index),
-            Ordering::Greater => {
-                return Err(ReplayError::NewerRules {
-                    seq: event.seq,
-                    rules_version: boot.rules_version,
-                });
-            }
-        }
+/// The version of the rules that decided a part.
+fn decided_by(part: &[Event]) -> u32 {
+    if let Some(EventBody::CoreBooted(boot)) = part.first().map(|event| &event.body) {
+        boot.rules_version
+    } else {
+        FIRST_RULES
     }
-    Ok(end)
 }
 
 type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
 
-/// The state after the events walked so far, and the inputs recomputed.
+/// A walk over a log. The fields are those of [`Replayed`].
 #[derive(Default)]
 struct Walk {
     state: State,
-    inputs: u64,
+    recomputed: u64,
+    folded: Vec<Part>,
+    cut_input: Option<u64>,
 }
 
 impl Walk {
+    fn parts(&mut self, rules_version: u32, events: &[Event], end: End) -> Result<(), ReplayError> {
+        let mut parts = events
+            .chunk_by(|_, next| !matches!(next.body, EventBody::CoreBooted(_)))
+            .peekable();
+        while let Some(part) = parts.next() {
+            let decided_by = decided_by(part);
+            if decided_by == rules_version {
+                // Only the last part can be cut: a boot follows any other.
+                let end = if parts.peek().is_some() {
+                    End::Log
+                } else {
+                    end
+                };
+                self.recompute(step, part, end)?;
+            } else {
+                self.fold(part, decided_by)?;
+            }
+        }
+        Ok(())
+    }
+
     fn expect_next(&self, event: &Event) -> Result<(), ReplayError> {
         let expected_seq = self.state.last_seq + 1;
         if event.seq == expected_seq {
@@ -203,15 +243,21 @@ impl Walk {
         })
     }
 
-    fn fold(&mut self, events: &[Event]) -> Result<(), ReplayError> {
-        for event in events {
+    fn fold(&mut self, part: &[Event], rules_version: u32) -> Result<(), ReplayError> {
+        let first_seq = self.state.last_seq + 1;
+        for event in part {
             self.expect_next(event)?;
             self.state.apply(event);
         }
+        self.folded.push(Part {
+            first_seq,
+            last_seq: self.state.last_seq,
+            rules_version,
+        });
         Ok(())
     }
 
-    fn recompute(&mut self, step: Step, events: &[Event]) -> Result<(), ReplayError> {
+    fn recompute(&mut self, step: Step, events: &[Event], end: End) -> Result<(), ReplayError> {
         let mut rest = events;
         while let Some((input, after)) = rest.split_first() {
             self.expect_next(input)?;
@@ -224,11 +270,23 @@ impl Walk {
                 .count();
             let (recorded, next) = after.split_at(decided);
             let recorded: Vec<EventBody> = recorded.iter().map(|e| e.body.clone()).collect();
+            let before = (end == End::Cut && next.is_empty()).then(|| self.state.clone());
             let recomputed =
                 step(&mut self.state, &input.body).map_err(|unsettled| ReplayError::Unsettled {
                     input_seq: input.seq,
                     unsettled,
                 })?;
+            if let Some(before) = before
+                && recorded.len() < recomputed.len()
+                && recomputed.starts_with(&recorded)
+            {
+                self.state = before;
+                for event in rest {
+                    self.state.apply(event);
+                }
+                self.cut_input = Some(input.seq);
+                return Ok(());
+            }
             if recomputed != recorded {
                 return Err(ReplayError::Diverged {
                     input_seq: input.seq,
@@ -236,7 +294,7 @@ impl Walk {
                     recomputed,
                 });
             }
-            self.inputs += 1;
+            self.recomputed += 1;
             rest = next;
         }
         Ok(())
@@ -319,18 +377,44 @@ mod tests {
         log
     }
 
-    /// Adds a boot at version 2, the host's new registration, which a core
-    /// needs before it places a job there, and T-2 with its launch.
-    fn then_current_decisions(mut log: Vec<Event>) -> Vec<Event> {
-        boot(&mut log, 2);
-        record(&mut log, stored(9));
-        add_task(&mut log, 2);
+    /// Adds a boot at `rules_version`, the host's new registration, which a
+    /// core needs before it places a job there, and a task with its launch.
+    fn add_part(log: &mut Vec<Event>, rules_version: u32, task: u64) {
+        boot(log, rules_version);
+        record(log, stored(9));
+        add_task(log, task);
+    }
+
+    /// Four parts, decided by the versions 1, 2, 1 and 2.
+    fn four_parts() -> Vec<Event> {
+        let mut log = one_boot();
+        add_part(&mut log, 2, 2);
+        add_part(&mut log, 1, 3);
+        add_part(&mut log, 2, 4);
+        let boots: Vec<u64> = log
+            .iter()
+            .filter(|e| e.body.type_name() == "core.booted")
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!((boots, log.len()), (vec![1, 14, 24, 34], 43));
         log
     }
 
+    fn part(first_seq: u64, last_seq: u64, rules_version: u32) -> Part {
+        Part {
+            first_seq,
+            last_seq,
+            rules_version,
+        }
+    }
+
+    fn replay_whole(rules_version: u32, log: &[Event]) -> Replayed {
+        replay_at(rules_version, log, End::Log)
+    }
+
     /// The input at which the replay diverged, if it did.
-    fn diverged_at(replayed: &Result<Replayed, ReplayError>) -> Option<u64> {
-        if let Err(ReplayError::Diverged { input_seq, .. }) = replayed {
+    fn diverged_at(replayed: &Replayed) -> Option<u64> {
+        if let Outcome::Failed(ReplayError::Diverged { input_seq, .. }) = &replayed.outcome {
             Some(*input_seq)
         } else {
             None
@@ -342,108 +426,230 @@ mod tests {
         let log = one_boot();
 
         assert_eq!(
-            replay_at(1, &log),
-            Ok(Replayed {
+            replay_whole(1, &log),
+            Replayed {
+                outcome: Outcome::Passed,
                 state: fold(&log),
-                folded_to: 0,
-                check: ReplayCheck::Recomputed { inputs: 6 },
-            })
+                recomputed: 6,
+                folded: vec![],
+                cut_input: None,
+            }
         );
     }
 
     #[test]
     fn a_decision_the_current_rules_do_not_make_fails_the_replay() {
-        assert_eq!(diverged_at(&replay_at(1, &older_decisions())), Some(7));
-        assert_eq!(diverged_at(&replay_at(1, &one_boot())), None);
+        let replayed = replay_whole(1, &older_decisions());
+
+        assert_eq!(diverged_at(&replayed), Some(7));
+        assert_eq!((replayed.recomputed, replayed.folded), (5, vec![]));
     }
 
     #[test]
-    fn what_older_rules_decided_is_folded_and_the_rest_recomputed() {
-        let log = then_current_decisions(older_decisions());
-
-        assert_eq!(log[12].body.type_name(), "core.booted");
-        assert_eq!(
-            replay_at(2, &log),
-            Ok(Replayed {
-                state: fold(&log),
-                folded_to: 12,
-                check: ReplayCheck::Recomputed { inputs: 3 },
-            })
-        );
-    }
-
-    #[test]
-    fn a_wrong_decision_after_the_boot_with_the_current_rules_fails_the_replay() {
-        let mut log = then_current_decisions(older_decisions());
-        let input_seq = log
-            .iter()
-            .rfind(|e| e.body.type_name() == "task.created")
-            .unwrap()
-            .seq;
-        assert_eq!(log.pop().unwrap().body.type_name(), "token.mint_ordered");
-
-        assert_eq!(diverged_at(&replay_at(2, &log)), Some(input_seq));
-    }
-
-    #[test]
-    fn the_recomputed_part_starts_after_the_last_boot_with_older_rules() {
-        let mut log = Vec::new();
-        for rules_version in [1, 2, 1, 2, 2] {
-            boot(&mut log, rules_version);
-        }
-        assert_eq!(log.len(), 5);
-
-        let replayed = replay_at(2, &log).unwrap();
-
-        assert_eq!(
-            (replayed.folded_to, replayed.check),
-            (3, ReplayCheck::Recomputed { inputs: 2 })
-        );
-    }
-
-    #[test]
-    fn a_log_of_newer_rules_is_refused() {
-        let mut log = one_boot();
-        boot(&mut log, 3);
-        boot(&mut log, 2);
-
-        let error = replay_at(2, &log).unwrap_err();
-
-        assert_eq!(
-            error,
-            ReplayError::NewerRules {
-                seq: 14,
-                rules_version: 3
-            }
-        );
-        assert_eq!(
-            error.to_string(),
-            "event 14 boots with version 3 of the rules, which is newer than this code's"
-        );
-    }
-
-    #[test]
-    fn a_log_with_only_older_boots_is_folded_whole_and_not_checked() {
+    fn a_log_with_no_part_of_the_current_rules_is_not_checked() {
         let log = older_decisions();
 
         assert_eq!(
-            replay_at(2, &log),
-            Ok(Replayed {
+            replay_whole(2, &log),
+            Replayed {
+                outcome: Outcome::NotChecked,
                 state: fold(&log),
-                folded_to: 12,
-                check: ReplayCheck::NotChecked,
-            })
+                recomputed: 0,
+                folded: vec![part(1, 12, 1)],
+                cut_input: None,
+            }
         );
     }
 
     #[test]
-    fn a_gap_in_the_folded_part_fails_the_replay() {
+    fn a_release_still_checks_its_part_after_a_boot_with_newer_rules() {
+        let mut log = one_boot();
+        boot(&mut log, 2);
+
+        let replayed = replay_whole(1, &log);
+
+        assert_eq!(
+            (replayed.outcome, replayed.recomputed, replayed.folded),
+            (Outcome::Passed, 6, vec![part(14, 14, 2)])
+        );
+        log.remove(12);
+        log[12].seq = 13;
+        assert_eq!(diverged_at(&replay_whole(1, &log)), Some(7));
+    }
+
+    #[test]
+    fn a_boot_with_older_rules_leaves_the_parts_around_it_checked() {
+        let mut log = Vec::new();
+        for rules_version in [1, 0, 1] {
+            boot(&mut log, rules_version);
+        }
+
+        let replayed = replay_whole(1, &log);
+
+        assert_eq!(
+            (replayed.outcome, replayed.recomputed, replayed.folded),
+            (Outcome::Passed, 2, vec![part(2, 2, 0)])
+        );
+    }
+
+    #[test]
+    fn each_version_recomputes_its_own_parts_and_folds_the_others() {
+        let log = four_parts();
+
+        assert_eq!(
+            replay_whole(1, &log),
+            Replayed {
+                outcome: Outcome::Passed,
+                state: fold(&log),
+                recomputed: 9,
+                folded: vec![part(14, 23, 2), part(34, 43, 2)],
+                cut_input: None,
+            }
+        );
+        assert_eq!(
+            replay_whole(2, &log),
+            Replayed {
+                outcome: Outcome::Passed,
+                state: fold(&log),
+                recomputed: 6,
+                folded: vec![part(1, 13, 1), part(24, 33, 1)],
+                cut_input: None,
+            }
+        );
+        assert_eq!(part(14, 23, 2).events(), 10);
+    }
+
+    #[test]
+    fn a_tampered_decision_fails_the_check_of_its_own_version_only() {
+        for (rules_version, first_seq, last_seq) in
+            [(1, 1, 13), (2, 14, 23), (1, 24, 33), (2, 34, 43)]
+        {
+            let mut log = four_parts();
+            let tampered = log[first_seq - 1..last_seq]
+                .iter_mut()
+                .rfind(|e| e.body.type_name() == "job.assign_pending")
+                .unwrap();
+            if let EventBody::JobAssignPending(assign) = &mut tampered.body {
+                assign.host_id = "h9".into();
+            }
+            let input_seq = log[first_seq - 1..last_seq]
+                .iter()
+                .rfind(|e| e.body.type_name() == "task.created")
+                .unwrap()
+                .seq;
+
+            assert_eq!(
+                diverged_at(&replay_whole(rules_version, &log)),
+                Some(input_seq)
+            );
+            assert_eq!(
+                replay_whole(3 - rules_version, &log).outcome,
+                Outcome::Passed
+            );
+        }
+    }
+
+    #[test]
+    fn events_before_the_first_boot_count_as_version_1() {
+        let mut log = Vec::new();
+        record(&mut log, stored(3));
+        boot(&mut log, 2);
+
+        assert_eq!(replay_whole(1, &log).folded, vec![part(2, 2, 2)]);
+        assert_eq!(replay_whole(2, &log).folded, vec![part(1, 1, 1)]);
+    }
+
+    #[test]
+    fn a_log_cut_at_any_event_passes_and_names_an_input_that_lost_decisions() {
+        let log = one_boot();
+        let cuts: Vec<(u64, Option<u64>)> = (1..=log.len())
+            .map(|end| {
+                let replayed = replay_at(1, &log[..end], End::Cut);
+                assert_eq!(replayed.outcome, Outcome::Passed);
+                assert_eq!(replayed.state, fold(&log[..end]));
+                (replayed.recomputed, replayed.cut_input)
+            })
+            .collect();
+
+        assert_eq!(
+            cuts,
+            [
+                (1, None),
+                (2, None),
+                (3, None),
+                (4, None),
+                (4, Some(5)),
+                (5, None),
+                (5, Some(7)),
+                (5, Some(7)),
+                (5, Some(7)),
+                (5, Some(7)),
+                (5, Some(7)),
+                (5, Some(7)),
+                (6, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cut_at_any_event_of_a_log_with_several_versions_fails_neither_check() {
+        let log = four_parts();
+        for rules_version in [1, 2] {
+            for end in 1..=log.len() {
+                let replayed = replay_at(rules_version, &log[..end], End::Cut);
+
+                let expected = if rules_version == 2 && end < 14 {
+                    Outcome::NotChecked
+                } else {
+                    Outcome::Passed
+                };
+                assert_eq!(replayed.outcome, expected, "version {rules_version}, {end}");
+                assert_eq!(replayed.state, fold(&log[..end]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_excuses_missing_decisions_at_the_end_only() {
+        let whole_log = older_decisions();
+        let mut boot_follows = older_decisions();
+        boot(&mut boot_follows, 1);
+        let mut wrong = older_decisions();
+        wrong.truncate(8);
+        wrong[7].body = wrong[5].body.clone();
+
+        assert_eq!(diverged_at(&replay_whole(1, &whole_log)), Some(7));
+        for log in [boot_follows, wrong] {
+            assert_eq!(diverged_at(&replay_at(1, &log, End::Cut)), Some(7));
+        }
+    }
+
+    #[test]
+    fn the_public_replays_check_the_current_version() {
+        let mut log = Vec::new();
+        boot(&mut log, RULES_VERSION);
+        record(&mut log, stored(3));
+        record(&mut log, stored(5));
+        record(&mut log, stored(7));
+        record(&mut log, stored(9));
+        log.pop();
+
+        assert_eq!(diverged_at(&replay(&log)), Some(5));
+        let cut = replay_cut(&log);
+        assert_eq!(
+            (cut.outcome, cut.recomputed, cut.cut_input),
+            (Outcome::Passed, 4, Some(5))
+        );
+    }
+
+    #[test]
+    fn a_gap_in_a_folded_part_fails_the_replay() {
         let mut log = one_boot();
         log.remove(3);
 
         assert_eq!(
-            replay_at(2, &log),
-            Err(ReplayError::Gap {
+            replay_whole(2, &log).outcome,
+            Outcome::Failed(ReplayError::Gap {
                 expected_seq: 4,
                 found_seq: 5
             })
@@ -456,7 +662,7 @@ mod tests {
         let recorded: Vec<EventBody> = log[7..].iter().map(|e| e.body.clone()).collect();
         let recomputed: Vec<EventBody> = one_boot()[7..].iter().map(|e| e.body.clone()).collect();
         boot(&mut log, 2);
-        assert_eq!(replay_at(2, &log).unwrap().folded_to, 12);
+        assert_eq!(replay_whole(2, &log).folded, vec![part(1, 12, 1)]);
 
         assert_eq!(
             diff(&log),
@@ -517,7 +723,7 @@ mod tests {
         };
 
         let error = Walk::default()
-            .recompute(never_settles, &[tick])
+            .recompute(never_settles, &[tick], End::Log)
             .unwrap_err();
 
         assert_eq!(

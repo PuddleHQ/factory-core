@@ -6,77 +6,61 @@
     reason = "test support: a panic is how a test fails"
 )]
 
-use fc_domain::replay::{ReplayCheck, ReplayError, Replayed, replay};
+use fc_domain::replay::{Outcome, replay};
 use fc_domain::{Event, Kind, State};
 use fc_store::{Store, StoreError};
 
+/// Why the stored projection is not the state its log rebuilds.
 #[derive(Debug, thiserror::Error)]
-pub enum ReplayCheckError {
-    #[error("replay: {0}")]
-    Replay(#[from] ReplayError),
+pub enum ProjectionError {
     #[error("the stored projection differs from the state the events rebuild")]
-    ProjectionDiverged {
+    Differs {
         stored: Box<State>,
         rebuilt: Box<State>,
     },
     #[error("the log has events and no projection is stored")]
-    NoProjection,
+    Missing,
     #[error("the projection stands at event {projection_seq}, the log ends at {log_seq}")]
-    ProjectionBehind { projection_seq: u64, log_seq: u64 },
+    Behind { projection_seq: u64, log_seq: u64 },
     #[error(transparent)]
     Store(#[from] StoreError),
 }
 
-/// Replays `events` and compares the state they rebuild with `projection`,
-/// the stored state. The result tells how much of the log was recomputed and
-/// how much only folded, because older rules decided it (F5-J38). `Ok` with
-/// [`ReplayCheck::NotChecked`] is no pass.
-pub fn replay_check(events: &[Event], projection: &State) -> Result<Replayed, ReplayCheckError> {
-    let replayed = replay(events)?;
-    if replayed.state != *projection {
-        return Err(ReplayCheckError::ProjectionDiverged {
-            stored: Box::new(projection.clone()),
-            rebuilt: Box::new(replayed.state),
-        });
-    }
-    Ok(replayed)
-}
-
-/// [`replay_check`] on what a store holds: its events against its projection.
-pub async fn replay_check_store(store: &Store) -> Result<Replayed, ReplayCheckError> {
-    check_events(store, &store.load_events().await?).await
-}
-
-async fn check_events(store: &Store, events: &[Event]) -> Result<Replayed, ReplayCheckError> {
+/// Compares the stored projection with `rebuilt`, the state that `events`,
+/// the whole log of the store, rebuild. An empty store needs none.
+pub async fn check_projection(
+    store: &Store,
+    events: &[Event],
+    rebuilt: &State,
+) -> Result<(), ProjectionError> {
     let log_seq = events.last().map_or(0, |event| event.seq);
     match store.load_projection().await? {
-        Some((seq, _)) if seq != log_seq => Err(ReplayCheckError::ProjectionBehind {
-            projection_seq: seq,
+        Some((projection_seq, _)) if projection_seq != log_seq => Err(ProjectionError::Behind {
+            projection_seq,
             log_seq,
         }),
-        Some((_, projection)) => replay_check(events, &projection),
-        None if events.is_empty() => Ok(replay(events)?),
-        None => Err(ReplayCheckError::NoProjection),
+        Some((_, stored)) if stored != *rebuilt => Err(ProjectionError::Differs {
+            stored: Box::new(stored),
+            rebuilt: Box::new(rebuilt.clone()),
+        }),
+        Some(_) => Ok(()),
+        None if events.is_empty() => Ok(()),
+        None => Err(ProjectionError::Missing),
     }
 }
 
-/// Asserts that the replay check passes and recomputed every input of the
-/// store. The current rules decided a test's whole log, so nothing is folded.
+/// Asserts that the replay recomputes every input of the store and rebuilds
+/// its projection. The current rules decided a test's whole log, so nothing
+/// is folded.
 pub async fn assert_replays(store: &Store) {
-    let checked = async {
-        let events = store.load_events().await?;
-        let replayed = check_events(store, &events).await?;
-        Ok::<_, ReplayCheckError>((events, replayed))
-    };
-    let (events, replayed) = checked.await.expect("the log replays");
+    let events = store.load_events().await.expect("the events load");
+    let replayed = replay(&events);
     let inputs = events.iter().filter(|e| e.body.kind() == Kind::Input);
     assert_eq!(
-        (replayed.folded_to, replayed.check),
-        (
-            0,
-            ReplayCheck::Recomputed {
-                inputs: inputs.count() as u64
-            }
-        )
+        (replayed.outcome, replayed.recomputed, replayed.folded),
+        (Outcome::Passed, inputs.count() as u64, vec![])
     );
+    check_projection(store, &events, &replayed.state)
+        .await
+        .expect("the projection is the state the events rebuild");
 }
