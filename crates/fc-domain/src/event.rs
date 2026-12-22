@@ -12,14 +12,14 @@ use crate::payload::{
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
     GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
     HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
-    JobFinished, LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested,
-    PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
-    ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
-    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
-    RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
-    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
-    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
-    UsageSampled,
+    JobFinished, JobRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved,
+    PrOpenRequested, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
+    ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied, ResultReceived,
+    ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
+    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
+    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
+    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
+    UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -118,12 +118,7 @@ const UPCASTERS: &[Upcaster] = &[
     Upcaster {
         event_type: "host.registered",
         from_version: 1,
-        apply: |mut old| {
-            if let Value::Object(fields) = &mut old {
-                fields.insert("finished".into(), Value::Array(Vec::new()));
-            }
-            old
-        },
+        apply: |old| with_field(old, "finished", Value::Array(Vec::new())),
     },
     // J126: v1 always had a `reset_at`; in v2 it may be null. Every v1
     // payload is a v2 payload.
@@ -144,7 +139,41 @@ const UPCASTERS: &[Upcaster] = &[
             old
         },
     },
+    // A v1 job always linked a task and was a worker; in v2 a job has a
+    // task or a subject. Every v1 payload is a v2 payload.
+    Upcaster {
+        event_type: "job.created",
+        from_version: 1,
+        apply: |old| old,
+    },
+    // The `task_id` of a v1 reservation is always set; in v2 it is null for
+    // a job without a task. Every v1 payload is a v2 payload.
+    Upcaster {
+        event_type: "reservation.charged",
+        from_version: 1,
+        apply: |old| old,
+    },
+    // A v1 result was a worker's; v2 names the kind beside its outcome.
+    Upcaster {
+        event_type: "result.applied",
+        from_version: 1,
+        apply: |old| with_field(old, "kind", Value::String("worker".into())),
+    },
+    // v1 kept no backoff end: a task's row has it. v2 has one for a job
+    // that waits in the launch queue itself.
+    Upcaster {
+        event_type: "death.classified",
+        from_version: 1,
+        apply: |old| with_field(old, "next_attempt_at", Value::Null),
+    },
 ];
+
+fn with_field(mut payload: Value, name: &str, value: Value) -> Value {
+    if let Value::Object(fields) = &mut payload {
+        fields.insert(name.to_owned(), value);
+    }
+    payload
+}
 
 macro_rules! catalogue {
     ($( $kind:ident $name:literal v $version:literal => $variant:ident($payload:ty), )*) => {
@@ -216,9 +245,10 @@ catalogue! {
     Input    "usage.probe_restarted"   v 1 => UsageProbeRestarted(UsageProbeRestarted),
     Decision "usage.limit_hit"         v 1 => UsageLimitHit(UsageLimitHit),
 
-    Decision "job.created"             v 1 => JobCreated(JobCreated),
+    Input    "job.requested"           v 1 => JobRequested(JobRequested),
+    Decision "job.created"             v 2 => JobCreated(JobCreated),
     Decision "attempt.created"         v 1 => AttemptCreated(AttemptCreated),
-    Decision "reservation.charged"     v 1 => ReservationCharged(ReservationCharged),
+    Decision "reservation.charged"     v 2 => ReservationCharged(ReservationCharged),
     Decision "job.assign_pending"      v 1 => JobAssignPending(JobAssignPending),
     Decision "reservation.released"    v 1 => ReservationReleased(ReservationReleased),
     Decision "job.finished"            v 1 => JobFinished(JobFinished),
@@ -245,11 +275,11 @@ catalogue! {
     Input    "attempt.result_resumed"  v 1 => AttemptResultResumed(AttemptResultResumed),
     Input    "attachment.stored"       v 1 => AttachmentStored(AttachmentStored),
     Input    "result.received"         v 1 => ResultReceived(ResultReceived),
-    Decision "result.applied"          v 1 => ResultApplied(ResultApplied),
+    Decision "result.applied"          v 2 => ResultApplied(ResultApplied),
     Decision "result.refused"          v 1 => ResultRefused(ResultRefused),
     Input    "death.reported"          v 1 => DeathReported(DeathReported),
     Decision "attempt.kill_ordered"    v 1 => AttemptKillOrdered(AttemptKillOrdered),
-    Decision "death.classified"        v 1 => DeathClassified(DeathClassified),
+    Decision "death.classified"        v 2 => DeathClassified(DeathClassified),
 
     Decision "task.state_changed"      v 1 => TaskStateChanged(TaskStateChanged),
     Decision "task.pr_linked"          v 1 => TaskPrLinked(TaskPrLinked),

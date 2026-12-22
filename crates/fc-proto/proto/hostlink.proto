@@ -229,9 +229,25 @@ message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
 // base_branch is the repo's integration branch: the daemon resolves its head
 // on the remote and reports it in `Started.base_sha` (J127). Field 2 was a
 // base_sha the core read from GitHub at send time.
+//
+// judged_head: the run judges the commit `start_from_sha`, which somebody
+// else wrote (flow 5 §4.1, F5-J33). `branch` is empty. The directory
+// `<root>/<task_id>/a<attempt>` is then no worktree: it holds the commit
+// checked out detached in `head` and its diff against the merge base with
+// `base_branch` in `base.diff`, and the runtime starts in it. `head` is a
+// repository of its own that borrows the mirror's objects, so nothing else
+// of the mirror, of the commit or of the user's git config reaches the
+// checkout or the diff. The daemon configures no credential there.
+//
+// last_failure (judged_head only): why the job's last attempt left no valid
+// result, in words the core did not write. The daemon writes it to the file
+// `last-failure.txt` beside `base.diff`. It is never part of a prompt: the
+// CLI reads the file that an `@path` in a prompt names, without a tool call
+// and past the run's read boundary.
 message Worktree { reserved 2; string repo = 1; string branch = 3;
                    string start_from_sha = 4; string task_id = 5;
-                   string base_branch = 6; }
+                   string base_branch = 6; bool judged_head = 7;
+                   string last_failure = 8; }
 message ToolProfile { repeated string tools = 1; repeated string allow = 2;
                       repeated string deny = 3; }
 message Cleanup { string task_id = 1; repeated string paths = 2; }

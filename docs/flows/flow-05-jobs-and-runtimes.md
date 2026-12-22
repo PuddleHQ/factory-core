@@ -528,7 +528,9 @@ message Assign {
   string result_schema_json = 7;       // §5
   Limits limits = 8;                   // turn_ceiling, token_budget,
                                        // token_ceiling, result_resume_max_tokens
-  Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha
+  Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha;
+                                       // judged_head and last_failure for a kind
+                                       // that judges a head (§3.10, F5-J33)
   ToolProfile tools = 10;              // per kind, in code (§4.1)
   TokenGrant token = 11;               // never written to the spool
 }
@@ -767,6 +769,20 @@ maintenance on, so the fetch for each new worktree maintains the object store
 that the worktrees share (**judgment**, F5-J30). Removal is flow 6's cleanup ([flow 6
 §8](flow-06-landing.md#8-cleanup)).
 
+A kind that judges a head somebody else wrote gets no worktree (**judgment**,
+F5-J33). Its `Assign` sets `Worktree.judged_head`, names the commit in
+`start_from_sha` and names no branch. The daemon makes `<root>/<job_id>/a<attempt>`
+a plain directory, and the runtime starts in it. The directory holds:
+
+- `head`: the commit, checked out detached in a repository of its own that
+  borrows the mirror's objects;
+- `base.diff`: the diff of the commit against its merge base with the
+  integration branch;
+- `last-failure.txt`, for a relaunch only: `Worktree.last_failure`, which says
+  why the last attempt left no valid result (§7.1, F5-J36).
+
+No rule removes that directory yet.
+
 ### 3.11 The daemon-local MCP server
 
 A per-attempt stdio MCP server, `factory-mcp --job <id> --attempt <n>`, talks to
@@ -888,7 +904,9 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
   `curl *`. `investigator`/`exit-check`/`judge`: `--tools "Read Glob Grep
   Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
-  commands, and `brief_update`. **Consequence of the read-only `Bash`
+  commands, and `brief_update`. A kind that judges a head somebody else wrote
+  runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
+  open for the other three. **Consequence of the read-only `Bash`
   auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
   of the allow list, so no profile is a read boundary. A job can read
   whatever the daemon's user can read; the boundary is the host account and
@@ -1549,6 +1567,7 @@ after which a recorded input gives other decisions raises the version.
 | `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
 | `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
+| `job.requested` | input | a test only: nothing in the core records it (F5-J31) | `kind`, `subject`, `priority?` | asks for a job without a task; the core answers with `job.created`. It goes when each kind's own rule appends `job.created` |
 | `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `subject?`, `priority?`, `pr?`, `limits`, `schema` | job `active`; without an attempt it is a candidate in the launch queue [MWE] |
 | `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`) | attempt `assigned`; `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
 | `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
@@ -1738,6 +1757,111 @@ Reversible defaults, for the register in
 - **F5-J29** — the UI layout.
 - **F5-J30** (2026-12-22): git's automatic maintenance is off in each worktree and on in
   the mirror, where the fetch runs it.
+- **F5-J31** — `job.requested` (input, v1: `kind`, `subject`, `priority?`) asks
+  for a job without a task. The core answers it with `job.created`. Nothing in
+  the core records it yet: it is the test path of the mechanism until each
+  kind's own rule appends `job.created` (flow 6 §3.1 for `review`).
+- **F5-J32** — the backoff of a job without a task. Its `death.classified`
+  carries `next_attempt_at`; the job of a task leaves the field null, because
+  its row's `queued.not_before` holds the time. After a `Reject` (J81) the job
+  is a candidate again one tick later. No event carries that time: the fold
+  of `attempt.rejected` sets it.
+- **F5-J33** (2026-12-22, replaces the first read-only profile; revised the same
+  day after its second review) — a kind that judges a head somebody else wrote
+  runs under one rule, `JobKind::judges_a_head`. `review` is the first such kind.
+  `exit-check`, `judge` and `investigator` take the same property when they are
+  built.
+  - **Tools.** `Read`, `Glob` and `Grep`. No shell, and nothing pre-approved. A
+    prefix rule on a shell command is no boundary: `git log --output=<file>` passed
+    the first profile and wrote files. Under `dontAsk` a read inside the working
+    directory needs no approval and a read outside it is denied.
+  - **The commit, not a branch.** The `Assign` names the commit and no branch
+    (`Worktree.judged_head`), so no branch on the remote can stand in for the head.
+  - **The directory.** The daemon makes `<job_id>/a<n>` a plain directory (§3.10).
+    `head` in it holds the commit, checked out detached. `base.diff` is the diff
+    of the commit against its merge base with the integration branch. The runtime
+    starts in `<job_id>/a<n>`, which is no repository. The run cannot ask git for
+    the diff, so the daemon supplies it.
+  - **A repository of its own.** A run with a shell shares the mirror, and can
+    leave a replace ref, an `info/attributes` file, a filter or a hook in it. A
+    worktree of the mirror obeys all four. So `head` is no worktree of the mirror.
+    It is a new repository that borrows the mirror's objects
+    (`objects/info/alternates`). From the mirror it takes the objects and the
+    commit id of the integration branch, and nothing else.
+  - **The daemon's git**, for the checkout, the merge base and the diff, reads one
+    config: that repository's own, which holds what `git init` writes. It reads no
+    config of the user or of the system (`GIT_CONFIG_GLOBAL` and
+    `GIT_CONFIG_SYSTEM` are `/dev/null`), no template directory, no attributes of
+    the commit (`--attr-source` names the empty tree) and no attributes file of
+    the user. So no filter, hook, file monitor, external diff or text conversion
+    runs, and no attribute changes a checked-out file or hides the diff of a
+    file. A test fails when any one of these five is removed.
+  - **The prompt.** The CLI reads the file that an `@path` in a prompt names. It
+    does so without a tool call, and for a path outside the run's directory, which
+    the `Read` tool refuses. So no prompt of such a run holds text that somebody
+    else wrote. The core's prompt holds the core's own words, the PR number, the
+    name the operator enrolled the repo under, and the commit id, which the daemon
+    holds to hex digits. It does not name the integration branch, whose name may
+    start with `@`. Why the last attempt failed (F5-J36) is the file
+    `last-failure.txt` beside `base.diff`, and the prompt names that file. The
+    daemon's resume line (§7.4) names the same file, which then holds the errors
+    of the run's result. The CLI reads nothing for a path that stands in a file.
+    A worker's prompt still holds such text (the task's text, its brief, an
+    unstick reason, and the errors of §7.4). A worker has a shell, so its prompt
+    is no boundary.
+  - **What the reviewer is told.** `Grep` skips every file that an ignore file of
+    the head names. `Glob` lists such a file and `Read` reads it. The diff has no
+    content of a file that git takes for binary, and one NUL byte makes a file
+    binary. The prompt says both, and asks for a finding when the diff hides the
+    change of a text file.
+  - **The runtime** loads no settings file (`--setting-sources ""`), so no hook,
+    skill or MCP server of the head. It excludes the head's instruction files at
+    every depth and gets no MCP server. It has no `brief_update` tool, since a job
+    without a task has no brief (F5-J22 keys a brief by job; that is not built).
+  - **Credentials.** The config of `head` names no credential helper. The
+    attempt's token serves the daemon's fetch only, and the run has no tool that
+    could ask for it.
+  - **Checked** with `claude` 2.1.355 on 2026-12-22: a `SessionStart` hook, an MCP
+    server, a skill and instruction files in the head, a shell command, and a read
+    outside the directory all came to nothing. A path after an `@` in the prompt
+    was read, and the same text in `last-failure.txt` was not. `Grep` did not list
+    a file that the head's `.gitignore` names, and `Glob` did
+    (`fc-daemon/tests/claude_smoke.rs`, ignored by default).
+  - **Not covered.** The reviewer still reads the author's text, so the head it
+    judges can argue for a `pass`. For a file that git takes for binary the
+    reviewer has the new content in `head` and not the old one, so it cannot see
+    what changed. The daemon's own environment variables and the files that only
+    root writes (`/etc/gitattributes`) still act on the daemon's git: they are the
+    operator's. Nothing limits the size or the time of the checkout or of the
+    diff (ARCHITECTURE.md). In the `dev` credential mode the token the daemon
+    fetches with has full rights. A kind that must run the head's tests
+    (`exit-check`) needs a sandbox, which this rule does not give, and §4.1 still
+    lists a read-only `Bash` for `investigator`, `exit-check` and `judge`. The unit
+    that builds each of them settles that.
+  - The reservation default is the worker's until the class has measured peaks. No
+    rule removes the directory yet.
+- **F5-J34** — until flow 6 §3.1 creates the `review` job with the position of
+  its row (F4-J1), a `review` job sorts by its own `priority` (P1 when it has
+  none) and then by `created_seq`.
+- **F5-J35** (2026-12-22) — the text of `result.refused.reason` is a recorded
+  decision, and replay recomputes it. So the text for a payload never changes. A
+  worker result of another kind keeps the skeleton's text, `` unknown variant
+  `<kind>`, expected `worker` ``, whatever kinds exist. A result of a later kind is
+  refused as `kind "<got>", expected "<kind>"`, then for its schema, then for its
+  payload. `tests/refusal_texts.rs` holds the texts, and `tests/stored_v1.rs`
+  replays logs that the code of 044e0be recorded. Other stored texts still come
+  from serde or from `Debug`: the other fields of a result (`outcome`,
+  `hold.reason`, `check.kind`, `verdict`, and the type names `RawEnvelope`,
+  `RawPayload`, `RawReview` and `BriefFinal`), `brief.update_refused.errors`, and
+  `task.unstick_cancelled.reason`, which holds the `Debug` form of the task's
+  state. Tests pin them. A new variant of one of those enums, a new name for one of
+  those types or a serde upgrade can change such a text, and the pinning test then
+  fails.
+- **F5-J36** (2026-12-22) — the relaunch of a job without a task carries
+  `last_failure` (§7.1). A task's brief holds the hint. A job without a task has
+  no brief, so the job holds it beside its backoff. The `Assign` carries it as
+  `Worktree.last_failure`, the daemon writes it to the file `last-failure.txt`,
+  and the prompt names that file and holds no word of it (F5-J33).
 - **F5-J37** (2026-12-22): the exit of the runtime's own process ends the run's
   stream. The daemon takes what the stdout pipe holds at the exit and reads
   nothing after it (§7.6). The other choice was to read on for a fixed time
@@ -1750,9 +1874,9 @@ Reversible defaults, for the register in
   recomputes what was decided since the last older boot and folds the rest. A check that
   recomputed nothing is `not checked` and no pass. A separate diff recomputes the log up to
   the first difference (§9). The other choices were to keep every old rule in the code for
-  ever, or to drop the old logs. It narrows two judgments. The replay test of F5-J28 recomputes only the
-  decisions since the last older boot. A stored text that F5-J35 fixes may change when the version
-  is raised (F5-J35 comes with the unit `taskless-jobs`).
+  ever, or to drop the old logs. It narrows two judgments. The
+  replay test of F5-J28 recomputes only the decisions since the last older boot. A stored
+  text that F5-J35 fixes may change when the version is raised.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

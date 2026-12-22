@@ -46,7 +46,7 @@ impl Sim {
         Self::ready_with(config(Some(POOL)))
     }
 
-    fn ready_with(config: CoreConfig) -> Self {
+    pub fn ready_with(config: CoreConfig) -> Self {
         let mut sim = Self::new();
         sim.boot(config);
         sim.input(enrol_repo());
@@ -309,7 +309,7 @@ pub fn task(n: u64, priority: Priority) -> TaskCreated {
         repo: REPO.into(),
         title: format!("task {n}"),
         text: "do the thing".into(),
-        kind: JobKind::Worker,
+        kind: TaskKind::Worker,
         goal: None,
         priority,
         footprint: Footprint {
@@ -572,9 +572,11 @@ pub const WORKER_SIZE: Size = Size {
 pub fn job_created(job: u64, task: u64) -> EventBody {
     EventBody::JobCreated(JobCreated {
         job_id: JobId(job),
-        kind: JobKind::Worker,
+        work: Work::Task {
+            kind: TaskKind::Worker,
+            task_id: TaskId(task),
+        },
         tier: Tier::Standard,
-        task_id: TaskId(task),
         limits: Limits {
             turn_budget: 75,
             turn_ceiling: 150,
@@ -599,7 +601,7 @@ pub fn attempt_created(at: AttemptRef, host: &str, reason: AttemptReason) -> Eve
 pub fn charged(at: AttemptRef, task: u64, host: &str) -> EventBody {
     EventBody::ReservationCharged(ReservationCharged {
         at,
-        task_id: TaskId(task),
+        task_id: Some(TaskId(task)),
         host_id: host.into(),
         class: worker_class(),
         size: WORKER_SIZE,
@@ -651,6 +653,7 @@ pub fn classified(at: AttemptRef, cause: Cause, by: AttestedBy, counted: bool) -
         cause,
         attested_by: by,
         counted,
+        next_attempt_at: None,
     })
 }
 

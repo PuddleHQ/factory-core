@@ -378,12 +378,18 @@ disk_gb_total = 100
     }
 
     pub fn spawn_daemon(&self, n: u32) -> Child {
+        self.spawn_daemon_in(n, &[])
+    }
+
+    /// The daemon with `env` added to its environment.
+    pub fn spawn_daemon_in(&self, n: u32, env: &[(&str, &Path)]) -> Child {
         let log = std::fs::File::create(self.dir.path().join(format!("daemon-{n}.log"))).unwrap();
         Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
             .args(["run", "--config", &self.config.to_string_lossy()])
             // tmux keeps its sockets under this directory, so the usage
             // probe of each host has a tmux server of its own.
             .env("TMUX_TMPDIR", self.dir.path())
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -405,6 +411,8 @@ disk_gb_total = 100
                 branch: format!("task/{task}"),
                 start_from_sha: String::new(),
                 task_id: task.into(),
+                judged_head: false,
+                last_failure: String::new(),
             }),
             token: Some(TokenGrant {
                 job_id: job.into(),

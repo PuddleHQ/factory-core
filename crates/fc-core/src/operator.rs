@@ -6,7 +6,7 @@ use crate::config::{OperatorToken, token_hash};
 use crate::convert::wire_name;
 use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
-use fc_domain::model::{Footprint, JobKind, Priority, TaskSource, TaskState};
+use fc_domain::model::{Footprint, Priority, TaskKind, TaskSource, TaskState};
 use fc_domain::payload::{HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
 use fc_domain::state::State;
 use fc_domain::{
@@ -181,7 +181,7 @@ impl Operator for OperatorService {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
         let kind = match r.kind.as_str() {
-            "worker" => JobKind::Worker,
+            "worker" => TaskKind::Worker,
             other => return Err(invalid(format!("kind {other:?}: the skeleton runs worker"))),
         };
         let goal = match r.lane {

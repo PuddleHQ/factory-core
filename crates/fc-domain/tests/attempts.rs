@@ -156,7 +156,9 @@ fn a_finish_with_an_attested_branch_requests_the_pr_and_the_task_keeps_running()
         vec![
             EventBody::ResultApplied(ResultApplied {
                 at,
-                outcome: WorkerOutcome::Finish
+                outcome: Applied::Worker {
+                    outcome: WorkerOutcome::Finish,
+                },
             }),
             released(at, ReleaseCause::Ended),
             job_finished(13, JobOutcome::Succeeded),
@@ -261,7 +263,9 @@ fn a_finish_with_no_branch_closes_the_task_and_requests_cleanup() {
         vec![
             EventBody::ResultApplied(ResultApplied {
                 at,
-                outcome: WorkerOutcome::Finish
+                outcome: Applied::Worker {
+                    outcome: WorkerOutcome::Finish,
+                },
             }),
             released(at, ReleaseCause::Ended),
             job_finished(13, JobOutcome::Succeeded),
@@ -303,7 +307,9 @@ fn a_checkpoint_is_a_planned_death_that_relaunches_without_counting() {
     let mut expected = vec![
         EventBody::ResultApplied(ResultApplied {
             at,
-            outcome: WorkerOutcome::Checkpoint,
+            outcome: Applied::Worker {
+                outcome: WorkerOutcome::Checkpoint,
+            },
         }),
         classified(at, Cause::Checkpoint, AttestedBy::Result, false),
         released(at, ReleaseCause::Dead),

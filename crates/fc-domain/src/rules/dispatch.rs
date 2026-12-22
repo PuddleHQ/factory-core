@@ -2,15 +2,17 @@
 
 use super::Batch;
 use crate::event::EventBody;
-use crate::ids::{AttemptRef, JobId};
+use crate::ids::{AttemptRef, JobId, RepoName};
 use crate::knobs;
-use crate::model::{AttemptReason, Cause, JobState, StopScope, TaskState, TransitionCause};
+use crate::model::{
+    AttemptReason, Cause, JobState, StopScope, TaskState, Taskless, TransitionCause, Work,
+};
 use crate::payload::{
     AttemptCreated, JobAssignPending, JobCreated, ReservationCharged, TaskStateChanged,
     TaskUnstickCancelled, TokenMintOrdered,
 };
-use crate::placement::{Placement, launch_queue, place};
-use crate::state::{AttemptState, Job, Refused, State, Task};
+use crate::placement::{Candidate, Placement, launch_queue, place};
+use crate::state::{AttemptState, Job, Owner, Refused, State, Task};
 
 /// Decision D: `contents:write`, plus `workflows` only when the declared
 /// footprint includes `.github/workflows`.
@@ -25,6 +27,50 @@ pub(crate) fn token_permissions(task: &Task) -> Vec<String> {
         permissions.push("workflows".to_owned());
     }
     permissions
+}
+
+/// §3.9, F5-J15: a job that writes no branch only reads its repo.
+fn read_only(job: &Taskless) -> Option<(RepoName, Vec<String>)> {
+    let repo = job.work.repo()?.clone();
+    Some((repo, vec![knobs::READ_PERMISSION.to_owned()]))
+}
+
+/// The repo and the permissions of a job's GitHub token. `None` for the
+/// job of a task the state does not hold, and for a job that reads no repo.
+pub(crate) fn token_scope(state: &State, job: &Job) -> Option<(RepoName, Vec<String>)> {
+    match &job.owner {
+        Owner::Task { task_id, .. } => {
+            let task = state.tasks.get(task_id)?;
+            Some((task.repo.clone(), token_permissions(task)))
+        }
+        Owner::Own { job, .. } => read_only(job),
+    }
+}
+
+/// A new job for `work`. Its id is the sequence number its `job.created`
+/// gets as the next event (F5-J1).
+fn job_created(state: &State, work: Work) -> (JobId, EventBody) {
+    let job_id = JobId(state.last_seq + 1);
+    let kind = work.kind();
+    let created = EventBody::JobCreated(JobCreated {
+        job_id,
+        tier: work.tier(),
+        work,
+        limits: kind.limits(),
+        schema: kind.schema().to_owned(),
+    });
+    (job_id, created)
+}
+
+/// The next attempt of a job that exists.
+fn next_attempt(job: &Job) -> Option<(AttemptRef, AttemptReason)> {
+    // A job past `u32::MAX` attempts has no next attempt to number.
+    let attempt = u32::try_from(job.attempts.len() + 1).ok()?;
+    let at = AttemptRef {
+        job_id: job.job_id,
+        attempt,
+    };
+    Some((at, relaunch_reason(job)))
 }
 
 /// Why the job's next attempt exists, from how its last one ended.
@@ -45,43 +91,46 @@ fn relaunch_reason(job: &Job) -> AttemptReason {
     }
 }
 
-/// The dispatch transaction of flow 5 §2.2, in its order. A relaunch reuses
-/// the task's active job; anything else starts a new job, whose id is the
-/// sequence number its `job.created` gets.
-fn dispatch(state: &State, task: &Task, placement: Placement, unstick: bool) -> Batch {
-    let active = task
-        .current_job
-        .and_then(|id| state.jobs.get(&id))
-        .filter(|job| job.state == JobState::Active && !unstick);
+/// The dispatch transaction of flow 5 §2.2, in its order. A row's relaunch
+/// reuses the task's active job, and a row with none starts a new job. A
+/// job that waited in the queue has its `job.created` already.
+fn dispatch(state: &State, candidate: Candidate<'_>, placement: Placement, unstick: bool) -> Batch {
     let mut out = Vec::new();
-    let (at, reason) = if let Some(job) = active {
-        // A job past `u32::MAX` attempts has no next attempt to number.
-        let Ok(attempt) = u32::try_from(job.attempts.len() + 1) else {
-            return out;
-        };
-        (
-            AttemptRef {
-                job_id: job.job_id,
-                attempt,
-            },
-            relaunch_reason(job),
-        )
-    } else {
-        let job_id = JobId(state.last_seq + 1);
-        out.push(EventBody::JobCreated(JobCreated {
-            job_id,
-            kind: task.kind,
-            tier: task.kind.tier(),
-            task_id: task.task_id,
-            limits: knobs::WORKER_LIMITS,
-            schema: knobs::WORKER_SCHEMA.to_owned(),
-        }));
-        let reason = if unstick {
-            AttemptReason::Unstick
-        } else {
-            AttemptReason::First
-        };
-        (AttemptRef { job_id, attempt: 1 }, reason)
+    // The job the attempt belongs to, or the row that needs a new job.
+    let (job, task, token) = match candidate {
+        Candidate::Row(task) => {
+            let active = task
+                .current_job
+                .and_then(|id| state.jobs.get(&id))
+                .filter(|job| job.state == JobState::Active && !unstick);
+            let token = (task.repo.clone(), token_permissions(task));
+            (active.ok_or(task), Some(task), Some(token))
+        }
+        Candidate::Job(job, taskless) => (Ok(job), None, read_only(taskless)),
+    };
+    let (at, reason) = match job {
+        Ok(job) => {
+            let Some(next) = next_attempt(job) else {
+                return out;
+            };
+            next
+        }
+        Err(row) => {
+            let (job_id, created) = job_created(
+                state,
+                Work::Task {
+                    kind: row.kind,
+                    task_id: row.task_id,
+                },
+            );
+            out.push(created);
+            let reason = if unstick {
+                AttemptReason::Unstick
+            } else {
+                AttemptReason::First
+            };
+            (AttemptRef { job_id, attempt: 1 }, reason)
+        }
     };
     out.push(EventBody::AttemptCreated(AttemptCreated {
         at,
@@ -92,12 +141,12 @@ fn dispatch(state: &State, task: &Task, placement: Placement, unstick: bool) -> 
     }));
     out.push(EventBody::ReservationCharged(ReservationCharged {
         at,
-        task_id: task.task_id,
+        task_id: task.map(|task| task.task_id),
         host_id: placement.host_id.clone(),
         class: placement.class,
         size: placement.size,
     }));
-    if task.state != TaskState::Running {
+    if let Some(task) = task.filter(|task| task.state != TaskState::Running) {
         out.push(EventBody::TaskStateChanged(TaskStateChanged {
             task_id: task.task_id,
             from: task.state.clone(),
@@ -113,12 +162,26 @@ fn dispatch(state: &State, task: &Task, placement: Placement, unstick: bool) -> 
         at,
         host_id: placement.host_id,
     }));
-    out.push(EventBody::TokenMintOrdered(TokenMintOrdered {
-        at,
-        repo: task.repo.clone(),
-        permissions: token_permissions(task),
+    // A job that reads no repo gets no token.
+    out.extend(token.map(|(repo, permissions)| {
+        EventBody::TokenMintOrdered(TokenMintOrdered {
+            at,
+            repo,
+            permissions,
+        })
     }));
     out
+}
+
+/// A requested job without a task is created, and then waits in the launch
+/// queue for a host like a row (flow 5 §1.1).
+pub(crate) fn requests(state: &State) -> Batch {
+    state
+        .job_requests
+        .first()
+        .map(|job| job_created(state, Work::Taskless(job.clone())).1)
+        .into_iter()
+        .collect()
 }
 
 /// J98: the driver's `unstick` creates a new worker job on the task's
@@ -142,18 +205,19 @@ pub(crate) fn unstick(state: &State) -> Batch {
         return Vec::new();
     }
     waiting()
-        .find_map(|task| Some(dispatch(state, task, place(state, task).ok()?, true)))
+        .map(Candidate::Row)
+        .find_map(|row| Some(dispatch(state, row, place(state, &row).ok()?, true)))
         .unwrap_or_default()
 }
 
-/// Walks the launch queue in order and places the first row that fits. A
-/// row that does not fit does not block a smaller row behind it (J56).
+/// Walks the launch queue in order and places the first candidate that
+/// fits. One that does not fit does not block a smaller one behind it (J56).
 pub(crate) fn launch(state: &State) -> Batch {
     if state.stop_is_on(StopScope::Hard) {
         return Vec::new();
     }
     launch_queue(state)
         .into_iter()
-        .find_map(|task| Some(dispatch(state, task, place(state, task).ok()?, false)))
+        .find_map(|c| Some(dispatch(state, c, place(state, &c).ok()?, false)))
         .unwrap_or_default()
 }

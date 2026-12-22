@@ -377,6 +377,110 @@ async fn a_run_without_structured_output_is_resumed_once() {
     assert_eq!(kinds, ["steps", "resume_steps"]);
 }
 
+/// The daemon's user has a git config of their own, the machine has one, and
+/// git has a template directory. Here the user's config names an external
+/// diff and a filter that the user's attributes file selects for every file,
+/// and that file marks every file as binary. The system's config names a
+/// file monitor, and the template holds a hook. A worker's worktree runs the
+/// filter, the monitor and the hook. The placement of a head for a run that
+/// judges it runs none of the four, and its diff has the file's lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_git_config_of_the_user_and_of_the_system_does_not_reach_a_judged_head() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (ran, home, template) = (d.join("ran"), d.join("home"), d.join("template"));
+    for dir in [&ran, &home.join(".config/git"), &template.join("hooks")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    // The names of the commands that ran, each of which leaves a file.
+    let fired = || {
+        let mut names: Vec<String> = std::fs::read_dir(&ran)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let script = |path: std::path::PathBuf, name: &str| {
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\ntouch {}/{name}\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[filter \"evil\"]\n\tsmudge = \"touch {}/smudge; cat\"\n[diff]\n\texternal = {}\n",
+            ran.display(),
+            script(d.join("external"), "external"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(home.join(".config/git/attributes"), "* filter=evil -diff\n").unwrap();
+    let system = d.join("system.gitconfig");
+    std::fs::write(
+        &system,
+        format!(
+            "[core]\n\tfsmonitor = {}\n",
+            script(d.join("monitor"), "monitor")
+        ),
+    )
+    .unwrap();
+    script(template.join("hooks/post-checkout"), "hook");
+    let seed = d.join("seed");
+    std::fs::write(seed.join("NEWS"), "x\n").unwrap();
+    git(&seed, &["add", "NEWS"]);
+    git(&seed, &["commit", "-q", "-m", "change"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let _daemon = Daemon(host.spawn_daemon_in(
+        1,
+        &[
+            ("HOME", &home),
+            ("XDG_CONFIG_HOME", &home.join(".config")),
+            ("GIT_CONFIG_SYSTEM", &system),
+            ("GIT_TEMPLATE_DIR", &template),
+        ],
+    ));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"verdict": "pass"}))]});
+
+    let core_msg::Body::Assign(mut judged) = host.assign("J-1", "J-1", &steps) else {
+        unreachable!()
+    };
+    let worktree = judged.worktree.as_mut().unwrap();
+    worktree.branch = String::new();
+    worktree.start_from_sha.clone_from(&head);
+    worktree.judged_head = true;
+    link.send(1, core_msg::Body::Assign(judged)).await;
+    let of_the_judged_head = shapes(&link.until(is_terminal).await);
+    let for_the_judged_head = fired();
+    let core_msg::Body::Assign(mut worker) = host.assign("J-2", "T-2", &steps) else {
+        unreachable!()
+    };
+    worker.worktree.as_mut().unwrap().start_from_sha = head;
+    link.send(2, core_msg::Body::Assign(worker)).await;
+    link.until(is_terminal).await;
+
+    assert_eq!(
+        of_the_judged_head,
+        ["accept J-1", "started J-1", "init sess-1", "result J-1"]
+    );
+    assert_eq!(for_the_judged_head, Vec::<String>::new());
+    assert_eq!(
+        std::fs::read_to_string(d.join("work/J-1/a1/base.diff")).unwrap(),
+        "diff --git a/NEWS b/NEWS\nnew file mode 100644\nindex 0000000..587be6b\n\
+         --- /dev/null\n+++ b/NEWS\n@@ -0,0 +1 @@\n+x\n"
+    );
+    assert_eq!(fired(), ["hook", "monitor", "smudge"]);
+}
+
 /// Polls `done` every 100 ms for up to 10 s.
 async fn eventually(done: impl Fn() -> bool) -> bool {
     for _ in 0..100 {

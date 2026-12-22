@@ -213,7 +213,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
         repo: REPO.into(),
         title: "add a health endpoint".into(),
         text: "GET /healthz answers 200".into(),
-        kind: JobKind::Worker,
+        kind: TaskKind::Worker,
         goal: None,
         priority: Priority::P2,
         footprint: Footprint {

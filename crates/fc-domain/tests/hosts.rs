@@ -309,7 +309,9 @@ fn finished_with_a_pr_intent(at: AttemptRef) -> Vec<EventBody> {
     vec![
         EventBody::ResultApplied(ResultApplied {
             at,
-            outcome: WorkerOutcome::Finish,
+            outcome: Applied::Worker {
+                outcome: WorkerOutcome::Finish,
+            },
         }),
         released(at, ReleaseCause::Ended),
         job_finished(13, JobOutcome::Succeeded),

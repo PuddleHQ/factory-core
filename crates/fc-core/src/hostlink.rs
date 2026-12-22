@@ -478,15 +478,16 @@ impl<G: GitHub> Session<G> {
     }
 
     async fn send_assign(&mut self, state: &State, at: AttemptRef) -> bool {
-        let (Some(attempt), Some(task)) = (
+        let (Some(attempt), Some(work)) = (
             state.attempt(at),
             state
                 .jobs
                 .get(&at.job_id)
-                .and_then(|job| state.tasks.get(&job.task_id)),
+                .and_then(|job| convert::Assigned::of(state, job)),
         ) else {
             return true;
         };
+        let repo = work.repo();
         let token = attempt.tokens.last().and_then(|token| {
             let secret = self.gh.token(&token.fingerprint);
             if secret.is_none() {
@@ -499,17 +500,19 @@ impl<G: GitHub> Session<G> {
         });
         // The daemon resolves the branch's head and reports it in `Started`,
         // so the core sends nothing it read from GitHub and did not record.
-        let base_branch = state
-            .repos
-            .get(&task.repo)
+        let base_branch = repo
+            .and_then(|repo| state.repos.get(repo))
             .map(|repo| repo.integration_branch.clone())
             .unwrap_or_default();
-        let remote = self
-            .remotes
-            .get(&task.repo)
-            .cloned()
-            .unwrap_or_else(|| task.repo.0.clone());
-        let assign = convert::assign(task, at, attempt, remote, base_branch, token);
+        let remote = repo
+            .map(|repo| {
+                self.remotes
+                    .get(repo)
+                    .cloned()
+                    .unwrap_or_else(|| repo.0.clone())
+            })
+            .unwrap_or_default();
+        let assign = convert::assign(work, at, attempt, remote, base_branch, token);
         kill::at("assign-before-send");
         let sent = self.send(Cmd::Assign(assign)).await;
         if kill::armed("assign-after-send") {
