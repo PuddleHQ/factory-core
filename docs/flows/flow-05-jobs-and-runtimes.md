@@ -758,7 +758,12 @@ worktree, and a PR branch is written only by the attempt that holds it
 (confirmed, G11). Uncommitted work of a dead attempt is lost unless the death is
 a runtime drop (§7.1); the rendered prompt tells the worker to commit and push
 after each verified step, and the brief's `State` names the pushed sha
-([§1.15](../05-glossary.md#115-brief)). Removal is flow 6's cleanup ([flow 6
+([§1.15](../05-glossary.md#115-brief)). The daemon sets `maintenance.auto =
+false` in each worktree's own config. A commit there would otherwise start a
+detached `git maintenance run --auto` with its cwd in the worktree, and
+cleanup keeps a worktree that has a live process. The mirror keeps automatic
+maintenance on, so the fetch for each new worktree maintains the object store
+that the worktrees share. Removal is flow 6's cleanup ([flow 6
 §8](flow-06-landing.md#8-cleanup)).
 
 ### 3.11 The daemon-local MCP server

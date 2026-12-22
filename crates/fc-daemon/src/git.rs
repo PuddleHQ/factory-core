@@ -205,6 +205,15 @@ pub async fn prepare(
     )
     .await?;
     git(&path, &["config", "--worktree", "push.default", "current"]).await?;
+    // A commit starts `git maintenance run --auto` detached, with its cwd in
+    // the worktree, and cleanup keeps a worktree that has a live process
+    // (flow 6 §8). The mirror's own config leaves it on: the fetch of every
+    // `prepare` maintains the object store the worktrees share.
+    git(
+        &path,
+        &["config", "--worktree", "maintenance.auto", "false"],
+    )
+    .await?;
     Ok(Placed {
         worktree: path,
         branch: wt.branch.clone(),
