@@ -1154,8 +1154,17 @@ above and in that file's history.
 - **The MWE extensions of flows 1, 5 and 6** (2026-12-22) follow from the four approved flows.
   The signoff did not name them. Their headers list the places, and they are built as
   reversible judgments.
-- **Notes on those flows** are in issue 19. They are settled in the docs before the code
-  that they touch.
+- **The twelve notes of issue 19** on those flows are settled in the docs, after the signoff,
+  as reversible judgments (`docs/07-open-questions.md`, "The twelve notes of issue 19" and
+  "The review of pull request 23" and "The second review of pull request 23"). Five of
+  them change something that the user confirmed, and wait for the user's yes: a hold
+  follows its dropped trigger where it can (F2-J9 on J20); a `done` trigger releases its
+  hold with a new draft only when it did its work (F2-J9 on §1.7); "Most blocking" puts
+  the decisions that hold the current milestone before the count of waiting rows (F2-J14 on
+  F2-Q6); a goal whose exit check passes does not close while it waits for a decision
+  (F11-J32 on round 7); and a dep on a `done` row of a replaced ruling is not met (F4-J19
+  on §1.9). A random-walk model of flows 2 and 11 checked the rules about rulings, holds, goal
+  rows, the exit check and the release run.
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
@@ -1234,7 +1243,7 @@ of that list removes the row.
 | # | unit | builds | needs |
 |---|---|---|---|
 | 1 | `gate-scripts` | issues 15, 16 and 18: the review status on the queue commit, a self-test that cannot touch the real repo, a stricter workflow check | — |
-| 2 | `flow-notes` | issue 19: the twelve notes, in the docs | — |
+| 2 | `flow-notes` | issue 19: the twelve notes, and the findings of their review, in the docs | — |
 | 3 | `daemon-runs` | issues 5 and 11: every run can be killed, and cleanup works after a commit | — |
 | 4 | `github-adapter` | issues 7, 12, 14 and 17 | — |
 | 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |

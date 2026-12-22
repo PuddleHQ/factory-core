@@ -165,7 +165,7 @@ each with its exit:
 | `relaunch-cap` | the investigator route (classify the deaths; below; confirmed 2026-12-19, round 2) |
 | `not-reproducible` | reopens (→ `queued`) on the next failure of the check or test the row records in a structured field — never matched from prose |
 | `duplicate` | closed as duplicate (→ `dropped`, terminal), naming the original's id |
-| `redesign` | entered when work escalates to a redesign decision, in either of two cases: the fixer ladder escalates (confirmed 2026-12-13, Q4; trigger confirmed 2026-12-19, G14: the investigator's verdict `needs-redesign`, or 2 investigator cycles with no merge — [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)); the row blocked is the task row whose `prs` holds the PR (confirmed 2026-12-20, J67); or the investigator classifies a relaunch cap as task-caused (confirmed 2026-12-19, round 2). **One shape for both** (confirmed 2026-12-20, J67): the core creates the redesign decision, the row goes `blocked` with reason `redesign` and `needs` on that decision; exit: the decision is in force ([§1.9](#19-deps)) — its `carried_by` rows are created as follow-ups per the answer, and the original closes `done` with `finished_by` (below). While the decision is `raised`, `open` or `held`, the stale-blocked check does not fire on the row: the decision is what waits (confirmed 2026-12-19 (defaults review), J23) |
+| `redesign` | entered when work escalates to a redesign decision, in either of two cases: the fixer ladder escalates (confirmed 2026-12-13, Q4; trigger confirmed 2026-12-19, G14: the investigator's verdict `needs-redesign`, or 2 investigator cycles with no merge — [flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)); the row blocked is the task row whose `prs` holds the PR (confirmed 2026-12-20, J67); or the investigator classifies a relaunch cap as task-caused (confirmed 2026-12-19, round 2). **One shape for both** (confirmed 2026-12-20, J67): the core creates the redesign decision, the row goes `blocked` with reason `redesign` and `needs` on that decision; exit: the decision is in force ([§1.9](#19-deps)) — its `carried_by` rows are created as follow-ups per the answer, and the original closes `done` with `finished_by` (below). The copy of such a row under a replaced ruling is `blocked` for the same redesign while the decision stays open, and is `queued` if the decision closes with no option ([flow 2 §7.1](flows/flow-02-decisions.md#71-what-happens-to-each-row); **judgment**, F2-J21). While the decision is `raised`, `open` or `held`, the stale-blocked check does not fire on the row: the decision is what waits (confirmed 2026-12-19 (defaults review), J23) |
 
 The user may drop any `blocked` row (UI event). **Stale-blocked check:** a
 `blocked` row whose exit has not fired within STALE_BLOCKED_H is surfaced as a
@@ -212,6 +212,7 @@ ever-blocked rows, round-4 board count), never dropped them.
 | blocked → queued | investigator result: infrastructure | the deaths were infrastructure (network, host, usage limit): requeue with backoff; these deaths do not count against RELAUNCH_MAX (confirmed 2026-12-19) |
 | blocked → blocked | investigator result: task-caused | escalate to a **redesign decision** (flow 2; confirmed 2026-12-19, round 2): the reason changes from `relaunch-cap` to `redesign` and the row gains `needs` on the decision; the follow-up task carrying the context is created when the decision is in force (confirmed 2026-12-20, J67: one shape with the fixer ladder; until this pass the follow-up was created at once and the original closed `done` immediately) |
 | blocked → done | `redesign`: the decision is in force | the answer's `carried_by` rows are created as follow-ups, carrying the original's context; the original closes `done` with `finished_by` (verified precedent, above; J23, J67) |
+| blocked → queued [MWE] | `redesign`: the decision closed with no option | only the copy of a row of a replaced ruling can meet this. The `needs` on the decision is removed, and the copy starts the work over (**judgment**, F2-J21; [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), [flow 2 §7.1](flows/flow-02-decisions.md#71-what-happens-to-each-row)) |
 | blocked → queued | `not-reproducible`: the next failure | the recorded check/test fails again (confirmed 2026-12-19, round 4) |
 | blocked → dropped | `duplicate` | the named original exists; reason `duplicate of T-N` (confirmed 2026-12-19, round 4) |
 | running → done | worker's typed result | brief exists and validates ([§1.15](#115-brief)); or computed: every PR in `prs` merged and no land process |
@@ -764,9 +765,12 @@ holds only what can be answered right now; held holds the rest — there is no
 reversibility per option; the driver answers, and only the user answers a
 `fundamental` or irreversible one, confirmed 2026-12-22; for a `fundamental` one that does
 not concern design **judgment**, F2-J18); `held → open` (computed: the trigger row reaches
-`done` — a release *event* on the same tick, the entry refreshed from the result);
+`done` — a release *event* on the same tick, the entry refreshed from the result. A
+judgment narrows this, and the user has not confirmed it: only a trigger that did its work
+releases this way, and one that closed with `finished_by` or belongs to a replaced ruling
+hands the hold on, [flow 2 §2](flows/flow-02-decisions.md#2-states-and-transitions), F2-J9);
 `held → open` (computed: the trigger row is `dropped` — the decision returns to
-`open` instead of waiting on a row that will never finish; confirmed 2026-12-19 (defaults review), J20); `open → defaulted` (the gate of [§1.8](#18-reversibility): an `easy` option at once, a
+`open` instead of waiting on a row that will never finish; confirmed 2026-12-19 (defaults review), J20. A trigger that left a follow-up, a duplicate or a copy hands the hold to that row, [flow 2 §2](flows/flow-02-decisions.md#2-states-and-transitions), **judgment**, F2-J9); `open → defaulted` (the gate of [§1.8](#18-reversibility): an `easy` option at once, a
 `moderate` one after a separate judging pass agrees; confirmed 2026-12-22. This
 narrows round 8's rule of 2026-12-19, by which every reversible default applied
 straight away: "The proposed default for tasks that are somewhat
@@ -783,7 +787,9 @@ queues the research row. A default that is steered stays in force meanwhile
 prose. "Blocked on you" lists the `open` decisions and the defaults that the decay
 guard flagged, for the driver, in two views: most blocking first (the default) and
 by priority (confirmed 2026-12-22, F2-Q6;
-[flow 2 §9](flows/flow-02-decisions.md#9-blocked-on-you-two-views)). The alert for an uncarried answer,
+[flow 2 §9](flows/flow-02-decisions.md#9-blocked-on-you-two-views)). In the first view the
+decisions that hold the current milestone come before the count of waiting rows. That key
+is a **judgment** (F2-J14) and changes the confirmed order. The alert for an uncarried answer,
 ANSWER_STALE_MIN (60 min; verified, `health.sh:991-1008`, T-1586; J7), has nothing
 left to catch, because an answer and its rows are one transaction.
 
@@ -1528,7 +1534,7 @@ below; G22 resolved).
 | (new) → `open` | the user creates a goal through the UI; or a planner or ingest job's typed result proposes one | a proposed goal is created only when the job's result marks the input clear, and it may not cover an item paused by the user or waiting on a held decision (confirmed 2026-12-19, rounds 7b and 8b; the checks are confirmed 2026-12-19 (defaults review), J48); otherwise the result creates a research task instead (below) |
 | `open` → `closing` | computed: the goal's last open task finishes | the goal has at least one task, and every linked task is `done` or `dropped` with at least one `done` (confirmed 2026-12-19 (defaults review), J26). Flow 11 adds that one became `done` since the last failed check, and that no planner job, proposal or undecided decision of the goal is live (**judgment**, F11-J15) |
 | `open` or `closing` → `withdrawn` | the driver's command, or the core ([flow 11 §5.6](flows/flow-11-generators-goals.md#56-when-a-ruling-behind-an-item-is-replaced)) | from `closing` only while no check job is live (**judgment**, F11-J26) |
-| `closing` → `closed` | the exit check's result is pass | static: the check's deterministic result; agent: the job's typed result (confirmed 2026-12-19, round 7: "Last task -> static exit check (can be quite complex like a lookup on git or codecoverage) OR agent exit check") |
+| `closing` → `closed` | the exit check's result is pass | static: the check's deterministic result; agent: the job's typed result (confirmed 2026-12-19, round 7: "Last task -> static exit check (can be quite complex like a lookup on git or codecoverage) OR agent exit check"). Flow 11 adds a guard that the user has not confirmed: the goal waits for no decision. A `closing` goal that comes to wait goes back to `open`, and no result of its check is applied (**judgment**, F11-J32; [flow 11 §6.1](flows/flow-11-generators-goals.md#61-states)) |
 | `closing` → `open` | the exit check's result is fail | **the planner re-plans the goal** (confirmed 2026-12-19, round 7b; supersedes the J27 proposal): the core dispatches a planner job for this goal with the failed check's output; its typed result proposes the missing tasks, linked to the goal. If the planner proposes no task, the core raises a redesign decision, as at the end of the fixer ladder — never a hard stop (Q4) (confirmed 2026-12-19 (defaults review), J43). The same happens after 2 re-plans that did not close the goal (GOAL_REPLAN_MAX; **judgment**, F11-J16) |
 | `closed` → `open` | a regression fix row ([§1.5](#15-priority)) finished, and the exit check re-run after it still fails — or the fix row was dropped | the goal and its spec ids' built status reopen **only if the fix fails to restore the exit check** (confirmed 2026-12-19, round 7b); what counts as "the fix fails" is **judgment** (J42). On reopening, the failed-check path above applies |
 
