@@ -1095,8 +1095,12 @@ decided you were sure about"). Rules adopted as a result:
     factory holds for "the user", `fundamental` decisions included (widens
     J75). Irreversible actions go from the driver to the user: "Ofcourse it is
     expected that the driver brings those to me, thats why it exists".
-  - Open: whether a milestone proceeds without the release run; `held` in the
-    MWE (F2-Q8), since "modify" uses the steer; J52-Q3.
+  - `held` in the MWE: include it (F2-Q8 changes from B to A).
+  - Milestone end: "The milestones for this work have as gate that the release
+    run passes, so moving on is going to be impossible by design". So these
+    milestones use `release(<release run passes>)`; goals inside them may still
+    close with tracked faults.
+  - Open: J52-Q3.
 
 ## Open
 
