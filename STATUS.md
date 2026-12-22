@@ -1029,6 +1029,32 @@ decided you were sure about"). Rules adopted as a result:
   10, because the fold of a PR observation changed, so a stored projection is
   rebuilt from the events on the next boot.
 
+- **2026-12-22 — Answers to the flow 2, 4, 8 and 11 questions** (confirmed,
+  user; `docs/flows/questions-flows-02-04-08-11.md`). Not yet applied to the
+  flows.
+  - Flow 2: Q1 B, Q2 A, Q3 A, Q7 A, Q8 B. Q4: "B, if a feature needs to be
+    redesigned multiple times it will go over the complexity threshold of the
+    defaulting anyways". Q5: "I dont get how they would default anyways? These
+    clearly would be examples above the threshold no?" Q6: "A and B both have
+    merits... how about two views with a different sort order? default to A".
+  - Flow 4: Q1 to Q7 all A. Q5 note: "burn rate pacing does not mean a 5h
+    window has 20% per hour, just that starvation should be avoided".
+  - Flow 8: Q1 A, Q3 A, Q5 A. Q2: "A sounds good, except I dont have any push
+    service set up... I'll be looking into it though so keep A". Q4: "A, with C
+    planned for the update path (not immediately for the normal keepalive)".
+  - Core runner: "I think it might be best to just have it run on this machine
+    for now, with the deploy handled later. Alternatively the
+    `ssh root@claude-sandbox` host is also available for proper separation".
+  - Flow 11: Q1: "B (the daily review will test the periodic add too)". Q2:
+    "A/B... Idk about max_open honestly, what does it do exactly?" Q3: "Errr a
+    nice UI with dropdowns etc in the full version... for now, interval and
+    triggers will do though". Q4 A, Q5 A. Q6: "B, with the continue condition
+    being good coverage, mutants run and a merge to dev/main (idk the exact
+    structure, the merge implies the tests if everything is set up right)". Q7:
+    "B, with the ingest flow being driven by the driver".
+  - Open: the default threshold on the effort scale (F2-Q4, Q5), `max_open`
+    (F11-Q2), the reading of F11-Q6 and Q7, J52-Q1 and J52-Q3.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J105;
