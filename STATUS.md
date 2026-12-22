@@ -1100,7 +1100,7 @@ decided you were sure about"). Rules adopted as a result:
     run passes, so moving on is going to be impossible by design". So these
     milestones use `release(<release run passes>)`; goals inside them may still
     close with tracked faults.
-  - Open: J52-Q3.
+  - J52-Q3: keep the full fixer ladder. No question of this round is open.
 
 ## Open
 
