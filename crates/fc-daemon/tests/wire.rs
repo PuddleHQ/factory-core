@@ -15,6 +15,7 @@ fn assign(job: &str, base_branch: &str, start_from_sha: &str) -> Body {
             task_id: "T-1".into(),
             base_branch: base_branch.into(),
             judged_head: false,
+            last_failure: String::new(),
         }),
         ..Assign::default()
     })
