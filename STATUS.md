@@ -1168,6 +1168,11 @@ above and in that file's history.
   (F11-J32 on round 7); and a dep on a `done` row of a replaced ruling is not met (F4-J19
   on §1.9). A random-walk model of flows 2 and 11 checked the rules about rulings, holds, goal
   rows, the exit check and the release run.
+- **Four questions on scheduling wait for the user** (2026-12-22): the size of the first usage
+  burst, who may drop a task, whether a STOP can end on a condition, and who may use the usage
+  reserve. They are the
+  [open questions of flow 4](docs/flows/flow-04-scheduling.md#open-questions), and none blocks
+  the build.
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
@@ -1253,15 +1258,15 @@ of that list removes the row.
 | 4 | `github-adapter` | issues 7, 12, 14 and 17 | — |
 | 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |
 | 6 | `failed-effects` | issues 6 and 8: an effect that fails for good is recorded and raises an alert; a superseded kill is owed until answered | 4, 5 |
-| 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands. Issue 27 is decided first | 2, 4, 5 |
+| 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands, `core task drop`, and the STOP and pacing gates on `core task unstick` (F4-J33). Before any rule changes: replay by rules version (F5-J38). What needs facts of a later unit is in that unit's row | 2, 4, 5 |
 | 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issue 13 | 2, 4, 5, 21 |
-| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises; the first wait of issue 32 | 7, 8, 10 |
-| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views | 2, 5, 7, 8 |
-| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test | 10 |
-| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check | 7, 10 |
-| 13 | `ingest` | flow 11 §5 | 11, 12 |
-| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates | 12, 13 |
-| 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; the second wait of issue 32 | 12 |
+| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises; the fixer exemptions of flow 4 §4 and failing signals in its order; the first wait of issue 32 | 7, 8, 10 |
+| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views; in flow 4 the filter on decisions in force and the `judge` gate | 2, 5, 7, 8 |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2 | 10 |
+| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22 | 7, 10 |
+| 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
+| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
+| 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
 | 16 | `recovery` | flow 8: the wait for Postgres, the clock gap, the crash-loop guard, service units, surgery, backup and restore. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | 2, 6 |
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |

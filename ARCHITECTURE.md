@@ -18,7 +18,8 @@ driven by decision events that are *intents*; their outcomes come back as
 new input events (read-backs). Replay = refold the inputs, recompute every
 decision, compare with the recorded ones byte for byte. `core.booted` records
 the version of the rules (`RULES_VERSION`). What an older version decided is
-folded as recorded and not recomputed (F5-J38). `fc-dev replay-check` prints how
+folded as recorded and not recomputed
+([flow 5 §9](docs/flows/flow-05-jobs-and-runtimes.md#9-event-catalogue), F5-J38). `fc-dev replay-check` prints how
 much it folded and how much it recomputed. When it recomputed nothing it says
 `NOT CHECKED` and exits 2, which is neither a pass (0) nor a difference (1). With
 `--diff` it recomputes the whole log with the current rules, reports the first
