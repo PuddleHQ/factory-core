@@ -1079,6 +1079,11 @@ decided you were sure about"). Rules adopted as a result:
     to interject by at first just driving as the user would. If the problem
     resolves that way its almost as intended... if that doesnt work it should do
     deeper surgery to get the factory unstuck".
+  - Driver surgery limits, confirmed ("Thats ok yes"): state changes go through
+    recorded core commands, never database edits; code fixes pass the factory's
+    merge gates; irreversible actions stay with the user; each surgery files a
+    factory bug. Exception: a factory too broken to accept commands is repaired
+    directly and the repair recorded afterwards.
   - Open: whether flow designs and second redesigns are always `fundamental`;
     whether a milestone proceeds without the release run; which decisions the
     driver may approve (J75 says it answers no open decision); `held` in the
