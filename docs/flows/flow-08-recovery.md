@@ -131,15 +131,20 @@ error, which drops a state it can no longer trust, but its next boot waits at
 step 1. An outage then costs one restart, however long it lasts
 (**judgment**, F8-J2).
 
-**A clock gap is a restart** (**judgment**, F8-J3). The core records a tick at
-least every 15 s. If the writer finds that more than CLOCK_GAP (2 min) passed
-since the last recorded tick, the process was not running: the PC slept, WSL
-was suspended, or a query hung. It records nothing, exits, and boots through
-§2. Without this rule the first tick after a sleep would see hours of silence.
-It would declare the host lost, and could kill a worker as past its 3 h wall
-clock, which counts against the task. An input that arrives in the gap is not
-lost: a daemon sends it again, and an operator repeats the command with the
-same key.
+**A clock gap is a restart** (**judgment**, F8-J3). The core records a tick at least
+every 15 s. The writer measures the gap from the later of two times: the last
+recorded tick, and the `core.booted` of this boot. If more than CLOCK_GAP (2 min)
+passed, the process was not running: the PC slept, WSL was suspended, or a query
+hung. It records nothing, exits, and boots through §2. The outage before a boot is
+not a gap, because the boot itself is the restart that the rule asks for. Measured
+from the last tick alone, the first tick after any outage over 2 min would exit
+again, and so would every boot after it. The effect runner resumes the GitHub
+intents beside the ticks (verified, `serve` in `crates/fc-core/src/lib.rs`), so a
+slow GitHub does not delay the first tick. Without this rule the first tick after a
+sleep would see hours of silence. It would declare the host lost, and could kill a
+worker as past its 3 h wall clock, which counts against the task. An input that
+arrives in the gap is not lost: a daemon sends it again, and an operator repeats the
+command with the same key.
 
 ## 4. Resume after a usage stop
 
@@ -289,10 +294,14 @@ the repair is a code fix. A hard STOP and the usage limits stay with the user
 ### 7.3 A code fix while the core runs
 
 The factory fixes its own bug task when it can. When the driver writes the fix
-itself, it opens the PR and puts it in GitHub's merge queue. The required
-checks `gates` and `review` apply as for every PR
-([08-quality-gates.md](../08-quality-gates.md#the-required-checks)), so the
-gates hold without the core's help (**judgment**, F8-J10).
+itself, it opens the PR and puts it in GitHub's merge queue. The required checks
+`gates` and `review` apply as for every PR
+([08-quality-gates.md](../08-quality-gates.md#the-required-checks)). `gates` runs on
+GitHub and needs no help from the core. `review` does not: the core posts it only
+for its own PRs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)). For its
+own PR the driver starts an independent reviewer, never the session that wrote the
+change, and posts the verdict with `scripts/post-review-status.sh` (**judgment**,
+F8-J10).
 
 - **The lander does not handle these PRs.** They have no task and no landing
   record, so the core neither arms nor disarms them, and the pre-checks of
@@ -324,10 +333,10 @@ which boots and ticks (**judgment**, F8-J11):
    change. It can read the log, because no version writes what the previous one
    cannot read (J45).
 5. **Fix the code.** The PR goes through GitHub's merge queue and the required
-   checks, which run without the core. The driver installs the build of the
-   merged commit. If the queue or CI is down too, the driver may run the build
-   of a branch that passed `scripts/check.sh` locally. The PR still lands
-   through the gates afterwards.
+   checks. `gates` runs without the core, and the driver has the change reviewed and
+   posts `review` as in §7.3. The driver installs the build of the merged commit. If
+   the queue or CI is down too, the driver may run the build of a branch that passed
+   `scripts/check.sh` locally. The PR still lands through the gates afterwards.
 6. **Repair the store.** Two changes are allowed: delete a `projection` row,
    which the core rebuilds from the events, and restore a dump (§9).
 
@@ -377,12 +386,26 @@ be undone.
    daemons' ledgers. Boot the core with `--restored --id-floor <n>`. It records
    `store.restored {dump_seq, id_floor}` right after `core.booted`, and gives
    new tasks and jobs only ids above the floor.
-3. The driver adds the lost tasks again. Their PR titles carry the task ids.
+3. In the same transaction the core closes every job that is still `active` in the
+   dump as `cancelled`, and ends its live attempt as `core-restart`, not counted. It
+   creates a new job above the floor for each, with the same kind, mode, task and
+   subject and no counted deaths. A `running` task whose attempt ended this way
+   returns to `queued` (**judgment**, F8-J14).
+4. The driver adds the lost tasks again. Their PR titles carry the task ids. A PR
+   whose head moved after the dump is refused by the head fence
+   ([flow 6 §4](flow-06-landing.md#4-lander-pre-check), P1). The driver closes that
+   PR on GitHub. Its row then requeues and opens a new one from the same branch
+   (J80).
 
-The floor is needed because ids come from the state (F5-J1). A restored core
-would otherwise give out a used job id, and the daemon would answer from its
-ledger that this job already ran. A task that is in the dump finds its open PR
-again by branch name (F6-J3).
+The floor is needed because ids come from the state (F5-J1). A restored core would
+otherwise give out a used job id, and the daemon would answer from its ledger that
+this job already ran. The floor alone does not protect a job that is in the dump.
+That job may have run more attempts after the dump, and the restored core would give
+out their numbers again. For a pair that has ended, the daemon starts nothing and
+sends nothing (verified, `assign` and `answer_status` in
+`crates/fc-daemon/src/link.rs`), so the attempt would hang until its start deadline,
+once for each lost attempt. Step 3 prevents that. A task that is in the dump finds
+its open PR again by branch name (F6-J3).
 
 ## 10. Event catalogue
 
@@ -396,7 +419,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `surgery.closed` | input | driver, user | `surgery_id`, `outcome` (`resolved` \| `failed` \| `escalated`), `detail` | [MWE] |
 | `attempt.kill_requested` | input | driver, user | `job_id`, `attempt`, `surgery_id`, `reason` | [MWE] |
 | `store.dumped` | input | the backup timer | `dump_ref`, `at_seq`, `size` | [MWE] |
-| `store.restored` | input | core, at boot | `dump_seq`, `id_floor` | [MWE] |
+| `store.restored` | input | core, at boot | `dump_seq`, `id_floor`. The closed and new jobs are `job.finished` and `job.created` in the same transaction | [MWE] |
 | `notice.requested` / `notice.sent` | decision / input (read-back) | core | `notice_id`, `alert`, `channel` / `notice_id`, `outcome` | when a channel exists |
 | `alert.raised` | decision | core | new kinds `core-was-down`, `repair-unrecorded`, `backup-stale` | [MWE] |
 
@@ -413,7 +436,9 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 
 1. **Exiting because Postgres is unreachable at boot**: no code path. The core
    waits (confirmed, J64; F8-J2).
-2. **Recording a tick after a clock gap**: refused. The core restarts (F8-J3).
+2. **Recording a tick after a clock gap within one boot**: refused. The core
+   restarts (F8-J3). **Counting the time before `core.booted` as a gap**: no code
+   path.
 3. **Launching on a host that has not registered in this boot**: refused (J88).
 4. **Repeating a GitHub write without reading first**: no code path (J88,
    F6-J3).
@@ -427,6 +452,7 @@ backoff, relaunched fresh (**judgment**, F8-J10).
    (confirmed, F8-Q4).
 9. **Resuming a killed run instead of relaunching it**: no code path (verified,
    flow 1 §5).
+10. **A new attempt of a job that a restored dump holds**: no code path (F8-J14).
 
 ## 12. Judgments introduced by this flow
 
@@ -434,7 +460,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   turned off, the control-group kill, and no automatic sleep.
 - **F8-J2** — the boot waits for Postgres without exiting; an outage costs one
   restart.
-- **F8-J3** — a gap of more than 2 min between ticks makes the core restart.
+- **F8-J3** — a gap of more than 2 min since the last tick or this boot's
+  `core.booted`, whichever is later, makes the core restart.
 - **F8-J4** — the guard's numbers (5 s to 60 s, 5 starts in 10 min) and the
   marker file, recorded as `core.crash_looped`.
 - **F8-J5** — in the MWE the driver switches back to the previous binary by hand;
@@ -452,6 +479,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J12** — a rebuild from the events at the first boot after a direct
   repair.
 - **F8-J13** — the dump's place and age limit, and the restore with an id floor.
+- **F8-J14** — a restored core replaces every active job of the dump with a new one
+  above the floor.
 
 ## 13. UI view
 
@@ -485,6 +514,10 @@ outside the core.
 5. Restore a dump that is older than the last task. New ids start above the
    floor, and no second PR opens for a task that has one.
 6. End a usage stop while the machine is off. Launches resume after the boot.
+7. Stop the core for 10 min and start it. It boots once, records its first tick and
+   does not exit. Do the same with a Postgres outage of 10 min.
+8. Restore a dump that holds an active job whose later attempts ran after the dump.
+   The work starts again under a new job id, on a daemon that still has its ledger.
 
 ## Open questions
 

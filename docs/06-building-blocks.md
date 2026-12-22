@@ -551,7 +551,7 @@ would ([two loops](01-introduction.md#two-loops)).
 - feeds goals, documents and tasks with the core CLI (`core goal add`, `core ingest
   add`, `core task add`, [Action layer](#action-layer));
 - **answers the factory's open decisions, `fundamental` ones included**, steers
-  them, overrides defaults, and marks a decision `fundamental` that the factory
+  them, overrides defaults, and marks a decision `fundamental` or `irreversible` that the factory
   graded too low (confirmed 2026-12-22; this widens J75;
   [flow 2 §8](flows/flow-02-decisions.md#8-what-the-driver-can-do));
 - evaluates the factory's judgments and flags wrong ones (confirmed 2026-12-22);

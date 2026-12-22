@@ -125,11 +125,12 @@ code starts once the user has reviewed them. The list says where the code of
 
 | area | the code today | the MWE needs |
 |---|---|---|
-| jobs | `JobCreated.task_id` is required. `JobKind` has only `Worker`. A job is created together with its first attempt | an optional `task_id`, a `subject` and a `priority`; nine more kinds; jobs that wait in the queue ([flow 5 §1.1](docs/flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)) |
-| results | `follow_ups` has no `needs`, and there is no `questions` field | both fields ([flow 5 §5](docs/flows/flow-05-jobs-and-runtimes.md#5-typed-results)) |
-| launch queue | `is_eligible` needs `task.needs` to be empty. `launch_queue` sorts by priority, then task id | needs in force, the milestone filter, the full order, and jobs as candidates ([flow 4 §2, §3](docs/flows/flow-04-scheduling.md#2-waiting-filters)) |
+| jobs | `JobCreated.task_id` is required. `JobKind` has only `Worker`. A job is created together with its first attempt | an optional `task_id`, a `subject` and a `priority`; ten more kinds, `review` included; jobs that wait in the queue ([flow 5 §1.1](docs/flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)) |
+| results | `follow_ups` has no `needs`, and there is no `questions` field. A follow-up inherits no `needs` | both fields, and the inheritance ([flow 5 §5](docs/flows/flow-05-jobs-and-runtimes.md#5-typed-results)) |
+| launch queue | `is_eligible` needs `task.needs` to be empty. `launch_queue` sorts by priority, then task id | needs in force, the milestone filter, deps as edges with `until`, the full order, and jobs as candidates ([flow 4 §2, §3](docs/flows/flow-04-scheduling.md#2-waiting-filters)) |
 | gates | `Binding` has `Usage`, `Runtime` and `Reservation`. `StopScope` has `Hard` and `Landing`, and a hard STOP holds every launch | the other bindings, scoped STOPs, the P0 fixer exemption, pacing, overlap and the area cap ([flow 4 §4](docs/flows/flow-04-scheduling.md#4-the-gates)) |
 | GitHub reader | `gh.pr_observed` v2 has no `changed_files` | a new version with them, and the release run ([flow 6 §1, §6](docs/flows/flow-06-landing.md#1-objects)) |
+| landing | the core closes no PR and posts no status | `pr.close_requested` for a row that ended, and the `review` job with its status ([flow 6 §3.1, §7](docs/flows/flow-06-landing.md#31-the-review-job-mwe)) |
 | state | no decisions, judgments, goals, milestones, generators, proposals, ingest items or surgeries | the objects of flows 2, 8 and 11 |
 | recovery | the core exits when Postgres is unreachable at boot, and the writer exits with code 70 on a store error | wait for Postgres at boot, the clock-gap restart and the crash-loop marker ([flow 8](docs/flows/flow-08-recovery.md)) |
 | death causes | no `surgery` | the cause and the kill reason ([flow 8 §10](docs/flows/flow-08-recovery.md#10-event-catalogue)) |

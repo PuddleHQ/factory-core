@@ -34,11 +34,14 @@ the queue is dry and flow 11 consults the generators.
 (**judgment**, F4-J1). There are two kinds:
 
 - a `queued` task row that passes the waiting filters (§2);
-- a job with no attempt yet and no `queued` row behind it: planner, ingest,
-  exit check, decision drafter, judging pass, quality review, and an
-  investigator in `deaths` mode, whose task is `blocked`. The flow that wants
-  such a job appends `job.created`. The job then waits here for its first
-  attempt. Rowless jobs reserve and claim like task jobs (**judgment**, J69).
+- an `active` job with no live attempt that no row launches: a job without a task
+  (planner, ingest, exit check, decision drafter, judging pass, quality review, PR
+  review), or an investigator in `deaths` mode, whose task is `blocked`. The flow
+  that wants such a job appends `job.created`. The job then waits here for its first
+  attempt, and again for the next one after a death or a `Reject`, with the backoff
+  of [flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes) as for a row. At the
+  relaunch cap it is `failed` and leaves the queue. Rowless jobs reserve and claim
+  like task jobs (**judgment**, J69).
 
 **Binding**: the one constraint that holds a row or job, the first that fails
 in the order of §2 and then §4. The code has the type already, with three
@@ -69,11 +72,36 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 
 | filter | passes when | label |
 |---|---|---|
-| state | the row is `queued`, or the job is `active` with no live attempt | confirmed ([§1.2](../05-glossary.md#12-launch_queue)) |
-| backoff | now is at or past `next_attempt_at` | confirmed (G12) |
-| `deps` | every dep is `done` | confirmed ([§1.9](../05-glossary.md#19-deps)) |
+| state | the row is `queued`, or the job is one of §1's rowless jobs, `active` with no live attempt | confirmed ([§1.2](../05-glossary.md#12-launch_queue)) |
+| backoff | now is at or past `next_attempt_at` of the row or the job | confirmed (G12); for jobs **judgment** (F4-J1) |
+| `deps` | every edge is met: its task is `done`, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
 | `needs` | every needed decision is in force, which `answered` and `defaulted` always are | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1) |
 | milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
+
+**When the task behind a dep does not finish the work** (**judgment**, F4-J19). An
+edge in `deps` is `{task_id, until}`, and `until` is `done` unless the core sets it
+to `ended`. An `ended` edge is met when the task is terminal and none of its PRs is
+open, whatever the outcome. Only the core makes them, for the chain of a replaced
+ruling ([flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling)).
+
+A task can become terminal without doing what the waiting row needs. The core then
+acts on the edge in the same pass. The first line that fits applies, and again if
+the new task is itself terminal:
+
+| the task | a `done` edge | an `ended` edge |
+|---|---|---|
+| closed `done` with `finished_by` | moves to the follow-up, or to all rows of the ruling after a redesign | the same |
+| dropped as `duplicate of T-n` | moves to T-n | the same |
+| dropped with `ruling-replaced`, and the new ruling created rows | moves to those rows | is met |
+| dropped for any other reason | stays. The alert `dep-dropped` names the row and the dropped task | is met |
+
+- **The way out of `dep-dropped`** is the driver's:
+  `core task remove-dep <task> <dep>` when the work is not needed, or dropping the
+  waiting row. The core does not guess, because only the one who dropped the task
+  knows whether it is still needed.
+- **A move that would close a cycle** removes the edge instead. The other task
+  already waits for this row, so this row cannot wait for it.
+- The wait condition of a `paused` row on a dep follows the same table.
 
 **`needs` during a second look.** A steer on a defaulted decision moves it to
 `held` while the default stays in force (confirmed, F2-Q3 A). Such a decision
@@ -139,11 +167,12 @@ whose class has at least 5 runs with a median under `small_task_min`, 30 min
 (confirmed). A run counts when its result was applied, and the class keeps its
 last 20. A run that died early says nothing about size (**judgment**, F4-J5).
 
-**Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode
-takes its task's sort position. A quality review job sorts in band 3. Every
-other one sorts in band 2 at the active milestone's position, with the priority
-that its own flow sets: a decision drafter is P1 or P2 (F2-J3). Without one it is
-P1, because goal work or a decision waits on its result.
+**Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode takes
+its task's sort position. A `review` job takes that of the row whose attempt pushed
+the head, with that row's P0 exemptions. A quality review job sorts in band 3. Every
+other one sorts in band 2 at the active milestone's position, with the priority that
+its own flow sets: a decision drafter is P1 or P2 (F2-J3). Without one it is P1,
+because goal work or a decision waits on its result.
 
 **Raising a row.** `core task set-priority <task> <P0–P3>` records
 `task.priority_changed`. A filler row whose priority is now higher than at its
@@ -185,8 +214,11 @@ one pool.
 
 **Overlap** (**judgment** for the details, F4-J13):
 
-- A holder is a `running` row or a row with an open PR. It holds the literal
-  file paths of its footprint and the files its open PR changes.
+- A holder is a row that is not terminal, and that is `running` or has an open PR.
+  It holds the literal file paths of its footprint and the files its open PR
+  changes. A `done` or `dropped` row holds nothing. Without that limit, the PR of a
+  redesigned task would hold the follow-ups that replace it. The core closes such a
+  PR ([flow 6 §7](flow-06-landing.md#7-done-semantics)).
 - A glob such as `src/**` holds nothing and is held by nothing. Matching globs
   would bring back the coarse groups that the user rejected on 2026-12-01, when
   one big row held 85 rows behind 3 launches (verified). A glob row is covered
@@ -296,14 +328,16 @@ value exists for a cap the factory invents (verified, the idle night of
 2026-10-26). The core computes the reason afresh on every pass, so it cannot go
 stale as the prose line of 11-24 did.
 
-**Three alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**,
-F4-J16 and F4-J17). Each clears when its condition ends (J109).
+**Four alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16
+and F4-J17; `dep-dropped` **judgment**, F4-J19). Each clears when its condition ends
+(J109).
 
 | alert | condition | meaning |
 |---|---|---|
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
 | `idle` | no attempt is live and the same idle reason has stood for IDLE_REASON_STALE_H (2 h). Not for a STOP or a limit whose recorded end is still ahead | the factory needs input, for example goals or an answer |
 | `reservation-wait` | a candidate has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
+| `dep-dropped` | a row waits on a `done` edge to a dropped task (§2) | the driver removes the edge or drops the row |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
 wait began has ended by then, so a longer wait shows that later launches took
@@ -321,6 +355,7 @@ same pass.
 | from → to | trigger | guard | label |
 |---|---|---|---|
 | waiting → candidate | a filter's condition ends (§2) | all filters pass | confirmed |
+| waiting → waiting or candidate | the task behind a dep ends without finishing the work | the edge moves, is met or is removed (§2) | judgment (F4-J19) |
 | candidate → launched | the walk (§6) | all gates pass | confirmed; the row goes `queued → running` ([flow 1 §2](flow-01-task-lifecycle.md#2-the-state-machine)) |
 | candidate → held | a gate refuses | — | confirmed; the row stays `queued` |
 | held → launched | a later pass | all gates pass | confirmed |
@@ -336,9 +371,10 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 |---|---|---|---|
 | `queue.held` | decision | core | `subject` (task or job), `binding` with its fields (§1). A launch or a terminal state ends it in the fold |
 | `fill.stopped` | decision | core | `idle_reason` with its fields, `held` (count per binding), `waiting` (count per filter), `live_attempts` |
-| `task.priority_changed` | input | user / driver | `task_id`, `from`, `to` |
+| `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
+| `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle` or `removed` |
 | `stop.set` / `stop.cleared` | input | user | [S] events; `scope` gains `host-tag`, `area` and `task-class`, each with its value |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait` |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped` |
 
 **Needed from other flows:**
 
@@ -375,6 +411,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 9. **A count cap, a batch cap, or merge-queue depth as a gate** — no code path
    (verified, LL §1.2 and §1.4).
 10. **Reading task text to order or hold a row** — no code path (confirmed, Q2).
+11. **A row that waits on a dropped task with no alert** — no code path (F4-J19).
 
 ## 10. UI view
 
@@ -382,17 +419,18 @@ Rendered from state (confirmed 2026-12-13). The layout is **judgment** (F4-J18).
 
 | where | the user sees | the user can do |
 |---|---|---|
-| Queue (`core queue` in the MWE) | every waiting and queued row and job in order, with its band, its binding with current numbers, and how long it has been bound | change a priority; drop a row |
+| Queue (`core queue` in the MWE) | every waiting and queued row and job in order, with its band, its binding with current numbers, and how long it has been bound | change a priority; remove a dep; drop a row |
 | Header line | "N running, M candidates; stopped by: <idle reason>" | — |
 | Pool | used % against the line for both windows, and the mode: free, slow or hold | — |
-| Alerts | the three alerts of §6 | acknowledge |
+| Alerts | the four alerts of §6 | acknowledge |
 
 `core stop set --scope … --until … --reason …` and `core stop clear --scope …`
 are new commands. The skeleton has the events but no command for them.
 
 ## 11. Judgments introduced by this flow
 
-- **F4-J1**: candidates include jobs without a row, and their sort positions.
+- **F4-J1**: candidates include jobs without a row, for their first attempt and every
+  later one, with the same backoff; their sort positions.
 - **F4-J2**: STOP and usage are gates, not filters; a queue is dry when it has
   no candidates. A queue held only by overlap or the area cap is not dry.
 - **F4-J3**: a row waits until its goal's milestone is reached, which means
@@ -408,7 +446,8 @@ are new commands. The skeleton has the events but no command for them.
 - **F4-J11**: a relaunch passes the same gates as a first launch.
 - **F4-J12**: `judge` holds only `frontier` jobs. "Long work" (§1.14) has no
   structured definition and is not applied.
-- **F4-J13**: overlap on literal paths and PR files; globs hold nothing.
+- **F4-J13**: overlap on literal paths and PR files; globs hold nothing; a terminal
+  row holds nothing.
 - **F4-J14**: the area cap counts rows that wait on a PR, not fixers.
 - **F4-J15**: `queue.held` and `fill.stopped` on change; binding and idle reason
   are two names; overlap, the area cap and `judge` count as limits, and `stale`
@@ -416,6 +455,9 @@ are new commands. The skeleton has the events but no command for them.
 - **F4-J16**: the conditions of `fill-violation` and `idle`.
 - **F4-J17**: `reservation-wait` after 3 h.
 - **F4-J18**: the UI layout and `core queue`.
+- **F4-J19**: an edge is met by `done` or, for the core's own chains, by the end of
+  the task; edges follow `finished_by`, duplicates and a new ruling; any other
+  dropped dep raises `dep-dropped`, and `core task remove-dep` clears it.
 
 All are reversible defaults.
 

@@ -215,6 +215,7 @@ ever-blocked rows, round-4 board count), never dropped them.
 | running → done | worker's typed result | brief exists and validates ([§1.15](#115-brief)); or computed: every PR in `prs` merged and no land process |
 | running → done | typed result: the finish needs an undecided question | the core creates the follow-up carrying the context, with `needs` on the decision, and closes the original `done` with `finished_by` (confirmed 2026-12-13, Q1; verified precedent, above) |
 | queued/paused/blocked → dropped | user event | via the UI only; always available (confirmed 2026-12-19, round 4) |
+| queued/paused/blocked → dropped [MWE] | computed | the row belongs to a replaced ruling (F2-J16) or a withdrawn goal (F11-J15, F11-J28). A `fix_of` row whose PR was closed is dropped from any state (F6-J14). When a row ends with an open PR, the core closes that PR (F6-J14). All **judgment**; [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine) |
 | done/dropped → archived | archive step | automatic, same tick; `done` needs its brief (validating, or existing for a `finished_by` close), `dropped` archives without one (verified: `board-set` refused only `done` with no brief, T-3029) |
 
 **Backoff by cause** (confirmed 2026-12-19, gap closing batch 2; closes G12).
@@ -541,7 +542,8 @@ the **files** the row will change and its **area** tag.
 per wave, in `launch_queue` order):
 
 - **Hard hold on same-file overlap.** A row is held while it names, or its open
-  PR changes, the same *file* as a running row or an open PR (`FILL_OVERLAP`
+  PR changes, the same *file* as a running row or the open PR of a row that is not
+  terminal (**judgment**, F4-J13) (`FILL_OVERLAP`
   default `file`, introduced 2026-12-01, `44b8ac66f`). Crates, area tags and
   keywords no longer hold; any other collision is resolved by the land step's
   merge of develop and by the fixers.
@@ -804,7 +806,7 @@ it.
 | `easy` | the default applies at once |
 | `moderate` | a separate judging pass, never by the drafter. If it agrees, the default applies. If it disagrees, is unsure or fails, the decision stays `open` for the driver |
 | `fundamental` | stays `open` for the driver. The driver may also mark a decision `fundamental` that the factory graded lower |
-| any option is irreversible | stays `open` for the user, and the driver brings it to them |
+| the decision is irreversible: an option of any draft has a class, the judging pass rated it so, or the driver marked it so (**judgment**, F2-J15) | stays `open` for the user, and the driver brings it to them |
 
 No kind of decision is an exception: redesigns, second redesigns and design
 decisions are graded and judged like any other (confirmed 2026-12-22). At decision
@@ -824,7 +826,9 @@ rows, never a launch of their own ([§1.5](#15-priority)).
   wait withdrawn, [§1.7](#17-decisionhold)), logs the decision in `defaulted` with its undo plan, and
   work proceeds; correction later. Defaulted is a revisit list, never a block.
 - `irreversible` — any option is outward-facing or cannot be undone (that one
-  such option is enough is **judgment**, F2-J4): filing upstream, spending
+  such option is enough is **judgment**, F2-J4), or the judging pass or the driver
+  found the decision irreversible. That is never cleared (**judgment**, F2-J15).
+  The list: filing upstream, spending
   money or using **paid resources** (never autonomous; confirmed 2026-12-19,
   round 3), deleting user data, security-model changes, and credentials
   (confirmed 2026-12-19 (defaults review; J15), drawn from the experiment's separate credentials rule,
@@ -873,7 +877,11 @@ Every wait is an edge, stated once as data: rows carry `deps` (task → task) an
 computed, never stated: for scheduling, a row is *waiting* — never `blocked`,
 which is a typed hold ([§1.1](#11-taskstate)) — iff any dep is not `done`, any needed decision
 is not in force, or the milestone of its goal is not reached
-([flow 4 §2](flows/flow-04-scheduling.md#2-waiting-filters)). A decision is **in force** when it has a ruling, from an answer
+([flow 4 §2](flows/flow-04-scheduling.md#2-waiting-filters)). In the MWE an edge moves
+when its task closes with `finished_by`, is a duplicate, or belonged to a replaced
+ruling. Any other dropped dep raises the alert `dep-dropped`, and the edges that the core
+makes to undo a ruling are met when the task ends, whatever the outcome (**judgment**,
+F4-J19). A decision is **in force** when it has a ruling, from an answer
 or a default, that is not suspended ([flow 2 §1.1](flows/flow-02-decisions.md#11-decision); **judgment**,
 F2-J1). An `answered` or `defaulted` decision is in force. So is a `held` one whose
 default was steered, and a default that the driver marked `fundamental` is not
@@ -1280,7 +1288,7 @@ created from followups in task results is one of the normal ways tasks are
 created"). A job's typed result schema carries a structured `follow_ups` field;
 when the core applies the result it creates one row per entry, carrying the
 parent's id and context. Nothing scans briefs for loose ends. A follow-up row
-**inherits its parent's goal, milestone and priority** (confirmed 2026-12-19 (defaults review), J10; the goal is added in round 7). The experiment instead ran a follow-up harvest job over recent
+**inherits its parent's goal, milestone and priority** (confirmed 2026-12-19 (defaults review), J10; the goal is added in round 7), and in the MWE its `needs` and `rulings[]` (**judgment**, F2-J16). The experiment instead ran a follow-up harvest job over recent
 briefs — 29 times (`work/README.md:77`, T-3316) — the prose workaround this
 field replaces.
 
@@ -1353,7 +1361,7 @@ passes"). `hard-stop` and `continue` are [v1]. Its states are `pending`, `active
 `releasing` and `done`. A row of a `pending` milestone waits
 ([flow 11 §8](flows/flow-11-generators-goals.md#8-milestones-and-the-release-gate); **judgment**, F11-J20). The
 release gate belongs to the target repo and is separate from its merge gates
-(confirmed 2026-12-22).
+(**judgment**, F11-J6).
 
 **The maintenance lane** (confirmed 2026-12-19, round 9; the name replaces the
 round-7 "upkeep lane", which survives only as a historical alias). Tasks
@@ -1506,7 +1514,7 @@ plan tables (447 T-ids).
 | `open` | accepting tasks; work in progress or not yet started |
 | `closing` | every linked task has finished; the exit check is running |
 | `closed` | the exit check passed; reopens only if a regression fix fails to restore the exit check (confirmed 2026-12-19, round 7b; below; [v1]) |
-| `withdrawn` | the driver gave the goal up, with a reason; its unstarted rows are dropped (**judgment**, F11-J15) |
+| `withdrawn` | the driver gave the goal up, with a reason, or the core took back its last criterion after a ruling was replaced (F11-J25); its unstarted rows are dropped (**judgment**, F11-J15) |
 
 No state before `open` is needed: planner- and ingest-proposed goals need no
 approval step — they follow the ingest flow (confirmed 2026-12-19, round 8b;
@@ -1518,6 +1526,7 @@ below; G22 resolved).
 |---|---|---|
 | (new) → `open` | the user creates a goal through the UI; or a planner or ingest job's typed result proposes one | a proposed goal is created only when the job's result marks the input clear, and it may not cover an item paused by the user or waiting on a held decision (confirmed 2026-12-19, rounds 7b and 8b; the checks are confirmed 2026-12-19 (defaults review), J48); otherwise the result creates a research task instead (below) |
 | `open` → `closing` | computed: the goal's last open task finishes | the goal has at least one task, and every linked task is `done` or `dropped` with at least one `done` (confirmed 2026-12-19 (defaults review), J26). Flow 11 adds that one became `done` since the last failed check, and that no planner job, proposal or undecided decision of the goal is live (**judgment**, F11-J15) |
+| `open` or `closing` → `withdrawn` | the driver's command, or the core ([flow 11 §5.6](flows/flow-11-generators-goals.md#56-when-a-ruling-behind-an-item-is-replaced)) | from `closing` only while no check job is live (**judgment**, F11-J26) |
 | `closing` → `closed` | the exit check's result is pass | static: the check's deterministic result; agent: the job's typed result (confirmed 2026-12-19, round 7: "Last task -> static exit check (can be quite complex like a lookup on git or codecoverage) OR agent exit check") |
 | `closing` → `open` | the exit check's result is fail | **the planner re-plans the goal** (confirmed 2026-12-19, round 7b; supersedes the J27 proposal): the core dispatches a planner job for this goal with the failed check's output; its typed result proposes the missing tasks, linked to the goal. If the planner proposes no task, the core raises a redesign decision, as at the end of the fixer ladder — never a hard stop (Q4) (confirmed 2026-12-19 (defaults review), J43). The same happens after 2 re-plans that did not close the goal (GOAL_REPLAN_MAX; **judgment**, F11-J16) |
 | `closed` → `open` | a regression fix row ([§1.5](#15-priority)) finished, and the exit check re-run after it still fails — or the fix row was dropped | the goal and its spec ids' built status reopen **only if the fix fails to restore the exit check** (confirmed 2026-12-19, round 7b); what counts as "the fix fails" is **judgment** (J42). On reopening, the failed-check path above applies |

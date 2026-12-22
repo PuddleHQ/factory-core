@@ -83,7 +83,7 @@ launch. Its states (**judgment**, F11-J3):
 |---|---|
 | `judging` | it has near matches, and a judging pass is running. The other states are final |
 | `created` | the core created its row |
-| `duplicate` | it matches an existing row. The core adds its evidence to that row |
+| `duplicate` | it matches an existing row. The core adds its evidence to that row. A planner proposal gets this state only for a row of its own goal ([§4](#4-duplicates)) |
 | `refused` | the goal it links is no longer `open` |
 
 ### 1.4 Goal
@@ -99,6 +99,20 @@ The fields of [§1.19](../05-glossary.md#119-goal) hold: name, `milestone`,
   2026-12-22). Without criteria, a pass on a factory-core goal would need no
   evidence at all.
 - **`source`**: `driver`, `planner` (with the run) or `ingest` (with the item).
+- **`from`**, on each criterion and each spec id: the driver, or the item that added
+  it (**judgment**, F11-J24). One goal can hold criteria of several items.
+- **Its decisions**, computed: the rulings behind the items that its criteria and
+  spec ids came from. An item stores the rulings it was read with
+  ([§5.5](#55-item-states)).
+
+**A row of a goal is tied to the goal's decisions** (**judgment**, F11-J24). When
+the core creates a row that links a goal, it takes the criteria and spec ids that
+the row covers, or all of the goal's when the row names none. For each one that
+rests on a decision, the row gets `needs` on that decision. A planner row also gets
+the ruling in its `rulings[]`; a row that the driver added does not, since no ruling
+caused it. So the decay count, a suspended default and the undo plan of
+[flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling) work for a goal as they do
+for the rows of any other ruling. Follow-ups inherit both fields.
 
 A goal that cites spec ids needs a repo enrolled with `spec_paths`. Each id must
 exist once in the spec (confirmed, J34).
@@ -114,8 +128,10 @@ them (**judgment**, F11-J5).
 
 ### 1.6 Release gate of a repo
 
-Merge gates and release gates are separate, and each target repo has its own
-(confirmed 2026-12-22):
+Merge gates and release gates are separate, and each target repo has its own. This is
+a **judgment** (F11-J6), read from two confirmed answers of 2026-12-22: a goal "can
+be done without meeting the release gate bar", and the milestones "have as gate that
+the release run passes". The user did not say it in these words.
 
 - **Merge gates** are the required checks of the repo's ruleset. The core reads
   them from GitHub and keeps no list
@@ -206,7 +222,8 @@ keys in the same result.
 | `replan` | per goal, by the goal rule of §6.2 | the goal, its finished and dropped tasks, and the failed check |
 | `survey` | as a generator run (§2) | the open goals of the active milestone, all goals of the repo, user-paused rows, held decisions |
 
-In `decompose`, every spec id and criterion of the goal must appear in a task's
+`covers` is required and not empty in every task. In `decompose`, every spec id and
+criterion that the job was given must appear in a task's
 `covers` or in `already_met`. The core refuses a result that leaves one out.
 That makes a forgotten criterion a schema error instead of a failed exit check
 days later. Planner rows link their goal and sort as goal work, not filler
@@ -278,6 +295,15 @@ details are F11-J11.
    `duplicate` that names something else, and a failed judge job all create the
    row. A duplicate row costs one task. A dropped finding is lost.
 
+**A planner proposal that matches a row outside its goal is still created**
+(**judgment**, F11-J27). Dropped, it would leave the goal without a row, while the
+real work waited in the filler band. So the core records the verdict and creates the
+row. If the match is `queued` or `running`, the new row gets an `ended` edge on it
+([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)), and the match is raised to the
+proposal's priority if its own is lower, which takes it out of the filler band. The
+prompt of the new row names the match, so its worker first checks what is left to do.
+The price is one short run.
+
 The proposals of one planner result are created together, after the verdict. A
 dependency on a proposal that turned out to be a duplicate points at the
 existing row instead.
@@ -285,7 +311,9 @@ existing row instead.
 **Goals too.** A goal proposed by the planner or the ingest gets the same
 judging pass against every goal of the repo that is not `withdrawn`
 (F11-J11). The planner looks at the same spec every few hours and would
-otherwise propose the same goal again.
+otherwise propose the same goal again. While the judge runs, the item is in the state
+`judging`, and a goal judged a duplicate ends it in `duplicate`
+([§5.5](#55-item-states)).
 
 **Verdicts are kept.** Each duplicate verdict is stored with its reason in the shared
 [judgment record](flow-02-decisions.md#14-judgment-record) of flow 2, with the
@@ -313,8 +341,8 @@ F11-J12, on the confirmed ingest flow of rounds 7b and 8b):
 | verdict | carries | the core does |
 |---|---|---|
 | `clear-goal` | name, `acceptance[]` or `spec_ids[]`, `covers[]` | creates the goal |
-| `join-goal` | goal id, new `acceptance[]` | adds the criteria to the `open` goal. The goal rule of §6.2 then sends it to the planner |
-| `maintenance` | a task shape | creates a maintenance row, P2, not filler |
+| `join-goal` | goal id, new `acceptance[]` | adds the criteria to the `open` goal. The goal rule of §6.2 then sends it to the planner. If the goal is no longer `open`, the item is `refused` |
+| `maintenance` | a task shape | creates a maintenance row, P2, not filler. It gets `needs` and `rulings[]` from the item's rulings, as a goal's row does |
 | `unclear` | the question and its context | creates a research task |
 | `none` | the reason | records it. The driver sees which parts led to nothing |
 
@@ -339,19 +367,17 @@ and it follows the same path (confirmed, round 8b).
    - `question`: several solutions are possible. The result carries them in
      flow 2's `questions[]`, and the `decision-drafter` writes the decision.
    - `none`: the item should not be built. The reason is recorded.
-3. The decision follows flow 2's normal rules, its defaults included. Its
-   options carry no rows, because the goal that would hold them does not exist
-   yet, so the ruling is carried as `work-only`. Once the decision is in force,
-   the core dispatches the `ingest` job again for that one item, with the
-   answer added. If the driver later replaces the ruling, the core withdraws the
-   item's goal, unless it is `closed`, and reads the item again with the new
-   answer (**judgment**, F11-J13).
+3. The decision follows flow 2's normal rules, its defaults included. Its options
+   carry no rows, because the goal that would hold them does not exist yet, so the
+   ruling is carried as `work-only`. Once every decision that the research raised is
+   in force, the core dispatches the `ingest` job again for that one item, with the
+   answers added. The item records these rulings, and the goal or row it leads to
+   rests on them ([§1.4](#14-goal)). What happens when the driver later replaces one
+   is in [§5.6](#56-when-a-ruling-behind-an-item-is-replaced) (**judgment**,
+   F11-J13).
 4. After 2 research rounds an item that is still `unclear` goes back to its
    author: the state is `returned`, with an alert to the driver. The driver
    submits a clearer text (**judgment**, F11-J13).
-
-Item states: `reading` → `researching` ⇄ `deciding` → `goal-created`, `joined`,
-`task-created`, `none`, `refused` or `returned`.
 
 ### 5.4 Where a new goal goes
 
@@ -364,8 +390,58 @@ may name either. Without a name (**judgment**, F11-J14):
   `withdrawn` or it never had one, and otherwise the next `pending` one. A planner that kept adding goals to the
   active milestone would move its end away each time it ran.
 
-When no milestone can take the goal, the core refuses `ingest.submitted`,
-starts no survey for proposals, and raises the alert `no-next-milestone`.
+When no milestone can take the goal, the core refuses `ingest.submitted`, starts no
+survey for proposals, and raises the alert `no-next-milestone`. An item that is read
+again and finds no milestone is `returned`.
+
+### 5.5 Item states
+
+(**judgment**, F11-J24.) Every state that waits has an exit for each way its subject
+can end.
+
+| state | it waits for | leaves to |
+|---|---|---|
+| `reading` | the `ingest` job for this item, after an answer. The first reading is the document's own job | by the verdict of [§5.2](#52-items): `judging`, `goal-created`, `joined`, `task-created`, `researching`, `none` or `refused`. `returned` if it is still `unclear` after 2 research rounds. A job that fails at its cap starts again after 6 h, with an alert ([§2](#2-when-a-generator-runs)) |
+| `researching` | its research row | by the result: `judging`, `goal-created`, `deciding` or `none`. If the row closed with `finished_by`, the item stays and follows that row, which is a `research` row too ([flow 2 §4](flow-02-decisions.md#4-drafting)). If the row was dropped: `returned` |
+| `deciding` | every decision that the research raised | all in force: `reading`. One superseded by D-m: the item follows D-m, and reads on at once if D-m is in force. One closed with no option: `returned`, and the item's other undecided decisions are closed (`item-returned`) |
+| `judging` | the duplicate pass on its proposed goal | `duplicate` when the verdict names a goal; in every other case, a failed judge included, `goal-created` |
+
+The final states are `goal-created`, `joined`, `task-created`, `duplicate`, `none`,
+`refused` and `returned`. The record names the goal, task or decision, and the
+reason. **Input never disappears in silence**: `returned`, and `refused` for an item
+that the driver submitted, raise the alert `ingest-returned` with the reason. A
+final item leaves its state only by
+[§5.6](#56-when-a-ruling-behind-an-item-is-replaced).
+
+### 5.6 When a ruling behind an item is replaced
+
+(**judgment**, F11-J25.) An item is *stale* when it was read with a ruling that has
+been replaced since. [Flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling) has then
+dropped the unstarted rows of that ruling and created the revert rows. For a stale
+item, in any state, the core does the rest:
+
+1. **It ends what is under way.** A live `ingest` or `judge` job of the item is
+   cancelled. Its research row is dropped, or if it is running, finishes with a result
+   that nothing uses. Decisions that the item raised after the replaced one are closed
+   (`item-reread`).
+2. **It takes back what the item added to a goal**, by the goal's state:
+
+   | goal | what the core does |
+   |---|---|
+   | `open` | removes the criteria and spec ids that came from this item. If the goal has none left, the core withdraws it. Otherwise the goal goes on without them. So a goal that the driver or another item also uses is never withdrawn |
+   | `closing` | waits for the check's result, or for the way out of [§6.1](#61-states), and then acts by the new state. This comes before a re-plan |
+   | `closed` | leaves it closed, since a milestone may have ended on it. The merged work is undone by the revert rows, in the maintenance lane. The item's spec ids go from built to `not-built` |
+   | `withdrawn` | nothing |
+
+3. **It reads the item again** with the new answer, in the state `reading`, and the
+   count of research rounds starts at zero. A new goal takes the old goal's milestone
+   while that one is `active` or `pending`, and otherwise follows
+   [§5.4](#54-where-a-new-goal-goes). The duplicate pass leaves out goals that this
+   item created before. The rows of the new ruling wait for the revert rows, by flow
+   2's `ended` edges.
+
+Staleness is computed from the ruling numbers, so a crash between two steps loses
+nothing.
 
 ## 6. Goals
 
@@ -378,10 +454,12 @@ out to be wrong would keep its milestone open forever.
 | from → to | trigger | guard | action | label |
 |---|---|---|---|---|
 | (new) → `open` | the driver's command, or an ingest or planner item | §1.4, §5.2; the milestone is `pending` or `active` | — | confirmed (rounds 7, 7b, 8b) |
-| `open` → `closing` | the last open task finishes | every linked task is `done` or `dropped`; at least one became `done` since the last failed check; no planner job or proposal of the goal is live, and no decision about the goal waits for a ruling | the exit check starts | confirmed (J26); "since the last failed check" and the last two conditions **judgment** (F11-J15) |
+| `open` → `closing` | the last open task finishes | every linked task is `done` or `dropped`; at least one became `done` since the last failed check; no planner job or proposal of the goal is live, and no decision about the goal waits for a ruling or has a suspended one | the exit check starts | confirmed (J26); "since the last failed check" and the last two conditions **judgment** (F11-J15) |
 | `closing` → `closed` | the check passes | §7 | spec status written; a task per known fault | confirmed (round 7) |
 | `closing` → `open` | the check fails | — | §6.2 dispatches `replan` | confirmed (round 7b, J43) |
-| `open` → `withdrawn` | the driver's command | a reason is given | the goal's `queued`, `paused` and `blocked` rows are dropped, and its decisions without a ruling are closed (`goal-withdrawn`). Running rows finish | judgment (F11-J15) |
+| `open` → `withdrawn` | the driver's command, or the core when its last criterion is taken back ([§5.6](#56-when-a-ruling-behind-an-item-is-replaced)) | a reason is given | the goal's `queued`, `paused` and `blocked` rows are dropped (`goal-withdrawn`), and the decisions whose subject is the goal and that have no ruling are closed. Running rows finish (below) | judgment (F11-J15, F11-J25) |
+| `closing` → `closing` | the driver changes `exit_check` | no check job is live | the new check starts, with the next `check_no` | judgment (F11-J26) |
+| `closing` → `withdrawn` | the driver's command | no check job is live | as from `open` | judgment (F11-J26) |
 | `closed` → `open` | a failed regression fix | — | — | [v1] (§9) |
 
 "Since the last failed check" is needed because a goal returns to `open` with
@@ -389,17 +467,29 @@ all its tasks finished. By J26 alone it would enter `closing` again in the same
 pass, and the check would repeat without end.
 
 The guard on decisions is needed because a ruling can create rows for the goal,
-and a row on a `closed` goal is refused (J32).
+and a row on a `closed` goal is refused (J32). A decision is *about the goal* when the
+goal is its subject, or when a criterion or spec id of the goal rests on it (§1.4). So
+a goal does not close on a default that the driver has suspended.
 
-A `closing` goal accepts no task, no edit and no withdrawal. The driver waits for
-the check's result.
+A `closing` goal accepts no task and no edit of its criteria. While an agent check
+runs, it accepts nothing, and the driver waits for the result. **While no check job is
+live, `exit_check` can be changed and the goal can be withdrawn** (F11-J26). That is
+the case for a static check that waits for a CI run, and for an agent check whose job
+failed and waits for its next start. Without this a check that never reports would
+hold the goal and its milestone for ever.
+
+**Running rows of a withdrawn goal** finish and merge (**judgment**, F11-J28). Their
+follow-ups go to the maintenance lane, since J32 refuses a row on this goal, as
+[flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out) does for carried rows. A
+follow-up of a replaced ruling is dropped instead. A running row that would return to
+`queued` or become `blocked` is dropped (`goal-withdrawn`).
 
 ### 6.2 The goal rule: a goal is never idle
 
 An `open` goal of the **active** milestone is *idle* when it has no non-terminal
-task and it cannot enter `closing`. The core acts on an idle goal in the same
-pass, unless a planner job, a proposal or an undecided decision for it exists
-(**judgment**, F11-J16):
+task and it cannot enter `closing`. The core acts on an idle goal in the same pass,
+unless a planner job, a proposal, or a decision about it that waits for a ruling or
+has a suspended one exists (**judgment**, F11-J16):
 
 1. the goal never had a task: a planner job in mode `decompose`;
 2. otherwise a planner job in mode `replan`, with the reason: `check-failed` or
@@ -409,8 +499,9 @@ pass, unless a planner job, a proposal or an undecided decision for it exists
    GOAL_REPLAN_MAX (2) re-plans since the goal's creation or its last decision
    have not closed it.
 
-A goal that gains a spec id or a criterion after it was planned gets a
-`decompose` job for the new items, idle or not.
+A goal that gains a spec id or a criterion after it was planned gets a `decompose`
+job for the new items, idle or not. The same holds for an item whose covering rows
+were all dropped as `ruling-replaced` while the item stays in the goal.
 
 Item 3's limit copies the fixer ladder's backstop of 2 investigator cycles
 (G14). It is not a stop. The decision has flow 2's source `goal-redesign` and is
@@ -450,7 +541,19 @@ The core refuses, as an `invalid-result`:
 **Static check.** The MWE builds one predicate of the closed set (G25):
 `ci_job_green(workflow, job)`. It reads the job in the newest completed run on
 the integration branch at or after the goal's last merge, and it waits while no
-such run exists. The other predicates and `repo_check` are [v1] (**judgment**, F11-J18). A static check
+such run exists. A cancelled or skipped job is no result. Two rules keep a wrong name
+from holding the goal (**judgment**, F11-J26):
+
+- **At creation**, and when `exit_check` is edited, the core looks for the workflow
+  and the job in the runs of the integration branch, and records in the event whether
+  it found them. If it did not, it refuses the command. `--new-job` accepts a job that
+  does not exist yet, because a goal may be the one that adds it.
+- **While it waits** for more than CHECK_WAIT_H (48 h, two rounds of a daily
+  workflow), the alert `exit-check-waiting` names the goal, the workflow and the
+  job. The driver starts the workflow, changes `exit_check` or withdraws the goal
+  ([§6.1](#61-states)).
+
+The other predicates and `repo_check` are [v1] (**judgment**, F11-J18). A static check
 finds no faults. A goal closed by one has its spec ids marked *verified built*,
 and a goal closed by the agent check *judged built* (confirmed, round 8).
 
@@ -492,7 +595,7 @@ release condition:
 | from → to | trigger | guard |
 |---|---|---|
 | `pending` → `active` | the milestone before it is `done`, or it is the first | — |
-| `active` → `releasing` | computed | at least one goal is `closed`; every other is `closed` or `withdrawn`; no ingest or planner job, research row or undecided decision can still add a goal to it |
+| `active` → `releasing` | computed | at least one goal is `closed`; every other is `closed` or `withdrawn`; and nothing can still add a goal to it: no live ingest or planner job for it, and no item aimed at it in `reading`, `researching`, `deciding` or `judging` ([§5.5](#55-item-states)), or stale |
 | `releasing` → `done` | the release run passed for every repo of its `closed` goals | the run's commit is at or after the head at which the milestone entered `releasing` |
 
 **A pending milestone's tasks wait**, with flow 4's binding `milestone`. For that
@@ -572,8 +675,8 @@ All of these were settled when the four flows were made to agree (2026-12-22).
 
 | flow | defines |
 |---|---|
-| 2 | The source `goal-redesign` for both cases of §6.2 item 3 ([§3](flow-02-decisions.md#3-raising-a-question)). Entries without `rows[]` for an ingest item ([§4](flow-02-decisions.md#4-drafting)). The judgment record with its kinds, and the `judge` modes ([§1.4](flow-02-decisions.md#14-judgment-record)) |
-| 4 | Bands: `release-red` is a failing signal, and only the source `generator` is filler ([§3](flow-04-scheduling.md#3-the-total-order)) |
+| 2 | `rulings[]` on a row, its inheritance, and the replacement of a ruling ([§6](flow-02-decisions.md#6-carrying-a-ruling-out), [§7](flow-02-decisions.md#7-replacing-a-ruling)). The source `goal-redesign` for both cases of §6.2 item 3 ([§3](flow-02-decisions.md#3-raising-a-question)). Entries without `rows[]` for an ingest item ([§4](flow-02-decisions.md#4-drafting)). The judgment record with its kinds, and the `judge` modes ([§1.4](flow-02-decisions.md#14-judgment-record)) |
+| 4 | Bands: `release-red` is a failing signal, and only the source `generator` is filler ([§3](flow-04-scheduling.md#3-the-total-order)). `ended` edges, and what happens to a dep whose task is dropped ([§2](flow-04-scheduling.md#2-waiting-filters)) |
 | 5 | The job kinds, their tiers, the optional `subject`, and TOKEN_BUDGET 400k for these read-only jobs ([§1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds), [§8.1](flow-05-jobs-and-runtimes.md#81-counting); values F11-J10) |
 | 6 | The one GitHub reader, which also reads the release run and `gh.job_observed` ([§6](flow-06-landing.md#6-reading-github-the-truth-the-cadence-the-rate-limit-s)). P3 protects the spec ids of every goal that is not `withdrawn` ([§4](flow-06-landing.md#4-lander-pre-check)) |
 | 8 | The surgery bug. It has no dedupe key, and the driver names an existing bug itself ([§7.1](flow-08-recovery.md#71-the-surgery-record-mwe)) |
@@ -596,21 +699,21 @@ decision otherwise, as `task.created` already is.
 | `task.evidence_added` | decision | core | `task_id`, `from` (a proposal or a surgery), `evidence[]` |
 | `judgment.recorded` / `judgment.flagged` | decision / input | core / driver | flow 2's events, kinds `duplicate`, `ingest` and `exit-check` |
 | `ingest.submitted` | input | driver / user | `ingest_id`, `repo`, `text`, `milestone?` |
-| `ingest.item_state_changed` | decision | core | `item_id`, `state`, `title`, `verdict?`, `goal_id?`, `task_id?`, `decision_id?`, `reason?` |
-| `goal.created` | input / decision | driver / core | `goal_id`, `name`, `repo`, `milestone`, `spec_ids[]`, `acceptance[]`, `exit_check`, `source` |
-| `goal.changed` | input / decision | driver / core (`join-goal`) | `goal_id`, the changed fields: `name`, `milestone`, `spec_ids`, `acceptance`, `exit_check` |
-| `goal.withdrawn` | input | driver | `goal_id`, `reason` |
+| `ingest.item_state_changed` | decision | core | `item_id`, `state` ([§5.5](#55-item-states)), `title`, `verdict?`, `goal_id?`, `task_id?`, `decision_ids[]`, `rulings[]`, `reason?` |
+| `goal.created` | input / decision | driver / core | `goal_id`, `name`, `repo`, `milestone`, `spec_ids[]`, `acceptance[]`, each with `from`, `exit_check` with `job_found?`, `source` |
+| `goal.changed` | input / decision | driver / core (`join-goal`, or criteria taken back, §5.6) | `goal_id`, the changed fields: `name`, `milestone`, `spec_ids`, `acceptance`, `exit_check` |
+| `goal.withdrawn` | input / decision | driver / core (§5.6) | `goal_id`, `reason` |
 | `goal.state_changed` | decision | core | `goal_id`, `from`, `to`, `reason` |
 | `goal.check_started` | decision | core | `goal_id`, `check_no`, `check`, `job_id?` |
 | `goal.check_recorded` | decision | core | `goal_id`, `check_no`, `pass`, `checked_sha`, `items[]`, `fault_tasks[]` |
 | `gh.job_observed` | input | GitHub via core | `repo`, `workflow`, `job`, `head_sha`, `conclusion`, `run_id` (for `ci_job_green`) |
-| `spec.status_set` | decision | core | `repo`, `spec_id`, `status` (`judged-built` \| `verified-built`), `goal_id`, `check_no` |
+| `spec.status_set` | decision | core | `repo`, `spec_id`, `status` (`judged-built` \| `verified-built` \| `not-built`, §5.6), `goal_id`, `check_no` |
 | `milestone.created` | input | driver / user | `milestone_id`, `name`, `after?`, `proceed` |
 | `milestone.state_changed` | decision | core | `milestone_id`, `from`, `to`, `heads{repo: sha}?` |
 | `repo.release_gate_set` | input | driver / user | `repo`, `workflow`, `job` |
 | `release.run_requested` | decision | core | `milestone_id`, `repo`, `workflow`, `ref`, `request_no`, `head_sha` |
 | `gh.release_run_observed` | input | GitHub via core | `repo`, `workflow`, `run_id`, `head_sha`, `status`, `gate_conclusion?`, `failed_jobs[]` |
-| `alert.raised` | decision | core | new kinds: `no-next-milestone`, `release-gate-missing`, `release-run-stuck`, `release-red-repeat`, `ingest-returned`, `subject-job-failed` |
+| `alert.raised` | decision | core | new kinds: `no-next-milestone`, `release-gate-missing`, `release-run-stuck`, `release-red-repeat`, `ingest-returned`, `subject-job-failed`, `exit-check-waiting` |
 
 `task.created` gains sources: `generator {generator_id, run_no}`, `planner
 {job_id}`, `ingest {item_id}`, `fault {goal_id}` and `release-red {milestone,
@@ -653,6 +756,14 @@ outranks goal work (confirmed, round 9).
     F11-J20).
 15. **A planner or ingest job that creates a goal, a row or a milestone state
     itself** — no code path. Results propose, the core applies (confirmed).
+16. **A goal row without `needs` on the decisions it rests on** — no code path
+    (judgment, F11-J24).
+17. **Withdrawing a goal for a replaced ruling while it holds a criterion from
+    elsewhere** — no code path (judgment, F11-J25).
+18. **A static check on a job that no run shows, without `--new-job`** — refused
+    (judgment, F11-J26).
+19. **An item that ends with no goal, task, reason or alert** — no code path
+    (judgment, F11-J24).
 
 ## 13. Commands and views
 
@@ -663,7 +774,7 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 | command | records |
 |---|---|
 | `core milestone add <name> [--after M-n]` | `milestone.created` |
-| `core goal add --repo … --milestone … --name … (--accept <text>… \| --spec-ids …) [--check ci-job:<workflow>/<job>]` | `goal.created` |
+| `core goal add --repo … --milestone … --name … (--accept <text>… \| --spec-ids …) [--check ci-job:<workflow>/<job> [--new-job]]` | `goal.created` |
 | `core goal edit GL-n …`, `core goal withdraw GL-n --reason …` | `goal.changed`, `goal.withdrawn` |
 | `core ingest add --repo … --file … [--milestone M-n]` | `ingest.submitted` |
 | `core generator set <id> [--enabled …] [--every …] [--triggers …] [--priority …]` | `generator.configured` |
@@ -686,8 +797,9 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 - **F11-J3** — proposals and their states.
 - **F11-J4** — `repo` and `acceptance[]` on a goal; at least one item.
 - **F11-J5** — the MWE builds only the `release` condition.
-- **F11-J6** — `release_gate {workflow, job}`; the core reads the job; the
-  proposed jobs for factory-core.
+- **F11-J6** — a release gate per repo, apart from its merge gates;
+  `release_gate {workflow, job}`; the core reads the job; the proposed jobs for
+  factory-core.
 - **F11-J7** — due rules: no catch-up, the 6 h limit for both triggers, a skip
   without new commits, one live run.
 - **F11-J8** — when several generators are due on a dry queue, the planner goes
@@ -710,6 +822,16 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 - **F11-J21** — the release run loop: start, one row per red run, repeat, alerts.
 - **F11-J22** — event names and fields.
 - **F11-J23** — commands and views.
+- **F11-J24** — the item states with their exits; where a criterion came from; a
+  goal's rows get `needs` and `rulings[]` from the decisions behind it.
+- **F11-J25** — what a replaced ruling takes back from a goal, by the goal's state,
+  before the item is read again.
+- **F11-J26** — a static check is looked up at creation, alerts after 48 h, and can be
+  changed while no check job is live.
+- **F11-J27** — a planner proposal that matches a row outside its goal is created and
+  waits for that row.
+- **F11-J28** — running rows of a withdrawn goal finish, and their follow-ups are
+  maintenance.
 
 ## Open questions
 

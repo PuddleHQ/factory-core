@@ -24,7 +24,8 @@ adapter corrected (F5-J18 revised), job-stream usage samples, and J100–J105.
 [11](flow-11-generators-goals.md), and not yet reviewed in these places: jobs
 without a task and the new job kinds (§1.1), `questions[]` and
 `follow_ups[].needs` (§5.1, §5.2), the redesign shape of J67 (§5.3), the
-exit-check and judge payloads (§5.4, §5.5), and the cause `surgery` (§7.1).
+exit-check, judge and review payloads (§5.4 to §5.6), what a follow-up row inherits
+(§5.2), and the cause `surgery` (§7.1).
 None of this is built.*
 
 **Labels** (working agreement, 2026-12-13): `verified` (evidence settles it,
@@ -88,8 +89,8 @@ recorded, never applied (refusal 5).
 | `kind` | the closed set below | confirmed (job kinds, 2026-12-13; per-kind tier map J5, [§1.10](../05-glossary.md#110-model_tier)) |
 | `tier` | from the fixed kind → tier map in code ([§1.10](../05-glossary.md#110-model_tier)) | verified (J5) |
 | `runtime`, `model` | chosen at placement from the user's tier → (runtime, model) config ([§1.10](../05-glossary.md#110-model_tier)); recorded on the attempt, since a relaunch may land on another runtime of the same tier | confirmed (tier map is user runtime config, 2026-12-13); per-attempt recording judgment (F5-J2) |
-| `task_id` | optional link to a task. Planner, quality-review, ingest, exit-check, decision-drafter and judge jobs have none. The code requires it today (`JobCreated`), which is MWE work | judgment (F5-J1) |
-| `subject` | [MWE] what a job without a task works on: `decision {decision_id, draft_no}`, `goal {goal_id}`, `generator-run {generator_id, repo, run_no}`, `ingest {ingest_id}`, `ingest-item {item_id}` or `proposals {job_id}`. A job has a `task_id` or a `subject`, never both | judgment (F11-J10) |
+| `task_id` | optional link to a task. Planner, quality-review, ingest, exit-check, decision-drafter, judge and review jobs have none. The code requires it today (`JobCreated`), which is MWE work | judgment (F5-J1) |
+| `subject` | [MWE] what a job without a task works on: `decision {decision_id, draft_no}`, `goal {goal_id}`, `generator-run {generator_id, repo, run_no}`, `ingest {ingest_id}`, `ingest-item {item_id}`, `proposals {job_id}` or `review {repo, pr, head_sha}`. A job has a `task_id` or a `subject`, never both | judgment (F11-J10) |
 | `priority` | [MWE] optional, for a job without a task: its place in the queue ([flow 4 §3](flow-04-scheduling.md#3-the-total-order)). Absent means P1 | judgment (F4-J1) |
 | `pr` | the PR a `fix_of` row's job works on, copied from the row's `fix_of` (one PR head per fix round, [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder)) | confirmed (decision A, 2026-12-20); field judgment (J79) |
 | `mode` | sub-mode of a kind: an investigator runs as `deaths` (a job of the capped task) or `red` (the job of a `fix_of` row, fixer ladder) | judgment (F5-J9, J79) |
@@ -113,12 +114,14 @@ recorded, never applied (refusal 5).
 | `quality-review` | standard | no | [flow 11 §3.2](flow-11-generators-goals.md#32-quality-review-tier-standard) | [MWE] |
 | `ingest` | complex (J29) | no | [flow 11 §5.2](flow-11-generators-goals.md#52-items) | [MWE] |
 | `research` | frontier ([§1.10](../05-glossary.md#110-model_tier)) | no. It is a task row's job | [flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path) | [MWE] |
+| `review` | complex | no | §5.6 | [MWE] ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe); **judgment**, F6-J15) |
 | steward, retro, resume-check | per [§1.10](../05-glossary.md#110-model_tier) | no | defined in flows 7 and 9 on the shared envelope (§5.1) | [v1] |
 
 **A job may exist before its first attempt** [MWE] (**judgment**, F4-J1). The
 flow that wants a job without a task appends `job.created`, and the job waits in
-the launch queue for a host like a row does. A `deaths`-mode investigator waits
-the same way, though it links a task.
+the launch queue for a host like a row does. It waits there again after a death or a
+`Reject`, until the next attempt. A `deaths`-mode investigator waits the same way,
+though it links a task.
 
 ### 1.2 Attempt
 
@@ -694,14 +697,15 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
   footprint includes `.github/workflows` ([§1.4](../05-glossary.md#14-footprint));
   otherwise such a push fails. A `fix_of` row's job (fixer, `red`-mode
   investigator) pushes the PR's branch with the same rule. `deaths`-mode
-  investigator, exit-check and judge jobs push nothing: they get
+  investigator, exit-check, judge and review jobs push nothing: they get
   `contents:read`, or no token if the repo is public (**judgment**, F5-J15).
   The core's own token, which no host sees, has `pull_requests:write`,
   `administration` (rulesets), `actions:write` and `checks:read` (confirmed,
   decision D), plus `contents:write`, which enabling auto-merge and the
   fallback merge of
   [flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue) need
-  (**judgment**, J95: verify at setup).
+  (**judgment**, J95: verify at setup). Posting the `review` status needs
+  `statuses:write` too [MWE] (**judgment**, F6-J15: verify at setup).
 - **Expiry** (verified, GitHub docs, decision D): an installation token lasts
   1 h and can be scoped to one repository. The daemon sends `TokenRequest`
   **before each push, and whenever under 10 min remain**; the core mints a
@@ -1001,7 +1005,7 @@ sketches (**judgment**, F5-J9); they are versioned, and the version is part of
     "schema":  {"const": "<kind>/<version>"},
     "kind":    {"enum": ["worker", "fixer", "investigator", "exit-check", "judge",
                          "decision-drafter", "planner", "quality-review",
-                         "ingest", "research"]},
+                         "ingest", "research", "review"]},
     "payload": {"$ref": "<per-kind schema>"},
     "brief_final": {
       "type": "object",
@@ -1093,7 +1097,7 @@ typed field):
 | `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)). The typed `outcome: checkpoint` is the only checkpoint signal; there is no text marker | verified + confirmed (D-180); the typed field **judgment** (F5-J21) |
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
 | `finish-needs-decision` | follow-up carrying the context with `needs` on the decision; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
-| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone. At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; the cap **judgment** (J123) |
+| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone, and its `needs` and `rulings[]` [MWE] ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). If the parent's goal is no longer `open`, the row goes to the maintenance lane instead of being refused ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; `needs` and `rulings[]` **judgment** (F2-J16); the maintenance lane **judgment** (F11-J28); the cap **judgment** (J123) |
 | fixer | additionally: the attested head must differ from the head the round started on, and equal `branch.head_sha` (T-2072); the core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
 
 The PR title and body are display text only; no rule reads them (confirmed, Q2).
@@ -1184,6 +1188,18 @@ the one defined here:
 `{pick: "A" | "B" | "none", scores: {correctness, scope, tests, brief}, reason}`
 — the rubric and blind judging are judgments (J59); a double block (`none`) goes
 straight to an investigator (confirmed, G19).
+
+### 5.6 `review` payload [MWE]
+
+(**judgment**, F6-J15, with the verdicts of
+[08-quality-gates.md](../08-quality-gates.md#the-review-gate).)
+
+`{verdict: "pass" | "notes" | "block", findings: [{file, line?, what, why, way_out,
+blocking}], summary}`
+
+The core refuses a `block` without a blocking finding, and a `pass` or `notes` with
+one. What the core does with the verdict is
+[flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe).
 
 ## 6. The brief API
 
