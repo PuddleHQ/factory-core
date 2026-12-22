@@ -1717,6 +1717,8 @@ Reversible defaults, for the register in
   after the exit. That time holds the reservation on every such run, and on a
   slow host it can end before a `result` that is already in the pipe is read.
   What the pipe holds at the exit needs no clock.
+  At the exit the daemon also kills the group and every process that carries the
+  attempt's marker, so that nothing of the attempt runs on without a reservation.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

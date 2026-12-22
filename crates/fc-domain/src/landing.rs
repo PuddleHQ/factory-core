@@ -48,6 +48,7 @@ pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: O
         PrState::Open => LandingState::Open,
     };
     record.observation = Some(seen.clone());
+    record.unreadable = None;
 }
 
 fn is_required(check: &Check, required: Option<&[String]>) -> bool {
