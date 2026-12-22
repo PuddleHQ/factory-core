@@ -383,6 +383,56 @@ fn p5_holds_arming_while_a_landing_stop_is_on_and_arms_when_it_ends() {
     assert_eq!(released, vec![arm_requested(HEAD)]);
 }
 
+/// The arm was requested before the STOP, so the pre-check's hold came too
+/// late for it: the outbox holds it back until the STOP ends.
+#[test]
+fn an_arm_requested_before_a_landing_stop_is_carried_out_only_when_it_ends() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+    let arm = vec![Intent::Arm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    }];
+
+    let before = landing_intents(&sim);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "release freeze".into(),
+    }));
+    let held = landing_intents(&sim);
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+
+    assert_eq!(
+        (before, held, landing_intents(&sim)),
+        (arm.clone(), vec![], arm)
+    );
+}
+
+/// Only arming pauses: a disarm keeps a head from merging, STOP or not.
+#[test]
+fn a_disarm_is_carried_out_during_a_landing_stop() {
+    let (mut sim, _) = armed_at_head();
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "release freeze".into(),
+    }));
+
+    sim.input(observed(auto_merge_on(HEAD2, None)));
+
+    assert_eq!(
+        landing_intents(&sim),
+        vec![Intent::Disarm {
+            pr: pr(7),
+            head_sha: HEAD2.into(),
+            reason: DisarmReason::HeadMoved,
+        }]
+    );
+}
+
 #[test]
 fn an_arm_github_dropped_is_requested_again() {
     let (mut sim, _) = linked();

@@ -10,7 +10,7 @@ use fc_domain::payload::{
     LanderArm, LanderDisarm, PrObserved, PrReadBack, RepoSettingsApplied, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::State;
-use fc_domain::{Actor, EventBody, Intent, PrRef, TaskId};
+use fc_domain::{Actor, EventBody, Intent, PrRef, TaskId, Timestamp};
 use fc_github::{GitHub, GitHubError, NewPr};
 use fc_store::NewEvent;
 use std::collections::HashMap;
@@ -18,8 +18,51 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-const FIRST_RETRY: Duration = Duration::from_secs(1);
-const MAX_RETRY: Duration = Duration::from_secs(300);
+/// How long a failed intent waits before its next try: `first`, doubling
+/// to `max`.
+pub struct Backoff {
+    pub first: Duration,
+    pub max: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_secs(1),
+            max: Duration::from_secs(300),
+        }
+    }
+}
+
+/// A failed intent that waits for its next try.
+struct Waiting {
+    until: Instant,
+    wait: Duration,
+    /// For an arm or a disarm that failed because GitHub could not read its
+    /// PR: the PR, and the time of the observation the core then held of it.
+    /// A newer one says the PR reads again, and ends the wait (F6-J20).
+    unread: Option<(PrRef, Option<Timestamp>)>,
+}
+
+/// The PR an arm or a disarm is about.
+fn landing_pr(intent: &Intent) -> Option<&PrRef> {
+    match intent {
+        Intent::Arm { pr, .. } | Intent::Disarm { pr, .. } => Some(pr),
+        Intent::ApplyRepoSettings { .. }
+        | Intent::MintToken { .. }
+        | Intent::RevokeToken { .. }
+        | Intent::OpenPr { .. }
+        | Intent::Assign { .. }
+        | Intent::Kill { .. }
+        | Intent::Cleanup { .. } => None,
+    }
+}
+
+/// When the core last recorded an observation of `pr`.
+fn observed_at(state: &State, pr: &PrRef) -> Option<Timestamp> {
+    let seen = state.landing(pr)?.observation.as_ref()?;
+    Some(seen.observed_at)
+}
 
 /// The outbox entries this runner owns; Assign, Kill and Cleanup travel on
 /// the host's stream instead.
@@ -35,20 +78,27 @@ fn is_github(intent: &Intent) -> bool {
     )
 }
 
-pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<String>) {
+pub async fn run<G: GitHub>(
+    gh: Arc<G>,
+    writer: Writer,
+    required_checks: Vec<String>,
+    backoff: Backoff,
+) {
     let mut watch = writer.watch();
-    // A failed intent waits before its next try, doubling to MAX_RETRY.
-    let mut retry: HashMap<String, (Instant, Duration)> = HashMap::new();
+    let mut retry: HashMap<String, Waiting> = HashMap::new();
     loop {
         let state = watch.borrow_and_update().clone();
         let now = Instant::now();
         let next = state.outbox().into_iter().filter(is_github).find(|intent| {
-            retry
-                .get(&format!("{intent:?}"))
-                .is_none_or(|(at, _)| *at <= now)
+            retry.get(&format!("{intent:?}")).is_none_or(|waiting| {
+                let reads_again =
+                    |(pr, seen): &(PrRef, Option<Timestamp>)| observed_at(&state, pr) != *seen;
+                waiting.until <= now || waiting.unread.as_ref().is_some_and(reads_again)
+            })
         });
         if let Some(intent) = next {
             let id = format!("{intent:?}");
+            let pr = landing_pr(&intent).cloned();
             match execute(&*gh, &state, intent, &required_checks).await {
                 Ok(read_back) => {
                     retry.remove(&id);
@@ -62,7 +112,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
                     crate::diag(format_args!("effect {id} failed: {error}"));
                     let wait = retry
                         .get(&id)
-                        .map_or(FIRST_RETRY, |(_, last)| (*last * 2).min(MAX_RETRY));
+                        .map_or(backoff.first, |last| (last.wait * 2).min(backoff.max));
                     let wait = match &error {
                         GitHubError::RateLimited { until, .. } => {
                             let ms = u64::try_from(until.0 - crate::writer::now().0).unwrap_or(0);
@@ -74,16 +124,33 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
                         | GitHubError::Unsupported(_)
                         | GitHubError::Fake(_) => wait,
                     };
-                    retry.insert(id, (Instant::now() + wait, wait));
+                    // The runner's own read is no observation: only the
+                    // poller records one. So the wait ends early when the
+                    // poller reads the PR again, and never on this failure.
+                    let unread = pr
+                        .filter(|_| matches!(error, GitHubError::PrUnreadable { .. }))
+                        .map(|pr| {
+                            let seen = observed_at(&state, &pr);
+                            (pr, seen)
+                        });
+                    let until = Instant::now() + wait;
+                    retry.insert(
+                        id,
+                        Waiting {
+                            until,
+                            wait,
+                            unread,
+                        },
+                    );
                 }
             }
             continue;
         }
         let wake = retry
             .values()
-            .map(|(at, _)| *at)
+            .map(|waiting| waiting.until)
             .min()
-            .unwrap_or_else(|| Instant::now() + MAX_RETRY);
+            .unwrap_or_else(|| Instant::now() + backoff.max);
         tokio::select! {
             changed = watch.changed() => if changed.is_err() { return },
             () = tokio::time::sleep_until(wake) => {}

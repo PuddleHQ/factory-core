@@ -78,7 +78,13 @@ run on this branch. `core repo add` refuses a name that
 `git check-ref-format --branch` refuses, one longer than 255 bytes, `@`, and
 one with a character a shell reads (``| & ; < > ( ) $ ` " '``). The daemon
 holds the branches of every `Assign` to the same rule, so a name the core
-enrolled is never one the daemon rejects (**judgment**, J133).
+enrolled is never one the daemon rejects (**judgment**, J133). The command
+also refuses a repo that GitHub could not name: the owner is ASCII letters,
+digits, `-` and `_`, at most 39 bytes, and the name is those and `.`, at most
+100 bytes, and not `.` or `..`. No call could reach another name, and `.` and
+`..` change the path of a URL. Only the command holds a name to this rule, so
+a log that enrolled another name replays as it was recorded (**judgment**,
+F6-J21).
 
 ## 2. PR creation from the branch report [S]
 
@@ -138,6 +144,10 @@ head the fixer's current attempt attested (J79).
 - **Green** = every required check on the head has a passing conclusion
   (success; skipped and neutral count as passing, following GitHub's own rule
   for required checks) (**judgment**, F6-J4).
+- **No required check, no green head** (**judgment**, F6-J18). When the
+  ruleset requires no check, "every required check passed" holds for a head
+  with no check at all. The required checks are the only gate, so such a head
+  is not `green`: the PRs of that repo stay `open` and are never armed.
 - **`review` counts only as the core's own verdict** [MWE] (**judgment**, F6-J16). On a
   repo whose required checks include `review`, a head with a landing record is green only
   if the core holds a judgment record of kind `review` for exactly that head, with the
@@ -302,6 +312,13 @@ that has a landing record but no running task.
   auto-merge is off before their first push. A required check that is a status
   on the commit, such as `review`, also blocks a head nobody reviewed, unless the push
   forges that status ([§3.2](#32-who-can-post-the-review-status-mwe)).
+  **A PR the core cannot read is not a PR GitHub cannot merge.** While a PR is
+  unreadable (§6, F6-J17) its disarm waits, and auto-merge stays on at GitHub.
+  If the checks of its head pass in that time, GitHub merges it, and the core
+  learns of the merge only when the PR reads again. The core cannot close
+  this: it turns auto-merge off only after a read, because a write without a
+  read could not be recorded as a fact. The alert `pr-unreadable` names the PR
+  for as long as this lasts.
 - **No other merge path.** Where the merge queue is enabled, the core never
   calls a direct merge; the direct API merge is only the fallback of §3 for a
   repo without a queue (J84). The core never force-pushes (verified: no
@@ -313,7 +330,11 @@ that has a landing record but no running task.
   on every armed PR and removes queued PRs from the queue, each as a recorded
   intent with a read-back; when it ends, the pre-check runs again and green
   heads are re-armed. These removals are not queue failures and do not count
-  toward the re-arm limit (**judgment**, J84).
+  toward the re-arm limit (**judgment**, J84). **Built so far:** while the
+  STOP is on, no head is pre-checked or armed, and an arm that was requested
+  before the STOP waits in the outbox and is carried out when the STOP ends.
+  A disarm is never held. Not built: the disarm of the PRs that are armed or
+  queued when the STOP starts, and the second pre-check of an arm that waited.
 - **Queue depth is no throttle** (verified, flow 1 refusal 5).
 - **[MWE] Queue removal.** A `queue-failed` PR whose head is still green is
   re-armed; a head is re-armed at most after 2 identical queue removals, then
@@ -361,6 +382,24 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     and is tried again, with the wait of any failed effect. So `lander.disarmed`
     is recorded only after GitHub showed auto-merge off or accepted the call
     that turns it off (J125).
+  - **The wait ends when the PR is observed again** (**judgment**, F6-J20). The
+    wait of a failed effect doubles to 5 min, and auto-merge stays on at GitHub
+    for all of it. So an arm or a disarm that failed because its PR was
+    unreadable is tried again as soon as a new `gh.pr_observed` of that PR is
+    recorded. The runner's own failed read is no observation, and no other
+    event ends the wait.
+  - **An answer of the wrong shape is no read either** (**judgment**, F6-J19).
+    A PR whose answer lacks a field the core acts on (its state, draft flag,
+    auto-merge request, queue entry or merge commit), or holds a state the
+    core does not know, is unreadable, with the reason "the answer's pull
+    request is not of the shape the core reads". The core takes no default for
+    such a field: a default would be a fact that GitHub never stated, such as
+    "auto-merge is off". For the same reason an answer that is not the list
+    the core asked for fails its call and is tried again: the branch rules, the
+    open PRs, the rulesets, a ruleset's rules, and the `errors` of a GraphQL
+    answer. Read as an empty list, each would say "no check is required", "no
+    PR is open" or "no error". A mutation counts as done only when its answer
+    holds its own payload.
   - **A PR deleted for good** never reads again. Its alert stays, and the core
     does not clear it. Its task stays `running`. `unstick` refuses the task
     unless the PR was last seen red, conflicting or queue-failed (J98): the
@@ -380,11 +419,20 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   shows "GitHub stale since <UTC>". Arming is safe on a stale observation
   because the arm call fails unless the head is the pre-checked one; a merge
   is never assumed from a stale one (**judgment**, F6-J8).
-- **Recorded on change.** An observation is recorded as `gh.pr_observed` only
-  when it differs from the last recorded one for that PR; a poll with no change
-  records one `gh.poll` event per repo with the time and the rate budget. Rules
-  read only recorded observations, so a replay reaches the same verdicts
-  (**judgment**, F6-J9; J47).
+- **Recorded when it is news to the core.** An observation is recorded as
+  `gh.pr_observed` when it differs from the last recorded one for that PR, or
+  when its auto-merge differs from what the core believes. The second case is
+  there because the core's own read-backs move that belief with no
+  observation: after `lander.disarmed` the core holds auto-merge off, and
+  after `lander.armed` on, whatever the last observation said. If someone
+  turns auto-merge on again before the next poll, or GitHub drops it, that
+  poll's answer can equal the last recorded one. Skipped, it would leave the
+  core at "off" while GitHub merges the head, or at `armed` for good. The
+  poller compares the answer with a state that is older than the answer, so
+  the answer is the later word. A poll with no news records one `gh.poll`
+  event per repo with the time and the rate budget. Rules read only recorded
+  observations, so a replay reaches the same verdicts (**judgment**, F6-J9,
+  revised 2026-12-22; J47).
 
 ## 7. Done semantics
 
@@ -590,6 +638,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   cadence, 120 s → 15 min backoff, 20 % budget floor, conditional REST reads,
   stale-observation rules.
 - **F6-J9** — observations recorded on change, plus a `gh.poll` heartbeat.
+  Revised 2026-12-22: "change" is measured against the last recorded
+  observation and against what the core believes of auto-merge.
 - **F6-J10** — "first run containing the merge commit" for fix-done. (A
   closed-unmerged PR requeues the task fresh: J80, replacing this flow's
   earlier alert.)
@@ -613,6 +663,15 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   again. An arm or a disarm of an unreadable PR waits and records nothing. A
   PR deleted for good keeps its alert, its task stays `running`, and `unstick`
   refuses it unless the PR was last seen red, conflicting or queue-failed.
+
+- **F6-J18** — a ruleset that requires no check makes no head `green`.
+- **F6-J19** — an answer of the wrong shape is never read with a default: a PR
+  that lacks a field the core acts on is unreadable, and a list or an `errors`
+  value of another shape fails its call.
+- **F6-J20** — an arm or a disarm that failed on an unreadable PR is tried
+  again when that PR is observed again, without waiting out its backoff.
+- **F6-J21** — `core repo add` refuses a repo name that GitHub does not allow;
+  the rule is not applied to a replayed log.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

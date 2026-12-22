@@ -107,6 +107,27 @@ fn a_head_is_never_green_before_the_ruleset_is_read_back() {
     );
 }
 
+/// "Every required check passed" held for a head with no check at all
+/// when the ruleset required none, and the core armed it (F6-J18).
+#[test]
+fn a_ruleset_that_requires_no_check_makes_no_head_green() {
+    let mut sim = linked(false);
+    sim.input(EventBody::RepoSettingsApplied(RepoSettingsApplied {
+        repo: REPO.into(),
+        ruleset: "factory".into(),
+        required_checks: Vec::new(),
+        auto_delete_branches: true,
+        merge_queue: true,
+    }));
+    let no_check = with_checks(Vec::new());
+    let optional_passing = with_checks(vec![named("lint", false, PASS)]);
+    let flagged_passing = with_checks(vec![named("ci", true, PASS)]);
+
+    assert_eq!(state_after(&sim, no_check), LandingState::Open);
+    assert_eq!(state_after(&sim, optional_passing), LandingState::Open);
+    assert_eq!(state_after(&sim, flagged_passing), LandingState::Open);
+}
+
 /// J125: GitHub's auto-merge names no head, so only the core's own
 /// `lander.armed` makes a head armed.
 #[test]

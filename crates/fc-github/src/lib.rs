@@ -136,6 +136,10 @@ impl RepoSnapshot {
 /// The reason for a tracked PR that an answer has neither data nor an error for.
 pub(crate) const NOT_IN_ANSWER: &str = "the answer has no such pull request";
 
+/// The reason for a tracked PR whose answer lacks a field the core reads, or
+/// holds a value it does not know. Such a PR was not read (F6-J19).
+pub(crate) const WRONG_SHAPE: &str = "the answer's pull request is not of the shape the core reads";
+
 /// The repo settings as read back after applying them (flow 6 §3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedSettings {

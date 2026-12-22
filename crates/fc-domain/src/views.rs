@@ -4,7 +4,9 @@
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
-use crate::model::{DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, TaskState};
+use crate::model::{
+    DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, StopScope, TaskState,
+};
 use crate::payload::{HostSpoolAcked, TaskCreated};
 use crate::rules::dispatch::token_permissions;
 use crate::state::{AttemptState, Refused, State};
@@ -159,8 +161,11 @@ impl State {
                 });
             }
         }
+        // A landing STOP pauses arming (flow 6 §5): an arm requested before
+        // it waits here until it ends. A disarm is never held.
+        let arming = !self.stop_is_on(StopScope::Landing);
         for record in &self.landings {
-            if record.arm_requested && record.state == LandingState::Green {
+            if arming && record.arm_requested && record.state == LandingState::Green {
                 out.push(Intent::Arm {
                     pr: record.pr.clone(),
                     head_sha: record.head_sha.clone(),
