@@ -87,8 +87,8 @@ Generated work goes by its priority, and the filler band is gone
 ([§1.14](#114-usage_state)). Generators have a config shape and no limit on open
 rows ([§1.17](#117-generator)). Milestones end on a passed release run
 ([§1.18](#118-milestone)), and goals gain acceptance criteria and the state
-`withdrawn` ([§1.19](#119-goal)). The four flows are drafts that the user has not
-reviewed yet, so their F*n*-J items are judgments. **"The user" as an actor inside
+`withdrawn` ([§1.19](#119-goal)). The user signed off the four flows on
+2026-12-22 and named only the end of the filler band, so their other F*n*-J items stay judgments. **"The user" as an actor inside
 the factory is the driver** (confirmed 2026-12-22, two loops), except where a rule
 says user-only.
 Each decision is labelled inline: **verified** (evidence, with file and
@@ -604,8 +604,8 @@ nearest active band is confirmed 2026-12-19 (defaults review), J36) → priority
 first after P0).
 The experiment's tie-break, product and alert work first, is not applied
 (**judgment**, F4-J5). Generated rows sort by their priority like any other row and are
-never small work (confirmed 2026-12-22). There is no filler band, and a row split off from
-a generated row counts as generated (**judgment**, F4-J20).
+never small work (confirmed 2026-12-22). There is no filler band (confirmed
+2026-12-22), and a row split off from a generated row counts as generated (**judgment**, F4-J20).
 Each step's label is in [§1.2](#12-launch_queue).
 Priority is a row field, never status-cell prose.
 

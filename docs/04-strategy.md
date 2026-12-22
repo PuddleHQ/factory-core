@@ -312,8 +312,8 @@ final signoff on flows". Evidence cited
 for the split: architecture and process recommendations were taken 6 % of the
 time in the experiment and 45 % in this design's rounds (STATUS, round 10).
 Flows 1, 5 and 6 are drafted and were reviewed by the user on 2026-12-20. Flows
-2, 4, 8 and 11 were drafted on 2026-12-22 from the user's answers and are not
-reviewed yet ([flows/README.md](flows/README.md)).
+2, 4, 8 and 11 were drafted on 2026-12-22 from the user's answers and signed off by
+the user the same day ([flows/README.md](flows/README.md)).
 
 Driver (confirmed 2026-12-19, round 13): a dedicated local agent session builds
 steps 1–2 and then operates the MWE until the factory-factory handover (step 3).

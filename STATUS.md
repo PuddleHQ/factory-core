@@ -3,8 +3,7 @@
 **Current phase: build step 2, the cut-down MWE** (started 2026-12-22). The user
 signed off flows 2, 4, 8 and 11 that day ("All good"), which opened its code gate.
 Build step 1, the walking skeleton, is on `master` and ran live on 2026-12-20
-(`docs/skeleton-run-2026-12-20.md`). Two of its items are open: the GitHub App mode and
-the deliberate usage-limit hit (J90), which needs the user's yes first.
+(`docs/skeleton-run-2026-12-20.md`). What it left open is item 2 of "Pending work".
 
 **To take over:** read this section, "Open", "The MWE build plan" and "Pending work", then
 `DESIGN.md`, `ARCHITECTURE.md` and the Driver section of `docs/06-building-blocks.md`.
@@ -1129,8 +1128,9 @@ decided you were sure about"). Rules adopted as a result:
   and work lands through the gates, which are an independent agent review posted as the
   `review` status and then the merge queue. The driver brings the user only irreversible
   actions, `fundamental` or design decisions, and things only the user can do, one question
-  at a time. The core runs on this WSL machine for now. The dev credential mode stays until
-  the driver asks for the GitHub App. The usage-limit hit (J90) needs a question first.
+  at a time. The core runs on this WSL machine for now. On the
+  GitHub App: "Tell me when you need the GitHub App, and give me the exact steps. Until then
+  use the dev credential mode." On the usage-limit hit (J90): "Ask me before running it."
 
 ## Open
 
@@ -1145,13 +1145,13 @@ above and in that file's history.
   gate. The review decisions are applied to `docs/`: J89 revised (the idle
   clock pauses during tool calls), the `claude -p` adapter corrected and
   F5-J18 revised, J97 revised (job streams as a second usage source), and
-  new judgments J100–J105. The skeleton is being built against
+  new judgments J100–J105. The skeleton was built against
   `ARCHITECTURE.md`.
 - **Flows 2, 4, 8 and 11 are signed off** (2026-12-22). The signoff names the end of the
   filler band (F4-J20). Two other readings of the user's answers are in the approved flows
   and stay judgments, because the user did not name them: F2-J18 (every `fundamental`
   decision is the user's) and F4-J21 (no STOP by the driver).
-- **The MWE extensions of flows 5 and 6** (2026-12-22) follow from the four approved flows.
+- **The MWE extensions of flows 1, 5 and 6** (2026-12-22) follow from the four approved flows.
   The signoff did not name them. Their headers list the places, and they are built as
   reversible judgments.
 - **Notes on those flows** are in issue 19. They are settled in the docs before the code
@@ -1212,7 +1212,9 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
 
 1. **Build the MWE** by the plan below.
 2. **Skeleton leftovers** (J92): setup items 3 (GitHub App), 4 (backup), 5 (remote TLS), 9
-   (token expiry) and 10 (the usage-limit hit). Item 4 comes with unit 16.
+   (token expiry) and 10 (the usage-limit hit, J90, which needs the user's yes first), and the
+   open items of the [run record](docs/skeleton-run-2026-12-20.md#open-items). Item 4, a job
+   that reads the user's `~/.claude/CLAUDE.md` and the identity on commits belong to unit 16.
 3. **Operate the MWE** as its user until the handover
    ([Driver](docs/06-building-blocks.md#driver-bootstrap-operator)).
 
@@ -1224,6 +1226,11 @@ starts when the units it needs have merged. Agents build in worktrees under
 change reviews it. The driver posts the verdict and puts the pull request in the merge
 queue. The state of a unit is the state of its pull request, so this table names no states.
 
+The rules for every agent are in `.audit/mwe-standing-orders.md`, and the reviewers' brief is
+`.audit/mwe-review-brief.md`. What the code lacks is listed in
+[ARCHITECTURE.md](ARCHITECTURE.md#what-the-mwe-flows-change). A pull request that builds a row
+of that list removes the row.
+
 | # | unit | builds | needs |
 |---|---|---|---|
 | 1 | `gate-scripts` | issues 15, 16 and 18: the review status on the queue commit, a self-test that cannot touch the real repo, a stricter workflow check | — |
@@ -1232,23 +1239,24 @@ queue. The state of a unit is the state of its pull request, so this table names
 | 4 | `github-adapter` | issues 7, 12, 14 and 17 | — |
 | 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |
 | 6 | `failed-effects` | issues 6 and 8: an effect that fails for good is recorded and raises an alert; a superseded kill is owed until answered | 4, 5 |
-| 7 | `scheduling` | flow 4: edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands | 2, 5 |
-| 8 | `review-job` | flow 6 §3: the `review` job, its status, green on the core's own verdict, closing the PR of an ended row; issue 13 | 4, 5 |
-| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator | 7, 8 |
-| 10 | `decisions` | flow 2 §1 to §6: raise, draft, gate, judge, carry, the driver's commands | 2, 5, 7 |
+| 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands | 2, 4, 5 |
+| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issue 13 | 2, 4, 5 |
+| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises | 7, 8, 10 |
+| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views | 2, 5, 7, 8 |
 | 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test | 10 |
 | 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check | 7, 10 |
 | 13 | `ingest` | flow 11 §5 | 11, 12 |
-| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates | 12 |
+| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core | 12 |
-| 16 | `recovery` | flow 8: the wait for Postgres, the clock gap, the crash-loop guard, service units, surgery, backup and restore | 6 |
+| 16 | `recovery` | flow 8: the wait for Postgres, the clock gap, the crash-loop guard, service units, surgery, backup and restore. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | 2, 6 |
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
+| 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying | 3 |
 
 **Milestones for the user's reports:** a task that the factory reviews and lands by itself
-(8), a red pull request that it repairs by itself (9), a question that it answers or brings
-to the driver (10), a goal that it plans, builds and closes (12).
+(8), a question that it answers or brings to the driver (10), a red pull request that it
+repairs by itself (9), a goal that it plans, builds and closes (12).
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 

@@ -2,3 +2,4 @@ time	decision	why	evidence	result
 2026-12-22T20:51:33Z	plan the MWE as 19 units, one or a few small PRs each	every flow needs jobs without a task; the rest follows the flows own dependencies	STATUS.md "The MWE build plan"; ARCHITECTURE.md "What the MWE flows change"	in progress
 2026-12-22T20:51:33Z	units 1 to 5 run in parallel worktrees	no unit writes a file another one owns, except landing.rs and signature fallout	briefs of 2026-12-22; three of the five compile Rust	in progress
 2026-12-22T20:51:33Z	F2-J18 and F4-J21 stay judgments after the signoff	the user named only the filler band	user message 2026-12-22	judgment
+2026-12-22T21:00:58Z	PR 21 review block (4), all fixed; the App sentence is now the user quote	the reviewer was not given that quote, the claim itself was right	review of 58dc79c	fixed
