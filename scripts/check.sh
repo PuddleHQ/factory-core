@@ -26,6 +26,14 @@ set -euo pipefail
 # failing command in a function called as $(fn) is ignored.
 shopt -s inherit_errexit
 
+# A git hook runs this script with GIT_DIR, GIT_INDEX_FILE and their kin set;
+# in a linked worktree GIT_DIR names the caller's repository. Every git below
+# finds its repository from its own directory instead, or a fixture's
+# `git init` and `git commit` write to the caller's branch.
+git_env=$(git rev-parse --local-env-vars)
+mapfile -t git_env <<<"$git_env"
+unset "${git_env[@]}"
+
 cd "$(dirname "$0")/.."
 root=$PWD
 self=$root/scripts/check.sh
@@ -82,13 +90,19 @@ require_tool() {
 }
 
 # Names the tree a test run measured: HEAD, and a hash of the working
-# directory's files (the tracked ones and those git does not ignore).
+# directory's files (the tracked ones and those git does not ignore). The
+# index is built from HEAD and holds no file times, so git hashes every file.
+# A copy of the repository's index made git trust its recorded times, and an
+# edit in the second of the file's last write, of the same size, went unseen
+# once the copy was made in the next second.
 tree_key() {
-    local index tree
-    index=$(mktemp)
-    cp "$(git rev-parse --git-path index)" "$index"
-    tree=$(GIT_INDEX_FILE=$index git add -A . && GIT_INDEX_FILE=$index git write-tree)
-    rm -f "$index"
+    local tmp tree
+    tmp=$(mktemp -d)
+    tree=$(
+        export GIT_INDEX_FILE=$tmp/index
+        git read-tree HEAD && git add -A . && git write-tree
+    )
+    rm -rf "$tmp"
     echo "$(git rev-parse HEAD) $tree"
 }
 
@@ -107,6 +121,7 @@ gate_selftest() {
     python3 -I scripts/mutants-exclusions.py --self-test
     python3 -I scripts/coverage-totals.py --self-test
     python3 -I scripts/ci-workflow.py --self-test
+    bash scripts/post-review-status.sh --self-test
     python3 -I scripts/ci-workflow.py --workflow .github/workflows/ci.yml --doc docs/08-quality-gates.md \
         --all "${all_gates[*]}" --ci "${ci_gates[*]}"
     RESULTS='{"checks": {"result": "success"}, "mutants": {"result": "skipped"}}' \
@@ -323,6 +338,7 @@ gate_fixture_pass() {
     end_of_gate
 }
 gate_fixture_fail() {
+    echo "fixture-fail: the reason it failed" >&2
     false
     end_of_gate
 }
@@ -352,6 +368,38 @@ gate_fixture_subst() {
 }
 gate_fixture_pipefail() {
     false | cat
+    end_of_gate
+}
+# The coverage gate reads a test run only of the tree it stands on: a commit,
+# an edit or a new file since the run makes the run stale.
+gate_fixture_tree_key() {
+    local fixture out
+    fixture=$(mktemp -d)
+    out=$(
+        cd "$fixture"
+        cov_target=$fixture/cov
+        mkdir cov
+        stale() { ! (require_test_run) 2>/dev/null; }
+        git init -q
+        echo cov >.gitignore
+        echo 1 >a
+        touch -d @1 a
+        git add . && git -c user.name=t -c user.email=t@t commit -qm one
+        stale || echo "no test run passed"
+        tree_key >cov/tests-passed
+        (require_test_run) || echo "an unchanged tree is stale"
+        echo 2 >a
+        touch -d @1 a
+        stale || echo "an edit that kept the file's size and time passed"
+        tree_key >cov/tests-passed
+        echo 3 >b
+        stale || echo "a new file passed"
+        tree_key >cov/tests-passed
+        git add . && git -c user.name=t -c user.email=t@t commit -qm two
+        stale || echo "a new commit passed"
+    ) || die "the tree key fixture failed: $out"
+    rm -rf "$fixture"
+    [ -z "$out" ] || die "the test run's tree key: $out"
     end_of_gate
 }
 
@@ -396,7 +444,8 @@ expand() {
 }
 
 run_gates() {
-    local gates=() gate status verdict start secs failed=0 marker tmp list
+    local gates=() gate status verdict start secs marker tmp list
+    local -a failed=()
     list=$(expand "$@") || exit 2
     mapfile -t gates <<<"$list"
     tmp=$(mktemp -d)
@@ -406,35 +455,44 @@ run_gates() {
         marker=$tmp/$gate.done
         start=$SECONDS
         status=0
-        bash "$self" --one "$gate" "$marker" || status=$?
+        bash "$self" --one "$gate" "$marker" 2>&1 | tee "$tmp/$gate.log" || status=$?
         secs=$((SECONDS - start))
         if [ "$status" -eq 0 ] && [ -f "$marker" ]; then
             verdict=pass
         elif [ "$status" -eq 0 ]; then
             verdict="FAIL (exited 0 before the gate's end)"
-            failed=1
+            failed+=("$gate")
         else
             verdict="FAIL (exit $status)"
-            failed=1
+            failed+=("$gate")
         fi
         echo "<== $gate: $verdict (${secs}s)"
         summary+=("$(printf '%-12s %-40s %5ss' "$gate" "$verdict" "$secs")")
     done
-    rm -rf "$tmp"
     echo
     echo "check summary:"
     printf '  %s\n' "${summary[@]}"
-    if [ "$failed" -ne 0 ]; then
+    if [ "${#failed[@]}" -ne 0 ]; then
         echo "check: FAILED"
+        # The reason again, last: a failed gate's output can be far above the
+        # summary, and a reader may keep only the end of the run.
+        for gate in "${failed[@]}"; do
+            echo "$gate ended with:"
+            tail -n 3 "$tmp/$gate.log" | sed 's/^/  /'
+        done
+        rm -rf "$tmp"
         return 1
     fi
+    rm -rf "$tmp"
     echo "check: all ${#gates[@]} gates passed"
 }
 
 self_test() {
-    local out rc fixture shim
+    local out rc fixture shim decoy left
     fail() {
         echo "check self-test: $*" >&2
+        # The message can end with a run's whole output; the case is named last.
+        echo "check self-test: FAILED: ${1%%:*}" >&2
         exit 1
     }
     # CI runs the `ci` set in one job and mutants in shard jobs beside it. A
@@ -451,6 +509,10 @@ self_test() {
         echo "$out" | grep -q "^  fixture-$bad  *FAIL" || fail "fixture-$bad: the summary lacks its FAIL: $out"
         echo "$out" | grep -q '^  fixture-pass  *pass' || fail "fixture-$bad: the gate after it did not run: $out"
     done
+    # A reader that keeps only the end of a run still learns why a gate failed.
+    out=$(bash "$self" fixture-fail fixture-pass 2>&1 | tail -n 3) || true
+    [ "$out" = $'check: FAILED\nfixture-fail ended with:\n  fixture-fail: the reason it failed' ] ||
+        fail "a failed run does not end with the failed gate's last lines: $out"
     for bad in exit0 return0; do
         out=$(bash "$self" fixture-$bad 2>&1) || true
         grep -q "^  fixture-$bad  *FAIL (exited 0 before the gate's end)" <<<"$out" ||
@@ -487,32 +549,19 @@ SHIM
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -q 'the scope is unknown' <<<"$out" && grep -q '^  mutants  *FAIL' <<<"$out"; } ||
         fail "the mutants gate passed a git diff that failed (exit $rc): $out"
-    # The coverage gate reads a test run only of the tree it stands on: a
-    # commit, an edit or a new file since the run makes the run stale.
-    fixture=$(mktemp -d)
-    out=$(
-        cd "$fixture"
-        cov_target=$fixture/cov
-        mkdir cov
-        stale() { ! (require_test_run) 2>/dev/null; }
-        git init -q
-        echo cov >.gitignore
-        echo 1 >a
-        git add . && git -c user.name=t -c user.email=t@t commit -qm one
-        stale || echo "no test run passed"
-        tree_key >cov/tests-passed
-        (require_test_run) || echo "an unchanged tree is stale"
-        echo 2 >a
-        stale || echo "an edited file passed"
-        tree_key >cov/tests-passed
-        echo 3 >b
-        stale || echo "a new file passed"
-        tree_key >cov/tests-passed
-        git add . && git -c user.name=t -c user.email=t@t commit -qm two
-        stale || echo "a new commit passed"
-    ) || fail "the tree key fixture failed: $out"
-    rm -rf "$fixture"
-    [ -z "$out" ] || fail "the test run's tree key: $out"
+    # A git hook in a linked worktree runs this script with GIT_DIR and
+    # GIT_INDEX_FILE set. A fixture's git must not follow them, or its commits
+    # land on the caller's branch.
+    decoy=$(mktemp -d)
+    git init -q "$decoy"
+    git -C "$decoy" -c user.name=t -c user.email=t@t commit -q --allow-empty -m decoy
+    rc=0
+    out=$(GIT_DIR=$decoy/.git GIT_INDEX_FILE=$decoy/.git/index bash "$self" fixture-tree-key 2>&1) || rc=$?
+    left="$(git -C "$decoy" log --all --format=%s | tr '\n' ' ')/ $(git -C "$decoy" ls-files | tr '\n' ' ')"
+    rm -rf "$decoy"
+    [ "$rc" -eq 0 ] || fail "the tree key fixture failed: $out"
+    [ "$left" = "decoy / " ] ||
+        fail "the caller's GIT_DIR reached a fixture's git: its repository now holds the commits and files '$left'"
     rc=0
     bash "$self" no-such-gate >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "an unknown gate passed"

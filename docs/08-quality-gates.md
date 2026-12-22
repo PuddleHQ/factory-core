@@ -59,7 +59,9 @@ scripts/check.sh --list ci    # the gates of a set
 The tools are pinned in `mise.toml` and the toolchain in `rust-toolchain.toml`.
 Run `mise install` once. A gate refuses a tool whose version differs from the
 pin. Each gate prints `==> <gate>` before its output and `<== <gate>: <verdict>`
-after it, and the run ends with a summary line per gate.
+after it, and the run ends with a summary line per gate. A failed run then
+repeats the last three lines of each failed gate, so a reader who keeps only
+the end of the output still sees the reason.
 
 `DIFF_BASE` names the commit a change is measured from. CI sets it to the pull
 request's base, the merge queue's base or the previous `master` head. Without
@@ -67,7 +69,11 @@ it, the gates use the merge base with `origin/master`.
 
 The optional git hooks run the same script. To turn them on, run
 `git config core.hooksPath .githooks`. The pre-commit hook runs `fast`. The
-pre-push hook runs `ci`.
+pre-push hook runs `ci`. Git gives a hook `GIT_DIR`, `GIT_INDEX_FILE` and
+similar variables. `check.sh` unsets all that `git rev-parse --local-env-vars`
+lists before it runs anything, so each `git` in a gate or a fixture finds its
+repository from its own directory. Without that, a fixture's commits landed on
+the branch of the worktree that ran the hook.
 
 ## The gates
 
@@ -78,7 +84,7 @@ through the one required check, `gates`.
 
 | Gate | What it checks | Why (research) | Where | Blocks |
 |---|---|---|---|---|
-| `selftest` | The self-tests of `check.sh` and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`; and `ci-workflow.py` over `ci.yml`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
+| `selftest` | The self-tests of `check.sh` and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over `ci.yml`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
 | `fmt` | `cargo fmt --all --check` | a3 | L, CI | yes |
 | `reasons` | Every risky site carries its reason where it is. See [Written reasons](#written-reasons). | Puddle's most-failed preflight gate, 180 failures (§d quality gate, f rank 3) | L, CI | yes |
 | `links` | Every relative Markdown link and anchor resolves (`tools/check-links.py`) | The repository's design docs are its specification | L, CI | yes |
@@ -137,8 +143,9 @@ in-process code.
 
 `cargo llvm-cov report` over the `test` run, then three checks. The `test`
 gate records the tree it measured: HEAD and a hash of the working directory's
-files. The `coverage` gate refuses a run whose record is not the tree it
-stands on, so a commit or an edit after the tests needs a new test run.
+files. The hash reads every file's content and trusts no file time. The
+`coverage` gate refuses a run whose record is not the tree it stands on, so a
+commit or an edit after the tests needs a new test run.
 
 - **Floors.** Lines and regions stay at or above the floors in
   `scripts/check.sh`.
@@ -235,10 +242,30 @@ not run. The description is the verdict's one-line summary. `REVIEW_URL` links
 the full report.
 
 **The merge queue.** The queue tests a commit of its own, and a required
-status must be on that commit too. `scripts/post-review-status.sh --queue <pr>`
-finds the queue commit of a pull request and posts the verdict there, but only
-when the pull request's head already carries the same verdict. A head that
-changed needs a new review first.
+status must be on that commit too. The queue squashes: its commit for a pull
+request has one parent, which is the head of `master` or the queue commit of
+the entry in front. GitHub names the commit's ref
+`gh-readonly-queue/<base>/pr-<n>-<sha>`, and the sha is that parent, not the
+pull request's head. `scripts/post-review-status.sh --queue <pr> <state>
+<description>` posts the verdict on the queue commit only when all of these
+hold. Otherwise it posts nothing and names the one that failed.
+
+- The pull request's head already carries the same verdict. A head that
+  changed needs a new review first.
+- Exactly one ref is named `pr-<n>-<sha>` for the pull request. `pr-2-` does
+  not match `pr-20-`.
+- The queue commit has one parent.
+- The queue commit's tree is the tree of the reviewed head merged onto that
+  parent. The script fetches both commits into a throwaway repository and
+  compares the queue commit's tree with the result of `git merge-tree`, which
+  needs git 2.38 or later. The test holds when `master` moved after the pull
+  request branched and when another entry is queued in front, because it
+  merges onto the queue commit's own parent. A queue commit built from an
+  earlier head has another tree and gets no status.
+
+`scripts/post-review-status.sh --self-test` runs these cases offline, with a
+stub `gh` and throwaway repositories, in the `selftest` gate. When the queue
+rebuilds an entry, the new queue commit needs the status again.
 
 **The reviewer.** One read-only agent judges `git diff <base>...<head>` against
 `DESIGN.md`, `ARCHITECTURE.md` and the flow the change implements. It answers in
@@ -280,7 +307,13 @@ other three, runs whatever they ended with, and fails unless each succeeded.
   filter;
 - one step's whole script is `scripts/check.sh ci` and one's is
   `scripts/check.sh mutants`, with no `if` on the step or its job, and nothing
-  in the workflow sets `continue-on-error`;
+  in the workflow sets `continue-on-error`, `shell` or `defaults`;
+- the workflow's `env` sets `DIFF_BASE`, and every `env` that sets `DIFF_BASE`
+  or a `MUTANTS_*` variable gives it the one value the script expects, so
+  `DIFF_BASE: HEAD` or a shard that is never dealt fails;
+- the script read every line of `ci.yml`. It knows mappings, lists, inline
+  `[a, b]` lists and `|` blocks. Any other line, such as a quoted key, fails
+  the check with its line number;
 - `gates` needs every other job, runs under `if: always()`, and runs
   `.github/gates-verdict.py` on `toJSON(needs)`;
 - the gates that [the table above](#the-gates) marks `CI` are exactly the

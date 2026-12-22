@@ -12,7 +12,11 @@ Usage:
   step nor its job has an `if` or a `continue-on-error`;
 - the `gates` job needs every other job, runs `if: always()`, and its step runs
   `.github/gates-verdict.py` on `toJSON(needs)`;
-- nothing in the workflow sets `continue-on-error`;
+- nothing in the workflow sets `continue-on-error`, `shell` or `defaults`;
+- the workflow's `env` sets `DIFF_BASE`, and every `env` that sets `DIFF_BASE` or a `MUTANTS_*`
+  variable gives it the one value EXPECTED_ENV names;
+- the reader read every line: a line in YAML it does not know (a quoted key, a folded scalar) fails
+  the check, and is not skipped with all the lines after it;
 - the gates the table of docs/08 marks `CI` are the `all` set, each blocks, and the `ci` set is the
   `all` set without `mutants`. The table is the pinned list: a gate taken out of both sets of
   check.sh is still in the table, and fails here.
@@ -21,6 +25,19 @@ import re
 import sys
 
 KEY = re.compile(r"^([A-Za-z0-9_.-]+):(?:\s+(.*))?$")
+
+# The settings of scripts/check.sh that decide what a gate measures. Another value can pass a
+# change unmeasured: DIFF_BASE: HEAD leaves no changed line, MUTANTS_SHARD: 0/1000 leaves 999 of
+# every 1000 mutants untested.
+EXPECTED_ENV = {
+    "DIFF_BASE": "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
+    "MUTANTS_SHARD": "${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}",
+    "MUTANTS_IN_PLACE": "1",
+}
+
+
+class Unread(Exception):
+    """A line of the workflow that the reader did not read."""
 
 
 def scalar(text):
@@ -91,15 +108,26 @@ def parse(text):
         return out, i
 
     start = skip(0)
-    parsed, _ = value(start, 0) if start < len(lines) else ({}, 0)
+    parsed, end = value(start, 0) if start < len(lines) else ({}, start)
+    if end < len(lines):
+        raise Unread(f"line {end + 1} is not read: `{lines[end].strip()}`; the reader knows mappings, lists, "
+                     f"`[a, b]` and `|` blocks, and a line it skipped could hold anything")
     return parsed
 
 
-def keys_named(node, name):
+def read_problems(text):
+    try:
+        return workflow_problems(parse(text))
+    except Unread as unread:
+        return [str(unread)]
+
+
+def values_named(node, name):
+    """The value of every key `name`, at any depth."""
     if isinstance(node, dict):
-        return sum((keys_named(v, name) for v in node.values()), [name] if name in node else [])
+        return sum((values_named(v, name) for v in node.values()), [node[name]] if name in node else [])
     if isinstance(node, list):
-        return sum((keys_named(v, name) for v in node), [])
+        return sum((values_named(v, name) for v in node), [])
     return []
 
 
@@ -124,8 +152,23 @@ def workflow_problems(workflow):
             problems.append(f"{event} carries a filter ({', '.join(on[event])}): every gate runs on every change")
     jobs = workflow.get("jobs")
     jobs = jobs if isinstance(jobs, dict) else {}
-    if keys_named(workflow, "continue-on-error"):
+    if values_named(workflow, "continue-on-error"):
         problems.append("a job or step sets continue-on-error: a failing gate would not fail its job")
+    for name in ("shell", "defaults"):
+        if values_named(workflow, name):
+            problems.append(f"the workflow sets `{name}`: it can replace the shell that runs a gate's script, and "
+                            f"`shell: true {{0}}` runs nothing and passes")
+    top = workflow.get("env")
+    if not isinstance(top, dict) or "DIFF_BASE" not in top:
+        problems.append("the workflow's env does not set DIFF_BASE: the diff gates would pick their own base")
+    for env in values_named(workflow, "env"):
+        if not isinstance(env, dict):
+            problems.append(f"an env is `{env}`, not a mapping: it could set DIFF_BASE or MUTANTS_* unseen")
+            continue
+        for key, val in env.items():
+            if (key == "DIFF_BASE" or key.startswith("MUTANTS_")) and EXPECTED_ENV.get(key) != val:
+                problems.append(f"env sets {key} to `{val}`; the gates measure the whole change only with "
+                                f"`{EXPECTED_ENV.get(key, 'no value at all')}`")
 
     for command in ("scripts/check.sh ci", "scripts/check.sh mutants"):
         found = [(name, job, step) for name, job in jobs.items() if isinstance(job, dict)
@@ -184,7 +227,7 @@ def set_problems(doc, all_gates, ci_gates):
 def main(argv):
     args = dict(zip(argv[::2], argv[1::2]))
     with open(args["--workflow"], encoding="utf-8") as f:
-        problems = workflow_problems(parse(f.read()))
+        problems = read_problems(f.read())
     with open(args["--doc"], encoding="utf-8") as f:
         problems += set_problems(f.read(), args["--all"].split(), args["--ci"].split())
     for problem in problems:
@@ -205,7 +248,7 @@ on:
   push:
     branches: [master]
 env:
-  DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+  DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -234,6 +277,9 @@ jobs:
         shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
     steps:
       - name: scripts/check.sh mutants
+        env:
+          MUTANTS_SHARD: ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}
+          MUTANTS_IN_PLACE: "1"
         run: scripts/check.sh mutants
 
   gates:
@@ -266,7 +312,7 @@ def self_test():
     failures = []
 
     def expect(name, text, *wanted):
-        got = workflow_problems(parse(text))
+        got = read_problems(text)
         if len(got) != len(wanted) or any(w not in g for w, g in zip(wanted, got)):
             failures.append(f"{name}: wanted {list(wanted)}, got {got}")
 
@@ -308,6 +354,34 @@ def self_test():
     expect("no merge queue run", swap("  merge_group:\n", ""), "does not run on merge_group")
     expect("a path filter", swap("  pull_request:\n", "  pull_request:\n    paths-ignore: [docs/**]\n"),
            "pull_request carries a filter (paths-ignore)")
+    expect("a quoted key", swap("      - name: scripts/check.sh ci\n",
+                                "      - name: scripts/check.sh ci\n        \"continue-on-error\": true\n"),
+           "line 18 is not read: `\"continue-on-error\": true`")
+    expect("a folded script", swap("run: scripts/check.sh ci", "run: >-\n          scripts/check.sh ci\n          || true"),
+           "line 21 is not read: `scripts/check.sh ci`")
+    expect("a line after the jobs", GOOD + "  extra\n", "line 51 is not read: `extra`")
+    expect("another shell", swap("        run: scripts/check.sh ci\n",
+                                 "        run: scripts/check.sh ci\n        shell: bash +e {0}\n"),
+           "sets `shell`")
+    expect("job defaults", swap("  checks:\n", "  checks:\n    defaults:\n      run:\n        working-directory: docs\n"),
+           "sets `defaults`")
+    expect("no diff base", swap("  DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha "
+                                "|| github.event.before }}\n", "  CARGO_TERM_COLOR: always\n"),
+           "the workflow's env does not set DIFF_BASE")
+    expect("a diff base that hides the change", swap("github.event.pull_request.base.sha || github.event.merge_group.base_sha "
+                                                     "|| github.event.before", "github.sha"),
+           "env sets DIFF_BASE to `${{ github.sha }}`")
+    expect("a diff base on the gate step", swap("          GITHUB_TOKEN: ${{ github.token }}\n",
+                                                "          GITHUB_TOKEN: ${{ github.token }}\n          DIFF_BASE: HEAD\n"),
+           "env sets DIFF_BASE to `HEAD`")
+    expect("a shard that is never dealt", swap("MUTANTS_SHARD: ${{ matrix.shard }}/", "MUTANTS_SHARD: 0/"),
+           "env sets MUTANTS_SHARD to `0/${{ needs.mutants-plan.outputs.count }}`")
+    expect("a mutants setting the gates do not expect", swap("    needs: mutants-plan\n",
+                                                             "    needs: mutants-plan\n    env:\n      MUTANTS_PER_SHARD: 100000\n"),
+           "env sets MUTANTS_PER_SHARD to `100000`")
+    expect("an env the check cannot read", swap("    needs: mutants-plan\n",
+                                                "    needs: mutants-plan\n    env: ${{ fromJSON(vars.GATE_ENV) }}\n"),
+           "an env is `${{ fromJSON(vars.GATE_ENV) }}`, not a mapping")
 
     every = ["fmt", "test", "mutants"]
     for name, doc, all_gates, ci_gates, wanted in [
