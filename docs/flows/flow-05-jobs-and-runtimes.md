@@ -763,7 +763,7 @@ false` in each worktree's own config. A commit there would otherwise start a
 detached `git maintenance run --auto` with its cwd in the worktree, and
 cleanup keeps a worktree that has a live process. The mirror keeps automatic
 maintenance on, so the fetch for each new worktree maintains the object store
-that the worktrees share. Removal is flow 6's cleanup ([flow 6
+that the worktrees share (**judgment**, F5-J30). Removal is flow 6's cleanup ([flow 6
 §8](flow-06-landing.md#8-cleanup)).
 
 ### 3.11 The daemon-local MCP server
@@ -853,6 +853,9 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   event arrives.** With stdin open the process never exits after `result`,
   and a line written after it starts a new turn (verified, fixtures `fx3`,
   `fx3b`, and docs, 2026-12-20).
+  When the close cuts a directive in half, `claude` exits 1 after its valid `result`
+  (verified, 2.1.355 against a mock API, 2026-12-22). The daemon judges the `result`,
+  not the exit code, so the attempt still ends as a `Result`.
 
 - **`--max-budget-usd` is not set.** Its cost is a client estimate and the
   subscription is not billed per dollar; the core budgets on turns and tokens
@@ -1676,6 +1679,8 @@ Reversible defaults, for the register in
 - **F5-J28** — input vs decision events; the replay test compares recomputed
   decisions; flow 1 events in the same transaction.
 - **F5-J29** — the UI layout.
+- **F5-J30** (2026-12-22): git's automatic maintenance is off in each worktree and on in
+  the mirror, where the fetch runs it.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

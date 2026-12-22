@@ -1013,8 +1013,9 @@ async fn a_directive_to_a_runtime_that_closed_its_stdin_is_not_delivered_and_the
     let rig = Rig::new(vec![("sh", sh(&script))]);
     let (run, tx) = rig.start(rig.assign("A21-1", "sh", &json!({})));
     rig.until(has_init).await;
-    tx.send(Control::Directive("look at the tests".into()))
-        .unwrap();
+    // Longer than the pipe: a fork of another test can hold the read end open
+    // for a moment, and a short line would then be taken whole.
+    tx.send(Control::Directive(long_directive())).unwrap();
     std::fs::write(rig.worktree("A21-1").join("go"), "").unwrap();
     run.await.unwrap();
     let bodies = rig.bodies();
