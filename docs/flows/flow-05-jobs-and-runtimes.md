@@ -1520,21 +1520,22 @@ and `job_id` moves. So `core.booted` records `rules_version`, the version of the
 decide from that boot to the next. A boot from before the field counts as version 1. A change
 after which a recorded input gives other decisions raises the version.
 
-- **The check** recomputes what the current rules decided, and folds what older rules decided
-  as it was recorded. The recomputed part starts at the first boot after the last boot of an
-  older version. With no older boot that is the whole log. The check reports how many events
-  it folded and how many it recomputed, so a check that recomputed nothing does not look like
-  a pass. It refuses a log with a boot of newer rules.
+- **The check** recomputes what was decided since the last older boot, which is the last boot
+  with an older version. The recomputed part starts at the next boot. Everything before it is
+  folded as it was recorded. With no older boot the whole log is recomputed. The check
+  reports how many events it folded and how many it recomputed, and one of three outcomes:
+  `passed`, `failed`, or `not checked` when it recomputed nothing. The exit status of
+  `not checked` is not that of a pass. The check refuses a log with a boot of newer rules.
 - **The diff** is a separate mode. It recomputes the whole log with the current rules and
   reports the first decision that differs. A difference is its result and not a failure. It
-  stops there, because the later ids no longer match. So a new version can still be replayed
-  over a factory's recorded events and its outputs diffed, which
-  [02-constraints.md](../02-constraints.md#replayable-core) keeps possible (confirmed).
+  stops there, because the later ids no longer match. So the replay of a new version over a
+  factory's recorded events, which [02-constraints.md](../02-constraints.md#replayable-core)
+  keeps possible (confirmed), shows its outputs only up to the first difference.
 - To check an old part in full, run the release that recorded it.
 
 | event | type | producer | fields | effect |
 |---|---|---|---|---|
-| `core.booted` | input | core | `core_version`, `boot_id`, `rules_version` (v2, F5-J38) | starts a core-up interval (§1.4), and the part of the log that these rules decide |
+| `core.booted` | input | core | `core_version`, `boot_id`, `at`, `config`, `rules_version` (v2, F5-J38) | starts a core-up interval (§1.4), and the part of the log that these rules decide |
 | `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
 | `input.refused` | input | the refused input's producer | `input` (its event type or daemon message name), `reason` | recorded in the input's place, under its idempotency key, when the input's own pass does not settle or a daemon message cannot be read; raises one `input-refused` alert (J124). An input whose preceding tick does not settle is not recorded at all (J131) |
 | `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
@@ -1746,10 +1747,11 @@ Reversible defaults, for the register in
   At the exit the daemon also kills the group and every process that carries the
   attempt's marker, so that little of the attempt can run on without a reservation (§7.6 names what can).
 - **F5-J38** (2026-12-22): `core.booted` records the version of the rules. The replay check
-  folds what older rules decided and recomputes the rest, and a separate diff recomputes the
-  whole log (§9). The other choices were to keep every old rule in the code for ever, or to
-  drop the old logs. It narrows two judgments. The replay test of F5-J28 recomputes only the
-  decisions of the current rules. A stored text that F5-J35 fixes may change when the version
+  recomputes what was decided since the last older boot and folds the rest. A check that
+  recomputed nothing is `not checked` and no pass. A separate diff recomputes the log up to
+  the first difference (§9). The other choices were to keep every old rule in the code for
+  ever, or to drop the old logs. It narrows two judgments. The replay test of F5-J28 recomputes only the
+  decisions since the last older boot. A stored text that F5-J35 fixes may change when the version
   is raised (F5-J35 comes with the unit `taskless-jobs`).
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):

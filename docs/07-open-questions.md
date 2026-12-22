@@ -157,7 +157,7 @@ that the twelve notes and the reviews of pull request 23 made after the signoff 
 | J95 | The core token's `contents:write` (new, 2026-12-20) | [02-constraints.md](02-constraints.md#github-credentials), [flow 5 §3.9](flows/flow-05-jobs-and-runtimes.md#3-the-daemon-protocol), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied; verify at setup | The core's own token gets `contents:write` besides decision D's list, because enabling auto-merge and the fallback direct API merge need it | Decision D's list had no permission that covers a merge |
 | J96 | The landing STOP holds fixer PRs (new, 2026-12-20) | [§1.6](05-glossary.md#16-knobs), [flow 6 §4 P5, §5](flows/flow-06-landing.md#5-arming-and-the-merge-queue) | `judgment` — reversible default applied | A STOP scoped to `landing` holds all arming and merging, P0 fixer PRs included; fixer jobs keep running and their PRs wait. Unlike the launch STOP, there is no P0 exemption | Decision C named no exemption |
 | J97 | The usage probe's daemon side (new, 2026-12-20) | [§1.14](05-glossary.md#114-usage_state), [flow 5 §1.6, §7.2](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied (the probe, its 10 min interval, the 2 × N freshness window, the automatic restart and the hard fail `confirmed` 2026-12-20; **revised 2026-12-20**: the probe is no longer the only source, job streams are a second one, `confirmed`, J102) | One probe per subscription pool, on the host enrolled with `core host add … --usage-probe <pool>`, told by `RegisterReply.usage_probe_pool`; `/clear` then a cheap prompt with no tools and no repo; a sample is shipped only when `usage.json` was rewritten after the prompt's response, with `sampled_at` = the write time; a probe gone, or two prompts with no refresh, is `usage.probe_down`, then a restart with backoff 1, 2, 4 … 10 min and `usage.probe_restarted`; the core alerts `usage-stale`; the setup checks (plan, tmux, the status-line file, `refreshInterval`, a refresh after the prompt); the §7.2 feed check waits up to USAGE_FRESH_MIN for the next sample (F5-J24 revised) | The record names the probe and the hard fail; the docs do not say whether `refreshInterval` refreshes `rate_limits` without a new response (verified, 2026-12-20) |
-| J98 | The `unstick` job and the skeleton's relaunch cap (new, 2026-12-20) | [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), [flow 5 §7.3, §9](flows/flow-05-jobs-and-runtimes.md#73-counting-rules), [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied | `core task unstick` creates a **new worker job** on the task's branch (its PR branch when it has one) whose first attempt has reason `unstick`; it is placed outside the launch-queue check (host placement and pool admission still apply) and is not counted; the skeleton has no investigator, so at the relaunch cap the task blocks and alerts, and the driver's `unstick` clears `blocked: relaunch-cap` (`blocked → running`), the new job starting with no counted deaths | The final review: J80's "fresh attempt of the task's worker job" would have inherited the job's death count, and the skeleton had no exit from the cap |
+| J98 | The `unstick` job and the skeleton's relaunch cap (new, 2026-12-20) | [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), [flow 5 §7.3, §9](flows/flow-05-jobs-and-runtimes.md#73-counting-rules), [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification) | `judgment` — default applied | `core task unstick` creates a **new worker job** on the task's branch (its PR branch when it has one) whose first attempt has reason `unstick`; it is placed outside the launch-queue check (host placement and pool admission still apply) and is not counted; the skeleton has no investigator, so at the relaunch cap the task blocks and alerts, and the driver's `unstick` clears `blocked: relaunch-cap` (`blocked → running`), the new job starting with no counted deaths. **Changed by F4-J33** (2026-12-22, judgment): every STOP that applies to the row and pacing hold it too | The final review: J80's "fresh attempt of the task's worker job" would have inherited the job's death count, and the skeleton had no exit from the cap |
 | J99 | `dead` is read from the structured death signal (new, 2026-12-20) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules), [flow 5 §7](flows/flow-05-jobs-and-runtimes.md#7-deaths) | `judgment` — default applied | A `running` row is `dead` when its current attempt ended dead by a `death.classified` event; LIVE_STAMP_H and BRIEF_UPDATE_MIN are no death inputs (they existed because the experiment's orchestrator could not see its workers); the stale-brief alert stays; capacity counts a row live while its current attempt is `assigned`, `accepted` or `running` | The final review: flow 1's five-evidence test contradicted flow 5's death model |
 | J100 | Token mint and revoke are intents with read-backs (new, 2026-12-20) | [flow 5 §2.2, §3.6, §3.9, §9](flows/flow-05-jobs-and-runtimes.md#39-github-tokens-per-job) | `judgment` — default applied | The core decides `token.mint_ordered` and `token.revoke_ordered`; the effect runner calls GitHub and records `token.minted` (fingerprint, expiry) and `token.revoked` (`outcome: revoked \| failed`) as **input** read-backs. `token.mint_ordered` is the sixth event of the dispatch transaction; `Assign` goes out once `token.minted` is recorded; a refresh is a new mint intent | The flow review: a random token's fingerprint and expiry cannot be recomputed by a replay, so `token.minted` as a decision would fail the replay test |
 | J101 | The task's current job (new, 2026-12-20) | [flow 5 §1.1, §7.3, §10](flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds), [flow 1 §3](flows/flow-01-task-lifecycle.md#3-detection-rules), [§1.1](05-glossary.md#11-taskstate) | `judgment` — default applied | The folded state keeps `task.current_job`, set by every `job.created` linked to the task except a `deaths`-mode investigator; "the task's current attempt" (the `dead` rule J99, capacity, the head-sha fence, the task view) means the current attempt of that job; an attempt of a job the pointer has left is not current, so its result or death is recorded, never applied | The flow review: after `unstick` (J98) a task has several jobs, and "the task's current attempt" had no single meaning |
@@ -1169,8 +1169,9 @@ Seven scripted states, one per blocker and per circular wait, fail at `5e15df0` 
 with the new rules. The model also found three things in the first wording of the new
 rules. Two are fixed: a hold across a milestone also counts a row that waits through
 `deps`, and a row of an old ruling that is dropped instead of `blocked` raises no redesign
-decision. The third is open: a `done` edge from a row of the active milestone to a row of
-a pending milestone holds the milestone, and no rule refuses it. It is the shape of note
+decision. The third was open then, and F4-J22 has settled it since: a `done` edge
+from a row of the active milestone to a row of
+a pending milestone holds the milestone, and no rule refused it. It is the shape of note
 6 through `deps`. It was not patched by reading.
 
 The copy that is `blocked` for an open redesign was reached in 116 of 60,000 walks, so its
@@ -1291,12 +1292,22 @@ three of the section above:
 Flow 4 was read against the code before unit 7 of the
 [build plan](../STATUS.md#the-mwe-build-plan). Issue 27 and the points that the text left
 open are settled as new judgments in the lists of flows 4, 5 and 6. The user has seen none of
-them. Two of them touch something that is confirmed:
+them. Four of them narrow something that is confirmed:
 
-- F5-J38 limits the replay check to the decisions of the current rules. The confirmed replay
-  of a new version over the recorded events stays, as the separate diff.
-- F4-J24 adds a command that drops a task. The confirmed rule says that only the user drops
-  one, in the UI.
+- **F5-J38, on round 8d** (the replayable core). The diff of a new version over the recorded
+  events reports only up to the first difference. The replay check recomputes only what was
+  decided since the last older boot.
+- **F4-J24, on round 4** (a user drop, in the UI only and always available). Both halves
+  change. The MWE drops a task with a command, and whether the driver may give it is a
+  question for the user. The command is refused without a reason, and for a row with an open
+  PR until the core can close that PR.
+- **F4-J28, on F4-Q6 A** (the area cap of 2). The cap counts per repo and leaves out a row
+  without an area, so with several repos more than 2 rows of an area can run.
+- **F4-J23, on J22** (the user's pause and its wait condition). Nothing in the MWE pauses a
+  row. The pause comes with the v1 pages.
+
+F4-J33 goes the other way. It removes the exceptions that `core task unstick` had from the
+STOP rule and from pacing.
 
 Four questions are the user's. They are the
 [open questions of flow 4](flows/flow-04-scheduling.md#open-questions), each with what the

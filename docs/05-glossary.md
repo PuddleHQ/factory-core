@@ -217,7 +217,7 @@ ever-blocked rows, round-4 board count), never dropped them.
 | blocked → dropped | `duplicate` | the named original exists; reason `duplicate of T-N` (confirmed 2026-12-19, round 4) |
 | running → done | worker's typed result | brief exists and validates ([§1.15](#115-brief)); or computed: every PR in `prs` merged and no land process |
 | running → done | typed result: the finish needs an undecided question | the core creates the follow-up carrying the context, with `needs` on the decision, and closes the original `done` with `finished_by` (confirmed 2026-12-13, Q1; verified precedent, above) |
-| queued/paused/blocked → dropped | user event | via the UI only; always available (confirmed 2026-12-19, round 4) |
+| queued/paused/blocked → dropped | user event | via the UI only; always available (confirmed 2026-12-19, round 4). The MWE's command narrows both ([flow 4 §2](flows/flow-04-scheduling.md#2-waiting-filters), **judgment**, F4-J24) |
 | queued/paused/blocked → dropped [MWE] | computed | the row belongs to a replaced ruling, which created it or which it ran with (F2-J16, F2-J17), or a withdrawn goal (F11-J15, F11-J28). A `fix_of` row whose PR was closed is dropped from any state (F6-J14). When a row ends with an open PR, the core closes that PR (F6-J14). All **judgment**; [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine) |
 | queued/paused/blocked → done [MWE] | computed, once after a restore | a PR of the row's branch merged after the dump (**judgment**, F8-J14; [flow 8 §9](flows/flow-08-recovery.md#9-backup-and-restore-mwe)) |
 | done/dropped → archived | archive step | automatic, same tick; `done` needs its brief (validating, or existing for a `finished_by` close), `dropped` archives without one (verified: `board-set` refused only `done` with no brief, T-3029) |
@@ -380,9 +380,10 @@ STOP, a pool's usage stop line (naming the pool, [§1.14](#114-usage_state)), a 
 a named shortage of useful work after the generators
 were consulted ([§1.17](#117-generator)) — as an `idle_reason`. The core computes it
 on every pass, so it cannot go stale. The same reason for IDLE_REASON_STALE_H (2 h;
-verified, `health.sh:1446`, T-3316) with nothing running raises the alert `idle`
-([flow 4 §6](flows/flow-04-scheduling.md#6-the-pass-the-fill-mandate-and-dry-queues)). The `idle_reason`
-belongs to the pass. What holds one row is its **`binding`**
+verified, `health.sh:1446`, T-3316), with no live attempt for as long, raises the alert
+`idle` (its conditions are in
+[flow 4 §6](flows/flow-04-scheduling.md#6-the-pass-the-fill-mandate-and-dry-queues)).
+The `idle_reason` belongs to the pass. What holds one row is its **`binding`**
 ([flow 4 §1](flows/flow-04-scheduling.md#1-objects); **judgment**, F4-J15). A **measured
 limit** is explicitly one of: a host/runner limit or a reservation wait (no
 registered host can reserve the row's measured p90 size, [§1.3](#13-host_tags)); usage pacing
@@ -553,7 +554,8 @@ per wave, in `launch_queue` order):
   lanes for over 4 h).
 - Fixer rows and read-only rows are exempt from both. A row that overlaps
   nothing costs nothing; independent rows launch in any number.
-- [Flow 4 §4](flows/flow-04-scheduling.md#4-the-gates) fixes the details (**judgment**, F4-J13, F4-J14):
+- [Flow 4 §4](flows/flow-04-scheduling.md#4-the-gates) fixes the details (**judgment**, F4-J13,
+  F4-J14, F4-J28): both rules compare rows of one repo, a row without an area has no cap,
   only literal paths hold, a glob holds nothing until the PR shows its files, and
   the area cap also counts rows that wait on their PR.
 

@@ -68,9 +68,11 @@ observed_at}`, recorded as an event before any rule reads it (confirmed: merges
 reconciled from GitHub as recorded events, G9; J47). `changed_files[]` holds the
 paths in the PR's diff, sorted. The overlap gate of
 [flow 4 §4](flow-04-scheduling.md#4-the-gates) reads it (**judgment**, F4-J13). The reader
-fetches every page of the list. If a page fails, the PR counts as unreadable for that poll
-(F6-J17), because a partial list would let an overlapping row launch (**judgment**,
-F6-J22).
+fetches every page of the list and compares the number of paths with the changed-file count
+that GitHub gives for the PR. If a page fails or the numbers differ, the PR counts as
+unreadable for that poll (F6-J17), because a partial list would let an overlapping row launch
+(**judgment**, F6-J22). A PR with more files than GitHub lists would stay unreadable, with
+the alert `pr-unreadable`.
 
 **Integration-branch run observation** — the newest completed run of each
 required workflow on the head of the repo's integration branch, the branch
@@ -472,7 +474,8 @@ PR with `core task unstick <task> --reason …`: the core creates a **new worker
 job** for the task, working on the task's PR branch, whose first attempt has
 reason `unstick` and carries the brief and the failing run in its prompt. The
 job is placed outside the launch-queue check (the task is `running`, not
-`queued`), though host placement and the pool's admission still apply; the
+`queued`), though the gates of
+[flow 4 §4](flow-04-scheduling.md#4-the-gates) for it still apply (F4-J33); the
 unstick is not a death and counts toward no relaunch cap. It is an event with
 `actor=driver`, class `unstick`, and so counts against the handover
 ([06-building-blocks.md — Driver](../06-building-blocks.md#driver-bootstrap-operator)).
@@ -616,7 +619,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   again. An arm or a disarm of an unreadable PR waits and records nothing. A
   PR deleted for good keeps its alert, its task stays `running`, and `unstick`
   refuses it unless the PR was last seen red, conflicting or queue-failed.
-- **F6-J22** (2026-12-22): `changed_files[]` is complete or the PR is unreadable for that poll.
+- **F6-J22** (2026-12-22): `changed_files[]` has as many paths as GitHub's changed-file count, or the
+  PR is unreadable for that poll.
   The numbers between come with the unit `landing-gaps`.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
