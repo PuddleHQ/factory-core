@@ -766,7 +766,7 @@ reversibility per option; the driver answers, and only the user answers a
 not concern design **judgment**, F2-J18); `held → open` (computed: the trigger row reaches
 `done` — a release *event* on the same tick, the entry refreshed from the result);
 `held → open` (computed: the trigger row is `dropped` — the decision returns to
-`open` instead of waiting on a row that will never finish; confirmed 2026-12-19 (defaults review), J20); `open → defaulted` (the gate of [§1.8](#18-reversibility): an `easy` option at once, a
+`open` instead of waiting on a row that will never finish; confirmed 2026-12-19 (defaults review), J20. A trigger that left a follow-up, a duplicate or a copy hands the hold to that row, [flow 2 §2](flows/flow-02-decisions.md#2-states-and-transitions), **judgment**, F2-J9); `open → defaulted` (the gate of [§1.8](#18-reversibility): an `easy` option at once, a
 `moderate` one after a separate judging pass agrees; confirmed 2026-12-22. This
 narrows round 8's rule of 2026-12-19, by which every reversible default applied
 straight away: "The proposed default for tasks that are somewhat

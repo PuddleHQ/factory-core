@@ -42,12 +42,12 @@ defaults that come up with the flow review:
 
 | flow | judgments | list |
 |---|---|---|
-| 2 | F2-J1 to F2-J19 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
+| 2 | F2-J1 to F2-J20 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
 | 4 | F4-J1 to F4-J21 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
 | 5 | F5-J1 to F5-J29 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
 | 6 | F6-J1 to F6-J16 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
-| 8 | F8-J1 to F8-J14 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
-| 11 | F11-J1 to F11-J29 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
+| 8 | F8-J1 to F8-J15 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
+| 11 | F11-J1 to F11-J30 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
 The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). F6-J14 to F6-J16
 and those of flows 2, 4, 8 and 11 are new and unreviewed.
@@ -1062,3 +1062,52 @@ All fixes are **judgment**.
 Two paths stay outside the core's reach, and the table says so. The core cannot see that a
 typed-in task or goal assumes an answer, since it reads no text. A restored dump loses the
 marks and answers recorded after it.
+
+### The twelve notes of issue 19, 2026-12-22
+
+The third review left seven notes, and the review after it five more (issue 19). All
+twelve are fixed in the flows. Each fix is a **judgment** and a reversible default. No
+confirmed rule changed. Two of the notes could launch work before the user had answered
+(notes 8 and 10 below), so they were settled first.
+
+Three earlier rounds had patched the replacement of a ruling by reading the text, and each
+patch opened a hole. So this round used a throwaway model again, of
+[flow 2 §7](flows/flow-02-decisions.md#7-replacing-a-ruling) and
+[§8.1](flows/flow-02-decisions.md#81-every-path-that-could-settle-a-decision), the holds,
+the goal rule and the ingest item states. It random-walks up to four decisions with up to
+three replacements, holds, paused rows, drops, redesigned rows, duplicates and ingest
+items, then lets every actor finish, and checks five things: no deadlock, no lost work, no
+double copy, no row made or launched on a decision that is the user's or suspended, and no
+edge both met and waiting. The numbers are in `.audit/mwe-flow-notes.tsv`:
+
+| text | walks | failing walks |
+|---|---|---|
+| at `044e0be` | 40,000 | 9,291. Each of the ten notes on these tables was reproduced |
+| with the fixes below | 40,000 | 0 |
+| with one fix left out, for each fix in turn | 20,000 each | 12 to 2,327. The hole of that note returns each time. Notes 9 and 10 share one test and were left out together |
+
+About four walks in ten had no replacement and a quarter had three. The model has no PRs, no
+withdrawn goals and no second reading of an ingest item
+([flow 11 §5.6](flows/flow-11-generators-goals.md#56-when-a-ruling-behind-an-item-is-replaced)),
+so it says nothing about those. Notes 6 and 7 are not about these tables and were fixed by
+reading.
+
+| note | settled as | number |
+|---|---|---|
+| 1. Replacing an earlier decision could drop every option row of a decision still in force | a decision about a row of the replaced ruling loses its subject. Its default ends and is undone first. An answer stays. The alert `decision-rows-dropped` names both, and the core does not create the rows again | F2-J20 |
+| 2. "Waits and running: cannot occur" was false after two replacements | the row carries on. It ran with an earlier ruling, which made its copy. Test 1 of [flow 2 §7.4](flows/flow-02-decisions.md#74-tests-that-the-code-must-have) | F2-J17 (revised) |
+| 3. An edge to a `done` row of an old ruling with no successor was both met and waiting, and the successor lookup went one level up | a `done` edge is never met by a row of a replaced ruling. The successor is the copy, else that of the row it was split off from, as far up as the chain goes, else the current option's rows | F4-J19 (revised), F2-J12 (revised) |
+| 4. A hold did not move to the copy of its trigger | a hold follows its trigger as a `done` edge follows its task, and opens only when it cannot | F2-J9 (revised) |
+| 5. Copying a paused row removed the pause | the copy of a paused row is paused, with the same reason and wait condition | F2-J17 (revised) |
+| 6. After a restore, a task that was queued at the dump had no brief and could not close `done` | the core writes a restore brief from the merged PR. Test 10 of [flow 8 §14](flows/flow-08-recovery.md#14-tests-that-finish-this-flow) | F8-J15 |
+| 7. Flow 1's red rule read any `review` check | it reads the core's own verdict on that head, as flow 6 does | F6-J16 (revised) |
+| 8. After a redesigned row with the user's decision was dropped, a re-plan could add rows with no need on that decision | a decision about a row of a goal is about the goal, also after the row ended. The goal is not planned again and does not close before the ruling. The survey gets every decision that is not `answered` | F11-J30 |
+| 9. An ingest item could loop between `deciding` and `reading` | one test says whether a decision holds an item, and the item enters and leaves `deciding` by it | F11-J29 (revised) |
+| 10. A maintenance row could cover a `held` decision of the user's and launch | the same test has no list of states, so it covers `held` | F11-J29 (revised) |
+| 11. A duplicate could hand `fundamental` or `irreversible` to a `defaulted` decision that nothing reopened | a `defaulted` decision that gets either field is `open`, whichever way set it | F2-J19 (revised) |
+| 12. Answering a decision whose task was dropped as `ruling-replaced` made rows that were dropped at once | a carried row inherits only the rulings of its subject that are current, so the rows of a later answer stay | F2-J20 |
+
+Notes 1 to 7 are the issue's own, and notes 8 to 12 are the five of its comment, in
+order. The tests that the code must have are in
+[flow 2 §7.4](flows/flow-02-decisions.md#74-tests-that-the-code-must-have) and
+[flow 8 §14](flows/flow-08-recovery.md#14-tests-that-finish-this-flow).

@@ -223,7 +223,7 @@ keys in the same result.
 |---|---|---|
 | `decompose` | per goal, by the goal rule of §6.2 | the goal |
 | `replan` | per goal, by the goal rule of §6.2 | the goal, its finished and dropped tasks, and the failed check |
-| `survey` | as a generator run (§2) | the open goals of the active milestone, all goals of the repo, user-paused rows, held decisions |
+| `survey` | as a generator run (§2) | the open goals of the active milestone, all goals of the repo, user-paused rows, and every decision that is not `answered`, with its state and whose it is |
 
 `covers` is required and not empty in every task. In `decompose`, every spec id and
 criterion that the job was given must appear in a task's
@@ -360,10 +360,19 @@ F11-J12). There is no approval step (confirmed, G22).
 
 **An item that covers a decision which is still the user's to make waits for it**
 (**judgment**, F11-J29). The job gets the ids and questions of all decisions that are not
-`answered`. If `covers[]` of any of the three verdicts names one that is `raised` or `open`
-and is not the driver's ([flow 2 §1.2](flow-02-decisions.md#12-entry)), the core creates
-nothing. The item goes to `deciding` and is read again with the answer. Otherwise a new text
-that contains its own choice would go around the user.
+`answered`. One test says whether a decision *holds* an item:
+
+- the decision is not `answered`, and it is the user's or unrated
+  ([flow 2 §1.2](flow-02-decisions.md#12-entry)), in whatever state it is; or
+- the item's research raised the decision, and it has no ruling in force.
+
+If `covers[]` of any of the three verdicts names a decision that holds the item, the core
+creates nothing. The item goes to `deciding`, and leaves it by the same test
+([§5.5](#55-item-states)). Otherwise a new text that contains its own choice would go
+around the user. The refusal above comes first for a goal that covers a `held` decision.
+A `maintenance` row that covers a `held` decision of the user's waits here. The planner's
+proposals follow the same rule, so the `survey` gets the same list of decisions
+([§3.1](#31-planner-tier-complex)).
 
 A planner proposal is the same item with the verdict `clear-goal` or `unclear`,
 and it follows the same path (confirmed, round 8b).
@@ -383,9 +392,9 @@ and it follows the same path (confirmed, round 8b).
    - `none`: the item should not be built. The reason is recorded.
 3. The decision follows flow 2's normal rules, its defaults included. Its options
    carry no rows, because the goal that would hold them does not exist yet, so the
-   ruling is carried as `work-only`. Once every decision that the research raised is
-   in force, the core dispatches the `ingest` job again for that one item, with the
-   answers added. The item records these rulings, and the goal or row it leads to
+   ruling is carried as `work-only`. Once no decision holds the item
+   ([§5.2](#52-items)), the core dispatches the `ingest` job again for that one item,
+   with the answers added. The item records these rulings, and the goal or row it leads to
    rests on them ([§1.4](#14-goal)). What happens when the driver later replaces one
    is in [§5.6](#56-when-a-ruling-behind-an-item-is-replaced) (**judgment**,
    F11-J13).
@@ -415,9 +424,9 @@ can end.
 
 | state | it waits for | leaves to |
 |---|---|---|
-| `reading` | the `ingest` job for this item, after an answer. The first reading is the document's own job | by the verdict of [§5.2](#52-items): `judging`, `goal-created`, `joined`, `task-created`, `researching`, `none` or `refused`. `deciding` if it covers a decision that is still the user's to make. `returned` if it is still `unclear` after 2 research rounds. A job that fails at its cap starts again after 6 h, with an alert ([§2](#2-when-a-generator-runs)) |
+| `reading` | the `ingest` job for this item, after an answer. The first reading is the document's own job | by the verdict of [§5.2](#52-items): `judging`, `goal-created`, `joined`, `task-created`, `researching`, `none` or `refused`. `deciding` if it covers a decision that holds it. `returned` if it is still `unclear` after 2 research rounds. A job that fails at its cap starts again after 6 h, with an alert ([§2](#2-when-a-generator-runs)) |
 | `researching` | its research row | by the result: `judging`, `goal-created`, `deciding` or `none`. If the row closed with `finished_by`, the item stays and follows that row, which is a `research` row too ([flow 2 §4](flow-02-decisions.md#4-drafting)). If the row was dropped: `returned` |
-| `deciding` | every decision that the research raised or that its verdict covers | all in force: `reading`. One superseded by D-m: the item follows D-m, and reads on at once if D-m is in force. One closed with no option: `returned`, and the subject of the item's other decisions has ended. Those that have no ruling and are the driver's close (`item-returned`). The user's stay open ([flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision)) |
+| `deciding` | every decision that the research raised or that its verdict covers, while it holds the item ([§5.2](#52-items)) | none holds it: `reading`. The test that lets the item in is the test that lets it out, so a decision that is unrated with a default still in force cannot send it back and forth. One superseded by D-m: the item follows D-m, and reads on at once if D-m is in force. One closed with no option: `returned`, and the subject of the item's other decisions has ended. Those that have no ruling and are the driver's close (`item-returned`). The user's stay open ([flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision)) |
 | `judging` | the duplicate pass on its proposed goal | `duplicate` when the verdict names a goal; in every other case, a failed judge included, `goal-created` |
 
 The final states are `goal-created`, `joined`, `task-created`, `duplicate`, `none`,
@@ -490,8 +499,16 @@ pass, and the check would repeat without end.
 
 The guard on decisions is needed because a ruling can create rows for the goal,
 and a row on a `closed` goal is refused (J32). A decision is *about the goal* when the
-goal is its subject, or when a criterion or spec id of the goal rests on it (§1.4). So
-a goal does not close on a suspended default.
+goal is its subject, when its subject is a row that links the goal, or when a criterion or
+spec id of the goal rests on it (§1.4). So a goal does not close on a suspended default.
+
+**A decision about a row of the goal counts also after that row ended** (**judgment**,
+F11-J30). The user's decision stays open when its redesigned row is dropped
+([flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision)). Without
+this rule the goal would be idle, the goal rule would plan it again, and the new rows
+would have no `needs` on that decision. They would build the work that the user has not
+decided on. So the goal waits, neither planned nor closed, until the user answers or
+withdraws. The answer's rows link the goal, which is still `open`.
 
 A `closing` goal accepts no task and no edit of its criteria. While an agent check
 runs, it accepts nothing, and the driver waits for the result. **While no check job is
@@ -787,7 +804,11 @@ outranks goal work (confirmed, round 9).
 19. **An item that ends with no goal, task, reason or alert** — no code path
     (judgment, F11-J24).
 20. **A goal, a criterion or a row from an item that covers an unanswered decision of the
-    user's** — no code path. The item waits (judgment, F11-J29).
+    user's, in any state of that decision** — no code path. The item waits (judgment,
+    F11-J29).
+21. **A `decompose`, a `replan` or an exit check for a goal while a decision about one of
+    its rows waits for a ruling, also after that row was dropped**: no code path
+    (judgment, F11-J30).
 
 ## 13. Commands and views
 
@@ -858,7 +879,12 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 - **F11-J28** — running rows of a withdrawn goal finish, and their follow-ups are
   maintenance.
 - **F11-J29** — an ingest item that covers a decision which is still the user's to make
-  waits for it. `covers[]` is on every verdict that makes work.
+  waits for it, in every state of that decision. One test says whether a decision holds
+  an item, and `deciding` is entered and left by it. `covers[]` is on every verdict that
+  makes work.
+- **F11-J30**: a decision about a row of a goal is about the goal, also after the row
+  ended, so the goal is not planned again and does not close before the ruling. The
+  `survey` gets every decision that is not `answered`.
 
 ## Open questions
 
