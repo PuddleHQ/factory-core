@@ -1538,18 +1538,28 @@ and `job_id` moves. So `core.booted` records `rules_version`, the version of the
 decide from that boot to the next. A boot from before the field counts as version 1. A change
 after which a recorded input gives other decisions raises the version.
 
-- **The check** recomputes what was decided since the last older boot, which is the last boot
-  with an older version. The recomputed part starts at the next boot. Everything before it is
-  folded as it was recorded. With no older boot the whole log is recomputed. The check
-  reports how many events it folded and how many it recomputed, and one of three outcomes:
-  `passed`, `failed`, or `not checked` when it recomputed nothing. The exit status of
-  `not checked` is not that of a pass. The check refuses a log with a boot of newer rules.
+- **A part** of the log runs from one boot to the next. One version decided all of it: a core
+  whose state is behind the log cannot append, so no core writes on after the boot of
+  another. Events before the first boot count as version 1.
+- **The check** recomputes every part whose boot has the version of the code that runs the
+  check. It folds every other part, older or newer, as it was recorded. This is sound because
+  a core starts from the fold of the log before its boot, whichever version recorded that log.
+  So a release can check what it decided for as long as it can read the log, also after a boot
+  with newer rules, and one start of a stale binary takes no other part out of the check.
+- The check has one of three outcomes: `passed`, `failed`, or `not checked` when it recomputed
+  no input. The exit status of `not checked` is not that of a pass. With each outcome it
+  reports how many inputs it recomputed and how many events it folded, and it names the folded
+  parts. To check a folded part, run a release that has its version.
+- **An older release cannot read an event type that came later.** The error names the
+  sequence number of the first such event. `--to <seq>` checks the log up to an event and
+  leaves out what follows. The stored projection stands at the end of the log, so the check
+  does not compare it then, and says so. When the cut falls between an input and its
+  decisions, the check names that input and does not count it as recomputed.
 - **The diff** is a separate mode. It recomputes the whole log with the current rules and
   reports the first decision that differs. A difference is its result and not a failure. It
   stops there, because the later ids no longer match. So the replay of a new version over a
   factory's recorded events, which [02-constraints.md](../02-constraints.md#replayable-core)
   keeps possible (confirmed), shows its outputs only up to the first difference.
-- To check an old part in full, run the release that recorded it.
 
 | event | type | producer | fields | effect |
 |---|---|---|---|---|
@@ -1656,7 +1666,8 @@ verified or confirmed; one that only follows from a definition is judgment.
     (judgment, F5-J11).
 19. **Kill on STOP** — no code path: a STOP blocks launches only (confirmed,
     2026-12-13).
-20. **A replay check of a log with a boot of newer rules**: refused (judgment, F5-J38).
+20. **A pass from a replay check that recomputed nothing**: the outcome is `not checked`, with
+    an exit status of its own (judgment, F5-J38).
 
 ## 11. UI view
 
@@ -1870,13 +1881,18 @@ Reversible defaults, for the register in
   What the pipe holds at the exit needs no clock.
   At the exit the daemon also kills the group and every process that carries the
   attempt's marker, so that little of the attempt can run on without a reservation (§7.6 names what can).
-- **F5-J38** (2026-12-22): `core.booted` records the version of the rules. The replay check
-  recomputes what was decided since the last older boot and folds the rest. A check that
-  recomputed nothing is `not checked` and no pass. A separate diff recomputes the log up to
-  the first difference (§9). The other choices were to keep every old rule in the code for
-  ever, or to drop the old logs. It narrows two judgments. The
-  replay test of F5-J28 recomputes only the decisions since the last older boot. A stored
-  text that F5-J35 fixes may change when the version is raised.
+- **F5-J38** (2026-12-22, revised 2026-12-23): `core.booted` records the version of the rules.
+  The replay check recomputes every part of the log that its own version decided, and folds
+  every other part, older or newer (§9). A check that recomputed nothing is `not checked` and
+  no pass. A separate diff recomputes the log up to the first difference. The other choices
+  were to keep every old rule in the code for ever, or to drop the old logs. The first form of
+  this judgment recomputed only what followed the last older boot, and refused a log with a
+  newer one. Then one start of a stale binary took everything before it out of the check for
+  good, and no release could check its own part after an upgrade.
+  A rollback to an older release is legitimate, so the core does not refuse at boot a log that
+  newer rules decided in part. It does stop when it has to read an event that it does not know.
+  It narrows two judgments. The replay test of F5-J28 recomputes only the parts of its own
+  version. A stored text that F5-J35 fixes may change when the version is raised.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

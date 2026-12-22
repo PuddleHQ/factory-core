@@ -1295,8 +1295,8 @@ open are settled as new judgments in the lists of flows 4, 5 and 6. The user has
 them. Five of them narrow something that is confirmed:
 
 - **F5-J38, on round 8d** (the replayable core). The diff of a new version over the recorded
-  events reports only up to the first difference. The replay check recomputes only what was
-  decided since the last older boot.
+  events reports only up to the first difference. The replay check recomputes only the parts
+  of the log that its own version of the rules decided.
 - **F4-J24, on round 4** (a user drop, in the UI only and always available). Both halves
   change. The MWE drops a task with a command, and whether the driver may give it is a
   question for the user. The command is refused without a reason, and for a row with an open

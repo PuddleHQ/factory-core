@@ -2,6 +2,7 @@
 //! decision is the one the rules make, and every event type survives JSON.
 
 #![expect(
+    clippy::indexing_slicing,
     clippy::unwrap_used,
     reason = "test support: a panic is how a test fails"
 )]
@@ -419,10 +420,7 @@ fn review() -> Sim {
         "brief_final": brief_final(),
     });
     sim.input(result(at(13, 2), verdict, None));
-    assert_eq!(
-        sim.state.jobs.get(&JobId(13)).unwrap().state,
-        JobState::Succeeded
-    );
+    assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Succeeded);
     sim
 }
 
