@@ -522,8 +522,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
   ([flow 2 §1.1](flow-02-decisions.md#11-decision)).
 - Flow 5: `job.created` for a job without a task, before its first attempt, with
   an optional `subject` and `priority`
-  ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). `JobCreated.task_id` is
-  required in the code today, so this is MWE work.
+  ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). Built: `Work` in
+  `fc-domain`.
 - Flow 6: `changed_files[]` in `gh.pr_observed`, for the overlap gate
   ([flow 6 §1](flow-06-landing.md#1-objects)). The code does not read it yet.
 - Flow 11: the milestone states
