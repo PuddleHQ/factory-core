@@ -42,7 +42,7 @@ the queue is dry and flow 11 consults the generators.
   that wants such a job appends `job.created`. The job then waits here for its first
   attempt, and again for the next one after a death or a `Reject`, with the backoff
   of [flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes) as for a row. At the
-  relaunch cap it is `failed` and leaves the queue. Rowless jobs reserve and claim
+  relaunch cap, or at the cap on its rejects (F5-J42), it is `failed` and leaves the queue. Rowless jobs reserve and claim
   like task jobs (**judgment**, J69).
 
 **Binding**: the one constraint that holds a row or job, the first that fails

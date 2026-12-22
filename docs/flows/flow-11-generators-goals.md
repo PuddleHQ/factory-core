@@ -194,8 +194,8 @@ included.
 STOP, pacing and the reservation ledger apply to all of them. See
 [open question 1](#open-questions) for the quality review.
 
-**When the job fails.** A taskless job at its relaunch cap raises an alert and
-fails (F5-J1). The core starts a new job for the same subject after
+**When the job fails.** A taskless job at its relaunch cap, or at the cap on its
+rejects (F5-J42), raises an alert and fails (F5-J1). The core starts a new job for the same subject after
 TASKLESS_RETRY_H (6 h) while the need for it still holds. A failed `judge` job
 is not retried ([§4](#4-duplicates)) (**judgment**, F11-J9).
 

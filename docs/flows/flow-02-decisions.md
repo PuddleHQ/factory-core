@@ -166,6 +166,26 @@ in one shape for all flows (**judgment**, F2-J7):
 This table is the only list of kinds. A flow that adds a judgment adds a row
 here. `failed` means that the job reached its relaunch cap without a verdict.
 
+**The record of a `review`** (added 2026-12-23, not reviewed by the user). The core appends
+`judgment.recorded` in the transaction of the `result.applied` that it comes from, so one
+result gives one record. `V-<n>` is the highest number in the state plus one.
+
+- `subject` is `{repo, pr, head_sha}`. What the record binds to, and which rules look it up,
+  is [flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe). `reason` is the result's
+  `summary`.
+- **`evidence[]` holds the findings** of the result, in its order, with every field of
+  [flow 5 §5.6](flow-05-jobs-and-runtimes.md#56-review-payload-mwe) (**judgment**, F2-J22).
+  The next review and the fixer read them there.
+- **A finding's id is `V-<n>.<k>`**, where `k` is its place in `evidence[]`, from 1
+  (**judgment**, F2-J23). It is computed and not stored, so the order of the list never
+  changes.
+- **A review that fails leaves no record** (**judgment**, F2-J24). The `failed` job and its
+  alert say it. A record would be a verdict on the head, and the head would then get no other
+  review.
+
+`core judgment show V-<n>` prints the verdict, the reason and each finding with its id. It
+changes nothing, and works for every kind.
+
 **The `judge` job kind** has these modes, and this table is their only
 definition (**judgment**, F2-J6):
 
@@ -956,7 +976,7 @@ events, appended in the same transaction.
 | `decision.marked_irreversible` | input | driver / user | `decision_id`, `reason` |
 | `decision.withdrawn` | input | driver / user | `decision_id`, `reason` |
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
-| `judgment.recorded` | decision | core | the record of [§1.4](#14-judgment-record) |
+| `judgment.recorded` | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason` |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted` or by a close. `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision; cleared when none is, or by the answer. `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
@@ -1062,7 +1082,7 @@ user can open the same page to answer the decisions that wait for them.
 | Blocked on you | one decision at a time: question, options with effort and reversibility, recommendation and why, undo plan, detail doc, the judge's verdict and reason, the rows and the goals that wait, whose decision it is, whether its subject ended or was copied, and the view switch | every action of §8 |
 | In progress | `raised` decisions with their drafter job; `open` ones being judged or redrafted; `held` ones with their trigger | either mark; answer or withdraw once rated |
 | Defaulted | the ruling, its rows, the built-on count against `decay_flag_n`, the undo plan, and the follow-ups and the other decisions' rows that a replacement dropped | keep, override, steer, either mark |
-| Judgments | newest first, with filters on kind, verdict and flagged | flag |
+| Judgments | newest first, with filters on kind, verdict and flagged. `core judgment show V-<n>` prints one, with its findings | flag |
 | Task row | each decision it needs, and that decision's state | open the decision |
 
 ## 13. Judgments introduced by this flow
@@ -1142,6 +1162,17 @@ user can open the same page to answer the decisions that wait for them.
   original stood, so the copy of the row that such a redesign is about is `blocked` and
   is the decision's subject, and the answer closes it `done` with `finished_by`. If the
   decision closes with no option, the copy is `queued`.
+
+The next three are of 2026-12-23, for the `review` job, and came after the signoff.
+
+- **F2-J22** (hard to reverse: it is stored, and six more kinds follow the shape): the
+  findings of a review are the `evidence[]` of its record. Rejected: a field `findings[]`
+  beside it, which one kind would fill while its `evidence` stays empty. Rejected: reading them
+  from the stored result, because every reader would parse a payload again.
+- **F2-J23** (hard to reverse: results and prompts name the ids): a finding is
+  `V-<n>.<k>`. Rejected: an id that the reviewer writes, because two reviews could use one.
+- **F2-J24**: a review that reaches its cap leaves no record. Rejected: the verdict `failed`,
+  because one head gets one verdict (F6-J25).
 
 ## 14. Open questions
 

@@ -141,41 +141,22 @@ removes it here.
 ### Before flow 6 §3.1 creates `review` jobs
 
 The job of [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe) runs
-through the mechanism of F5-J31 to F5-J36. The unit that builds it settles these
-first. None of them is built.
+through the mechanism of F5-J31 to F5-J36. The list says where the code of that mechanism
+differs from the flows. The numbers are the pull requests of
+[unit 8](STATUS.md#unit-8-in-order), and 1 to 4 come before the first review. The pull request
+that builds a row removes it.
 
-- **A head that can no longer be fetched, and the other rejects that last.** A
-  reject is not a death (J81): nothing counts it, and the job is placed again one
-  tick later. So a reject that every attempt gets never ends its job. A job
-  without a task has four of them:
-  - The daemon fetches `refs/heads/*`. The head of a deleted branch, of a
-    force-pushed branch or of a fork is not in the mirror, so every placement
-    fails (`worktree-failed`).
-  - A head that shares no commit with the integration branch has no merge base,
-    so every placement fails there (`worktree-failed`).
-  - A git older than 2.41 has no `--attr-source`, so every placement on that host
-    fails (`worktree-failed`).
-  - A daemon from before `Worktree.judged_head` rejects every such `Assign`
-    (`other`), because it names no branch.
+| PR | the code today | the rule |
+|---|---|---|
+| 1 | `git::prepare` takes the head, the base ref and the objects of a judged run from the mirror, under the mirror's lock and with no time limit. A worker can write all three, and an empty diff is accepted (issue 36). A head on no branch cannot be placed | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 |
+| 2 | no reject counts, so a job whose every attempt is rejected is placed every 15 s for ever. A head without a common commit, a git older than 2.41 (no `--attr-source`) and a daemon from before `Worktree.judged_head` do that | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 |
+| 3 | a job without a task has no cancel path | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 |
+| 4 | no rule removes the directory of such a job, and the keep rules read it as unreadable | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 |
+| 5 | `core status` lists rows only | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view) |
+| 9 | `job.requested`, its rule and `State.job_requests` are the test path (F5-J31). The unit deletes them. A job whose tier has no runtime waits with no alert | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J26, F6-J35 |
 
-  The unit needs a cap on the rejects of one job, or a reject reason that ends
-  the job, and an answer for a head that is not on a branch of the repo.
-- **No limit on a placement.** Nothing limits the size or the time of the checkout
-  or of the diff of a judged head. The daemon makes both while it holds the lock
-  of the repo's mirror, so every other placement in that repo waits for them.
-- **No cancel.** A job without a task has no cancel path. §3.1 cancels a review when
-  the head moves or the PR closes.
-- **No cleanup.** No rule removes the directory of such a job. The directory is not a
-  worktree, so the keep rules of flow 6 §8 read it as unreadable. `head` in it is a
-  repository of its own, which the mirror does not list, so the cleanup removes the
-  directory and nothing in the mirror.
-- **Not in `status`.** `core status` lists rows, so it shows no job without a task.
-- **`job.requested` goes.** It is the test path (F5-J31). When §3.1 appends
-  `job.created` itself, the event, its rule and `State.job_requests` are deleted.
-- **One verdict is not proof.** The reviewer reads what the author wrote, and that
-  text can argue for a `pass` (F5-J33).
-- **The dev token.** In the `dev` credential mode the daemon fetches with a token
-  that has full rights (F5-J33).
+What a verdict does not prove, and what a worker on the same machine can do to a review, is in
+[flow 6 §3.4](docs/flows/flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe).
 
 ### The job that links a task and waits by itself
 
