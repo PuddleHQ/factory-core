@@ -1,7 +1,6 @@
 name: setup
-description: >-
-  The pinned toolchain (rust-toolchain.toml) and gate tools (mise.toml) that
-  scripts/check.sh checks for, plus the build cache.
+# One line: scripts/ci-workflow.py pins this file and does not read a folded scalar.
+description: The pinned toolchain (rust-toolchain.toml) and gate tools (mise.toml) that scripts/check.sh checks for, plus the build cache.
 inputs:
   cache-key:
     description: The rust-cache key of the calling job

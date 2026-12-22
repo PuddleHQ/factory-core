@@ -59,7 +59,14 @@ scripts/check.sh --list ci    # the gates of a set
 The tools are pinned in `mise.toml` and the toolchain in `rust-toolchain.toml`.
 Run `mise install` once. A gate refuses a tool whose version differs from the
 pin. Each gate prints `==> <gate>` before its output and `<== <gate>: <verdict>`
-after it, and the run ends with a summary line per gate.
+after it, and the run ends with a summary line per gate. A failed run then
+repeats the last three lines of each failed gate, so a reader who keeps only
+the end of the output still sees the reason. A gate writes to a file, and the
+run copies that file to its own output until the gate ends. A process that a
+gate leaves running therefore does not keep the run waiting. A run that ends
+before its gate kills the gate and the processes it started, so
+`scripts/check.sh clippy | head` leaves no cargo behind that holds the build
+lock.
 
 `DIFF_BASE` names the commit a change is measured from. CI sets it to the pull
 request's base, the merge queue's base or the previous `master` head. Without
@@ -67,7 +74,19 @@ it, the gates use the merge base with `origin/master`.
 
 The optional git hooks run the same script. To turn them on, run
 `git config core.hooksPath .githooks`. The pre-commit hook runs `fast`. The
-pre-push hook runs `ci`.
+pre-push hook runs `ci`. Git gives a hook `GIT_DIR`, `GIT_INDEX_FILE` and
+similar variables. `check.sh` unsets all that `git rev-parse --local-env-vars`
+lists before it runs anything, so each `git` in a gate or a fixture finds its
+repository from its own directory. Without that, a fixture's commits landed on
+the branch of the worktree that ran the hook.
+
+A hook's gates therefore read the working tree and the repository's index, not
+the index of the commit the hook runs for. `git commit -a` and
+`git commit <path>` build that index apart. After a `chmod +x`,
+`git commit -a` fails `reasons` on a mode that the commit would have fixed.
+Run `git add` first, and the hook passes. This is left as it is: a gate that
+followed `GIT_INDEX_FILE` would let the caller choose the index that the
+fixtures write to, and that was the fault above. CI judges the commit itself.
 
 ## The gates
 
@@ -78,7 +97,7 @@ through the one required check, `gates`.
 
 | Gate | What it checks | Why (research) | Where | Blocks |
 |---|---|---|---|---|
-| `selftest` | The self-tests of `check.sh` and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`; and `ci-workflow.py` over `ci.yml`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
+| `selftest` | The self-tests of `check.sh`, of `follow.py` (copies a gate's output) and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over the YAML files of `.github`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
 | `fmt` | `cargo fmt --all --check` | a3 | L, CI | yes |
 | `reasons` | Every risky site carries its reason where it is. See [Written reasons](#written-reasons). | Puddle's most-failed preflight gate, 180 failures (§d quality gate, f rank 3) | L, CI | yes |
 | `links` | Every relative Markdown link and anchor resolves (`tools/check-links.py`) | The repository's design docs are its specification | L, CI | yes |
@@ -137,8 +156,11 @@ in-process code.
 
 `cargo llvm-cov report` over the `test` run, then three checks. The `test`
 gate records the tree it measured: HEAD and a hash of the working directory's
-files. The `coverage` gate refuses a run whose record is not the tree it
-stands on, so a commit or an edit after the tests needs a new test run.
+files. The hash covers the tracked files, the staged files and the files that
+git does not ignore. It reads every file's content and trusts no file time. An
+ignored file that is not staged, such as a build output, is not in the hash. The
+`coverage` gate refuses a run whose record is not the tree it stands on, so a
+commit or an edit after the tests needs a new test run.
 
 - **Floors.** Lines and regions stay at or above the floors in
   `scripts/check.sh`.
@@ -235,13 +257,41 @@ not run. The description is the verdict's one-line summary. `REVIEW_URL` links
 the full report.
 
 **The merge queue.** The queue tests a commit of its own, and a required
-status must be on that commit too. `scripts/post-review-status.sh --queue <pr>`
-finds the queue commit of a pull request and posts the verdict there, but only
-when the pull request's head already carries the same verdict. A head that
-changed needs a new review first.
+status must be on that commit too. The queue squashes: its commit for a pull
+request has one parent, which is the head of `master` or the queue commit of
+the entry in front. GitHub names the commit's ref
+`gh-readonly-queue/<base>/pr-<n>-<sha>`, and the sha is that parent, not the
+pull request's head. `scripts/post-review-status.sh --queue <pr> <state>
+<description>` posts the verdict on the queue commit only when all of these
+hold. Otherwise it posts nothing and names the one that failed.
 
-**The reviewer.** One read-only agent judges `git diff <base>...<head>` against
-`DESIGN.md`, `ARCHITECTURE.md` and the flow the change implements. It answers in
+- The pull request targets the default branch. The verdict is for a merge into
+  that branch only (see "The reviewer" below).
+- The newest `review` status on the pull request's head is the same verdict. A
+  head that changed needs a new review first, and a later `failure` overrules
+  an earlier `success`.
+- Exactly one ref is named `pr-<n>-<sha>` for the pull request. `pr-2-` does
+  not match `pr-20-`.
+- The queue commit has one parent, and it is the commit that the ref names.
+- The queue commit's tree is the tree of the reviewed head merged onto that
+  parent. The script fetches both commits into a throwaway repository and
+  compares the queue commit's tree with the result of `git merge-tree`, which
+  needs git 2.38 or later. The test holds when `master` moved after the pull
+  request branched and when another entry is queued in front, because it
+  merges onto the queue commit's own parent. A queue commit built from an
+  earlier head has another tree and gets no status.
+
+`scripts/post-review-status.sh --self-test` runs these cases offline, with a
+stub `gh` and throwaway repositories, in the `selftest` gate. When the queue
+rebuilds an entry, the new queue commit needs the status again.
+
+**The reviewer.** One read-only agent judges `git diff origin/master...<head>`
+against `DESIGN.md`, `ARCHITECTURE.md` and the flow the change implements. The
+diff is always against the default branch, whatever the pull request's base
+is. A pull request that is stacked on another branch is reviewed together with
+that branch's changes, so a later change of its base to `master` adds nothing
+that the review did not read. The status carries the verdict and not the diff
+it was given for, so no script checks which diff the reviewer read. It answers in
 puddle's verdict format (b1): `pass`, `notes only (N)` or `block (N)`, each
 finding as `file:line, what, why, way out`. The reviewer never wrote the
 change. For a new head of a reviewed pull request, it also gets the previous verdict and
@@ -276,22 +326,62 @@ other three, runs whatever they ended with, and fails unless each succeeded.
 `scripts/ci-workflow.py` ties the workflow, the script and this page together
 (J130). It runs in the `selftest` gate and fails unless all of these hold:
 
-- `ci.yml` runs on `pull_request` and `merge_group` with no branch or path
-  filter;
-- one step's whole script is `scripts/check.sh ci` and one's is
-  `scripts/check.sh mutants`, with no `if` on the step or its job, and nothing
-  in the workflow sets `continue-on-error`;
-- `gates` needs every other job, runs under `if: always()`, and runs
-  `.github/gates-verdict.py` on `toJSON(needs)`;
+- every YAML file under `.github` reads as the structure that
+  `scripts/ci-expected.json` holds for it. The files are `ci.yml`,
+  `nightly.yml` and the setup action, which runs before every gate. The
+  structure is every key, every list item and every scalar as it is written:
+  the triggers, each `env`, `permissions`, `needs`, `if`, `strategy`,
+  `outputs` and `runs-on`, every step with every key, and the commit of every
+  action. Any difference fails, and the check prints its place, what it
+  expected and what it found. A YAML file that the expectation does not name
+  fails, and so does a named file that is gone;
+- the script read every line. It knows mappings, lists, inline `[a, b]`
+  lists, plain and quoted scalars and `|` blocks. Any other YAML fails the
+  check with its line number: a flow mapping, an anchor, a folded scalar, a
+  quoted key, a key that is there twice. A character that is not printable
+  ASCII, a tab or a line feed fails the same way, because Python and GitHub's
+  YAML reader disagree about which other characters are blanks and which end a
+  line: after a no-break space GitHub runs `# || true` as part of the command,
+  and Python reads it as a comment;
+- `gates` needs every other job of `ci.yml`. A `ci.yml` that is gone, or that
+  has no `jobs`, fails;
 - the gates that [the table above](#the-gates) marks `CI` are exactly the
   `all` set of `check.sh`, each blocks, and the `ci` set is `all` without
   `mutants`.
 
-The table is the pinned list of gates. A change that takes a gate out of both
-sets of `check.sh` fails, because the table still names it. A change that
-also takes it out of the table passes these checks: it then shows in the diff
-of this page, which the review gate reads. Nothing here checks the ruleset,
-which the next paragraph describes.
+Two earlier versions of the check listed the settings that skip a gate, such
+as `continue-on-error`, an `if` or another `DIFF_BASE`. Each review found
+settings that the list lacked: `shard: [0]` in the mutants matrix,
+`SHELLOPTS: noexec`, a step that overwrites `check.sh`. The check now lists
+nothing. A change of CI changes `scripts/ci-expected.json` in the same diff,
+and the review gate reads there what changed.
+`python3 -I scripts/ci-workflow.py --root . --write` writes the expectation
+from `.github` as it stands. Comments, blank lines and the order of keys are
+not pinned. The one rule that is kept is `gates` needs every job, because a
+diff does not show the line that a new job should have added.
+
+The check does not judge a change. These pass it, and the review gate is what
+holds them:
+
+- an edit of `.github` that comes with the same edit of the expectation;
+- an edit of a file that the steps run: `scripts/check.sh` and the scripts it
+  calls, `.github/gates-verdict.py`, `mise.toml`, `rust-toolchain.toml`. The
+  number of mutants shards is one of these. The matrix, the plan job's outputs
+  and the plan step are pinned, and the plan itself is
+  `scripts/check.sh --mutants-plan`;
+- an edit of a file that sets what a gate does: `.config/nextest.toml`, the
+  files of `.cargo/`, `clippy.toml`, `deny.toml` and the `[lints]` of
+  `Cargo.toml`;
+- a change that takes a gate out of both sets of `check.sh` and out of the
+  table. Out of the sets alone it fails, because the table is the pinned list
+  of gates and still names it.
+
+The check reads files only. It does not see what an action does at its pinned
+commit, the runner image behind `ubuntu-latest`, or any setting of the
+repository. It does not check the ruleset, which the next paragraph describes.
+CI runs the workflow and the scripts as the pull request has them. A pull
+request that takes the `selftest` gate out of both is not stopped by this
+check. The review gate and the ruleset are what remain.
 
 The ruleset requires `gates` and `review`, and a `code_scanning` rule blocks on
 a CodeQL alert of high severity or above (a14). `crates/fc-github`
