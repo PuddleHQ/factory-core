@@ -3,7 +3,8 @@
 //! head, and the core opens, arms and lands the PR in the file GitHub, which
 //! follows the bare repo's branches. Once with the scripted runtime
 //! (`fc-fake-runtime`), and once, ignored by default, with the real
-//! `claude -p`.
+//! `claude -p`. And one job without a task, a review, through the same
+//! daemon and the scripted runtime.
 
 #![expect(
     clippy::unwrap_used,
@@ -14,8 +15,12 @@
 mod common;
 
 use common::*;
-use fc_domain::model::TaskState;
-use fc_domain::{RepoName, Size, TaskId};
+use fc_domain::model::{
+    Applied, JobState, ReviewSubject, ReviewVerdict, TaskState, Taskless, TasklessWork,
+};
+use fc_domain::payload::JobRequested;
+use fc_domain::{Actor, EventBody, RepoName, Size, TaskId};
+use fc_store::{NewEvent, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -439,4 +444,131 @@ async fn one_task_lands_through_the_real_daemon_and_the_real_claude() {
         git(&rig.remote, &["show", &format!("{landed}:.editorconfig")]),
         "root = true\n\n[*]\nend_of_line = lf\ninsert_final_newline = true"
     );
+}
+
+/// Commits `script` as `fake-script.json` to the branch `change` of the
+/// remote and returns the new head.
+fn push_script(rig: &Rig, script: &Value) -> String {
+    let seed = rig.work.path().join("seed");
+    std::fs::write(seed.join("fake-script.json"), script.to_string()).unwrap();
+    git(&seed, &["add", "fake-script.json"]);
+    git(&seed, &["commit", "-q", "-m", "a change to review"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:refs/heads/change"]);
+    git(&seed, &["rev-parse", "HEAD"])
+}
+
+/// Records the request for a review of `head` in the store of a stopped core.
+async fn request_review(rig: &Rig, head: &str) -> Store {
+    let request = EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: head.to_owned(),
+                },
+            },
+            priority: None,
+        },
+    });
+    let mut store = rig.h.db.store().await;
+    let mut state = store.load_state().await.unwrap();
+    store
+        .submit(
+            &mut state,
+            fc_core::writer::now(),
+            NewEvent::new(Actor::Driver, request),
+        )
+        .await
+        .unwrap();
+    store
+}
+
+/// A review job has no producer in the core yet (flow 6 §3.1 is a later
+/// unit), so the test records its request in the store while the core is
+/// down. The restarted core places the job on the daemon, and the scripted
+/// runtime reads its script from the checkout of the reviewed head, which is
+/// the only place that holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict() {
+    let mut rig = Rig::start(
+        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
+        "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
+    )
+    .await;
+    let envelope = json!({
+        "schema": "review/1",
+        "kind": "review",
+        "payload": {
+            "verdict": "notes",
+            "findings": [{"file": "README", "what": "one word", "why": "it says little",
+                "way_out": "say what the repo is", "blocking": false}],
+            "summary": "one note"
+        },
+        "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
+            "decisions": [], "dead_ends": [], "next_step": "none"}
+    });
+    let script = json!({"steps": [
+        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
+        {"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+            "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+            "total_cost_usd": 0.01}}
+    ]});
+    let head = push_script(&rig, &script);
+
+    rig.h.stop().await;
+    let store = request_review(&rig, &head).await;
+    rig.h.start(None).await;
+    rig.until("job.finished", Duration::from_secs(60), async |rig| {
+        let events = rig.h.events().await;
+        events.iter().any(|e| e.body.type_name() == "job.finished")
+    })
+    .await;
+    rig.daemon.kill().await.unwrap();
+    rig.h.stop().await;
+
+    let state = store.rebuild().await.unwrap();
+    let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
+    let job = state.jobs.values().next().unwrap();
+    assert_eq!(
+        (
+            state.jobs.len(),
+            job.state,
+            job.attempts.len(),
+            state.tasks.len()
+        ),
+        (1, JobState::Succeeded, 1, 0)
+    );
+    let worktree = format!("work/{}/a1", job.job_id);
+    let (mut minted, mut branch, mut applied) = (None, None, None);
+    for body in &bodies {
+        if let EventBody::TokenMintOrdered(e) = body {
+            minted = Some(e.permissions.clone());
+        }
+        if let EventBody::AttemptStarted(e) = body {
+            branch = Some((e.branch.clone(), e.worktree_path.ends_with(&worktree)));
+        }
+        if let EventBody::ResultApplied(e) = body {
+            applied = Some(e.outcome);
+        }
+    }
+    assert_eq!(minted, Some(vec!["contents:read".to_owned()]));
+    assert_eq!(branch, Some((format!("review/{}", job.job_id), true)));
+    assert_eq!(
+        applied,
+        Some(Applied::Review {
+            verdict: ReviewVerdict::Notes
+        })
+    );
+    assert_eq!(
+        git(&rig.work.path().join(&worktree), &["rev-parse", "HEAD"]),
+        head,
+        "the worktree is the reviewed head"
+    );
+    assert_eq!(
+        git(&rig.remote, &["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/change\nrefs/heads/master",
+        "the review pushed nothing"
+    );
+    fc_testkit::replay_check_store(&store).await.unwrap();
 }

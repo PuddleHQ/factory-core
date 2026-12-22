@@ -5,6 +5,10 @@
 //! {"spawn_log": "/path", "steps": [...], "resume_steps": [...]}
 //! ```
 //!
+//! A prompt the core renders itself has no room for a script. When the
+//! content is not JSON, the script is the file `fake-script.json` of the
+//! working directory, which a test commits to the head the job checks out.
+//!
 //! Steps: `{"emit": <stream-json event>}`, `{"replay": "<fixture.jsonl>"}`,
 //! `{"commit_push": {"file": "f", "content": "c", "message": "m"}}`,
 //! `{"sleep_ms": n}`, `{"hang": true}`, `{"exit": code}`,
@@ -44,11 +48,13 @@ fn main() {
         )
     } else {
         let content = msg["message"]["content"].as_str().expect("string content");
-        std::fs::write(&saved, content).expect("save script");
-        (
-            serde_json::from_str::<Value>(content).expect("the prompt is a fake script"),
-            "steps",
-        )
+        let script = serde_json::from_str::<Value>(content).unwrap_or_else(|_| {
+            let checked_out = std::fs::read("fake-script.json")
+                .expect("a script as the prompt or in the working directory");
+            serde_json::from_slice(&checked_out).expect("json")
+        });
+        std::fs::write(&saved, script.to_string()).expect("save script");
+        (script, "steps")
     };
     if let Some(log) = script["spawn_log"].as_str() {
         let mut f = std::fs::OpenOptions::new()
