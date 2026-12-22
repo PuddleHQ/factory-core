@@ -1416,19 +1416,28 @@ judgment):
 
 A run ends when the runtime's own process exits, by itself or by a signal.
 At that exit the daemon kills the process group, takes what the stdout pipe
-holds at that moment, and reads nothing after it. Then it reports the
-`Result` or the `Death` (**judgment**, F5-J35; issue 25).
+holds at that moment, and reads nothing after it. It then kills every process
+that it finds with the attempt's marker in its environment. The marker is the
+variable `FC_ATTEMPT`, which the daemon gives the runtime and every child
+inherits. Then it reports the `Result` or the `Death` (**judgment**, F5-J37;
+issue 25).
 
 - All that the runtime wrote before its exit is in the pipe by then. So none
   of its output is lost, and a `result` in it counts.
-- A process that left the group (a child that called `setsid`) can hold stdout
-  open after the exit, and no kill of the group reaches it. The daemon does not
-  wait for it, and does not read what it writes after the exit. Without this
-  rule such a process kept the attempt `running`, with its reservation, for as
-  long as it lived: the core orders one kill per attempt (§7.5), and that kill
-  found an empty group.
+- A line that is not UTF-8 is treated as a line that is not JSON: it takes its
+  `job_seq` and gives no event. The lines after it are read, before the exit
+  and in what the pipe holds at the exit.
+- A process that left the group (a child that called `setsid`) still carries
+  the marker. The daemon kills it at the exit.
+- A process that left the group and also dropped the marker (it was started
+  with a cleaned environment) lives on. It can hold stdout open after the
+  exit, and no kill of the daemon's reaches it. The daemon does not wait for
+  it, and does not read what it writes after the exit. Without this rule a
+  process outside the group kept the attempt `running`, with its reservation,
+  for as long as it lived: the core orders one kill per attempt (§7.5), and
+  that kill found an empty group.
 - A process of the group that writes after the runtime's exit is not read
-  either. It is killed with the group.
+  either. It is killed with the group, with or without the marker.
 - stderr goes to a file that the daemon never reads, so no process holds a run
   open through it.
 
@@ -1702,7 +1711,7 @@ Reversible defaults, for the register in
 - **F5-J29** — the UI layout.
 - **F5-J30** (2026-12-22): git's automatic maintenance is off in each worktree and on in
   the mirror, where the fetch runs it.
-- **F5-J35** (2026-12-22): the exit of the runtime's own process ends the run's
+- **F5-J37** (2026-12-22): the exit of the runtime's own process ends the run's
   stream. The daemon takes what the stdout pipe holds at the exit and reads
   nothing after it (§7.6). The other choice was to read on for a fixed time
   after the exit. That time holds the reservation on every such run, and on a

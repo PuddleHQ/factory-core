@@ -432,7 +432,7 @@ struct Run<'a> {
 impl Run<'_> {
     /// Spawns one process (the run, or its resume), feeds it `prompt`, and
     /// normalises its stream until it exits. Its exit ends the stream, with
-    /// what the pipe holds then (F5-J35). `started` is the record to move to
+    /// what the pipe holds then (F5-J37). `started` is the record to move to
     /// `Started` (first run only).
     async fn once(
         &self,
@@ -467,19 +467,19 @@ impl Run<'_> {
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("the runtime's stdout is not piped"))?;
-        let mut lines = BufReader::new(Stdout {
+        let mut stdout = BufReader::new(Stdout {
             pipe: stdout,
             tail: None,
-        })
-        .lines();
+        });
+        let mut partial = Vec::new();
         let mut stdout_open = true;
         let mut ordered: Option<Cause> = None;
         let mut sigkill_at: Option<tokio::time::Instant> = None;
         let mut ctl_open = true;
         let status: ExitStatus = loop {
             tokio::select! {
-                line = lines.next_line(), if stdout_open => match line {
-                    Ok(Some(l)) => {
+                line = next_line(&mut stdout, &mut partial), if stdout_open => match line {
+                    Some(l) => {
                         self.feed(&mut parser, &l);
                         // With stdin open, `claude -p` never exits after its
                         // result (fixtures fx3, fx3b).
@@ -489,7 +489,7 @@ impl Run<'_> {
                     }
                     // The stream is over. The process may run on, and a kill
                     // still reaches it.
-                    _ => stdout_open = false,
+                    None => stdout_open = false,
                 },
                 status = child.wait() => break status?,
                 c = ctl.recv(), if ctl_open => match c {
@@ -522,10 +522,13 @@ impl Run<'_> {
                 }
             }
         };
-        // Nothing of the attempt outlives its runtime process.
+        // Neither the runtime's group nor a process that carries the
+        // attempt's marker outlives the runtime process. A process that left
+        // the group and dropped the marker does.
         signal_group(group, Signal::SIGKILL);
-        lines.get_mut().get_mut().end();
-        while let Ok(Some(l)) = lines.next_line().await {
+        stdout.get_mut().end();
+        kill_marked(marker(self.ctx, self.key)).await;
+        while let Some(l) = next_line(&mut stdout, &mut partial).await {
             self.feed(&mut parser, &l);
         }
         let exit = Exit {
@@ -595,7 +598,9 @@ impl Run<'_> {
         }));
     }
 
-    fn feed(&self, parser: &mut StreamParser, line: &str) {
+    /// A line that is not UTF-8 is not JSON, and is fed as such a line.
+    fn feed(&self, parser: &mut StreamParser, line: &[u8]) {
+        let line = std::str::from_utf8(line).unwrap_or_default();
         for out in parser.feed(line, SystemTime::now()) {
             self.emit(out);
         }
@@ -619,11 +624,12 @@ impl Run<'_> {
     }
 }
 
-/// The runtime's stdout, which ends with the runtime's exit (F5-J35).
+/// The runtime's stdout, which ends with the runtime's exit (F5-J37).
 ///
-/// A process that left the runtime's group can hold the pipe open for as
-/// long as it lives, and no kill of the group reaches it. So the end of the
-/// file is not waited for once the runtime has exited.
+/// A process that left the runtime's group and dropped the attempt's marker
+/// can hold the pipe open for as long as it lives, and no kill of the
+/// daemon's reaches it. So the end of the file is not waited for once the
+/// runtime has exited.
 struct Stdout {
     pipe: ChildStdout,
     /// After the runtime's exit: what the pipe held then.
@@ -660,6 +666,16 @@ impl AsyncRead for Stdout {
             Some(tail) => Pin::new(tail).poll_read(cx, buf),
         }
     }
+}
+
+/// The next line of `stdout`, with its newline if it has one; `None` once the
+/// stream is over or cannot be read.
+///
+/// A select branch: dropped part-way, the next call goes on with what
+/// `partial` holds of the line.
+async fn next_line(stdout: &mut BufReader<Stdout>, partial: &mut Vec<u8>) -> Option<Vec<u8>> {
+    stdout.read_until(b'\n', partial).await.ok()?;
+    (!partial.is_empty()).then(|| std::mem::take(partial))
 }
 
 /// The runtime's stdin and the lines that wait for it: the prompt, then the
@@ -741,11 +757,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     let marker = marker(ctx, &rec.key);
     if let Phase::Started { pgid, .. } = rec.phase {
         let pg = Pid::from_raw(pgid);
-        let is_the_attempts = || {
-            marked(&marker)
-                .into_iter()
-                .any(|pid| getpgid(Some(pid)) == Ok(pg))
-        };
+        let is_the_attempts = || marked(&marker).any(|pid| getpgid(Some(pid)) == Ok(pg));
         if is_the_attempts() {
             signal_group(pg, Signal::SIGTERM);
             let deadline = tokio::time::Instant::now() + grace;
@@ -757,10 +769,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
             }
         }
     }
-    for pid in marked(&marker) {
-        // The process may have exited since /proc was read.
-        nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
-    }
+    kill_marked(marker).await;
     let death = Body::Death(Death {
         job_id: rec.key.job_id.clone(),
         attempt: rec.key.attempt,
@@ -770,10 +779,31 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     ctx.end(&mut rec, death);
 }
 
-/// Every process whose environment carries `FC_ATTEMPT=<marker>`.
-fn marked(marker: &str) -> Vec<Pid> {
+/// SIGKILLs every process that carries `marker`, each one when the walk of
+/// `/proc` comes to it. The walk goes by rising pid and a child's pid comes
+/// after its parent's, so a process that forks before its kill lands leaves
+/// a child that the same walk comes to. Where the pid counter wraps between
+/// the two, the child is missed.
+///
+/// The walk reads the environment of every process of the host: 4 ms with
+/// 130 processes and 125 ms with 2,100 (measured, 2026-12-22). So it runs off
+/// the async threads.
+async fn kill_marked(marker: String) {
+    tokio::task::spawn_blocking(move || {
+        for pid in marked(&marker) {
+            // The process may have exited since /proc was read.
+            nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+        }
+    })
+    .await
+    .ok();
+}
+
+/// Every process whose environment carries `FC_ATTEMPT=<marker>`, by rising
+/// pid, each read when the iterator comes to it.
+fn marked(marker: &str) -> impl Iterator<Item = Pid> {
     let needle = format!("{MARKER_VAR}={marker}");
-    let carries = |pid: &i32| {
+    let carries = move |pid: &i32| {
         std::fs::read(format!("/proc/{pid}/environ"))
             .is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
     };
@@ -784,5 +814,4 @@ fn marked(marker: &str) -> Vec<Pid> {
         .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
         .filter(carries)
         .map(Pid::from_raw)
-        .collect()
 }
