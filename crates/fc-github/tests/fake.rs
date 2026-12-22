@@ -87,7 +87,8 @@ async fn a_pr_goes_through_ci_the_queue_and_merges_when_armed() {
     assert_eq!(
         queued.prs[0].queue_entry,
         Some(QueueEntry {
-            state: "QUEUED".into()
+            state: "QUEUED".into(),
+            commit_sha: None,
         })
     );
     assert!(queued.prs[0].auto_merge);
@@ -396,7 +397,8 @@ async fn disarming_or_dequeueing_keeps_a_pr_out_of_the_merge() {
     assert_eq!(
         queued.prs[0].queue_entry,
         Some(QueueEntry {
-            state: "QUEUED".into()
+            state: "QUEUED".into(),
+            commit_sha: None,
         })
     );
     fake.dequeue(&pr_ref(1)).await.unwrap();
@@ -842,5 +844,65 @@ async fn a_pr_made_unreadable_is_reported_when_tracked_and_never_observed() {
             read_again.unreadable
         ),
         (vec![1], vec![])
+    );
+}
+
+/// As with the real GitHub: a list of changed files that does not read makes
+/// the PR unreadable for a poll, and the read before an arm does not need it.
+#[tokio::test]
+async fn a_pr_whose_files_do_not_read_is_unreadable_for_a_poll_and_not_for_an_arm() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    let pr = |number| PrRef {
+        repo: repo(),
+        number,
+    };
+    let change = |f: &dyn Fn(&mut FakePr)| {
+        fake.with_world(|world| f(&mut world.repos.get_mut(&repo()).unwrap().prs[0]))
+            .unwrap();
+    };
+
+    change(&|pr| pr.files_unreadable = Some("no list".into()));
+    let polled = fake.observe(&repo(), "master", &[1]).await.unwrap();
+    let armed_on = fake.arm_state(&pr(1)).await;
+    change(&|pr| {
+        pr.files_unreadable = None;
+        pr.unreadable = Some("gone".into());
+    });
+    let gone = fake.arm_state(&pr(1)).await;
+    let absent = fake.arm_state(&pr(2)).await;
+
+    let not_read = |pr: u64, reason: &str| fc_domain::payload::PrUnreadable {
+        repo: repo(),
+        pr,
+        reason: reason.into(),
+    };
+    assert_eq!(
+        (polled.prs, polled.unreadable),
+        (vec![], vec![not_read(1, "no list")])
+    );
+    assert_eq!(
+        armed_on,
+        Ok(ArmState {
+            head_sha: HEAD.into(),
+            auto_merge: false,
+            queued: false,
+            merged: false,
+        })
+    );
+    assert_eq!(
+        gone,
+        Err(GitHubError::PrUnreadable {
+            pr: 1,
+            reason: "gone".into()
+        })
+    );
+    assert_eq!(
+        absent,
+        Err(GitHubError::PrUnreadable {
+            pr: 2,
+            reason: "Could not resolve to a PullRequest with the number of 2.".into()
+        })
     );
 }

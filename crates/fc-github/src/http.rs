@@ -5,10 +5,11 @@
 //! or 429, and otherwise backs off 120 s, doubling to a 15 min cap. While it
 //! backs off, every call fails at once with [`GitHubError::RateLimited`].
 //! REST reads are conditional (`If-None-Match`): a 304 answers from the
-//! cache and costs no budget.
+//! cache and costs no budget. The changed files of a PR are read once per
+//! head, by calls of their own (F6-J23).
 
 use crate::{
-    AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
+    AppliedSettings, ArmState, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
     NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName,
     RepoSnapshot, Result, RevokeOutcome, Secret, Span, Timestamp, WRONG_SHAPE, is_factory_branch,
 };
@@ -24,6 +25,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const FIRST_BACKOFF_S: i64 = 120;
 const MAX_BACKOFF_S: i64 = 15 * 60;
 
+/// The most entries GitHub gives in one page of a list.
+const PAGE: u64 = 100;
+/// The longest reason recorded for a list of changed files that did not
+/// read, in characters: GitHub answers some failures with a whole web page.
+const MAX_REASON: usize = 300;
+
 #[derive(Debug, Default)]
 struct Budget {
     remaining: Option<u32>,
@@ -34,11 +41,31 @@ struct Budget {
     etags: HashMap<String, (HeaderValue, Value)>,
 }
 
+/// The complete list of one PR's changed files, and what it is the list of.
+#[derive(Debug)]
+struct FileList {
+    head_sha: String,
+    base: String,
+    paths: Vec<String>,
+}
+
+/// One page of a PR's changed files.
+struct FilePage {
+    head_sha: String,
+    /// How many files GitHub lists over all pages: at most 3,000, also for a
+    /// PR that changes more.
+    listed: u64,
+    paths: Vec<String>,
+    end: String,
+}
+
 pub struct HttpGitHub {
     client: reqwest::Client,
     api: String,
     credentials: Credentials,
     budget: Mutex<Budget>,
+    /// The last complete list read for each PR.
+    files: Mutex<HashMap<PrRef, FileList>>,
 }
 
 fn now() -> Timestamp {
@@ -186,6 +213,7 @@ impl HttpGitHub {
             api: api.trim_end_matches('/').to_owned(),
             credentials,
             budget: Mutex::new(Budget::default()),
+            files: Mutex::new(HashMap::new()),
         })
     }
 
@@ -362,6 +390,121 @@ impl HttpGitHub {
         }
     }
 
+    /// One query of a repo's PRs: the answer's `repository`, and the reason for
+    /// each PR of `tracked` that GitHub could not resolve. GitHub answers such
+    /// a PR with the data of the others and an error for its alias: one such
+    /// PR is not the repo's failure.
+    async fn query_prs(
+        &self,
+        query: &str,
+        variables: Value,
+        tracked: &[u64],
+    ) -> Result<(Value, BTreeMap<u64, String>)> {
+        let (data, errors) = self.graphql_parts(query, variables).await?;
+        let mut failed: BTreeMap<u64, String> = BTreeMap::new();
+        for error in &errors {
+            let Some(number) = alias_of(error, tracked) else {
+                return Err(graphql_failed(&errors));
+            };
+            let reason = str_at(error, "/message").map_or_else(|| error.to_string(), str::to_owned);
+            failed.entry(number).or_insert(reason);
+        }
+        let repository = data
+            .ok_or_else(|| missing("data"))?
+            .get("repository")
+            .filter(|repository| repository.is_object())
+            .cloned()
+            .ok_or_else(|| missing("repository"))?;
+        Ok((repository, failed))
+    }
+
+    /// The paths that `seen` changes, sorted, or why they are not all known.
+    /// `count` is how many files GitHub says the PR changes. A list is whole
+    /// only when it holds that many paths: a partial one would let an
+    /// overlapping row launch (F6-J22).
+    async fn changed_files(
+        &self,
+        seen: &PrObserved,
+        count: u64,
+    ) -> std::result::Result<Vec<String>, String> {
+        let key = seen.pr_ref();
+        let known = self.files().get(&key).and_then(|list| {
+            let same = list.head_sha == seen.head_sha
+                && list.base == seen.base
+                && list.paths.len() as u64 == count;
+            same.then(|| list.paths.clone())
+        });
+        if let Some(paths) = known {
+            return Ok(paths);
+        }
+        let differs = |listed: u64| format!("GitHub lists {listed} of its {count} changed files");
+        let mut paths: Vec<String> = Vec::new();
+        let mut after = None;
+        for _ in 0..count.div_ceil(PAGE) {
+            let page = self.file_page(&key, after.as_deref()).await.map_err(|e| {
+                let reason = format!("its changed files: {e}");
+                reason.chars().take(MAX_REASON).collect::<String>()
+            })?;
+            if page.head_sha != seen.head_sha {
+                return Err("its head moved while its changed files were read".into());
+            }
+            if page.listed != count {
+                return Err(differs(page.listed));
+            }
+            paths.extend(page.paths);
+            after = Some(page.end);
+        }
+        if paths.len() as u64 != count {
+            return Err(differs(paths.len() as u64));
+        }
+        // In GitHub's order, two reads of one list could differ.
+        paths.sort();
+        let list = FileList {
+            head_sha: seen.head_sha.clone(),
+            base: seen.base.clone(),
+            paths: paths.clone(),
+        };
+        self.files().insert(key, list);
+        Ok(paths)
+    }
+
+    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<PrRef, FileList>> {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn file_page(&self, pr: &PrRef, after: Option<&str>) -> Result<FilePage> {
+        let (owner, name) = owner_name(&pr.repo)?;
+        let data = self
+            .graphql(
+                "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid files(first:100,after:$after){totalCount nodes{path} pageInfo{endCursor}}}}}",
+                json!({"owner": owner, "name": name, "number": pr.number, "after": after}),
+            )
+            .await?;
+        let node = data
+            .pointer("/repository/pullRequest")
+            .ok_or_else(|| missing("pull request"))?;
+        let text = |pointer: &str, what: &str| {
+            str_at(node, pointer)
+                .map(str::to_owned)
+                .ok_or_else(|| missing(what))
+        };
+        Ok(FilePage {
+            head_sha: text("/headRefOid", "head sha")?,
+            listed: node
+                .pointer("/files/totalCount")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| missing("number of listed files"))?,
+            paths: array_at(node, "/files/nodes", "list of changed files")?
+                .iter()
+                .map(|file| str_at(file, "/path").map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| missing("path of a changed file"))?,
+            end: text("/files/pageInfo/endCursor", "end of the page")?,
+        })
+    }
+
     async fn pr_node_id(&self, pr: &PrRef) -> Result<String> {
         let (owner, name) = owner_name(&pr.repo)?;
         let data = self
@@ -480,8 +623,15 @@ fn converge_rules(current: &[Value], required: &[String]) -> Vec<Value> {
     rules
 }
 
-const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable \
-    autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid } \
+/// The fields of [`ArmState`].
+const ARM_FIELDS: &str =
+    "headRefOid autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid }";
+
+/// The fields a poll reads. The list of changed files is not one of them, only
+/// its length: an error below the list of open PRs would fail the whole poll,
+/// and so would a list that takes GitHub too long.
+const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable changedFiles \
+    autoMergeRequest { enabledAt } mergeQueueEntry { state headCommit { oid } } mergeCommit { oid } \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
       __typename \
       ... on CheckRun { name status conclusion databaseId } \
@@ -506,15 +656,47 @@ fn str_at<'v>(value: &'v Value, pointer: &str) -> Option<&'v str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
-/// A GraphQL pull request node as the domain's observation. `required`
+/// `None` for a node that lacks one of [`ARM_FIELDS`] (F6-J19).
+fn parse_arm_state(node: &Value) -> Option<ArmState> {
+    // As in `parse_pr`, a field that is not there is not read as null.
+    let set = |field: &str| node.get(field).map(|value| !value.is_null());
+    Some(ArmState {
+        head_sha: str_at(node, "/headRefOid")?.to_owned(),
+        auto_merge: set("autoMergeRequest")?,
+        queued: set("mergeQueueEntry")?,
+        merged: set("mergeCommit")?,
+    })
+}
+
+/// The alias of PR `number` in an answer, read by `parse`, or why the PR was
+/// not read. `failed` holds the reasons that GitHub gave.
+fn read_alias<T>(
+    repository: &Value,
+    failed: &BTreeMap<u64, String>,
+    number: u64,
+    parse: impl FnOnce(&Value) -> Option<T>,
+) -> std::result::Result<T, String> {
+    if let Some(reason) = failed.get(&number) {
+        return Err(reason.clone());
+    }
+    let node = repository
+        .get(format!("t{number}"))
+        .filter(|node| !node.is_null())
+        .ok_or(NOT_IN_ANSWER)?;
+    Ok(parse(node).ok_or(WRONG_SHAPE)?)
+}
+
+/// A GraphQL pull request node as the domain's observation, still without
+/// its changed files, and the number of files the PR changes. `required`
 /// comes from the branch rules: `isRequired` needs the PR number as an
 /// argument, which one query over every open PR cannot give it.
 ///
 /// `None` for a node that lacks a field the core acts on, or holds a state
 /// it does not know: that PR was not read. A default in its place would be
 /// a fact GitHub never stated, such as "auto-merge is off" (F6-J19).
-fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObserved> {
+fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObserved, u64)> {
     let head_sha = str_at(node, "/headRefOid")?.to_owned();
+    let changed_files = node.get("changedFiles")?.as_u64()?;
     // GitHub answers each of these with an object or with null. A node that
     // does not hold the field says nothing of it, so it is not read as null.
     let auto_merge = node.get("autoMergeRequest")?;
@@ -554,7 +736,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
             })
         })
         .collect();
-    Some(PrObserved {
+    let seen = PrObserved {
         repo: repo.clone(),
         pr: node.get("number")?.as_u64()?,
         base: str_at(node, "/baseRefName")?.to_owned(),
@@ -577,8 +759,14 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
         queue_entry: if queue_entry.is_null() {
             None
         } else {
+            let commit = queue_entry.get("headCommit")?;
             Some(QueueEntry {
                 state: str_at(queue_entry, "/state")?.to_owned(),
+                commit_sha: if commit.is_null() {
+                    None
+                } else {
+                    Some(str_at(commit, "/oid")?.to_owned())
+                },
             })
         },
         merge_commit_sha: if merge_commit.is_null() {
@@ -587,8 +775,10 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
             Some(str_at(merge_commit, "/oid")?.to_owned())
         },
         head_sha,
+        changed_files: Vec::new(),
         observed_at: Timestamp(0),
-    })
+    };
+    Some((seen, changed_files))
 }
 
 impl GitHub for HttpGitHub {
@@ -652,57 +842,51 @@ impl GitHub for HttpGitHub {
                  checkSuites(first: 50) {{ nodes {{ status conclusion \
                    workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
         );
-        let (data, errors) = self
-            .graphql_parts(
+        let (repository, failed) = self
+            .query_prs(
                 &query,
                 json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")}),
+                tracked,
             )
             .await?;
-        // GitHub answers a PR it cannot resolve with the data of the others
-        // and an error for that alias: one such PR is not the repo's failure.
-        let mut failed: BTreeMap<u64, String> = BTreeMap::new();
-        for error in &errors {
-            let Some(number) = alias_of(error, tracked) else {
-                return Err(graphql_failed(&errors));
-            };
-            let reason = str_at(error, "/message").map_or_else(|| error.to_string(), str::to_owned);
-            failed.entry(number).or_insert(reason);
-        }
-        let data = data.ok_or_else(|| missing("data"))?;
-        let repository = data
-            .get("repository")
-            .filter(|repository| repository.is_object())
-            .ok_or_else(|| missing("repository"))?;
-        let mut prs: Vec<PrObserved> = array_at(repository, "/open/nodes", "list of open PRs")?
-            .iter()
-            .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
-            .filter_map(|node| parse_pr(repo, node, &required))
-            .collect();
+        let mut read: Vec<(PrObserved, u64)> =
+            array_at(&repository, "/open/nodes", "list of open PRs")?
+                .iter()
+                .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
+                .filter_map(|node| parse_pr(repo, node, &required))
+                .collect();
         let mut unreadable = Vec::new();
+        let mut report = |pr: u64, reason: String| {
+            unreadable.push(PrUnreadable {
+                repo: repo.clone(),
+                pr,
+                reason,
+            });
+        };
         for n in tracked {
-            if prs.iter().any(|seen| seen.pr == *n) {
+            if read.iter().any(|(seen, _)| seen.pr == *n) {
                 continue;
             }
-            let node = repository
-                .get(format!("t{n}"))
-                .filter(|node| !node.is_null());
-            let read = match (failed.remove(n), node) {
-                (Some(reason), _) => Err(reason),
-                (None, Some(node)) => {
-                    parse_pr(repo, node, &required).ok_or_else(|| WRONG_SHAPE.to_owned())
-                }
-                (None, None) => Err(NOT_IN_ANSWER.to_owned()),
-            };
-            match read {
-                Ok(pr) => prs.push(pr),
-                Err(reason) => unreadable.push(PrUnreadable {
-                    repo: repo.clone(),
-                    pr: *n,
-                    reason,
-                }),
+            match read_alias(&repository, &failed, *n, |node| {
+                parse_pr(repo, node, &required)
+            }) {
+                Ok(pr) => read.push(pr),
+                Err(reason) => report(*n, reason),
             }
         }
-        let head = str_at(repository, "/ref/target/oid").map(str::to_owned);
+        let mut prs = Vec::new();
+        for (mut seen, count) in read {
+            match self.changed_files(&seen, count).await {
+                Ok(paths) => {
+                    seen.changed_files = paths;
+                    prs.push(seen);
+                }
+                Err(reason) if tracked.contains(&seen.pr) => report(seen.pr, reason),
+                // Nobody waits for a PR that is not tracked.
+                Err(_) => {}
+            }
+        }
+        let head = str_at(&repository, "/ref/target/oid").map(str::to_owned);
         // A head the merge queue merged has two runs of each workflow, the
         // queue's and the push's: the newest per workflow is the one.
         let mut newest: BTreeMap<String, BranchRunObserved> = BTreeMap::new();
@@ -737,6 +921,19 @@ impl GitHub for HttpGitHub {
             branch_runs,
             rate_remaining: self.budget().remaining.unwrap_or(u32::MAX),
         })
+    }
+
+    async fn arm_state(&self, pr: &PrRef) -> Result<ArmState> {
+        let (owner, name) = owner_name(&pr.repo)?;
+        let number = pr.number;
+        let query = format!(
+            "query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{ \
+               t{number}: pullRequest(number: {number}) {{ {ARM_FIELDS} }} }} }}"
+        );
+        let variables = json!({"owner": owner, "name": name});
+        let (repository, failed) = self.query_prs(&query, variables, &[number]).await?;
+        read_alias(&repository, &failed, number, parse_arm_state)
+            .map_err(|reason| GitHubError::PrUnreadable { pr: number, reason })
     }
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {

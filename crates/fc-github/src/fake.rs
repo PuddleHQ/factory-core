@@ -3,17 +3,17 @@
 //! rename, so a test and a core that is killed with `kill -9` and restarted
 //! share one consistent world.
 //!
-//! The world moves only when it is observed: each [`GitHub::observe`] of a
-//! repo is one step of its CI and its merge queue. A new head's checks report
+//! The world moves only when it is read: each [`GitHub::observe`] of a repo
+//! and each [`GitHub::arm_state`] of its PRs is one step of its CI and its merge queue. A new head's checks report
 //! after `CiScript::polls` observations; a PR with auto-merge on whose
 //! required checks pass enters the queue on the next step and merges on the
 //! one after. Auto-merge follows the PR, not a head: it stays on across a
 //! push, as on GitHub, unless `FakeRepo::drop_auto_merge_on_push` is set.
 
 use crate::{
-    AppliedSettings, BranchRunObserved, Digest, GitHub, GitHubError, MintedToken, NewPr, PrHandle,
-    PrObserved, PrRef, PrUnreadable, RULESET, RepoName, RepoSnapshot, Result, RevokeOutcome,
-    Secret, Sha256, Timestamp, fmt, is_factory_branch,
+    AppliedSettings, ArmState, BranchRunObserved, Digest, GitHub, GitHubError, MintedToken, NewPr,
+    PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName, RepoSnapshot, Result,
+    RevokeOutcome, Secret, Sha256, Timestamp, fmt, is_factory_branch,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,9 @@ pub struct FakeRepo {
     /// is GitHub's for those: auto-merge stays on across a push.
     #[serde(default)]
     pub drop_auto_merge_on_push: bool,
+    /// The merge queue keeps its entries and merges none.
+    #[serde(default)]
+    pub queue_holds: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +104,16 @@ pub struct FakePr {
     /// it when it is tracked, as GitHub does for a PR it cannot resolve.
     #[serde(default)]
     pub unreadable: Option<String>,
+    /// The paths the PR changes, in GitHub's order.
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    /// While set, only the list of changed files cannot be read: `observe`
+    /// reports the PR with this reason, and `arm_state` still reads it.
+    #[serde(default)]
+    pub files_unreadable: Option<String>,
+    /// The commit that the PR's queue entry names while it is queued.
+    #[serde(default)]
+    pub queue_commit: Option<String>,
 }
 
 pub struct FileFake {
@@ -313,7 +326,9 @@ impl FakeRepo {
             pr.run_ids = (start..=self.next_run).collect();
         }
         if pr.queued {
-            self.merge_now(index);
+            if !self.queue_holds {
+                self.merge_now(index);
+            }
             return Some(());
         }
         let pr = self.prs.get(index)?;
@@ -355,8 +370,22 @@ impl FakeRepo {
         Some(merge)
     }
 
+    /// The PR, or why GitHub cannot read it.
+    fn read(&self, number: u64) -> std::result::Result<&FakePr, String> {
+        let pr = self
+            .prs
+            .iter()
+            .find(|pr| pr.number == number)
+            .ok_or_else(|| {
+                format!("Could not resolve to a PullRequest with the number of {number}.")
+            })?;
+        pr.unreadable.clone().map_or(Ok(pr), Err)
+    }
+
     fn observed(&self, repo: &RepoName, pr: &FakePr) -> PrObserved {
         let checks = self.checks(pr);
+        let mut changed_files = pr.changed_files.clone();
+        changed_files.sort();
         PrObserved {
             repo: repo.clone(),
             pr: pr.number,
@@ -369,8 +398,10 @@ impl FakeRepo {
             auto_merge: pr.auto_merge,
             queue_entry: pr.queued.then(|| QueueEntry {
                 state: "QUEUED".into(),
+                commit_sha: pr.queue_commit.clone(),
             }),
             merge_commit_sha: pr.merge_commit.clone(),
+            changed_files,
             observed_at: Timestamp(0),
         }
     }
@@ -428,6 +459,9 @@ impl GitHub for FileFake {
                 polls_on_head: 0,
                 run_ids: Vec::new(),
                 unreadable: None,
+                changed_files: Vec::new(),
+                files_unreadable: None,
+                queue_commit: None,
             });
             Ok(PrHandle { number, head_sha })
         })
@@ -468,18 +502,16 @@ impl GitHub for FileFake {
                 .prs
                 .iter()
                 .filter(seen)
-                .filter(|pr| pr.unreadable.is_none())
+                .filter(|pr| pr.unreadable.is_none() && pr.files_unreadable.is_none())
                 .map(|pr| fake.observed(repo, pr))
                 .collect();
             // A tracked PR is read or reported, a number with no PR too.
             let unreadable = tracked
                 .iter()
                 .filter_map(|number| {
-                    let reason = match fake.prs.iter().find(|pr| pr.number == *number) {
-                        Some(pr) => pr.unreadable.clone()?,
-                        None => format!(
-                            "Could not resolve to a PullRequest with the number of {number}."
-                        ),
+                    let reason = match fake.read(*number) {
+                        Ok(pr) => pr.files_unreadable.clone()?,
+                        Err(reason) => reason,
                     };
                     Some(PrUnreadable {
                         repo: repo.clone(),
@@ -509,6 +541,25 @@ impl GitHub for FileFake {
                 unreadable,
                 branch_runs,
                 rate_remaining: 5_000,
+            })
+        })
+    }
+
+    async fn arm_state(&self, pr: &PrRef) -> Result<ArmState> {
+        self.call(|world| {
+            let fake = repo_mut(world, &pr.repo)?;
+            fake.step();
+            let read = fake
+                .read(pr.number)
+                .map_err(|reason| GitHubError::PrUnreadable {
+                    pr: pr.number,
+                    reason,
+                })?;
+            Ok(ArmState {
+                head_sha: read.head_sha.clone(),
+                auto_merge: read.auto_merge,
+                queued: read.queued,
+                merged: read.merge_commit.is_some(),
             })
         })
     }

@@ -139,6 +139,13 @@ const UPCASTERS: &[Upcaster] = &[
             old
         },
     },
+    // F6-J22: v2 did not record the paths that the PR changes. It did not
+    // record the commit of a queue entry either, which reads as null.
+    Upcaster {
+        event_type: "gh.pr_observed",
+        from_version: 2,
+        apply: |old| with_field(old, "changed_files", Value::Array(Vec::new())),
+    },
     // A v1 job always linked a task and was a worker; in v2 a job has a
     // task or a subject. Every v1 payload is a v2 payload.
     Upcaster {
@@ -289,7 +296,7 @@ catalogue! {
     Decision "pr.open_requested"       v 1 => PrOpenRequested(PrOpenRequested),
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
-    Input    "gh.pr_observed"          v 2 => GhPrObserved(PrObserved),
+    Input    "gh.pr_observed"          v 3 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
     Input    "gh.poll"                 v 1 => GhPoll(GhPoll),
@@ -387,6 +394,7 @@ impl<'de> Deserialize<'de> for EventBody {
 mod tests {
     use super::*;
     use crate::ids::TaskId;
+    use crate::model::{Mergeable, PrState, QueueEntry};
     use serde_json::json;
 
     /// `task.unstuck` v1 has no older version, so the hook is driven with a
@@ -428,10 +436,41 @@ mod tests {
 
         assert_eq!(
             (&was_on["type"], &was_on["version"]),
-            (&json!("gh.pr_observed"), &json!(2))
+            (&json!("gh.pr_observed"), &json!(3))
         );
         assert_eq!(was_on["payload"]["auto_merge"], json!(true));
         assert_eq!(was_off["payload"]["auto_merge"], json!(false));
+    }
+
+    #[test]
+    fn a_v2_observation_decodes_with_no_changed_files_and_no_queue_commit() {
+        let mut stored = observed_v1(&json!(true));
+        stored.version = 2;
+        stored.payload["queue_entry"] = json!({"state": "QUEUED"});
+
+        let body = EventBody::from_envelope(stored).unwrap();
+
+        assert_eq!(
+            body,
+            EventBody::GhPrObserved(PrObserved {
+                repo: "acme/widgets".into(),
+                pr: 7,
+                head_sha: "h2".into(),
+                base: "main".into(),
+                state: PrState::Open,
+                draft: false,
+                mergeable: Mergeable::Mergeable,
+                checks: vec![],
+                auto_merge: true,
+                queue_entry: Some(QueueEntry {
+                    state: "QUEUED".into(),
+                    commit_sha: None,
+                }),
+                merge_commit_sha: None,
+                changed_files: vec![],
+                observed_at: Timestamp(0),
+            })
+        );
     }
 
     #[test]

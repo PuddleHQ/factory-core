@@ -194,6 +194,7 @@ fn merged_by_githubs_word_closes_the_task_and_requests_cleanup() {
     queued_up.auto_merge = true;
     queued_up.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        commit_sha: None,
     });
     let mut merged = queued_up.clone();
     merged.state = PrState::Merged;
@@ -266,6 +267,7 @@ fn a_pr_removed_from_the_queue_is_an_alert_in_the_skeleton() {
     let mut in_queue = observation(HEAD, Some(Conclusion::Success));
     in_queue.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        commit_sha: None,
     });
     sim.input(observed(in_queue));
 
@@ -657,6 +659,7 @@ fn a_head_the_pending_disarm_took_out_of_the_queue_did_not_fail_there() {
     let mut in_queue = auto_merge_on(HEAD2, Some(Conclusion::Success));
     in_queue.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        commit_sha: None,
     });
 
     let on_push = sim.input(observed(in_queue));

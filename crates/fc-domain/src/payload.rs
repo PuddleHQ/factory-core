@@ -614,6 +614,9 @@ pub struct PrObserved {
     pub auto_merge: bool,
     pub queue_entry: Option<QueueEntry>,
     pub merge_commit_sha: Option<String>,
+    /// Every path of the PR's diff, sorted (F6-J22). Empty in an event
+    /// stored as v1 or v2, which did not record them.
+    pub changed_files: Vec<String>,
     pub observed_at: Timestamp,
 }
 

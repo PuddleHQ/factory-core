@@ -327,7 +327,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
             "number": number, "headRefName": head, "headRefOid": "h1", "baseRefName": "master",
             "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
             "autoMergeRequest": {"enabledAt": "2026-12-20T00:00:00Z"},
-            "mergeQueueEntry": {"state": "QUEUED"}, "mergeCommit": null,
+            "mergeQueueEntry": {"state": "QUEUED", "headCommit": null}, "changedFiles": 0, "mergeCommit": null,
             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
                 {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "databaseId": 9},
                 {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": null, "databaseId": 10}
@@ -338,7 +338,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         "open": {"nodes": [pr(7, "task/T-1"), pr(8, "renovate/x")]},
         "t3": {"number": 3, "headRefName": "task/T-0", "headRefOid": "h0", "baseRefName": "master",
                "state": "MERGED", "isDraft": false, "mergeable": "UNKNOWN", "autoMergeRequest": null,
-               "mergeQueueEntry": null, "mergeCommit": {"oid": "m0"}, "commits": {"nodes": []}},
+               "mergeQueueEntry": null, "changedFiles": 0, "mergeCommit": {"oid": "m0"}, "commits": {"nodes": []}},
         "ref": {"target": {"oid": "m0", "checkSuites": {"nodes": [
             {"status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": {"databaseId": 55, "workflow": {"name": "ci"}}},
             // The merge queue's run on the same commit: a head it merged has two runs of a workflow.
@@ -386,23 +386,21 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         auto_merge: true,
         queue_entry: Some(QueueEntry {
             state: "QUEUED".into(),
+            commit_sha: None,
         }),
         merge_commit_sha: None,
+        changed_files: vec![],
         observed_at: Timestamp(0),
     };
     let merged = fc_domain::payload::PrObserved {
-        repo: repo(),
-        pr: 3,
         head_sha: "h0".into(),
-        base: "master".into(),
         state: PrState::Merged,
-        draft: false,
         mergeable: Mergeable::Unknown,
         checks: vec![],
         auto_merge: false,
         queue_entry: None,
         merge_commit_sha: Some("m0".into()),
-        observed_at: Timestamp(0),
+        ..open(3)
     };
     assert_eq!(
         snapshot,
@@ -1161,7 +1159,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
     let conflicting = json!({
         "number": 7, "headRefName": "task/T-1", "headRefOid": "h7", "baseRefName": "master",
         "state": "OPEN", "isDraft": true, "mergeable": "CONFLICTING", "autoMergeRequest": null,
-        "mergeQueueEntry": null, "mergeCommit": null,
+        "mergeQueueEntry": null, "changedFiles": 0, "mergeCommit": null,
         "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]}
     });
     let graphql = json!({"data": {"repository": {
@@ -1169,7 +1167,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
         "t7": conflicting,
         "t4": {"number": 4, "headRefName": "task/T-4", "headRefOid": "h4", "baseRefName": "master",
                "state": "CLOSED", "isDraft": false, "autoMergeRequest": null,
-               "mergeQueueEntry": null, "mergeCommit": null, "commits": {"nodes": []}},
+               "mergeQueueEntry": null, "changedFiles": 0, "mergeCommit": null, "commits": {"nodes": []}},
         "ref": {"target": {"oid": "m1", "checkSuites": {"nodes": [
             {"status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": {"databaseId": 54, "workflow": {"name": "ci"}}},
             {"status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": {"databaseId": 55, "workflow": {"name": "ci"}}},
@@ -1200,6 +1198,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     auto_merge: false,
                     queue_entry: None,
                     merge_commit_sha: None,
+                    changed_files: vec![],
                     observed_at: Timestamp(0),
                 },
                 fc_domain::payload::PrObserved {
@@ -1214,6 +1213,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     auto_merge: false,
                     queue_entry: None,
                     merge_commit_sha: None,
+                    changed_files: vec![],
                     observed_at: Timestamp(0),
                 },
             ],
@@ -1343,7 +1343,7 @@ fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved)
     let head = format!("h{number}");
     let node = json!({"number": number, "headRefName": "task/T-1", "headRefOid": head,
         "baseRefName": "master", "state": "CLOSED", "isDraft": false, "autoMergeRequest": null,
-        "mergeQueueEntry": null, "mergeCommit": null, "commits": {"nodes": []}});
+        "mergeQueueEntry": null, "changedFiles": 0, "mergeCommit": null, "commits": {"nodes": []}});
     let observed = fc_domain::payload::PrObserved {
         repo: repo(),
         pr: number,
@@ -1356,6 +1356,7 @@ fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved)
         auto_merge: false,
         queue_entry: None,
         merge_commit_sha: None,
+        changed_files: vec![],
         observed_at: Timestamp(0),
     };
     (node, observed)
@@ -1608,12 +1609,13 @@ fn open_pr() -> (serde_json::Value, fc_domain::payload::PrObserved) {
     let (mut node, mut observed) = closed_pr(7);
     node["state"] = json!("OPEN");
     node["autoMergeRequest"] = json!({"enabledAt": "2026-12-20T00:00:00Z"});
-    node["mergeQueueEntry"] = json!({"state": "QUEUED"});
+    node["mergeQueueEntry"] = json!({"state": "AWAITING_CHECKS", "headCommit": {"oid": "q7"}});
     node["mergeCommit"] = json!({"oid": "m7"});
     observed.state = PrState::Open;
     observed.auto_merge = true;
     observed.queue_entry = Some(QueueEntry {
-        state: "QUEUED".into(),
+        state: "AWAITING_CHECKS".into(),
+        commit_sha: Some("q7".into()),
     });
     observed.merge_commit_sha = Some("m7".into());
     (node, observed)
@@ -1654,7 +1656,15 @@ async fn a_tracked_pr_of_another_shape_is_unreadable_and_takes_no_default() {
         without("autoMergeRequest"),
         without("mergeQueueEntry"),
         with("mergeQueueEntry", json!({})),
+        with("mergeQueueEntry", json!({"headCommit": null})),
+        with("mergeQueueEntry", json!({"state": "QUEUED"})),
+        with(
+            "mergeQueueEntry",
+            json!({"state": "QUEUED", "headCommit": {}}),
+        ),
         without("mergeCommit"),
+        without("changedFiles"),
+        with("changedFiles", json!("7")),
         with("mergeCommit", json!({})),
     ] {
         let snapshot = poll_of(&node).await;
@@ -1741,4 +1751,364 @@ async fn a_settings_read_back_without_the_branch_deletion_flag_is_an_error() {
         .unwrap_err();
 
     assert_eq!(error, no("delete_branch_on_merge"));
+}
+
+/// Open PR `number` as a poll answers it, with `count` changed files.
+fn changing(number: u64, count: u64) -> serde_json::Value {
+    let (mut node, _) = closed_pr(number);
+    node["state"] = json!("OPEN");
+    node["changedFiles"] = json!(count);
+    node
+}
+
+/// What a poll reads of the PR of [`changing`] when its files are `paths`.
+fn changed(number: u64, paths: &[&str]) -> fc_domain::payload::PrObserved {
+    let (_, observed) = closed_pr(number);
+    fc_domain::payload::PrObserved {
+        state: PrState::Open,
+        changed_files: paths.iter().map(|path| (*path).to_owned()).collect(),
+        ..observed
+    }
+}
+
+/// The two answers every poll starts with: the branch rules, and the query
+/// that reads each of `nodes` as a tracked PR.
+fn poll_answers(nodes: &[serde_json::Value]) -> Vec<Answer> {
+    let mut repository = json!({"open": {"nodes": []}, "ref": null});
+    for node in nodes {
+        repository[format!("t{}", node["number"])] = node.clone();
+    }
+    vec![
+        ok(&json!([])),
+        ok(&json!({"data": {"repository": repository}})),
+    ]
+}
+
+/// One page of the files of a PR at `head`: GitHub lists `listed` in all.
+fn page<S: serde::Serialize>(head: &str, listed: u64, paths: &[S], end: &str) -> Answer {
+    let nodes: Vec<_> = paths.iter().map(|path| json!({"path": path})).collect();
+    ok(&json!({"data": {"repository": {"pullRequest": {
+        "headRefOid": head,
+        "files": {"totalCount": listed, "nodes": nodes, "pageInfo": {"endCursor": end}}
+    }}}}))
+}
+
+/// `f000`, `f001` and so on.
+fn numbered(count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("f{n:03}")).collect()
+}
+
+/// One poll that tracks `tracked`, of a GitHub that gives `answers`. Returns
+/// the PRs it read, those it could not, and the number of calls it made.
+async fn poll_with(
+    answers: Vec<Answer>,
+    tracked: &[u64],
+) -> (
+    Vec<fc_domain::payload::PrObserved>,
+    Vec<fc_domain::payload::PrUnreadable>,
+    usize,
+) {
+    let (base, seen) = serve(answers).await;
+    let snapshot = client(&base)
+        .observe(&repo(), "master", tracked)
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap().len();
+    (snapshot.prs, snapshot.unreadable, calls)
+}
+
+#[tokio::test]
+async fn the_changed_files_are_the_same_sorted_list_whatever_githubs_order() {
+    for order in [["b.rs", "a.rs"], ["a.rs", "b.rs"]] {
+        let mut answers = poll_answers(&[changing(7, 2)]);
+        answers.push(page("h7", 2, &order, "Mg"));
+
+        assert_eq!(
+            poll_with(answers, &[7]).await,
+            (vec![changed(7, &["a.rs", "b.rs"])], vec![], 3),
+            "{order:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_page_of_the_changed_files_is_read() {
+    let paths = numbered(101);
+    let mut answers = poll_answers(&[changing(7, 101)]);
+    answers.push(page("h7", 101, &paths[..100], "MTAw"));
+    answers.push(page("h7", 101, &paths[100..], "MTAx"));
+    let (base, seen) = serve(answers).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7])
+        .await
+        .unwrap();
+
+    assert_eq!(snapshot.unreadable, vec![]);
+    assert_eq!(snapshot.prs[0].changed_files, paths);
+    let seen = seen.lock().unwrap();
+    let variables: Vec<_> = seen[2..]
+        .iter()
+        .map(|request| body(request)["variables"].clone())
+        .collect();
+    let of_page = |after: serde_json::Value| json!({"owner": "PuddleHQ", "name": "factory-core", "number": 7, "after": after});
+    assert_eq!(variables, [of_page(json!(null)), of_page(json!("MTAw"))]);
+}
+
+#[tokio::test]
+async fn a_full_page_that_is_the_whole_list_is_the_only_one_read() {
+    let paths = numbered(100);
+    let mut answers = poll_answers(&[changing(7, 100)]);
+    answers.push(page("h7", 100, &paths, "MTAw"));
+
+    let (prs, unreadable, calls) = poll_with(answers, &[7]).await;
+
+    assert_eq!((unreadable, calls), (vec![], 3));
+    assert_eq!(prs[0].changed_files, paths);
+}
+
+/// A partial list would let an overlapping row launch (F6-J22). The PR after
+/// it in the same poll is read as usual.
+#[tokio::test]
+async fn a_pr_whose_list_of_changed_files_is_not_whole_is_unreadable_alone() {
+    let first = || page("h7", 101, &numbered(100), "MTAw");
+    let shape =
+        |node: serde_json::Value| ok(&json!({"data": {"repository": {"pullRequest": node}}}));
+    let web_page = format!("<html>{}", "x".repeat(5_000));
+    let cut = format!(
+        "its changed files: GitHub answered 502: <html>{}",
+        "x".repeat(300 - "its changed files: GitHub answered 502: <html>".len())
+    );
+    let no =
+        |what: &str| format!("its changed files: GitHub answered 200: the answer has no {what}");
+    for (count, pages, reason) in [
+        (101, vec![first(), (502, vec![], web_page)], cut),
+        (
+            101,
+            vec![
+                first(),
+                ok(&json!({"data": null, "errors": [{"message": "timeout"}]})),
+            ],
+            r#"its changed files: GitHub answered 200: [{"message":"timeout"}]"#.to_owned(),
+        ),
+        // A push between two reads: the pages are not of one list.
+        (
+            101,
+            vec![first(), page("h8", 101, &["z"], "MTAx")],
+            "its head moved while its changed files were read".to_owned(),
+        ),
+        // GitHub lists 3,000 files at most: the other pages are not read.
+        (
+            3_017,
+            vec![page("h7", 3_000, &numbered(100), "MTAw")],
+            "GitHub lists 3000 of its 3017 changed files".to_owned(),
+        ),
+        // The count GitHub gives for the list is right, and a path is missing.
+        (
+            2,
+            vec![page("h7", 2, &["a.rs"], "MQ")],
+            "GitHub lists 1 of its 2 changed files".to_owned(),
+        ),
+        (1, vec![ok(&json!({"data": {}}))], no("pull request")),
+        (1, vec![shape(json!({}))], no("head sha")),
+        (
+            1,
+            vec![shape(json!({"headRefOid": "h7", "files": null}))],
+            no("number of listed files"),
+        ),
+        (
+            1,
+            vec![shape(
+                json!({"headRefOid": "h7", "files": {"totalCount": 1}}),
+            )],
+            no("list of changed files"),
+        ),
+        (
+            1,
+            vec![shape(
+                json!({"headRefOid": "h7", "files": {"totalCount": 1, "nodes": [null]}}),
+            )],
+            no("path of a changed file"),
+        ),
+        (
+            1,
+            vec![shape(
+                json!({"headRefOid": "h7", "files": {"totalCount": 1, "nodes": [{"path": "a"}]}}),
+            )],
+            no("end of the page"),
+        ),
+    ] {
+        let mut answers = poll_answers(&[changing(7, count), changing(9, 1)]);
+        answers.extend(pages);
+        answers.push(page("h9", 1, &["c.rs"], "MQ"));
+        let calls = answers.len();
+
+        assert_eq!(
+            poll_with(answers, &[7, 9]).await,
+            (
+                vec![changed(9, &["c.rs"])],
+                vec![unreadable(7, &reason)],
+                calls
+            ),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pr_that_nobody_tracks_is_left_out_when_its_changed_files_do_not_read() {
+    let graphql = json!({"data": {"repository": {
+        "open": {"nodes": [changing(7, 1), changing(9, 1)]}, "ref": null}}});
+    let answers = vec![
+        ok(&json!([])),
+        ok(&graphql),
+        page("h7", 1, &["a.rs"], "MQ"),
+        (502, vec![], String::new()),
+    ];
+
+    assert_eq!(
+        poll_with(answers, &[]).await,
+        (vec![changed(7, &["a.rs"])], vec![], 4)
+    );
+}
+
+/// The list is one of a head against a base: while neither changes, nor the
+/// number of files, a poll asks for no page. A list that failed is asked
+/// for again by the next poll.
+#[tokio::test]
+async fn the_changed_files_are_read_once_per_head_base_and_count() {
+    let with = |field: &str, value: serde_json::Value| {
+        let mut node = changing(7, 1);
+        node[field] = value;
+        node
+    };
+    let polls = [
+        (changing(7, 1), Some((502, vec![], String::new()))),
+        (changing(7, 1), Some(page("h7", 1, &["a"], "MQ"))),
+        (changing(7, 1), None),
+        (
+            with("headRefOid", json!("h8")),
+            Some(page("h8", 1, &["b"], "MQ")),
+        ),
+        (changing(7, 1), Some(page("h7", 1, &["c"], "MQ"))),
+        (
+            with("baseRefName", json!("next")),
+            Some(page("h7", 1, &["d"], "MQ")),
+        ),
+        (changing(7, 2), Some(page("h7", 2, &["e", "f"], "Mg"))),
+    ];
+    let answers = polls.into_iter().flat_map(|(node, page)| {
+        let mut answers = poll_answers(&[node]);
+        answers.extend(page);
+        answers
+    });
+    let (base, seen) = serve(answers.collect()).await;
+    let gh = client(&base);
+
+    let mut read = Vec::new();
+    for _ in 0..7 {
+        let snapshot = gh.observe(&repo(), "master", &[7]).await.unwrap();
+        read.push(snapshot.prs.first().map(|pr| pr.changed_files.join(" ")));
+    }
+
+    let files = |paths: &str| Some(paths.to_owned());
+    assert_eq!(
+        read,
+        [
+            None,
+            files("a"),
+            files("a"),
+            files("b"),
+            files("c"),
+            files("d"),
+            files("e f")
+        ]
+    );
+    assert_eq!(seen.lock().unwrap().len(), 20);
+}
+
+/// The answer to the read before an arm: `node` for PR 7.
+fn arm_answer(node: &serde_json::Value) -> Answer {
+    ok(&json!({"data": {"repository": {"t7": node}}}))
+}
+
+#[tokio::test]
+async fn the_read_before_an_arm_is_one_call_that_asks_for_no_changed_files() {
+    let node = json!({"headRefOid": "h7", "autoMergeRequest": {"enabledAt": "2026-12-20T00:00:00Z"},
+        "mergeQueueEntry": {"state": "QUEUED"}, "mergeCommit": {"oid": "m7"}});
+    let (base, seen) = serve(vec![arm_answer(&node)]).await;
+
+    let state = client(&base).arm_state(&pr_ref(7)).await.unwrap();
+
+    assert_eq!(
+        state,
+        ArmState {
+            head_sha: "h7".into(),
+            auto_merge: true,
+            queued: true,
+            merged: true,
+        }
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(request_lines(&seen), ["POST /graphql HTTP/1.1"]);
+    let query = body(&seen[0])["query"].as_str().unwrap().to_lowercase();
+    assert!(query.contains("t7: pullrequest(number: 7)"), "{query}");
+    assert!(!query.contains("files"), "{query}");
+}
+
+#[tokio::test]
+async fn the_read_before_an_arm_tells_a_pr_with_nothing_on() {
+    let node = json!({"headRefOid": "h7", "autoMergeRequest": null,
+        "mergeQueueEntry": null, "mergeCommit": null});
+    let (base, _) = serve(vec![arm_answer(&node)]).await;
+
+    assert_eq!(
+        client(&base).arm_state(&pr_ref(7)).await,
+        Ok(ArmState {
+            head_sha: "h7".into(),
+            auto_merge: false,
+            queued: false,
+            merged: false,
+        })
+    );
+}
+
+/// A PR that was not read is an error and never "auto-merge is off".
+#[tokio::test]
+async fn the_read_before_an_arm_fails_on_a_pr_it_did_not_read() {
+    let whole = json!({"headRefOid": "h7", "autoMergeRequest": null,
+        "mergeQueueEntry": null, "mergeCommit": null});
+    let without = |field: &str| {
+        let mut node = whole.clone();
+        node.as_object_mut().unwrap().remove(field);
+        arm_answer(&node)
+    };
+    let not_read = |reason: &str| GitHubError::PrUnreadable {
+        pr: 7,
+        reason: reason.into(),
+    };
+    let shape = || not_read("the answer's pull request is not of the shape the core reads");
+    for (answer, error) in [
+        (
+            ok(&json!({"data": {"repository": {"t7": null}}, "errors": [not_found(7)]})),
+            not_read("Could not resolve to a PullRequest with the number of 7."),
+        ),
+        (
+            arm_answer(&json!(null)),
+            not_read("the answer has no such pull request"),
+        ),
+        (without("headRefOid"), shape()),
+        (without("autoMergeRequest"), shape()),
+        (without("mergeQueueEntry"), shape()),
+        (without("mergeCommit"), shape()),
+        (ok(&json!({"data": {}})), no("repository")),
+        (ok(&json!({"data": null})), no("data")),
+    ] {
+        let (base, _) = serve(vec![answer]).await;
+
+        assert_eq!(
+            client(&base).arm_state(&pr_ref(7)).await.unwrap_err(),
+            error
+        );
+    }
 }

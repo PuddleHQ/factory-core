@@ -14,9 +14,9 @@ use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
-    HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason,
-    Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, Subject, TaskKind, TaskSource, Tier,
-    Totals,
+    HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, QueueEntry,
+    RejectReason, Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, Subject, TaskKind,
+    TaskSource, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
@@ -29,8 +29,8 @@ use fc_domain::{
     Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
 };
 use fc_github::{
-    AppliedSettings, FileFake, GitHub, GitHubError, MintedToken, NewPr, PrHandle, RepoSnapshot,
-    Secret,
+    AppliedSettings, ArmState, FileFake, GitHub, GitHubError, MintedToken, NewPr, PrHandle,
+    RepoSnapshot, Secret,
 };
 use fc_store::NewEvent;
 use fc_testkit::TestDb;
@@ -175,6 +175,11 @@ impl GitHub for Scripted {
             .unwrap()
             .push((Instant::now(), tracked.to_vec()));
         self.fake.observe(repo, integration_branch, tracked).await
+    }
+
+    async fn arm_state(&self, pr: &PrRef) -> fc_github::Result<ArmState> {
+        self.enter("arm_state")?;
+        self.fake.arm_state(pr).await
     }
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
@@ -1120,7 +1125,7 @@ async fn an_arm_waits_while_its_pr_cannot_be_read() {
         &gh,
         Some("Could not resolve to a PullRequest with the number of 1."),
     );
-    let reads = gh.count("observe");
+    let reads = gh.count("arm_state");
 
     tokio::time::pause();
     writer
@@ -1128,7 +1133,7 @@ async fn an_arm_waits_while_its_pr_cannot_be_read() {
         .await
         .unwrap();
     // The runner's second read shows that its first one ended, and how.
-    poll_until(|| gh.count("observe") >= reads + 2 || landing_of(&writer).is_armed()).await;
+    poll_until(|| gh.count("arm_state") >= reads + 2 || landing_of(&writer).is_armed()).await;
     let while_unreadable = (
         gh.count("enable_auto_merge"),
         landing_of(&writer).is_armed(),
@@ -1139,11 +1144,48 @@ async fn an_arm_waits_while_its_pr_cannot_be_read() {
     assert_eq!(while_unreadable, (0, false));
     assert_eq!(
         (
-            gh.count("observe") - reads,
+            gh.count("arm_state") - reads,
             gh.count("enable_auto_merge"),
             the_pr(&gh).auto_merge
         ),
         (3, 1, true)
+    );
+}
+
+/// GitHub cannot list the changed files of PR 1, for `reason`, or can again.
+fn make_files_unreadable(gh: &Scripted, reason: Option<&str>) {
+    gh.fake
+        .with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().prs[0].files_unreadable =
+                reason.map(str::to_owned);
+        })
+        .unwrap();
+}
+
+/// No rule of an arm reads the changed files, so a list that GitHub cannot
+/// give does not hold the arm (F6-J23).
+#[tokio::test]
+async fn an_arm_does_not_wait_for_a_list_of_changed_files_that_cannot_be_read() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    let green = observed_green(&gh).await;
+    make_files_unreadable(&gh, Some("GitHub lists 3000 of its 3017 changed files"));
+
+    writer
+        .submit(NewEvent::new(Actor::Core, green))
+        .await
+        .unwrap();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+
+    assert_eq!(
+        (
+            gh.count("arm_state"),
+            gh.count("enable_auto_merge"),
+            the_pr(&gh).auto_merge
+        ),
+        (1, 1, true)
     );
 }
 
@@ -1296,7 +1338,7 @@ async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not
         &gh,
         Some("Could not resolve to a PullRequest with the number of 1."),
     );
-    let reads = gh.count("observe");
+    let reads = gh.count("arm_state");
     let disarm = LanderDisarm {
         pr: pr(),
         head_sha: PUSHED_HEAD.into(),
@@ -1311,14 +1353,14 @@ async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not
     input(&writer, EventBody::GhPrObserved(pushed)).await;
     // The runner's second read shows that its first one ended, and how.
     poll_until(|| {
-        gh.count("observe") >= reads + 2 || landing_of(&writer).disarm_requested.is_none()
+        gh.count("arm_state") >= reads + 2 || landing_of(&writer).disarm_requested.is_none()
     })
     .await;
     let waiting = landing_of(&writer);
     let on_github = the_pr(&gh);
     make_unreadable(&gh, None);
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
-    let reads_to_disarm = gh.count("observe") - reads;
+    let reads_to_disarm = gh.count("arm_state") - reads;
     // CI reports on the pushed head at its tenth observation, and GitHub
     // would merge it then if auto-merge were still on. The core records none
     // of these steps, so no second disarm can turn it off in time.
@@ -1519,10 +1561,10 @@ async fn a_disarm_of_an_unreadable_pr_is_tried_again_when_the_pr_is_observed_aga
         })
     };
     make_unreadable(&gh, Some(gone));
-    let reads = gh.count("observe");
+    let reads = gh.count("arm_state");
 
     input(&writer, pushed()).await;
-    poll_until(|| gh.count("observe") > reads).await;
+    poll_until(|| gh.count("arm_state") > reads).await;
     // The poller finds the PR unreadable too. That is no observation of it.
     input(
         &writer,
@@ -1533,7 +1575,7 @@ async fn a_disarm_of_an_unreadable_pr_is_tried_again_when_the_pr_is_observed_aga
         }),
     )
     .await;
-    let while_unreadable = (gh.count("observe") - reads, the_pr(&gh).auto_merge);
+    let while_unreadable = (gh.count("arm_state") - reads, the_pr(&gh).auto_merge);
     make_unreadable(&gh, None);
     input(&writer, pushed()).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
@@ -1541,7 +1583,7 @@ async fn a_disarm_of_an_unreadable_pr_is_tried_again_when_the_pr_is_observed_aga
     assert_eq!(while_unreadable, (1, true));
     assert_eq!(
         (
-            gh.count("observe") - reads,
+            gh.count("arm_state") - reads,
             gh.count("disable_auto_merge"),
             the_pr(&gh).auto_merge
         ),
@@ -1727,5 +1769,135 @@ async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_land
             .map(|e| e.body)
             .collect::<Vec<_>>(),
         vec![EventBody::AlertCleared(unreadable)]
+    );
+}
+
+fn set_changed_files(gh: &Scripted, paths: &[&str]) {
+    gh.fake
+        .with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().prs[0].changed_files =
+                paths.iter().map(|path| (*path).to_owned()).collect();
+        })
+        .unwrap();
+}
+
+/// The order of GitHub's list is no news, and other paths are: with CI that
+/// never reports, nothing else about the PR changes but its head.
+#[tokio::test]
+async fn changed_files_in_another_order_are_no_news_and_other_files_are() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().ci.polls = 1_000)
+        .unwrap();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+
+    set_changed_files(&gh, &["src/b.rs", "src/a.rs"]);
+    let first = poll_once(&db, &gh, &writer).await;
+    set_changed_files(&gh, &["src/a.rs", "src/b.rs"]);
+    let reordered = poll_once(&db, &gh, &writer).await;
+    set_changed_files(&gh, &["src/a.rs", "src/c.rs"]);
+    let others = poll_once(&db, &gh, &writer).await;
+
+    assert_eq!(
+        (first, reordered, others),
+        ("gh.pr_observed", "gh.poll", "gh.pr_observed")
+    );
+    let seen = observations_of(&db, 1).await;
+    assert_eq!(
+        seen,
+        [
+            PrObserved {
+                changed_files: vec!["src/a.rs".into(), "src/b.rs".into()],
+                ..seen[0].clone()
+            },
+            PrObserved {
+                changed_files: vec!["src/a.rs".into(), "src/c.rs".into()],
+                ..seen[0].clone()
+            }
+        ]
+    );
+}
+
+/// The PR's other facts wait for one poll only: the next one that reads the
+/// list records them all.
+#[tokio::test]
+async fn a_pr_whose_changed_files_did_not_read_is_observed_by_the_next_poll() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+    set_changed_files(&gh, &["src/a.rs"]);
+    make_files_unreadable(&gh, Some("GitHub lists 1 of its 2 changed files"));
+
+    spawn_poller_with(&gh, &writer, HOUR, HOUR);
+    until(&writer, |state| !state.alerts.is_empty()).await;
+    let alerts = writer.state().alerts.clone();
+    let unread = observations_of(&db, 1).await;
+    make_files_unreadable(&gh, None);
+    let next = poll_once(&db, &gh, &writer).await;
+    until(&writer, |state| state.alerts.is_empty()).await;
+
+    assert_eq!(
+        alerts,
+        vec![Alert {
+            kind: AlertKind::PrUnreadable,
+            subject: Subject::Pr { pr: pr() },
+            detail: "GitHub lists 1 of its 2 changed files".into(),
+        }]
+    );
+    assert_eq!((unread, next), (vec![], "gh.pr_observed"));
+    assert_eq!(observations_of(&db, 1).await[0].changed_files, ["src/a.rs"]);
+}
+
+/// The commit of a queue entry changes when GitHub builds the entry anew,
+/// with the PR's head and state as they were.
+#[tokio::test]
+async fn another_commit_of_the_queue_entry_alone_is_news() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+    let queue_commit = |sha: &str| {
+        gh.fake
+            .with_world(|world| {
+                let fake = world.repos.get_mut(&repo()).unwrap();
+                fake.queue_holds = true;
+                fake.prs[0].queued = true;
+                fake.prs[0].queue_commit = Some(sha.to_owned());
+            })
+            .unwrap();
+    };
+
+    queue_commit("q1");
+    let first = poll_once(&db, &gh, &writer).await;
+    let same = poll_once(&db, &gh, &writer).await;
+    queue_commit("q2");
+    let rebuilt = poll_once(&db, &gh, &writer).await;
+
+    assert_eq!(
+        (first, same, rebuilt),
+        ("gh.pr_observed", "gh.poll", "gh.pr_observed")
+    );
+    let seen = observations_of(&db, 1).await;
+    let entry = |sha: &str| {
+        Some(QueueEntry {
+            state: "QUEUED".into(),
+            commit_sha: Some(sha.to_owned()),
+        })
+    };
+    assert_eq!(
+        seen,
+        [
+            PrObserved {
+                queue_entry: entry("q1"),
+                ..seen[0].clone()
+            },
+            PrObserved {
+                queue_entry: entry("q2"),
+                ..seen[0].clone()
+            }
+        ]
     );
 }

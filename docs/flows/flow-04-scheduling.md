@@ -525,7 +525,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
   ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). Built: `Work` in
   `fc-domain`.
 - Flow 6: `changed_files[]` in `gh.pr_observed`, for the overlap gate
-  ([flow 6 §1](flow-06-landing.md#1-objects)). The code does not read it yet.
+  ([flow 6 §1](flow-06-landing.md#1-objects)). Built: the core records it. No rule
+  reads it yet.
 - Flow 11: the milestone states
   ([§8.1](flow-11-generators-goals.md#81-states)), a row's source
   ([§11](flow-11-generators-goals.md#11-event-catalogue)), and the time at which
