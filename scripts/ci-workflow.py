@@ -14,8 +14,10 @@ Usage:
   and so does a named file that is gone. Comments, blank lines and the order of keys are not read;
 - the reader read every line: YAML it does not know (a flow mapping, an anchor, a folded scalar, a
   key twice) fails the check, and is not skipped or read as text;
+- every character is printable ASCII, a tab or a line feed. Python and GitHub's YAML reader
+  disagree about which other characters are blanks and which end a line;
 - the `gates` job of ci.yml needs every other job. A diff shows the review each line that changed,
-  and not the line a new job should have added;
+  and not the line a new job should have added. No ci.yml, or one without jobs, fails;
 - the gates the table of docs/08 marks `CI` are the `all` set, each blocks, and the `ci` set is the
   `all` set without `mutants`. The table is the pinned list: a gate taken out of both sets of
   check.sh is still in the table, and fails here.
@@ -29,6 +31,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 EXPECTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-expected.json")
 CI = ".github/workflows/ci.yml"
@@ -38,6 +41,9 @@ KEY = re.compile(r"^([A-Za-z0-9_.-]+):(?:\s+(.*))?$")
 # or chomped block, a nested list, a complex key, a quoted scalar that does not end on its line.
 NOT_PLAIN = re.compile(r"[{\[&*!|>%@`'\"]|[-?:](\s|$)")
 QUOTED = re.compile(r"'[^']*'|\"[^\"\\]*\"")
+# Python's `\s` and `strip()` take U+00A0 for a blank, and GitHub's reader takes U+2028, U+2029 and
+# U+0085 for line ends. Either one moves the end of a comment, so a file holds none of them.
+NOT_READ_ALIKE = re.compile(r"[^\t\x20-\x7e]")
 
 
 class Unread(Exception):
@@ -51,6 +57,11 @@ def parse(text):
     a newline, as YAML reads it, so it differs from the same text on the key's line.
     """
     lines = text.split("\n")
+    for i, line in enumerate(lines):
+        other = NOT_READ_ALIKE.search(line)
+        if other:
+            raise Unread(f"line {i + 1} holds U+{ord(other.group()):04X}: the reader knows "
+                         "printable ASCII, tabs and line feeds, and GitHub may not read another character as Python does")
 
     def indent_of(line):
         return len(line) - len(line.lstrip(" "))
@@ -183,9 +194,10 @@ def as_list(node):
 def pin_problems(files, expected):
     """`files` is {path: text} for the YAML under .github, `expected` is {path: structure}."""
     problems = []
-    for path in sorted({*files, *expected}):
+    for path in sorted({*files, *expected, CI}):
         if path not in files:
-            problems.append(f"{path} is gone, and the expectation names it")
+            why = "the expectation names it" if path in expected else "`gates` needs every job of it"
+            problems.append(f"{path} is gone, and {why}")
             continue
         try:
             parsed = parse(files[path])
@@ -196,14 +208,18 @@ def pin_problems(files, expected):
             problems.append(f"{path} is not in the expectation: a workflow or an action nobody pinned")
             continue
         problems += [f"{path}: {difference}" for difference in differences(expected[path], parsed)]
-        jobs = parsed.get("jobs") if path == CI else None
-        if isinstance(jobs, dict):
-            gates = jobs.get("gates") if isinstance(jobs.get("gates"), dict) else {}
-            others = sorted(name for name in jobs if name != "gates")
-            if sorted(as_list(gates.get("needs"))) != others:
-                problems.append(f"{path}: gates.needs is {sorted(as_list(gates.get('needs')))}, and the other "
-                                f"jobs are {others}")
+        if path == CI:
+            problems += [f"{path}: {problem}" for problem in needs_problems(parsed)]
     return problems
+
+
+def needs_problems(workflow):
+    jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+    if not isinstance(jobs, dict):
+        return ["it has no `jobs` mapping, and `gates` needs every job of it"]
+    gates = jobs.get("gates") if isinstance(jobs.get("gates"), dict) else {}
+    needs, others = sorted(as_list(gates.get("needs"))), sorted(name for name in jobs if name != "gates")
+    return [] if needs == others else [f"gates.needs is {needs}, and the other jobs are {others}"]
 
 
 def read_files(root):
@@ -212,8 +228,9 @@ def read_files(root):
         for name in names:
             if name.endswith((".yml", ".yaml")):
                 path = os.path.join(folder, name)
-                with open(path, encoding="utf-8") as f:
-                    files[os.path.relpath(path, root).replace(os.sep, "/")] = f.read()
+                # The bytes: a file opened as text gives `\r\n` and `\r` as `\n`, and `parse` would not see them.
+                with open(path, "rb") as f:
+                    files[os.path.relpath(path, root).replace(os.sep, "/")] = f.read().decode("utf-8", "replace")
     return files
 
 
@@ -350,6 +367,7 @@ CHECKS = "jobs.checks.steps"
 DIFF_BASE = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
 SHARDS = "${{ fromJSON(needs.mutants-plan.outputs.shards) }}"
 GATE_STEP = "      - name: scripts/check.sh ci\n"
+ASCII_ONLY = "the reader knows printable ASCII, tabs and line feeds, and GitHub may not read another character as Python does"
 # (the edit, its text in GOOD, the text that replaces it, each difference the check prints)
 EDITS = [
     ("a comment, a blank line and another order of keys", "    needs: mutants-plan\n    strategy:\n      matrix:\n"
@@ -433,6 +451,24 @@ EDITS = [
     ("an alias", "    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e # v7\n        with:",
      "    runs-on: *runner\n    steps:\n      - uses: actions/checkout@3d3c42e # v7\n        with:",
      ["line 13 is not read: `runs-on: *runner`: the reader knows plain and quoted scalars, `[a, b]` and `|` blocks"]),
+    # Characters that Python and GitHub's reader do not read alike. The first six passed as comments.
+    ("a comment after a no-break space, which GitHub runs", "run: scripts/check.sh ci", "run: scripts/check.sh ci\u00a0# || true",
+     [f"line 22 holds U+00A0: {ASCII_ONLY}"]),
+    ("a key after a line separator in a comment", GATE_STEP, GATE_STEP + "        # v2\u2028        continue-on-error: true\n",
+     [f"line 20 holds U+2028: {ASCII_ONLY}"]),
+    ("a key after a paragraph separator in a comment", "  checks:\n", "  checks: # all\u2029    if: false\n",
+     [f"line 12 holds U+2029: {ASCII_ONLY}"]),
+    ("a key after a next line character in a comment", "  checks:\n", "  checks: # all\u0085    if: false\n",
+     [f"line 12 holds U+0085: {ASCII_ONLY}"]),
+    ("a key after a carriage return in a comment", "  checks:\n", "  checks: # all\r    if: false\n",
+     [f"line 12 holds U+000D: {ASCII_ONLY}"]),
+    ("a line that ends with a carriage return", "        run: scripts/check.sh ci\n", "        run: scripts/check.sh ci\r\n",
+     [f"line 22 holds U+000D: {ASCII_ONLY}"]),
+    ("a NUL", "run: scripts/check.sh ci", "run: scripts/check.sh ci \x00",
+     [f"line 22 holds U+0000: {ASCII_ONLY}"]),
+    ("a byte order mark", "# A comment.\n", "\ufeff# A comment.\n", [f"line 1 holds U+FEFF: {ASCII_ONLY}"]),
+    ("a no-break space in a script", "          shards=$(scripts/check.sh --mutants-plan)\n",
+     "          shards=$(scripts/check.sh\u00a0--mutants-plan)\n", [f"line 34 holds U+00A0: {ASCII_ONLY}"]),
 ]
 
 DOC = """\
@@ -496,6 +532,21 @@ def self_test():
     without = GOOD.split("\n  gates:")[0] + "\n"
     expect("no gates job, pinned as it stands", {CI: without}, {CI: parse(without)},
            [f"{CI}: gates.needs is [], and the other jobs are ['checks', 'mutants', 'mutants-plan']"])
+    renamed = ".github/workflows/main.yml"
+    expect("ci.yml under another name, pinned as it stands", {renamed: GOOD}, {renamed: parsed},
+           [f"{CI} is gone, and `gates` needs every job of it"])
+    expect("ci.yml that is gone, and pinned", {SETUP: ACTION}, pins, [f"{CI} is gone, and the expectation names it"])
+    for name, text in [("no jobs", GOOD.split("jobs:\n")[0]), ("a list", "- name: ci\n")]:
+        expect(f"ci.yml that is {name}, pinned as it stands", {CI: text}, {CI: parse(text)},
+               [f"{CI}: it has no `jobs` mapping, and `gates` needs every job of it"])
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, ".github", "workflows"))
+        for name, data in [("workflows/ci.yml", b"a: b\r\nc: d\re: f\n"), ("bad.yaml", b"a: \xff\n"), ("notes.md", b"")]:
+            with open(os.path.join(root, ".github", name), "wb") as f:
+                f.write(data)
+        got = read_files(root)
+        if got != {CI: "a: b\r\nc: d\re: f\n", ".github/bad.yaml": "a: \ufffd\n"}:
+            failures.append(f"the files as they are on disk: got {got}")
 
     every = ["fmt", "test", "mutants"]
     for name, doc, all_gates, ci_gates, wanted in [

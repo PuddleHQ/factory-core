@@ -22,7 +22,8 @@
 #   so its verdict is for a merge into the default branch and no other;
 # - the newest `review` status on the pull request's head is the same state;
 # - exactly one ref is named pr-<n>-<sha> (pr-2- is not pr-20-);
-# - the queue commit has one parent (the queue squashes);
+# - the queue commit has one parent (the queue squashes), and it is the commit
+#   that the ref names;
 # - its tree is the tree git gives for the reviewed head merged onto that
 #   parent. The script fetches both commits into a throwaway repository and
 #   runs `git merge-tree` there (git 2.38 or later). A queue commit built from
@@ -58,7 +59,7 @@ trap '[ -z "$work" ] || rm -rf "$work"' EXIT
 
 # Sets `target` to the queue commit of pull request $1, or refuses: see the header.
 queue_commit() {
-    local pr=$1 state=$2 doc head base default url reviewed prefix ref sha parents tree merged rc=0
+    local pr=$1 state=$2 doc head base default url reviewed prefix ref sha named parents tree merged rc=0
     local -a found=()
     doc=$(api "pulls/$pr")
     doc=$(json "' '.join([d['head']['sha'], d['base']['ref'], d['base']['repo']['default_branch'], d['base']['repo']['clone_url']])" <<<"$doc")
@@ -78,6 +79,7 @@ queue_commit() {
     while read -r ref sha; do
         if [[ $ref == "$prefix"* && ${ref#"$prefix"} =~ ^[0-9a-f]+$ ]]; then
             found+=("$sha")
+            named=${ref#"$prefix"}
         fi
     done <<<"$doc"
     [ "${#found[@]}" -ne 0 ] || die "PR #$pr is not in the merge queue: no ref ${prefix#refs/heads/}<sha>"
@@ -92,6 +94,8 @@ queue_commit() {
     parents=$(git -C "$work" show -s --format=%P "$target")
     [[ $parents =~ ^[0-9a-f]+$ ]] ||
         die "queue commit $target has the parents '$parents', not one: only a squashed entry is the head's change and nothing else"
+    [ "$parents" = "$named" ] ||
+        die "queue commit $target has the parent $parents, and its ref names $named: the queue did not build it on the commit it says"
     tree=$(git -C "$work" rev-parse "$target^{tree}")
     merged=$(git -C "$work" merge-tree --write-tree "$parents" "$head" 2>&1) || rc=$?
     [ "$rc" -le 1 ] || die "git merge-tree failed (it needs git 2.38 or later): $merged"
@@ -103,7 +107,7 @@ queue_commit() {
 # Offline: a stub gh serves a throwaway repository's pull requests, statuses
 # and refs, and records each status it is asked to post.
 self_test() {
-    local tmp remote m0 m1 h2 h20 q2 q20 q7 moved conflicting posts state
+    local tmp remote m0 m1 h2 h20 q2 q20 q7 q8 moved conflicting posts state
     local -a items
     tmp=$(mktemp -d)
     work=$tmp
@@ -253,6 +257,13 @@ STUB
     g update-ref "refs/heads/gh-readonly-queue/master/pr-7-$m1" "$q7"
     pull 7 "$h2"
     try "a queue commit with two parents" "" "queue commit $q7 has the parents '$m1 $h2', not one" --queue 7 success ok
+
+    # Its tree is the head merged onto its parent, and the ref names another commit.
+    g checkout -q "$m1"
+    q8=$(squash "$h2" "pr-8-$m0")
+    pull 8 "$h2"
+    try "a queue commit that is not built on the commit its ref names" "" \
+        "queue commit $q8 has the parent $m1, and its ref names $m0" --queue 8 success ok
 
     g update-ref "refs/heads/gh-readonly-queue/master/pr-2-$m0" "$q7"
     try "two queue commits of one pull request" "" "PR #2 has 2 queue commits" --queue 2 success ok

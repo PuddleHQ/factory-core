@@ -63,7 +63,10 @@ after it, and the run ends with a summary line per gate. A failed run then
 repeats the last three lines of each failed gate, so a reader who keeps only
 the end of the output still sees the reason. A gate writes to a file, and the
 run copies that file to its own output until the gate ends. A process that a
-gate leaves running therefore does not keep the run waiting.
+gate leaves running therefore does not keep the run waiting. A run that ends
+before its gate kills the gate and the processes it started, so
+`scripts/check.sh clippy | head` leaves no cargo behind that holds the build
+lock.
 
 `DIFF_BASE` names the commit a change is measured from. CI sets it to the pull
 request's base, the merge queue's base or the previous `master` head. Without
@@ -269,7 +272,7 @@ hold. Otherwise it posts nothing and names the one that failed.
   an earlier `success`.
 - Exactly one ref is named `pr-<n>-<sha>` for the pull request. `pr-2-` does
   not match `pr-20-`.
-- The queue commit has one parent.
+- The queue commit has one parent, and it is the commit that the ref names.
 - The queue commit's tree is the tree of the reviewed head merged onto that
   parent. The script fetches both commits into a throwaway repository and
   compares the queue commit's tree with the result of `git merge-tree`, which
@@ -335,8 +338,13 @@ other three, runs whatever they ended with, and fails unless each succeeded.
 - the script read every line. It knows mappings, lists, inline `[a, b]`
   lists, plain and quoted scalars and `|` blocks. Any other YAML fails the
   check with its line number: a flow mapping, an anchor, a folded scalar, a
-  quoted key, a key that is there twice;
-- `gates` needs every other job of `ci.yml`;
+  quoted key, a key that is there twice. A character that is not printable
+  ASCII, a tab or a line feed fails the same way, because Python and GitHub's
+  YAML reader disagree about which other characters are blanks and which end a
+  line: after a no-break space GitHub runs `# || true` as part of the command,
+  and Python reads it as a comment;
+- `gates` needs every other job of `ci.yml`. A `ci.yml` that is gone, or that
+  has no `jobs`, fails;
 - the gates that [the table above](#the-gates) marks `CI` are exactly the
   `all` set of `check.sh`, each blocks, and the `ci` set is `all` without
   `mutants`.
@@ -361,6 +369,9 @@ holds them:
   number of mutants shards is one of these. The matrix, the plan job's outputs
   and the plan step are pinned, and the plan itself is
   `scripts/check.sh --mutants-plan`;
+- an edit of a file that sets what a gate does: `.config/nextest.toml`, the
+  files of `.cargo/`, `clippy.toml`, `deny.toml` and the `[lints]` of
+  `Cargo.toml`;
 - a change that takes a gate out of both sets of `check.sh` and out of the
   table. Out of the sets alone it fails, because the table is the pinned list
   of gates and still names it.

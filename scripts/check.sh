@@ -135,8 +135,11 @@ gate_selftest() {
     bash scripts/post-review-status.sh --self-test
     python3 -I scripts/ci-workflow.py --root "$root" --doc docs/08-quality-gates.md \
         --all "${all_gates[*]}" --ci "${ci_gates[*]}"
-    RESULTS='{"checks": {"result": "success"}, "mutants": {"result": "skipped"}}' \
-        python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed a skipped job"
+    local result
+    for result in failure skipped cancelled; do
+        RESULTS="{\"checks\": {\"result\": \"success\"}, \"mutants\": {\"result\": \"$result\"}}" \
+            python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed a job that ended as $result"
+    done
     RESULTS='{}' python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed no jobs"
     RESULTS='{"checks": {"result": "success"}}' python3 -I .github/gates-verdict.py >/dev/null
     echo "gates-verdict self-test: ok"
@@ -388,6 +391,18 @@ gate_fixture_leak() {
     echo "fixture-leak: left process $! running"
     end_of_gate
 }
+# Writes until it is killed, as a gate that waits for cargo does: `bash -c` is
+# the gate's child, as cargo is, and it holds what the gate holds.
+gate_fixture_slow() {
+    bash -c 'echo "fixture-slow: process $$ runs"; while sleep 0.1; do echo "fixture-slow: still runs"; done'
+    end_of_gate
+}
+# Sends itself the signal of Ctrl-C. bash starts a `&` command with that
+# signal ignored, and a gate started that way lives on and passes.
+gate_fixture_interrupt() {
+    kill -INT $$
+    end_of_gate
+}
 # The coverage gate reads a test run only of the tree it stands on: a commit,
 # an edit, a new file or an edit of a staged ignored file since the run makes
 # the run stale.
@@ -469,12 +484,18 @@ expand() {
 }
 
 run_gates() {
-    local gates=() gate status verdict start secs marker tmp list pid
+    local gates=() gate status verdict start secs marker list pid
     local -a failed=()
     list=$(expand "$@") || exit 2
     mapfile -t gates <<<"$list"
     tmp=$(mktemp -d)
     local -a summary=()
+    # A run can end before its gate: its output is a pipe that closed
+    # (`check.sh clippy | head`), or a signal ends it. The gate would run on and
+    # hold the cargo lock, so the run takes the gate's process group with it.
+    # `tmp` and `running` are not local: the trap reads them after this function.
+    running=
+    trap '[ -z "$running" ] || kill -- "-$running" 2>/dev/null || true; rm -rf "$tmp"' EXIT
     for gate in "${gates[@]}"; do
         echo "==> $gate"
         marker=$tmp/$gate.done
@@ -483,13 +504,18 @@ run_gates() {
         # The gate writes to a file, and `tail` copies the file to the output
         # until the gate ends. A pipe to `tee` stayed open while a process that
         # the gate left running held it, and the run waited for that process.
-        # bash starts a `&` command with SIGINT and SIGQUIT ignored; `env`
-        # gives them back, so Ctrl-C still stops the gate.
+        # `setsid` gives the gate a process group of its own, which is what
+        # the trap above kills. bash starts a `&` command with SIGINT and
+        # SIGQUIT ignored, and every process of the gate would start that way:
+        # a test that interrupts its daemon would wait for ever. `env` gives
+        # them back.
         : >"$tmp/$gate.log"
-        env --default-signal=INT,QUIT bash "$self" --one "$gate" "$marker" >>"$tmp/$gate.log" 2>&1 &
+        setsid env --default-signal=INT,QUIT bash "$self" --one "$gate" "$marker" >>"$tmp/$gate.log" 2>&1 &
         pid=$!
+        running=$pid
         tail -f -n +1 -s 0.1 --pid="$pid" "$tmp/$gate.log"
         wait "$pid" || status=$?
+        running=
         secs=$((SECONDS - start))
         if [ "$status" -eq 0 ] && [ -f "$marker" ]; then
             verdict=pass
@@ -514,10 +540,8 @@ run_gates() {
             echo "$gate ended with:"
             tail -n 3 "$tmp/$gate.log" | sed 's/^/  /'
         done
-        rm -rf "$tmp"
         return 1
     fi
-    rm -rf "$tmp"
     echo "check: all ${#gates[@]} gates passed"
 }
 
@@ -563,6 +587,19 @@ self_test() {
     [ -z "$leaked" ] || kill "$leaked" 2>/dev/null || true
     { [ "$rc" -eq 0 ] && [ -n "$leaked" ] && grep -q '^  fixture-leak  *pass' <<<"$out"; } ||
         fail "fixture-leak: the run waited for a process that the gate left running (exit $rc): $out"
+    # A run whose output closes ends, and takes the gate and its child along.
+    out=$(bash "$self" fixture-slow 2>&1 | head -n 2) || true
+    leaked=$(sed -n '2s/^fixture-slow: process \([0-9]*\) runs$/\1/p' <<<"$out")
+    [ -n "$leaked" ] || fail "fixture-slow: the run did not print the gate's process: $out"
+    for _ in {1..50}; do
+        kill -0 "$leaked" 2>/dev/null || break
+        sleep 0.1
+    done
+    ! kill "$leaked" 2>/dev/null || fail "fixture-slow: the run ended and left the gate's process $leaked running"
+    # A gate starts with the signals of a foreground command, not those of `&`.
+    out=$(bash "$self" fixture-interrupt 2>&1) || true
+    grep -q '^  fixture-interrupt  *FAIL (exit 130)' <<<"$out" ||
+        fail "fixture-interrupt: the gate did not die of the SIGINT it sent itself: $out"
     for bad in exit0 return0; do
         out=$(bash "$self" fixture-$bad 2>&1) || true
         grep -q "^  fixture-$bad  *FAIL (exited 0 before the gate's end)" <<<"$out" ||
