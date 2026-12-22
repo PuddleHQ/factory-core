@@ -2,7 +2,8 @@
 //! §2.3, §3.8, §4.1, §7.4): worktree, spawn in a new process group, stream
 //! normalisation, kill with grace, bounded result resume, branch attestation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +17,7 @@ use fc_proto::hostlink::v1::{
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 
 use crate::config::Config;
@@ -449,24 +451,26 @@ impl Run<'_> {
         if let Some(rec) = started {
             self.mark_started(rec, pid);
         }
-        let mut w = child
+        let pipe = child
             .stdin
             .take()
             .ok_or_else(|| std::io::Error::other("the runtime's stdin is not piped"))?;
-        // A runtime that cannot read its prompt shows that in its exit.
-        w.write_all(user_line(prompt).as_bytes()).await.ok();
-        let mut stdin = Some(w);
+        let mut stdin = Some(Stdin {
+            pipe,
+            lines: VecDeque::from([Line::new(prompt, false)]),
+        });
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("the runtime's stdout is not piped"))?;
         let mut lines = BufReader::new(stdout).lines();
+        let mut stdout_open = true;
         let mut ordered: Option<Cause> = None;
         let mut sigkill_at: Option<tokio::time::Instant> = None;
         let mut ctl_open = true;
         let status: ExitStatus = loop {
             tokio::select! {
-                line = lines.next_line() => match line {
+                line = lines.next_line(), if stdout_open => match line {
                     Ok(Some(l)) => {
                         for out in parser.feed(&l, SystemTime::now()) {
                             self.emit(out);
@@ -477,8 +481,12 @@ impl Run<'_> {
                             stdin = None;
                         }
                     }
-                    _ => break self.wait(&mut child, group, sigkill_at).await?,
+                    // The stream is over. The process may run on, and a kill
+                    // still reaches it.
+                    _ => stdout_open = false,
                 },
+                // Not before the stream is over: every line is read first.
+                status = child.wait(), if !stdout_open => break status?,
                 c = ctl.recv(), if ctl_open => match c {
                     Some(Control::Kill { cause, grace }) if ordered.is_none() => {
                         ordered = Some(cause);
@@ -486,14 +494,15 @@ impl Run<'_> {
                         sigkill_at = Some(tokio::time::Instant::now() + grace);
                     }
                     Some(Control::Directive(text)) => {
-                        if let Some(w) = stdin.as_mut()
-                            && w.write_all(user_line(&text).as_bytes()).await.is_ok()
-                        {
-                            self.emit(Out::Event { job_seq: parser.next_line(), kind: Kind::DirectiveDelivered(DirectiveDelivered { channel: "stdin".to_owned() }) });
+                        if let Some(stdin) = stdin.as_mut() {
+                            stdin.lines.push_back(Line::new(&text, true));
                         }
                     }
                     Some(Control::Kill { .. }) => {}
                     None => ctl_open = false,
+                },
+                line = write_line(&mut stdin) => if line.directive {
+                    self.emit(Out::Event { job_seq: parser.next_line(), kind: Kind::DirectiveDelivered(DirectiveDelivered { channel: "stdin".to_owned() }) });
                 },
                 () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
                     signal_group(group, Signal::SIGKILL);
@@ -524,23 +533,6 @@ impl Run<'_> {
             exit,
             ordered,
         })
-    }
-
-    async fn wait(
-        &self,
-        child: &mut tokio::process::Child,
-        pgid: Pid,
-        mut sigkill_at: Option<tokio::time::Instant>,
-    ) -> std::io::Result<ExitStatus> {
-        loop {
-            tokio::select! {
-                s = child.wait() => return s,
-                () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
-                    signal_group(pgid, Signal::SIGKILL);
-                    sigkill_at = None;
-                }
-            }
-        }
     }
 
     /// Spawns the runtime in the worktree, in its own process group, with
@@ -612,14 +604,58 @@ impl Run<'_> {
     }
 }
 
+/// The runtime's stdin and the lines that wait for it: the prompt, then the
+/// directives.
+struct Stdin {
+    pipe: ChildStdin,
+    lines: VecDeque<Line>,
+}
+
+struct Line {
+    /// What the pipe has not taken yet.
+    rest: Cursor<Vec<u8>>,
+    directive: bool,
+}
+
+impl Line {
+    fn new(content: &str, directive: bool) -> Self {
+        Self {
+            rest: Cursor::new(user_line(content).into_bytes()),
+            directive,
+        }
+    }
+}
+
+/// Writes the first waiting line and returns it. With no line to write, or
+/// no stdin to write it to, it never returns.
+///
+/// A select branch: the pipe takes only what the runtime reads, and the
+/// attempt's loop must not wait for a runtime that does not read. Dropped
+/// part-way, the next call goes on where the line's cursor stands
+/// (`write_all_buf` advances it by what the pipe took).
+async fn write_line(stdin: &mut Option<Stdin>) -> Line {
+    if let Some(Stdin { pipe, lines }) = stdin
+        && let Some(line) = lines.front_mut()
+    {
+        if pipe.write_all_buf(&mut line.rest).await.is_ok()
+            && let Some(line) = lines.pop_front()
+        {
+            return line;
+        }
+        // A runtime that closed its stdin shows that in its exit.
+        *stdin = None;
+    }
+    std::future::pending().await
+}
+
 /// Signals a process group that may have exited already; a gone group needs
 /// no signal.
 fn signal_group(group: Pid, signal: Signal) {
     killpg(group, signal).ok();
 }
 
-/// Sleeps until `at`. Only the select branches that `sigkill_at.is_some()`
-/// enables poll it, so `None` is never awaited.
+/// Sleeps until `at`. Only the select branch that `sigkill_at.is_some()`
+/// enables polls it, so `None` is never awaited.
 async fn sleep_until(at: Option<tokio::time::Instant>) {
     tokio::time::sleep_until(at.unwrap_or_else(tokio::time::Instant::now)).await;
 }

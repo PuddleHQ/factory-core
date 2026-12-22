@@ -737,17 +737,43 @@ fn fake(bin: &str) -> Fake {
     .unwrap()
 }
 
+/// Waits until `path` exists; within 30 s.
+async fn appears(path: &Path) {
+    let deadline = Instant::now() + common::WAIT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "no {}", path.display());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Runs `script` as runtime `sh` until it has printed its init line, then
 /// kills it with `kills`, and returns the attempt's death.
 async fn kill_sh(job: &str, script: &str, kills: &[(Cause, Duration)]) -> (Body, Duration) {
+    kill_sh_once(job, script, None, kills).await
+}
+
+/// As `kill_sh`. With `ready`, the kills wait until the script has also
+/// made that file in its worktree.
+async fn kill_sh_once(
+    job: &str,
+    script: &str,
+    ready: Option<&str>,
+    kills: &[(Cause, Duration)],
+) -> (Body, Duration) {
     let rig = Rig::new(vec![("sh", sh(script))]);
     let (run, tx) = rig.start(rig.assign(job, "sh", &json!({})));
     rig.until(has_init).await;
+    if let Some(file) = ready {
+        appears(&rig.worktree(job).join(file)).await;
+    }
     let at = Instant::now();
     for &(cause, grace) in kills {
         tx.send(Control::Kill { cause, grace }).unwrap();
     }
-    run.await.unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("a kill ends the run")
+        .unwrap();
     let took = at.elapsed();
     (rig.bodies().last().unwrap().clone(), took)
 }
@@ -826,6 +852,183 @@ async fn a_runtime_that_closes_its_stdout_on_sigterm_is_still_sigkilled_after_th
         death("K15", Cause::Cancelled, Some(exit_signal(9)), "")
     );
     assert!(took >= Duration::from_millis(300), "took {took:?}");
+}
+
+/// `sh`: wait until `file` is in the worktree. The wait also ends when the
+/// worktree is gone, so that no script outlives a test that failed.
+fn sh_until(file: &str) -> String {
+    format!("until [ -e {file} ] || [ ! -e \"$PWD\" ]; do sleep 0.05; done")
+}
+
+/// Issue 11: the end of the stream is not the end of the run.
+#[tokio::test]
+async fn a_runtime_that_closed_its_stdout_and_runs_on_ends_on_a_kills_sigterm() {
+    let script = format!(
+        "echo {}; exec >&-; : > closed; {}",
+        init_line(),
+        sh_until("the-kill")
+    );
+    let (end, took) = kill_sh_once(
+        "K16",
+        &script,
+        Some("closed"),
+        &[(Cause::Cancelled, Duration::from_secs(20))],
+    )
+    .await;
+    assert_eq!(
+        end,
+        death("K16", Cause::Cancelled, Some(exit_signal(15)), "")
+    );
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+#[tokio::test]
+async fn a_runtime_that_closed_its_stdout_and_ignores_sigterm_is_sigkilled_after_the_grace() {
+    let script = format!(
+        "trap '' TERM; echo {}; exec >&-; : > closed; {}",
+        init_line(),
+        sh_until("the-kill")
+    );
+    let (end, took) = kill_sh_once(
+        "K17",
+        &script,
+        Some("closed"),
+        &[(Cause::BudgetExceeded, Duration::from_millis(300))],
+    )
+    .await;
+    assert_eq!(
+        end,
+        death("K17", Cause::BudgetExceeded, Some(exit_signal(9)), "")
+    );
+    assert!(took >= Duration::from_millis(300), "took {took:?}");
+}
+
+/// A directive longer than any pipe's buffer.
+fn long_directive() -> String {
+    "checkpoint ".repeat(200_000)
+}
+
+fn inits(bodies: &[Body]) -> usize {
+    bodies
+        .iter()
+        .filter(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::Init(_)))))
+        .count()
+}
+
+/// Issue 11: a runtime that does not read its stdin leaves the directive
+/// waiting in the pipe, and the attempt goes on.
+#[tokio::test]
+async fn a_directive_that_a_runtime_never_reads_stops_neither_events_nor_a_kill() {
+    let script = format!(
+        "echo {init}; {go}; echo {init}; {kill}",
+        init = init_line(),
+        go = sh_until("go"),
+        kill = sh_until("the-kill"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A19-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive(long_directive())).unwrap();
+    std::fs::write(rig.worktree("A19-1").join("go"), "").unwrap();
+    rig.until(|b| inits(b) == 2).await;
+    tx.send(Control::Kill {
+        cause: Cause::Cancelled,
+        grace: Duration::from_secs(20),
+    })
+    .unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("a kill ends the run")
+        .unwrap();
+    let bodies = rig.bodies();
+    let (_, started) = started_of(&rig, "A19-1", &bodies);
+    assert_eq!(
+        bodies,
+        [
+            accept("A19-1"),
+            started,
+            init_event("A19-1", 0, "sess-1"),
+            init_event("A19-1", 1, "sess-1"),
+            death("A19-1", Cause::Cancelled, Some(exit_signal(15)), ""),
+        ]
+    );
+}
+
+/// The pipe takes a long directive in pieces. It is delivered once the
+/// runtime has read all of it, and not before.
+#[tokio::test]
+async fn a_directive_longer_than_the_pipe_is_delivered_whole_once_the_runtime_reads_it() {
+    let script = format!(
+        "echo {init}; {go1}; echo {init}; {go2}; head -n 2 > got; echo {result}",
+        init = init_line(),
+        go1 = sh_until("go1"),
+        go2 = sh_until("go2"),
+        result = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let wt = rig.worktree("A20-1");
+    let (run, tx) = rig.start(rig.assign("A20-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive(long_directive())).unwrap();
+    std::fs::write(wt.join("go1"), "").unwrap();
+    rig.until(|b| inits(b) == 2).await;
+    std::fs::write(wt.join("go2"), "").unwrap();
+    run.await.unwrap();
+    let bodies = rig.bodies();
+    let (_, started) = started_of(&rig, "A20-1", &bodies);
+    assert_eq!(
+        bodies[..bodies.len() - 1],
+        [
+            accept("A20-1"),
+            started,
+            init_event("A20-1", 0, "sess-1"),
+            init_event("A20-1", 1, "sess-1"),
+            event(
+                "A20-1",
+                2,
+                Kind::DirectiveDelivered(DirectiveDelivered {
+                    channel: "stdin".into()
+                })
+            ),
+        ]
+    );
+    assert!(matches!(bodies.last(), Some(Body::Result(_))));
+    let got = std::fs::read_to_string(wt.join("got")).unwrap();
+    let sent = [
+        attempt::user_line("{}"),
+        attempt::user_line(&long_directive()),
+    ]
+    .concat();
+    assert!(got == sent, "the runtime read {} bytes", got.len());
+}
+
+#[tokio::test]
+async fn a_directive_to_a_runtime_that_closed_its_stdin_is_not_delivered_and_the_run_goes_on() {
+    let script = format!(
+        "exec <&-; echo {init}; {go}; echo {init}; echo {result}",
+        init = init_line(),
+        go = sh_until("go"),
+        result = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A21-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive("look at the tests".into()))
+        .unwrap();
+    std::fs::write(rig.worktree("A21-1").join("go"), "").unwrap();
+    run.await.unwrap();
+    let bodies = rig.bodies();
+    let (_, started) = started_of(&rig, "A21-1", &bodies);
+    assert_eq!(
+        bodies[..bodies.len() - 1],
+        [
+            accept("A21-1"),
+            started,
+            init_event("A21-1", 0, "sess-1"),
+            init_event("A21-1", 1, "sess-1"),
+        ]
+    );
+    assert!(matches!(bodies.last(), Some(Body::Result(_))));
 }
 
 #[tokio::test]
