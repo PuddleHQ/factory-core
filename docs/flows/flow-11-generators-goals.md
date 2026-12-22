@@ -1,6 +1,6 @@
-# Flow 11 — Generators, milestones and goals (draft, minimal)
+# Flow 11 — Generators, milestones and goals (minimal)
 
-*Draft, 2026-12-22, minimal scope for the cut-down MWE
+*Drafted 2026-12-22, minimal scope for the cut-down MWE
 ([04-strategy.md — Steps](../04-strategy.md#steps), step 2). v1-only parts are
 marked. Sources: `STATUS.md` "Answers to the flow 2, 4, 8 and 11 questions"
 (2026-12-22) with its follow-ups, the
@@ -8,7 +8,7 @@ marked. Sources: `STATUS.md` "Answers to the flow 2, 4, 8 and 11 questions"
 [§1.17](../05-glossary.md#117-generator), [§1.18](../05-glossary.md#118-milestone)
 and [§1.19](../05-glossary.md#119-goal),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md) and
-[flow 6](flow-06-landing.md). **Not yet reviewed by the user.***
+[flow 6](flow-06-landing.md). **Signed off by the user on 2026-12-22.***
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`. "Confirmed (Q*n*)" means the user's answer to F11-Q*n*

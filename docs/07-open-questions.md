@@ -3,7 +3,7 @@
 Everything open in the design, in one place: the judgment register, the open
 forks and the known gaps, followed by the record of what was resolved. The user
 reviewed flows 1, 5 and 6 with the register on 2026-12-20 (the code gate
-passed). Flows 2, 4, 8 and 11 are drafted and wait for the user's review
+passed). The user signed off flows 2, 4, 8 and 11 on 2026-12-22
 ([below](#flows-2-4-8-and-11-2026-12-22)).
 
 ## Judgment register
@@ -49,8 +49,10 @@ defaults that come up with the flow review:
 | 8 | F8-J1 to F8-J15 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
 | 11 | F11-J1 to F11-J30 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
-The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). F6-J14 to F6-J16
-and those of flows 2, 4, 8 and 11 are new and unreviewed.
+The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). The user signed
+off flows 2, 4, 8 and 11 on 2026-12-22 and named one of their judgments, the end of the filler
+band (F4-J20), which is confirmed. The others stay judgments. F6-J14 to F6-J16 were not part of
+that signoff. F2-J20, F8-J15, F11-J30 and the revisions of the twelve notes below came after it.
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -72,7 +74,7 @@ and those of flows 2, 4, 8 and 11 are new and unreviewed.
 | J16 | STALE_BLOCKED_H threshold (new, round 4) | [§1.1](05-glossary.md#11-taskstate) | **superseded** 2026-12-19 (gap closing batch 7) | Was 72 h for every reason; now per reason, confirmed: `relaunch-cap` 24 h, `not-reproducible` 14 d, `redesign` exempt while its decision is open | No precedent: the experiment had 33 zombie `blocked` rows at HEAD |
 | J17 | Decision deferral without a `parked` decision state (new, round 4) | [§1.7](05-glossary.md#17-decisionhold) | `confirmed` 2026-12-19 (defaults review); settled with flow 2 | `open → held` (user event naming the trigger task) replaces `open → parked` | `decisions.md` had a `## Parked` section; J1 removed the row state |
 | J18 | `focus` meaning (new, round 5) | [§1.6](05-glossary.md#16-knobs), [§1.2](05-glossary.md#12-launch_queue), [flow 1 refusal 13](flows/flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic) | `confirmed` 2026-12-19 (defaults review) | An eligibility filter only: rows in a focused-away area stay `queued`, ineligible, binding reason `focus`; new rows there are accepted; no queued → paused by focus; refusal 13 removed | The experiment's order 13 refused new rows in a paused area |
-| J19 | Generator filler band (new, round 5) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | **superseded** 2026-12-22 by the user's "Priority decides" (F4-J20, a `judgment` reading); was `confirmed` 2026-12-19 (defaults review) | Generator-origin rows sort after every other eligible row, ordered among themselves by milestone band, priority, started goals, overlap, age, id. Narrowed in round 8b: outranking rows (J37) and the planner's rows (J40) are not filler | Carries out the confirmed (2026-12-19) intent that generated work never pre-empts real work |
+| J19 | Generator filler band (new, round 5) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.17](05-glossary.md#117-generator) | **superseded** 2026-12-22 by the user's "Priority decides" (F4-J20, confirmed with the signoff of flow 4); was `confirmed` 2026-12-19 (defaults review) | Generator-origin rows sort after every other eligible row, ordered among themselves by milestone band, priority, started goals, overlap, age, id. Narrowed in round 8b: outranking rows (J37) and the planner's rows (J40) are not filler | Carries out the confirmed (2026-12-19) intent that generated work never pre-empts real work |
 | J20 | Held decision whose trigger row is dropped (new, round 5) | [§1.7](05-glossary.md#17-decisionhold) | `confirmed` 2026-12-19 (defaults review); settled with flow 2 | Returns to `open` | No precedent |
 | J21 | DEFAULT_AFTER_H (new, round 5) | [§1.7](05-glossary.md#17-decisionhold), [§1.8](05-glossary.md#18-reversibility) | **withdrawn** 2026-12-19 (round 8) | Withdrawn: a reversible decision defaults **straight away** (confirmed, round 8: "The proposed default for tasks that are somewhat easy to undo should just be implemented straight away, no waiting 24 hours"). J21 had contradicted §1.8, where the default applied with no wait. The decay it ignored is handled by the decay guard (J41, G27) | Experiment answers in its UI: median ~7 h; all answers: median ~27 h (`PuddleDarkFactory/05-steering/decisions-and-steering.md`) |
 | J22 | User pause and resume (new, round 5) | [§1.1](05-glossary.md#11-taskstate), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine), refusal 27 | `confirmed` 2026-12-19 (defaults review) | A user pause carries a free-text reason (refused without one); a user `resume` event moves paused → queued | No precedent in the core's UI |
@@ -944,8 +946,8 @@ Decision trail: `.audit/quality-gates.tsv`.
 
 The user answered the [question file](flows/questions-flows-02-04-08-11.md) and its
 follow-ups (`STATUS.md`, 2026-12-22). Four drafts were written from the answers, and
-then made to agree with each other and with the older docs. The drafts are
-unreviewed, so the code gate for the MWE is still closed. No code changed. What the
+then made to agree with each other and with the older docs. The user
+signed them off the same day ([below](#signoff-of-flows-2-4-8-and-11-2026-12-22)). No code changed. What the
 code lacks is listed in
 [ARCHITECTURE.md](../ARCHITECTURE.md#what-the-mwe-flows-change).
 
@@ -1026,12 +1028,12 @@ found both blockers 2 and 4.
 ### The user's answers to the eight questions, 2026-12-22
 
 The eight ranked questions of this round are closed. The user's exact words are in
-`STATUS.md`, "Answers to the eight open questions". The code gate for the MWE still waits
-for the user's review of the four flows.
+`STATUS.md`, "Answers to the eight open questions". The signoff of the four
+flows followed the same day.
 
 | question | answer | label | where |
 |---|---|---|---|
-| 1. May small generated rows outrank goal work? | No, their priority decides. Fixes that are not generated still outrank. The filler band is gone, because it let the origin decide | confirmed; the end of the filler band **judgment** | [flow 4 §3](flows/flow-04-scheduling.md#3-the-total-order), F4-J20 |
+| 1. May small generated rows outrank goal work? | No, their priority decides. Fixes that are not generated still outrank. The filler band is gone, because it let the origin decide | confirmed, with the end of the filler band | [flow 4 §3](flows/flow-04-scheduling.md#3-the-total-order), F4-J20 |
 | 2. Who answers `fundamental` decisions? | Only the user, before and after the handover. This replaces the earlier reading that the driver approves them | confirmed for design decisions; for every `fundamental` one **judgment** | [flow 2 §1.2, §8](flows/flow-02-decisions.md#8-what-the-driver-can-do), F2-J18 |
 | 3. Does the core run the `review` job in the MWE? | Yes | confirmed | [flow 6 §3.1](flows/flow-06-landing.md#31-the-review-job-mwe), J116 |
 | 4. Is the risk of an unpinned `review` check acceptable for the MWE? | Yes | confirmed | [flow 6 §3.2](flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), J117 |
@@ -1062,6 +1064,14 @@ All fixes are **judgment**.
 Two paths stay outside the core's reach, and the table says so. The core cannot see that a
 typed-in task or goal assumes an answer, since it reads no text. A restored dump loses the
 marks and answers recorded after it.
+
+### Signoff of flows 2, 4, 8 and 11, 2026-12-22
+
+The user approved the four flows ("All good"), including the removal of the generator
+filler band (F4-J20). That opened the code gate of the MWE. The other judgments of these
+flows keep their label. They are reversible defaults that the user has seen as part of the
+flows and did not name one by one. The notes of issue 19 are settled in the flows before
+the code that they touch.
 
 ### The twelve notes of issue 19, 2026-12-22
 
