@@ -1,6 +1,6 @@
-# Flow 2 — Decisions (draft)
+# Flow 2 — Decisions
 
-*Draft, 2026-12-22, for the cut-down MWE
+*Drafted 2026-12-22 for the cut-down MWE
 ([04-strategy.md, Steps](../04-strategy.md#steps), step 2). Sources:
 `STATUS.md`, the entry "Answers to the flow 2, 4, 8 and 11 questions"
 (2026-12-22), the entry "Answers to the eight open questions" of the same day, and
@@ -8,7 +8,7 @@ the [question list](questions-flows-02-04-08-11.md); glossary [§1.7](../05-glos
 [§1.8](../05-glossary.md#18-reversibility),
 [§1.12](../05-glossary.md#112-carried_by); [flow 1](flow-01-task-lifecycle.md)
 and [flow 5](flow-05-jobs-and-runtimes.md). Where a 2026-12-22 answer differs
-from an older doc, this flow follows the answer. Not yet reviewed by the user.*
+from an older doc, this flow follows the answer. **Signed off by the user on 2026-12-22.***
 
 **Labels** are those of [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`. New judgments are numbered F2-J*n* and listed in
