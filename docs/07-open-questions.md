@@ -49,13 +49,14 @@ defaults that come up with the flow review:
 | 8 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
 | 11 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
-The lists are the register: this file names no ranges. **The user has seen** F5-J1 to F5-J29 and
-F6-J1 to F6-J13 (reviewed 2026-12-20), and the judgments that flows 2, 4, 8 and 11 held when
-they were signed off on 2026-12-22: F2-J1 to F2-J19, F4-J1 to F4-J21, F8-J1 to F8-J14 and F11-J1
-to F11-J29. Of those the user named one, the end of the filler band (F4-J20), which is
-`confirmed`. The others stay judgments. **The user has not seen** any other number, nor the
-revisions that the twelve notes and the reviews of pull request 23 made after the signoff
-(below).
+The lists are the register: this file names no ranges. **The user has seen** F5-J1 to F5-J29
+and F6-J1 to F6-J13 (reviewed as they stood on 2026-12-20), and the judgments that flows 2,
+4, 8 and 11 held when they were signed off on 2026-12-22: F2-J1 to F2-J19, F4-J1 to F4-J21,
+F8-J1 to F8-J14 and F11-J1 to F11-J29. Of those the user named one, the end of the filler
+band (F4-J20), which is `confirmed`. The others stay judgments. F6-J14 to F6-J16 were not
+part of that signoff. **The user has not seen** any number after these, nor the revisions
+that the MWE extensions of flows 5 and 6 made on 2026-12-22, nor those that the twelve notes
+and the reviews of pull request 23 made after the signoff (below).
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -1082,9 +1083,9 @@ The third review left seven notes, and the review after it five more (issue 19).
 twelve are fixed in the flows. Each fix is a **judgment** and a reversible default. One of
 them narrows a confirmed rule: J20 returns a held decision to `open` when its trigger is
 dropped, and F2-J9 (note 4) first lets the hold follow the trigger's work to its copy.
-The user has not confirmed that. It is one of four confirmed things that these rounds
+The user has not confirmed that. It is one of five confirmed things that these rounds
 changed, and [the second review](#the-second-review-of-pull-request-23-2026-12-22) lists
-all four. Two of the notes could launch work before the user had answered
+all five. Two of the notes could launch work before the user had answered
 (notes 8 and 10 below), so they were settled first.
 
 Three earlier rounds had patched the replacement of a ruling by reading the text, and each

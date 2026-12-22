@@ -13,7 +13,7 @@ Paste or point to this file in every agent brief. Repo: ~/repos/factory-core (Pu
 9. Never weaken a gate, floor, baseline or cap.
 10. Run independent slow commands at the same time (for example clippy and rustdoc beside the tests, or the test suite split by crate), and run every check that applies. At most 3 worktrees build at once on this machine (16 cores, 35 GB). Do not skip a check to save time.
 11. No deliberate usage-limit run (J90) without the user's yes.
-12. Never put the user's name, email or tokens in code, docs, commits or requests to outside services.
+12. Never put the user's name, email or tokens in code, docs, commits or requests to outside services. That includes home folder paths: write `~`, never `/home/<name>`, in every file of the repository.
 13. Commit messages end with: Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 14. Prose: short declarative sentences, no em dashes, comments only for a non-obvious why.
 15. Report: status, branch, head SHA, what you ran with its real output summary, deviations, follow-ups. A failed or skipped check is reported as such.
