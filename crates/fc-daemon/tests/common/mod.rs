@@ -264,10 +264,6 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        // git 2.47 and later start `git maintenance run --auto` detached after
-        // a commit, a process with its cwd in the worktree that a test of the
-        // daemon's live-process check would then see.
-        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
         .args(args)
         .output()
         .unwrap();

@@ -1,12 +1,12 @@
-# Flow 8 — Recovery and resilience (draft, minimal)
+# Flow 8 — Recovery and resilience (minimal)
 
-*Draft, 2026-12-22, minimal scope for the cut-down MWE
+*Drafted 2026-12-22, minimal scope for the cut-down MWE
 ([04-strategy.md — Steps](../04-strategy.md#steps)). Sources: `STATUS.md`
 2026-12-22 (the answers F8-Q1 to F8-Q5, the core runner, the driver's surgery
 limits), [the prepared questions](questions-flows-02-04-08-11.md#flow-8-recovery-and-resilience-minimal),
 the skeleton's restart order (J88), [flow 5](flow-05-jobs-and-runtimes.md)
 (re-registration, death causes, the usage probe), [flow 6](flow-06-landing.md)
-(GitHub intents) and the code in `crates/`. Not reviewed yet.*
+(GitHub intents) and the code in `crates/`. **Signed off by the user on 2026-12-22.***
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`. New judgments are numbered F8-J*n* and listed in
