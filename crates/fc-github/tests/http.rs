@@ -115,7 +115,7 @@ async fn read(gh: &HttpGitHub) -> Result<Option<PrHandle>> {
 
 /// The URL that `read` gets.
 fn read_url(base: &str) -> String {
-    format!("{base}/repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task/T-1")
+    format!("{base}/repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task%2FT-1")
 }
 
 /// Reads once and returns the rate limit the read fails with, after
@@ -731,7 +731,62 @@ async fn the_open_pr_of_a_head_is_looked_up_by_owner_and_branch() {
 
     assert_eq!(
         request_lines(&seen.lock().unwrap())[0],
-        "GET /repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task/T-1 HTTP/1.1"
+        "GET /repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task%2FT-1 HTTP/1.1"
+    );
+}
+
+/// A `#` once ended the path, so the rules of the branch `release/1.0` were
+/// read for this one, and a `%` or a `+` changed the name GitHub decoded.
+#[tokio::test]
+async fn every_name_in_a_url_is_escaped() {
+    let odd: RepoName = "Puddle#HQ/factory?core".into();
+    let (base, seen) = serve(vec![
+        ok(&json!([])),
+        ok(&json!({"data": {"repository": {}}})),
+        ok(&json!([])),
+    ])
+    .await;
+    let gh = client(&base);
+
+    gh.observe(&odd, "release/1.0#a%b", &[]).await.unwrap();
+    gh.find_open_pr(&odd, "task/T-1+x~y_z").await.unwrap();
+
+    assert_eq!(
+        request_lines(&seen.lock().unwrap()),
+        [
+            "GET /repos/Puddle%23HQ/factory%3Fcore/rules/branches/release%2F1.0%23a%25b HTTP/1.1",
+            "POST /graphql HTTP/1.1",
+            "GET /repos/Puddle%23HQ/factory%3Fcore/pulls?state=open&head=Puddle%23HQ:task%2FT-1%2Bx~y_z HTTP/1.1",
+        ]
+    );
+}
+
+/// A URL parser drops a `.` part and takes a `..` part as "one up", escaped
+/// or not, and an empty part is another path.
+#[tokio::test]
+async fn a_name_that_would_change_the_path_is_refused_before_any_call() {
+    let gh = client("http://127.0.0.1:9");
+    let refused =
+        |name: &str| GitHubError::Unsupported(format!("{name:?} cannot be a part of a URL path"));
+
+    for (repo, part) in [("/widgets", ""), ("acme/.", "."), ("../widgets", "..")] {
+        assert_eq!(
+            gh.merge(
+                &PrRef {
+                    repo: repo.into(),
+                    number: 7
+                },
+                "h1"
+            )
+            .await
+            .unwrap_err(),
+            refused(part),
+            "{repo}"
+        );
+    }
+    assert_eq!(
+        gh.observe(&repo(), "..", &[]).await.unwrap_err(),
+        refused("..")
     );
 }
 
