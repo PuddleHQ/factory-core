@@ -31,7 +31,7 @@ cap, the conflict re-land in v1 (decision F), stuck PRs cleared by the factory
 integration branch** (`core repo add … --integration-branch`; no branch name
 is assumed, J93). **Reviewed by the user 2026-12-20** (the code gate for the
 walking skeleton passed; J101 added after the review). **Changed 2026-12-22** by
-the drafts of flows [2](flow-02-decisions.md), [4](flow-04-scheduling.md),
+flows [2](flow-02-decisions.md), [4](flow-04-scheduling.md),
 [8](flow-08-recovery.md) and [11](flow-11-generators-goals.md), and not yet
 reviewed in these places: when a need is met, the row-source ladder, outranking
 computed at sort time, generated work by its priority, waiting filters and gates, the new row sources, what a
