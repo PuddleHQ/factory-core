@@ -1,0 +1,63 @@
+# cargo-mutants settings (scripts/check.sh gate `mutants`; docs/08-quality-gates.md).
+#
+# A surviving mutant is killed with a better test, never by excluding the
+# code. The one allowed exclusion is a mutant no test can tell from the
+# original: it changes only timing, a log line, or a value every caller
+# treats the same. Each goes in `exclude_re` under a comment that argues why,
+# keyed by function and replacement, never by line number
+# (scripts/mutants-exclusions.py), and the list is capped (scripts/check.sh).
+
+test_tool = "nextest"
+# Only the mutated package's tests judge its mutants: each crate's own tests
+# must catch a change to it, and a mutant costs one package's tests, not the
+# workspace's.
+test_workspace = false
+# A loop a mutant makes endless is killed by nextest's `mutants` profile
+# after 60 s, or 5 minutes for the daemon end-to-end test
+# (.config/nextest.toml), inside this run limit, so it counts as caught, not
+# as a timeout.
+additional_cargo_test_args = ["--profile", "mutants"]
+timeout_multiplier = 3.0
+minimum_test_timeout = 420
+
+exclude_globs = [
+    # Test support compiled outside cfg(test): the embedded Postgres harness
+    # and the replay checker other crates' tests call.
+    "crates/fc-testkit/**",
+    # The scripted runtime the daemon's tests run in place of claude.
+    "crates/fc-daemon/src/bin/fc-fake-runtime.rs",
+]
+
+exclude_re = [
+    # Safety, not equivalence: `kv == needle` turned into `!=` makes every
+    # process of the user carry an attempt's marker, and the orphan sweep
+    # SIGKILLs them all, the test runner and cargo-mutants included. The same
+    # regex drops the `*b == 0` mutant on that line, which the tests catch.
+    "replace == with != in marked$",
+    # The orphan kill's grace deadline: `<` and `<=` differ only when the
+    # wall clock reads the deadline to the millisecond.
+    "replace < with <= in kill_orphan$",
+    # A credential grant expiring in exactly ten minutes from
+    # SystemTime::now(), which no test can set.
+    "replace < with <= in Grant::expiring$",
+    # The probe's refresh deadline, read to the millisecond off the clock.
+    "replace < with <= in Probe::refresh$",
+    # `now() < *until` against `now() <= *until` in the rate-limit wait:
+    # they differ only in the one millisecond when the real clock equals the
+    # backoff deadline, and the client reads the system clock, which no test
+    # controls.
+    "replace < with <= in HttpGitHub::call$",
+    # `sample.seq > report.seq` against `>=` in the usage classifier: the two
+    # are the sequence numbers of two different events in a gap-free log, so
+    # they are never equal.
+    "replace > with >= in classify$",
+    # A backoff that ends on exactly the tick's millisecond: the status reads
+    # the writer's wall clock, which no test controls.
+    "replace > with >= in status$",
+    # The poller waking exactly at its deadline: timers fire after it, never
+    # on it, so `<` and `<=` behave the same.
+    "replace < with <= in run$",
+    # Whether the spool fsyncs: a skipped fsync, or one more, is visible only
+    # after a power cut, which no test can make.
+    "replace (durable -> bool with (true|false)|Spool::flush -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)|sync_dir -> io::Result<\\(\\)> with Ok\\(\\(\\)\\))$",
+]

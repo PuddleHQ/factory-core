@@ -1,0 +1,694 @@
+//! One attempt from `Assign` to its terminal `Result` or `Death` (flow 5
+//! §2.3, §3.8, §4.1, §7.4): worktree, spawn in a new process group, stream
+//! normalisation, kill with grace, bounded result resume, branch attestation.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fc_proto::hostlink::v1::{
+    Accept, Assign, BranchAttestation, Cause, Death, DirectiveDelivered, Exit, Reject,
+    Result as RunResultMsg, ResultResume, RuntimeEvent, Started, Totals, daemon_msg::Body,
+    reject::Reason, runtime_event::Kind,
+};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::{Pid, getpgid};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+use crate::config::Config;
+use crate::cred::Creds;
+use crate::git;
+use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
+use crate::mcp::{self, Desk};
+use crate::runtime::Runtime;
+use crate::sample::Sampler;
+use crate::spool::Outbox;
+use crate::stream::{Out, StreamParser, Verdict, verdict};
+
+/// `RESULT_RESUME_MAX_TOKENS` when `Assign.limits` leaves it 0 (J58).
+const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
+
+/// The environment a runtime inherits from the daemon; everything else,
+/// tokens included, is dropped (F5-J11).
+const ENV_ALLOW: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "SHELL",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+];
+
+/// The variable that marks every process of an attempt, so a restarted
+/// daemon finds a runtime it spawned but never recorded.
+const MARKER_VAR: &str = "FC_ATTEMPT";
+
+pub enum Control {
+    Kill { cause: Cause, grace: Duration },
+    Directive(String),
+}
+
+/// What the attempt tasks share with the link.
+pub struct Ctx {
+    pub cfg: Config,
+    /// This binary, for the credential helper command.
+    pub exe: PathBuf,
+    pub outbox: Outbox,
+    pub ledger: Ledger,
+    pub creds: Arc<Creds>,
+    pub briefs: Arc<Desk>,
+    pub runtimes: BTreeMap<String, Arc<dyn Runtime>>,
+    pub live: Mutex<HashMap<AttemptKey, mpsc::UnboundedSender<Control>>>,
+    /// Held while an attempt ends: from its terminal message entering the
+    /// spool until its record says `Ended`.
+    pub ending: Mutex<()>,
+}
+
+impl Ctx {
+    pub fn send(&self, body: Body) {
+        if let Err(e) = self.outbox.send(body) {
+            crate::log(&format!("spool write failed: {e}"));
+        }
+    }
+
+    fn put(&self, rec: &AttemptRecord) {
+        if let Err(e) = self.ledger.put(rec) {
+            crate::log(&format!(
+                "attempt record write failed for {:?}: {e}",
+                rec.key
+            ));
+        }
+    }
+
+    /// Ends an attempt: spools its terminal message, then records it as
+    /// `Ended`. The spool comes first, so a `Register` in between names the
+    /// attempt running, finished or both (J106).
+    ///
+    /// A terminal message that is not in the spool never reaches the core.
+    /// The record then stays live: the next `Register` names the attempt
+    /// running, and the core ends it (§3.5).
+    fn end(&self, rec: &mut AttemptRecord, terminal: Body) {
+        let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = self.outbox.send(terminal) {
+            crate::log(&format!(
+                "the end of {:?} could not be spooled, so it stays live: {e}",
+                rec.key
+            ));
+            return;
+        }
+        rec.phase = Phase::Ended {
+            placed: rec.phase.placed().cloned(),
+        };
+        self.put(rec);
+    }
+
+    /// The records of one task. None of them is between its terminal
+    /// message and its `Ended` record: the core may ask for a cleanup as
+    /// soon as it has the message, and the attempt must not read as running
+    /// then.
+    pub fn task_records(&self, task_id: &str) -> std::io::Result<Vec<AttemptRecord>> {
+        let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut records = self.ledger.all()?;
+        records.retain(|r| r.task_id == task_id);
+        Ok(records)
+    }
+
+    fn run_dir(&self, key: &AttemptKey) -> PathBuf {
+        self.cfg
+            .state_dir
+            .join("runs")
+            .join(format!("{}.a{}", key.job_id, key.attempt))
+    }
+}
+
+/// The attempt's `--mcp-config`: the daemon-local server of §3.11, run as
+/// `factory-daemon mcp` for this attempt.
+pub fn mcp_config(ctx: &Ctx, key: &AttemptKey) -> serde_json::Value {
+    serde_json::json!({"mcpServers": {mcp::SERVER: {
+        "type": "stdio",
+        "command": ctx.exe,
+        "args": [
+            "mcp",
+            "--socket", ctx.cfg.mcp_socket(),
+            "--job", key.job_id,
+            "--attempt", key.attempt.to_string(),
+        ],
+    }}})
+}
+
+/// The value of the attempt's `FC_ATTEMPT`: its work root and its key. The
+/// work root names the daemon, so a daemon's sweep never reaches the
+/// processes of another daemon's attempt with the same key.
+#[must_use]
+pub fn marker(ctx: &Ctx, key: &AttemptKey) -> String {
+    format!(
+        "{}:{}/a{}",
+        ctx.cfg.work_root.display(),
+        key.job_id,
+        key.attempt
+    )
+}
+
+/// Drives an attempt whose `Assigned` record is already durable.
+pub async fn run(ctx: Arc<Ctx>, assign: Assign, mut ctl: mpsc::UnboundedReceiver<Control>) {
+    let wt = assign.worktree.clone().unwrap_or_default();
+    let key = AttemptKey {
+        job_id: assign.job_id.clone(),
+        attempt: assign.attempt,
+    };
+    let mut rec = AttemptRecord {
+        key: key.clone(),
+        task_id: wt.task_id.clone(),
+        repo: wt.repo.clone(),
+        phase: Phase::Assigned,
+    };
+    let end = drive(&ctx, &assign, &mut rec, &mut ctl).await;
+    match end {
+        End::Rejected(reason, detail) => {
+            rec.phase = Phase::Rejected {
+                reason: reason as i32,
+                detail: detail.clone(),
+            };
+            ctx.put(&rec);
+            ctx.send(Body::Reject(Reject {
+                job_id: key.job_id.clone(),
+                attempt: key.attempt,
+                reason: reason as i32,
+                detail,
+            }));
+        }
+        End::Terminal(body) => ctx.end(&mut rec, *body),
+    }
+    ctx.creds.forget(&key);
+    ctx.live
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&key);
+}
+
+enum End {
+    Rejected(Reason, String),
+    Terminal(Box<Body>),
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one attempt's whole protocol in order: place, accept, run, resume, verdict"
+)]
+async fn drive(
+    ctx: &Ctx,
+    assign: &Assign,
+    rec: &mut AttemptRecord,
+    ctl: &mut mpsc::UnboundedReceiver<Control>,
+) -> End {
+    let key = rec.key.clone();
+    let Some(rt) = ctx
+        .runtimes
+        .get(&assign.runtime)
+        .filter(|r| r.info().available)
+        .cloned()
+    else {
+        return End::Rejected(
+            Reason::RuntimeUnavailable,
+            format!("runtime `{}` is not available", assign.runtime),
+        );
+    };
+    let helper = git::helper_command(&ctx.exe, &ctx.cfg.cred_socket(), &key);
+    let wt = assign.worktree.clone().unwrap_or_default();
+    let placed = match git::prepare(&ctx.cfg, &helper, &key, &wt).await {
+        Ok(p) => p,
+        Err(e) => return End::Rejected(Reason::WorktreeFailed, format!("{e:#}")),
+    };
+    rec.phase = Phase::Accepted {
+        placed: placed.clone(),
+    };
+    ctx.put(rec);
+    ctx.send(Body::Accept(Accept {
+        job_id: key.job_id.clone(),
+        attempt: key.attempt,
+    }));
+
+    let death =
+        |cause: Cause, exit: Option<Exit>, p: Option<&StreamParser>, errors: Vec<String>| {
+            Body::Death(Death {
+                job_id: key.job_id.clone(),
+                attempt: key.attempt,
+                cause: cause as i32,
+                exit,
+                limit_reset_at: if cause == Cause::Usage {
+                    p.and_then(|p| p.limit.as_ref()).and_then(|l| l.reset_at)
+                } else {
+                    None
+                },
+                schema_errors_json: if errors.is_empty() {
+                    String::new()
+                } else {
+                    serde_json::to_string(&errors).unwrap_or_default()
+                },
+                ..Death::default()
+            })
+        };
+    if let Ok(Control::Kill { cause, .. }) = ctl.try_recv() {
+        return End::Terminal(Box::new(death(cause, None, None, Vec::new())));
+    }
+
+    let dir = ctx.run_dir(&key);
+    if let Err(e) = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join("mcp.json"), mcp_config(ctx, &key).to_string()))
+    {
+        return End::Terminal(Box::new(death(
+            Cause::Unknown,
+            None,
+            None,
+            vec![format!("attempt dir: {e}")],
+        )));
+    }
+    let mut sampler = Sampler::default();
+    let run = Run {
+        ctx,
+        rt: rt.as_ref(),
+        assign,
+        placed: &placed,
+        dir: &dir,
+        key: &key,
+    };
+
+    let first = match run
+        .once(
+            None,
+            &assign.rendered_prompt,
+            StreamParser::default(),
+            ctl,
+            &mut sampler,
+            Some(rec),
+        )
+        .await
+    {
+        Ok(end) => end,
+        Err(e) => {
+            return End::Terminal(Box::new(death(
+                Cause::Unknown,
+                None,
+                None,
+                vec![format!("spawn: {e}")],
+            )));
+        }
+    };
+    let max_tokens = match assign.limits.unwrap_or_default().result_resume_max_tokens {
+        0 => DEFAULT_RESUME_MAX_TOKENS,
+        n => n,
+    };
+    let mut totals = first.totals();
+    let (mut last, mut resumed) = (first, false);
+    let mut v = verdict(&last.parser, last.ordered, None, max_tokens);
+    if let Verdict::Resume {
+        errors,
+        context_tokens,
+    } = &v
+    {
+        ctx.send(Body::RuntimeEvent(RuntimeEvent {
+            job_id: key.job_id.clone(),
+            attempt: key.attempt,
+            job_seq: last.parser_line(),
+            kind: Some(Kind::ResultResume(ResultResume {
+                errors: errors.clone(),
+                context_tokens: *context_tokens,
+            })),
+        }));
+        let prompt = format!("submit your result: {}", errors.join("; "));
+        let session = last.parser.session_ref.clone().unwrap_or_default();
+        let parser = StreamParser::continuing(&last.parser);
+        match run
+            .once(Some(&session), &prompt, parser, ctl, &mut sampler, None)
+            .await
+        {
+            Ok(second) => {
+                add_totals(&mut totals, &second.totals());
+                v = verdict(&second.parser, second.ordered, Some(errors), max_tokens);
+                last = second;
+                resumed = true;
+            }
+            Err(e) => {
+                v = Verdict::Death {
+                    cause: Cause::InvalidResult,
+                    limit_reset_at: None,
+                    errors: vec![format!("resume spawn: {e}")],
+                }
+            }
+        }
+    }
+    let (cause, errors) = match v {
+        Verdict::Valid { payload } => {
+            let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
+                .await
+                .unwrap_or_else(|e| {
+                    crate::log(&format!("ls-remote for {key:?}: {e:#}"));
+                    String::new()
+                });
+            return End::Terminal(Box::new(Body::Result(RunResultMsg {
+                job_id: key.job_id.clone(),
+                attempt: key.attempt,
+                payload_json: serde_json::to_vec(&payload).unwrap_or_default(),
+                exit: Some(last.exit.clone()),
+                totals: Some(totals),
+                branch: Some(BranchAttestation {
+                    repo: assign
+                        .worktree
+                        .as_ref()
+                        .map(|w| w.repo.clone())
+                        .unwrap_or_default(),
+                    branch: placed.branch.clone(),
+                    remote_head_sha,
+                    read_at: Some(SystemTime::now().into()),
+                }),
+                result_resumed: resumed,
+                raw_tail_ref: String::new(),
+            })));
+        }
+        Verdict::Death { cause, errors, .. } => (cause, errors),
+        // `verdict` never asks to resume the resume run.
+        Verdict::Resume { errors, .. } => (Cause::InvalidResult, errors),
+    };
+    End::Terminal(Box::new(death(
+        cause,
+        Some(last.exit.clone()),
+        Some(&last.parser),
+        errors,
+    )))
+}
+
+struct RunEnd {
+    parser: StreamParser,
+    exit: Exit,
+    ordered: Option<Cause>,
+}
+
+impl RunEnd {
+    fn totals(&self) -> Totals {
+        self.parser
+            .result
+            .as_ref()
+            .map(|r| r.totals)
+            .unwrap_or_default()
+    }
+    fn parser_line(&self) -> u64 {
+        self.parser.next_line()
+    }
+}
+
+fn add_totals(t: &mut Totals, o: &Totals) {
+    t.turns += o.turns;
+    t.input_tokens += o.input_tokens;
+    t.output_tokens += o.output_tokens;
+    t.cache_read_tokens += o.cache_read_tokens;
+    t.cache_write_tokens += o.cache_write_tokens;
+    t.cost_usd_estimate += o.cost_usd_estimate;
+}
+
+struct Run<'a> {
+    ctx: &'a Ctx,
+    rt: &'a dyn Runtime,
+    assign: &'a Assign,
+    placed: &'a Placed,
+    dir: &'a Path,
+    key: &'a AttemptKey,
+}
+
+impl Run<'_> {
+    /// Spawns one process (the run, or its resume), feeds it `prompt`, and
+    /// normalises its stream until it exits. `started` is the record to move
+    /// to `Started` (first run only).
+    async fn once(
+        &self,
+        resume: Option<&str>,
+        prompt: &str,
+        mut parser: StreamParser,
+        ctl: &mut mpsc::UnboundedReceiver<Control>,
+        sampler: &mut Sampler,
+        started: Option<&mut AttemptRecord>,
+    ) -> std::io::Result<RunEnd> {
+        let mut child = self.spawn(resume)?;
+        let pid = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or_default();
+        let group = Pid::from_raw(pid);
+        sampler.begin(std::time::Instant::now());
+        let every = Duration::from_millis(self.ctx.cfg.resource_sample_ms.max(100));
+        let mut sample_tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        if let Some(rec) = started {
+            self.mark_started(rec, pid);
+        }
+        let mut w = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("the runtime's stdin is not piped"))?;
+        // A runtime that cannot read its prompt shows that in its exit.
+        w.write_all(user_line(prompt).as_bytes()).await.ok();
+        let mut stdin = Some(w);
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("the runtime's stdout is not piped"))?;
+        let mut lines = BufReader::new(stdout).lines();
+        let mut ordered: Option<Cause> = None;
+        let mut sigkill_at: Option<tokio::time::Instant> = None;
+        let mut ctl_open = true;
+        let status: ExitStatus = loop {
+            tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(l)) => {
+                        for out in parser.feed(&l, SystemTime::now()) {
+                            self.emit(out);
+                        }
+                        // With stdin open, `claude -p` never exits after its
+                        // result (fixtures fx3, fx3b).
+                        if parser.result.is_some() {
+                            stdin = None;
+                        }
+                    }
+                    _ => break self.wait(&mut child, group, sigkill_at).await?,
+                },
+                c = ctl.recv(), if ctl_open => match c {
+                    Some(Control::Kill { cause, grace }) if ordered.is_none() => {
+                        ordered = Some(cause);
+                        signal_group(group, Signal::SIGTERM);
+                        sigkill_at = Some(tokio::time::Instant::now() + grace);
+                    }
+                    Some(Control::Directive(text)) => {
+                        if let Some(w) = stdin.as_mut()
+                            && w.write_all(user_line(&text).as_bytes()).await.is_ok()
+                        {
+                            self.emit(Out::Event { job_seq: parser.next_line(), kind: Kind::DirectiveDelivered(DirectiveDelivered { channel: "stdin".to_owned() }) });
+                        }
+                    }
+                    Some(Control::Kill { .. }) => {}
+                    None => ctl_open = false,
+                },
+                () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
+                    signal_group(group, Signal::SIGKILL);
+                    sigkill_at = None;
+                }
+                _ = sample_tick.tick() => {
+                    if let Some(mut sample) = sampler.sample(pid, &self.placed.worktree) {
+                        sample.job_id.clone_from(&self.key.job_id);
+                        sample.attempt = self.key.attempt;
+                        self.ctx.send(Body::ResourceSample(sample));
+                    }
+                }
+            }
+        };
+        // Nothing of the attempt outlives its runtime process.
+        signal_group(group, Signal::SIGKILL);
+        let exit = Exit {
+            code: status.code(),
+            signal: std::os::unix::process::ExitStatusExt::signal(&status),
+            runtime_subtype: parser
+                .result
+                .as_ref()
+                .map(|r| r.subtype.clone())
+                .unwrap_or_default(),
+        };
+        Ok(RunEnd {
+            parser,
+            exit,
+            ordered,
+        })
+    }
+
+    async fn wait(
+        &self,
+        child: &mut tokio::process::Child,
+        pgid: Pid,
+        mut sigkill_at: Option<tokio::time::Instant>,
+    ) -> std::io::Result<ExitStatus> {
+        loop {
+            tokio::select! {
+                s = child.wait() => return s,
+                () = sleep_until(sigkill_at), if sigkill_at.is_some() => {
+                    signal_group(pgid, Signal::SIGKILL);
+                    sigkill_at = None;
+                }
+            }
+        }
+    }
+
+    /// Spawns the runtime in the worktree, in its own process group, with
+    /// only the allowed environment and the attempt's marker.
+    fn spawn(&self, resume: Option<&str>) -> std::io::Result<tokio::process::Child> {
+        let stderr = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("stderr.log"))?;
+        let mut cmd = self
+            .rt
+            .command(self.assign, self.dir, &self.placed.worktree, resume);
+        cmd.current_dir(&self.placed.worktree)
+            .process_group(0)
+            .env_clear()
+            .envs(
+                ENV_ALLOW
+                    .iter()
+                    .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
+            )
+            .envs(self.rt.env())
+            .env(MARKER_VAR, marker(self.ctx, self.key))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(stderr);
+        cmd.spawn()
+    }
+
+    /// Moves `rec` to `Started` and reports it.
+    fn mark_started(&self, rec: &mut AttemptRecord, pid: i32) {
+        rec.phase = Phase::Started {
+            placed: self.placed.clone(),
+            pgid: pid,
+            pid,
+            started_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .try_into()
+                .unwrap_or(u64::MAX),
+        };
+        self.ctx.put(rec);
+        self.ctx.send(Body::Started(Started {
+            job_id: self.key.job_id.clone(),
+            attempt: self.key.attempt,
+            pgid: pid,
+            pid,
+            worktree_path: self.placed.worktree.display().to_string(),
+            branch: self.placed.branch.clone(),
+            base_sha: self.placed.base_sha.clone(),
+        }));
+    }
+
+    fn emit(&self, out: Out) {
+        let body = match out {
+            Out::Event { job_seq, kind } => Body::RuntimeEvent(RuntimeEvent {
+                job_id: self.key.job_id.clone(),
+                attempt: self.key.attempt,
+                job_seq,
+                kind: Some(kind),
+            }),
+            Out::Usage(mut s) => {
+                s.job_id.clone_from(&self.key.job_id);
+                s.attempt = self.key.attempt;
+                Body::UsageSample(s)
+            }
+        };
+        self.ctx.send(body);
+    }
+}
+
+/// Signals a process group that may have exited already; a gone group needs
+/// no signal.
+fn signal_group(group: Pid, signal: Signal) {
+    killpg(group, signal).ok();
+}
+
+/// Sleeps until `at`. Only the select branches that `sigkill_at.is_some()`
+/// enables poll it, so `None` is never awaited.
+async fn sleep_until(at: Option<tokio::time::Instant>) {
+    tokio::time::sleep_until(at.unwrap_or_else(tokio::time::Instant::now)).await;
+}
+
+/// One stream-json user message (§4.1, corrected 2026-12-20).
+#[must_use]
+pub fn user_line(content: &str) -> String {
+    let v = serde_json::json!({
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": null,
+    });
+    format!("{v}\n")
+}
+
+/// Kills what is left of an attempt this daemon no longer supervises (a
+/// record from before a restart): its process group with grace, then every
+/// process carrying its marker. Reports the death and ends the record.
+///
+/// The record's pgid is from before the restart, and maybe from before a
+/// reboot. The kernel may have given the number to a process group of the
+/// user's that has nothing to do with the attempt. So the group is signalled
+/// only while one of its members carries the attempt's marker.
+pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace: Duration) {
+    let marker = marker(ctx, &rec.key);
+    if let Phase::Started { pgid, .. } = rec.phase {
+        let pg = Pid::from_raw(pgid);
+        let is_the_attempts = || {
+            marked(&marker)
+                .into_iter()
+                .any(|pid| getpgid(Some(pid)) == Ok(pg))
+        };
+        if is_the_attempts() {
+            signal_group(pg, Signal::SIGTERM);
+            let deadline = tokio::time::Instant::now() + grace;
+            while is_the_attempts() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if is_the_attempts() {
+                signal_group(pg, Signal::SIGKILL);
+            }
+        }
+    }
+    for pid in marked(&marker) {
+        // The process may have exited since /proc was read.
+        nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+    }
+    let death = Body::Death(Death {
+        job_id: rec.key.job_id.clone(),
+        attempt: rec.key.attempt,
+        cause: cause as i32,
+        ..Death::default()
+    });
+    ctx.end(&mut rec, death);
+}
+
+/// Every process whose environment carries `FC_ATTEMPT=<marker>`.
+fn marked(marker: &str) -> Vec<Pid> {
+    let needle = format!("{MARKER_VAR}={marker}");
+    let carries = |pid: &i32| {
+        std::fs::read(format!("/proc/{pid}/environ"))
+            .is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
+    };
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(carries)
+        .map(Pid::from_raw)
+        .collect()
+}

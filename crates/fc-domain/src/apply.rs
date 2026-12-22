@@ -1,0 +1,970 @@
+//! The fold: `State::apply` is total over every event. An event that does not
+//! fit the state (an answer for an attempt that is not current, an unknown
+//! id) changes nothing beyond the sign of life: it is recorded, never applied.
+
+use crate::brief::Brief;
+use crate::event::{Event, EventBody};
+use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
+use crate::knobs;
+use crate::landing;
+use crate::model::{
+    AttemptReason, Cause, HostProperties, HostState, JobOutcome, JobState, KillReason,
+    LandingState, RejectReason, TaskClass, TaskState, WorkerOutcome,
+};
+use crate::payload::{
+    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, ResultApplied,
+    TaskCreated, TaskPrLinked,
+};
+use crate::result::parse_worker_result;
+use crate::state::{
+    Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
+    DeathReport, Host, Job, LandingRecord, LimitHit, LimitSignal, Poll, PrIntent, ProbeHealth,
+    ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings, Reservation, Revoke, Run,
+    Sample, State, Stop, Stray, Task, Token,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+impl State {
+    pub fn apply(&mut self, event: &Event) {
+        self.apply_body(event.seq, &event.body);
+    }
+
+    /// Applies `body` as the next event of the log.
+    pub(crate) fn apply_next(&mut self, body: &EventBody) {
+        self.apply_body(self.last_seq + 1, body);
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fold is one match with an arm per event type"
+    )]
+    fn apply_body(&mut self, seq: u64, body: &EventBody) {
+        self.last_seq = seq;
+        match body {
+            EventBody::CoreBooted(e) => {
+                self.now = self.now.max(e.at);
+                self.boot = Some(Boot {
+                    core_version: e.core_version.clone(),
+                    boot_id: e.boot_id.clone(),
+                    at: self.now,
+                });
+                self.boot_count += 1;
+                self.config = e.config.clone();
+                let pools: Vec<PoolId> = e
+                    .config
+                    .tiers
+                    .values()
+                    .flatten()
+                    .filter_map(|c| c.pool.clone())
+                    .collect();
+                for pool in pools {
+                    self.pools.entry(pool).or_default();
+                }
+            }
+            EventBody::TickClock(e) => {
+                self.tick_no = e.tick_no;
+                self.now = self.now.max(e.now);
+            }
+            EventBody::InputRefused(e) => self.refused_input = Some(e.clone()),
+
+            EventBody::RepoEnrolled(e) => {
+                self.repos.entry(e.repo.clone()).or_insert_with(|| Repo {
+                    repo: e.repo.clone(),
+                    integration_branch: e.integration_branch.clone(),
+                    installation_id: e.installation_id,
+                    spec_paths: e.spec_paths.clone(),
+                    own: e.own,
+                    settings: None,
+                    branch_runs: BTreeMap::default(),
+                    last_poll: None,
+                    rate_limited_until: None,
+                });
+            }
+            EventBody::RepoSettingsApplied(e) => {
+                if let Some(repo) = self.repos.get_mut(&e.repo) {
+                    repo.settings = Some(RepoSettings {
+                        ruleset: e.ruleset.clone(),
+                        required_checks: e.required_checks.clone(),
+                        auto_delete_branches: e.auto_delete_branches,
+                        merge_queue: e.merge_queue,
+                    });
+                }
+            }
+            EventBody::HostEnrolled(e) => {
+                if let Some(pool) = &e.usage_probe_pool {
+                    self.pools.entry(pool.clone()).or_default();
+                }
+                self.hosts.entry(e.host_id.clone()).or_insert_with(|| Host {
+                    host_id: e.host_id.clone(),
+                    name: e.name.clone(),
+                    enrolled_tags: e.tags.clone(),
+                    token_hash: e.token_hash.clone(),
+                    usage_probe_pool: e.usage_probe_pool.clone(),
+                    enrolled: HostProperties {
+                        load_ceiling_pct: e.load_ceiling_pct,
+                        max_jobs: e.max_jobs,
+                    },
+                    state: HostState::Enrolled,
+                    session_epoch: 0,
+                    session_boot: 0,
+                    registration: None,
+                    pending_register: None,
+                    finished: Vec::new(),
+                    spool_acked: BTreeMap::default(),
+                    last_seen: None,
+                    last_cmd_acked: 0,
+                    session_opened_at: None,
+                    load: None,
+                });
+            }
+            EventBody::TaskCreated(e) => self.task_created(e),
+            EventBody::TaskUnstuck(e) => {
+                if self.can_unstick(e.task_id).is_ok()
+                    && let Some(task) = self.tasks.get_mut(&e.task_id)
+                {
+                    task.unstick = Some(e.reason.clone());
+                }
+            }
+            EventBody::TaskUnstickCancelled(e) => {
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.unstick = None;
+                }
+            }
+            EventBody::StopSet(e) => {
+                self.stops.retain(|stop| stop.scope != e.scope);
+                self.stops.push(Stop {
+                    scope: e.scope,
+                    until: e.until,
+                    reason: e.reason.clone(),
+                });
+            }
+            EventBody::StopCleared(e) => self.stops.retain(|stop| stop.scope != e.scope),
+
+            EventBody::HostRegistered(e) => {
+                let now = self.now;
+                if let Some(host) = self.hosts.get_mut(&e.host_id) {
+                    host.registration = Some(Registration {
+                        boot_id: e.boot_id.clone(),
+                        daemon_version: e.daemon_version.clone(),
+                        protocol: e.protocol,
+                        tags: e.tags.clone(),
+                        resources: e.resources,
+                        properties: e.properties,
+                        runtimes: e.runtimes.clone(),
+                    });
+                    host.state = HostState::Online;
+                    host.last_seen = Some(now);
+                    host.last_cmd_acked = e.last_cmd_seq_applied;
+                    host.pending_register = Some(e.running.clone());
+                    host.finished.clone_from(&e.finished);
+                }
+            }
+            EventBody::HostSessionOpened(e) => {
+                let (boot_count, now) = (self.boot_count, self.now);
+                if let Some(host) = self.hosts.get_mut(&e.host_id) {
+                    host.session_epoch = e.session_epoch;
+                    host.session_boot = boot_count;
+                    host.session_opened_at = Some(now);
+                    host.pending_register = None;
+                }
+            }
+            EventBody::HostSpoolAcked(e) => {
+                if let Some(host) = self.hosts.get_mut(&e.host_id) {
+                    let acked = host.spool_acked.entry(e.boot_id.clone()).or_default();
+                    *acked = (*acked).max(e.seq);
+                }
+            }
+            EventBody::HostHeartbeat(e) => {
+                if let Some(host) = self.touch(&e.host_id) {
+                    host.load = Some(e.load);
+                    if let Some(registration) = &mut host.registration {
+                        registration.runtimes.clone_from(&e.runtimes);
+                    }
+                }
+            }
+            EventBody::HostCmdAcked(e) => {
+                if let Some(host) = self.touch(&e.host_id) {
+                    host.last_cmd_acked = host.last_cmd_acked.max(e.cmd_seq);
+                }
+            }
+            EventBody::HostSuspect(e) => self.set_host_state(&e.host_id, HostState::Suspect),
+            EventBody::HostLost(e) => self.set_host_state(&e.host_id, HostState::Lost),
+            EventBody::HostRecovered(e) => self.set_host_state(&e.host_id, HostState::Online),
+
+            EventBody::UsageSampled(e) => {
+                self.touch(&e.host_id);
+                // The daemon's clock is not the core's: a sample is never
+                // newer than the tick it was recorded at.
+                let sampled_at = e.sampled_at.min(self.now);
+                let pool = self.pools.entry(e.pool.clone()).or_default();
+                // A spool replay can deliver an older sample after a newer one.
+                let is_newest = pool
+                    .last_sample
+                    .as_ref()
+                    .is_none_or(|last| last.sampled_at <= sampled_at);
+                if is_newest {
+                    pool.last_sample = Some(Sample {
+                        five_h: e.five_h,
+                        seven_d: e.seven_d,
+                        sampled_at,
+                        source: e.source,
+                        seq,
+                    });
+                }
+            }
+            EventBody::UsageProbeDown(e) => {
+                self.touch(&e.host_id);
+                self.pools.entry(e.pool.clone()).or_default().probe = ProbeHealth::Down {
+                    reason: e.reason,
+                    detail: e.detail.clone(),
+                };
+            }
+            EventBody::UsageProbeRestarted(e) => {
+                self.touch(&e.host_id);
+                self.pools.entry(e.pool.clone()).or_default().probe = ProbeHealth::Restarted {
+                    detail: e.detail.clone(),
+                };
+            }
+            EventBody::UsageLimitHit(e) => {
+                let pool = self.pools.entry(e.pool.clone()).or_default();
+                let reset_at = pool
+                    .limit
+                    .as_ref()
+                    .map_or(e.reset_at, |old| old.reset_at.max(e.reset_at));
+                pool.limit = Some(LimitHit {
+                    reset_at,
+                    source: e.source,
+                });
+                if let Some(limit) = self.attempt_mut(e.at).and_then(|a| a.limit.as_mut()) {
+                    limit.hit_recorded = true;
+                }
+            }
+
+            EventBody::JobCreated(e) => {
+                self.jobs.insert(
+                    e.job_id,
+                    Job {
+                        job_id: e.job_id,
+                        kind: e.kind,
+                        tier: e.tier,
+                        task_id: e.task_id,
+                        limits: e.limits,
+                        schema: e.schema.clone(),
+                        state: JobState::Active,
+                        counted_deaths: 0,
+                        attempts: Vec::new(),
+                    },
+                );
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.current_job = Some(e.job_id);
+                    task.jobs.push(e.job_id);
+                }
+            }
+            EventBody::AttemptCreated(e) => self.attempt_created(e),
+            EventBody::ReservationCharged(e) => {
+                let now = self.now;
+                if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.reservation = Some(Reservation {
+                        host_id: e.host_id.clone(),
+                        class: e.class.clone(),
+                        size: e.size,
+                        charged_at: now,
+                        released: None,
+                    });
+                }
+            }
+            // The outbox entry of §2.2. The state already shows it: the
+            // attempt is `assigned`.
+            EventBody::JobAssignPending(_) => {}
+            EventBody::ReservationReleased(e) => {
+                let now = self.now;
+                let measured = self
+                    .attempt_mut(e.at)
+                    .and_then(|a| a.reservation.as_mut())
+                    .filter(|r| r.released.is_none())
+                    .map(|reservation| {
+                        reservation.released = Some(Release {
+                            at: now,
+                            cause: e.cause,
+                            peaks: e.peaks,
+                        });
+                        reservation.class.clone()
+                    });
+                if let Some(class) = measured
+                    && e.peaks != Size::default()
+                {
+                    self.peak_measured(class, e.peaks);
+                }
+            }
+            EventBody::JobFinished(e) => {
+                if let Some(job) = self.jobs.get_mut(&e.job_id) {
+                    job.state = match e.outcome {
+                        JobOutcome::Succeeded => JobState::Succeeded,
+                        JobOutcome::Failed => JobState::Failed,
+                        JobOutcome::Cancelled => JobState::Cancelled,
+                    };
+                }
+            }
+
+            EventBody::TokenMintOrdered(e) => {
+                if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.mint_pending = true;
+                    attempt.token_requested = false;
+                }
+            }
+            EventBody::TokenMinted(e) => {
+                if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.mint_pending = false;
+                    // One token per fingerprint, since a revoke names the
+                    // fingerprint: the dev credential mode mints the same
+                    // token on every request (J105).
+                    attempt.tokens.retain(|t| t.fingerprint != e.fingerprint);
+                    attempt.tokens.push(Token {
+                        fingerprint: e.fingerprint.clone(),
+                        permissions: e.permissions.clone(),
+                        expires_at: e.expires_at,
+                        revoke: None,
+                    });
+                }
+            }
+            EventBody::TokenRevokeOrdered(e) => {
+                self.set_revoke(e.at, &e.fingerprint, Revoke::Ordered);
+            }
+            EventBody::TokenRevoked(e) => {
+                self.set_revoke(
+                    e.at,
+                    &e.fingerprint,
+                    Revoke::ReadBack { outcome: e.outcome },
+                );
+            }
+            EventBody::TokenRequested(e) => {
+                if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
+                    && attempt.state.is_live()
+                {
+                    attempt.token_requested = true;
+                }
+            }
+
+            EventBody::AttemptAccepted(e) => {
+                let now = self.now;
+                let stray = match self.attempt_of(&e.host_id, e.at) {
+                    Some(attempt) if attempt.state == AttemptState::Assigned => {
+                        attempt.state = AttemptState::Accepted;
+                        attempt.accepted_boot_id = Some(e.boot_id.clone());
+                        attempt.accepted_at = Some(now);
+                        false
+                    }
+                    // A duplicate from the host that holds the attempt (§2.3).
+                    Some(attempt) => !attempt.state.is_live(),
+                    None => true,
+                };
+                self.note_stray(stray, e.at, &e.host_id);
+            }
+            EventBody::AttemptRejected(e) => self.attempt_rejected(e),
+            EventBody::AttemptStarted(e) => self.attempt_started(e),
+            EventBody::RuntimeSessionInit(e) => {
+                if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    attempt.session_ref = Some(e.session_ref.clone());
+                }
+            }
+            EventBody::RuntimeTurn(e) => {
+                if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    attempt.turns = attempt.turns.saturating_add(1);
+                    attempt.context_tokens = e.context_tokens;
+                    attempt.total_tokens = [
+                        e.input_tokens,
+                        e.output_tokens,
+                        e.cache_read_tokens,
+                        e.cache_write_tokens,
+                    ]
+                    .into_iter()
+                    .fold(attempt.total_tokens, u64::saturating_add);
+                }
+            }
+            EventBody::RuntimeToolUse(e) => {
+                if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    attempt.open_tool_calls.insert(e.tool_use_id.clone());
+                }
+            }
+            EventBody::RuntimeToolResult(e) => {
+                if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    attempt.open_tool_calls.remove(&e.tool_use_id);
+                }
+            }
+            EventBody::RuntimeApiError(e) => {
+                self.activity(&e.host_id, e.at);
+            }
+            EventBody::RuntimeLimitError(e) => {
+                if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    attempt.limit.get_or_insert(LimitSignal {
+                        reset_at: e.reset_at,
+                        hit_recorded: false,
+                    });
+                }
+            }
+            EventBody::DirectiveDelivered(e) => {
+                self.activity(&e.host_id, e.at);
+            }
+            EventBody::AttemptResultResumed(e) => {
+                if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    attempt.context_tokens = e.context_tokens;
+                }
+            }
+            EventBody::ResourceSampled(e) => {
+                if let Some(attempt) = self.attempt_of(&e.host_id, e.at) {
+                    attempt.peaks = attempt.peaks.max(e.usage);
+                }
+            }
+            EventBody::AttachmentStored(e) => {
+                self.touch(&e.host_id);
+            }
+            EventBody::BriefUpdated(e) => self.brief_updated(e),
+            EventBody::BriefUpdateRefused(e) => {
+                self.brief_refusals
+                    .retain(|r| !(r.at == e.at && r.request_id == e.request_id));
+            }
+            EventBody::ResultReceived(e) => {
+                if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
+                    && attempt.state.is_live()
+                    && attempt.result.is_none()
+                {
+                    attempt.result = Some(ReceivedResult {
+                        parsed: parse_worker_result(&e.payload),
+                        attestation: e.branch_attestation.clone(),
+                        totals: e.totals,
+                    });
+                }
+            }
+            EventBody::ResultApplied(e) => self.result_applied(e),
+            EventBody::ResultRefused(e) => {
+                let failure = crate::brief::LastFailure {
+                    kind: "invalid-result".into(),
+                    schema_errors: vec![e.reason.clone()],
+                };
+                if let Some(task) = self.task_of_mut(e.at.job_id) {
+                    task.brief.last_failure = Some(failure);
+                }
+            }
+            EventBody::DeathReported(e) => {
+                let now = self.now;
+                if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
+                    && attempt.state.is_live()
+                    && attempt.death_report.is_none()
+                {
+                    attempt.death_report = Some(DeathReport {
+                        cause: e.cause,
+                        limit_reset_at: e.limit_reset_at,
+                        schema_errors: e.schema_errors.clone(),
+                        at: now,
+                        seq,
+                    });
+                }
+            }
+            EventBody::AttemptKillOrdered(e) => {
+                if e.reason == KillReason::Superseded {
+                    self.strays
+                        .retain(|s| !(s.at == e.at && s.host_id == e.host_id));
+                } else if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.kill_ordered = Some(e.reason);
+                }
+            }
+            EventBody::DeathClassified(e) => self.death_classified(e),
+
+            EventBody::TaskStateChanged(e) => {
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.state = e.to.clone();
+                }
+            }
+            EventBody::TaskPrLinked(e) => self.pr_linked(e),
+            EventBody::TaskPrUnlinked(e) => {
+                let pr = PrRef {
+                    repo: e.repo.clone(),
+                    number: e.number,
+                };
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.prs.retain(|linked| *linked != pr);
+                    if task.brief.state.pr.as_ref() == Some(&pr) {
+                        task.brief.state.pr = None;
+                    }
+                }
+            }
+
+            EventBody::PrOpenRequested(e) => {
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.pr_intent = Some(PrIntent {
+                        at: e.at,
+                        repo: e.repo.clone(),
+                        branch: e.branch.clone(),
+                        head_sha: e.head_sha.clone(),
+                        number: None,
+                    });
+                }
+            }
+            EventBody::PrOpened(e) | EventBody::PrUpdated(e) => {
+                let pr = PrRef {
+                    repo: e.repo.clone(),
+                    number: e.number,
+                };
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    if task.prs.contains(&pr) {
+                        // The PR is linked already: the read-back closes the intent.
+                        task.pr_intent = None;
+                    } else if let Some(intent) = &mut task.pr_intent {
+                        intent.number = Some(e.number);
+                    }
+                }
+            }
+            EventBody::GhPrObserved(e) => {
+                let required = self
+                    .repos
+                    .get(&e.repo)
+                    .and_then(|repo| repo.settings.as_ref())
+                    .map(|settings| settings.required_checks.clone());
+                let pr = e.pr_ref();
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
+                    landing::observe(record, e, required.as_deref());
+                }
+            }
+            EventBody::GhBranchRunObserved(e) => {
+                if let Some(repo) = self.repos.get_mut(&e.repo)
+                    && repo.integration_branch == e.branch
+                {
+                    repo.branch_runs.insert(
+                        e.workflow.clone(),
+                        BranchRun {
+                            head_sha: e.head_sha.clone(),
+                            conclusion: e.conclusion,
+                            run_id: e.run_id,
+                        },
+                    );
+                }
+            }
+            EventBody::GhPoll(e) => {
+                if let Some(repo) = self.repos.get_mut(&e.repo) {
+                    repo.last_poll = Some(Poll {
+                        polled_at: e.polled_at,
+                        rate_remaining: e.rate_remaining,
+                    });
+                }
+            }
+            EventBody::GhRateLimited(e) => {
+                if let Some(repo) = self.repos.get_mut(&e.repo) {
+                    repo.rate_limited_until = Some(e.until);
+                }
+            }
+            EventBody::LanderPrecheckRefused(e) => {
+                if let Some(record) = self.landing_at_head(&e.pr, &e.head_sha) {
+                    record.refusal = Some(Refusal {
+                        rule: e.rule,
+                        binding_fact: e.binding_fact.clone(),
+                    });
+                    record.state = LandingState::Refused;
+                }
+            }
+            EventBody::LanderArmRequested(e) => {
+                if let Some(record) = self.landing_at_head(&e.pr, &e.head_sha) {
+                    record.arm_requested = true;
+                }
+            }
+            EventBody::LanderArmed(e) => {
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
+                    // The arm is a fact about GitHub whatever the record's
+                    // head and state are by now: a later disarm needs it.
+                    record.auto_merge = AutoMerge::Armed {
+                        head: e.head_sha.clone(),
+                    };
+                    if record.is_armed() && record.state == LandingState::Green {
+                        record.state = LandingState::Armed;
+                    }
+                }
+            }
+            EventBody::LanderDisarmRequested(e) => {
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
+                    record.disarm_requested = Some(e.clone());
+                }
+            }
+            EventBody::LanderDisarmed(e) => {
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
+                    // The head is armed afresh, after its own pre-check. A
+                    // head the disarm took out of the queue did not fail there.
+                    record.auto_merge = AutoMerge::Off;
+                    record.disarm_requested = None;
+                    record.arm_requested = false;
+                    record.was_queued = false;
+                    if record.state == LandingState::Armed {
+                        record.state = LandingState::Green;
+                    }
+                }
+            }
+            EventBody::CleanupRequested(e) => {
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.cleanups.push(Cleanup {
+                        host_id: e.host_id.clone(),
+                        paths: e.paths.clone(),
+                        kept: None,
+                    });
+                }
+            }
+            EventBody::CleanupDone(e) => {
+                self.touch(&e.host_id);
+                if let Some(cleanup) = self
+                    .tasks
+                    .get_mut(&e.task_id)
+                    .and_then(|t| t.cleanups.iter_mut().find(|c| c.host_id == e.host_id))
+                {
+                    cleanup.kept = Some(e.kept.clone());
+                }
+            }
+
+            EventBody::AlertRaised(alert) => self.alerts.push(alert.clone()),
+            EventBody::AlertCleared(alert) => self.alerts.retain(|a| a != alert),
+        }
+    }
+
+    /// Any daemon message is a sign of life (F5-J6).
+    fn touch(&mut self, host_id: &HostId) -> Option<&mut Host> {
+        let now = self.now;
+        let host = self.hosts.get_mut(host_id)?;
+        host.last_seen = Some(now);
+        Some(host)
+    }
+
+    fn set_host_state(&mut self, host_id: &HostId, state: HostState) {
+        if let Some(host) = self.hosts.get_mut(host_id) {
+            host.state = state;
+        }
+    }
+
+    fn task_of_mut(&mut self, job_id: JobId) -> Option<&mut Task> {
+        let task_id = self.jobs.get(&job_id)?.task_id;
+        self.tasks.get_mut(&task_id)
+    }
+
+    /// The attempt a daemon message is about, when it is current and placed
+    /// on the sending host. Also records the sign of life.
+    fn attempt_of(&mut self, host_id: &HostId, at: AttemptRef) -> Option<&mut Attempt> {
+        self.touch(host_id);
+        if !self.is_current(at) {
+            return None;
+        }
+        self.attempt_mut(at)
+            .filter(|attempt| attempt.host_id == *host_id)
+    }
+
+    /// §1.3: a class keeps its last `CLASS_PEAKS_KEPT` peaks.
+    fn peak_measured(&mut self, class: TaskClass, peak: Size) {
+        if let Some(entry) = self.class_peaks.iter_mut().find(|c| c.class == class) {
+            entry.peaks.push(peak);
+            if entry.peaks.len() > knobs::CLASS_PEAKS_KEPT {
+                entry.peaks.remove(0);
+            }
+        } else {
+            self.class_peaks.push(ClassPeaks {
+                class,
+                peaks: vec![peak],
+            });
+        }
+    }
+
+    /// A runtime event of a running attempt: the idle clock restarts.
+    fn activity(&mut self, host_id: &HostId, at: AttemptRef) -> Option<&mut Attempt> {
+        let now = self.now;
+        let attempt = self.attempt_of(host_id, at)?;
+        if attempt.state != AttemptState::Running {
+            return None;
+        }
+        attempt.last_activity = Some(now);
+        Some(attempt)
+    }
+
+    fn note_stray(&mut self, stray: bool, at: AttemptRef, host_id: &HostId) {
+        let entry = Stray {
+            at,
+            host_id: host_id.clone(),
+        };
+        if stray && !self.strays.contains(&entry) {
+            self.strays.push(entry);
+        }
+    }
+
+    fn set_revoke(&mut self, at: AttemptRef, fingerprint: &str, revoke: Revoke) {
+        if let Some(token) = self
+            .attempt_mut(at)
+            .and_then(|a| a.tokens.iter_mut().find(|t| t.fingerprint == fingerprint))
+        {
+            token.revoke = Some(revoke);
+        }
+    }
+
+    fn landing_at_head(&mut self, pr: &PrRef, head_sha: &str) -> Option<&mut LandingRecord> {
+        self.landings
+            .iter_mut()
+            .find(|l| l.pr == *pr && l.head_sha == head_sha)
+    }
+
+    fn task_created(&mut self, e: &TaskCreated) {
+        self.next_task_no = self.next_task_no.max(e.task_id.0 + 1);
+        self.tasks.entry(e.task_id).or_insert_with(|| Task {
+            task_id: e.task_id,
+            repo: e.repo.clone(),
+            title: e.title.clone(),
+            text: e.text.clone(),
+            kind: e.kind,
+            goal: e.goal.clone(),
+            priority: e.priority,
+            footprint: e.footprint.clone(),
+            required_tags: e.required_tags.clone(),
+            deps: e.deps.clone(),
+            needs: e.needs.clone(),
+            source: e.source.clone(),
+            state: TaskState::QUEUED,
+            current_job: None,
+            jobs: Vec::new(),
+            prs: Vec::new(),
+            pr_intent: None,
+            unstick: None,
+            backoff_step: 0,
+            infra_streak: 0,
+            brief: Brief::default(),
+            cleanups: Vec::new(),
+        });
+    }
+
+    fn attempt_created(&mut self, e: &AttemptCreated) {
+        let now = self.now;
+        let Some(job) = self.jobs.get_mut(&e.at.job_id) else {
+            return;
+        };
+        let pool = self
+            .config
+            .tiers
+            .get(&job.tier)
+            .into_iter()
+            .flatten()
+            .find(|choice| choice.runtime == e.runtime && choice.model == e.model)
+            .and_then(|choice| choice.pool.clone());
+        if e.reason == AttemptReason::Unstick
+            && let Some(task) = self.tasks.get_mut(&job.task_id)
+        {
+            task.unstick = None;
+        }
+        job.attempts.push(Attempt {
+            no: e.at.attempt,
+            host_id: e.host_id.clone(),
+            runtime: e.runtime.clone(),
+            model: e.model.clone(),
+            pool,
+            reason: e.reason,
+            state: AttemptState::Assigned,
+            created_at: now,
+            reservation: None,
+            accepted_boot_id: None,
+            accepted_at: None,
+            run: None,
+            session_ref: None,
+            last_activity: None,
+            open_tool_calls: BTreeSet::new(),
+            turns: 0,
+            context_tokens: 0,
+            total_tokens: 0,
+            peaks: Size::default(),
+            limit: None,
+            kill_ordered: None,
+            result: None,
+            death_report: None,
+            reported_head_sha: None,
+            tokens: Vec::new(),
+            mint_pending: false,
+            token_requested: false,
+        });
+    }
+
+    fn attempt_rejected(&mut self, e: &AttemptRejected) {
+        let Some(attempt) = self.attempt_of(&e.host_id, e.at) else {
+            return;
+        };
+        // A `Reject` arrives before the runtime starts (J81).
+        if !matches!(
+            attempt.state,
+            AttemptState::Assigned | AttemptState::Accepted
+        ) {
+            return;
+        }
+        attempt.state = AttemptState::Rejected { reason: e.reason };
+        let runtime = attempt.runtime.clone();
+        // Until the next heartbeat reports it available again, so placement
+        // does not pick the same host at once.
+        if e.reason == RejectReason::RuntimeUnavailable
+            && let Some(info) = self
+                .hosts
+                .get_mut(&e.host_id)
+                .and_then(|host| host.registration.as_mut())
+                .and_then(|r| r.runtimes.iter_mut().find(|info| info.runtime == runtime))
+        {
+            info.available = false;
+        }
+    }
+
+    fn attempt_started(&mut self, e: &AttemptStarted) {
+        let now = self.now;
+        let stray = match self.attempt_of(&e.host_id, e.at) {
+            Some(attempt)
+                if matches!(
+                    attempt.state,
+                    AttemptState::Assigned | AttemptState::Accepted
+                ) =>
+            {
+                attempt.state = AttemptState::Running;
+                attempt.last_activity = Some(now);
+                attempt.run = Some(Run {
+                    started_at: now,
+                    pgid: e.pgid,
+                    pid: e.pid,
+                    worktree_path: e.worktree_path.clone(),
+                    branch: e.branch.clone(),
+                    base_sha: e.base_sha.clone(),
+                });
+                false
+            }
+            Some(attempt) => !attempt.state.is_live(),
+            None => true,
+        };
+        self.note_stray(stray, e.at, &e.host_id);
+        if !stray && let Some(task) = self.task_of_mut(e.at.job_id) {
+            task.brief.started_at.get_or_insert(now);
+            task.brief.worktree = Some(e.worktree_path.clone());
+            task.brief.branch = Some(e.branch.clone());
+        }
+    }
+
+    fn brief_updated(&mut self, e: &BriefUpdated) {
+        let live = self
+            .attempt_of(&e.host_id, e.at)
+            .is_some_and(|a| a.state.is_live());
+        let task = self.task_of_mut(e.at.job_id);
+        let outcome = match task {
+            // Refusal 6: only the current attempt writes, and only its own brief.
+            Some(task) if live && task.task_id.to_string() == e.brief_key => {
+                task.brief.update(&e.ops, e.ts_host)
+            }
+            _ => Err(vec![format!(
+                "{} may not write brief {}",
+                e.at, e.brief_key
+            )]),
+        };
+        if let Err(errors) = outcome {
+            self.brief_refusals.push(BriefRefusal {
+                at: e.at,
+                brief_key: e.brief_key.clone(),
+                request_id: e.request_id.clone(),
+                errors,
+            });
+        }
+    }
+
+    fn result_applied(&mut self, e: &ResultApplied) {
+        let Some(attempt) = self.attempt_mut(e.at) else {
+            return;
+        };
+        // A checkpoint is a planned death: its `death.classified` follows.
+        if e.outcome != WorkerOutcome::Checkpoint {
+            attempt.state = AttemptState::Ended;
+        }
+        let Some(received) = &attempt.result else {
+            return;
+        };
+        let head = received
+            .attestation
+            .as_ref()
+            .map(|a| a.remote_head_sha.clone());
+        let last = received
+            .parsed
+            .as_ref()
+            .ok()
+            .map(|result| result.brief_final.clone());
+        if e.outcome == WorkerOutcome::Finish {
+            attempt.reported_head_sha.clone_from(&head);
+        }
+        if let Some(task) = self.task_of_mut(e.at.job_id) {
+            if let Some(last) = last {
+                task.brief.merge_final(&last);
+            }
+            if let Some(head) = head {
+                task.brief.state.head_sha = Some(head);
+            }
+            task.brief.last_failure = None;
+            task.backoff_step = 0;
+            task.infra_streak = 0;
+        }
+    }
+
+    fn death_classified(&mut self, e: &DeathClassified) {
+        let Some(attempt) = self.attempt_mut(e.at) else {
+            return;
+        };
+        attempt.state = AttemptState::Dead {
+            cause: e.cause,
+            counted: e.counted,
+        };
+        let schema_errors = attempt
+            .death_report
+            .as_ref()
+            .map(|r| r.schema_errors.clone());
+        if let Some(job) = self.jobs.get_mut(&e.at.job_id)
+            && e.counted
+        {
+            job.counted_deaths += 1;
+        }
+        let Some(task) = self.task_of_mut(e.at.job_id) else {
+            return;
+        };
+        task.infra_streak = if e.cause.is_infrastructure() {
+            task.infra_streak + 1
+        } else {
+            0
+        };
+        if matches!(e.cause, Cause::Network | Cause::Unknown) {
+            task.backoff_step += 1;
+        }
+        if e.cause == Cause::InvalidResult
+            && let Some(schema_errors) = schema_errors
+        {
+            task.brief.last_failure = Some(crate::brief::LastFailure {
+                kind: "invalid-result".into(),
+                schema_errors,
+            });
+        }
+    }
+
+    fn pr_linked(&mut self, e: &TaskPrLinked) {
+        let pr = PrRef {
+            repo: e.repo.clone(),
+            number: e.number,
+        };
+        let Some(task) = self.tasks.get_mut(&e.task_id) else {
+            return;
+        };
+        if task.prs.contains(&pr) {
+            return;
+        }
+        let head_sha = task
+            .pr_intent
+            .take()
+            .map(|intent| intent.head_sha)
+            .unwrap_or_default();
+        task.prs.push(pr.clone());
+        task.brief.state.pr = Some(pr.clone());
+        self.landings.push(LandingRecord {
+            pr,
+            task_id: e.task_id,
+            head_sha,
+            state: LandingState::Open,
+            observation: None,
+            arm_requested: false,
+            auto_merge: AutoMerge::Off,
+            disarm_requested: None,
+            was_queued: false,
+            refusal: None,
+        });
+    }
+}

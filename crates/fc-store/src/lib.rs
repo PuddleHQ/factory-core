@@ -1,0 +1,464 @@
+//! The event store: one append-only `events` table in Postgres and the folded
+//! state as a projection row, written in the same transaction (D-f1, J85).
+//!
+//! The core is the only writer. [`Store::submit`] is the writer's whole pass:
+//! it records a tick and the input, the decisions `fc_domain::step` makes for
+//! each, and the new projection, and commits them together or not at all.
+
+mod nul;
+mod schema;
+
+use fc_domain::payload::{InputRefused, TickClock, TickTrigger};
+use fc_domain::state::STATE_VERSION;
+use fc_domain::{
+    Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, Unsettled,
+};
+use tokio_postgres::{Client, GenericClient, NoTls, Row, Transaction};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("postgres: {0}")]
+    Postgres(#[from] tokio_postgres::Error),
+    #[error("stored event {seq} does not decode: {source}")]
+    Decode { seq: u64, source: DecodeError },
+    #[error("stored event {seq} has actor {actor:?}, which is not an actor")]
+    Actor { seq: u64, actor: String },
+    #[error("the state does not serialise: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(
+        "the log ends at {log_seq} and the state expects {state_seq}: \
+         the state is not the fold of this log, or another writer appended"
+    )]
+    OutOfStep { log_seq: u64, state_seq: u64 },
+    #[error("{0} is a decision: only an input is submitted, and decisions follow from it")]
+    NotAnInput(&'static str),
+    #[error("a number does not fit between a column and the domain: {0}")]
+    OutOfRange(#[from] std::num::TryFromIntError),
+    /// Only from the pass of an `input.refused`: the state settles on no
+    /// input at all, which is a defect in a rule.
+    #[error("{0}")]
+    Unsettled(#[from] Unsettled),
+    /// The tick in front of an input did not settle: the state does not
+    /// settle at this time, whatever the input. The input is not recorded.
+    #[error("the tick before the input did not settle, so the input is not recorded: {0}")]
+    TickUnsettled(Unsettled),
+}
+
+/// An event to record: everything but its sequence number and time, which
+/// the store assigns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEvent {
+    pub actor: Actor,
+    /// A client key for a command, `(host_id, boot_id, seq)` for a daemon
+    /// message. A second event with the same key is not recorded.
+    pub idem_key: Option<String>,
+    pub body: EventBody,
+}
+
+impl NewEvent {
+    #[must_use]
+    pub fn new(actor: Actor, body: EventBody) -> Self {
+        Self {
+            actor,
+            idem_key: None,
+            body,
+        }
+    }
+
+    #[must_use]
+    pub fn with_key(mut self, key: impl Into<String>) -> Self {
+        self.idem_key = Some(key.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Appended {
+    /// The events recorded, in log order: the input, then its decisions.
+    /// From [`Store::submit`], the tick and its decisions come first.
+    New(Vec<Event>),
+    /// The idempotency key was recorded before: nothing was appended. Holds
+    /// the first result, the input of that key and the decisions it caused.
+    Duplicate(Vec<Event>),
+}
+
+impl Appended {
+    #[must_use]
+    pub fn events(&self) -> &[Event] {
+        match self {
+            Self::New(events) | Self::Duplicate(events) => events,
+        }
+    }
+}
+
+const COLUMNS: &str = "seq, type, version, payload, actor, idempotency_key, \
+                       (extract(epoch from recorded_at) * 1000)::bigint";
+
+fn projection_name() -> String {
+    format!("state@{STATE_VERSION}")
+}
+
+fn decode(row: &Row) -> Result<Event, StoreError> {
+    let seq = u64::try_from(row.get::<_, i64>(0))?;
+    let envelope = Envelope {
+        event_type: row.get(1),
+        version: u32::try_from(row.get::<_, i32>(2))?,
+        payload: nul::unescape_json(row.get(3)),
+    };
+    let actor = nul::unescape(row.get(4)).into_owned();
+    let idem_key: Option<&str> = row.get(5);
+    Ok(Event {
+        seq,
+        recorded_at: Timestamp(row.get(6)),
+        actor: actor
+            .parse()
+            .map_err(|_| StoreError::Actor { seq, actor })?,
+        idem_key: idem_key.map(|key| nul::unescape(key).into_owned()),
+        body: EventBody::from_envelope(envelope)
+            .map_err(|source| StoreError::Decode { seq, source })?,
+    })
+}
+
+/// The event recorded under `key` with the decisions that followed it.
+async fn first_result(
+    db: &impl GenericClient,
+    key: &str,
+) -> Result<Option<Vec<Event>>, StoreError> {
+    let sql = format!(
+        "select {COLUMNS} from events
+         where seq >= (select seq from events where idempotency_key = $1)
+         order by seq limit 1024"
+    );
+    let mut events = Vec::new();
+    for row in db.query(&sql, &[&nul::escape(key)]).await? {
+        let event = decode(&row)?;
+        if !events.is_empty() && event.body.kind() == Kind::Input {
+            break;
+        }
+        events.push(event);
+    }
+    Ok((!events.is_empty()).then_some(events))
+}
+
+/// Appends one input and the decisions made for it, and writes `after`, the
+/// state with all of them folded in, as the projection. Everything happens
+/// in `tx`: the caller commits.
+///
+/// Sequence numbers are `max + 1` under a table lock, so they are gap-free.
+/// An input whose idempotency key is already recorded appends nothing and
+/// returns the first result.
+pub async fn append(
+    tx: &Transaction<'_>,
+    recorded_at: Timestamp,
+    input: &NewEvent,
+    decisions: &[EventBody],
+    after: &State,
+) -> Result<Appended, StoreError> {
+    if input.body.kind() == Kind::Decision {
+        return Err(StoreError::NotAnInput(input.body.type_name()));
+    }
+    tx.batch_execute("lock table events in exclusive mode")
+        .await?;
+    if let Some(key) = &input.idem_key
+        && let Some(first) = first_result(tx, key).await?
+    {
+        return Ok(Appended::Duplicate(first));
+    }
+    let log_seq = tx
+        .query_one("select coalesce(max(seq), 0) from events", &[])
+        .await?;
+    let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
+    let appended = 1 + decisions.len() as u64;
+    if after.last_seq != log_seq + appended {
+        let state_seq = after.last_seq.saturating_sub(appended);
+        return Err(StoreError::OutOfStep { log_seq, state_seq });
+    }
+
+    let insert = tx
+        .prepare(
+            "insert into events (seq, type, version, payload, actor, idempotency_key, recorded_at)
+             values ($1, $2, $3, $4, $5, $6,
+                     timestamptz 'epoch' + $7::bigint * interval '1 millisecond')",
+        )
+        .await?;
+    let mut events = Vec::with_capacity(1 + decisions.len());
+    for (offset, body) in std::iter::once(&input.body).chain(decisions).enumerate() {
+        // The input keeps its author and key; the decisions are the core's.
+        let (actor, idem_key) = match offset {
+            0 => (input.actor.clone(), input.idem_key.clone()),
+            _ => (Actor::Core, None),
+        };
+        let event = Event {
+            seq: log_seq + 1 + offset as u64,
+            recorded_at,
+            actor,
+            idem_key,
+            body: body.clone(),
+        };
+        let envelope = body.to_envelope();
+        tx.execute(
+            &insert,
+            &[
+                &i64::try_from(event.seq)?,
+                &envelope.event_type,
+                &i32::try_from(envelope.version)?,
+                &nul::escape_json(envelope.payload),
+                &nul::escape(&event.actor.to_string()),
+                &event.idem_key.as_deref().map(nul::escape),
+                &recorded_at.0,
+            ],
+        )
+        .await?;
+        events.push(event);
+    }
+
+    tx.execute(
+        "insert into projection (name, seq, data) values ($1, $2, $3)
+         on conflict (name) do update set seq = excluded.seq, data = excluded.data",
+        &[
+            &projection_name(),
+            &i64::try_from(after.last_seq)?,
+            &nul::escape_json(serde_json::to_value(after)?),
+        ],
+    )
+    .await?;
+    Ok(Appended::New(events))
+}
+
+/// Called with a pass's events inside its transaction, before the commit.
+pub type BeforeCommit = Box<dyn Fn(&[Event]) + Send + Sync>;
+
+/// One pass of the rules: `fc_domain::step`.
+pub type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
+
+pub struct Store {
+    client: Client,
+    before_commit: Option<BeforeCommit>,
+    step: Step,
+}
+
+impl Store {
+    /// Wraps a connection the caller made, with whatever TLS it needs.
+    #[must_use]
+    pub fn new(client: Client) -> Self {
+        Self {
+            client,
+            before_commit: None,
+            step: fc_domain::step,
+        }
+    }
+
+    /// Replaces the rules' pass. The tests of a pass that does not settle
+    /// use it: no input of the skeleton makes the real rules do that.
+    #[must_use]
+    pub fn with_step(mut self, step: Step) -> Self {
+        self.step = step;
+        self
+    }
+
+    /// Runs `hook` in every [`Store::submit`] after the events are written
+    /// and before the commit. The fault-injection tests abort the process
+    /// there to prove that a pass commits whole or not at all.
+    pub fn on_before_commit(&mut self, hook: BeforeCommit) {
+        self.before_commit = Some(hook);
+    }
+
+    /// The input recorded under `key` with the decisions that followed it,
+    /// if the key is recorded.
+    pub async fn find_key(&self, key: &str) -> Result<Option<Vec<Event>>, StoreError> {
+        first_result(&self.client, key).await
+    }
+
+    /// The highest `n` among the keys `<prefix><n>`: for a daemon message
+    /// series keyed `<host_id>/<boot_id>/<seq>`, the last recorded seq.
+    pub async fn last_key_number(&self, prefix: &str) -> Result<u64, StoreError> {
+        let row = self
+            .client
+            .query_one(
+                "select coalesce(max(substr(idempotency_key, length($1) + 1)::bigint), 0)
+                 from events
+                 where left(idempotency_key, length($1)) = $1
+                   and substr(idempotency_key, length($1) + 1) ~ '^[0-9]+$'",
+                &[&prefix],
+            )
+            .await?;
+        Ok(u64::try_from(row.get::<_, i64>(0))?)
+    }
+
+    /// Connects without TLS: for a local or embedded server.
+    pub async fn connect(url: &str) -> Result<Self, StoreError> {
+        let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
+        // The connection ends when the client is dropped; an error surfaces
+        // on the client's next query.
+        tokio::spawn(connection);
+        Ok(Self::new(client))
+    }
+
+    /// Brings the schema to this code's version. Safe to run on every boot.
+    pub async fn migrate(&mut self) -> Result<(), StoreError> {
+        schema::migrate(&mut self.client).await
+    }
+
+    /// Every event, in log order.
+    pub async fn load_events(&self) -> Result<Vec<Event>, StoreError> {
+        let sql = format!("select {COLUMNS} from events order by seq");
+        self.client
+            .query(&sql, &[])
+            .await?
+            .iter()
+            .map(decode)
+            .collect()
+    }
+
+    /// The stored projection of this code's state version, with the sequence
+    /// number it stands at. `None` when there is none, or it does not decode.
+    pub async fn load_projection(&self) -> Result<Option<(u64, State)>, StoreError> {
+        let row = self
+            .client
+            .query_opt(
+                "select seq, data from projection where name = $1",
+                &[&projection_name()],
+            )
+            .await?;
+        Ok(row.and_then(|row| {
+            let state = serde_json::from_value(nul::unescape_json(row.get(1))).ok()?;
+            Some((u64::try_from(row.get::<_, i64>(0)).ok()?, state))
+        }))
+    }
+
+    /// The state rebuilt by folding every event.
+    pub async fn rebuild(&self) -> Result<State, StoreError> {
+        Ok(fc_domain::replay::fold(&self.load_events().await?))
+    }
+
+    /// The state to start from: the projection when it stands at the end of
+    /// the log, else a rebuild from the events (J88 step 1).
+    pub async fn load_state(&self) -> Result<State, StoreError> {
+        let log_seq = self
+            .client
+            .query_one("select coalesce(max(seq), 0) from events", &[])
+            .await?;
+        let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
+        match self.load_projection().await? {
+            Some((seq, state)) if seq == log_seq => Ok(state),
+            _ => self.rebuild().await,
+        }
+    }
+
+    /// The writer's pass for one input, in one transaction: a `tick.clock`
+    /// at `now` with its decisions, then the input with its decisions, then
+    /// the projection. `state` moves forward only when the transaction
+    /// commits. `core.booted` carries its own time, so no tick precedes it.
+    ///
+    /// A duplicate idempotency key records nothing, not even the tick, and
+    /// leaves `state` as it was.
+    ///
+    /// J124: when the input's pass does not settle, nothing of it or of its
+    /// tick is recorded. An `input.refused` takes the input's place, with
+    /// its actor and its idempotency key.
+    ///
+    /// J131: when the tick's own pass does not settle, the fault is the
+    /// state's at this time and not the input's. Nothing is recorded, the
+    /// key stays free, and the error is [`StoreError::TickUnsettled`], so
+    /// the same input can be recorded once the rule is fixed.
+    pub async fn submit(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+        input: NewEvent,
+    ) -> Result<Appended, StoreError> {
+        match self.transact(state, now, &input).await {
+            Err(StoreError::Unsettled(unsettled)) => {
+                let refused = EventBody::InputRefused(InputRefused {
+                    input: input.body.type_name().to_owned(),
+                    reason: unsettled.to_string(),
+                });
+                let refusal = NewEvent {
+                    body: refused,
+                    ..input
+                };
+                self.transact(state, now, &refusal).await
+            }
+            done => done,
+        }
+    }
+
+    async fn transact(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+        input: &NewEvent,
+    ) -> Result<Appended, StoreError> {
+        let step = self.step;
+        let tx = self.client.transaction().await?;
+        tx.batch_execute("lock table events in exclusive mode")
+            .await?;
+        if let Some(key) = &input.idem_key
+            && let Some(first) = first_result(&tx, key).await?
+        {
+            return Ok(Appended::Duplicate(first));
+        }
+        let mut next = state.clone();
+        let mut events = Vec::new();
+        // A refusal stands in for a pass that did not settle, which may be
+        // the tick's own, so no tick precedes it.
+        if !matches!(
+            input.body,
+            EventBody::CoreBooted(_) | EventBody::TickClock(_) | EventBody::InputRefused(_)
+        ) {
+            let tick = NewEvent::new(
+                Actor::Core,
+                EventBody::TickClock(TickClock {
+                    tick_no: next.tick_no + 1,
+                    now,
+                    trigger: TickTrigger::Input,
+                }),
+            );
+            match pass(&tx, now, &mut next, &tick, step).await {
+                Err(StoreError::Unsettled(unsettled)) => {
+                    return Err(StoreError::TickUnsettled(unsettled));
+                }
+                ticked => events.extend(ticked?),
+            }
+        }
+        events.extend(pass(&tx, now, &mut next, input, step).await?);
+        if let Some(hook) = &self.before_commit {
+            hook(&events);
+        }
+        tx.commit().await?;
+        *state = next;
+        Ok(Appended::New(events))
+    }
+
+    /// The periodic tick: a `tick.clock` at `now` and what the rules decide
+    /// at that time.
+    pub async fn tick(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+    ) -> Result<Vec<Event>, StoreError> {
+        let tick = EventBody::TickClock(TickClock {
+            tick_no: state.tick_no + 1,
+            now,
+            trigger: TickTrigger::Periodic,
+        });
+        let appended = self
+            .submit(state, now, NewEvent::new(Actor::Core, tick))
+            .await?;
+        Ok(appended.events().to_vec())
+    }
+}
+
+/// One pass inside the writer's transaction: fold, decide, append.
+async fn pass(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    state: &mut State,
+    input: &NewEvent,
+    step: Step,
+) -> Result<Vec<Event>, StoreError> {
+    let decisions = step(state, &input.body)?;
+    match append(tx, now, input, &decisions, state).await? {
+        Appended::New(events) | Appended::Duplicate(events) => Ok(events),
+    }
+}

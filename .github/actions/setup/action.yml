@@ -1,0 +1,50 @@
+name: setup
+description: >-
+  The pinned toolchain (rust-toolchain.toml) and gate tools (mise.toml) that
+  scripts/check.sh checks for, plus the build cache.
+inputs:
+  cache-key:
+    description: The rust-cache key of the calling job
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Rust toolchain
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+        rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt,llvm-tools-preview
+    - name: mise
+      shell: bash
+      env:
+        MISE_VERSION: v2026.11.8
+        MISE_SHA256: 32b6abe844efa43d37d7ac4ed21d2ec41e9479d66feb19b0db8d2c548cd6e36d
+      run: |
+        mkdir -p "$HOME/.local/bin"
+        curl -fsSL --retry 5 --retry-all-errors -o "$HOME/.local/bin/mise" \
+          "https://github.com/jdx/mise/releases/download/$MISE_VERSION/mise-$MISE_VERSION-linux-x64"
+        echo "$MISE_SHA256  $HOME/.local/bin/mise" | sha256sum -c -
+        chmod +x "$HOME/.local/bin/mise"
+        echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+        echo "$HOME/.local/share/mise/shims" >>"$GITHUB_PATH"
+        echo "MISE_TRUSTED_CONFIG_PATHS=$GITHUB_WORKSPACE" >>"$GITHUB_ENV"
+    - name: Gate tools cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/mise/installs
+        key: mise-${{ runner.os }}-${{ hashFiles('mise.toml') }}
+    - name: Gate tools
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        mise install || { sleep 10 && mise install; } || { sleep 30 && mise install; }
+        mise reshim
+        mise ls --current
+    - name: tmux (the daemon's usage probe tests drive it)
+      shell: bash
+      run: command -v tmux || { sudo apt-get update -q && sudo apt-get install -yq tmux; }
+    - name: Build cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.cache-key }}

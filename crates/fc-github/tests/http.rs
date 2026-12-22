@@ -1,0 +1,1305 @@
+//! `HttpGitHub` against a scripted HTTP server on localhost: the rate-limit
+//! backoff, conditional reads and the GraphQL observation.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use fc_domain::model::*;
+use fc_domain::{PrRef, RepoName, Span, Timestamp};
+use fc_github::*;
+use serde_json::json;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// One canned answer: status, extra headers, body.
+type Answer = (u16, Vec<(&'static str, String)>, String);
+
+/// Serves `answers` in order, one per connection, and records each request's
+/// first line and headers.
+async fn serve(answers: Vec<Answer>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let raw = answers
+        .into_iter()
+        .map(|(status, headers, body)| {
+            let mut response = format!(
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n",
+                body.len()
+            );
+            for (name, value) in headers {
+                write!(response, "{name}: {value}\r\n").unwrap();
+            }
+            response.push_str("\r\n");
+            response.push_str(&body);
+            response
+        })
+        .collect();
+    serve_raw(raw).await
+}
+
+/// Writes each of `responses` as it is, one per connection, and records
+/// each request.
+async fn serve_raw(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        for response in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap();
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .map(str::to_owned)
+                        })
+                        .and_then(|l| l.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        log.lock().unwrap().push(text);
+                        break;
+                    }
+                }
+            }
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.shutdown().await.ok();
+        }
+    });
+    (base, seen)
+}
+
+fn client(base: &str) -> HttpGitHub {
+    HttpGitHub::with_base(
+        Credentials::Dev {
+            token: Secret::new("gho_test"),
+        },
+        base,
+    )
+    .unwrap()
+}
+
+fn repo() -> RepoName {
+    "PuddleHQ/factory-core".into()
+}
+
+fn pr_ref(number: u64) -> PrRef {
+    PrRef {
+        repo: repo(),
+        number,
+    }
+}
+
+fn wall_clock() -> Timestamp {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    Timestamp(i64::try_from(since_epoch.as_millis()).unwrap())
+}
+
+/// Calls `branch_head` once and returns the rate limit it fails with, after
+/// checking that it waits `secs` from the moment of the call.
+async fn rate_limit_waiting(gh: &HttpGitHub, secs: i64) -> GitHubError {
+    let before = wall_clock();
+    let error = gh.branch_head(&repo(), "master").await.unwrap_err();
+    let after = wall_clock();
+    let GitHubError::RateLimited { until, .. } = error else {
+        panic!("expected a rate limit, got {error:?}")
+    };
+    assert!(
+        before + Span::secs(secs) <= until && until <= after + Span::secs(secs),
+        "waits {secs} s: {before:?} <= {until:?} - {secs} s <= {after:?}"
+    );
+    error
+}
+
+#[tokio::test]
+async fn a_429_with_retry_after_backs_off_without_calling_again() {
+    let (base, seen) = serve(vec![(429, vec![("retry-after", "30".into())], "{}".into())]).await;
+    let gh = client(&base);
+
+    let first = rate_limit_waiting(&gh, 30).await;
+    let second = gh.branch_head(&repo(), "master").await.unwrap_err();
+
+    let GitHubError::RateLimited {
+        status: 429,
+        retry_after_s: Some(30),
+        until,
+    } = first
+    else {
+        panic!("a 429 is a rate limit, got {first:?}")
+    };
+    assert_eq!(
+        second,
+        GitHubError::RateLimited {
+            status: 429,
+            retry_after_s: None,
+            until
+        }
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "the backoff makes no second call"
+    );
+}
+
+#[tokio::test]
+async fn a_403_with_no_retry_after_or_exhausted_budget_backs_off_120_s() {
+    let (base, _) = serve(vec![(
+        403,
+        vec![
+            ("x-ratelimit-remaining", "12".into()),
+            ("x-ratelimit-reset", "4102444800".into()),
+        ],
+        r#"{"message":"You have exceeded a secondary rate limit"}"#.into(),
+    )])
+    .await;
+
+    let error = rate_limit_waiting(&client(&base), 120).await;
+
+    assert!(
+        matches!(
+            error,
+            GitHubError::RateLimited {
+                status: 403,
+                retry_after_s: None,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_403_with_an_exhausted_budget_is_a_rate_limit_whatever_its_body() {
+    let (base, _) = serve(vec![(
+        403,
+        vec![("x-ratelimit-remaining", "0".into())],
+        r#"{"message":"Forbidden"}"#.into(),
+    )])
+    .await;
+
+    let error = rate_limit_waiting(&client(&base), 120).await;
+
+    assert!(
+        matches!(error, GitHubError::RateLimited { status: 403, .. }),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reset_that_has_passed_waits_one_second() {
+    let (base, _) = serve(vec![(
+        403,
+        vec![
+            ("x-ratelimit-remaining", "0".into()),
+            ("x-ratelimit-reset", "1".into()),
+        ],
+        r#"{"message":"API rate limit exceeded"}"#.into(),
+    )])
+    .await;
+
+    rate_limit_waiting(&client(&base), 1).await;
+}
+
+#[tokio::test]
+async fn a_body_that_mentions_a_rate_limit_is_no_rate_limit_unless_the_status_is_403() {
+    let (base, _) = serve(vec![(
+        404,
+        vec![],
+        r#"{"message":"rate limit docs moved"}"#.into(),
+    )])
+    .await;
+
+    let error = client(&base).merge(&pr_ref(7), "h1").await.unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Api {
+            status: 404,
+            message: r#"{"message":"rate limit docs moved"}"#.into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_403_that_exhausted_the_budget_waits_for_the_reset() {
+    let reset = 4_102_444_800i64; // 2100-01-01
+    let (base, _) = serve(vec![(
+        403,
+        vec![
+            ("x-ratelimit-remaining", "0".into()),
+            ("x-ratelimit-reset", reset.to_string()),
+        ],
+        r#"{"message":"API rate limit exceeded"}"#.into(),
+    )])
+    .await;
+
+    let error = client(&base)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::RateLimited {
+            status: 403,
+            retry_after_s: None,
+            until: Timestamp(reset * 1_000)
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_403_that_is_no_rate_limit_is_an_api_error() {
+    let (base, _) = serve(vec![(
+        403,
+        vec![],
+        r#"{"message":"Resource not accessible"}"#.into(),
+    )])
+    .await;
+
+    let error = client(&base)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Api {
+            status: 403,
+            message: r#"{"message":"Resource not accessible"}"#.into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_repeated_read_is_conditional_and_a_304_answers_from_the_cache() {
+    let branch = json!({"commit": {"sha": "abc"}}).to_string();
+    let (base, seen) = serve(vec![
+        (200, vec![("etag", "\"v1\"".into())], branch),
+        (304, vec![], String::new()),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(
+        gh.branch_head(&repo(), "master").await.unwrap(),
+        Some("abc".into())
+    );
+    assert_eq!(
+        gh.branch_head(&repo(), "master").await.unwrap(),
+        Some("abc".into())
+    );
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[1]
+            .to_ascii_lowercase()
+            .contains("if-none-match: \"v1\""),
+        "{}",
+        seen[1]
+    );
+}
+
+#[tokio::test]
+async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
+    let rules = json!([
+        {"type": "merge_queue", "parameters": {}},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}
+    ]);
+    let pr = |number: u64, head: &str| {
+        json!({
+            "number": number, "headRefName": head, "headRefOid": "h1", "baseRefName": "master",
+            "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
+            "autoMergeRequest": {"enabledAt": "2026-12-20T00:00:00Z"},
+            "mergeQueueEntry": {"state": "QUEUED"}, "mergeCommit": null,
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+                {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "databaseId": 9},
+                {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": null, "databaseId": 10}
+            ]}}}}]}
+        })
+    };
+    let graphql = json!({"data": {"repository": {
+        "open": {"nodes": [pr(7, "task/T-1"), pr(8, "renovate/x")]},
+        "t3": {"number": 3, "headRefName": "task/T-0", "headRefOid": "h0", "baseRefName": "master",
+               "state": "MERGED", "isDraft": false, "mergeable": "UNKNOWN", "autoMergeRequest": null,
+               "mergeQueueEntry": null, "mergeCommit": {"oid": "m0"}, "commits": {"nodes": []}},
+        "ref": {"target": {"oid": "m0", "checkSuites": {"nodes": [
+            {"status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": {"databaseId": 55, "workflow": {"name": "ci"}}},
+            // The merge queue's run on the same commit: a head it merged has two runs of a workflow.
+            {"status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": {"databaseId": 54, "workflow": {"name": "ci"}}},
+            {"status": "QUEUED", "conclusion": null, "workflowRun": {"databaseId": 56, "workflow": {"name": "nightly"}}}
+        ]}}}
+    }}});
+    let (base, _) = serve(vec![
+        (200, vec![], rules.to_string()),
+        (
+            200,
+            vec![("x-ratelimit-remaining", "4321".into())],
+            graphql.to_string(),
+        ),
+    ])
+    .await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[3])
+        .await
+        .unwrap();
+
+    let open = |number: u64| fc_domain::payload::PrObserved {
+        repo: repo(),
+        pr: number,
+        head_sha: "h1".into(),
+        base: "master".into(),
+        state: PrState::Open,
+        draft: false,
+        mergeable: Mergeable::Mergeable,
+        checks: vec![
+            Check {
+                name: "ci".into(),
+                required: true,
+                conclusion: Some(Conclusion::Success),
+                run_id: Some(9),
+            },
+            Check {
+                name: "lint".into(),
+                required: false,
+                conclusion: None,
+                run_id: Some(10),
+            },
+        ],
+        auto_merge: true,
+        queue_entry: Some(QueueEntry {
+            state: "QUEUED".into(),
+        }),
+        merge_commit_sha: None,
+        observed_at: Timestamp(0),
+    };
+    let merged = fc_domain::payload::PrObserved {
+        repo: repo(),
+        pr: 3,
+        head_sha: "h0".into(),
+        base: "master".into(),
+        state: PrState::Merged,
+        draft: false,
+        mergeable: Mergeable::Unknown,
+        checks: vec![],
+        auto_merge: false,
+        queue_entry: None,
+        merge_commit_sha: Some("m0".into()),
+        observed_at: Timestamp(0),
+    };
+    assert_eq!(
+        snapshot,
+        RepoSnapshot {
+            prs: vec![open(7), merged],
+            branch_runs: vec![fc_domain::payload::BranchRunObserved {
+                repo: repo(),
+                branch: "master".into(),
+                head_sha: "m0".into(),
+                workflow: "ci".into(),
+                conclusion: Conclusion::Success,
+                run_id: 55,
+            }],
+            rate_remaining: 4321,
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_dev_mode_mints_the_users_token_and_skips_revocation() {
+    let gh = client("http://127.0.0.1:9");
+    let minted = gh
+        .mint_token(&repo(), &["contents:write".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(minted.permissions, ["dev"]);
+    assert_eq!(minted.expires_at, None);
+    assert_eq!(
+        gh.token(&minted.token.fingerprint()),
+        Some(Secret::new("gho_test"))
+    );
+    assert_eq!(
+        gh.revoke_token(&minted.token.fingerprint()).await.unwrap(),
+        RevokeOutcome::Skipped
+    );
+}
+
+#[tokio::test]
+async fn the_app_mode_is_not_built_and_says_so() {
+    let gh = HttpGitHub::with_base(
+        Credentials::App {
+            app_id: 1,
+            key: Secret::new("pem"),
+        },
+        "http://127.0.0.1:9",
+    )
+    .unwrap();
+
+    let error = gh.mint_token(&repo(), &[]).await.unwrap_err();
+
+    assert!(
+        matches!(error, GitHubError::Unsupported(ref why) if why.contains("not built yet")),
+        "{error:?}"
+    );
+}
+
+fn ok(body: &serde_json::Value) -> Answer {
+    (200, vec![], body.to_string())
+}
+
+/// The body of a recorded request: what follows the blank line.
+fn body(request: &str) -> serde_json::Value {
+    serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+/// The rules the factory converges a ruleset to, for the required checks
+/// `checks`, in the order a new ruleset lists them.
+fn factory_rules(checks: &[&str]) -> serde_json::Value {
+    json!([
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": {
+            "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false, "require_last_push_approval": false,
+            "required_review_thread_resolution": false}},
+        {"type": "merge_queue", "parameters": {
+            "check_response_timeout_minutes": 60, "grouping_strategy": "ALLGREEN",
+            "max_entries_to_build": 5, "max_entries_to_merge": 5, "merge_method": "SQUASH",
+            "min_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0}},
+        {"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": false,
+            "required_status_checks": checks.iter().map(|c| json!({"context": c})).collect::<Vec<_>>()}},
+        {"type": "code_scanning", "parameters": {"code_scanning_tools": [
+            {"tool": "CodeQL", "security_alerts_threshold": "high_or_higher", "alerts_threshold": "errors"}]}},
+    ])
+}
+
+/// The answers after the ruleset write: the repo settings, the branch's
+/// effective rules and the repo read-back.
+fn read_back(checks: &[&str]) -> Vec<Answer> {
+    vec![
+        ok(&json!({})),
+        ok(&json!([
+            {"type": "merge_queue"},
+            {"type": "required_status_checks", "parameters": {
+                "required_status_checks": checks.iter().map(|c| json!({"context": c})).collect::<Vec<_>>()}},
+        ])),
+        ok(&json!({"delete_branch_on_merge": true})),
+    ]
+}
+
+#[tokio::test]
+async fn a_new_ruleset_requires_the_checks_and_blocks_on_high_codeql_alerts() {
+    let mut answers = vec![ok(&json!([])), ok(&json!({"id": 7}))];
+    answers.extend(read_back(&["gates", "review"]));
+    let (base, seen) = serve(answers).await;
+
+    let applied = client(&base)
+        .apply_settings(&repo(), "master", &["gates".into(), "review".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        applied,
+        AppliedSettings {
+            ruleset: "factory".into(),
+            required_checks: vec!["gates".into(), "review".into()],
+            auto_delete_branches: true,
+            merge_queue: true,
+        }
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen[1].starts_with("POST /repos/PuddleHQ/factory-core/rulesets "));
+    assert_eq!(
+        body(&seen[1]),
+        json!({"name": "factory", "target": "branch", "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["refs/heads/master"], "exclude": []}},
+            "rules": factory_rules(&["gates", "review"])})
+    );
+    assert!(seen[2].starts_with("PATCH /repos/PuddleHQ/factory-core "));
+}
+
+#[tokio::test]
+async fn an_existing_ruleset_keeps_its_rules_and_gains_the_missing_ones() {
+    let current = json!([
+        {"type": "deletion"},
+        {"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": true,
+            "required_status_checks": [{"context": "checks"}, {"context": "gates"}]}},
+        {"type": "code_scanning", "parameters": {"code_scanning_tools": [
+            {"tool": "Semgrep", "security_alerts_threshold": "all", "alerts_threshold": "all"}]}},
+    ]);
+    let mut answers = vec![
+        ok(&json!([{"name": "other", "id": 3}, {"name": "factory", "id": 7}])),
+        ok(&json!({"id": 7, "rules": current})),
+        ok(&json!({})),
+    ];
+    answers.extend(read_back(&["checks", "gates", "review"]));
+    let (base, seen) = serve(answers).await;
+
+    let applied = client(&base)
+        .apply_settings(&repo(), "master", &["gates".into(), "review".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(applied.required_checks, ["checks", "gates", "review"]);
+    let seen = seen.lock().unwrap();
+    assert!(seen[1].starts_with("GET /repos/PuddleHQ/factory-core/rulesets/7 "));
+    assert!(seen[2].starts_with("PUT /repos/PuddleHQ/factory-core/rulesets/7 "));
+    let new = factory_rules(&[]);
+    assert_eq!(
+        body(&seen[2]),
+        json!({"rules": [
+            {"type": "deletion"},
+            {"type": "required_status_checks", "parameters": {
+                "strict_required_status_checks_policy": true,
+                "required_status_checks": [{"context": "checks"}, {"context": "gates"}, {"context": "review"}]}},
+            {"type": "code_scanning", "parameters": {"code_scanning_tools": [
+                {"tool": "Semgrep", "security_alerts_threshold": "all", "alerts_threshold": "all"},
+                {"tool": "CodeQL", "security_alerts_threshold": "high_or_higher", "alerts_threshold": "errors"}]}},
+            new[1], new[2], new[3],
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn a_ruleset_that_already_has_every_rule_is_not_written_again() {
+    let mut answers = vec![
+        ok(&json!([{"name": "factory", "id": 7}])),
+        ok(&json!({"id": 7, "rules": factory_rules(&["gates", "review"])})),
+    ];
+    answers.extend(read_back(&["gates", "review"]));
+    let (base, seen) = serve(answers).await;
+
+    client(&base)
+        .apply_settings(&repo(), "master", &["gates".into(), "review".into()])
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[2].starts_with("PATCH /repos/PuddleHQ/factory-core "),
+        "no PUT: {}",
+        seen[2]
+    );
+    assert_eq!(seen.len(), 5);
+}
+
+/// The request line of each recorded request.
+fn request_lines(seen: &[String]) -> Vec<String> {
+    seen.iter()
+        .map(|r| r.lines().next().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_the_connection_is_a_transport_error() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    let error = client(&base)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Transport(format!(
+            "error sending request for url ({base}/repos/PuddleHQ/factory-core/branches/master)"
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_body_cut_short_is_a_transport_error() {
+    let (base, _) = serve_raw(vec![
+        "HTTP/1.1 200 X\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"commit\"".into(),
+    ])
+    .await;
+
+    let error = client(&base)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Transport(format!(
+            "error decoding response body for url ({base}/repos/PuddleHQ/factory-core/branches/master)"
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_json_is_a_transport_error() {
+    let (base, _) = serve(vec![(200, vec![], "<html>".into())]).await;
+
+    let error = client(&base)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Transport("expected value at line 1 column 1".into())
+    );
+}
+
+#[tokio::test]
+async fn a_304_for_a_url_never_read_is_an_error() {
+    let (base, _) = serve(vec![(304, vec![], String::new())]).await;
+
+    let error = client(&base)
+        .branch_head(&repo(), "master")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no cached body for a 304".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_write_is_never_conditional() {
+    let merged = json!({"sha": "m1"}).to_string();
+    let (base, seen) = serve(vec![
+        (200, vec![("etag", "\"v1\"".into())], merged.clone()),
+        (200, vec![("etag", "\"v1\"".into())], merged),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(gh.merge(&pr_ref(7), "h1").await.unwrap(), "m1");
+    assert_eq!(gh.merge(&pr_ref(7), "h1").await.unwrap(), "m1");
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        !seen[1].to_ascii_lowercase().contains("if-none-match"),
+        "{}",
+        seen[1]
+    );
+}
+
+#[tokio::test]
+async fn every_call_carries_the_token_and_the_api_version() {
+    let (base, seen) = serve(vec![ok(&json!({"commit": {"sha": "abc"}}))]).await;
+
+    client(&base).branch_head(&repo(), "master").await.unwrap();
+
+    let request = seen.lock().unwrap()[0].to_ascii_lowercase();
+    for header in [
+        "authorization: bearer gho_test",
+        "accept: application/vnd.github+json",
+        "x-github-api-version: 2022-11-28",
+        "user-agent: factory-core",
+    ] {
+        assert!(request.contains(header), "{header} in {request}");
+    }
+}
+
+#[tokio::test]
+async fn a_branch_that_is_not_there_has_no_head() {
+    let (base, _) = serve(vec![
+        (404, vec![], r#"{"message":"Branch not found"}"#.into()),
+        ok(&json!({"name": "master"})),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(gh.branch_head(&repo(), "gone").await.unwrap(), None);
+    assert_eq!(gh.branch_head(&repo(), "master").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_open_pr_of_a_head_is_looked_up_by_owner_and_branch() {
+    let (base, seen) = serve(vec![
+        ok(&json!([{"number": 7, "head": {"sha": "h1"}}, {"number": 8, "head": {"sha": "h2"}}])),
+        ok(&json!([])),
+        ok(&json!([{"number": 7}])),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(
+        gh.find_open_pr(&repo(), "task/T-1").await.unwrap(),
+        Some(PrHandle {
+            number: 7,
+            head_sha: "h1".into()
+        })
+    );
+    assert_eq!(gh.find_open_pr(&repo(), "task/T-2").await.unwrap(), None);
+    assert_eq!(gh.find_open_pr(&repo(), "task/T-3").await.unwrap(), None);
+
+    assert_eq!(
+        request_lines(&seen.lock().unwrap())[0],
+        "GET /repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task/T-1 HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn a_repo_name_with_no_owner_is_refused_before_any_call() {
+    let gh = client("http://127.0.0.1:9");
+    let bare: RepoName = "factory-core".into();
+    let unsupported = GitHubError::Unsupported("factory-core is not owner/repo".into());
+
+    assert_eq!(
+        gh.find_open_pr(&bare, "task/T-1").await.unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        gh.observe(&bare, "master", &[]).await.unwrap_err(),
+        unsupported
+    );
+    let pr = PrRef {
+        repo: bare,
+        number: 7,
+    };
+    assert_eq!(gh.dequeue(&pr).await.unwrap_err(), unsupported);
+}
+
+fn new_pr() -> NewPr {
+    NewPr {
+        repo: repo(),
+        head: "task/T-1".into(),
+        base: "master".into(),
+        title: "T-1: add a health endpoint".into(),
+        body: "GET /healthz".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_new_pr_is_posted_and_its_number_and_head_read_back() {
+    let (base, seen) = serve(vec![ok(&json!({"number": 7, "head": {"sha": "h1"}}))]).await;
+
+    let created = client(&base).create_pr(&new_pr()).await.unwrap();
+
+    assert_eq!(
+        created,
+        PrHandle {
+            number: 7,
+            head_sha: "h1".into()
+        }
+    );
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[0].starts_with("POST /repos/PuddleHQ/factory-core/pulls "),
+        "{}",
+        seen[0]
+    );
+    assert_eq!(
+        body(&seen[0]),
+        json!({"title": "T-1: add a health endpoint", "head": "task/T-1", "base": "master",
+            "body": "GET /healthz"})
+    );
+}
+
+#[tokio::test]
+async fn a_created_pr_without_a_number_or_head_is_an_error() {
+    let (base, _) = serve(vec![
+        ok(&json!({"head": {"sha": "h1"}})),
+        ok(&json!({"number": 7})),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(
+        gh.create_pr(&new_pr()).await.unwrap_err(),
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no number".into()
+        }
+    );
+    assert_eq!(
+        gh.create_pr(&new_pr()).await.unwrap_err(),
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no head sha".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_update_patches_title_and_body_and_reads_the_head_back() {
+    let (base, seen) = serve(vec![
+        ok(&json!({"number": 7, "head": {"sha": "h2"}})),
+        ok(&json!({"number": 7})),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(
+        gh.update_pr(&repo(), 7, "T-1: v2", "now with tests")
+            .await
+            .unwrap(),
+        PrHandle {
+            number: 7,
+            head_sha: "h2".into()
+        }
+    );
+    assert_eq!(
+        gh.update_pr(&repo(), 7, "T-1: v2", "now with tests")
+            .await
+            .unwrap_err(),
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no head sha".into()
+        }
+    );
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[0].starts_with("PATCH /repos/PuddleHQ/factory-core/pulls/7 "),
+        "{}",
+        seen[0]
+    );
+    assert_eq!(
+        body(&seen[0]),
+        json!({"title": "T-1: v2", "body": "now with tests"})
+    );
+}
+
+#[tokio::test]
+async fn a_direct_merge_is_pinned_to_the_sha_and_returns_the_merge_commit() {
+    let (base, seen) = serve(vec![
+        ok(&json!({"sha": "m1", "merged": true})),
+        (200, vec![], String::new()),
+        (
+            409,
+            vec![],
+            r#"{"message":"Head branch was modified"}"#.into(),
+        ),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(gh.merge(&pr_ref(7), "h1").await.unwrap(), "m1");
+    assert_eq!(
+        gh.merge(&pr_ref(7), "h1").await.unwrap_err(),
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no merge sha".into()
+        }
+    );
+    assert_eq!(
+        gh.merge(&pr_ref(7), "h1").await.unwrap_err(),
+        GitHubError::Api {
+            status: 409,
+            message: r#"{"message":"Head branch was modified"}"#.into()
+        }
+    );
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[0].starts_with("PUT /repos/PuddleHQ/factory-core/pulls/7/merge "),
+        "{}",
+        seen[0]
+    );
+    assert_eq!(body(&seen[0]), json!({"sha": "h1"}));
+}
+
+fn node_id(id: &str) -> Answer {
+    ok(&json!({"data": {"repository": {"pullRequest": {"id": id}}}}))
+}
+
+#[tokio::test]
+async fn arming_disarming_and_dequeueing_name_the_pr_by_its_node_id() {
+    let (base, seen) = serve(vec![
+        node_id("PR_7"),
+        ok(&json!({"data": {"enablePullRequestAutoMerge": {"clientMutationId": null}}, "errors": null})),
+        node_id("PR_7"),
+        ok(&json!({"data": {"disablePullRequestAutoMerge": {"clientMutationId": null}}})),
+        node_id("PR_7"),
+        ok(&json!({"data": {"dequeuePullRequest": {"clientMutationId": null}}})),
+    ])
+    .await;
+    let gh = client(&base);
+
+    gh.enable_auto_merge(&pr_ref(7), "h1").await.unwrap();
+    gh.disable_auto_merge(&pr_ref(7)).await.unwrap();
+    gh.dequeue(&pr_ref(7)).await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(request_lines(&seen), vec!["POST /graphql HTTP/1.1"; 6]);
+    let lookup = body(&seen[0]);
+    assert_eq!(
+        lookup["variables"],
+        json!({"owner": "PuddleHQ", "name": "factory-core", "number": 7})
+    );
+    let mutations: Vec<_> = [1, 3, 5].iter().map(|&i| body(&seen[i])).collect();
+    assert_eq!(
+        mutations
+            .iter()
+            .map(|m| m["variables"].clone())
+            .collect::<Vec<_>>(),
+        [
+            json!({"id": "PR_7", "head": "h1"}),
+            json!({"id": "PR_7"}),
+            json!({"id": "PR_7"})
+        ]
+    );
+    for (mutation, name) in mutations.iter().zip([
+        "enablePullRequestAutoMerge",
+        "disablePullRequestAutoMerge",
+        "dequeuePullRequest",
+    ]) {
+        let query = mutation["query"].as_str().unwrap();
+        assert!(
+            query.starts_with("mutation(") && query.contains(name),
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn graphql_errors_fail_the_call() {
+    let errors = json!([{"type": "UNPROCESSABLE", "message": "Pull request is in clean status"}]);
+    let (base, _) = serve(vec![
+        node_id("PR_7"),
+        ok(&json!({"data": null, "errors": errors})),
+        node_id("PR_7"),
+        ok(&json!({"data": null, "errors": errors})),
+        node_id("PR_7"),
+        ok(&json!({"data": null, "errors": errors})),
+    ])
+    .await;
+    let gh = client(&base);
+    let refused = GitHubError::Api {
+        status: 200,
+        message: errors.to_string(),
+    };
+
+    assert_eq!(
+        gh.enable_auto_merge(&pr_ref(7), "h1").await.unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        gh.disable_auto_merge(&pr_ref(7)).await.unwrap_err(),
+        refused
+    );
+    assert_eq!(gh.dequeue(&pr_ref(7)).await.unwrap_err(), refused);
+}
+
+#[tokio::test]
+async fn a_graphql_answer_without_data_or_a_pr_id_is_an_error() {
+    let (base, _) = serve(vec![
+        (200, vec![], String::new()),
+        ok(&json!({"data": {"repository": {"pullRequest": null}}})),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(
+        gh.dequeue(&pr_ref(7)).await.unwrap_err(),
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no data".into()
+        }
+    );
+    assert_eq!(
+        gh.dequeue(&pr_ref(7)).await.unwrap_err(),
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no pull request id".into()
+        }
+    );
+}
+
+/// A status rollup with every conclusion a check can report, and the checks
+/// a poll reads from it when the rules require `skipped` and `ext/success`.
+fn every_conclusion() -> (serde_json::Value, Vec<Check>) {
+    let run = |name: &str, conclusion: &str, id: u64| {
+        json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED",
+            "conclusion": conclusion, "databaseId": id})
+    };
+    let status = |context: &str, state: &str| json!({"__typename": "StatusContext", "context": context, "state": state});
+    let check = |name: &str, required: bool, conclusion: Option<Conclusion>, run_id| Check {
+        name: name.into(),
+        required,
+        conclusion,
+        run_id,
+    };
+    let (contexts, checks): (Vec<_>, Vec<_>) = [
+        (
+            run("skipped", "SKIPPED", 1),
+            Some(check("skipped", true, Some(Conclusion::Skipped), Some(1))),
+        ),
+        (
+            run("neutral", "NEUTRAL", 2),
+            Some(check("neutral", false, Some(Conclusion::Neutral), Some(2))),
+        ),
+        (
+            run("failure", "FAILURE", 3),
+            Some(check("failure", false, Some(Conclusion::Failure), Some(3))),
+        ),
+        (
+            run("cancelled", "CANCELLED", 4),
+            Some(check(
+                "cancelled",
+                false,
+                Some(Conclusion::Cancelled),
+                Some(4),
+            )),
+        ),
+        (
+            run("timed-out", "TIMED_OUT", 5),
+            Some(check(
+                "timed-out",
+                false,
+                Some(Conclusion::TimedOut),
+                Some(5),
+            )),
+        ),
+        (
+            run("action", "ACTION_REQUIRED", 6),
+            Some(check(
+                "action",
+                false,
+                Some(Conclusion::ActionRequired),
+                Some(6),
+            )),
+        ),
+        (
+            run("stale", "STALE", 7),
+            Some(check("stale", false, Some(Conclusion::Stale), Some(7))),
+        ),
+        (
+            run("startup", "STARTUP_FAILURE", 8),
+            Some(check(
+                "startup",
+                false,
+                Some(Conclusion::StartupFailure),
+                Some(8),
+            )),
+        ),
+        (
+            run("unknown", "SOMETHING_NEW", 9),
+            Some(check("unknown", false, None, Some(9))),
+        ),
+        (
+            status("ext/success", "SUCCESS"),
+            Some(check("ext/success", true, Some(Conclusion::Success), None)),
+        ),
+        (
+            status("ext/error", "ERROR"),
+            Some(check("ext/error", false, Some(Conclusion::Failure), None)),
+        ),
+        (
+            status("ext/pending", "PENDING"),
+            Some(check("ext/pending", false, None, None)),
+        ),
+        (
+            json!({"__typename": "StatusContext", "state": "SUCCESS"}),
+            None,
+        ),
+    ]
+    .into_iter()
+    .unzip();
+    (json!(contexts), checks.into_iter().flatten().collect())
+}
+
+#[tokio::test]
+async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_run() {
+    let rules = json!([
+        {"type": "deletion"},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": "skipped"}]}},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": "skipped"}, {"context": "ext/success"}]}},
+    ]);
+    let (contexts, checks) = every_conclusion();
+    let conflicting = json!({
+        "number": 7, "headRefName": "task/T-1", "headRefOid": "h7", "baseRefName": "master",
+        "state": "OPEN", "isDraft": true, "mergeable": "CONFLICTING", "autoMergeRequest": null,
+        "mergeQueueEntry": null, "mergeCommit": null,
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]}
+    });
+    let graphql = json!({"data": {"repository": {
+        "open": {"nodes": [conflicting, {"number": 9, "headRefName": "task/T-9"}]},
+        "t7": conflicting,
+        "t4": {"number": 4, "headRefName": "task/T-4", "headRefOid": "h4", "baseRefName": "master",
+               "state": "CLOSED", "commits": {"nodes": []}},
+        "ref": {"target": {"oid": "m1", "checkSuites": {"nodes": [
+            {"status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": {"databaseId": 54, "workflow": {"name": "ci"}}},
+            {"status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": {"databaseId": 55, "workflow": {"name": "ci"}}},
+            {"status": "COMPLETED", "conclusion": "SOMETHING_NEW", "workflowRun": {"databaseId": 56, "workflow": {"name": "lint"}}},
+            {"status": "COMPLETED", "conclusion": "SUCCESS"}
+        ]}}}
+    }}});
+    let (base, seen) = serve(vec![ok(&rules), ok(&graphql)]).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7, 4])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        snapshot,
+        RepoSnapshot {
+            prs: vec![
+                fc_domain::payload::PrObserved {
+                    repo: repo(),
+                    pr: 7,
+                    head_sha: "h7".into(),
+                    base: "master".into(),
+                    state: PrState::Open,
+                    draft: true,
+                    mergeable: Mergeable::Conflicting,
+                    checks,
+                    auto_merge: false,
+                    queue_entry: None,
+                    merge_commit_sha: None,
+                    observed_at: Timestamp(0),
+                },
+                fc_domain::payload::PrObserved {
+                    repo: repo(),
+                    pr: 4,
+                    head_sha: "h4".into(),
+                    base: "master".into(),
+                    state: PrState::Closed,
+                    draft: false,
+                    mergeable: Mergeable::Unknown,
+                    checks: vec![],
+                    auto_merge: false,
+                    queue_entry: None,
+                    merge_commit_sha: None,
+                    observed_at: Timestamp(0),
+                },
+            ],
+            branch_runs: vec![fc_domain::payload::BranchRunObserved {
+                repo: repo(),
+                branch: "master".into(),
+                head_sha: "m1".into(),
+                workflow: "ci".into(),
+                conclusion: Conclusion::Success,
+                run_id: 55,
+            }],
+            rate_remaining: u32::MAX,
+        }
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        request_lines(&seen),
+        [
+            "GET /repos/PuddleHQ/factory-core/rules/branches/master HTTP/1.1",
+            "POST /graphql HTTP/1.1"
+        ]
+    );
+    assert_eq!(
+        body(&seen[1])["variables"],
+        json!({"owner": "PuddleHQ", "name": "factory-core", "branch": "refs/heads/master"})
+    );
+}
+
+#[tokio::test]
+async fn a_poll_of_a_repo_with_no_branch_or_no_answer() {
+    let (base, _) = serve(vec![
+        ok(&json!([])),
+        ok(&json!({"data": {"repository": {"open": {"nodes": []}, "ref": null}}})),
+        ok(&json!([])),
+        ok(&json!({"data": {}})),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(
+        gh.observe(&repo(), "master", &[3]).await.unwrap(),
+        RepoSnapshot {
+            prs: vec![],
+            branch_runs: vec![],
+            rate_remaining: u32::MAX,
+        }
+    );
+    assert_eq!(
+        gh.observe(&repo(), "master", &[]).await.unwrap_err(),
+        GitHubError::Api {
+            status: 200,
+            message: "the answer has no repository".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_status_checks_rule_with_no_list_is_kept_as_it_is() {
+    let mut rules = factory_rules(&[]);
+    rules[4] = json!({"type": "required_status_checks", "parameters": {}});
+    let (base, seen) = serve(vec![
+        ok(&json!([{"name": "factory", "id": 7}])),
+        ok(&json!({"id": 7, "rules": rules})),
+        ok(&json!({})),
+        ok(&json!([])),
+        ok(&json!({})),
+    ])
+    .await;
+
+    let applied = client(&base)
+        .apply_settings(&repo(), "master", &["gates".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        applied,
+        AppliedSettings {
+            ruleset: "factory".into(),
+            required_checks: vec![],
+            auto_delete_branches: false,
+            merge_queue: false,
+        }
+    );
+    assert_eq!(
+        request_lines(&seen.lock().unwrap()),
+        [
+            "GET /repos/PuddleHQ/factory-core/rulesets HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/rulesets/7 HTTP/1.1",
+            "PATCH /repos/PuddleHQ/factory-core HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/rules/branches/master HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core HTTP/1.1",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_dev_mode_knows_only_its_own_token() {
+    let gh = client("http://127.0.0.1:9");
+
+    assert_eq!(gh.token("sha256:0000000000000000"), None);
+}
+
+#[tokio::test]
+async fn the_app_mode_makes_no_call_and_knows_no_token() {
+    let key = Secret::new("pem");
+    let gh = HttpGitHub::new(Credentials::App {
+        app_id: 1,
+        key: key.clone(),
+    })
+    .unwrap();
+    let unsupported = GitHubError::Unsupported(
+        "the GitHub App credential mode is not built yet; run with credentials mode dev".into(),
+    );
+
+    assert_eq!(
+        gh.branch_head(&repo(), "master").await.unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        gh.revoke_token(&key.fingerprint()).await.unwrap_err(),
+        unsupported
+    );
+    assert_eq!(gh.token(&key.fingerprint()), None);
+}

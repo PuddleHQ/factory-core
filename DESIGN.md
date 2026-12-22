@@ -7,10 +7,11 @@ held the whole design; it is now split into per-topic docs under `docs/`
 (Arc42-inspired, lean; decided 2026-12-13, see `STATUS.md`). This file is the
 index.
 
-**Status: design phase. No implementation yet.** The glossary was revised
-2026-12-19; flows 1, 5 and 6 (minimal) are drafted and cross-checked
-(2026-12-20), not final: they await the user's review, which gates the
-walking skeleton's code; D-f1, D-f2 and D-rt (for v1) are decided. Build order (confirmed 2026-12-19, round 11): walking skeleton →
+**Status: build step 1 (the walking skeleton) started 2026-12-20.** The
+glossary was revised 2026-12-19; flows 1, 5 and 6 (minimal) are drafted,
+cross-checked and reviewed by the user (2026-12-20), which passed the
+walking skeleton's code gate; the code contract is
+[ARCHITECTURE.md](ARCHITECTURE.md); D-f1, D-f2 and D-rt (for v1) are decided. Build order (confirmed 2026-12-19, round 11): walking skeleton →
 cut-down MWE → self-hosting factory-factory builds the rest → one-time import
 of puddle's open state → single puddle cutover, in Rust (shadow mode was dropped
 in gap closing batch 5, 2026-12-19). Each step's code starts once the flows it
@@ -27,11 +28,13 @@ were closed on 2026-12-19 ([docs/07-open-questions.md](docs/07-open-questions.md
 | [docs/05-glossary.md](docs/05-glossary.md) | Formal vocabulary 1.1–1.19 (1.19 `goal`, round 7; the outranking set in 1.2, rounds 7b–8d; the maintenance lane and no immediate tier, round 9), one definition per term |
 | [docs/06-building-blocks.md](docs/06-building-blocks.md) | Scheduler, job runner, host agent daemon (gRPC protocol), action layer and core CLI, lander (GitHub merge queue) and CI policy, state store, watchdog, web UI, generators and planner, goals and exit checks, spec status (judged / verified built), the factory-factory and release path (the release gate defined once, probation rollback, feedback issues), upstream tracking (its own tab), the driver |
 | [docs/flows/README.md](docs/flows/README.md) | The eleven flows and what each must cover |
-| [docs/flows/flow-01-task-lifecycle.md](docs/flows/flow-01-task-lifecycle.md) | Flow 1, task lifecycle (draft, judgment audit applied; awaits review, not final) |
-| [docs/flows/flow-05-jobs-and-runtimes.md](docs/flows/flow-05-jobs-and-runtimes.md) | Flow 5, jobs and runtimes: dispatch, the daemon protocol, adapters, typed results, briefs, deaths, budgets (draft; awaits review) |
-| [docs/flows/flow-06-landing.md](docs/flows/flow-06-landing.md) | Flow 6, landing in minimal form: PR creation, the merge queue, reading GitHub, done, cleanup (draft; awaits review) |
+| [docs/flows/flow-01-task-lifecycle.md](docs/flows/flow-01-task-lifecycle.md) | Flow 1, task lifecycle (draft, judgment audit applied; reviewed 2026-12-20) |
+| [docs/flows/flow-05-jobs-and-runtimes.md](docs/flows/flow-05-jobs-and-runtimes.md) | Flow 5, jobs and runtimes: dispatch, the daemon protocol, adapters, typed results, briefs, deaths, budgets (draft; reviewed 2026-12-20) |
+| [docs/flows/flow-06-landing.md](docs/flows/flow-06-landing.md) | Flow 6, landing in minimal form: PR creation, the merge queue, reading GitHub, done, cleanup (draft; reviewed 2026-12-20) |
 | [docs/decisions/](docs/decisions/) | ADRs: [D-f1](docs/decisions/D-f1-state-store.md), [D-f2](docs/decisions/D-f2-action-layer.md), [D-rt](docs/decisions/D-rt-agent-runtime.md), [D-seat](docs/decisions/D-seat.md), [D-tier (resolved)](docs/decisions/D-tier-resolved.md) |
 | [docs/07-open-questions.md](docs/07-open-questions.md) | Judgment register, open forks, known gaps, resolved history |
+| [docs/08-quality-gates.md](docs/08-quality-gates.md) | The quality gates that stand in for a human code review: each gate, why (from [the puddle research](docs/research-puddle-quality-gates.md)), where it runs, the required `gates` and `review` checks, the nightly jobs |
+| [docs/skeleton-run-2026-12-20.md](docs/skeleton-run-2026-12-20.md) | The first live run of the walking skeleton: what ran, the measures with their verdicts, the defects found and fixed, open items |
 
 ## How to continue
 

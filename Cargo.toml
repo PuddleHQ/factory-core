@@ -1,0 +1,86 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+fc-domain = { path = "crates/fc-domain" }
+fc-store = { path = "crates/fc-store" }
+fc-proto = { path = "crates/fc-proto" }
+fc-testkit = { path = "crates/fc-testkit" }
+fc-github = { path = "crates/fc-github" }
+fc-cli = { path = "crates/fc-cli" }
+
+postgresql_embedded = { version = "=0.22.0", features = ["bundled"] }
+prost = "=0.14.6"
+prost-types = "=0.14.6"
+protoc-bin-vendored = "=3.3.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.11.3"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json", "http2"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = "=0.14.12"
+clap = { version = "=4.6.9", features = ["derive", "env"] }
+toml = "=0.9.12"
+tempfile = "=3.27.0"
+tokio-stream = "=0.1.19"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "sync"] }
+tokio-postgres = { version = "=0.7.19", features = ["with-serde_json-1"] }
+tonic = "=0.14.11"
+tonic-prost = "=0.14.11"
+tonic-prost-build = "=0.14.11"
+
+# scripts/check.sh `clippy` runs with -D warnings, so every "warn" here fails
+# the gates. Suppress one site with #[expect(lint, reason = "...")] only
+# (docs/08-quality-gates.md, gate `clippy`; scripts/reasons.py bans #[allow]).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+trivial_casts = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Internal crates (publish = false) whose errors are typed enums: an `# Errors`
+# section would repeat the enum's own docs. Panics are denied below instead of
+# documented.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Restriction lints, after puddle's set (research a4) for code that agents
+# write and no human reviews.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+exit = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+let_underscore_must_use = "warn"
+mem_forget = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+wildcard_dependencies = "warn"
+# A wildcard arm in a match over a domain enum hides the variant added next
+# (the T-1498 audit found 130 in puddle's decision code).
+wildcard_enum_match_arm = "warn"
+# Idiom lints from puddle's T-1498 audit.
+redundant_clone = "warn"
+or_fun_call = "warn"
+use_self = "warn"
+needless_raw_strings = "warn"
+str_to_string = "warn"
+string_add = "warn"
+needless_collect = "warn"
+significant_drop_in_scrutinee = "warn"

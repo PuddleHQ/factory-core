@@ -1,0 +1,1229 @@
+//! The core's GitHub side on a scripted GitHub: the effect runner records
+//! each intent's read-back and retries a failure with a doubling wait, and
+//! the poller records what changed at its cadence. Time is tokio's paused
+//! clock once the writer runs, so every wait is measured exactly.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use fc_core::effects;
+use fc_core::poller::{self, Cadence};
+use fc_core::writer::{Writer, now};
+use fc_domain::model::{
+    BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint, HostProperties,
+    JobKind, LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason, Resources,
+    RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier, Totals,
+};
+use fc_domain::payload::{
+    AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
+    GhRateLimited, HostEnrolled, HostRegistered, LanderArm, LanderDisarm, PrObserved, PrReadBack,
+    RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
+};
+use fc_domain::state::Revoke;
+use fc_domain::{
+    Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
+};
+use fc_github::{
+    AppliedSettings, FileFake, GitHub, GitHubError, MintedToken, NewPr, PrHandle, RepoSnapshot,
+    Secret,
+};
+use fc_store::NewEvent;
+use fc_testkit::TestDb;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
+
+const MAIN_HEAD: &str = "1111111111111111111111111111111111111111";
+
+fn repo() -> RepoName {
+    RepoName("acme/widgets".into())
+}
+
+/// The file GitHub, with failures scripted per call and the time of every call.
+struct Scripted {
+    fake: FileFake,
+    _dir: tempfile::TempDir,
+    failures: Mutex<VecDeque<(&'static str, GitHubError)>>,
+    /// Calls whose next answer is lost after GitHub did the write.
+    lost: Mutex<Vec<&'static str>>,
+    calls: Mutex<Vec<(&'static str, Instant)>>,
+    /// Each observation's time and the PRs it was asked to track.
+    observed: Mutex<Vec<(Instant, Vec<u64>)>>,
+}
+
+impl Scripted {
+    fn new() -> Arc<Self> {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FileFake::open(dir.path().join("github.json"));
+        fake.push(&repo(), "main", MAIN_HEAD).unwrap();
+        Arc::new(Self {
+            fake,
+            _dir: dir,
+            failures: Mutex::new(VecDeque::new()),
+            lost: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            observed: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn fail(&self, call: &'static str, error: GitHubError) {
+        self.failures.lock().unwrap().push_back((call, error));
+    }
+
+    fn enter(&self, call: &'static str) -> Result<(), GitHubError> {
+        self.calls.lock().unwrap().push((call, Instant::now()));
+        let mut failures = self.failures.lock().unwrap();
+        match failures.front() {
+            Some((next, _)) if *next == call => Err(failures.pop_front().unwrap().1),
+            _ => Ok(()),
+        }
+    }
+
+    fn lose(&self, call: &'static str) {
+        self.lost.lock().unwrap().push(call);
+    }
+
+    /// The answer of a write GitHub did, unless its answer is to be lost.
+    fn answer<T>(&self, call: &'static str, answer: fc_github::Result<T>) -> fc_github::Result<T> {
+        let mut lost = self.lost.lock().unwrap();
+        match lost.iter().position(|c| *c == call) {
+            Some(at) if answer.is_ok() => {
+                lost.remove(at);
+                Err(GitHubError::Transport("connection reset".into()))
+            }
+            _ => answer,
+        }
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| *c == call)
+            .count()
+    }
+
+    /// The waits between the calls named `call`, in milliseconds.
+    fn gaps(&self, call: &str) -> Vec<u128> {
+        let times: Vec<Instant> = self
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| *c == call)
+            .map(|(_, at)| *at)
+            .collect();
+        times
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_millis())
+            .collect()
+    }
+
+    /// The waits between the calls named `call`, in whole seconds: a timer
+    /// fires at the first millisecond at or after its deadline.
+    fn gap_secs(&self, call: &str) -> Vec<u128> {
+        self.gaps(call)
+            .iter()
+            .map(|ms| (ms + 500) / 1_000)
+            .collect()
+    }
+}
+
+impl GitHub for Scripted {
+    async fn find_open_pr(
+        &self,
+        repo: &RepoName,
+        head: &str,
+    ) -> fc_github::Result<Option<PrHandle>> {
+        self.enter("find_open_pr")?;
+        self.fake.find_open_pr(repo, head).await
+    }
+
+    async fn create_pr(&self, pr: &NewPr) -> fc_github::Result<PrHandle> {
+        self.enter("create_pr")?;
+        let created = self.fake.create_pr(pr).await;
+        self.answer("create_pr", created)
+    }
+
+    async fn update_pr(
+        &self,
+        repo: &RepoName,
+        number: u64,
+        title: &str,
+        body: &str,
+    ) -> fc_github::Result<PrHandle> {
+        self.enter("update_pr")?;
+        self.fake.update_pr(repo, number, title, body).await
+    }
+
+    async fn observe(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        tracked: &[u64],
+    ) -> fc_github::Result<RepoSnapshot> {
+        self.enter("observe")?;
+        self.observed
+            .lock()
+            .unwrap()
+            .push((Instant::now(), tracked.to_vec()));
+        self.fake.observe(repo, integration_branch, tracked).await
+    }
+
+    async fn branch_head(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+    ) -> fc_github::Result<Option<String>> {
+        self.enter("branch_head")?;
+        self.fake.branch_head(repo, branch).await
+    }
+
+    async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
+        self.enter("enable_auto_merge")?;
+        let enabled = self.fake.enable_auto_merge(pr, expected_head).await;
+        self.answer("enable_auto_merge", enabled)
+    }
+
+    async fn disable_auto_merge(&self, pr: &PrRef) -> fc_github::Result<()> {
+        self.enter("disable_auto_merge")?;
+        let disabled = self.fake.disable_auto_merge(pr).await;
+        self.answer("disable_auto_merge", disabled)
+    }
+
+    async fn dequeue(&self, pr: &PrRef) -> fc_github::Result<()> {
+        self.enter("dequeue")?;
+        self.fake.dequeue(pr).await
+    }
+
+    async fn merge(&self, pr: &PrRef, sha: &str) -> fc_github::Result<String> {
+        self.enter("merge")?;
+        self.fake.merge(pr, sha).await
+    }
+
+    async fn apply_settings(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        required_checks: &[String],
+    ) -> fc_github::Result<AppliedSettings> {
+        self.enter("apply_settings")?;
+        self.fake
+            .apply_settings(repo, integration_branch, required_checks)
+            .await
+    }
+
+    async fn mint_token(
+        &self,
+        repo: &RepoName,
+        permissions: &[String],
+    ) -> fc_github::Result<MintedToken> {
+        self.enter("mint_token")?;
+        self.fake.mint_token(repo, permissions).await
+    }
+
+    async fn revoke_token(&self, fingerprint: &str) -> fc_github::Result<RevokeOutcome> {
+        self.enter("revoke_token")?;
+        self.fake.revoke_token(fingerprint).await
+    }
+
+    fn token(&self, fingerprint: &str) -> Option<Secret> {
+        self.fake.token(fingerprint)
+    }
+}
+
+async fn start(db: &TestDb) -> Writer {
+    start_with(db, CoreConfig::default()).await
+}
+
+async fn start_with(db: &TestDb, config: CoreConfig) -> Writer {
+    let store = db.store().await;
+    let state = store.load_state().await.unwrap();
+    let booted = CoreBooted {
+        core_version: "0.1.0".into(),
+        boot_id: "boot-1".into(),
+        at: now(),
+        config,
+    };
+    Writer::start(store, state, booted).await.unwrap()
+}
+
+async fn enrol(writer: &Writer) {
+    writer
+        .submit(NewEvent::new(
+            Actor::User,
+            EventBody::RepoEnrolled(RepoEnrolled {
+                repo: repo(),
+                integration_branch: "main".into(),
+                installation_id: None,
+                spec_paths: Vec::new(),
+                own: true,
+            }),
+        ))
+        .await
+        .unwrap();
+}
+
+/// Waits on the writer's state until `done` holds.
+async fn until(writer: &Writer, done: impl Fn(&fc_domain::State) -> bool) {
+    let mut watch = writer.watch();
+    while !done(&watch.borrow_and_update()) {
+        watch.changed().await.unwrap();
+    }
+}
+
+async fn recorded(db: &TestDb, pick: impl Fn(&EventBody) -> bool) -> Vec<Event> {
+    db.store()
+        .await
+        .load_events()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| pick(&e.body))
+        .collect()
+}
+
+fn api_error() -> GitHubError {
+    GitHubError::Api {
+        status: 502,
+        message: "bad gateway".into(),
+    }
+}
+
+fn rate_limited(until: Timestamp) -> GitHubError {
+    GitHubError::RateLimited {
+        status: 429,
+        retry_after_s: Some(60),
+        until,
+    }
+}
+
+fn settings_applied(state: &fc_domain::State) -> bool {
+    state
+        .repos
+        .get(&repo())
+        .is_some_and(|r| r.settings.is_some())
+}
+
+#[tokio::test]
+async fn an_enrolled_repo_gets_its_settings_applied_and_read_back() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let applied = recorded(&db, |b| matches!(b, EventBody::RepoSettingsApplied(_))).await;
+    assert_eq!(
+        (applied.len(), &applied[0].actor, &applied[0].body),
+        (
+            1,
+            &Actor::Core,
+            &EventBody::RepoSettingsApplied(RepoSettingsApplied {
+                repo: repo(),
+                ruleset: "factory".into(),
+                required_checks: vec!["ci".into()],
+                auto_delete_branches: true,
+                merge_queue: true,
+            })
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_failed_effect_is_retried_with_a_wait_doubling_to_five_minutes() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    for _ in 0..10 {
+        gh.fail("apply_settings", api_error());
+    }
+    enrol(&writer).await;
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, settings_applied).await;
+    assert_eq!(
+        gh.gap_secs("apply_settings"),
+        [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]
+    );
+    // Ten minutes on the paused clock pass at once when the runner is idle:
+    // an applied intent is not tried again.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(gh.count("apply_settings"), 11);
+}
+
+#[tokio::test]
+async fn a_rate_limited_effect_waits_until_the_limit_ends() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    // A limit already over waits the first retry; one a minute out waits
+    // the minute, and the wait after it doubles from there.
+    gh.fail("apply_settings", rate_limited(Timestamp(0)));
+    gh.fail("apply_settings", rate_limited(Timestamp(now().0 + 60_000)));
+    gh.fail("apply_settings", api_error());
+    enrol(&writer).await;
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, settings_applied).await;
+    let gaps = gh.gaps("apply_settings");
+    assert_eq!(gaps.len(), 3, "{gaps:?}");
+    assert!(
+        (1_000..=1_002).contains(&gaps[0])
+            && (59_000..=60_002).contains(&gaps[1])
+            && gaps[2].abs_diff(2 * gaps[1]) <= 2,
+        "{gaps:?}"
+    );
+}
+
+const FAST: Duration = Duration::from_secs(1);
+const SLOW: Duration = Duration::from_secs(10);
+
+fn spawn_poller(gh: &Arc<Scripted>, writer: &Writer) {
+    spawn_poller_with(gh, writer, FAST, SLOW);
+}
+
+fn spawn_poller_with(gh: &Arc<Scripted>, writer: &Writer, fast: Duration, slow: Duration) {
+    tokio::spawn(poller::run(
+        gh.clone(),
+        writer.clone(),
+        Cadence { fast, slow },
+    ));
+}
+
+/// The cadence of a landing on the real clock: the runner's idle wait would
+/// fire during every store round trip on a paused one.
+const LANDING_FAST: Duration = Duration::from_millis(100);
+const LANDING_SLOW: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn a_quiet_repo_is_polled_at_the_slow_cadence_and_records_each_poll() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |state| {
+        state.repos[&repo()]
+            .last_poll
+            .as_ref()
+            .is_some_and(|_| gh.count("observe") >= 3)
+    })
+    .await;
+    assert_eq!(gh.gap_secs("observe")[..2], [10, 10]);
+    let quiet = recorded(&db, |b| matches!(b, EventBody::GhPoll(_))).await;
+    let EventBody::GhPoll(GhPoll {
+        repo: polled,
+        rate_remaining,
+        polled_at,
+    }) = &quiet[0].body
+    else {
+        unreachable!()
+    };
+    assert_eq!((polled, *rate_remaining), (&repo(), 5_000));
+    assert!((now().0 - polled_at.0).abs() < 60_000, "{polled_at:?}");
+}
+
+#[tokio::test]
+async fn a_failed_poll_is_tried_again_at_the_fast_cadence() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    gh.fail("observe", api_error());
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |_| gh.count("observe") >= 3).await;
+    assert_eq!(gh.gap_secs("observe")[..2], [1, 10]);
+}
+
+#[tokio::test]
+async fn a_rate_limited_poll_is_recorded_and_waits_until_the_limit_ends() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    let until_limit = Timestamp(now().0 + 60_000);
+    gh.fail("observe", rate_limited(until_limit));
+    gh.fail("observe", rate_limited(Timestamp(0)));
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |_| gh.count("observe") >= 3).await;
+    let gaps = gh.gaps("observe");
+    assert!(
+        (59_000..=60_002).contains(&gaps[0]) && (1_000..=1_002).contains(&gaps[1]),
+        "{gaps:?}"
+    );
+    until(&writer, |state| state.repos[&repo()].last_poll.is_some()).await;
+    let limited = recorded(&db, |b| matches!(b, EventBody::GhRateLimited(_))).await;
+    assert_eq!(
+        limited.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::GhRateLimited(GhRateLimited {
+                repo: repo(),
+                status: 429,
+                retry_after_s: Some(60),
+                until: until_limit,
+            }),
+            &EventBody::GhRateLimited(GhRateLimited {
+                repo: repo(),
+                status: 429,
+                retry_after_s: Some(60),
+                until: Timestamp(0),
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_new_branch_run_is_recorded_once() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    let run = BranchRunObserved {
+        repo: repo(),
+        branch: "main".into(),
+        head_sha: MAIN_HEAD.into(),
+        workflow: "ci".into(),
+        conclusion: Conclusion::Success,
+        run_id: 7,
+    };
+    gh.fake
+        .with_world(|world| {
+            world
+                .repos
+                .get_mut(&repo())
+                .unwrap()
+                .branch_runs
+                .push(run.clone());
+        })
+        .unwrap();
+    enrol(&writer).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    until(&writer, |state| {
+        state.repos[&repo()].last_poll.is_some() && gh.count("observe") >= 2
+    })
+    .await;
+    let observed = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::GhBranchRunObserved(_) | EventBody::GhPoll(_) | EventBody::GhPrObserved(_)
+        )
+    })
+    .await;
+    let kinds: Vec<&str> = observed.iter().map(|e| e.body.type_name()).collect();
+    assert_eq!(kinds[..2], ["gh.branch_run_observed", "gh.poll"]);
+    assert_eq!(observed[0].body, EventBody::GhBranchRunObserved(run));
+}
+
+async fn input(writer: &Writer, body: EventBody) {
+    writer
+        .submit(NewEvent::new(Actor::Daemon(HostId("h1".into())), body))
+        .await
+        .unwrap();
+}
+
+/// Enrols and registers `h1` and adds task T-1, which is dispatched to it.
+async fn dispatch_one(writer: &Writer) -> AttemptRef {
+    input(
+        writer,
+        EventBody::HostEnrolled(HostEnrolled {
+            host_id: HostId("h1".into()),
+            name: "h1".into(),
+            tags: ["linux".to_owned()].into(),
+            token_hash: "sha256:00".into(),
+            usage_probe_pool: None,
+            load_ceiling_pct: None,
+            max_jobs: None,
+        }),
+    )
+    .await;
+    input(
+        writer,
+        EventBody::HostRegistered(HostRegistered {
+            host_id: HostId("h1".into()),
+            boot_id: "h1-boot".into(),
+            daemon_version: "0.1.0".into(),
+            protocol: Protocol { major: 1, minor: 0 },
+            tags: ["linux".to_owned()].into(),
+            resources: Resources {
+                cores: 64,
+                ram_mb: 262_144,
+                disk_gb_free: 1_000,
+                disk_gb_total: 2_000,
+            },
+            properties: HostProperties::default(),
+            runtimes: vec![RuntimeInfo {
+                runtime: RuntimeName("claude-cli".into()),
+                version: "2.1".into(),
+                available: true,
+                slots: 8,
+                probe_detail: String::new(),
+            }],
+            running: Vec::new(),
+            finished: Vec::new(),
+            spool: Vec::new(),
+            last_cmd_seq_applied: 0,
+        }),
+    )
+    .await;
+    writer
+        .command(
+            "op/t1".into(),
+            Actor::User,
+            Box::new(|state| {
+                Ok(EventBody::TaskCreated(TaskCreated {
+                    task_id: state.next_task_id(),
+                    repo: repo(),
+                    title: "add a health endpoint".into(),
+                    text: String::new(),
+                    kind: JobKind::Worker,
+                    goal: None,
+                    priority: Priority::P2,
+                    footprint: Footprint::default(),
+                    required_tags: ["linux".to_owned()].into(),
+                    deps: Vec::new(),
+                    needs: Vec::new(),
+                    source: TaskSource::Cli,
+                }))
+            }),
+        )
+        .await
+        .unwrap();
+    let state = writer.state();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    }
+}
+
+/// A task dispatched to `h1` once the effect runner applied the repo's
+/// settings; the runner then mints its token.
+#[tokio::test]
+async fn a_dispatched_attempt_gets_a_token_and_its_end_revokes_it() {
+    let db = fc_testkit::test_db().await;
+    let config = CoreConfig {
+        tiers: [(
+            Tier::Standard,
+            vec![RuntimeChoice {
+                runtime: RuntimeName("claude-cli".into()),
+                model: "sonnet".into(),
+                pool: None,
+            }],
+        )]
+        .into(),
+    };
+    let writer = start_with(&db, config).await;
+    let gh = Scripted::new();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let at = dispatch_one(&writer).await;
+    until(&writer, |state| {
+        state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
+    })
+    .await;
+    let minted = recorded(&db, |b| matches!(b, EventBody::TokenMinted(_))).await;
+    let fingerprint = gh
+        .fake
+        .world()
+        .unwrap()
+        .tokens
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        minted.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [&EventBody::TokenMinted(TokenMinted {
+            at,
+            repo: repo(),
+            permissions: vec!["contents:write".into()],
+            expires_at: None,
+            fingerprint: fingerprint.clone(),
+        })]
+    );
+    input(
+        &writer,
+        EventBody::AttemptRejected(AttemptRejected {
+            host_id: HostId("h1".into()),
+            at,
+            reason: RejectReason::Capacity,
+            detail: "full".into(),
+        }),
+    )
+    .await;
+    until(&writer, |state| {
+        state.attempt(at).is_some_and(|a| {
+            a.tokens
+                .iter()
+                .all(|t| matches!(t.revoke, Some(Revoke::ReadBack { .. })))
+        })
+    })
+    .await;
+    let revoked = recorded(&db, |b| matches!(b, EventBody::TokenRevoked(_))).await;
+    assert_eq!(
+        revoked[0].body,
+        EventBody::TokenRevoked(TokenRevoked {
+            at,
+            fingerprint,
+            outcome: RevokeOutcome::Revoked,
+        })
+    );
+}
+
+const TASK_HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn standard_tier() -> CoreConfig {
+    CoreConfig {
+        tiers: [(
+            Tier::Standard,
+            vec![RuntimeChoice {
+                runtime: RuntimeName("claude-cli".into()),
+                model: "sonnet".into(),
+                pool: None,
+            }],
+        )]
+        .into(),
+    }
+}
+
+/// Runs T-1 to a `finish` result whose brief verified `verified`, with the
+/// effect runner on `gh` and, with a `(fast, slow)` cadence, the poller.
+async fn finish(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    verified: serde_json::Value,
+    cadence: Option<(Duration, Duration)>,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let writer = start_with(db, standard_tier()).await;
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    if let Some((fast, slow)) = cadence {
+        spawn_poller_with(gh, &writer, fast, slow);
+    }
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let at = dispatch_one(&writer).await;
+    until(&writer, |state| {
+        state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
+    })
+    .await;
+    gh.fake.push(&repo(), "task/T-1", TASK_HEAD).unwrap();
+    input(
+        &writer,
+        EventBody::AttemptAccepted(AttemptAccepted {
+            host_id: HostId("h1".into()),
+            at,
+            boot_id: "h1-boot".into(),
+        }),
+    )
+    .await;
+    input(
+        &writer,
+        EventBody::AttemptStarted(AttemptStarted {
+            host_id: HostId("h1".into()),
+            at,
+            pgid: 1,
+            pid: 2,
+            worktree_path: "/w/T-1".into(),
+            branch: "task/T-1".into(),
+            base_sha: MAIN_HEAD.into(),
+        }),
+    )
+    .await;
+    let payload = serde_json::json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": {
+            "outcome": "finish",
+            "branch": {"name": "task/T-1", "head_sha": TASK_HEAD},
+            "pr": {"title": "ignored", "body_md": "Adds GET /health."}
+        },
+        "brief_final": {
+            "finished": "the endpoint serves",
+            "done": ["the route"],
+            "verified": verified,
+            "decisions": [],
+            "dead_ends": [],
+            "next_step": "none"
+        }
+    });
+    input(
+        &writer,
+        EventBody::ResultReceived(ResultReceived {
+            host_id: HostId("h1".into()),
+            at,
+            payload,
+            exit: Exit::default(),
+            totals: Totals::default(),
+            branch_attestation: Some(BranchAttestation {
+                repo: repo(),
+                branch: "task/T-1".into(),
+                remote_head_sha: TASK_HEAD.into(),
+                read_at: now(),
+            }),
+            result_resumed: false,
+            raw_tail_ref: None,
+        }),
+    )
+    .await;
+    (writer, runner)
+}
+
+/// Waits until the core recorded an event `pick` matches.
+async fn recorded_once(db: &TestDb, writer: &Writer, pick: impl Fn(&EventBody) -> bool) {
+    let mut watch = writer.watch();
+    while recorded(db, &pick).await.is_empty() {
+        watch.changed().await.unwrap();
+    }
+}
+
+/// `finish`, with the poller on the landing cadence, until the PR is armed.
+async fn finish_and_arm(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    verified: serde_json::Value,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let (writer, runner) = finish(db, gh, verified, Some((LANDING_FAST, LANDING_SLOW))).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    (writer, runner)
+}
+
+fn pr() -> PrRef {
+    PrRef {
+        repo: repo(),
+        number: 1,
+    }
+}
+
+fn the_pr(gh: &Scripted) -> fc_github::FakePr {
+    gh.fake.world().unwrap().repos[&repo()].prs[0].clone()
+}
+
+#[tokio::test]
+async fn a_finished_task_gets_its_pr_opened_with_the_verified_claims_and_armed() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let verified = serde_json::json!([
+        {"claim": "GET /health answers 200", "command": "cargo test health"},
+        {"claim": "it builds", "command": "cargo build"}
+    ]);
+    finish_and_arm(&db, &gh, verified).await;
+    let opened = the_pr(&gh);
+    assert_eq!(
+        (
+            opened.title.as_str(),
+            opened.body.as_str(),
+            opened.base.as_str(),
+            opened.head.as_str()
+        ),
+        (
+            "T-1: add a health endpoint",
+            "Adds GET /health.\n\n## Verified\n\n- GET /health answers 200 (`cargo test health`)\n- it builds (`cargo build`)\n\nTask: T-1\n",
+            "main",
+            "task/T-1"
+        )
+    );
+    let pr_events = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::PrOpened(_) | EventBody::PrUpdated(_) | EventBody::LanderArmed(_)
+        )
+    })
+    .await;
+    assert_eq!(
+        pr_events.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::PrOpened(PrReadBack {
+                task_id: TaskId(1),
+                repo: repo(),
+                number: 1,
+                head_sha: TASK_HEAD.into(),
+            }),
+            &EventBody::LanderArmed(LanderArm {
+                pr: pr(),
+                head_sha: TASK_HEAD.into(),
+            }),
+        ]
+    );
+    assert_eq!(
+        (gh.count("create_pr"), gh.count("enable_auto_merge")),
+        (1, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_pr_create_is_read_back_and_not_created_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.lose("create_pr");
+    finish_and_arm(&db, &gh, serde_json::json!([])).await;
+    assert_eq!(the_pr(&gh).body, "Adds GET /health.\n\nTask: T-1\n");
+    let pr_events = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::PrOpened(_) | EventBody::PrUpdated(_) | EventBody::LanderArmed(_)
+        )
+    })
+    .await;
+    assert_eq!(
+        pr_events.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::PrUpdated(PrReadBack {
+                task_id: TaskId(1),
+                repo: repo(),
+                number: 1,
+                head_sha: TASK_HEAD.into(),
+            }),
+            &EventBody::LanderArmed(LanderArm {
+                pr: pr(),
+                head_sha: TASK_HEAD.into(),
+            }),
+        ]
+    );
+    assert_eq!(
+        (
+            gh.count("create_pr"),
+            gh.count("update_pr"),
+            gh.count("enable_auto_merge")
+        ),
+        (1, 1, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_landing_pr_is_tracked_and_polled_fast_until_it_merges() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish_and_arm(&db, &gh, serde_json::json!([])).await;
+    until(&writer, |state| {
+        matches!(
+            state.tasks[&TaskId(1)].state,
+            fc_domain::model::TaskState::Done { .. }
+        )
+    })
+    .await;
+    let merged_at = gh.observed.lock().unwrap().len();
+    until(&writer, |_| gh.observed.lock().unwrap().len() > merged_at).await;
+    let observed = gh.observed.lock().unwrap().clone();
+    let landing: Vec<usize> = (0..observed.len())
+        .filter(|i| observed[*i].1 == [1])
+        .collect();
+    let (first, last) = (landing[0], landing[landing.len() - 1]);
+    let gaps = |from: usize, to: usize| -> Vec<u128> {
+        observed[from..=to]
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).as_millis())
+            .collect()
+    };
+    assert!(
+        observed[..first].iter().all(|(_, t)| t.is_empty())
+            && observed[last + 1..].iter().all(|(_, t)| t.is_empty())
+            && last + 1 < observed.len(),
+        "the merged PR is tracked only while it lands: {observed:?}"
+    );
+    assert!(
+        gaps(first, last).iter().all(|ms| *ms < 2_500),
+        "fast while landing: {:?}",
+        gaps(first, last)
+    );
+    let after = gaps(last, last + 1);
+    assert!(after[0] >= 5_000, "slow once merged: {after:?}");
+    let seen = recorded(&db, |b| matches!(b, EventBody::GhPrObserved(_))).await;
+    let seen: Vec<&PrObserved> = seen
+        .iter()
+        .filter_map(|e| {
+            let EventBody::GhPrObserved(seen) = &e.body else {
+                return None;
+            };
+            Some(seen)
+        })
+        .collect();
+    assert!(seen.len() >= 2, "{seen:?}");
+    for pair in seen.windows(2) {
+        assert_ne!(
+            PrObserved {
+                observed_at: Timestamp(0),
+                ..pair[0].clone()
+            },
+            PrObserved {
+                observed_at: Timestamp(0),
+                ..pair[1].clone()
+            },
+            "only a change is recorded"
+        );
+    }
+    let now = now().0;
+    assert!(
+        seen.iter()
+            .all(|s| (now - 600_000..=now).contains(&s.observed_at.0)),
+        "stamped with the poll's time: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_poller_with_no_repo_waits() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    tokio::time::pause();
+    spawn_poller(&gh, &writer);
+    // On the paused clock this passes at once, but only while the poller
+    // waits rather than spins.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(gh.count("observe"), 0);
+}
+
+/// The repo's PR as the poller would record it after its checks ran.
+async fn observed_green(gh: &Scripted) -> EventBody {
+    let tracked = [1];
+    gh.fake.observe(&repo(), "main", &tracked).await.unwrap();
+    let snapshot = gh.fake.observe(&repo(), "main", &tracked).await.unwrap();
+    EventBody::GhPrObserved(PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    })
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_arm_is_read_back_and_not_enabled_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.lose("enable_auto_merge");
+    // Without a merge queue the armed PR stays as the lost write left it:
+    // auto-merge on, neither queued nor merged. No poller runs, so the
+    // runner's retry is the only read.
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    gh.fake
+        .with_world(|world| {
+            if let Some(ruleset) = &mut world.repos.get_mut(&repo()).unwrap().ruleset {
+                ruleset.merge_queue = false;
+            }
+        })
+        .unwrap();
+    writer
+        .submit(NewEvent::new(Actor::Core, observed_green(&gh).await))
+        .await
+        .unwrap();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    assert_eq!(
+        (gh.count("enable_auto_merge"), the_pr(&gh).auto_merge),
+        (1, true)
+    );
+}
+
+const PUSHED_HEAD: &str = "3333333333333333333333333333333333333333";
+
+/// T-1's PR armed at `TASK_HEAD` with no poller, then a push of a head
+/// nobody attested. GitHub keeps auto-merge on across it. CI takes
+/// `ci_polls` observations to report on a head.
+async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Writer {
+    let (writer, _runner) = finish(db, gh, serde_json::json!([]), None).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    writer
+        .submit(NewEvent::new(Actor::Core, observed_green(gh).await))
+        .await
+        .unwrap();
+    recorded_once(db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().ci.polls = ci_polls)
+        .unwrap();
+    gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
+    assert!(the_pr(gh).auto_merge, "the push kept auto-merge on");
+    writer
+}
+
+/// One step of the fake's CI and queue, recorded as the poller would.
+async fn observe_and_record(gh: &Scripted, writer: &Writer) {
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    let seen = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    input(writer, EventBody::GhPrObserved(seen)).await;
+}
+
+fn landing_of(writer: &Writer) -> fc_domain::state::LandingRecord {
+    writer.state().landing(&pr()).unwrap().clone()
+}
+
+/// J125, the P1 fence end to end: the pushed head goes green with
+/// auto-merge still on, and only the core's disarm keeps it from merging.
+#[tokio::test]
+async fn a_push_to_an_armed_pr_is_disarmed_and_does_not_merge_unattested() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 3).await;
+
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    for _ in 0..6 {
+        observe_and_record(&gh, &writer).await;
+    }
+
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.auto_merge, after.head_sha.as_str()),
+        (PrState::Open, false, PUSHED_HEAD)
+    );
+    assert_eq!(
+        (
+            gh.count("disable_auto_merge"),
+            gh.count("dequeue"),
+            gh.count("enable_auto_merge")
+        ),
+        (1, 0, 1)
+    );
+    let disarms = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::LanderDisarmRequested(_) | EventBody::LanderDisarmed(_)
+        )
+    })
+    .await;
+    let disarm = LanderDisarm {
+        pr: pr(),
+        head_sha: PUSHED_HEAD.into(),
+        reason: DisarmReason::HeadMoved,
+    };
+    assert_eq!(
+        disarms.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::LanderDisarmRequested(disarm.clone()),
+            &EventBody::LanderDisarmed(disarm)
+        ]
+    );
+    // Green by its checks, and refused: nobody attested this head.
+    let record = landing_of(&writer);
+    assert_eq!(
+        (record.state, record.refusal.map(|r| r.rule)),
+        (LandingState::Refused, Some(PrecheckRule::P1))
+    );
+}
+
+/// With CI this fast the queue takes the pushed head at the runner's own
+/// read, before the disarm.
+#[tokio::test]
+async fn a_pushed_head_the_queue_already_holds_is_taken_out_of_it() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 0).await;
+
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    for _ in 0..3 {
+        observe_and_record(&gh, &writer).await;
+    }
+
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.queued, after.auto_merge),
+        (PrState::Open, false, false)
+    );
+    assert_eq!(
+        (gh.count("dequeue"), gh.count("disable_auto_merge")),
+        (1, 1)
+    );
+    // The core's own removal is not a queue failure.
+    assert_eq!(landing_of(&writer).state, LandingState::Refused);
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_disarm_is_read_back_and_not_disabled_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.lose("disable_auto_merge");
+    let writer = armed_then_pushed(&db, &gh, 3).await;
+
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    assert_eq!(
+        (gh.count("disable_auto_merge"), the_pr(&gh).auto_merge),
+        (1, false)
+    );
+    assert_eq!(
+        landing_of(&writer).auto_merge,
+        fc_domain::state::AutoMerge::Off
+    );
+}
+
+#[tokio::test]
+async fn a_pr_the_queue_already_holds_is_not_armed_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    gh.fake
+        .with_world(|world| {
+            if let Some(ruleset) = &mut world.repos.get_mut(&repo()).unwrap().ruleset {
+                ruleset.merge_queue = false;
+            }
+        })
+        .unwrap();
+    let green = observed_green(&gh).await;
+    // By the runner's read before the arm, a queue has taken the PR: GitHub
+    // reports a queue entry and no auto-merge request.
+    gh.fake
+        .with_world(|world| {
+            let pr = &mut world.repos.get_mut(&repo()).unwrap().prs[0];
+            pr.queued = true;
+            pr.auto_merge = false;
+        })
+        .unwrap();
+    writer
+        .submit(NewEvent::new(Actor::Core, green))
+        .await
+        .unwrap();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    assert_eq!(gh.count("enable_auto_merge"), 0);
+}
+
+#[tokio::test]
+async fn an_unchanged_red_pr_is_recorded_once() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.fake
+        .with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().ci = fc_github::CiScript {
+                checks: vec![("ci".into(), Conclusion::Failure)],
+                polls: 1,
+            };
+        })
+        .unwrap();
+    let fast = Duration::from_millis(50);
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), Some((fast, fast))).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    let opened_at = gh.count("observe");
+    until(&writer, |_| gh.count("observe") >= opened_at + 6).await;
+    let seen = recorded(&db, |b| matches!(b, EventBody::GhPrObserved(_))).await;
+    let checks: Vec<Vec<Conclusion>> = seen
+        .iter()
+        .filter_map(|e| {
+            let EventBody::GhPrObserved(seen) = &e.body else {
+                return None;
+            };
+            Some(seen.checks.iter().filter_map(|c| c.conclusion).collect())
+        })
+        .collect();
+    // The first poll may see the checks still running; the red result
+    // seen on every poll after it is recorded once.
+    let red = checks
+        .iter()
+        .filter(|c| **c == [Conclusion::Failure])
+        .count();
+    assert_eq!(
+        (red, checks.last()),
+        (1, Some(&vec![Conclusion::Failure])),
+        "{checks:?}"
+    );
+}

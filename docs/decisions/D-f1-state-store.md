@@ -71,3 +71,9 @@ Not drawn yet. Items that depend on this fork:
 - Briefs live in the core store (confirmed 2026-12-19, [§1.15](../05-glossary.md#115-brief)).
 - Multi-writer git state must not recur ([known gap G11](../07-open-questions.md#known-gaps)).
 - Boot reconciliation and state durability ([§2 flow 8](../flows/README.md)).
+- **Tests and local development use embedded Postgres** (**judgment**, J104,
+  2026-12-20): `postgresql_embedded` with bundled binaries, the same major
+  version as the server, because Docker is not reachable on the work host
+  (verified 2026-12-20). Production stays on the user's server (confirmed,
+  G16); the embedded instance holds no state that matters
+  ([04-strategy.md — Skeleton specification](../04-strategy.md#skeleton-specification)).

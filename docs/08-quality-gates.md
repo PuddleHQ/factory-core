@@ -1,0 +1,333 @@
+# Quality gates
+
+No human reviews factory-core's code. The user said so on 2026-12-20: "I dont
+review the code. Take inspiration from the quality gates of puddle to find out
+how quality was kept under control there". Quality therefore comes only from
+the gates on this page. The design follows the research in
+[research-puddle-quality-gates.md](research-puddle-quality-gates.md), cited
+below by its section labels (a1 to a21, b1 to b6, F1 to F9, and §g).
+
+## Four rules the gate set keeps
+
+Each rule comes from a puddle failure.
+
+1. **Every gate runs on every change, in the merge queue too.** There is no
+   light mode and no path filter. Puddle's light CI left the queue running the
+   unit tier only, and develop's push runs were then red on about 657 of 820
+   runs in three weeks (F1).
+2. **One script runs the gates.** `scripts/check.sh` is what CI, the git hooks
+   and agents run, so the gates cannot drift apart (§g principle 2).
+   `scripts/ci-workflow.py` holds the workflow to that: see
+   [The required checks](#the-required-checks).
+3. **A gate that stops early fails.** In puddle, one gate's `exit 0` ended the
+   run as a pass and skipped clippy and coverage on 152 pre-checks over 16 days
+   (F2). Each gate here runs in its own `bash` process under
+   `set -euo pipefail`. It passes only when it exits 0 and reaches its last
+   statement, `end_of_gate`, which writes the marker the run looks for.
+   `scripts/check.sh --self-test` proves that a failing command, an errexit, a
+   pipefail, an early `exit 0` and an early `return 0` each fail the run, that
+   every gate function ends with its one `end_of_gate`, and that the gates
+   after a failure still run and print their verdicts.
+4. **A rule that is only prose does not count.** Puddle's two agent reviews
+   were prose rules and both faded (F6, b1, b2). The agent review here is a
+   required commit status that a missing review fails (see
+   [The review gate](#the-review-gate)).
+
+## What the gates cost
+
+Measured on 2026-12-21 for pull request 4, which adds the whole codebase, so
+every line and every mutant is in scope:
+
+| Where | Run | Time |
+|---|---|---|
+| Local, 16 cores, warm build | `scripts/check.sh ci` (every gate but mutants) | 73 s; `test` 65 s of it |
+| CI, `checks` job | the same gates, cold build | about 6 minutes |
+| CI, `mutants` | 1,851 mutants in 62 shards: 1,534 caught, 287 unviable, 0 missed, 0 timeouts | 22 minutes wall; the slowest shard 21 minutes; 830 runner-minutes in all |
+
+A later pull request mutates only the lines it changes, so it starts one
+shard per 30 of its mutants.
+
+## Run the gates
+
+```sh
+scripts/check.sh              # every gate
+scripts/check.sh fast         # the gates that take seconds
+scripts/check.sh clippy test  # named gates, in that order
+scripts/check.sh --list ci    # the gates of a set
+```
+
+The tools are pinned in `mise.toml` and the toolchain in `rust-toolchain.toml`.
+Run `mise install` once. A gate refuses a tool whose version differs from the
+pin. Each gate prints `==> <gate>` before its output and `<== <gate>: <verdict>`
+after it, and the run ends with a summary line per gate.
+
+`DIFF_BASE` names the commit a change is measured from. CI sets it to the pull
+request's base, the merge queue's base or the previous `master` head. Without
+it, the gates use the merge base with `origin/master`.
+
+The optional git hooks run the same script. To turn them on, run
+`git config core.hooksPath .githooks`. The pre-commit hook runs `fast`. The
+pre-push hook runs `ci`.
+
+## The gates
+
+The `Where` column uses these labels. L is a local run or a git hook. CI is the
+`checks` job, or the `mutants` shards, on `pull_request`, `merge_group` and
+pushes to `master`. N is the nightly workflow. Every CI gate blocks the merge
+through the one required check, `gates`.
+
+| Gate | What it checks | Why (research) | Where | Blocks |
+|---|---|---|---|---|
+| `selftest` | The self-tests of `check.sh` and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`; and `ci-workflow.py` over `ci.yml`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
+| `fmt` | `cargo fmt --all --check` | a3 | L, CI | yes |
+| `reasons` | Every risky site carries its reason where it is. See [Written reasons](#written-reasons). | Puddle's most-failed preflight gate, 180 failures (§d quality gate, f rank 3) | L, CI | yes |
+| `links` | Every relative Markdown link and anchor resolves (`tools/check-links.py`) | The repository's design docs are its specification | L, CI | yes |
+| `shellcheck` | Every tracked `*.sh` at style severity | a17 | L, CI | yes |
+| `secrets` | gitleaks over the commits since the base, after it has flagged a planted token | a16; F4 for the planted token | L, CI | yes |
+| `deny` | cargo-deny: licences, bans and sources always; advisories when `Cargo.lock` changed since the base | a6, a7 | L, CI | yes |
+| `clippy` | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` over the workspace `[lints]` | a4, b3, f rank 4 | L, CI | yes |
+| `rustdoc` | `cargo doc` at `-D warnings` with private items, and the doctests | a15 | L, CI | yes |
+| `test` | `cargo nextest run --workspace --profile ci`, instrumented for coverage, with `retries = 0` | a8, c3 | L, CI | yes |
+| `coverage` | Floors, a baseline that may only rise, and every added line covered | a10, a11, f rank 2 | L, CI | yes |
+| `mutants` | cargo-mutants on the changed lines: no mutant survives | a12, F3, f rank 5 | L, CI (sharded) | yes |
+| `advisories` | `cargo deny check advisories` over every dependency | a7 | N | no; opens an issue |
+
+### clippy
+
+The workspace `Cargo.toml` turns on `pedantic` and puddle's restriction set:
+`unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `todo`,
+`unimplemented`, `dbg_macro`, `print_stdout`, `print_stderr`, `exit`,
+`allow_attributes`, `allow_attributes_without_reason`,
+`undocumented_unsafe_blocks`, `let_underscore_must_use`,
+`significant_drop_in_scrutinee` and the T-1498 idiom lints (a4, b3). It adds
+`wildcard_enum_match_arm`, which puddle never turned on although its audit
+found 130 wildcard arms in decision code (b3). `unsafe_code` is `forbid`.
+
+Tests may unwrap, expect, panic and index (`clippy.toml`). Production code may
+not: the census of 2026-12-20 found no `unwrap` in production code and about
+25 `expect` sites, which became error handling or an `#[expect]` with a
+reason. `missing_errors_doc` and `missing_panics_doc` are off: the crates are
+internal, their errors are typed enums, and panics are denied instead of
+documented. `fc-proto` keeps its own lints because it is the code tonic
+generates.
+
+A lint is suppressed only by `#[expect(lint, reason = "...")]` on the smallest
+item. An `expect` fails the build once the lint stops firing, so a stale
+suppression cannot stay.
+
+### test
+
+nextest runs every test with `retries = 0` in every profile
+(`.config/nextest.toml`). A test that passes only on a retry is a flake, and a
+flake is a bug to root-cause (c3). `scripts/reasons.py` fails any profile with
+retries. The tests need no service: Postgres is the bundled embedded server of
+`fc-testkit` (J104), and the probe tests drive `tmux`, which the CI setup
+installs when the runner lacks it.
+
+The `test` gate fails when a process of the build outlives the suite, such as
+a runtime that a test's daemon left running, and names it. The `test` gate
+runs the tests instrumented, so the `coverage` gate reads the same run. The instrumentation uses LLVM's continuous mode: each counter is
+written to its file as it changes. Most of `fc-core` and `fc-daemon` is tested
+through `factory-core` and `factory-daemon` processes that a test kills, or
+that abort at a kill point. Without continuous mode those processes record
+nothing, and `fc-core` measured 0 % lines. With it, the processes count like
+in-process code.
+
+### coverage
+
+`cargo llvm-cov report` over the `test` run, then three checks. The `test`
+gate records the tree it measured: HEAD and a hash of the working directory's
+files. The `coverage` gate refuses a run whose record is not the tree it
+stands on, so a commit or an edit after the tests needs a new test run.
+
+- **Floors.** Lines and regions stay at or above the floors in
+  `scripts/check.sh`.
+- **A baseline that may only rise.** `scripts/coverage-baseline.json` holds the
+  last accepted totals. A run may measure up to 0.05 points below it, for
+  timing-dependent paths. A change that lowers the file fails: nobody would
+  review the lowering (c9).
+- **Every added line covered.** `scripts/diff-coverage.py` reads the lines
+  `git diff <base> HEAD` adds to `*.rs` files. Each one that the report lists
+  with zero hits fails the gate, unless `scripts/coverage-exclusions.tsv`
+  names it (a11). An added file under `crates/*/src/` that defines a function
+  and has no record in the report also fails: no instrumented test binary
+  compiled it, so nothing in it was measured.
+
+### mutants
+
+cargo-mutants mutates every changed line (`--in-diff`) and runs the mutated
+package's tests through nextest's `mutants` profile. A mutant no test catches
+fails the gate. So does a mutant whose tests time out. The merge queue runs
+the gate too, unlike puddle's `mutants.yml`, which had no `merge_group`
+trigger, could not be required, and produced 18 late reds after merges (F3).
+
+CI splits the mutants into shards. The `mutants-plan` job counts the mutants
+in scope and starts one shard per 30 mutants, at most 80 shards. Mutants are
+dealt to the shards round-robin, so every shard gets its share of each crate:
+on a CI runner an `fc-core` mutant costs about 75 s (it runs the core's
+end-to-end tests), an `fc-daemon` mutant about 40 s and an `fc-domain` mutant
+about 10 s. Each shard mutates its checkout in place and reuses the cached
+build.
+
+### Written reasons
+
+`scripts/reasons.py` is a Rust port of puddle's `quality-gate.py` (§d). It
+checks that a reason is there, not what it says. The reason is for the next
+reader, human or agent. It fails:
+
+- any `#[allow]`; the one exception is an inner `#![allow(dead_code, reason)]`
+  in a test module that several test binaries share;
+- an `#[expect]` without a `reason`;
+- a bare `#[ignore]`;
+- `unsafe` without a `// SAFETY:` comment;
+- a sleep in test code that is neither inside a polling loop nor explained by
+  a comment;
+- a TODO, FIXME, XXX or HACK that names no owner, issue or URL;
+- a `# shellcheck disable` without a reason;
+- a coverage or mutants exclusion without a reason, or more exclusions than
+  the cap;
+- a `deny.toml` advisory ignore without a reason, or a `.gitleaksignore`
+  fingerprint without a comment above it;
+- a nextest profile with retries;
+- a tracked script that git stores without its executable bit.
+
+### Exclusions
+
+Puddle's diff-coverage exclusions grew to 1,036 rows, and its audit found 185
+of them were error paths a test could reach (F5). Exclusions here are capped,
+keyed so they cannot drift, and fail when stale.
+
+- **Coverage.** `scripts/coverage-exclusions.tsv` has one row per line:
+  `file<TAB>enclosing fn<TAB>line text<TAB>reason`, or `*` for the function
+  and the text for a whole file. A row keyed by function and text survives
+  edits above the line. A row excuses one uncovered line: two uncovered lines
+  with the same function and text need two rows, so a new untested `}` or
+  `return;` beside an excused one fails the gate (J128). A row that excuses no
+  uncovered line any more fails the gate, so the list shrinks as tests
+  grow. A row whose reason starts with `racy: ` is for a line that runs or
+  not by a race at process exit, so the same commit can cover it in one run
+  and not in the next. Such a row passes whether its line is covered or not.
+  It must therefore name exactly one line of the source: its function and
+  text match one line of the file, which a trailing comment on the line
+  makes sure of. A racy row that matches two lines fails, and so does one
+  that matches none, so a new untested line cannot pass on a racy row in a
+  run where the race covered the row's own line (J129).
+- **Mutants.** `.cargo/mutants.toml` `exclude_re` holds one regex per line,
+  each under a comment that argues why no test can tell the mutant from the
+  original. A regex keyed to a line number, or one that matches no mutant,
+  fails (`scripts/mutants-exclusions.py`).
+- **Caps.** `scripts/check.sh` caps each list at 40 entries. At 20,000 lines,
+  40 is room for the process glue and the equivalent mutants this landing
+  found, with space for a few more. Raising a cap is a change to
+  `check.sh` that the review gate reads.
+
+## The review gate
+
+Every mechanical gate passed puddle's egress bypass; only a deep agent review
+found it (b2). Puddle's reviews faded because nothing required them (F6). Here
+the review is a required commit status, `review`, so a missing review blocks
+the merge.
+
+**The status.** `scripts/post-review-status.sh <sha> <state> <description>`
+posts it with `gh`. `success` means the verdict was pass or notes only.
+`failure` means block. `pending` means the review runs. `error` means it could
+not run. The description is the verdict's one-line summary. `REVIEW_URL` links
+the full report.
+
+**The merge queue.** The queue tests a commit of its own, and a required
+status must be on that commit too. `scripts/post-review-status.sh --queue <pr>`
+finds the queue commit of a pull request and posts the verdict there, but only
+when the pull request's head already carries the same verdict. A head that
+changed needs a new review first.
+
+**The reviewer.** One read-only agent judges `git diff <base>...<head>` against
+`DESIGN.md`, `ARCHITECTURE.md` and the flow the change implements. It answers in
+puddle's verdict format (b1): `pass`, `notes only (N)` or `block (N)`, each
+finding as `file:line, what, why, way out`. The reviewer never wrote the
+change.
+
+**In the factory.** The core runs the review as a job of a new kind, `review`,
+dispatched when a pull request's head changes. Its typed result is the
+verdict, and the core posts the status from it. This is a design proposal
+(J116), not built: the job kind needs its flow and its result schema first.
+Until then the session that coordinates the work runs the review and posts the
+status.
+
+**Forgery.** A workflow in the repository can post a status named `review` with
+its own token, and a pull request can change the workflow. Pinning the
+required check to the factory's GitHub App (`integration_id` in the ruleset)
+closes that hole once the App posts the status (J117).
+
+## The required checks
+
+`.github/workflows/ci.yml` has four jobs: `checks` (every gate but mutants),
+`mutants-plan`, the `mutants` shards, and `gates`. The `gates` job needs the
+other three, runs whatever they ended with, and fails unless each succeeded.
+
+`scripts/ci-workflow.py` ties the workflow, the script and this page together
+(J130). It runs in the `selftest` gate and fails unless all of these hold:
+
+- `ci.yml` runs on `pull_request` and `merge_group` with no branch or path
+  filter;
+- one step's whole script is `scripts/check.sh ci` and one's is
+  `scripts/check.sh mutants`, with no `if` on the step or its job, and nothing
+  in the workflow sets `continue-on-error`;
+- `gates` needs every other job, runs under `if: always()`, and runs
+  `.github/gates-verdict.py` on `toJSON(needs)`;
+- the gates that [the table above](#the-gates) marks `CI` are exactly the
+  `all` set of `check.sh`, each blocks, and the `ci` set is `all` without
+  `mutants`.
+
+The table is the pinned list of gates. A change that takes a gate out of both
+sets of `check.sh` fails, because the table still names it. A change that
+also takes it out of the table passes these checks: it then shows in the diff
+of this page, which the review gate reads. Nothing here checks the ruleset,
+which the next paragraph describes.
+
+The ruleset requires `gates` and `review`, and a `code_scanning` rule blocks on
+a CodeQL alert of high severity or above (a14). `crates/fc-github`
+`apply_settings` writes those rules on an enrolled repository.
+
+## Scheduled gates
+
+`.github/workflows/nightly.yml` runs at 03:17 UTC. A red job opens an issue
+titled `Nightly red: <job>`, or comments on the open one. A fix counts once
+the next run of the job is green (c1).
+
+| Job | What it does |
+|---|---|
+| `advisories` | `cargo deny check advisories` over every dependency. A new advisory against a dependency already on `master` lands here, not in every open pull request (a7). |
+| `mutants` | The full sweep: every mutant, sharded. It catches a test that grew weaker after the lines it guarded were last changed. |
+| `coverage-baseline` | Runs the tests and coverage on `master`. If the totals can raise the baseline by 0.1 points or more, the job is red and its issue holds the new baseline to commit. |
+
+The weekly deep review (b2) is designed but not built. One agent reviews every
+commit of the week with sub-agents per crate, and each finding becomes an
+issue. Like the per-PR review, it needs the `review` job kind (J116).
+
+## Open items
+
+- **Lines the coverage report does not list.** A line with no entry in the
+  report passes as "not code". That is right for a comment or a type, and
+  wrong for a generic function that no test instantiates. The check for a
+  whole file with no record catches the larger case only.
+- **The fsync and wall-clock mutants.** Seven of the mutant exclusions are
+  equivalent only because the code reads the wall clock or fsyncs directly.
+  A clock and a sync point that tests can control would turn them into
+  caught mutants.
+- **Leaked processes under mutants.** A mutant that stops the daemon from
+  killing its runtime leaves `fc-fake-runtime` processes behind on a local
+  machine. CI's runners are thrown away after each job, so the gate is not
+  affected, but a local `scripts/check.sh mutants` run can leave them.
+- **The read-back of the ruleset** does not yet record the code-scanning rule
+  (J121).
+
+## What is not here, and why
+
+- **CodeQL as a job.** The repository uses CodeQL default setup, and the ruleset's
+  `code_scanning` rule is what blocks. Default setup has no queue run, so a
+  late red after a merge is possible (F3). A late-red sweep is open work.
+- **buf lint and breaking.** §g proposed them for the `.proto` contract. They
+  are left out for now: the contract has no consumer outside this repository
+  yet.
+- **A stress run** (§g nightly). Left out until the suite's flakes are gone;
+  the `test` gate with `retries = 0` is the first line.

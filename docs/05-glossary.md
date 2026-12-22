@@ -215,7 +215,8 @@ After 5 infrastructure requeues in a row the core raises an alert, never a stop.
 
 **Detection (computed, never stated):**
 
-- `dead`: a `running` row whose current attempt ended dead by a **structured
+- `dead`: a `running` row whose current attempt (that of its current job,
+  `task.current_job`; **judgment**, J101) ended dead by a **structured
   death signal** — a `death.classified` event with a cause from the closed set
   ([flow 5 §7](flows/flow-05-jobs-and-runtimes.md#7-deaths): a daemon `Death`, a
   host loss, a core kill, a hung-run kill, a refused result) (**judgment**,
@@ -492,8 +493,8 @@ blocks). It survives next to the
 reservation ledger as the factor on a host's capacity in admission (confirmed 2026-12-19 (defaults review), J56).
 
 **Capacity detection.** A running row counts as live iff its current attempt
-is `assigned`, `accepted` or `running` ([flow 5 §1.2](flows/flow-05-jobs-and-runtimes.md#12-attempt);
-J99); a row waiting on a PR or sitting in the lander holds no
+(that of `task.current_job`, J101) is `assigned`, `accepted` or `running`
+([flow 5 §1.2](flows/flow-05-jobs-and-runtimes.md#12-attempt); J99); a row waiting on a PR or sitting in the lander holds no
 reservation; a fixer for it is a row of its own (`fix_of`). The report copies the numbers from
 the same computation: "N running, M eligible, K created; binding: <constraint>".
 
@@ -1064,10 +1065,9 @@ the subscription is in `stop` — usage blackouts were the experiment's biggest
 loss.
 
 **Where the samples come from** (confirmed 2026-12-19, G30 closed: each core
-instance reads usage **from its own daemons**; the source **revised
-2026-12-20**: the usage probe, confirmed). Job runs do not produce the feed:
-`claude -p` has no per-response usage field and there is no headless usage
-command (verified, docs, 2026-12-20; no headless usage API, round 10), and
+instance reads usage **from its own daemons**; the sources **revised
+2026-12-20**: the usage probe and the job streams, both confirmed). There is
+no headless usage command (verified absent, round 10), and
 `rate_limits.five_hour` / `rate_limits.seven_day` (`used_percentage`,
 `resets_at`) reach only an interactive session's status line, only on Pro, Max
 and Ultra plans, and only after the session's first API response (verified,
@@ -1078,8 +1078,13 @@ the probe's context and sends it a cheap prompt so the numbers refresh, then
 ships the new sample to the core as a `usage.sampled` event; it restarts a dead
 probe itself (confirmed 2026-12-20). Which daemon runs the probe, the event
 shapes and the restart rule are in [flow 5 §1.6](flows/flow-05-jobs-and-runtimes.md#16-usage-pool-per-runtime)
-(**judgment**, J97). Limit errors still come from the job streams. There is no
-broker (declined).
+(**judgment**, J97). **Job streams are the second source** (confirmed
+2026-12-20, "if the runs actually returned the windows we should just use
+them"): a `claude -p` run's `rate_limit_event` carries both windows once per
+run (verified, fixtures, 2026-12-20), and the daemon ships it as a
+`usage.sampled` with source `job-stream`, which renews freshness like a probe
+sample; the fields are undocumented, so the probe stays (**judgment**, J102).
+Limit errors come from the job streams too. There is no broker (declined).
 
 **A stale feed is a hard fail** (confirmed 2026-12-20, "probe only, hard fail";
 this replaces J55's "pace on the last sample for 30 min, then P0 only"). If no

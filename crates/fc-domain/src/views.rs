@@ -1,0 +1,341 @@
+//! What the shell around the core reads from the state: whether to record an
+//! operator command, which effects are still owed, and when to tick next.
+
+use crate::event::EventBody;
+use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
+use crate::knobs;
+use crate::model::{DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, TaskState};
+use crate::payload::{HostSpoolAcked, TaskCreated};
+use crate::rules::dispatch::token_permissions;
+use crate::state::{AttemptState, Refused, State};
+
+/// An effect the core decided and has no read-back for yet. The effect
+/// runner executes each idempotently (read first, then write) and records
+/// the read-back as an input. After a restart it drives them all again
+/// (J88 step 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Intent {
+    /// Closed by `repo.settings_applied`.
+    ApplyRepoSettings { repo: RepoName },
+    /// Closed by `token.minted`.
+    MintToken {
+        at: AttemptRef,
+        repo: RepoName,
+        permissions: Vec<String>,
+    },
+    /// Send `Assign`; it goes out once the attempt's token is minted (J100).
+    /// Closed by the daemon's `Accept` or `Reject`.
+    Assign { at: AttemptRef, host_id: HostId },
+    /// Send `Kill`. Closed by the attempt's death.
+    Kill {
+        at: AttemptRef,
+        host_id: HostId,
+        reason: KillReason,
+    },
+    /// Closed by `token.revoked`.
+    RevokeToken { at: AttemptRef, fingerprint: String },
+    /// Closed by `pr.opened` or `pr.updated`.
+    OpenPr {
+        task_id: TaskId,
+        at: AttemptRef,
+        repo: RepoName,
+        branch: String,
+        head_sha: String,
+    },
+    /// Closed by `lander.armed`.
+    Arm { pr: PrRef, head_sha: String },
+    /// Turn auto-merge off. Closed by `lander.disarmed`.
+    Disarm {
+        pr: PrRef,
+        head_sha: String,
+        reason: DisarmReason,
+    },
+    /// Send `Cleanup`. Closed by `cleanup.done`.
+    Cleanup {
+        task_id: TaskId,
+        host_id: HostId,
+        paths: Vec<String>,
+    },
+}
+
+impl State {
+    /// J106: what the writer records once the host's spool of `boot_id` is
+    /// committed through `seq`, at a `Register` and before each ack. `Some`
+    /// when the host reported an attempt finished at or below `seq` and no
+    /// `Result` or `Death` came for it: the attempt then dies `core-restart`.
+    #[must_use]
+    pub fn spool_acked(&self, host_id: &HostId, boot_id: &str, seq: u64) -> Option<EventBody> {
+        let host = self.hosts.get(host_id)?;
+        let settles = |claim: &FinishedAttempt| {
+            claim.boot_id == boot_id
+                && claim.seq <= seq
+                && self.attempt(claim.at).is_some_and(|attempt| {
+                    attempt.host_id == *host_id
+                        && attempt.state.is_live()
+                        && !attempt.end_received()
+                })
+        };
+        host.finished.iter().any(settles).then(|| {
+            EventBody::HostSpoolAcked(HostSpoolAcked {
+                host_id: host_id.clone(),
+                boot_id: boot_id.to_owned(),
+                seq,
+            })
+        })
+    }
+
+    /// The outbox: every intent with no read-back, in a stable order.
+    #[must_use]
+    pub fn outbox(&self) -> Vec<Intent> {
+        let mut out = Vec::new();
+        for repo in self.repos.values().filter(|repo| repo.settings.is_none()) {
+            out.push(Intent::ApplyRepoSettings {
+                repo: repo.repo.clone(),
+            });
+        }
+        for job in self.jobs.values() {
+            let Some(task) = self.tasks.get(&job.task_id) else {
+                continue;
+            };
+            for attempt in &job.attempts {
+                let at = AttemptRef {
+                    job_id: job.job_id,
+                    attempt: attempt.no,
+                };
+                let live = attempt.state.is_live();
+                if live && attempt.mint_pending {
+                    out.push(Intent::MintToken {
+                        at,
+                        repo: task.repo.clone(),
+                        permissions: token_permissions(task),
+                    });
+                }
+                if attempt.state == AttemptState::Assigned && !attempt.tokens.is_empty() {
+                    out.push(Intent::Assign {
+                        at,
+                        host_id: attempt.host_id.clone(),
+                    });
+                }
+                if let Some(reason) = attempt.kill_ordered.filter(|_| live) {
+                    out.push(Intent::Kill {
+                        at,
+                        host_id: attempt.host_id.clone(),
+                        reason,
+                    });
+                }
+                for token in &attempt.tokens {
+                    if token.revoke == Some(crate::state::Revoke::Ordered) {
+                        out.push(Intent::RevokeToken {
+                            at,
+                            fingerprint: token.fingerprint.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        for task in self.tasks.values() {
+            if let Some(intent) = task
+                .pr_intent
+                .as_ref()
+                .filter(|intent| intent.number.is_none())
+            {
+                out.push(Intent::OpenPr {
+                    task_id: task.task_id,
+                    at: intent.at,
+                    repo: intent.repo.clone(),
+                    branch: intent.branch.clone(),
+                    head_sha: intent.head_sha.clone(),
+                });
+            }
+            for cleanup in task
+                .cleanups
+                .iter()
+                .filter(|cleanup| cleanup.kept.is_none())
+            {
+                out.push(Intent::Cleanup {
+                    task_id: task.task_id,
+                    host_id: cleanup.host_id.clone(),
+                    paths: cleanup.paths.clone(),
+                });
+            }
+        }
+        for record in &self.landings {
+            if record.arm_requested && record.state == LandingState::Green {
+                out.push(Intent::Arm {
+                    pr: record.pr.clone(),
+                    head_sha: record.head_sha.clone(),
+                });
+            }
+            if let Some(asked) = &record.disarm_requested {
+                out.push(Intent::Disarm {
+                    pr: asked.pr.clone(),
+                    head_sha: asked.head_sha.clone(),
+                    reason: asked.reason,
+                });
+            }
+        }
+        out
+    }
+
+    /// The earliest time after `now` at which a rule may fire with no new
+    /// input: the writer sets its timer to it, with `TICK_S` as the backstop
+    /// (J87).
+    #[must_use]
+    pub fn next_due(&self) -> Option<Timestamp> {
+        let mut due: Vec<Timestamp> = Vec::new();
+        let booted = self.boot.as_ref().map(|boot| boot.at);
+        for host in self.hosts.values() {
+            let Some(since) = booted.max(host.last_seen) else {
+                continue;
+            };
+            match host.state {
+                HostState::Online => due.push(since + knobs::LEASE_TTL),
+                HostState::Suspect => due.push(since + knobs::HOST_LOST),
+                HostState::Enrolled | HostState::Lost | HostState::Revoked => {}
+            }
+        }
+        for task in self.tasks.values() {
+            if let TaskState::Queued {
+                not_before: Some(t),
+            } = task.state
+            {
+                due.push(t);
+            }
+        }
+        for (_, attempt) in self.live_attempts() {
+            due.extend(self.start_deadline(attempt));
+            if let Some(report) = &attempt.death_report {
+                due.push(report.at + knobs::USAGE_FRESH);
+            }
+            let (Some(run), Some(idle_since)) = (&attempt.run, self.idle_since(attempt)) else {
+                continue;
+            };
+            due.push(run.started_at + knobs::WALL_CAP_WORKER);
+            if attempt.open_tool_calls.is_empty() {
+                due.push(idle_since + knobs::RUN_IDLE);
+            }
+        }
+        for pool in self.pools.values() {
+            due.extend(pool.limit.as_ref().map(|limit| limit.reset_at));
+            if let Some(sample) = &pool.last_sample {
+                due.push(sample.sampled_at + knobs::USAGE_FRESH);
+                due.extend(sample.five_h.resets_at);
+                due.extend(sample.seven_d.resets_at);
+            }
+        }
+        due.extend(self.stops.iter().map(|stop| stop.until));
+        due.into_iter().filter(|t| *t > self.now).min()
+    }
+
+    fn admit_task(&self, e: &TaskCreated) -> Result<(), Refused> {
+        let refuse = |why: String| Err(Refused(why));
+        if e.task_id != self.next_task_id() {
+            return refuse(format!("{} is not the next task id", e.task_id));
+        }
+        if !self.repos.contains_key(&e.repo) {
+            return refuse(format!("{} is not an enrolled repo", e.repo));
+        }
+        if let Some(goal) = &e.goal {
+            return refuse(format!("{goal} is not an open goal"));
+        }
+        match e.deps.iter().find(|dep| !self.tasks.contains_key(dep)) {
+            Some(dep) => refuse(format!("dep {dep} is not a task")),
+            None => Ok(()),
+        }
+    }
+
+    /// Flow 1's creation checks for an operator command (J86). The writer
+    /// calls it before it records the command; a refused command is answered
+    /// with the refusal and records nothing.
+    pub fn admit(&self, command: &EventBody) -> Result<(), Refused> {
+        let refuse = |why: String| Err(Refused(why));
+        match command {
+            EventBody::RepoEnrolled(e) if self.repos.contains_key(&e.repo) => {
+                refuse(format!("{} is already enrolled", e.repo))
+            }
+            EventBody::RepoEnrolled(e) if e.integration_branch.is_empty() => {
+                refuse("an integration branch is required: no branch name is assumed".into())
+            }
+            EventBody::HostEnrolled(e) if self.hosts.contains_key(&e.host_id) => {
+                refuse(format!("host {} is already enrolled", e.host_id))
+            }
+            EventBody::TaskCreated(e) => self.admit_task(e),
+            EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
+            EventBody::StopSet(e) if e.until <= self.now => {
+                refuse("a STOP needs an end after now".into())
+            }
+            EventBody::CoreBooted(_)
+            | EventBody::TickClock(_)
+            | EventBody::InputRefused(_)
+            | EventBody::RepoEnrolled(_)
+            | EventBody::HostEnrolled(_)
+            | EventBody::TaskUnstickCancelled(_)
+            | EventBody::StopSet(_)
+            | EventBody::StopCleared(_)
+            | EventBody::HostRegistered(_)
+            | EventBody::HostSessionOpened(_)
+            | EventBody::HostSpoolAcked(_)
+            | EventBody::HostHeartbeat(_)
+            | EventBody::HostCmdAcked(_)
+            | EventBody::HostSuspect(_)
+            | EventBody::HostLost(_)
+            | EventBody::HostRecovered(_)
+            | EventBody::UsageSampled(_)
+            | EventBody::UsageProbeDown(_)
+            | EventBody::UsageProbeRestarted(_)
+            | EventBody::UsageLimitHit(_)
+            | EventBody::JobCreated(_)
+            | EventBody::AttemptCreated(_)
+            | EventBody::ReservationCharged(_)
+            | EventBody::JobAssignPending(_)
+            | EventBody::ReservationReleased(_)
+            | EventBody::JobFinished(_)
+            | EventBody::TokenMintOrdered(_)
+            | EventBody::TokenMinted(_)
+            | EventBody::TokenRevokeOrdered(_)
+            | EventBody::TokenRevoked(_)
+            | EventBody::TokenRequested(_)
+            | EventBody::AttemptAccepted(_)
+            | EventBody::AttemptRejected(_)
+            | EventBody::AttemptStarted(_)
+            | EventBody::RuntimeSessionInit(_)
+            | EventBody::RuntimeTurn(_)
+            | EventBody::RuntimeToolUse(_)
+            | EventBody::RuntimeToolResult(_)
+            | EventBody::RuntimeApiError(_)
+            | EventBody::RuntimeLimitError(_)
+            | EventBody::ResourceSampled(_)
+            | EventBody::BriefUpdated(_)
+            | EventBody::BriefUpdateRefused(_)
+            | EventBody::DirectiveDelivered(_)
+            | EventBody::AttemptResultResumed(_)
+            | EventBody::AttachmentStored(_)
+            | EventBody::ResultReceived(_)
+            | EventBody::ResultApplied(_)
+            | EventBody::ResultRefused(_)
+            | EventBody::DeathReported(_)
+            | EventBody::AttemptKillOrdered(_)
+            | EventBody::DeathClassified(_)
+            | EventBody::TaskStateChanged(_)
+            | EventBody::TaskPrLinked(_)
+            | EventBody::TaskPrUnlinked(_)
+            | EventBody::RepoSettingsApplied(_)
+            | EventBody::PrOpenRequested(_)
+            | EventBody::PrOpened(_)
+            | EventBody::PrUpdated(_)
+            | EventBody::GhPrObserved(_)
+            | EventBody::GhBranchRunObserved(_)
+            | EventBody::GhPoll(_)
+            | EventBody::GhRateLimited(_)
+            | EventBody::LanderPrecheckRefused(_)
+            | EventBody::LanderArmRequested(_)
+            | EventBody::LanderArmed(_)
+            | EventBody::LanderDisarmRequested(_)
+            | EventBody::LanderDisarmed(_)
+            | EventBody::CleanupRequested(_)
+            | EventBody::CleanupDone(_)
+            | EventBody::AlertRaised(_)
+            | EventBody::AlertCleared(_) => Ok(()),
+        }
+    }
+}

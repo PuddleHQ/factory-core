@@ -1,0 +1,52 @@
+use clap::{Parser, Subcommand};
+use std::io::Read as _;
+use std::path::PathBuf;
+
+/// The factory's deterministic core.
+#[derive(Parser)]
+#[command(name = "factory-core", version)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Boot the core and serve `HostLink` and Operator over TLS.
+    Run {
+        #[arg(long, env = "FC_CONFIG")]
+        config: PathBuf,
+    },
+    /// Print the hash of a token read from stdin, for `operator_tokens`.
+    TokenHash,
+}
+
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    let outcome = match Args::parse().command {
+        Command::Run { config } => match fc_core::config::Config::load(&config) {
+            Ok(config) => fc_core::run(config).await,
+            Err(e) => Err(e.into()),
+        },
+        Command::TokenHash => {
+            let mut token = String::new();
+            std::io::stdin()
+                .read_to_string(&mut token)
+                .map(|_| {
+                    #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+                    {
+                        println!("{}", fc_core::config::token_hash(&token));
+                    }
+                })
+                .map_err(Into::into)
+        }
+    };
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        #[expect(clippy::print_stderr, reason = "a CLI reports its failure on stderr")]
+        Err(e) => {
+            eprintln!("factory-core: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

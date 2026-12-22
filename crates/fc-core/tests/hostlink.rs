@@ -1,0 +1,897 @@
+//! The `HostLink` server through a real `factory-core` process, called as a
+//! daemon calls it: what `Register` and `Link` refuse, what a registration
+//! answers, and how a session acks, replies to and ends on what it reads.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test support: a panic is how a test fails"
+)]
+
+mod common;
+
+use common::*;
+use fc_proto::hostlink::v1 as pb;
+use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
+use pb::core_msg::Body as Cmd;
+use pb::daemon_msg::Body;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
+use tonic::{Code, Request, Streaming};
+
+const HOST: &str = "work-1";
+const BOOT: &str = "boot-1";
+
+/// A running core with the repo and one host enrolled, and the host's token.
+async fn enrolled(host_add: &[&str]) -> (Harness, String) {
+    enrolled_with("", host_add).await
+}
+
+/// As `enrolled`, with `config` at the end of the core's config.
+async fn enrolled_with(config: &str, host_add: &[&str]) -> (Harness, String) {
+    let mut h = Harness::with_config(config).await;
+    h.start(None).await;
+    h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
+        .await
+        .unwrap();
+    let mut args = vec!["host", "add", HOST, "--tags", "linux"];
+    args.extend_from_slice(host_add);
+    let out = h.cli(&args).await.unwrap();
+    let token = out
+        .lines()
+        .find_map(|l| l.strip_prefix("token (shown once): "))
+        .expect("host add prints the token")
+        .to_owned();
+    (h, token)
+}
+
+async fn client(h: &Harness) -> HostLinkClient<Channel> {
+    let tls = ClientTlsConfig::new()
+        .ca_certificate(Certificate::from_pem(std::fs::read(h.ca()).unwrap()))
+        .domain_name("127.0.0.1");
+    let channel = Endpoint::from_shared(h.endpoint())
+        .unwrap()
+        .tls_config(tls)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    HostLinkClient::new(channel)
+}
+
+fn bearer<T>(body: T, token: &str) -> Request<T> {
+    let mut request = Request::new(body);
+    request
+        .metadata_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    request
+}
+
+fn register_request() -> pb::RegisterRequest {
+    pb::RegisterRequest {
+        host_id: HOST.into(),
+        daemon_version: "test".into(),
+        protocol_major: 1,
+        protocol_minor: 0,
+        boot_id: BOOT.into(),
+        tags: vec!["linux".into()],
+        resources: Some(pb::Resources {
+            cores: 8,
+            ram_mb: 16_384,
+            disk_gb_free: 100,
+            disk_gb_total: 200,
+        }),
+        properties: Some(pb::HostProperties::default()),
+        runtimes: vec![pb::RuntimeInfo {
+            runtime: "fake".into(),
+            version: "1".into(),
+            available: true,
+            slots: 1,
+            probe_detail: String::new(),
+        }],
+        ..pb::RegisterRequest::default()
+    }
+}
+
+/// The code and message of a refusal.
+fn refusal<T: std::fmt::Debug>(result: Result<T, tonic::Status>) -> (Code, String) {
+    let status = result.expect_err("the call is refused");
+    (status.code(), status.message().to_owned())
+}
+
+/// The core's side of a linked session: what the test sends, and what the
+/// core answers.
+struct Session {
+    out: mpsc::Sender<pb::DaemonMsg>,
+    inbound: Streaming<pb::CoreMsg>,
+}
+
+impl Session {
+    async fn send(&self, seq: u64, body: Option<Body>) {
+        self.send_as(BOOT, seq, body).await;
+    }
+
+    async fn send_as(&self, boot_id: &str, seq: u64, body: Option<Body>) {
+        self.out
+            .send(pb::DaemonMsg {
+                boot_id: boot_id.into(),
+                seq,
+                ts_host: None,
+                body,
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The core's next `n` messages, in a fixed order: an ack and the
+    /// command a message causes can arrive either way round.
+    async fn take(&mut self, n: usize) -> Vec<pb::CoreMsg> {
+        let mut got = Vec::new();
+        for _ in 0..n {
+            let next = tokio::time::timeout(Duration::from_secs(30), self.inbound.message()).await;
+            let Ok(Ok(Some(msg))) = next else {
+                panic!("after {got:?} the core sent no message, but {next:?}");
+            };
+            got.push(msg);
+        }
+        got.sort_by_key(|m| format!("{m:?}"));
+        got
+    }
+
+    /// The core's next message, or the status the stream ended with.
+    async fn next(&mut self) -> Result<Option<pb::CoreMsg>, tonic::Status> {
+        tokio::time::timeout(Duration::from_secs(30), self.inbound.message())
+            .await
+            .expect("the core answers within 30 s")
+    }
+}
+
+/// Registers with `request` and links under the epoch the core gave.
+async fn link(
+    client: &mut HostLinkClient<Channel>,
+    token: &str,
+    request: pb::RegisterRequest,
+) -> (pb::RegisterReply, Session) {
+    let reply = client
+        .register(bearer(request, token))
+        .await
+        .unwrap()
+        .into_inner();
+    let session = open(client, token, reply.session_epoch).await;
+    (reply, session)
+}
+
+/// Links a session registered under `epoch`.
+async fn open(client: &mut HostLinkClient<Channel>, token: &str, epoch: u64) -> Session {
+    let (out, rx) = mpsc::channel(16);
+    let mut req = bearer(ReceiverStream::new(rx), token);
+    req.metadata_mut()
+        .insert("x-session-epoch", epoch.to_string().parse().unwrap());
+    let inbound = client.link(req).await.unwrap().into_inner();
+    Session { out, inbound }
+}
+
+/// Enrols one more host and links a session of it; also returns the
+/// host's token and the session's epoch.
+async fn other_host_linked(
+    h: &Harness,
+    client: &mut HostLinkClient<Channel>,
+    name: &str,
+) -> (Session, String, u64) {
+    let out = h
+        .cli(&["host", "add", name, "--tags", "linux"])
+        .await
+        .unwrap();
+    let token = out
+        .lines()
+        .find_map(|l| l.strip_prefix("token (shown once): "))
+        .expect("host add prints the token");
+    let request = pb::RegisterRequest {
+        host_id: name.into(),
+        ..register_request()
+    };
+    let (reply, session) = link(client, token, request).await;
+    (session, token.to_owned(), reply.session_epoch)
+}
+
+async fn other_host(h: &Harness, client: &mut HostLinkClient<Channel>, name: &str) -> Session {
+    other_host_linked(h, client, name).await.0
+}
+
+fn heartbeat() -> Body {
+    Body::Heartbeat(pb::Heartbeat::default())
+}
+
+fn ack(seq: u64) -> pb::CoreMsg {
+    ack_as(BOOT, seq)
+}
+
+fn ack_as(boot_id: &str, seq: u64) -> pb::CoreMsg {
+    pb::CoreMsg {
+        cmd_seq: 0,
+        body: Some(Cmd::Ack(pb::Ack {
+            boot_id: boot_id.into(),
+            seq,
+        })),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn register_refuses_a_caller_without_a_token_of_this_host() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+
+    let unauthenticated = client.register(Request::new(register_request())).await;
+    assert_eq!(
+        refusal(unauthenticated),
+        (
+            Code::Unauthenticated,
+            "authorization: Bearer <token> is required".into()
+        )
+    );
+    let revoked = client
+        .register(bearer(register_request(), "fch_not_a_token"))
+        .await;
+    assert_eq!(
+        refusal(revoked),
+        (
+            Code::Unauthenticated,
+            "unknown or revoked host token".into()
+        )
+    );
+    let other_host = pb::RegisterRequest {
+        host_id: "work-2".into(),
+        ..register_request()
+    };
+    assert_eq!(
+        refusal(client.register(bearer(other_host, &token)).await),
+        (
+            Code::PermissionDenied,
+            "this token is enrolled for work-1, not work-2".into()
+        )
+    );
+    let newer = pb::RegisterRequest {
+        protocol_major: 2,
+        ..register_request()
+    };
+    assert_eq!(
+        refusal(client.register(bearer(newer, &token)).await),
+        (
+            Code::FailedPrecondition,
+            "protocol major 2 is not supported; the core speaks 1".into()
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn register_refuses_a_boot_id_that_cannot_be_a_key_segment() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+
+    let slashed = pb::RegisterRequest {
+        boot_id: "boot/1".into(),
+        ..register_request()
+    };
+    assert_eq!(
+        refusal(client.register(bearer(slashed, &token)).await),
+        (
+            Code::InvalidArgument,
+            r#"boot_id "boot/1" must be letters, digits, '-', '_' or '.'"#.into()
+        )
+    );
+    let slashed_cursor = pb::RegisterRequest {
+        spool: vec![pb::SpoolCursor {
+            boot_id: "old/boot".into(),
+            last_seq: 3,
+        }],
+        ..register_request()
+    };
+    assert_eq!(
+        refusal(client.register(bearer(slashed_cursor, &token)).await),
+        (
+            Code::InvalidArgument,
+            r#"boot_id "old/boot" must be letters, digits, '-', '_' or '.'"#.into()
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_answers_the_epoch_knobs_cursors_and_probe_pool() {
+    let (h, token) = enrolled(&["--usage-probe", "pool-a"]).await;
+    let mut client = client(&h).await;
+
+    let request = pb::RegisterRequest {
+        spool: vec![pb::SpoolCursor {
+            boot_id: BOOT.into(),
+            last_seq: 5,
+        }],
+        last_cmd_seq_applied: 4,
+        ..register_request()
+    };
+    let (first, mut session) = link(&mut client, &token, request.clone()).await;
+    assert_eq!(
+        first,
+        pb::RegisterReply {
+            session_epoch: first.session_epoch,
+            heartbeat_s: 10,
+            lease_ttl_s: 30,
+            acked: vec![pb::SpoolCursor {
+                boot_id: BOOT.into(),
+                last_seq: 0,
+            }],
+            resend_cmds_from: 4,
+            dispositions: vec![],
+            usage_probe_pool: "pool-a".into(),
+        }
+    );
+
+    // Each message is committed under its key and acked; the cursor the
+    // next registration gets back is the last seq committed.
+    session.send(1, Some(heartbeat())).await;
+    assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+    session.send(2, Some(heartbeat())).await;
+    assert_eq!(session.next().await.unwrap(), Some(ack(2)));
+
+    let (second, mut old) = (
+        client
+            .register(bearer(request, &token))
+            .await
+            .unwrap()
+            .into_inner(),
+        session,
+    );
+    assert_eq!(
+        (second.session_epoch, second.acked),
+        (
+            first.session_epoch + 1,
+            vec![pb::SpoolCursor {
+                boot_id: BOOT.into(),
+                last_seq: 2,
+            }]
+        )
+    );
+    // The newer session ends the older one.
+    assert_eq!(old.next().await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn link_refuses_a_missing_or_stale_session_epoch() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let reply = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let (_out, rx) = mpsc::channel::<pb::DaemonMsg>(1);
+    let unauthenticated = client.link(Request::new(ReceiverStream::new(rx))).await;
+    assert_eq!(
+        refusal(unauthenticated),
+        (
+            Code::Unauthenticated,
+            "authorization: Bearer <token> is required".into()
+        )
+    );
+    let (_out, rx) = mpsc::channel::<pb::DaemonMsg>(1);
+    let no_epoch = client.link(bearer(ReceiverStream::new(rx), &token)).await;
+    assert_eq!(
+        refusal(no_epoch),
+        (Code::InvalidArgument, "x-session-epoch is required".into())
+    );
+    let (_out, rx) = mpsc::channel::<pb::DaemonMsg>(1);
+    let mut stale = bearer(ReceiverStream::new(rx), &token);
+    let epoch = reply.session_epoch + 1;
+    stale
+        .metadata_mut()
+        .insert("x-session-epoch", epoch.to_string().parse().unwrap());
+    assert_eq!(
+        refusal(client.link(stale).await),
+        (
+            Code::FailedPrecondition,
+            format!("session epoch {epoch} is not the current one: register again")
+        )
+    );
+}
+
+/// J124: a session that ended on such a message never acked it, so the
+/// daemon replayed it from its spool on every reconnect and nothing behind
+/// it was ever read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_core_cannot_read_is_recorded_as_refused_and_acked() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let no_kind = Body::RuntimeEvent(pb::RuntimeEvent {
+        job_id: "J-5".into(),
+        attempt: 1,
+        job_seq: 1,
+        kind: None,
+    });
+
+    session.send(1, None).await;
+    session.send(2, Some(no_kind)).await;
+    session.send_as("boot/1", 3, Some(heartbeat())).await;
+    session.send(1, None).await;
+    session.send(4, Some(heartbeat())).await;
+
+    assert_eq!(
+        session.take(5).await,
+        [ack(1), ack(1), ack(2), ack(4), ack_as("boot/1", 3)]
+    );
+    let refused: Vec<(Option<String>, fc_domain::Actor, fc_domain::EventBody)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter(|e| matches!(e.body, fc_domain::EventBody::InputRefused(_)))
+        .map(|e| (e.idem_key, e.actor, e.body))
+        .collect();
+    let refusal = |key: Option<&str>, reason: &str| {
+        (
+            key.map(str::to_owned),
+            fc_domain::Actor::Daemon(HOST.into()),
+            fc_domain::EventBody::InputRefused(fc_domain::payload::InputRefused {
+                input: "DaemonMsg".into(),
+                reason: reason.into(),
+            }),
+        )
+    };
+    assert_eq!(
+        refused,
+        [
+            refusal(Some("work-1/boot-1/1"), "a DaemonMsg without a body"),
+            refusal(Some("work-1/boot-1/2"), "a RuntimeEvent without a kind"),
+            refusal(
+                None,
+                r#"boot_id "boot/1" must be letters, digits, '-', '_' or '.'"#
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_that_closes_its_stream_ends_the_session() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    session.send(1, Some(heartbeat())).await;
+    assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+
+    let Session { out, mut inbound } = session;
+    drop(out);
+    let ended = tokio::time::timeout(Duration::from_secs(30), inbound.message())
+        .await
+        .expect("the core ends the session within 30 s");
+    assert_eq!(ended.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_update_is_answered_before_its_ack() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+
+    let update = pb::BriefUpdate {
+        job_id: "J-9".into(),
+        attempt: 1,
+        request_id: "boot-1-1".into(),
+        ops: vec![pb::BriefOp {
+            op: pb::brief_op::Op::Set as i32,
+            field: "next_step".into(),
+            value_json: r#""run the tests""#.into(),
+        }],
+    };
+    session.send(1, Some(Body::BriefUpdate(update))).await;
+    assert_eq!(
+        session.next().await.unwrap(),
+        Some(pb::CoreMsg {
+            cmd_seq: 0,
+            body: Some(Cmd::BriefReply(pb::BriefUpdateReply {
+                request_id: "boot-1-1".into(),
+                ok: false,
+                errors: vec!["J-9/1 may not write brief ".into()],
+                directives: vec![],
+            })),
+        })
+    );
+    assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+}
+
+/// J124 records such an update as `input.refused`, which changes no brief.
+/// The reply once said `ok: true`, and the runtime took its update as done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_update_recorded_as_refused_is_answered_not_ok_with_the_reason() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+
+    let update = pb::BriefUpdate {
+        job_id: "J-9".into(),
+        attempt: 1,
+        request_id: "boot-1-1".into(),
+        ops: vec![pb::BriefOp {
+            op: pb::brief_op::Op::Set as i32,
+            field: "next_step".into(),
+            value_json: "{not json".into(),
+        }],
+    };
+    session.send(1, Some(Body::BriefUpdate(update))).await;
+    assert_eq!(
+        session.next().await.unwrap(),
+        Some(pb::CoreMsg {
+            cmd_seq: 0,
+            body: Some(Cmd::BriefReply(pb::BriefUpdateReply {
+                request_id: "boot-1-1".into(),
+                ok: false,
+                errors: vec!["brief op next_step: key must be a string at line 1 column 2".into()],
+                directives: vec![],
+            })),
+        })
+    );
+    assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+}
+
+const TASK_ADD: &[&str] = &[
+    "task",
+    "add",
+    "--repo",
+    REPO,
+    "--title",
+    "add a health endpoint",
+    "--maintenance",
+    "--priority",
+    "P2",
+    "--footprint-files",
+    "src/**",
+    "--footprint-area",
+    "core",
+    "--tags",
+    "linux",
+    "--idem-key",
+    "task-1",
+];
+
+async fn wait_for_event(h: &Harness, type_name: &str) {
+    for _ in 0..300 {
+        if types(&h.events().await).contains(&type_name) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no {type_name} within 30 s:\n{}", h.log());
+}
+
+fn cmd(cmd_seq: u64, body: Cmd) -> pb::CoreMsg {
+    pb::CoreMsg {
+        cmd_seq,
+        body: Some(body),
+    }
+}
+
+fn kill(job: &str, reason: &str) -> Cmd {
+    Cmd::Kill(pb::Kill {
+        job_id: job.into(),
+        attempt: 1,
+        reason: reason.into(),
+        grace_s: 30,
+    })
+}
+
+fn sorted(mut msgs: Vec<pb::CoreMsg>) -> Vec<pb::CoreMsg> {
+    msgs.sort_by_key(|m| format!("{m:?}"));
+    msgs
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one attempt through three sessions: what each is sent, in order"
+)]
+async fn each_session_is_sent_what_the_state_owes_its_host_once() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let first = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "token.minted").await;
+    // Another host's session is not sent this host's Assign.
+    let (mut other, other_token, other_epoch) = other_host_linked(&h, &mut client, "work-2").await;
+    other.send(1, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(1)]);
+
+    // GitHub cannot be read when the session opens: the Assign goes without
+    // a token. Its base is the integration branch by name, which the daemon
+    // resolves, so it needs no read (J127).
+    let github = std::fs::read(h.fake.path()).unwrap();
+    std::fs::write(h.fake.path(), "not json").unwrap();
+    let mut session = open(&mut client, &token, first.session_epoch).await;
+    session.send_as("boot-0", 1, Some(heartbeat())).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign, before it reads anything")
+    };
+    std::fs::write(h.fake.path(), &github).unwrap();
+    // The state changes with each heartbeat; the Assign is not sent again.
+    assert_eq!(session.take(1).await, [ack_as("boot-0", 1)]);
+    session.send_as("boot-0", 2, Some(heartbeat())).await;
+    assert_eq!(session.take(1).await, [ack_as("boot-0", 2)]);
+    let worktree = assign.worktree.clone().unwrap();
+    assert_eq!(
+        (
+            assign.attempt,
+            assign.token,
+            worktree.base_branch.as_str(),
+            worktree.repo.as_str()
+        ),
+        (1, None, "master", REPO)
+    );
+    let job = assign.job_id.as_str();
+
+    let at = |kind| {
+        Some(Body::RuntimeEvent(pb::RuntimeEvent {
+            job_id: job.into(),
+            attempt: 1,
+            job_seq: 0,
+            kind: Some(kind),
+        }))
+    };
+    session
+        .send(
+            1,
+            Some(Body::Accept(pb::Accept {
+                job_id: job.into(),
+                attempt: 1,
+            })),
+        )
+        .await;
+    assert_eq!(session.take(1).await, [ack(1)]);
+    session
+        .send(
+            2,
+            Some(Body::Started(pb::Started {
+                job_id: job.into(),
+                attempt: 1,
+                pgid: 4242,
+                pid: 4242,
+                worktree_path: "/work/T-1/a1".into(),
+                branch: "task/T-1".into(),
+                base_sha: BASE.into(),
+            })),
+        )
+        .await;
+    assert_eq!(session.take(1).await, [ack(2)]);
+    // A refreshed token for a running attempt.
+    session
+        .send(
+            3,
+            Some(Body::TokenRequest(pb::TokenRequest {
+                job_id: job.into(),
+                attempt: 1,
+            })),
+        )
+        .await;
+    let grant = Cmd::TokenGrant(pb::TokenGrant {
+        job_id: job.into(),
+        attempt: 1,
+        token: "fake-token-2".into(),
+        expires_at: None,
+    });
+    assert_eq!(session.take(2).await, sorted(vec![ack(3), cmd(2, grant)]));
+    // A usage limit has the core kill the run.
+    session
+        .send(
+            4,
+            at(pb::runtime_event::Kind::LimitError(pb::LimitError {
+                window: "five_hour".into(),
+                reset_at: Some((std::time::SystemTime::now() + Duration::from_secs(3600)).into()),
+            })),
+        )
+        .await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(4), cmd(3, kill(job, "usage-limit"))])
+    );
+    // Nor, in a new session, this host's Kill or its refreshed token.
+    let mut other = open(&mut client, &other_token, other_epoch).await;
+    other.send(2, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(2)]);
+    // An Accept for an attempt this host does not hold is answered Kill.
+    session
+        .send(
+            5,
+            Some(Body::Accept(pb::Accept {
+                job_id: "J-9".into(),
+                attempt: 1,
+            })),
+        )
+        .await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(5), cmd(4, kill("J-9", "superseded"))])
+    );
+    // A chunk of an attachment records nothing and is acked; the Kill and
+    // the grant already sent are not sent again.
+    session
+        .send(
+            6,
+            Some(Body::Attachment(pb::Attachment {
+                job_id: job.into(),
+                attempt: 1,
+                last: false,
+                ..pb::Attachment::default()
+            })),
+        )
+        .await;
+    assert_eq!(session.take(1).await, [ack(6)]);
+
+    // A second link under the same epoch is a new session: it is sent the
+    // Kill still owed, and the refreshed token, which has no secret while
+    // GitHub cannot be read, is not sent.
+    std::fs::write(h.fake.path(), "not json").unwrap();
+    let mut session = open(&mut client, &token, first.session_epoch).await;
+    session.send(7, Some(heartbeat())).await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(7), cmd(1, kill(job, "usage-limit"))])
+    );
+    std::fs::write(h.fake.path(), &github).unwrap();
+
+    // The daemon reports the run finished at seq 7, which the core has
+    // committed without its terminal message: the claim is settled.
+    let finished = pb::RegisterRequest {
+        spool: vec![pb::SpoolCursor {
+            boot_id: BOOT.into(),
+            last_seq: 7,
+        }],
+        finished: vec![pb::FinishedAttempt {
+            job_id: job.into(),
+            attempt: 1,
+            boot_id: BOOT.into(),
+            seq: 7,
+        }],
+        ..register_request()
+    };
+    client
+        .register(bearer(finished, &token))
+        .await
+        .unwrap()
+        .into_inner();
+    let acked: Vec<fc_domain::payload::HostSpoolAcked> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let fc_domain::EventBody::HostSpoolAcked(a) = e.body {
+                Some(a)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        acked,
+        [fc_domain::payload::HostSpoolAcked {
+            host_id: HOST.into(),
+            boot_id: BOOT.into(),
+            seq: 7,
+        }]
+    );
+}
+
+fn attested(repo: &str) -> pb::BranchAttestation {
+    pb::BranchAttestation {
+        repo: repo.into(),
+        branch: "task/T-1".into(),
+        remote_head_sha: "1111111111111111111111111111111111111111".into(),
+        read_at: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
+    let remote = "/srv/git/factory-core.git";
+    let (h, token) = enrolled_with(&format!("[remotes]\n\"{REPO}\" = \"{remote}\"\n"), &[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+
+    let result = |job: &str, repo: &str| {
+        Some(Body::Result(pb::Result {
+            job_id: job.into(),
+            attempt: 1,
+            payload_json: b"{}".to_vec(),
+            branch: Some(attested(repo)),
+            ..pb::Result::default()
+        }))
+    };
+    session.send(1, result("J-71", remote)).await;
+    session.send(2, result("J-72", "/srv/git/other.git")).await;
+    session
+        .send(
+            3,
+            Some(Body::Death(pb::Death {
+                job_id: "J-73".into(),
+                attempt: 1,
+                cause: pb::Cause::RuntimeDropped as i32,
+                wip_push: Some(attested(remote)),
+                ..pb::Death::default()
+            })),
+        )
+        .await;
+    assert_eq!(session.take(3).await, sorted(vec![ack(1), ack(2), ack(3)]));
+
+    let repos: Vec<(String, String)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let fc_domain::EventBody::ResultReceived(r) = e.body {
+                Some((r.at.to_string(), r.branch_attestation?.repo.0))
+            } else if let fc_domain::EventBody::DeathReported(d) = e.body {
+                Some((d.at.to_string(), d.wip_push?.repo.0))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        repos,
+        [
+            ("J-71/1".to_owned(), REPO.to_owned()),
+            ("J-72/1".to_owned(), "/srv/git/other.git".to_owned()),
+            ("J-73/1".to_owned(), REPO.to_owned()),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
+    let (h, token) = enrolled(&[]).await;
+    let daemon =
+        daemon::StubDaemon::spawn(h.endpoint(), h.ca(), HOST, &token, h.fake.path().into());
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "result.received").await;
+    // The host that ran the task goes away, so its cleanup stays owed.
+    drop(daemon);
+    wait_for_event(&h, "cleanup.requested").await;
+    assert!(
+        !types(&h.events().await).contains(&"cleanup.done"),
+        "the cleanup is still owed"
+    );
+
+    let mut client = client(&h).await;
+    let mut other = other_host(&h, &mut client, "work-2").await;
+    other.send(1, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(1)]);
+
+    // The host's next session opens with the cleanup, and sends it once.
+    let worktrees: Vec<String> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let fc_domain::EventBody::AttemptStarted(s) = e.body {
+                Some(s.worktree_path)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    session.send(1, Some(heartbeat())).await;
+    let first = session.next().await.unwrap().unwrap();
+    assert_eq!(
+        first.body,
+        Some(Cmd::Cleanup(pb::Cleanup {
+            task_id: "T-1".into(),
+            paths: worktrees,
+        }))
+    );
+    assert_eq!(session.take(1).await, [ack(1)]);
+    session.send(2, Some(heartbeat())).await;
+    assert_eq!(session.take(1).await, [ack(2)]);
+}

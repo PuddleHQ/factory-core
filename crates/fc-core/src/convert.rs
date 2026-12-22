@@ -1,0 +1,702 @@
+//! The `HostLink` boundary: daemon messages parsed into domain events, and
+//! the core's commands rendered as protobuf. Nothing past this module sees
+//! a wire type.
+
+use fc_domain::brief::Brief;
+use fc_domain::model::{
+    BranchAttestation, BriefOp, BriefOpKind, Cause, Disposition, DispositionAction, Exit,
+    FinishedAttempt, HostLoad, HostProperties, JobKind, KeptPath, KillReason, ProbeDownReason,
+    Protocol, RejectReason, Resources, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
+    Totals, UsageWindow,
+};
+use fc_domain::payload::{
+    AttachmentStored, AttemptAccepted, AttemptRejected, AttemptResultResumed, AttemptStarted,
+    BriefUpdated, CleanupDone, DeathReported, DirectiveDelivered, HostCmdAcked, HostHeartbeat,
+    HostRegistered, ResourceSampled, ResultReceived, RuntimeApiError, RuntimeLimitError,
+    RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, TokenRequested,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+};
+use fc_domain::state::{Attempt, State, Task};
+use fc_domain::{
+    AttemptRef, Bp, EventBody, HostId, JobId, ParseIdError, PoolId, RepoName, RuntimeName, Size,
+    Span, Timestamp, knobs,
+};
+use fc_proto::hostlink::v1 as pb;
+use pb::daemon_msg::Body;
+use pb::runtime_event::Kind as RuntimeKind;
+use serde_json::{Value, json};
+
+pub type Parsed<T> = Result<T, String>;
+
+#[must_use]
+pub fn timestamp(ts: Option<&prost_types::Timestamp>) -> Option<Timestamp> {
+    ts.map(|t| Timestamp(t.seconds * 1_000 + i64::from(t.nanos) / 1_000_000))
+}
+
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "rem_euclid(1_000) * 1_000_000 is below 10^9, which fits i32"
+)]
+pub fn proto_time(t: Timestamp) -> prost_types::Timestamp {
+    prost_types::Timestamp {
+        seconds: t.0.div_euclid(1_000),
+        nanos: (t.0.rem_euclid(1_000) * 1_000_000) as i32,
+    }
+}
+
+fn attempt_ref(job_id: &str, attempt: u32) -> Parsed<AttemptRef> {
+    let job_id = job_id.parse::<JobId>().map_err(|e| e.to_string())?;
+    if attempt == 0 {
+        return Err(format!("{job_id}: attempt 0 does not exist"));
+    }
+    Ok(AttemptRef { job_id, attempt })
+}
+
+fn pct(value: f32) -> Bp {
+    Bp(rounded_u32(value * 100.0))
+}
+
+/// A wire quantity that cannot be negative, rounded. A float `as` cast
+/// saturates and maps NaN to zero, which is the clamp these fields want.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a float-to-int `as` saturates, and the value is clamped at zero first"
+)]
+fn rounded_u32(value: f32) -> u32 {
+    value.max(0.0).round() as u32
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a float-to-int `as` saturates, and the value is clamped at zero first"
+)]
+fn rounded_u64(value: f64) -> u64 {
+    value.max(0.0).round() as u64
+}
+
+fn exit(e: Option<pb::Exit>) -> Exit {
+    e.map(|e| Exit {
+        code: e.code,
+        signal: e.signal,
+        runtime_subtype: e.runtime_subtype,
+    })
+    .unwrap_or_default()
+}
+
+fn attestation(b: Option<pb::BranchAttestation>) -> Option<BranchAttestation> {
+    b.filter(|b| !b.remote_head_sha.is_empty())
+        .map(|b| BranchAttestation {
+            repo: RepoName(b.repo),
+            branch: b.branch,
+            remote_head_sha: b.remote_head_sha,
+            read_at: timestamp(b.read_at.as_ref()).unwrap_or_default(),
+        })
+}
+
+fn runtimes(list: Vec<pb::RuntimeInfo>) -> Vec<RuntimeInfo> {
+    list.into_iter()
+        .map(|r| RuntimeInfo {
+            runtime: RuntimeName(r.runtime),
+            version: r.version,
+            available: r.available,
+            slots: r.slots,
+            probe_detail: r.probe_detail,
+        })
+        .collect()
+}
+
+fn cause(c: pb::Cause) -> Cause {
+    match c {
+        pb::Cause::Unknown => Cause::Unknown,
+        pb::Cause::Usage => Cause::Usage,
+        pb::Cause::HostLost => Cause::HostLost,
+        pb::Cause::RuntimeDropped => Cause::RuntimeDropped,
+        pb::Cause::Network => Cause::Network,
+        pb::Cause::CoreRestart => Cause::CoreRestart,
+        pb::Cause::Cancelled => Cause::Cancelled,
+        pb::Cause::Checkpoint => Cause::Checkpoint,
+        pb::Cause::InvalidResult => Cause::InvalidResult,
+        pb::Cause::BudgetExceeded => Cause::BudgetExceeded,
+    }
+}
+
+/// A host id or boot id is a key segment of `<host>/<boot>/<seq>`.
+pub fn key_segment(what: &str, value: &str) -> Parsed<()> {
+    let ok = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    ok.then_some(())
+        .ok_or_else(|| format!("{what} {value:?} must be letters, digits, '-', '_' or '.'"))
+}
+
+pub fn registered(host_id: &HostId, r: pb::RegisterRequest) -> Parsed<HostRegistered> {
+    key_segment("boot_id", &r.boot_id)?;
+    let running = r
+        .running
+        .into_iter()
+        .map(|a| {
+            Ok(RunningAttempt {
+                at: attempt_ref(&a.job_id, a.attempt)?,
+                pgid: a.pgid,
+                started_at: timestamp(a.started_at.as_ref()).unwrap_or_default(),
+            })
+        })
+        .collect::<Parsed<_>>()?;
+    let finished = r
+        .finished
+        .into_iter()
+        .map(|f| {
+            key_segment("boot_id", &f.boot_id)?;
+            Ok(FinishedAttempt {
+                at: attempt_ref(&f.job_id, f.attempt)?,
+                boot_id: f.boot_id,
+                seq: f.seq,
+            })
+        })
+        .collect::<Parsed<_>>()?;
+    let resources = r.resources.unwrap_or_default();
+    let properties = r.properties.unwrap_or_default();
+    Ok(HostRegistered {
+        host_id: host_id.clone(),
+        boot_id: r.boot_id,
+        daemon_version: r.daemon_version,
+        protocol: Protocol {
+            major: r.protocol_major,
+            minor: r.protocol_minor,
+        },
+        tags: r.tags.into_iter().collect(),
+        resources: Resources {
+            cores: resources.cores,
+            ram_mb: resources.ram_mb,
+            disk_gb_free: resources.disk_gb_free,
+            disk_gb_total: resources.disk_gb_total,
+        },
+        properties: HostProperties {
+            load_ceiling_pct: properties.load_ceiling_pct,
+            max_jobs: properties.max_jobs,
+        },
+        runtimes: runtimes(r.runtimes),
+        running,
+        finished,
+        spool: r
+            .spool
+            .into_iter()
+            .map(|s| SpoolCursor {
+                boot_id: s.boot_id,
+                last_seq: s.last_seq,
+            })
+            .collect(),
+        last_cmd_seq_applied: r.last_cmd_seq_applied,
+    })
+}
+
+/// The event a daemon message records, or `None` for a message that records
+/// nothing (an attachment chunk before its last). `state` names the brief a
+/// `brief_update` writes: the task of its job (F5-J22).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the match covers the daemon's whole message protocol, one arm per message"
+)]
+pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<Option<EventBody>> {
+    let host_id = host.clone();
+    let ts_host = timestamp(msg.ts_host.as_ref()).unwrap_or_default();
+    let body = msg.body.ok_or("a DaemonMsg without a body")?;
+    let event = match body {
+        Body::Accept(m) => EventBody::AttemptAccepted(AttemptAccepted {
+            host_id,
+            at: attempt_ref(&m.job_id, m.attempt)?,
+            boot_id: msg.boot_id,
+        }),
+        Body::Reject(m) => EventBody::AttemptRejected(AttemptRejected {
+            host_id,
+            at: attempt_ref(&m.job_id, m.attempt)?,
+            reason: match m.reason() {
+                pb::reject::Reason::RuntimeUnavailable => RejectReason::RuntimeUnavailable,
+                pb::reject::Reason::DiskFull => RejectReason::DiskFull,
+                pb::reject::Reason::Capacity => RejectReason::Capacity,
+                pb::reject::Reason::WorktreeFailed => RejectReason::WorktreeFailed,
+                pb::reject::Reason::Other => RejectReason::Other,
+            },
+            detail: m.detail,
+        }),
+        Body::Started(m) => EventBody::AttemptStarted(AttemptStarted {
+            host_id,
+            at: attempt_ref(&m.job_id, m.attempt)?,
+            pgid: m.pgid,
+            pid: m.pid,
+            worktree_path: m.worktree_path,
+            branch: m.branch,
+            base_sha: m.base_sha,
+        }),
+        Body::RuntimeEvent(m) => {
+            let at = attempt_ref(&m.job_id, m.attempt)?;
+            match m.kind.ok_or("a RuntimeEvent without a kind")? {
+                RuntimeKind::Init(k) => EventBody::RuntimeSessionInit(RuntimeSessionInit {
+                    host_id,
+                    at,
+                    session_ref: k.session_ref,
+                    model: k.model,
+                }),
+                RuntimeKind::Turn(k) => EventBody::RuntimeTurn(RuntimeTurn {
+                    host_id,
+                    at,
+                    job_seq: m.job_seq,
+                    turn_no: k.turn_no,
+                    input_tokens: k.input_tokens,
+                    output_tokens: k.output_tokens,
+                    cache_read_tokens: k.cache_read_tokens,
+                    cache_write_tokens: k.cache_write_tokens,
+                    context_tokens: k.context_tokens,
+                }),
+                RuntimeKind::ToolUse(k) => EventBody::RuntimeToolUse(RuntimeToolUse {
+                    host_id,
+                    at,
+                    tool: k.tool,
+                    tool_use_id: k.tool_use_id,
+                }),
+                RuntimeKind::ToolResult(k) => EventBody::RuntimeToolResult(RuntimeToolResult {
+                    host_id,
+                    at,
+                    tool_use_id: k.tool_use_id,
+                }),
+                RuntimeKind::LimitError(k) => EventBody::RuntimeLimitError(RuntimeLimitError {
+                    host_id,
+                    at,
+                    window: k.window,
+                    reset_at: timestamp(k.reset_at.as_ref()),
+                }),
+                RuntimeKind::ApiError(k) => EventBody::RuntimeApiError(RuntimeApiError {
+                    host_id,
+                    at,
+                    error_type: k.r#type,
+                    status: k.status,
+                }),
+                RuntimeKind::DirectiveDelivered(k) => {
+                    EventBody::DirectiveDelivered(DirectiveDelivered {
+                        host_id,
+                        at,
+                        channel: k.channel,
+                    })
+                }
+                RuntimeKind::ResultResume(k) => {
+                    EventBody::AttemptResultResumed(AttemptResultResumed {
+                        host_id,
+                        at,
+                        errors: k.errors,
+                        context_tokens: k.context_tokens,
+                    })
+                }
+            }
+        }
+        Body::ResourceSample(m) => EventBody::ResourceSampled(ResourceSampled {
+            host_id,
+            at: attempt_ref(&m.job_id, m.attempt)?,
+            usage: Size {
+                cores_milli: rounded_u32(m.cores * 1_000.0),
+                ram_mb: rounded_u64(f64::from(m.rss_gb * 1_024.0)),
+                disk_mb: rounded_u64(f64::from(m.disk_gb * 1_024.0)),
+            },
+        }),
+        Body::BriefUpdate(m) => {
+            let at = attempt_ref(&m.job_id, m.attempt)?;
+            let brief_key = state
+                .jobs
+                .get(&at.job_id)
+                .map_or_else(String::new, |job| job.task_id.to_string());
+            let ops = m
+                .ops
+                .into_iter()
+                .map(|op| {
+                    Ok(BriefOp {
+                        op: match op.op() {
+                            pb::brief_op::Op::Set => BriefOpKind::Set,
+                            pb::brief_op::Op::Append => BriefOpKind::Append,
+                            pb::brief_op::Op::Replace => BriefOpKind::Replace,
+                        },
+                        value: serde_json::from_str(&op.value_json)
+                            .map_err(|e| format!("brief op {}: {e}", op.field))?,
+                        field: op.field,
+                    })
+                })
+                .collect::<Parsed<_>>()?;
+            EventBody::BriefUpdated(BriefUpdated {
+                host_id,
+                at,
+                brief_key,
+                request_id: m.request_id,
+                ops,
+                ts_host,
+            })
+        }
+        Body::Result(m) => {
+            let totals = m.totals.unwrap_or_default();
+            EventBody::ResultReceived(ResultReceived {
+                host_id,
+                at: attempt_ref(&m.job_id, m.attempt)?,
+                // Bytes that are not JSON are kept as text: the core's own
+                // validation refuses them, on the record.
+                payload: serde_json::from_slice(&m.payload_json).unwrap_or_else(|_| {
+                    Value::String(String::from_utf8_lossy(&m.payload_json).into_owned())
+                }),
+                exit: exit(m.exit),
+                totals: Totals {
+                    turns: totals.turns,
+                    input_tokens: totals.input_tokens,
+                    output_tokens: totals.output_tokens,
+                    cache_read_tokens: totals.cache_read_tokens,
+                    cache_write_tokens: totals.cache_write_tokens,
+                    cost_usd_micros: rounded_u64(totals.cost_usd_estimate * 1e6),
+                },
+                branch_attestation: attestation(m.branch),
+                result_resumed: m.result_resumed,
+                raw_tail_ref: Some(m.raw_tail_ref).filter(|r| !r.is_empty()),
+            })
+        }
+        Body::Death(m) => EventBody::DeathReported(DeathReported {
+            host_id,
+            at: attempt_ref(&m.job_id, m.attempt)?,
+            cause: cause(m.cause()),
+            exit: exit(m.exit),
+            limit_reset_at: timestamp(m.limit_reset_at.as_ref()),
+            schema_errors: match m.schema_errors_json.as_str() {
+                "" => Vec::new(),
+                json => serde_json::from_str(json).unwrap_or_else(|_| vec![json.to_owned()]),
+            },
+            wip_push: attestation(m.wip_push),
+            raw_tail_ref: Some(m.raw_tail_ref).filter(|r| !r.is_empty()),
+        }),
+        Body::Heartbeat(m) => {
+            let load = m.load.unwrap_or_default();
+            EventBody::HostHeartbeat(HostHeartbeat {
+                host_id,
+                load: HostLoad {
+                    cores_used_milli: rounded_u32(load.cores_used * 1_000.0),
+                    ram_used_mb: load.ram_used_mb,
+                    disk_gb_free: load.disk_gb_free,
+                },
+                runtimes: runtimes(m.runtimes),
+            })
+        }
+        Body::UsageSample(m) => {
+            let source = match m.source() {
+                pb::usage_sample::Source::Probe => SampleSource::Probe,
+                pb::usage_sample::Source::JobStream => SampleSource::JobStream {
+                    at: attempt_ref(&m.job_id, m.attempt)?,
+                },
+            };
+            // A job stream does not know its pool: it is the attempt's
+            // runtime's. A runtime with no pool has no window to record.
+            let pool = match (&source, m.pool.is_empty()) {
+                (_, false) => Some(PoolId(m.pool)),
+                (SampleSource::JobStream { at }, true) => {
+                    state.attempt(*at).and_then(|a| a.pool.clone())
+                }
+                (SampleSource::Probe, true) => state
+                    .hosts
+                    .get(host)
+                    .and_then(|h| h.usage_probe_pool.clone()),
+            };
+            let Some(pool) = pool else {
+                return Ok(None);
+            };
+            EventBody::UsageSampled(UsageSampled {
+                host_id,
+                pool,
+                source,
+                five_h: UsageWindow {
+                    used: pct(m.five_h_pct),
+                    resets_at: timestamp(m.five_h_resets_at.as_ref()),
+                },
+                seven_d: UsageWindow {
+                    used: pct(m.seven_d_pct),
+                    resets_at: timestamp(m.seven_d_resets_at.as_ref()),
+                },
+                sampled_at: timestamp(m.sampled_at.as_ref()).unwrap_or(ts_host),
+            })
+        }
+        Body::TokenRequest(m) => EventBody::TokenRequested(TokenRequested {
+            host_id,
+            at: attempt_ref(&m.job_id, m.attempt)?,
+        }),
+        Body::Attachment(m) if !m.last => return Ok(None),
+        Body::Attachment(m) => EventBody::AttachmentStored(AttachmentStored {
+            host_id,
+            at: attempt_ref(&m.job_id, m.attempt)?,
+            sha256: fc_github::fingerprint(&String::from_utf8_lossy(&m.data)),
+            size: m.data.len() as u64,
+            id: m.id,
+            kind: m.kind,
+        }),
+        Body::CleanupDone(m) => EventBody::CleanupDone(CleanupDone {
+            task_id: m.task_id.parse().map_err(|e: ParseIdError| e.to_string())?,
+            host_id,
+            removed: m.removed,
+            kept: m
+                .kept
+                .into_iter()
+                .map(|k| KeptPath {
+                    path: k.path,
+                    reason: k.reason,
+                })
+                .collect(),
+        }),
+        Body::CmdAck(m) => EventBody::HostCmdAcked(HostCmdAcked {
+            host_id,
+            cmd_seq: m.cmd_seq,
+        }),
+        Body::UsageProbe(m) => {
+            let reason = match m.state() {
+                pb::usage_probe::State::Restarted => None,
+                pb::usage_probe::State::NoRefresh => Some(ProbeDownReason::NoRefresh),
+                pb::usage_probe::State::Down => Some(ProbeDownReason::Gone),
+            };
+            let pool = PoolId(m.pool);
+            match reason {
+                None => EventBody::UsageProbeRestarted(UsageProbeRestarted {
+                    host_id,
+                    pool,
+                    detail: m.detail,
+                }),
+                Some(reason) => EventBody::UsageProbeDown(UsageProbeDown {
+                    host_id,
+                    pool,
+                    reason,
+                    detail: m.detail,
+                }),
+            }
+        }
+    };
+    Ok(Some(event))
+}
+
+/// The wire name of a closed-set value: its serde name.
+pub fn wire_name<T: serde::Serialize>(value: T) -> String {
+    match serde_json::to_value(value) {
+        Ok(Value::String(name)) => name,
+        _ => String::new(),
+    }
+}
+
+/// The result schema a worker's runtime is held to (flow 5 §5.1, §5.2). It
+/// requires what `parse_worker_result` requires, so a result the runtime's
+/// own schema check passes is one the core can read; the descriptions are
+/// the worker's instructions for the fields.
+fn worker_result_schema() -> String {
+    let text = || json!({"type": "string"});
+    let list = |items: Value| json!({"type": "array", "items": items});
+    let object = |required: &[&str], properties: Value| json!({"type": "object", "required": required, "properties": properties});
+    let claim = object(
+        &["claim", "command"],
+        json!({"claim": text(), "command": {"type": "string",
+            "description": "The command you ran that shows the claim."}}),
+    );
+    let brief_final = object(
+        &[
+            "finished",
+            "done",
+            "verified",
+            "decisions",
+            "dead_ends",
+            "next_step",
+        ],
+        json!({
+            "finished": {"type": "string", "maxLength": 400,
+                "description": "What is finished, in one or two sentences."},
+            "done": list(text()),
+            "verified": list(claim.clone()),
+            "assumed": list(claim),
+            "decisions": list(object(
+                &["chose", "rejected", "why"],
+                json!({"chose": text(), "rejected": text(), "why": text()}),
+            )),
+            "dead_ends": list(object(
+                &["tried", "evidence"],
+                json!({"tried": text(), "evidence": text()}),
+            )),
+            "open_questions": list(text()),
+            "next_step": {"type": "string",
+                "description": "What a successor would do next; `none` when the task is finished."},
+        }),
+    );
+    let follow_up = object(
+        &["name", "text", "footprint", "required_tags"],
+        json!({
+            "name": text(),
+            "text": text(),
+            "footprint": object(&["files", "area"], json!({"files": list(text()), "area": text()})),
+            "required_tags": list(text()),
+            "deps": list(json!({"type": "string", "description": "A task id, T-<n>."})),
+        }),
+    );
+    let payload = object(
+        &["outcome"],
+        json!({
+            "outcome": {"enum": ["finish", "checkpoint", "hold", "finish-needs-decision"],
+                "description": "finish: the work is committed and pushed, or the task needed no \
+                    change. checkpoint: you stop before the work is finished and the brief says \
+                    where it stands. hold: the task cannot be done as written; fill `hold`. \
+                    finish-needs-decision: finished up to the decision named in `needs_decision`."},
+            "branch": {"type": "object", "required": ["name", "head_sha"],
+                "description": "The branch you pushed. Leave it out when you made no commit.",
+                "properties": {
+                    "name": text(),
+                    "head_sha": {"type": "string",
+                        "description": "The full sha `git rev-parse HEAD` prints after your last `git push`."}}},
+            "pr": {"type": "object",
+                "description": "The text of the pull request the factory opens from the branch.",
+                "properties": {"title": text(), "body_md": text()}},
+            "follow_ups": {"type": "array", "items": follow_up, "maxItems": knobs::MAX_FOLLOW_UPS,
+                "description": "Work this task leaves for a new task. A result with more entries is refused."},
+            "hold": {"type": "object", "required": ["reason"], "properties": {
+                "reason": {"enum": ["not-reproducible", "duplicate"]},
+                "check": object(&["kind", "name"],
+                    json!({"kind": {"enum": ["ci_job", "test"]}, "name": text()})),
+                "of_task": {"type": "string", "description": "duplicate: the task id, T-<n>."}}},
+            "needs_decision": {"type": "string", "description": "The id of the held decision."},
+        }),
+    );
+    object(
+        &["schema", "kind", "payload", "brief_final"],
+        json!({
+            "schema": {"enum": [knobs::WORKER_SCHEMA]},
+            "kind": {"enum": ["worker"]},
+            "payload": payload,
+            "brief_final": brief_final,
+        }),
+    )
+    .to_string()
+}
+
+/// The tools of a job kind (flow 5 §4.1, F5-J18): the built-in tools that
+/// exist in the run, the ones pre-approved under `dontAsk`, and the deny
+/// patterns. No profile has `gh`: the core is the only GitHub client. MCP
+/// tools are not in `--tools`; under `dontAsk` one that is not pre-approved
+/// is denied, so only the daemon's `brief_update` is allowed and no `mcp__`
+/// deny pattern is needed (a blanket `mcp__*` would deny it too).
+fn tool_profile(kind: JobKind) -> pb::ToolProfile {
+    let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    match kind {
+        JobKind::Worker => {
+            let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
+            pb::ToolProfile {
+                tools: list(&files_and_shell),
+                allow: list(&[&files_and_shell[..], &["mcp__factory__brief_update"]].concat()),
+                deny: list(&[
+                    "WebFetch",
+                    "WebSearch",
+                    "Bash(git push --force*)",
+                    "Bash(gh *)",
+                    "Bash(curl *)",
+                ]),
+            }
+        }
+    }
+}
+
+/// The prompt of a worker attempt: the task, its brief so far and, for an
+/// unstick, the driver's reason.
+#[must_use]
+pub fn render_prompt(task: &Task, brief: &Brief) -> String {
+    let brief = serde_json::to_string_pretty(brief).unwrap_or_default();
+    let branch = task.branch();
+    let unstick = task
+        .unstick
+        .as_ref()
+        .map_or_else(String::new, |reason| format!("\n## Unstick\n\n{reason}\n"));
+    format!(
+        "# {}: {}\n\n{}\n\nWork on the branch {branch}, which is checked out here. Commit and push \
+         after each verified step with `git push`. Do not open a pull request: the factory opens \
+         it from the pushed branch.\n\nWhen the work is pushed, return the structured result: \
+         `outcome` is `finish`, `branch.name` is {branch} and `branch.head_sha` is what \
+         `git rev-parse HEAD` prints.\n\n## Brief\n\n{brief}\n{unstick}",
+        task.task_id, task.title, task.text,
+    )
+}
+
+/// The daemon's scripted runtime (`fc-fake-runtime`).
+pub const FAKE_RUNTIME: &str = "fake";
+
+/// `remote` is where the daemon clones and pushes: the repo name, or the
+/// path or URL the config maps it to. `base_branch` is the repo's
+/// integration branch, whose head the daemon resolves on the remote (J127).
+#[must_use]
+pub fn assign(
+    task: &Task,
+    at: AttemptRef,
+    attempt: &Attempt,
+    remote: String,
+    base_branch: String,
+    token: Option<pb::TokenGrant>,
+) -> pb::Assign {
+    let limits = knobs::WORKER_LIMITS;
+    pb::Assign {
+        job_id: at.job_id.to_string(),
+        attempt: at.attempt,
+        kind: wire_name(task.kind),
+        runtime: attempt.runtime.0.clone(),
+        model: attempt.model.clone(),
+        // The test runtime's prompt is its script: the task text as given.
+        rendered_prompt: if attempt.runtime.0 == FAKE_RUNTIME {
+            task.text.clone()
+        } else {
+            render_prompt(task, &task.brief)
+        },
+        result_schema_json: worker_result_schema(),
+        limits: Some(pb::Limits {
+            turn_ceiling: limits.turn_ceiling,
+            token_budget: limits.token_budget,
+            token_ceiling: limits.token_ceiling,
+            result_resume_max_tokens: limits.result_resume_max_tokens,
+        }),
+        worktree: Some(pb::Worktree {
+            repo: remote,
+            base_branch,
+            branch: task.branch(),
+            start_from_sha: task.brief.state.head_sha.clone().unwrap_or_default(),
+            task_id: task.task_id.to_string(),
+        }),
+        tools: Some(tool_profile(task.kind)),
+        token,
+    }
+}
+
+pub fn token_grant(at: AttemptRef, token: &str, expires_at: Option<Timestamp>) -> pb::TokenGrant {
+    pb::TokenGrant {
+        job_id: at.job_id.to_string(),
+        attempt: at.attempt,
+        token: token.to_owned(),
+        expires_at: expires_at.map(proto_time),
+    }
+}
+
+/// A span in whole seconds for a `u32` wire field, saturated at its ends.
+#[must_use]
+pub fn whole_secs(span: Span) -> u32 {
+    u32::try_from(span.as_secs().max(0)).unwrap_or(u32::MAX)
+}
+
+#[must_use]
+pub fn kill(at: AttemptRef, reason: KillReason) -> pb::Kill {
+    pb::Kill {
+        job_id: at.job_id.to_string(),
+        attempt: at.attempt,
+        reason: wire_name(reason),
+        grace_s: whole_secs(knobs::KILL_GRACE),
+    }
+}
+
+#[must_use]
+pub fn disposition(d: &Disposition) -> pb::Disposition {
+    pb::Disposition {
+        job_id: d.at.job_id.to_string(),
+        attempt: d.at.attempt,
+        action: match d.action {
+            DispositionAction::Kill => pb::disposition::Action::Kill,
+            DispositionAction::Adopt => pb::disposition::Action::Adopt,
+        } as i32,
+    }
+}

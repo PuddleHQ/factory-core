@@ -1,0 +1,146 @@
+//! Alerts for conditions that hold over time. Each is raised once per
+//! instance of its condition: the alert's `detail` names the instance, and
+//! an alert already in the state is not raised again. It is cleared once
+//! its instance no longer holds.
+
+use super::Batch;
+use crate::event::EventBody;
+use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
+use crate::placement::{could_ever_fit, is_eligible};
+use crate::state::State;
+
+pub(crate) fn raise(state: &State) -> Batch {
+    let wanted = wanted(state);
+    let ended = state
+        .alerts
+        .iter()
+        .find(|alert| alert.kind.clears() && !wanted.contains(alert))
+        .cloned()
+        .map(EventBody::AlertCleared);
+    let new = wanted
+        .into_iter()
+        .find(|alert| !state.alerts.contains(alert))
+        .map(EventBody::AlertRaised);
+    ended.into_iter().chain(new).collect()
+}
+
+/// J124: a refused input is recorded and raises one alert. A refusal with
+/// the same input and reason as one already alerted raises nothing more.
+pub(crate) fn refused_input(state: &State) -> Batch {
+    state
+        .refused_input
+        .as_ref()
+        .map(|refused| Alert {
+            kind: AlertKind::InputRefused,
+            subject: Subject::Core,
+            detail: format!("{}: {}", refused.input, refused.reason),
+        })
+        .filter(|alert| !state.alerts.contains(alert))
+        .map(EventBody::AlertRaised)
+        .into_iter()
+        .collect()
+}
+
+fn wanted(state: &State) -> Vec<Alert> {
+    let mut out = Vec::new();
+
+    // The hard fail of the usage feed (§1.14): the user is alerted.
+    for (pool_id, pool) in &state.pools {
+        if pool.state(state.now) == PoolState::Stale {
+            out.push(Alert {
+                kind: AlertKind::UsageStale,
+                subject: Subject::Pool {
+                    pool: pool_id.clone(),
+                },
+                detail: match &pool.last_sample {
+                    Some(sample) => format!("last sample at {}", sample.sampled_at.0),
+                    None => "no sample".to_owned(),
+                },
+            });
+        }
+    }
+
+    // Flow 6 §9: the skeleton has no fixer, so a stuck PR is an alert, once
+    // no live attempt holds the PR (decision E).
+    for record in &state.landings {
+        let kind = match record.state {
+            LandingState::Red => AlertKind::PrRed,
+            LandingState::Conflict => AlertKind::PrConflict,
+            LandingState::QueueFailed => AlertKind::PrQueueFailed,
+            LandingState::Open
+            | LandingState::Green
+            | LandingState::Refused
+            | LandingState::Armed
+            | LandingState::Queued
+            | LandingState::Merged
+            | LandingState::Closed => continue,
+        };
+        let held = state
+            .tasks
+            .get(&record.task_id)
+            .is_none_or(|task| !task.prs.contains(&record.pr) || state.has_live_attempt(task));
+        if !held {
+            out.push(Alert {
+                kind,
+                subject: Subject::Pr {
+                    pr: record.pr.clone(),
+                },
+                detail: record.head_sha.clone(),
+            });
+        }
+    }
+
+    let any_registered = state.hosts.values().any(|host| host.registration.is_some());
+    for task in state.tasks.values().filter(|task| is_eligible(state, task)) {
+        if any_registered && !could_ever_fit(state, task) {
+            out.push(Alert {
+                kind: AlertKind::Unfittable,
+                subject: Subject::Task {
+                    task_id: task.task_id,
+                },
+                detail: "no registered host has the tags and the capacity".to_owned(),
+            });
+        }
+    }
+
+    for task in state.tasks.values() {
+        for cleanup in &task.cleanups {
+            let kept = cleanup.kept.as_deref().unwrap_or_default();
+            if !kept.is_empty() {
+                let paths: Vec<&str> = kept.iter().map(|k| k.path.as_str()).collect();
+                out.push(Alert {
+                    kind: AlertKind::CleanupKept,
+                    subject: Subject::Task {
+                        task_id: task.task_id,
+                    },
+                    detail: format!("{}: {}", cleanup.host_id, paths.join(", ")),
+                });
+            }
+        }
+    }
+
+    for repo in state.repos.values() {
+        for (workflow, run) in &repo.branch_runs {
+            if !run.conclusion.passes() {
+                out.push(Alert {
+                    kind: AlertKind::IntegrationRed,
+                    subject: Subject::Repo {
+                        repo: repo.repo.clone(),
+                    },
+                    detail: format!("{workflow} run {}", run.run_id),
+                });
+            }
+        }
+        if let Some(until) = repo.rate_limited_until.filter(|until| state.now < *until) {
+            out.push(Alert {
+                kind: AlertKind::GithubStale,
+                subject: Subject::Repo {
+                    repo: repo.repo.clone(),
+                },
+                detail: format!("rate limited until {}", until.0),
+            });
+        }
+    }
+
+    out
+}

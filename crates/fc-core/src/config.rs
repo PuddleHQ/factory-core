@@ -1,0 +1,602 @@
+//! The core's config file, parsed and checked at startup (the boundary):
+//! everything after this reads typed values.
+
+use fc_domain::model::{CoreConfig, RuntimeChoice, Tier};
+use fc_domain::{Actor, PoolId, RepoName, RuntimeName};
+use fc_github::{Credentials, Secret};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("reading {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("parsing {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+    #[error("{0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    listen: SocketAddr,
+    database_url: String,
+    tls_dir: PathBuf,
+    #[serde(default = "default_tls_names")]
+    tls_names: Vec<String>,
+    #[serde(default = "default_poll_fast_ms")]
+    poll_fast_ms: u64,
+    #[serde(default = "default_poll_slow_ms")]
+    poll_slow_ms: u64,
+    /// The status checks the ruleset of an enrolled repo requires (flow 6 §3):
+    /// by default the aggregate CI job `gates` and the agent review's status
+    /// `review` (docs/08-quality-gates.md).
+    #[serde(default = "default_required_checks")]
+    required_checks: Vec<String>,
+    github: GitHubFile,
+    #[serde(default)]
+    credentials: Option<CredentialsFile>,
+    #[serde(default)]
+    operator_tokens: Vec<OperatorToken>,
+    #[serde(default)]
+    tiers: BTreeMap<Tier, Vec<TierChoice>>,
+    /// Where daemons clone and push a repo, when not GitHub: a path or URL.
+    #[serde(default)]
+    remotes: BTreeMap<String, String>,
+}
+
+fn default_tls_names() -> Vec<String> {
+    vec!["localhost".into(), "127.0.0.1".into()]
+}
+
+fn default_required_checks() -> Vec<String> {
+    vec!["gates".into(), "review".into()]
+}
+
+/// The shortest poll interval the config may set. An interval of 0 would
+/// read GitHub in a loop with no pause.
+const MIN_POLL_MS: u64 = 10;
+
+fn default_poll_fast_ms() -> u64 {
+    60_000
+}
+
+fn default_poll_slow_ms() -> u64 {
+    300_000
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "backend", rename_all = "kebab-case", deny_unknown_fields)]
+enum GitHubFile {
+    Http,
+    /// A JSON-file GitHub for tests (`fc_github::FileFake`).
+    Fake {
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+enum CredentialsFile {
+    /// J105: the user's `gh` token, from `token_file` or `gh auth token`.
+    Dev {
+        token_file: Option<PathBuf>,
+    },
+    App {
+        app_id: u64,
+        key_file: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorToken {
+    pub actor: OperatorActor,
+    /// `sha256:<hex>` of the token, as `factory-core token-hash` prints it.
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OperatorActor {
+    User,
+    Driver,
+}
+
+impl OperatorActor {
+    #[must_use]
+    pub fn actor(self) -> Actor {
+        match self {
+            Self::User => Actor::User,
+            Self::Driver => Actor::Driver,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TierChoice {
+    runtime: String,
+    model: String,
+    pool: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum GitHubBackend {
+    Http(Credentials),
+    Fake(PathBuf),
+}
+
+#[derive(Debug)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub database_url: String,
+    pub tls_dir: PathBuf,
+    pub tls_names: Vec<String>,
+    pub poll_fast: Duration,
+    pub poll_slow: Duration,
+    pub required_checks: Vec<String>,
+    pub github: GitHubBackend,
+    pub operator_tokens: Vec<OperatorToken>,
+    pub runtime: CoreConfig,
+    pub remotes: BTreeMap<RepoName, String>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        let file: File = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+        let github = match file.github {
+            GitHubFile::Fake { path } => GitHubBackend::Fake(path),
+            GitHubFile::Http => GitHubBackend::Http(credentials(file.credentials)?),
+        };
+        if let Some(bad) = file
+            .operator_tokens
+            .iter()
+            .find(|t| !t.hash.starts_with("sha256:"))
+        {
+            return Err(ConfigError::Invalid(format!(
+                "operator token hash {:?} is not sha256:<hex>",
+                bad.hash
+            )));
+        }
+        for (name, ms) in [
+            ("poll_fast_ms", file.poll_fast_ms),
+            ("poll_slow_ms", file.poll_slow_ms),
+        ] {
+            if ms < MIN_POLL_MS {
+                return Err(ConfigError::Invalid(format!(
+                    "{name} = {ms}: the least is {MIN_POLL_MS}"
+                )));
+            }
+        }
+        let tiers = file
+            .tiers
+            .into_iter()
+            .map(|(tier, choices)| {
+                let choices = choices
+                    .into_iter()
+                    .map(|c| RuntimeChoice {
+                        runtime: RuntimeName(c.runtime),
+                        model: c.model,
+                        pool: c.pool.map(PoolId),
+                    })
+                    .collect();
+                (tier, choices)
+            })
+            .collect();
+        Ok(Self {
+            listen: file.listen,
+            database_url: file.database_url,
+            tls_dir: file.tls_dir,
+            tls_names: file.tls_names,
+            poll_fast: Duration::from_millis(file.poll_fast_ms),
+            poll_slow: Duration::from_millis(file.poll_slow_ms),
+            required_checks: file.required_checks,
+            github,
+            operator_tokens: file.operator_tokens,
+            runtime: CoreConfig { tiers },
+            remotes: file
+                .remotes
+                .into_iter()
+                .map(|(repo, remote)| (RepoName(repo), remote))
+                .collect(),
+        })
+    }
+
+    #[must_use]
+    pub fn dev_mode(&self) -> bool {
+        match &self.github {
+            GitHubBackend::Http(Credentials::Dev { .. }) | GitHubBackend::Fake(_) => true,
+            GitHubBackend::Http(Credentials::App { .. }) => false,
+        }
+    }
+}
+
+/// J105: the dev token is read once at startup, from a file or from `gh`.
+fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError> {
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })
+    };
+    match file {
+        None => Err(ConfigError::Invalid(
+            "github backend http needs a [credentials] section".into(),
+        )),
+        Some(CredentialsFile::Dev {
+            token_file: Some(path),
+        }) => Ok(Credentials::Dev {
+            token: Secret::new(read(&path)?.trim()),
+        }),
+        Some(CredentialsFile::Dev { token_file: None }) => {
+            let out = std::process::Command::new("gh")
+                .args(["auth", "token"])
+                .output()
+                .map_err(|e| ConfigError::Invalid(format!("running `gh auth token`: {e}")))?;
+            let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !out.status.success() || token.is_empty() {
+                return Err(ConfigError::Invalid(
+                    "`gh auth token` gave no token: log in with `gh auth login` or set token_file"
+                        .into(),
+                ));
+            }
+            Ok(Credentials::Dev {
+                token: Secret::new(token),
+            })
+        }
+        Some(CredentialsFile::App { app_id, key_file }) => Ok(Credentials::App {
+            app_id,
+            key: Secret::new(read(&key_file)?),
+        }),
+    }
+}
+
+/// The stored form of a token: `sha256:` and the hex of its SHA-256.
+#[must_use]
+pub fn token_hash(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(token.trim().as_bytes());
+    format!("sha256:{}", crate::hex(&digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(text: &str) -> Config {
+        try_load(text).unwrap()
+    }
+
+    fn try_load(text: &str) -> Result<Config, ConfigError> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("core.toml");
+        std::fs::write(&path, text).unwrap();
+        Config::load(&path)
+    }
+
+    const BASE: &str =
+        "listen = \"127.0.0.1:0\"\ndatabase_url = \"postgres://x\"\ntls_dir = \"/t\"\n";
+
+    const FAKE: &str = "[github]\nbackend = \"fake\"\npath = \"/g\"\n";
+
+    fn http(credentials: &str) -> String {
+        format!("{BASE}[github]\nbackend = \"http\"\n{credentials}")
+    }
+
+    #[test]
+    fn a_minimal_config_takes_the_documented_defaults() {
+        let config = load(&format!("{BASE}{FAKE}"));
+        assert_eq!(
+            (
+                config.listen,
+                config.database_url.as_str(),
+                config.tls_dir.as_path(),
+                config.tls_names,
+                config.poll_fast,
+                config.poll_slow,
+                config.operator_tokens.len(),
+                config.runtime,
+                config.remotes,
+            ),
+            (
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                "postgres://x",
+                Path::new("/t"),
+                vec!["localhost".to_owned(), "127.0.0.1".to_owned()],
+                Duration::from_secs(60),
+                Duration::from_secs(300),
+                0,
+                CoreConfig::default(),
+                BTreeMap::new(),
+            )
+        );
+        assert!(
+            matches!(&config.github, GitHubBackend::Fake(path) if path == Path::new("/g")),
+            "{:?}",
+            config.github
+        );
+    }
+
+    #[test]
+    fn a_full_config_is_read_into_typed_values() {
+        let hash = token_hash("t");
+        let config = load(&format!(
+            "listen = \"0.0.0.0:7443\"\ndatabase_url = \"postgres://y\"\ntls_dir = \"/tls\"\n\
+             tls_names = [\"core.lan\"]\npoll_fast_ms = 250\npoll_slow_ms = 1500\n\
+             {FAKE}\
+             [[operator_tokens]]\nactor = \"user\"\nhash = \"{hash}\"\n\
+             [[operator_tokens]]\nactor = \"driver\"\nhash = \"sha256:00\"\n\
+             [[tiers.standard]]\nruntime = \"claude-cli\"\nmodel = \"sonnet\"\npool = \"sub\"\n\
+             [[tiers.standard]]\nruntime = \"fake\"\nmodel = \"scripted\"\n\
+             [remotes]\n\"acme/widgets\" = \"/srv/widgets.git\"\n"
+        ));
+        let tokens: Vec<(Actor, &str)> = config
+            .operator_tokens
+            .iter()
+            .map(|t| (t.actor.actor(), t.hash.as_str()))
+            .collect();
+        assert_eq!(
+            tokens,
+            [(Actor::User, hash.as_str()), (Actor::Driver, "sha256:00")]
+        );
+        assert_eq!(
+            (
+                config.listen,
+                config.tls_names,
+                config.poll_fast,
+                config.poll_slow,
+                config.runtime,
+                config.remotes,
+            ),
+            (
+                SocketAddr::from(([0, 0, 0, 0], 7443)),
+                vec!["core.lan".to_owned()],
+                Duration::from_millis(250),
+                Duration::from_millis(1_500),
+                CoreConfig {
+                    tiers: [(
+                        Tier::Standard,
+                        vec![
+                            RuntimeChoice {
+                                runtime: RuntimeName("claude-cli".into()),
+                                model: "sonnet".into(),
+                                pool: Some(PoolId("sub".into())),
+                            },
+                            RuntimeChoice {
+                                runtime: RuntimeName("fake".into()),
+                                model: "scripted".into(),
+                                pool: None,
+                            },
+                        ],
+                    )]
+                    .into(),
+                },
+                [(RepoName("acme/widgets".into()), "/srv/widgets.git".into())].into(),
+            )
+        );
+    }
+
+    #[test]
+    fn a_missing_or_malformed_file_names_its_path() {
+        let missing = Config::load(Path::new("/nonexistent/core.toml")).unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "reading /nonexistent/core.toml: No such file or directory (os error 2)"
+        );
+        let unknown_key = try_load(&format!("{BASE}{FAKE}colour = 1\n")).unwrap_err();
+        assert!(
+            matches!(&unknown_key, ConfigError::Parse { path, .. } if path.ends_with("core.toml")),
+            "{unknown_key:?}"
+        );
+        assert!(
+            unknown_key.to_string().contains("unknown field `colour`"),
+            "{unknown_key}"
+        );
+    }
+
+    #[test]
+    fn a_poll_interval_under_the_minimum_is_refused() {
+        let with = |fast: u64, slow: u64| {
+            try_load(&format!(
+                "{BASE}poll_fast_ms = {fast}\npoll_slow_ms = {slow}\n{FAKE}"
+            ))
+        };
+
+        assert_eq!(
+            with(0, 300_000).unwrap_err().to_string(),
+            "poll_fast_ms = 0: the least is 10"
+        );
+        assert_eq!(
+            with(60_000, 9).unwrap_err().to_string(),
+            "poll_slow_ms = 9: the least is 10"
+        );
+        let least = with(10, 10).unwrap();
+        assert_eq!(
+            (least.poll_fast, least.poll_slow),
+            (Duration::from_millis(10), Duration::from_millis(10))
+        );
+    }
+
+    #[test]
+    fn an_operator_token_hash_must_be_sha256() {
+        let bad = try_load(&format!(
+            "{BASE}{FAKE}[[operator_tokens]]\nactor = \"user\"\nhash = \"md5:00\"\n"
+        ))
+        .unwrap_err();
+        assert_eq!(
+            bad.to_string(),
+            "operator token hash \"md5:00\" is not sha256:<hex>"
+        );
+    }
+
+    #[test]
+    fn the_http_backend_needs_credentials() {
+        assert_eq!(
+            try_load(&http("")).unwrap_err().to_string(),
+            "github backend http needs a [credentials] section"
+        );
+    }
+
+    #[test]
+    fn dev_credentials_read_the_token_file_trimmed_and_are_dev_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("token");
+        std::fs::write(&token_file, "  gho_secret\n").unwrap();
+        let config = load(&http(&format!(
+            "[credentials]\nmode = \"dev\"\ntoken_file = \"{}\"\n",
+            token_file.display()
+        )));
+        assert!(config.dev_mode());
+        assert!(
+            matches!(&config.github, GitHubBackend::Http(Credentials::Dev { token }) if token.expose() == "gho_secret"),
+            "{:?}",
+            config.github
+        );
+        let missing = try_load(&http(
+            "[credentials]\nmode = \"dev\"\ntoken_file = \"/nonexistent/token\"\n",
+        ))
+        .unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "reading /nonexistent/token: No such file or directory (os error 2)"
+        );
+    }
+
+    #[test]
+    fn app_credentials_read_the_key_file_and_are_not_dev_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("key.pem");
+        std::fs::write(&key_file, "-----BEGIN KEY-----\n").unwrap();
+        let config = load(&http(&format!(
+            "[credentials]\nmode = \"app\"\napp_id = 42\nkey_file = \"{}\"\n",
+            key_file.display()
+        )));
+        assert!(!config.dev_mode());
+        assert!(
+            matches!(&config.github, GitHubBackend::Http(Credentials::App { app_id: 42, key }) if key.expose() == "-----BEGIN KEY-----\n"),
+            "{:?}",
+            config.github
+        );
+        let missing = try_load(&http(
+            "[credentials]\nmode = \"app\"\napp_id = 42\nkey_file = \"/nonexistent/key\"\n",
+        ))
+        .unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "reading /nonexistent/key: No such file or directory (os error 2)"
+        );
+    }
+
+    /// The `gh` cases run this test binary again with `PATH` holding only a
+    /// scripted `gh`, so the test changes no environment of its own. Returns
+    /// whether this is that child, which then runs the case.
+    fn in_child_with_gh(test: &str, gh: Option<&str>) -> bool {
+        const CHILD: &str = "FC_CONFIG_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(script) = gh {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = dir.path().join("gh");
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("config::tests::{test}"), "--exact", "--nocapture"])
+            .env("PATH", dir.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let output = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{output}"
+        );
+        false
+    }
+
+    fn gh_credentials() -> Result<Credentials, ConfigError> {
+        credentials(Some(CredentialsFile::Dev { token_file: None }))
+    }
+
+    #[test]
+    fn dev_credentials_without_a_token_file_take_the_gh_token() {
+        if in_child_with_gh(
+            "dev_credentials_without_a_token_file_take_the_gh_token",
+            Some("echo '  gho_from_gh  '"),
+        ) {
+            let token = gh_credentials().unwrap();
+            assert!(
+                matches!(&token, Credentials::Dev { token } if token.expose() == "gho_from_gh"),
+                "{token:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gh_that_fails_gives_no_token() {
+        let refused =
+            "`gh auth token` gave no token: log in with `gh auth login` or set token_file";
+        if in_child_with_gh(
+            "a_gh_that_fails_gives_no_token",
+            Some("echo gho_stale; exit 1"),
+        ) {
+            assert_eq!(gh_credentials().unwrap_err().to_string(), refused);
+        }
+    }
+
+    #[test]
+    fn a_gh_that_prints_no_token_gives_no_token() {
+        let refused =
+            "`gh auth token` gave no token: log in with `gh auth login` or set token_file";
+        if in_child_with_gh("a_gh_that_prints_no_token_gives_no_token", Some("echo")) {
+            assert_eq!(gh_credentials().unwrap_err().to_string(), refused);
+        }
+    }
+
+    #[test]
+    fn a_missing_gh_is_named() {
+        if in_child_with_gh("a_missing_gh_is_named", None) {
+            assert_eq!(
+                gh_credentials().unwrap_err().to_string(),
+                "running `gh auth token`: No such file or directory (os error 2)"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_is_stored_as_the_sha256_of_its_trimmed_text() {
+        assert_eq!(
+            token_hash(" abc\n"),
+            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn an_enrolled_repo_requires_gates_and_review_unless_the_config_names_its_checks() {
+        let default = load(&format!("{BASE}{FAKE}"));
+        assert_eq!(default.required_checks, ["gates", "review"]);
+        let named = load(&format!("{BASE}required_checks = [\"ci\"]\n{FAKE}"));
+        assert_eq!(named.required_checks, ["ci"]);
+    }
+}

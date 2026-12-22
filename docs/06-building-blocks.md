@@ -9,7 +9,8 @@ upstream, the factory-feedback path, the driver's bounds), and the
 walking-skeleton design points of 2026-12-19 (GitHub App tokens, the minimal
 lander, the core CLI), and the flow 5/6 cross-check of 2026-12-20 (decisions
 A–F, secrets, the skeleton holes as judgments J79–J94), and the usage probe
-and the final-review fixes of 2026-12-20 (J97–J99), labelled per item.
+and the final-review fixes of 2026-12-20 (J97–J99), and the user's flow
+review of 2026-12-20 (J100–J105), labelled per item.
 
 ## Scheduler
 
@@ -129,10 +130,12 @@ cannot land stale work; the core tells it to kill those jobs. Each of these is a
 fault-injection case (J50).
 
 **Usage probe** (confirmed 2026-12-20, "probe only, hard fail"; the details
-**judgment**, J97). Job runs cannot report usage: `claude -p` has no
-per-response usage field and there is no headless usage command, and
-`rate_limits` reach only an interactive session's status line, on Pro, Max and
-Ultra plans, after its first API response (verified, docs, 2026-12-20). So the
+**judgment**, J97). There is no headless usage command, and `rate_limits`
+reach only an interactive session's status line, on Pro, Max and Ultra plans,
+after its first API response (verified, docs, 2026-12-20). Job runs report
+their windows once per run in a `rate_limit_event`, a second source the
+daemon ships beside the probe (confirmed 2026-12-20; details **judgment**,
+J102), but an idle pool has no runs. So the
 daemon of one host per subscription pool (enrolled with `--usage-probe`)
 supervises an interactive `claude` session in tmux whose status line writes
 `~/.claude/usage.json`. Every USAGE_PROBE_MIN (10 min) it clears the context
@@ -156,7 +159,9 @@ is the budget ([§1.14](05-glossary.md#114-usage_state)).
 
 **Error capture** (G33 closed as a skeleton measure, confirmed round 11). The
 daemon stores every run's exit code and the tail of stderr and the stream; the
-walking skeleton's deliberate usage-limit hit captures the real shape. **A
+walking skeleton's deliberate usage-limit hit confirms the documented
+`system/api_retry` `usage_limit` shape (Claude Code pinned at 2.1.348 or
+newer, confirmed 2026-12-20). **A
 death of unknown cause counts toward RELAUNCH_MAX**; only an attested
 infrastructure cause — usage limit, host lost, runtime dropped or network —
 does not (confirmed 2026-12-19, walking-skeleton design points; this supersedes
@@ -166,8 +171,9 @@ and counts only if the feed shows no limit (confirmed, same points). The cause
 comes from these structured signals, never from scanning the stored tail
 (Q2; the signal set is **judgment**, J78). A daemon `Reject` before the runtime
 starts is not a death: the job is placed again and an alert is raised
-(**judgment**, J81). A run with no runtime event for RUN_IDLE_MIN (20 min) or
-past its kind's wall-clock cap (3 h for a worker) is killed as hung, cause
+(**judgment**, J81). A run with no runtime event for RUN_IDLE_MIN (20 min),
+not counting time while a tool call is open (confirmed 2026-12-20), or past
+its kind's wall-clock cap (3 h for a worker) is killed as hung, cause
 `unknown` (**judgment**, J89;
 [flow 5 §7.5](flows/flow-05-jobs-and-runtimes.md#75-hung-runs)).
 

@@ -1,0 +1,36 @@
+# Test runner settings. Retries stay at 0 in every profile: a test that passes
+# only on a retry is a flake, and a flake is a bug to root-cause, not to hide
+# (docs/08-quality-gates.md; scripts/reasons.py fails any other value).
+
+[profile.default]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# scripts/check.sh `test` runs this profile, locally and in CI.
+[profile.ci]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+failure-output = "immediate-final"
+
+# cargo-mutants runs this profile (.cargo/mutants.toml). A mutant can turn a
+# loop into one that never ends. nextest kills such a test after 60 s, before
+# cargo-mutants' own limit for the package's run (at least 180 s), so the
+# mutant counts as caught by a failing test instead of as a timeout
+# (2026-12-20: `delete ! in settle` hung fc-domain's tests and cargo-mutants
+# stopped the run at 59 s, before nextest's kill).
+# The first failure ends the run and kills the tests still running: one
+# failing test is enough to catch a mutant, and a test the mutant made hang
+# would otherwise hold the run until its own kill.
+[profile.mutants]
+retries = 0
+fail-fast = { max-fail = 1, terminate = "immediate" }
+slow-timeout = { period = "30s", terminate-after = 2, grace-period = "2s" }
+
+# The daemon end-to-end test builds the daemon's binaries itself when the
+# package under test did not (fc-core's mutants build only fc-core). That
+# first build takes minutes on a CI runner, so the test gets 5 minutes here.
+[[profile.mutants.overrides]]
+filter = "binary(daemon_e2e)"
+slow-timeout = { period = "60s", terminate-after = 5, grace-period = "2s" }

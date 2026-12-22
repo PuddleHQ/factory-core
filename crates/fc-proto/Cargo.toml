@@ -1,0 +1,23 @@
+[package]
+name = "fc-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+prost.workspace = true
+prost-types.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+protoc-bin-vendored.workspace = true
+tonic-prost-build.workspace = true
+
+# Not the workspace lints: this crate is the code tonic generates from the
+# .proto files, which carries its own #[allow]s and would fail pedantic and
+# allow_attributes everywhere. Its hand-written part is the two include!s and
+# src/branch.rs, which turns pedantic on for itself.
+[lints.rust]
+unsafe_code = "forbid"

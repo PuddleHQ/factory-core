@@ -1,0 +1,177 @@
+//! A scripted stand-in for `claude -p` (tests only). It reads the first
+//! stream-json user message from stdin; its content is the script:
+//!
+//! ```json
+//! {"spawn_log": "/path", "steps": [...], "resume_steps": [...]}
+//! ```
+//!
+//! Steps: `{"emit": <stream-json event>}`, `{"replay": "<fixture.jsonl>"}`,
+//! `{"commit_push": {"file": "f", "content": "c", "message": "m"}}`,
+//! `{"sleep_ms": n}`, `{"hang": true}`, `{"exit": code}`,
+//! `{"mcp_call": {"tool": "brief_update", "arguments": {...}, "log": "/path"}}`
+//! (starts the `factory` server of `<state-dir>/mcp.json`, initializes it,
+//! calls the tool and appends the tool's text to `log`). Like `claude -p`,
+//! after it emits a `result` it waits for stdin to close before exiting 0.
+//! Run with `--resume <session>`, it plays `resume_steps` of the saved script.
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use std::io::{BufRead, Read, Write};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::Value;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    let state_dir = PathBuf::from(arg("--state-dir").expect("--state-dir"));
+    let saved = state_dir.join("fake-script.json");
+
+    let mut stdin = std::io::stdin().lock();
+    let mut first = String::new();
+    stdin.read_line(&mut first).expect("stdin");
+    let msg: Value = serde_json::from_str(&first).expect("a stream-json user message");
+    let (script, steps_key) = if arg("--resume").is_some() {
+        (
+            serde_json::from_slice::<Value>(&std::fs::read(&saved).expect("saved script"))
+                .expect("json"),
+            "resume_steps",
+        )
+    } else {
+        let content = msg["message"]["content"].as_str().expect("string content");
+        std::fs::write(&saved, content).expect("save script");
+        (
+            serde_json::from_str::<Value>(content).expect("the prompt is a fake script"),
+            "steps",
+        )
+    };
+    if let Some(log) = script["spawn_log"].as_str() {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .expect("spawn log");
+        writeln!(f, "{} {}", std::process::id(), steps_key).expect("spawn log");
+    }
+    let mut out = std::io::stdout().lock();
+    let mut emitted_result = false;
+    let mut emit = |line: &str, out: &mut std::io::StdoutLock<'_>| {
+        if serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "result") {
+            emitted_result = true;
+        }
+        writeln!(out, "{line}")
+            .and_then(|()| out.flush())
+            .expect("stdout");
+    };
+    for step in script[steps_key].as_array().cloned().unwrap_or_default() {
+        if let Some(ev) = step.get("emit") {
+            emit(&ev.to_string(), &mut out);
+        } else if let Some(path) = step["replay"].as_str() {
+            for line in std::fs::read_to_string(path).expect("fixture").lines() {
+                emit(line, &mut out);
+            }
+        } else if let Some(c) = step.get("commit_push") {
+            std::fs::write(
+                c["file"].as_str().expect("file"),
+                c["content"].as_str().unwrap_or(""),
+            )
+            .expect("write");
+            for git in [
+                vec!["add", "-A"],
+                vec![
+                    "-c",
+                    "user.name=fake",
+                    "-c",
+                    "user.email=fake@example.invalid",
+                    "commit",
+                    "-q",
+                    "-m",
+                    c["message"].as_str().unwrap_or("fake"),
+                ],
+                vec!["push", "-q"],
+            ] {
+                let ok = Command::new("git")
+                    .args(&git)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                assert!(ok, "git {git:?} failed");
+            }
+        } else if let Some(c) = step.get("mcp_call") {
+            let text = mcp_call(&state_dir.join("mcp.json"), c);
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(c["log"].as_str().expect("log"))
+                .expect("mcp log");
+            writeln!(f, "{text}").expect("mcp log");
+        } else if let Some(ms) = step["sleep_ms"].as_u64() {
+            std::thread::sleep(Duration::from_millis(ms));
+        } else if step["hang"].as_bool() == Some(true) {
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        } else {
+            let code = step["exit"].as_i64().expect("a known step");
+            std::process::exit(i32::try_from(code).expect("an i32 exit code"));
+        }
+    }
+    if emitted_result {
+        let mut rest = Vec::new();
+        // Only the close matters, not what arrives or how the read ends.
+        stdin.read_to_end(&mut rest).ok();
+    }
+}
+
+/// One tool call to the `factory` MCP server, as a runtime makes it.
+fn mcp_call(config: &std::path::Path, call: &Value) -> String {
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(config).expect("mcp.json")).expect("json");
+    let server = &config["mcpServers"]["factory"];
+    let args: Vec<String> = server["args"]
+        .as_array()
+        .expect("args")
+        .iter()
+        .map(|a| a.as_str().expect("string arg").to_owned())
+        .collect();
+    let mut child = Command::new(server["command"].as_str().expect("command"))
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn the mcp server");
+    let mut to = child.stdin.take().expect("stdin");
+    let mut from = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+    let mut rpc = |msg: Value| {
+        writeln!(to, "{msg}").expect("write");
+        to.flush().expect("flush");
+        if msg.get("id").is_none() {
+            return Value::Null;
+        }
+        let mut line = String::new();
+        from.read_line(&mut line).expect("read");
+        serde_json::from_str::<Value>(&line).expect("a JSON-RPC reply")
+    };
+    rpc(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "fake", "version": "0"}}}),
+    );
+    rpc(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let reply = rpc(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": call["tool"], "arguments": call["arguments"]}}),
+    );
+    drop(rpc);
+    // The server may have exited already; either way it is gone after wait.
+    child.kill().ok();
+    child.wait().ok();
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("no text")
+        .to_owned()
+}

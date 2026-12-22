@@ -1,21 +1,23 @@
 # STATUS
 
-**Current phase: design.** No code yet. **Code gate (round 12, 2026-12-19):** each build
+**Current phase: build step 1, the walking skeleton** (code gate passed
+2026-12-20; the code contract is `ARCHITECTURE.md`; first live run
+2026-12-20, `docs/skeleton-run-2026-12-20.md`). **Code gate (round 12, 2026-12-19):** each build
 step starts once the flows it needs are drawn and reviewed. This replaces the
 12-13 rule that every flow had to be drawn first. **All known gaps G1–G37 were
 closed on 2026-12-19** (gap closing, batches 1–7; applied to `docs/` the same
-day). **Next step (2026-12-20): flows 1, 5 and 6 are drawn, cross-checked
-and through the final review; they are ready for the user's review, which
-comes before any skeleton code** (the skeleton holes are closed as judgments
-J79–J94; the usage probe and the final-review fixes add J97–J99; see "Open"). The glossary was
+day). **Flows 1, 5 and 6 were reviewed by the user on 2026-12-20 and the code
+gate is passed** ("yes, pin 2.1.348 or newer, flows are review so proceed");
+the review decisions are applied as J89 revised, F5-J18 revised and
+J100–J105 (see "Open"). The glossary was
 final 2026-12-13 and was **reopened and revised 2026-12-19** after the
 validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
 and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
 round-5 review fixes (same day; new reversible judgments J18–J25), and round 7
 adds the **goal** concept (same day; glossary §1.19, judgments J26–J34, gaps
 G20–G25). The docs split
-and the judgment audit are **done**; flow 1 is **not final** — it awaits the
-user's review together with the judgment register. See "Pending work".
+and the judgment audit are **done**; flow 1 was reviewed with flows 5 and 6
+on 2026-12-20. See "Pending work".
 `DESIGN.md` is now the index of the `docs/` tree. **Round 9, the review of the
 reversible defaults, the consistency-review fixes and the walking-skeleton
 design points are applied to `docs/`** (2026-12-19; new judgments J67–J78; see
@@ -938,26 +940,109 @@ decided you were sure about"). Rules adopted as a result:
   it). Verified: the work host runs 2.1.353 (user updated it).
   Docker is not reachable in the WSL distro (Docker Desktop integration off),
   so local Postgres comes from downloaded binaries (judgment, below).
+- **2026-12-20 — Hand-back of the build run** (driver session). Build step 1,
+  the walking skeleton, is built, ran live and met its measures except the two
+  this run excluded (record: `docs/skeleton-run-2026-12-20.md`). Branch
+  `skeleton` (pushed; draft PR to `master`) holds the Rust workspace
+  (`fc-domain`, `fc-store`, `fc-proto`, `fc-github`, `fc-core`, `fc-daemon`,
+  `fc-cli`, `fc-testkit`; contract `ARCHITECTURE.md`), 244 tests passing,
+  clippy clean, 1108 doc links 0 broken. Live: PR #2 and #3 landed through
+  the merge queue (ruleset `factory`, applied by `core repo add`), one across
+  a `kill -9` of the core; replay verified on 542 live events. Independent
+  review of the foundation: 6 findings, all fixed with regression tests.
+  MWE prep done: admission on measured peaks (J107, J108), alert clearing
+  (J109), no ancestor `CLAUDE.md` (J110), start deadline (J111),
+  `factory-mcp` `brief_update` (J112, J113); J106 keeps a spooled result
+  across a re-register. Decision trail: `.audit/skeleton.tsv`.
+  **Not verified yet:** the GitHub App token path (dev mode only); the
+  deliberate usage-limit hit (J90); J110 and J112 in a real `claude -p` run;
+  setup items 4 (backups), 5 (traefik TLS route), 9 (token expiry).
+  **Next for the user:** review and merge `skeleton` (through the merge queue:
+  `master` now has the `factory` ruleset); create the GitHub App (setup item
+  3); answer the flow 2/4/8/11 batches in
+  `docs/flows/questions-flows-02-04-08-11.md` (the MWE needs those flows);
+  pick a time for the limit hit.
+
+- **2026-12-20 — Quality gates in place of a code review** (user, 2026-12-20:
+  "I dont review the code. Take inspiration from the quality gates of puddle
+  to find out how quality was kept under control there"). Nobody reviews
+  factory-core's code, so the gates carry all of it:
+  `docs/08-quality-gates.md`, from `docs/research-puddle-quality-gates.md`.
+  `scripts/check.sh` is the one entry point for hooks, agents and CI. Each
+  gate runs in its own process and passes only by reaching its end, and a
+  self-test proves that a failing gate fails the run. The gates are fmt,
+  clippy (pedantic plus a restriction set, `#[expect(reason)]` only),
+  cargo-deny, gitleaks, rustdoc, nextest with `retries = 0`, coverage
+  (floors, a baseline that may only rise, every added line covered) and
+  cargo-mutants on the changed lines, plus a reasons scanner and the
+  doc-link check. CI has one required job, `gates`, on `pull_request` and
+  `merge_group`, with the mutants spread over up to 40 shards. A nightly
+  workflow opens an issue for each red job. The ruleset that `apply_settings`
+  writes requires the configured checks (default `gates` and `review`) and
+  blocks on CodeQL alerts of high severity or above. For pull request 4
+  (the whole codebase), the test count grew from 244 to 602. Six flaky
+  tests and two product races were root-caused and fixed. Coverage rose
+  from 82.4 % lines and 78.8 % regions (50.9 % before continuous mode let
+  killed subprocesses count) to 98.3 % and 95.6 %. 19 coverage exclusions
+  and 9 mutant regexes remain, each with its reason (caps 40 and 40). On
+  CI, 1,851 mutants in 62 shards: 1,534 caught, 287 unviable, none missed,
+  in 22 minutes.
+  Judgments J114–J122. **Proposals for the user:** J116 (a `review` job kind
+  in the core) and J117 (pin who may post `gates` and `review`). Decision
+  trail: `.audit/quality-gates.tsv`.
+
+- **2026-12-21 — The review of pull request 4 and its fixes.** Three
+  independent agent reviews returned `block`. Fixed on `skeleton`, each with a
+  test that failed first: a pushed head could merge unattested, because the
+  adapter took GitHub's auto-merge as pinned to the observed head (J125: the
+  landing record keeps the armed head, and the core disarms); 10,000
+  `follow_ups` in one result crashed the core on every restart (J123: at most
+  20; J124: a pass that does not settle is recorded as `input.refused`, never
+  a panic); the daemon signalled a stale process group id after a restart (it
+  now signals a group only while a member carries the attempt's marker).
+  Also fixed: a death waiting for the feed check ended uncounted on a
+  re-register; a daemon message the core could not read stalled its host
+  (J126); an `Assign` with an empty base (J127: the daemon resolves it); the
+  TLS key's mode; a result resume that ran out of turns; two ways a failed
+  spool write lost data; and three holes in the gates (J128). Notes not fixed
+  are issues 6 to 13, labelled `review-pr-4`. `STATE_VERSION` is 9, so a
+  stored projection is rebuilt from the events on the next boot.
+
+- **2026-12-21 — The re-review of pull request 4 and its fixes.** Two
+  independent agent re-reviews of the fix round returned notes. All thirteen
+  were fixed on `skeleton`, each with a test or self-test case that failed
+  first. In the core: a rule that faults on the clock no longer makes the
+  store refuse every later input under its key (J131: the input is not
+  recorded and the core stops, so the daemon replays it after the fix); a
+  refused `brief_update` is answered `ok: false`; the core attests the death
+  of its own `usage-limit` kill and stops the pool for 1 h when no reset time
+  is known (J132); `core repo add` and the daemon hold a branch name to one
+  rule, git's own (J133), so `release+1` is no longer a `Reject` on every
+  `Assign`; a head the core's pending disarm took out of the queue is not
+  `queue-failed`; an existing TLS key that others can read is set to 0600
+  at start; one daemon test that lowers its file size limit has its own
+  binary. In the gates: a racy coverage exclusion excuses the one line it
+  names (J129); a gate that returns 0 early fails; a failing `git diff` no
+  longer empties the mutants scope; `scripts/ci-workflow.py` holds the
+  workflow, `check.sh` and the gates table of docs/08 together (J130); the
+  coverage gate reads only a test run of its own tree. `STATE_VERSION` is
+  10, because the fold of a PR observation changed, so a stored projection is
+  rebuilt from the events on the next boot.
 
 ## Open
 
-**The current list is `docs/07-open-questions.md`** (judgment register J1–J99;
+**The current list is `docs/07-open-questions.md`** (judgment register J1–J105;
 known gaps G1–G37, all resolved 2026-12-19; the forks, all decided). Only what
 is truly open is listed here; everything resolved is in the "Decided" section
 above and in that file's history.
 
-- **Code gate (2026-12-20): flows 1, 5 and 6 are ready for the user's
-  review** — drawn, cross-checked, and through the final review (its
-  contradictions fixed, the usage probe applied). Skeleton code starts after
-  the review. Flow 5
-  (`docs/flows/flow-05-jobs-and-runtimes.md`) and minimal flow 6
-  (`docs/flows/flow-06-landing.md`) are drafts with their own judgments
-  (F5-J1–J29, F6-J1–J13); flow 1 (`docs/flows/flow-01-task-lifecycle.md`) is
-  not final. The skeleton's remaining holes are closed as reversible defaults
-  in `docs/04-strategy.md` "Skeleton specification" and D-f1 "Event store
-  shape" (J85–J92); the review covers them too, and J97–J99 (the usage
-  probe's daemon side, the `unstick` job and the skeleton's relaunch cap,
-  `dead` from the structured death signal).
+- **Code gate passed (2026-12-20).** The user reviewed flows 1, 5 and 6 with
+  J79–J99 and the flows' own judgments (F5-J1–J29, F6-J1–J13) and opened the
+  gate. The review decisions are applied to `docs/`: J89 revised (the idle
+  clock pauses during tool calls), the `claude -p` adapter corrected and
+  F5-J18 revised, J97 revised (job streams as a second usage source), and
+  new judgments J100–J105. The skeleton is being built against
+  `ARCHITECTURE.md`.
 - **Flows still to draw with the user** (design split "mix", round 10): 2, 4,
   8 (minimal) and 11. The skeleton uses minimal flows 4 and 8 written as
   judgments (J87, J88); the MWE needs them drawn.
@@ -965,20 +1050,44 @@ above and in that file's history.
   goals typed in, the daemon on the core host first, a single fixer round;
   confirm when the MWE is scoped).
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
-  user's information, not blocking): J42, J68, J69, J71–J76, J78, J79–J94
-  and J95–J99 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
+  user's information, not blocking): J42, J68, J69, J71–J76, J78, J79–J94,
+  J95–J99 and J100–J105 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
   proposed under decision B.
-- **Skeleton setup verifications still to do** (the checklist in
-  `docs/04-strategy.md` "Skeleton specification", J92; none done yet): org
-  and public repo; merge-queue eligibility and the `merge_group` trigger; the
-  GitHub App, and that the core token's permissions suffice for arming and
-  the fallback merge (J95); the Postgres snapshot check (J64); the TLS route;
-  `claude` login on the host; **the usage probe** — the plan is Pro, Max or
-  Ultra, tmux on the probe host, the status-line file and `refreshInterval`,
-  and that the status line refreshes `rate_limits` after the probe's prompt
-  (if it does not, the pool stays `stale`; J97); the stream-json mid-run input
-  check; the 1 h token expiry with refresh before each push and whenever under
-  10 min remain; the deliberate usage-limit hit (G33).
+- **Skeleton setup verifications** (the checklist in `docs/04-strategy.md`
+  "Skeleton specification", J92). Results, with the live run of 2026-12-20
+  recorded in `docs/skeleton-run-2026-12-20.md`:
+  - **Item 1, done 2026-12-20.** The org and the public repo:
+    `PuddleHQ/factory-core`, integration branch `master`.
+  - **Item 2, done 2026-12-20** (verified, live run). `core repo add` created
+    the ruleset `factory` (id 30055378) on `master` with the merge queue and
+    the required check `checks`, and turned on auto-merge and the deletion of
+    merged branches. `ci.yml` runs on `pull_request` and on `merge_group`.
+    Pull requests 2 and 3 merged through the queue. The fallback merge of J84
+    did not run.
+  - **Item 3, dev mode only, 2026-12-20.** No GitHub App exists. The live run
+    used the `dev` credential mode (J105) with the user's `gh` token (scopes
+    `repo` and `workflow`). That token sufficed to create the ruleset, set the
+    repo settings, open pull requests and enable auto-merge. Whether the
+    App's permissions suffice (J95) is still unverified.
+  - **Item 4, skipped for the local run, 2026-12-20.** The run's Postgres was
+    the bundled 19.0.0 with its data in `.local/live/pg`, without a snapshot
+    or a dump. The check (J64) waits for the user's server.
+  - **Item 5, local TLS only, 2026-12-20.** The daemon and the CLI reached the
+    core on `127.0.0.1:7443` over TLS with the development CA that the core
+    generates. No traefik route exists, and no gRPC health call ran from
+    another host.
+  - **Item 6, verified 2026-12-20** for the user's account. The daemon
+    reported `claude-cli` 2.1.353 as available, and three `claude -p`
+    attempts ran on the subscription login.
+  - **Item 7, verified 2026-12-20**, except whether an idle refresh sees usage
+    spent elsewhere. The live run adds one condition: the probe's directory
+    must be outside a git repository.
+  - **Item 8, verified 2026-12-20** (the stream-json mid-run input).
+  - **Item 9, not applicable in the dev mode, 2026-12-20.** The dev token has
+    no expiry (`token.minted {expires_at: null}`). The request for a fresh
+    token before a push ran twice. The 1 h expiry and the refresh when under
+    10 min remain are App mode only.
+  - **Item 10, not done.** The deliberate usage-limit hit (G33, J90).
 
 ## Pending work (the resume plan, in order)
 
@@ -988,11 +1097,18 @@ the Q1–Q5 answers; the Q3 historical check (G15); closing every known gap
 fixes and the walking-skeleton points (2026-12-19); drafting flows 5 and 6
 (2026-12-19); the flow 5/6 cross-check and the skeleton specification
 (2026-12-20); applying the 2026-12-20 "Conflicts" answers and J32 (2026-12-20);
-the usage probe and the final-review fixes (2026-12-20).
+the usage probe and the final-review fixes (2026-12-20); the user's review of
+flows 1, 5 and 6, which passed the code gate, and applying its decisions
+(2026-12-20).
 
-1. **The user reviews flows 1, 5 and 6** with J79–J99 and the flows' own
-   judgments. Skeleton code starts after this review (code gate, round 12).
-2. **Skeleton setup** per the checklist (J92), recording each result here.
+1. **Build the walking skeleton** against `ARCHITECTURE.md`. The skeleton ran
+   live on 2026-12-20 (`docs/skeleton-run-2026-12-20.md`): two tasks landed
+   through the merge queue, one of them across a `kill -9` of the core, and
+   the replay check passed on the live database. Still open for step 1: the
+   GitHub App mode, the deliberate usage-limit hit, and the open items of the
+   run record. The code is on branch `skeleton`.
+2. **Skeleton setup** per the checklist (J92), recording each result under
+   "Open". Items 3, 4, 5, 9 and 10 are not done in full.
 3. **Draw flow 2** (decisions) with the user. It settles the redesign
    decision's shape (J23, J67) and whether a `held` decision can default.
 4. **Put J52 to the user** when the MWE is scoped.
@@ -1472,3 +1588,55 @@ the usage probe and the final-review fixes (2026-12-20).
     ready for the user's review and list the remaining setup verifications.
   - **Checks.** `python3 tools/check-links.py .`: 1037 links, 0 broken. No
     commit.
+- **2026-12-20 — the flow review decisions applied to `docs/`.** Inputs: the
+  2026-12-20 entries from "Build kickoff answers" to "Code gate opened", and
+  `ARCHITECTURE.md`. Changes:
+  - **J89 revised** (confirmed): the idle clock pauses while a tool call is
+    open; the daemon reports `runtime.tool_result` (flow 5 §3.1, §7.5, §9;
+    04-strategy; building blocks).
+  - **The `claude -p` adapter** (verified by the setup checks): `--tools`,
+    MCP deny patterns, `--setting-sources project,local`, the resolved
+    binary, the stdin line with `parent_tool_use_id: null`, stdin closed
+    after `result`, a missing `structured_output` is no valid result, usage
+    deduped per `message.id`, the read-only `Bash` consequence; **F5-J18
+    revised** (flow 5 §4.1, §8.2).
+  - **Usage** (confirmed): job-stream `rate_limit_event` windows are a second
+    `usage.sampled` source with `source`; J97 revised (flow 5 §1.6, §3.1,
+    §4.1, §7.1, §9; §1.14; building blocks; 04-strategy; D-rt; 03-context).
+  - **Claude Code 2.1.348 or newer** (confirmed): `system/api_retry`
+    `usage_limit` is G33's shape; setup checklist item 1 done, items 7 and 8
+    verified, item 6 verified for the user's account (flow 5 §4.1, §7.2;
+    04-strategy; building blocks; J90, J92).
+  - **The `dev` credential mode** (confirmed): 02-constraints, flow 5 §3.9,
+    `core repo add` without an installation id.
+  - **Code gate passed** in "Open", "Pending work", the phase line,
+    `DESIGN.md`, the flows README and the flow headers.
+  - **Register.** New judgments J100 (token mint and revoke are intents,
+    `token.minted` and `token.revoked` read-backs), J101
+    (`task.current_job`), J102 (job-stream usage samples), J103 (the version
+    floor; a run waiting on a limit is killed as `usage`), J104 (embedded
+    Postgres for tests and local development), J105 (`dev` mode details),
+    with a history section.
+  - **Checks.** `python3 tools/check-links.py`: 1057 links, 0 broken.
+- **2026-12-20 — the first live run of the walking skeleton.** Record:
+  `docs/skeleton-run-2026-12-20.md`. A local instance (`tools/dev-live.sh`:
+  bundled Postgres, `factory-core` in the `dev` credential mode,
+  `factory-daemon` with `claude -p` on sonnet) ran against
+  `PuddleHQ/factory-core`.
+  - **Landed.** T-1 as pull request 2 (merge commit `425c1e4`) and T-2 as
+    pull request 3 (merge commit `f29b616`), both through the merge queue.
+  - **Fault run.** `kill -9` of the core 19 s after T-2's attempt started.
+    After the restart the attempt was killed and relaunched as `core-restart`,
+    not counted. One job, one process per attempt, one pull request, one
+    merge.
+  - **Replay.** `replay_check_store` passed on the live database, 542 events
+    over 5 boots.
+  - **Defects fixed** (7, each with its commit in the record): the worker's
+    empty tool profile, the loose result schema, the probe's repository trust
+    dialog, the twice-minted token that made `decide` loop, the core that
+    kept running without its writer, the slow first poll of a new pull
+    request, and the alternating branch runs.
+  - **Setup checklist.** Items 2 and 6 verified; items 3, 5 and 9 recorded
+    for the dev mode and local TLS; item 4 skipped; item 10 not done ("Open").
+  - **Not measured.** The GitHub App token and the deliberate usage-limit
+    hit.

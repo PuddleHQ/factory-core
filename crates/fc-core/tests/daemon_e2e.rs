@@ -1,0 +1,442 @@
+//! One task through the real `factory-daemon` and a local bare repo as the
+//! remote: the runtime commits and pushes, the daemon attests the pushed
+//! head, and the core opens, arms and lands the PR in the file GitHub, which
+//! follows the bare repo's branches. Once with the scripted runtime
+//! (`fc-fake-runtime`), and once, ignored by default, with the real
+//! `claude -p`.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
+mod common;
+
+use common::*;
+use fc_domain::model::TaskState;
+use fc_domain::{RepoName, Size, TaskId};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        // No detached `git maintenance run --auto` left in a worktree that the
+        // daemon's cleanup would see as a live process.
+        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The prefixes of the variables cargo sets for one package's build and
+/// tests, and not for cargo itself.
+const PACKAGE_VARS: [&str; 4] = [
+    "CARGO_PKG_",
+    "CARGO_MANIFEST_",
+    "CARGO_BIN_",
+    "CARGO_CRATE_",
+];
+
+/// The daemon's binaries, built once. They belong to another package, so
+/// cargo does not build them for this one's tests. The build asked for is
+/// the workspace's test build: under `cargo test --workspace` and `cargo
+/// nextest run --workspace` it is already done, so nothing is rebuilt and
+/// the daemon binary that other tests are running is not replaced. Cargo
+/// names the files: where they land depends on its version and its target
+/// directory, and cannot be read off this test's own path.
+fn daemon_bins() -> &'static (PathBuf, PathBuf) {
+    static BINS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    BINS.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let mut nested = Command::new(cargo);
+        // A test runs with the variables cargo sets for its own package.
+        // Build scripts that watch them (ring's does) would take them for a
+        // change and rebuild every crate above them.
+        for (var, _) in std::env::vars_os() {
+            let name = var.to_string_lossy();
+            if PACKAGE_VARS.iter().any(|prefix| name.starts_with(prefix)) {
+                nested.env_remove(&var);
+            }
+        }
+        let built = nested
+            .args(["test", "--workspace", "--no-run", "-q"])
+            .arg("--message-format=json")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "the workspace builds");
+        let messages: Vec<Value> = String::from_utf8_lossy(&built.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let bin = |name: &str| {
+            let path: PathBuf = messages
+                .iter()
+                .filter(|m| {
+                    m["reason"] == "compiler-artifact"
+                        && m["target"]["name"] == name
+                        && m["target"]["kind"] == json!(["bin"])
+                        && m["profile"]["test"] == false
+                })
+                .find_map(|m| m["executable"].as_str())
+                .unwrap_or_default()
+                .into();
+            assert!(
+                path.is_file(),
+                "cargo's build messages name `{}` as the binary `{name}`, which is not a file",
+                path.display()
+            );
+            path
+        };
+        (bin("factory-daemon"), bin("fc-fake-runtime"))
+    })
+}
+
+fn result_line(head: &str) -> String {
+    let envelope = json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": {
+            "outcome": "finish",
+            "branch": {"name": "task/T-1", "head_sha": head},
+            "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
+        },
+        "brief_final": {
+            "finished": "the endpoint answers 200",
+            "done": ["added the route"],
+            "verified": [{"claim": "the test passes", "command": "cargo test healthz"}],
+            "decisions": [],
+            "dead_ends": [],
+            "next_step": "none"
+        }
+    });
+    json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20},
+        "total_cost_usd": 0.01})
+    .to_string()
+}
+
+/// A bare repo with one seed commit on `master`.
+fn seed_remote(work: &Path) -> PathBuf {
+    let remote = work.join("remote.git");
+    git(
+        work,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "master",
+            remote.to_str().unwrap(),
+        ],
+    );
+    let seed = work.join("seed");
+    git(
+        work,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            seed.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(seed.join("README"), "seed\n").unwrap();
+    git(&seed, &["add", "README"]);
+    git(&seed, &["commit", "-q", "-m", "seed"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:master"]);
+    remote
+}
+
+/// A core on the file GitHub, a bare repo it follows, and a real daemon
+/// enrolled as `work-1`.
+struct Rig {
+    h: Harness,
+    work: tempfile::TempDir,
+    remote: PathBuf,
+    daemon: tokio::process::Child,
+}
+
+impl Rig {
+    /// `core_config` and `runtimes` are appended to the core's and the
+    /// daemon's config; `runtimes` may use `{fake}` for the scripted runtime.
+    async fn start(core_config: &str, runtimes: &str) -> Self {
+        let (daemon_bin, runtime_bin) = daemon_bins().clone();
+        let work = tempfile::tempdir().unwrap();
+        let remote = seed_remote(work.path());
+        let mut h = Harness::with_config(&format!(
+            "{core_config}\n[remotes]\n\"{REPO}\" = \"{}\"\n",
+            remote.display()
+        ))
+        .await;
+        h.fake.follow_git(&RepoName::from(REPO), &remote).unwrap();
+        h.start(None).await;
+        h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
+            .await
+            .unwrap();
+        let out = h
+            .cli(&["host", "add", "work-1", "--tags", "linux"])
+            .await
+            .unwrap();
+        let token = out
+            .lines()
+            .find_map(|l| l.strip_prefix("token (shown once): "))
+            .unwrap();
+        std::fs::write(work.path().join("host.token"), token).unwrap();
+        let p = |name: &str| work.path().join(name).display().to_string();
+        std::fs::write(
+            work.path().join("daemon.toml"),
+            format!(
+                r#"core_url = "https://127.0.0.1:{port}"
+ca_cert = "{ca}"
+host_id = "work-1"
+host_token_file = "{token}"
+tags = ["linux"]
+state_dir = "{state}"
+work_root = "{work_root}"
+mirror_root = "{mirrors}"
+resource_sample_ms = 200
+[resources]
+cores = 16
+ram_mb = 65536
+disk_gb_free = 500
+disk_gb_total = 1000
+{runtimes}
+"#,
+                port = h.port,
+                ca = h.ca().display(),
+                token = p("host.token"),
+                state = p("state"),
+                work_root = p("work"),
+                mirrors = p("mirrors"),
+                runtimes = runtimes.replace("{fake}", &runtime_bin.display().to_string()),
+            ),
+        )
+        .unwrap();
+        let daemon_log = std::fs::File::create(work.path().join("daemon.log")).unwrap();
+        let daemon = tokio::process::Command::new(&daemon_bin)
+            .args(["run", "--config", &p("daemon.toml")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(daemon_log)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let rig = Self {
+            h,
+            work,
+            remote,
+            daemon,
+        };
+        rig.until(
+            "the daemon registers",
+            Duration::from_secs(60),
+            async |rig| {
+                rig.h
+                    .cli(&["status"])
+                    .await
+                    .unwrap()
+                    .contains("host work-1 online")
+            },
+        )
+        .await;
+        rig
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.work.path().join(name).display().to_string()
+    }
+
+    fn daemon_log(&self) -> String {
+        std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
+    }
+
+    async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Self) -> bool) {
+        let deadline = Instant::now() + within;
+        while !done(self).await {
+            assert!(
+                Instant::now() < deadline,
+                "{what} did not happen; core:\n{}\ndaemon:\n{}\nevents: {:?}",
+                self.h.log(),
+                self.daemon_log(),
+                types(&self.h.events().await)
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Adds the one task, whose text is the file `text_file`.
+    async fn add_task(&self, title: &str, files: &str, text_file: &str) {
+        self.h
+            .cli(&[
+                "task",
+                "add",
+                "--repo",
+                REPO,
+                "--title",
+                title,
+                "--maintenance",
+                "--priority",
+                "P2",
+                "--footprint-files",
+                files,
+                "--footprint-area",
+                "core",
+                "--tags",
+                "linux",
+                "--text-file",
+                &self.path(text_file),
+            ])
+            .await
+            .unwrap();
+    }
+
+    /// Waits for the cleanup, stops both processes, and checks that the
+    /// task is done with one PR, merged once, its worktree removed and the
+    /// log replayable. Returns the PR's head.
+    async fn landed(&mut self, within: Duration) -> String {
+        self.until("cleanup.done", within, async |rig| {
+            let events = rig.h.events().await;
+            events.iter().any(|e| e.body.type_name() == "cleanup.done")
+        })
+        .await;
+        self.daemon.kill().await.unwrap();
+        self.h.stop().await;
+        let store = self.h.db.store().await;
+        let state = store.rebuild().await.unwrap();
+        assert_eq!(
+            state.tasks[&TaskId(1)].state,
+            TaskState::Done { finished_by: None }
+        );
+        let world = self.h.fake.world().unwrap();
+        let repo = &world.repos[&RepoName::from(REPO)];
+        assert_eq!(repo.prs.len(), 1, "one PR");
+        assert_eq!(repo.merged, [1], "one merge");
+        assert!(
+            !self.work.path().join("work/T-1/a1").exists(),
+            "the worktree was cleaned up"
+        );
+        fc_testkit::replay_check_store(&store).await.unwrap();
+        repo.prs[0].head_sha.clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
+    let mut rig = Rig::start("", "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n").await;
+
+    // The runtime pushes, then blocks reading its result from a FIFO; the
+    // test writes the result once it sees the pushed head, which the runtime
+    // cannot know in advance.
+    let fifo = rig.work.path().join("result.fifo");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let script = json!({"steps": [
+        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}},
+        {"commit_push": {"file": "health.txt", "content": "ok\n", "message": "add a health endpoint"}},
+        {"mcp_call": {"tool": "brief_update", "log": rig.work.path().join("mcp.log"),
+            "arguments": {"ops": [{"op": "replace", "field": "target_dirs", "value": ["src/health"]}]}}},
+        {"sleep_ms": 600},
+        {"replay": fifo.display().to_string()}
+    ]});
+    std::fs::write(rig.work.path().join("script.json"), script.to_string()).unwrap();
+    let watcher = {
+        let remote = rig.remote.clone();
+        tokio::task::spawn_blocking(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let head = Command::new("git")
+                    .arg("-C")
+                    .arg(&remote)
+                    .args(["rev-parse", "--verify", "-q", "refs/heads/task/T-1"])
+                    .output()
+                    .unwrap();
+                if head.status.success() {
+                    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+                    std::fs::write(&fifo, format!("{}\n", result_line(&head))).unwrap();
+                    return head;
+                }
+                assert!(Instant::now() < deadline, "the runtime never pushed");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+
+    rig.add_task("add a health endpoint", "src/**", "script.json")
+        .await;
+    let pushed = watcher.await.unwrap();
+    let landed = rig.landed(Duration::from_secs(60)).await;
+    assert_eq!(landed, pushed, "the PR is the pushed head");
+
+    // The daemon's resource samples reach the class history (§1.3).
+    let state = rig.h.db.store().await.rebuild().await.unwrap();
+    let peaks: Vec<Size> = state
+        .class_peaks
+        .iter()
+        .flat_map(|c| c.peaks.clone())
+        .collect();
+    assert_eq!(peaks.len(), 1, "one measured run: {peaks:?}");
+    assert!(
+        peaks[0].ram_mb > 0,
+        "the runtime's resident memory: {peaks:?}"
+    );
+
+    // The runtime's brief_update went through the daemon's MCP server and
+    // the core folded it into the task's brief (flow 5 §3.11, §6).
+    assert_eq!(
+        std::fs::read_to_string(rig.work.path().join("mcp.log")).unwrap(),
+        "accepted\n"
+    );
+    assert_eq!(state.tasks[&TaskId(1)].brief.target_dirs, ["src/health"]);
+}
+
+/// The same path with the real `claude -p` as the worker, on the prompt,
+/// the tools and the result schema the core gives a worker. Spends
+/// subscription usage, so it is ignored by default:
+/// `cargo test -p fc-core --test daemon_e2e -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "runs the real claude CLI and spends usage"]
+async fn one_task_lands_through_the_real_daemon_and_the_real_claude() {
+    let mut rig = Rig::start(
+        "[[tiers.standard]]\nruntime = \"claude-cli\"\nmodel = \"haiku\"\n",
+        "[runtimes.claude-cli]\nslots = 1\n",
+    )
+    .await;
+    std::fs::write(
+        rig.work.path().join("task.md"),
+        "Add a file named `.editorconfig` at the repo root with exactly these lines:\n\n\
+         root = true\n\n[*]\nend_of_line = lf\ninsert_final_newline = true\n\n\
+         Change nothing else. Commit the file and push the branch.\n",
+    )
+    .unwrap();
+    rig.add_task("Add .editorconfig", ".editorconfig", "task.md")
+        .await;
+    let landed = rig.landed(Duration::from_secs(600)).await;
+    assert_eq!(
+        git(&rig.remote, &["rev-parse", "refs/heads/task/T-1"]),
+        landed,
+        "the PR is the pushed head"
+    );
+    assert_eq!(
+        git(&rig.remote, &["show", &format!("{landed}:.editorconfig")]),
+        "root = true\n\n[*]\nend_of_line = lf\ninsert_final_newline = true"
+    );
+}

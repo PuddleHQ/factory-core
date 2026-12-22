@@ -1,0 +1,123 @@
+# The scheduled gates (docs/08-quality-gates.md, "Scheduled gates"). None of
+# them blocks a merge; each red job opens an issue, or comments on the open one,
+# titled "Nightly red: <job>", so the red becomes owned work.
+name: nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: checks
+      - run: scripts/check.sh advisories
+
+  coverage-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: checks
+      - run: scripts/check.sh test coverage
+      - name: Report a baseline that can rise
+        run: |
+          cp scripts/coverage-baseline.json target/cov/baseline-before.json
+          python3 -I scripts/coverage-totals.py target/cov/summary.json scripts/coverage-baseline.json --write
+          if ! git diff --quiet -- scripts/coverage-baseline.json; then
+            git diff -- scripts/coverage-baseline.json
+            echo "::error::the coverage baseline can rise; commit the diff above in a pull request"
+            exit 1
+          fi
+
+  mutants-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: mutants
+      - id: plan
+        env:
+          MUTANTS_FULL: "1"
+        run: |
+          shards=$(scripts/check.sh --mutants-plan)
+          echo "shards=$shards" >>"$GITHUB_OUTPUT"
+          echo "count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$shards")" >>"$GITHUB_OUTPUT"
+
+  mutants:
+    needs: mutants-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
+    name: mutants (${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: mutants
+      - env:
+          MUTANTS_FULL: "1"
+          MUTANTS_SHARD: ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}
+          MUTANTS_IN_PLACE: "1"
+        run: scripts/check.sh mutants
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-mutants-${{ matrix.shard }}
+          path: target/mutants/mutants.out
+          if-no-files-found: ignore
+
+  report:
+    needs: [advisories, coverage-baseline, mutants-plan, mutants]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update an issue per red job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULTS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          red=$(echo "$RESULTS" | python3 -c 'import json,sys; print(" ".join(k for k, v in json.load(sys.stdin).items() if v["result"] != "success"))')
+          for job in $red; do
+            title="Nightly red: $job"
+            number=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+              --jq "map(select(.title == \"$title\"))[0].number // empty")
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --body "Red again: $RUN_URL"
+            else
+              gh issue create --title "$title" --body "The nightly job \`$job\` is red: $RUN_URL. A fix counts once the next nightly run of the job is green."
+            fi
+          done
+          [ -z "$red" ] || { echo "red: $red"; exit 1; }

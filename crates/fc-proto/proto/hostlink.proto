@@ -1,0 +1,237 @@
+// HostLink v1: the daemon protocol of flow 5 §3.1.
+//
+// The service and message text below, down to the "supplement" marker, is the
+// flow's sketch verbatim, with one change so that it compiles: `Timestamp` is
+// written `google.protobuf.Timestamp` and imported. The supplement defines the
+// messages the sketch references without defining; each is a judgment logged
+// in .audit/skeleton.tsv.
+syntax = "proto3";
+package factory.hostlink.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Auth on both RPCs: gRPC metadata `authorization: Bearer <host token>`.
+// The core stores only the token's hash (J57).
+service HostLink {
+  // Unary. Must succeed before Link; returns the session epoch.
+  rpc Register(RegisterRequest) returns (RegisterReply);
+  // One long-lived bidirectional stream per daemon session.
+  // Metadata "x-session-epoch" must equal the epoch Register returned.
+  rpc Link(stream DaemonMsg) returns (stream CoreMsg);
+}
+
+message RegisterRequest {
+  string host_id = 1;
+  string daemon_version = 2;
+  uint32 protocol_major = 3;           // core refuses an unknown major
+  uint32 protocol_minor = 4;
+  string boot_id = 5;                  // new on every daemon start (J57)
+  repeated string tags = 6;
+  Resources resources = 7;             // cores, ram_mb, disk_gb (free + total)
+  HostProperties properties = 8;       // load_ceiling_pct?, max_jobs? (J3, J56)
+  repeated RuntimeInfo runtimes = 9;
+  repeated RunningAttempt running = 10;    // jobs still alive on this host
+  repeated SpoolCursor spool = 11;         // per boot_id: highest seq spooled
+  uint64 last_cmd_seq_applied = 12;        // core→daemon commands applied
+  repeated FinishedAttempt finished = 13;  // ended; Result or Death spooled, unacked (J106)
+}
+
+message RuntimeInfo   { string runtime = 1; string version = 2; bool available = 3;
+                        uint32 slots = 4; string probe_detail = 5; }
+message RunningAttempt{ string job_id = 1; uint32 attempt = 2; int32 pgid = 3;
+                        google.protobuf.Timestamp started_at = 4; }
+message SpoolCursor   { string boot_id = 1; uint64 last_seq = 2; }
+message FinishedAttempt { string job_id = 1; uint32 attempt = 2;
+                        string boot_id = 3; uint64 seq = 4; }  // the spooled terminal message
+
+message RegisterReply {
+  uint64 session_epoch = 1;
+  uint32 heartbeat_s = 2;              // 10 (J57)
+  uint32 lease_ttl_s = 3;              // 30 (J57)
+  repeated SpoolCursor acked = 4;      // replay the spool after these
+  uint64 resend_cmds_from = 5;         // core re-sends commands > this
+  repeated Disposition dispositions = 6;  // one per RunningAttempt
+  string usage_probe_pool = 7;         // set: this daemon runs that pool's probe (§1.6)
+}
+message Disposition {
+  string job_id = 1; uint32 attempt = 2;
+  enum Action { KILL = 0; ADOPT = 1; }  // [S]/[MWE]: always KILL (batch 7)
+  Action action = 3;
+}
+
+// ---------- daemon → core ----------
+message DaemonMsg {
+  string boot_id = 1;
+  uint64 seq = 2;                      // per boot_id, gap-free, spooled
+  google.protobuf.Timestamp ts_host = 3;
+  oneof body {
+    Accept accept = 10;
+    Reject reject = 11;
+    Started started = 12;
+    RuntimeEvent runtime_event = 13;
+    ResourceSample resource_sample = 14;
+    BriefUpdate brief_update = 15;
+    Result result = 16;
+    Death death = 17;
+    Heartbeat heartbeat = 18;
+    UsageSample usage_sample = 19;
+    TokenRequest token_request = 20;
+    Attachment attachment = 21;
+    CleanupDone cleanup_done = 22;     // flow 6
+    CmdAck cmd_ack = 23;               // acks core cmd_seq
+    UsageProbe usage_probe = 24;       // probe health (§1.6)
+  }
+}
+
+message Accept   { string job_id = 1; uint32 attempt = 2; }
+message Reject   { string job_id = 1; uint32 attempt = 2;
+                   enum Reason { RUNTIME_UNAVAILABLE = 0; DISK_FULL = 1;
+                                 CAPACITY = 2; WORKTREE_FAILED = 3; OTHER = 4; }
+                   Reason reason = 3; string detail = 4; }
+message Started  { string job_id = 1; uint32 attempt = 2; int32 pgid = 3;
+                   int32 pid = 4; string worktree_path = 5; string branch = 6;
+                   string base_sha = 7; }
+message RuntimeEvent {
+  string job_id = 1; uint32 attempt = 2;
+  uint64 job_seq = 3;                  // index in the runtime's own stream
+  oneof kind {
+    SessionInit init = 10;             // session_ref, model, tools
+    Turn turn = 11;                    // turn_no, tokens (§8)
+    ToolUse tool_use = 12;             // tool name and tool_use_id, no arguments
+    LimitError limit_error = 13;       // window, reset_at (§7.2)
+    ApiError api_error = 14;           // structured type/status only
+    DirectiveDelivered directive_delivered = 15;
+    ResultResume result_resume = 16;   // §7.4
+    ToolResult tool_result = 17;       // tool_use_id only, no content (§7.5)
+  }
+}
+message Turn { uint32 turn_no = 1; uint64 input_tokens = 2; uint64 output_tokens = 3;
+               uint64 cache_read_tokens = 4; uint64 cache_write_tokens = 5;
+               uint64 context_tokens = 6; }   // §8
+message ResourceSample { string job_id = 1; uint32 attempt = 2;
+                         float cores = 3; float rss_gb = 4; float disk_gb = 5; }
+message BriefUpdate { string job_id = 1; uint32 attempt = 2; string request_id = 3;
+                      repeated BriefOp ops = 4; }          // §6
+message Result {
+  string job_id = 1; uint32 attempt = 2;
+  bytes payload_json = 3;              // the typed result (§5), validated locally
+  Exit exit = 4;                       // code, signal, runtime_subtype
+  Totals totals = 5;                   // turns, tokens, cost estimate
+  BranchAttestation branch = 6;        // remote head read with git ls-remote
+  bool result_resumed = 7;             // §7.4
+  string raw_tail_ref = 8;             // Attachment id (≤ 64 KB, J58)
+}
+message BranchAttestation { string repo = 1; string branch = 2;
+                            string remote_head_sha = 3; google.protobuf.Timestamp read_at = 4; }
+message Death {
+  string job_id = 1; uint32 attempt = 2;
+  Cause cause = 3;                     // closed set, §7.1 (J78 names)
+  Exit exit = 4;
+  google.protobuf.Timestamp limit_reset_at = 5;        // cause USAGE only
+  string schema_errors_json = 6;       // cause INVALID_RESULT only
+  BranchAttestation wip_push = 7;      // cause RUNTIME_DROPPED (G18)
+  string raw_tail_ref = 8;
+}
+message Heartbeat { HostLoad load = 1; repeated RuntimeInfo runtimes = 2; }
+message UsageSample { string pool = 1; float five_h_pct = 2; float seven_d_pct = 3;
+                      google.protobuf.Timestamp five_h_resets_at = 4; google.protobuf.Timestamp seven_d_resets_at = 5;
+                      google.protobuf.Timestamp sampled_at = 6;
+                      enum Source { PROBE = 0; JOB_STREAM = 1; }
+                      Source source = 7;     // the probe's usage.json, or a
+                      string job_id = 8;     // job stream's rate_limit_event (§1.6);
+                      uint32 attempt = 9; }  // job_id and attempt for JOB_STREAM only
+message UsageProbe  { string pool = 1;
+                      enum State { DOWN = 0; RESTARTED = 1; NO_REFRESH = 2; }
+                      State state = 2; string detail = 3; }
+message TokenRequest { string job_id = 1; uint32 attempt = 2; }
+message Attachment { string id = 1; string job_id = 2; uint32 attempt = 3;
+                     string kind = 4; uint32 chunk = 5; bool last = 6; bytes data = 7; }
+message CmdAck { uint64 cmd_seq = 1; }
+
+// ---------- core → daemon ----------
+message CoreMsg {
+  uint64 cmd_seq = 1;                  // per host, gap-free; daemon acks
+  oneof body {
+    Assign assign = 10;
+    Kill kill = 11;
+    Interrupt interrupt = 12;          // [v1] OpenCode only
+    Directive directive = 13;
+    TokenGrant token_grant = 14;
+    Cleanup cleanup = 15;              // flow 6
+    Ack ack = 16;                      // acks daemon seq (per boot_id)
+    BriefUpdateReply brief_reply = 17;
+  }
+}
+
+message Assign {
+  string job_id = 1; uint32 attempt = 2; string kind = 3;
+  string runtime = 4; string model = 5;
+  string rendered_prompt = 6;          // brief + task + template version
+  string result_schema_json = 7;       // §5
+  Limits limits = 8;                   // turn_ceiling, token_budget,
+                                       // token_ceiling, result_resume_max_tokens
+  Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha
+  ToolProfile tools = 10;              // per kind, in code (§4.1)
+  TokenGrant token = 11;               // never written to the spool
+}
+message Kill      { string job_id = 1; uint32 attempt = 2; string reason = 3;
+                    uint32 grace_s = 4; }        // SIGTERM, grace, SIGKILL
+message Interrupt { string job_id = 1; uint32 attempt = 2; }
+message Directive { string job_id = 1; uint32 attempt = 2;
+                    enum Kind { CHECKPOINT = 0; } Kind kind = 3; string text = 4; }
+message TokenGrant{ string job_id = 1; uint32 attempt = 2; string token = 3;
+                    google.protobuf.Timestamp expires_at = 4; }
+message Ack       { string boot_id = 1; uint64 seq = 2; }  // highest contiguous
+message BriefUpdateReply { string request_id = 1; bool ok = 2;
+                           repeated string errors = 3;
+                           repeated string directives = 4; }   // §8.2
+
+// ---------- supplement: messages the sketch references ----------
+
+message Resources { uint32 cores = 1; uint64 ram_mb = 2;
+                    uint64 disk_gb_free = 3; uint64 disk_gb_total = 4; }
+message HostProperties { optional uint32 load_ceiling_pct = 1;
+                         optional uint32 max_jobs = 2; }
+message HostLoad { float cores_used = 1; uint64 ram_used_mb = 2;
+                   uint64 disk_gb_free = 3; }
+
+message Exit { optional int32 code = 1; optional int32 signal = 2;
+               string runtime_subtype = 3; }
+message Totals { uint32 turns = 1; uint64 input_tokens = 2; uint64 output_tokens = 3;
+                 uint64 cache_read_tokens = 4; uint64 cache_write_tokens = 5;
+                 double cost_usd_estimate = 6; }
+
+// The closed set of flow 5 §7.1. An unmapped exit is UNKNOWN (refusal 10).
+enum Cause { UNKNOWN = 0; USAGE = 1; HOST_LOST = 2; RUNTIME_DROPPED = 3;
+             NETWORK = 4; CORE_RESTART = 5; CANCELLED = 6; CHECKPOINT = 7;
+             INVALID_RESULT = 8; BUDGET_EXCEEDED = 9; }
+
+// One op of brief_update (flow 5 §6). The core validates field and value.
+message BriefOp { enum Op { SET = 0; APPEND = 1; REPLACE = 2; }
+                  Op op = 1; string field = 2; string value_json = 3; }
+
+message SessionInit { string session_ref = 1; string model = 2;
+                      repeated string tools = 3; }
+message ToolUse    { string tool = 1; string tool_use_id = 2; }
+message ToolResult { string tool_use_id = 1; }
+message LimitError { string window = 1; google.protobuf.Timestamp reset_at = 2; }
+message ApiError   { string type = 1; uint32 status = 2; }
+message DirectiveDelivered { string channel = 1; }
+message ResultResume { repeated string errors = 1; uint64 context_tokens = 2; }
+
+message CleanupDone { string task_id = 1; repeated string removed = 2;
+                      repeated KeptPath kept = 3; }
+message KeptPath { string path = 1; string reason = 2; }
+
+message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
+                 uint64 token_ceiling = 3; uint64 result_resume_max_tokens = 4; }
+// task_id names the worktree directory `<root>/<task_id>/a<attempt>` (§3.10).
+// base_branch is the repo's integration branch: the daemon resolves its head
+// on the remote and reports it in `Started.base_sha` (J127). Field 2 was a
+// base_sha the core read from GitHub at send time.
+message Worktree { reserved 2; string repo = 1; string branch = 3;
+                   string start_from_sha = 4; string task_id = 5;
+                   string base_branch = 6; }
+message ToolProfile { repeated string tools = 1; repeated string allow = 2;
+                      repeated string deny = 3; }
+message Cleanup { string task_id = 1; repeated string paths = 2; }

@@ -1,0 +1,677 @@
+//! The payload of each event type. Field names follow the catalogues of
+//! flow 5 §9 and flow 6 §11.
+//!
+//! Every event a daemon message causes carries `host_id`, so the fold never
+//! reads the event envelope: any such event is a sign of life (F5-J6).
+
+use crate::ids::{
+    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
+    Tags, TaskId, Timestamp,
+};
+use crate::model::{
+    AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion, CoreConfig,
+    DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobKind,
+    JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState, PrecheckRule,
+    Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources,
+    ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
+    StopScope, TaskClass, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason,
+    UsageWindow, WorkerOutcome,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+// ---------- core ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreBooted {
+    pub core_version: String,
+    pub boot_id: String,
+    /// The core's clock at boot. `core.booted` is the first event of a boot,
+    /// so no `tick.clock` precedes it; host silence is counted from here.
+    pub at: Timestamp,
+    pub config: CoreConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TickTrigger {
+    /// A pass that precedes a recorded input.
+    Input,
+    /// The periodic tick or a due-time timer (J87).
+    Periodic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TickClock {
+    pub tick_no: u64,
+    pub now: Timestamp,
+    pub trigger: TickTrigger,
+}
+
+// ---------- operator commands ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoEnrolled {
+    pub repo: RepoName,
+    pub integration_branch: String,
+    /// Absent in the `dev` credential mode (J105).
+    pub installation_id: Option<u64>,
+    pub spec_paths: Vec<String>,
+    pub own: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostEnrolled {
+    pub host_id: HostId,
+    pub name: String,
+    pub tags: Tags,
+    pub token_hash: String,
+    pub usage_probe_pool: Option<PoolId>,
+    pub load_ceiling_pct: Option<u32>,
+    pub max_jobs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCreated {
+    pub task_id: TaskId,
+    pub repo: RepoName,
+    pub title: String,
+    pub text: String,
+    pub kind: JobKind,
+    /// `None` is the maintenance lane.
+    pub goal: Option<GoalId>,
+    pub priority: Priority,
+    pub footprint: Footprint,
+    pub required_tags: Tags,
+    pub deps: Vec<TaskId>,
+    pub needs: Vec<DecisionId>,
+    pub source: TaskSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskUnstuck {
+    pub task_id: TaskId,
+    pub reason: String,
+}
+
+/// A recorded `unstick` that was not placed before its task left the
+/// condition it clears. `reason` names the condition that no longer holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskUnstickCancelled {
+    pub task_id: TaskId,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopSet {
+    pub scope: StopScope,
+    /// A STOP with no end is invalid at write time (§1.6).
+    pub until: Timestamp,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopCleared {
+    pub scope: StopScope,
+}
+
+// ---------- hosts ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRegistered {
+    pub host_id: HostId,
+    pub boot_id: String,
+    pub daemon_version: String,
+    pub protocol: Protocol,
+    pub tags: Tags,
+    pub resources: Resources,
+    pub properties: HostProperties,
+    pub runtimes: Vec<RuntimeInfo>,
+    pub running: Vec<RunningAttempt>,
+    pub finished: Vec<FinishedAttempt>,
+    pub spool: Vec<SpoolCursor>,
+    pub last_cmd_seq_applied: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSessionOpened {
+    pub host_id: HostId,
+    pub session_epoch: u64,
+    pub dispositions: Vec<Disposition>,
+}
+
+/// J106: the writer has committed the host's spool of `boot_id` through
+/// `seq`. Recorded only when it settles a finished attempt that is still
+/// waited for ([`crate::State::spool_acked`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSpoolAcked {
+    pub host_id: HostId,
+    pub boot_id: String,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostHeartbeat {
+    pub host_id: HostId,
+    pub load: HostLoad,
+    pub runtimes: Vec<RuntimeInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCmdAcked {
+    pub host_id: HostId,
+    pub cmd_seq: u64,
+}
+
+/// `host.suspect`, `host.lost` and `host.recovered`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSilence {
+    pub host_id: HostId,
+    pub silence_s: i64,
+}
+
+// ---------- usage ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSampled {
+    pub host_id: HostId,
+    pub pool: PoolId,
+    #[serde(flatten)]
+    pub source: SampleSource,
+    pub five_h: UsageWindow,
+    pub seven_d: UsageWindow,
+    pub sampled_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageProbeDown {
+    pub host_id: HostId,
+    pub pool: PoolId,
+    pub reason: ProbeDownReason,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageProbeRestarted {
+    pub host_id: HostId,
+    pub pool: PoolId,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimitHit {
+    pub pool: PoolId,
+    pub reset_at: Timestamp,
+    pub source: LimitSource,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+}
+
+// ---------- dispatch ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobCreated {
+    pub job_id: JobId,
+    pub kind: JobKind,
+    pub tier: Tier,
+    pub task_id: TaskId,
+    pub limits: Limits,
+    pub schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptCreated {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub host_id: HostId,
+    pub runtime: RuntimeName,
+    pub model: String,
+    pub reason: AttemptReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReservationCharged {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub task_id: TaskId,
+    pub host_id: HostId,
+    pub class: TaskClass,
+    pub size: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobAssignPending {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub host_id: HostId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReservationReleased {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub cause: ReleaseCause,
+    pub peaks: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobFinished {
+    pub job_id: JobId,
+    pub outcome: JobOutcome,
+}
+
+// ---------- tokens (J100) ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenMintOrdered {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub repo: RepoName,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenMinted {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub repo: RepoName,
+    pub permissions: Vec<String>,
+    /// Absent in the `dev` credential mode (J105).
+    pub expires_at: Option<Timestamp>,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRevokeOrdered {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRevoked {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub fingerprint: String,
+    pub outcome: RevokeOutcome,
+}
+
+/// The daemon's `TokenRequest`: before each push, and under 10 min of expiry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRequested {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+}
+
+// ---------- the attempt's stream ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptAccepted {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub boot_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptRejected {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub reason: RejectReason,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptStarted {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub pgid: i32,
+    pub pid: i32,
+    pub worktree_path: String,
+    pub branch: String,
+    pub base_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeSessionInit {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub session_ref: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeTurn {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub job_seq: u64,
+    pub turn_no: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub context_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeToolUse {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub tool: String,
+    pub tool_use_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeToolResult {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub tool_use_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeApiError {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub error_type: String,
+    pub status: u32,
+}
+
+/// A typed limit signal: `system/api_retry` `usage_limit`, or a
+/// `rate_limit_event` window that is not `allowed` (J102, J103).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeLimitError {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub window: String,
+    /// `None` when the runtime named no reset time: the run is killed, and
+    /// the usage feed decides about the pool (J126).
+    pub reset_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceSampled {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub usage: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefUpdated {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    /// The task id whose brief the call names (F5-J22).
+    pub brief_key: String,
+    pub request_id: String,
+    pub ops: Vec<BriefOp>,
+    pub ts_host: Timestamp,
+}
+
+/// An input the core did not apply (J124): a daemon message it could not
+/// read, or an input whose pass did not settle. It is recorded in the
+/// input's place and under its idempotency key, so a second delivery of the
+/// input is a duplicate and not a second try.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputRefused {
+    /// The event type of the input, or the name of the daemon message.
+    pub input: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefUpdateRefused {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub brief_key: String,
+    pub request_id: String,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectiveDelivered {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub channel: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptResultResumed {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub errors: Vec<String>,
+    pub context_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentStored {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub id: String,
+    pub kind: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultReceived {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    /// The typed result as the runtime gave it. The core's own validation is
+    /// authoritative, so it is recorded before it is parsed.
+    pub payload: Value,
+    pub exit: Exit,
+    pub totals: Totals,
+    pub branch_attestation: Option<BranchAttestation>,
+    pub result_resumed: bool,
+    pub raw_tail_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultApplied {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub outcome: WorkerOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultRefused {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub refusal: ResultRefusal,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeathReported {
+    pub host_id: HostId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub cause: Cause,
+    pub exit: Exit,
+    pub limit_reset_at: Option<Timestamp>,
+    pub schema_errors: Vec<String>,
+    pub wip_push: Option<BranchAttestation>,
+    pub raw_tail_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptKillOrdered {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    /// The host the `Kill` goes to. For `superseded` it is the host that
+    /// answered for an attempt it does not hold (refusal 2).
+    pub host_id: HostId,
+    pub reason: KillReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeathClassified {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub cause: Cause,
+    pub attested_by: AttestedBy,
+    pub counted: bool,
+}
+
+// ---------- tasks ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStateChanged {
+    pub task_id: TaskId,
+    pub from: TaskState,
+    pub to: TaskState,
+    pub cause: TransitionCause,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPrLinked {
+    pub task_id: TaskId,
+    pub repo: RepoName,
+    pub number: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPrUnlinked {
+    pub task_id: TaskId,
+    pub repo: RepoName,
+    pub number: u64,
+    pub reason: UnlinkReason,
+}
+
+// ---------- landing (flow 6) ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSettingsApplied {
+    pub repo: RepoName,
+    pub ruleset: String,
+    pub required_checks: Vec<String>,
+    pub auto_delete_branches: bool,
+    /// Whether the merge queue could be enabled (flow 6 §3).
+    pub merge_queue: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrOpenRequested {
+    pub task_id: TaskId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub repo: RepoName,
+    pub branch: String,
+    pub head_sha: String,
+}
+
+/// `pr.opened` and `pr.updated`: the read-back of a PR intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrReadBack {
+    pub task_id: TaskId,
+    pub repo: RepoName,
+    pub number: u64,
+    pub head_sha: String,
+}
+
+/// The GitHub observation of flow 6 §1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrObserved {
+    pub repo: RepoName,
+    pub pr: u64,
+    pub head_sha: String,
+    pub base: String,
+    pub state: PrState,
+    pub draft: bool,
+    pub mergeable: Mergeable,
+    pub checks: Vec<Check>,
+    /// Whether auto-merge is enabled. GitHub names no head for it: once
+    /// enabled, it merges whichever head turns green (J125).
+    pub auto_merge: bool,
+    pub queue_entry: Option<QueueEntry>,
+    pub merge_commit_sha: Option<String>,
+    pub observed_at: Timestamp,
+}
+
+impl PrObserved {
+    #[must_use]
+    pub fn pr_ref(&self) -> PrRef {
+        PrRef {
+            repo: self.repo.clone(),
+            number: self.pr,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchRunObserved {
+    pub repo: RepoName,
+    pub branch: String,
+    pub head_sha: String,
+    pub workflow: String,
+    pub conclusion: Conclusion,
+    pub run_id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GhPoll {
+    pub repo: RepoName,
+    pub polled_at: Timestamp,
+    pub rate_remaining: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GhRateLimited {
+    pub repo: RepoName,
+    pub status: u32,
+    pub retry_after_s: Option<u32>,
+    pub until: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanderPrecheckRefused {
+    pub pr: PrRef,
+    pub head_sha: String,
+    pub rule: PrecheckRule,
+    pub binding_fact: String,
+}
+
+/// `lander.arm_requested` and its read-back `lander.armed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanderArm {
+    pub pr: PrRef,
+    pub head_sha: String,
+}
+
+/// `lander.disarm_requested` and its read-back `lander.disarmed`.
+/// `head_sha` is the PR's head when the core asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanderDisarm {
+    pub pr: PrRef,
+    pub head_sha: String,
+    pub reason: DisarmReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupRequested {
+    pub task_id: TaskId,
+    pub host_id: HostId,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupDone {
+    pub task_id: TaskId,
+    pub host_id: HostId,
+    pub removed: Vec<String>,
+    pub kept: Vec<KeptPath>,
+}

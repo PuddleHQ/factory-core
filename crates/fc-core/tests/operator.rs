@@ -1,0 +1,930 @@
+//! The Operator service as the `core` CLI calls it: each command checked at
+//! the boundary, recorded under its key with the actor of its token, and the
+//! status of what the writer holds.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use fc_core::config::{OperatorActor, OperatorToken, token_hash};
+use fc_core::operator::OperatorService;
+use fc_core::writer::{Writer, now};
+use fc_domain::model::{
+    Cause, CoreConfig, Exit, Footprint, HostProperties, JobKind, Priority, Protocol, Resources,
+    RuntimeChoice, RuntimeInfo, SampleSource, TaskSource, Tier, UsageWindow,
+};
+use fc_domain::payload::{
+    AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, HostEnrolled, HostRegistered,
+    RepoEnrolled, RepoSettingsApplied, TaskCreated, TaskUnstuck, TokenMinted, UsageSampled,
+};
+use fc_domain::{
+    Actor, AttemptRef, Bp, Event, EventBody, HostId, PoolId, RepoName, RuntimeName, TaskId,
+    Timestamp,
+};
+use fc_proto::operator::v1 as pb;
+use fc_proto::operator::v1::operator_server::Operator;
+use fc_store::NewEvent;
+use fc_testkit::TestDb;
+use tonic::{Code, Request};
+
+const USER: &str = "fco_user";
+
+fn host() -> HostId {
+    HostId("work-1".into())
+}
+const DRIVER: &str = "fco_driver";
+
+struct Core {
+    db: TestDb,
+    writer: Writer,
+    service: OperatorService,
+}
+
+async fn core_in(dev_mode: bool) -> Core {
+    let db = fc_testkit::test_db().await;
+    let store = db.store().await;
+    let state = store.load_state().await.unwrap();
+    let booted = CoreBooted {
+        core_version: "0.1.0".into(),
+        boot_id: "boot-1".into(),
+        at: now(),
+        config: CoreConfig {
+            tiers: [(
+                Tier::Standard,
+                vec![RuntimeChoice {
+                    runtime: RuntimeName("claude-cli".into()),
+                    model: "sonnet".into(),
+                    pool: None,
+                }],
+            )]
+            .into(),
+        },
+    };
+    let writer = Writer::start(store, state, booted).await.unwrap();
+    let tokens = vec![
+        OperatorToken {
+            actor: OperatorActor::User,
+            hash: token_hash(USER),
+        },
+        OperatorToken {
+            actor: OperatorActor::Driver,
+            hash: token_hash(DRIVER),
+        },
+    ];
+    let service = OperatorService::new(writer.clone(), tokens, dev_mode);
+    Core {
+        db,
+        writer,
+        service,
+    }
+}
+
+async fn core() -> Core {
+    core_in(true).await
+}
+
+fn request<T>(token: &str, message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request
+        .metadata_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    request
+}
+
+/// The status of a refused call: its code and message.
+fn refusal<T: std::fmt::Debug>(result: Result<T, tonic::Status>) -> (Code, String) {
+    let status = result.unwrap_err();
+    (status.code(), status.message().to_owned())
+}
+
+impl Core {
+    /// The event recorded under the operator key `key`.
+    async fn recorded(&self, key: &str) -> Event {
+        let key = format!("op/{key}");
+        self.db
+            .store()
+            .await
+            .load_events()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.idem_key.as_deref() == Some(key.as_str()))
+            .unwrap()
+    }
+
+    async fn submit(&self, body: EventBody) {
+        self.writer
+            .submit(NewEvent::new(Actor::Daemon(host()), body))
+            .await
+            .unwrap();
+    }
+
+    /// An enrolled repo whose settings are applied, and `work-1` online
+    /// with room for every task.
+    async fn ready(&self) {
+        self.ready_with(Some(2)).await;
+    }
+
+    async fn ready_with(&self, max_jobs: Option<u32>) {
+        self.repo_add("repo", "acme/widgets").await.unwrap();
+        self.submit(EventBody::RepoSettingsApplied(RepoSettingsApplied {
+            repo: RepoName("acme/widgets".into()),
+            ruleset: "factory".into(),
+            required_checks: vec!["ci".into()],
+            auto_delete_branches: true,
+            merge_queue: true,
+        }))
+        .await;
+        let mut enrol = host_add("host", "work-1", "sub");
+        enrol.get_mut().max_jobs = max_jobs;
+        self.service.host_add(enrol).await.unwrap();
+        self.submit(EventBody::HostRegistered(HostRegistered {
+            host_id: host(),
+            boot_id: "work-1-boot".into(),
+            daemon_version: "0.1.0".into(),
+            protocol: Protocol { major: 1, minor: 0 },
+            tags: ["linux".to_owned()].into(),
+            resources: Resources {
+                cores: 64,
+                ram_mb: 262_144,
+                disk_gb_free: 1_000,
+                disk_gb_total: 2_000,
+            },
+            properties: HostProperties::default(),
+            runtimes: vec![RuntimeInfo {
+                runtime: RuntimeName("claude-cli".into()),
+                version: "2.1".into(),
+                available: true,
+                slots: 8,
+                probe_detail: String::new(),
+            }],
+            running: Vec::new(),
+            finished: Vec::new(),
+            spool: Vec::new(),
+            last_cmd_seq_applied: 0,
+        }))
+        .await;
+    }
+
+    /// The current attempt of task `n`, as the writer holds it.
+    fn current(&self, n: u64) -> AttemptRef {
+        let state = self.writer.state();
+        let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(n)]).unwrap();
+        AttemptRef {
+            job_id: job.job_id,
+            attempt: attempt.no,
+        }
+    }
+
+    /// Drives the current attempt of task `n` to running.
+    async fn start(&self, n: u64) -> AttemptRef {
+        let at = self.current(n);
+        self.submit(EventBody::TokenMinted(TokenMinted {
+            at,
+            repo: RepoName("acme/widgets".into()),
+            permissions: vec!["contents:write".into()],
+            expires_at: None,
+            fingerprint: format!("fp-{at}"),
+        }))
+        .await;
+        self.submit(EventBody::AttemptAccepted(AttemptAccepted {
+            host_id: host(),
+            at,
+            boot_id: "work-1-boot".into(),
+        }))
+        .await;
+        self.submit(EventBody::AttemptStarted(AttemptStarted {
+            host_id: host(),
+            at,
+            pgid: 4242,
+            pid: 4243,
+            worktree_path: format!("/work/{at}"),
+            branch: format!("task/T-{n}"),
+            base_sha: "0000".into(),
+        }))
+        .await;
+        at
+    }
+
+    async fn die(&self, at: AttemptRef, cause: Cause) {
+        self.die_until(at, cause, None).await;
+    }
+
+    async fn die_until(&self, at: AttemptRef, cause: Cause, limit_reset_at: Option<Timestamp>) {
+        self.submit(EventBody::DeathReported(DeathReported {
+            host_id: host(),
+            at,
+            cause,
+            exit: Exit::default(),
+            limit_reset_at,
+            schema_errors: Vec::new(),
+            wip_push: None,
+            raw_tail_ref: None,
+        }))
+        .await;
+    }
+
+    /// Task `n` blocked at the relaunch cap: three counted deaths.
+    async fn block_at_relaunch_cap(&self, n: u64) {
+        for _ in 0..3 {
+            let at = self.start(n).await;
+            self.die(at, Cause::InvalidResult).await;
+        }
+    }
+
+    async fn repo_add(&self, key: &str, repo: &str) -> Result<pb::RepoAddReply, tonic::Status> {
+        self.repo_add_on(key, repo, "main").await
+    }
+
+    async fn repo_add_on(
+        &self,
+        key: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<pb::RepoAddReply, tonic::Status> {
+        self.service
+            .repo_add(request(
+                USER,
+                pb::RepoAddRequest {
+                    idempotency_key: key.into(),
+                    repo: repo.into(),
+                    integration_branch: branch.into(),
+                    installation_id: None,
+                    spec_paths: vec!["docs/spec.md".into()],
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    async fn task_add(
+        &self,
+        request_body: pb::TaskAddRequest,
+    ) -> Result<pb::TaskAddReply, tonic::Status> {
+        self.service
+            .task_add(request(DRIVER, request_body))
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    async fn unstick(
+        &self,
+        key: &str,
+        task: &str,
+        reason: &str,
+    ) -> Result<pb::TaskUnstickReply, tonic::Status> {
+        self.service
+            .task_unstick(request(
+                USER,
+                pb::TaskUnstickRequest {
+                    idempotency_key: key.into(),
+                    task_id: task.into(),
+                    reason: reason.into(),
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    async fn status(&self) -> pb::StatusReply {
+        self.service
+            .status(request(USER, pb::StatusRequest {}))
+            .await
+            .unwrap()
+            .into_inner()
+    }
+}
+
+fn task(key: &str, title: &str) -> pb::TaskAddRequest {
+    pb::TaskAddRequest {
+        idempotency_key: key.into(),
+        repo: "acme/widgets".into(),
+        title: title.into(),
+        kind: "worker".into(),
+        lane: Some(pb::task_add_request::Lane::Maintenance(true)),
+        priority: "P2".into(),
+        footprint_files: vec!["src/**".into()],
+        footprint_area: "api".into(),
+        tags: vec!["linux".into()],
+        deps: Vec::new(),
+        text: "Serve GET /health.".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_call_without_a_known_operator_token_is_unauthenticated() {
+    let core = core().await;
+    assert_eq!(
+        refusal(
+            core.service
+                .status(Request::new(pb::StatusRequest {}))
+                .await
+        ),
+        (
+            Code::Unauthenticated,
+            "authorization: Bearer <token> is required".into()
+        )
+    );
+    assert_eq!(
+        refusal(
+            core.service
+                .status(request("fco_other", pb::StatusRequest {}))
+                .await
+        ),
+        (Code::Unauthenticated, "unknown operator token".into())
+    );
+}
+
+#[tokio::test]
+async fn a_repo_is_enrolled_once_per_key_under_the_tokens_actor() {
+    let core = core().await;
+    let first = core.repo_add("k1", "acme/widgets").await.unwrap();
+    let again = core.repo_add("k1", "acme/widgets").await.unwrap();
+    assert_eq!(
+        (again.event_seq, first.duplicate, again.duplicate),
+        (first.event_seq, false, true)
+    );
+    let recorded = core.recorded("k1").await;
+    assert_eq!(
+        (recorded.seq, recorded.actor, recorded.body),
+        (
+            first.event_seq,
+            Actor::User,
+            EventBody::RepoEnrolled(RepoEnrolled {
+                repo: RepoName("acme/widgets".into()),
+                integration_branch: "main".into(),
+                installation_id: None,
+                spec_paths: vec!["docs/spec.md".into()],
+                own: true,
+            })
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_repo_must_be_owner_slash_repo() {
+    let core = core().await;
+    for bad in ["widgets", "acme/", "/widgets", "acme/widgets/x"] {
+        assert_eq!(
+            refusal(core.repo_add("k1", bad).await),
+            (Code::InvalidArgument, format!("{bad:?} is not owner/repo"))
+        );
+    }
+}
+
+/// The daemon holds every branch of an `Assign` to the same rule. A name
+/// enrolled here that it refused made every dispatch for the repo a `Reject`.
+#[tokio::test]
+async fn an_integration_branch_is_a_branch_name_git_and_the_daemon_take() {
+    let core = core().await;
+    for (bad, why) in [
+        ("-main", "starts with '-'"),
+        ("release..1", "ends with '.', or has '..' or '@{'"),
+        (
+            "it's",
+            "has one of | & ; < > ( ) $ ` \" ', which a shell reads",
+        ),
+    ] {
+        assert_eq!(
+            refusal(core.repo_add_on("k1", "acme/widgets", bad).await),
+            (
+                Code::InvalidArgument,
+                format!(
+                    "integration branch {bad:?} is not a branch name the factory takes: it {why}"
+                )
+            )
+        );
+    }
+    assert_eq!(core.writer.state().repos.len(), 0);
+
+    core.repo_add_on("k1", "acme/widgets", "release+1/@stable")
+        .await
+        .unwrap();
+
+    let repos = &core.writer.state().repos;
+    assert_eq!(
+        repos[&RepoName("acme/widgets".into())].integration_branch,
+        "release+1/@stable"
+    );
+}
+
+#[tokio::test]
+async fn a_command_needs_an_idempotency_key() {
+    let core = core().await;
+    assert_eq!(
+        refusal(core.repo_add("", "acme/widgets").await),
+        (
+            Code::InvalidArgument,
+            "an idempotency key is required".into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_installation_id_is_refused_in_the_dev_mode_and_kept_otherwise() {
+    let with_installation = |key: &str| {
+        request(
+            USER,
+            pb::RepoAddRequest {
+                idempotency_key: key.into(),
+                repo: "acme/widgets".into(),
+                integration_branch: "main".into(),
+                installation_id: Some(77),
+                spec_paths: Vec::new(),
+            },
+        )
+    };
+    let dev = core_in(true).await;
+    assert_eq!(
+        refusal(dev.service.repo_add(with_installation("k1")).await),
+        (
+            Code::InvalidArgument,
+            "the dev credential mode takes no --installation-id (J105)".into()
+        )
+    );
+    let app = core_in(false).await;
+    app.service.repo_add(with_installation("k1")).await.unwrap();
+    assert_eq!(
+        app.recorded("k1").await.body,
+        EventBody::RepoEnrolled(RepoEnrolled {
+            repo: RepoName("acme/widgets".into()),
+            integration_branch: "main".into(),
+            installation_id: Some(77),
+            spec_paths: Vec::new(),
+            own: true,
+        })
+    );
+}
+
+fn host_add(key: &str, name: &str, probe: &str) -> Request<pb::HostAddRequest> {
+    request(
+        DRIVER,
+        pb::HostAddRequest {
+            idempotency_key: key.into(),
+            name: name.into(),
+            tags: vec!["linux".into(), "gpu".into()],
+            load_ceiling_pct: Some(70),
+            max_jobs: Some(2),
+            usage_probe_pool: probe.into(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_host_is_enrolled_with_a_token_shown_once() {
+    let core = core().await;
+    let first = core
+        .service
+        .host_add(host_add("k1", "work-1", "sub"))
+        .await
+        .unwrap()
+        .into_inner();
+    let token = first.enrolment_token.clone();
+    let hex = token.strip_prefix("fch_").unwrap();
+    assert!(
+        hex.len() == 64
+            && hex
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "{token}"
+    );
+    let recorded = core.recorded("k1").await;
+    assert_eq!(
+        (recorded.seq, recorded.actor, recorded.body),
+        (
+            first.event_seq,
+            Actor::Driver,
+            EventBody::HostEnrolled(HostEnrolled {
+                host_id: HostId("work-1".into()),
+                name: "work-1".into(),
+                tags: ["gpu".to_owned(), "linux".to_owned()].into(),
+                token_hash: token_hash(&token),
+                usage_probe_pool: Some(PoolId("sub".into())),
+                load_ceiling_pct: Some(70),
+                max_jobs: Some(2),
+            })
+        )
+    );
+    let again = core
+        .service
+        .host_add(host_add("k1", "work-1", "sub"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        again,
+        pb::HostAddReply {
+            event_seq: first.event_seq,
+            duplicate: true,
+            host_id: "work-1".into(),
+            enrolment_token: String::new(),
+        }
+    );
+    let second = core
+        .service
+        .host_add(host_add("k2", "work-2", ""))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_ne!(second.enrolment_token, token);
+    let EventBody::HostEnrolled(enrolled) = core.recorded("k2").await.body else {
+        panic!("k2 records a host enrolment");
+    };
+    assert_eq!(enrolled.usage_probe_pool, None);
+}
+
+#[tokio::test]
+async fn a_host_name_is_lowercase_letters_digits_and_dashes() {
+    let core = core().await;
+    for bad in ["", "Work-1", "work_1", "work 1", "wörk"] {
+        assert_eq!(
+            refusal(core.service.host_add(host_add("k1", bad, "")).await),
+            (
+                Code::InvalidArgument,
+                format!("host name {bad:?} must be lowercase letters, digits and '-'")
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_key_reused_for_another_command_answers_with_the_first_record() {
+    let core = core().await;
+    let repo = core.repo_add("k1", "acme/widgets").await.unwrap();
+    let host = core
+        .service
+        .host_add(host_add("k1", "work-1", ""))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        host,
+        pb::HostAddReply {
+            event_seq: repo.event_seq,
+            duplicate: true,
+            host_id: "work-1".into(),
+            enrolment_token: String::new(),
+        }
+    );
+    let task = core.task_add(task("k1", "a title")).await.unwrap();
+    assert_eq!(
+        task,
+        pb::TaskAddReply {
+            event_seq: repo.event_seq,
+            duplicate: true,
+            task_id: String::new(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_task_is_created_with_the_next_id_once_per_key() {
+    let core = core().await;
+    core.repo_add("repo", "acme/widgets").await.unwrap();
+    let first = core
+        .task_add(task("k1", "add a health endpoint"))
+        .await
+        .unwrap();
+    let again = core
+        .task_add(task("k1", "add a health endpoint"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (first.task_id.as_str(), first.duplicate, again),
+        (
+            "T-1",
+            false,
+            pb::TaskAddReply {
+                event_seq: first.event_seq,
+                duplicate: true,
+                task_id: "T-1".into(),
+            }
+        )
+    );
+    let recorded = core.recorded("k1").await;
+    assert_eq!(
+        (recorded.seq, recorded.actor, recorded.body),
+        (
+            first.event_seq,
+            Actor::Driver,
+            EventBody::TaskCreated(TaskCreated {
+                task_id: TaskId(1),
+                repo: RepoName("acme/widgets".into()),
+                title: "add a health endpoint".into(),
+                text: "Serve GET /health.".into(),
+                kind: JobKind::Worker,
+                goal: None,
+                priority: Priority::P2,
+                footprint: Footprint {
+                    files: vec!["src/**".into()],
+                    area: "api".into(),
+                },
+                required_tags: ["linux".to_owned()].into(),
+                deps: Vec::new(),
+                needs: Vec::new(),
+                source: TaskSource::Cli,
+            })
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_task_takes_its_priority_and_deps() {
+    let core = core().await;
+    core.repo_add("repo", "acme/widgets").await.unwrap();
+    for (n, priority) in ["P0", "P1", "P2", "P3"].into_iter().enumerate() {
+        let added = core
+            .task_add(pb::TaskAddRequest {
+                priority: priority.into(),
+                deps: if n == 0 {
+                    Vec::new()
+                } else {
+                    vec!["T-1".into()]
+                },
+                ..task(priority, priority)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added.task_id, format!("T-{}", n + 1));
+    }
+    let mut seen = Vec::new();
+    for key in ["P0", "P1", "P2", "P3"] {
+        let EventBody::TaskCreated(created) = core.recorded(key).await.body else {
+            panic!("{key} records a task");
+        };
+        seen.push((created.priority, created.deps));
+    }
+    assert_eq!(
+        seen,
+        [
+            (Priority::P0, vec![]),
+            (Priority::P1, vec![TaskId(1)]),
+            (Priority::P2, vec![TaskId(1)]),
+            (Priority::P3, vec![TaskId(1)]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_task_on_a_goal_is_checked_against_the_open_goals() {
+    let core = core().await;
+    core.repo_add("repo", "acme/widgets").await.unwrap();
+    let on_goal = pb::TaskAddRequest {
+        lane: Some(pb::task_add_request::Lane::Goal("g-1".into())),
+        ..task("k1", "t")
+    };
+    assert_eq!(
+        refusal(core.task_add(on_goal).await),
+        (Code::FailedPrecondition, "g-1 is not an open goal".into())
+    );
+}
+
+#[tokio::test]
+async fn a_task_is_checked_before_it_is_recorded() {
+    let core = core().await;
+    core.repo_add("repo", "acme/widgets").await.unwrap();
+    let cases = [
+        (
+            pb::TaskAddRequest {
+                kind: "investigator".into(),
+                ..task("k", "t")
+            },
+            "kind \"investigator\": the skeleton runs worker",
+        ),
+        (
+            pb::TaskAddRequest {
+                lane: None,
+                ..task("k", "t")
+            },
+            "a task needs --goal <id> or --maintenance",
+        ),
+        (
+            pb::TaskAddRequest {
+                lane: Some(pb::task_add_request::Lane::Maintenance(false)),
+                ..task("k", "t")
+            },
+            "a task needs --goal <id> or --maintenance",
+        ),
+        (
+            pb::TaskAddRequest {
+                priority: "P4".into(),
+                ..task("k", "t")
+            },
+            "priority \"P4\" is not P0..P3",
+        ),
+        (task("k", "  "), "a task needs a title"),
+        (
+            pb::TaskAddRequest {
+                deps: vec!["J-1".into()],
+                ..task("k", "t")
+            },
+            "expected an id like T-<n>, got \"J-1\"",
+        ),
+    ];
+    for (bad, why) in cases {
+        assert_eq!(
+            refusal(core.task_add(bad).await),
+            (Code::InvalidArgument, why.into())
+        );
+    }
+    let unknown_repo = pb::TaskAddRequest {
+        repo: "acme/other".into(),
+        ..task("k", "t")
+    };
+    assert_eq!(
+        refusal(core.task_add(unknown_repo).await),
+        (
+            Code::FailedPrecondition,
+            "acme/other is not an enrolled repo".into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "add a health endpoint"))
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal(core.unstick("u1", "1", "retry").await),
+        (
+            Code::InvalidArgument,
+            "expected an id like T-<n>, got \"1\"".into()
+        )
+    );
+    assert_eq!(
+        refusal(core.unstick("u1", "T-1", " ").await),
+        (Code::InvalidArgument, "an unstick needs --reason".into())
+    );
+    assert_eq!(
+        refusal(core.unstick("u1", "T-1", "retry").await),
+        (Code::FailedPrecondition, "T-1 has a live attempt".into())
+    );
+    core.block_at_relaunch_cap(1).await;
+    let first = core
+        .unstick("u1", "T-1", "the flake is fixed")
+        .await
+        .unwrap();
+    let again = core
+        .unstick("u1", "T-1", "the flake is fixed")
+        .await
+        .unwrap();
+    assert_eq!(
+        (first.duplicate, again),
+        (
+            false,
+            pb::TaskUnstickReply {
+                event_seq: first.event_seq,
+                duplicate: true,
+            }
+        )
+    );
+    let recorded = core.recorded("u1").await;
+    assert_eq!(
+        (recorded.seq, recorded.actor, recorded.body),
+        (
+            first.event_seq,
+            Actor::User,
+            EventBody::TaskUnstuck(TaskUnstuck {
+                task_id: TaskId(1),
+                reason: "the flake is fixed".into(),
+            })
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_status_shows_tasks_hosts_pools_and_alerts() {
+    let core = core().await;
+    core.ready().await;
+    for (key, title) in [
+        ("t1", "blocked one"),
+        ("t2", "backing off"),
+        ("t3", "running"),
+    ] {
+        core.task_add(task(key, title)).await.unwrap();
+    }
+    core.block_at_relaunch_cap(1).await;
+    let network = core.start(2).await;
+    core.die(network, Cause::Network).await;
+    let running = core.start(3).await;
+    core.submit(EventBody::UsageSampled(UsageSampled {
+        host_id: host(),
+        pool: PoolId("sub".into()),
+        source: SampleSource::Probe,
+        five_h: UsageWindow {
+            used: Bp(1_250),
+            resets_at: None,
+        },
+        seven_d: UsageWindow {
+            used: Bp(7_550),
+            resets_at: None,
+        },
+        sampled_at: now(),
+    }))
+    .await;
+    let state = core.writer.state();
+    let blocked = core.current(1);
+    let fc_domain::model::TaskState::Queued {
+        not_before: Some(backoff),
+    } = state.tasks[&TaskId(2)].state
+    else {
+        panic!("T-2 backs off: {:?}", state.tasks[&TaskId(2)].state);
+    };
+    let status = core.status().await;
+    let task = |task_id: &str, title: &str, state: &str| pb::TaskStatus {
+        task_id: task_id.into(),
+        title: title.into(),
+        priority: "P2".into(),
+        state: state.into(),
+        blocked_reason: String::new(),
+        wait: String::new(),
+        current_job: String::new(),
+        attempt: 0,
+        attempt_state: String::new(),
+        host_id: String::new(),
+        counted_deaths: 0,
+        prs: Vec::new(),
+    };
+    assert_eq!(
+        status,
+        pb::StatusReply {
+            last_event_seq: state.last_seq,
+            tasks: vec![
+                pb::TaskStatus {
+                    blocked_reason: "relaunch-cap".into(),
+                    current_job: blocked.job_id.to_string(),
+                    attempt: 3,
+                    attempt_state: "dead".into(),
+                    host_id: "work-1".into(),
+                    counted_deaths: 3,
+                    ..task("T-1", "blocked one", "blocked")
+                },
+                pb::TaskStatus {
+                    wait: format!("backoff until {} ms", backoff.0),
+                    current_job: network.job_id.to_string(),
+                    attempt: 1,
+                    attempt_state: "dead".into(),
+                    host_id: "work-1".into(),
+                    ..task("T-2", "backing off", "queued")
+                },
+                pb::TaskStatus {
+                    current_job: running.job_id.to_string(),
+                    attempt: 1,
+                    attempt_state: "running".into(),
+                    host_id: "work-1".into(),
+                    ..task("T-3", "running", "running")
+                },
+            ],
+            hosts: vec![pb::HostStatus {
+                host_id: "work-1".into(),
+                name: "work-1".into(),
+                state: "online".into(),
+                live_attempts: 1,
+            }],
+            pools: vec![pb::PoolStatus {
+                pool: "sub".into(),
+                state: "ok".into(),
+                five_h_pct: 12.5,
+                seven_d_pct: 75.5,
+            }],
+            alerts: vec![pb::AlertStatus {
+                kind: "relaunch-cap".into(),
+                subject: r#"{"kind":"task","task_id":"T-1"}"#.into(),
+                detail: format!("{}: 3 counted deaths", blocked.job_id),
+            }],
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_backoff_that_has_passed_shows_no_wait() {
+    let core = core().await;
+    core.ready_with(Some(1)).await;
+    core.task_add(task("t1", "limited")).await.unwrap();
+    let first = core.start(1).await;
+    core.task_add(pb::TaskAddRequest {
+        priority: "P0".into(),
+        ..task("t2", "urgent")
+    })
+    .await
+    .unwrap();
+    // The usage limit ended long ago, but the urgent task takes the slot.
+    core.die_until(first, Cause::Usage, Some(Timestamp(1_000)))
+        .await;
+    assert_eq!(
+        core.writer.state().tasks[&TaskId(1)].state,
+        fc_domain::model::TaskState::Queued {
+            not_before: Some(Timestamp(1_000))
+        }
+    );
+    let limited = &core.status().await.tasks[0];
+    assert_eq!(
+        (limited.state.as_str(), limited.wait.as_str()),
+        ("queued", "")
+    );
+}

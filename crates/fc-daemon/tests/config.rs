@@ -1,0 +1,179 @@
+//! The daemon's TOML config: what it defaults, what it refuses, and the
+//! values derived from it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use std::path::{Path, PathBuf};
+
+use fc_daemon::config::Config;
+
+const REQUIRED: &str = r#"core_url = "https://core.example:8443/hostlink"
+ca_cert = "/etc/fc/ca.pem"
+host_id = "h-1"
+host_token_file = "/etc/fc/host.token"
+state_dir = "/var/lib/fc"
+work_root = "/srv/work"
+mirror_root = "/srv/mirrors"
+"#;
+
+fn load(dir: &Path, text: &str) -> anyhow::Result<Config> {
+    let path = dir.join("daemon.toml");
+    std::fs::write(&path, text).unwrap();
+    Config::load(&path)
+}
+
+fn error(text: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let e = load(dir.path(), text).unwrap_err();
+    format!("{e:#}").replace(&dir.path().display().to_string(), "<dir>")
+}
+
+#[test]
+fn a_config_with_only_the_required_keys_takes_every_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = load(dir.path(), &format!("{REQUIRED}[runtimes.claude-cli]\n")).unwrap();
+    let rt = &cfg.runtimes["claude-cli"];
+    let p = &cfg.probe;
+    assert_eq!(
+        (
+            cfg.repo_url_template.as_str(),
+            cfg.resource_sample_ms,
+            cfg.tags.clone(),
+            (rt.enabled, rt.bin.clone(), rt.slots),
+        ),
+        (
+            "https://github.com/{repo}.git",
+            10_000,
+            vec![],
+            (true, None, 1)
+        )
+    );
+    assert_eq!(
+        (
+            p.interval_s,
+            p.restart_max_s,
+            p.restart_unit_s,
+            p.tmux_session.as_str(),
+            p.command.clone(),
+            p.prompt.as_str(),
+        ),
+        (
+            600,
+            600,
+            60,
+            "fc-usage-probe",
+            None,
+            "Reply with the single word ok."
+        )
+    );
+    assert_eq!(
+        (cfg.cred_socket(), cfg.mcp_socket()),
+        (
+            PathBuf::from("/var/lib/fc/cred.sock"),
+            PathBuf::from("/var/lib/fc/mcp.sock")
+        )
+    );
+}
+
+#[test]
+fn the_tls_name_is_the_core_urls_host_unless_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let derived = load(dir.path(), REQUIRED).unwrap();
+    let set = load(
+        dir.path(),
+        &format!("tls_domain = \"core.internal\"\n{REQUIRED}"),
+    )
+    .unwrap();
+    assert_eq!(
+        (derived.tls_domain(), set.tls_domain()),
+        ("core.example".to_owned(), "core.internal".to_owned())
+    );
+}
+
+#[test]
+fn a_repo_name_goes_through_the_template_and_a_path_or_url_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = load(dir.path(), REQUIRED).unwrap();
+    let own = load(
+        dir.path(),
+        &format!("repo_url_template = \"git@git.example:{{repo}}.git\"\n{REQUIRED}"),
+    )
+    .unwrap();
+    assert_eq!(
+        [
+            github.repo_url("acme/api"),
+            own.repo_url("acme/api"),
+            own.repo_url("/srv/git/api.git"),
+            own.repo_url("ssh://git.example/api.git"),
+        ],
+        [
+            "https://github.com/acme/api.git",
+            "git@git.example:acme/api.git",
+            "/srv/git/api.git",
+            "ssh://git.example/api.git",
+        ]
+    );
+}
+
+#[test]
+fn the_host_token_is_read_trimmed_and_a_missing_file_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("host.token");
+    let text = REQUIRED.replace("/etc/fc/host.token", &token.display().to_string());
+    let cfg = load(dir.path(), &text).unwrap();
+    let missing = cfg.host_token().unwrap_err();
+    std::fs::write(&token, "  host-token-1\n").unwrap();
+    assert_eq!(
+        (format!("{missing:#}"), cfg.host_token().unwrap()),
+        (
+            format!(
+                "reading {}: No such file or directory (os error 2)",
+                token.display()
+            ),
+            "host-token-1".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = Config::load(&dir.path().join("none.toml")).unwrap_err();
+    assert_eq!(
+        format!("{missing:#}"),
+        format!(
+            "reading {}: No such file or directory (os error 2)",
+            dir.path().join("none.toml").display()
+        )
+    );
+    assert!(
+        error("host_id = 3\n").starts_with("parsing <dir>/daemon.toml: TOML parse error"),
+        "{}",
+        error("host_id = 3\n")
+    );
+    assert_eq!(
+        [
+            error(&REQUIRED.replace("https://", "http://")),
+            error(&format!("{REQUIRED}[runtimes.fake]\n")),
+            error(&format!("{REQUIRED}[runtimes.opencode]\n")),
+        ],
+        [
+            "core_url must be https:// (the stream carries tokens, J91)",
+            "runtimes.fake needs `bin`",
+            "unknown runtime `opencode`",
+        ]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let fake = load(
+        dir.path(),
+        &format!("{REQUIRED}[runtimes.fake]\nbin = \"/opt/fake\"\nenabled = false\nslots = 3\n"),
+    )
+    .unwrap();
+    let rt = &fake.runtimes["fake"];
+    assert_eq!(
+        (rt.enabled, rt.bin.clone(), rt.slots),
+        (false, Some(PathBuf::from("/opt/fake")), 3)
+    );
+}

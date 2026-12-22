@@ -49,6 +49,15 @@ implementation language and the auth terms (confirmed 2026-12-19, rounds 10 and
   each push, and whenever under 10 min remain (**judgment**, F5-J15). **The core opens and updates the PR** from the daemon's branch report
   (confirmed, same points;
   [06-building-blocks.md — Job runner](06-building-blocks.md#job-runner)).
+- **A `dev` credential mode until the App exists** (confirmed 2026-12-20,
+  "gh token stand-in, App later"). The core's credentials have two modes:
+  `app`, the design above, and `dev`, which uses the user's `gh` OAuth token
+  for the core's own calls and, through the daemon's credential helper, for
+  the local daemon's pushes. The skeleton runs in `dev` until the user
+  creates the App, then switches to `app`. In `dev` the token is neither
+  scoped to one repo nor short-lived, so the next bullet does not hold for
+  the work host while `dev` lasts (**judgment**, J105:
+  [flow 5 §3.9](flows/flow-05-jobs-and-runtimes.md#39-github-tokens-per-job)).
 - **Hosts hold no long-lived GitHub credentials** (confirmed, same points). A
   lost or compromised host can write only to the repos of the jobs it held, and
   only until those tokens expire (inference: contents:write covers the whole

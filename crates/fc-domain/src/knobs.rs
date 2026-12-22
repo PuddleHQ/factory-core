@@ -1,0 +1,75 @@
+//! The knobs of the skeleton, at their defaults. Flow 3 makes them config;
+//! until then they are constants, so a replay reads the same values.
+
+use crate::ids::{Bp, Size, Span};
+use crate::model::Limits;
+
+/// Counted deaths a job relaunches after; the next one blocks the task (§7.3).
+pub const RELAUNCH_MAX: u32 = 2;
+
+pub const HEARTBEAT: Span = Span::secs(10);
+/// No message for this long: the host is `suspect` (J57).
+pub const LEASE_TTL: Span = Span::secs(30);
+/// Silent for this long, in the core's uptime: the host is `lost` (G17).
+pub const HOST_LOST: Span = Span::mins(10);
+
+/// `TICK_S`, the periodic backstop (J87).
+pub const TICK: Span = Span::secs(15);
+
+/// `RUN_IDLE_MIN`: no runtime event, with no tool call open (J89).
+pub const RUN_IDLE: Span = Span::mins(20);
+/// The wall-clock cap of a worker run, from `Started` (J89).
+pub const WALL_CAP_WORKER: Span = Span::hours(3);
+pub const KILL_GRACE: Span = Span::secs(30);
+/// An attempt its online host has not started this long after its `Accept`,
+/// or after its dispatch before that, ends uncounted (J111).
+pub const START_DEADLINE: Span = Span::mins(10);
+
+/// `USAGE_FRESH_MIN`: 2 × `USAGE_PROBE_MIN`.
+pub const USAGE_FRESH: Span = Span::mins(20);
+pub const USAGE_STOP: Bp = Bp::pct(90);
+/// How long a pool stops after a limit signal that named no reset time,
+/// counted from the death of the run the core killed for it (J132).
+pub const LIMIT_RESET_DEFAULT: Span = Span::hours(1);
+pub const USAGE_JUDGE: Bp = Bp::pct(70);
+
+/// The network schedule (G12): 5, 15, 45, then 120 min, capped at 6 h.
+pub const BACKOFF: [Span; 5] = [
+    Span::mins(5),
+    Span::mins(15),
+    Span::mins(45),
+    Span::mins(120),
+    Span::hours(6),
+];
+
+/// Infrastructure requeues in a row that raise an alert (G12).
+pub const INFRA_REQUEUE_ALERT: u32 = 5;
+
+/// A class is sized by the `CLASS_SIZE_PCT` percentile of its last
+/// `CLASS_PEAKS_KEPT` measured peaks once it has `CLASS_PEAKS_MIN` of them, and
+/// by its kind's default before that (§1.3, J56).
+pub const CLASS_PEAKS_KEPT: usize = 20;
+pub const CLASS_PEAKS_MIN: usize = 5;
+pub const CLASS_SIZE_PCT: usize = 90;
+
+/// The per-kind default reservation until a class has `CLASS_PEAKS_MIN` peaks.
+pub const WORKER_SIZE: Size = Size {
+    cores_milli: 4_000,
+    ram_mb: 8 * 1_024,
+    disk_mb: 20 * 1_024,
+};
+
+pub const WORKER_LIMITS: Limits = Limits {
+    turn_budget: 75,
+    turn_ceiling: 150,
+    token_budget: 250_000,
+    token_ceiling: 375_000,
+    result_resume_max_tokens: 100_000,
+};
+
+/// The result schema id and version of a worker job (flow 5 §5).
+pub const WORKER_SCHEMA: &str = "worker/1";
+
+/// The most `follow_ups` one result may carry. Each entry becomes a task row
+/// in the same pass, so the list is bounded where it is parsed (J123).
+pub const MAX_FOLLOW_UPS: usize = 20;

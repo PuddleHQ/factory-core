@@ -59,7 +59,11 @@ The puddle factory is not touched until steps 4 and 5.
      ([02-constraints.md — Replayable core](02-constraints.md#replayable-core));
    - a `kill -9` mid-job causes no duplicate dispatch and no duplicate merge;
    - replay of the recorded events reproduces the state;
-   - one deliberate usage-limit hit captures the real error shape (G33).
+   - one deliberate usage-limit hit confirms the limit shape (G33): the
+     documented `system/api_retry` event with `usage_limit {resets_at,
+     rate_limit_type?}`, emitted from Claude Code 2.1.348 with
+     `CLAUDE_CODE_RETRY_WATCHDOG` set (verified, docs, 2026-12-20; Claude
+     Code pinned at 2.1.348 or newer on work hosts, confirmed 2026-12-20).
 
    Needs: the event store ([D-f1](decisions/D-f1-state-store.md); the skeleton
    setup checks the Postgres server's backups, J64), flow 5 (job / agent), flow
@@ -69,8 +73,8 @@ The puddle factory is not touched until steps 4 and 5.
    and 6 are drafted ([flow 5](flows/flow-05-jobs-and-runtimes.md),
    [flow 6](flows/flow-06-landing.md)); the remaining holes are closed as
    reversible defaults in the [skeleton specification](#skeleton-specification)
-   below. Skeleton code waits for the user's review of flows 1, 5 and 6 (code
-   gate, round 12). The replayable-core constraint and the regression tests of
+   below. The user reviewed flows 1, 5 and 6 on 2026-12-20, which passed the
+   code gate (round 12). The replayable-core constraint and the regression tests of
    the [release gate](06-building-blocks.md#release-gate) bind from this step on.
 2. **Cut-down MWE** (confirmed 2026-12-19, round 11): the smallest factory-core
    that can run the factory-factory on itself. Needs: flows 1, 2 (minimal), 4
@@ -128,6 +132,14 @@ the same transaction, versioned event types with upcasters, idempotency keys:
 [D-f1 — Event store shape](decisions/D-f1-state-store.md#event-store-shape)
 (**judgment**, J85).
 
+**Local Postgres** (**judgment**, J104). Tests and local development run
+Postgres from embedded binaries (`postgresql_embedded`, with the binaries
+bundled into the build), started and stopped by the test kit. Docker is not
+reachable on the work host (verified 2026-12-20: Docker Desktop's WSL
+integration is off), so the kickoff's "Postgres in Docker" is replaced. The
+embedded major version matches the server's. Production stays on the user's
+server ([D-f1](decisions/D-f1-state-store.md#recommendation); confirmed, G16).
+
 **Core CLI** (**judgment**, J86; the CLI itself confirmed 2026-12-19,
 walking-skeleton design points). The `core` binary talks to the core's API
 over TLS with an **operator token** (the user's or the driver's; the token
@@ -137,7 +149,7 @@ key returns the first result. The skeleton needs:
 
 | command | records | notes |
 |---|---|---|
-| `core repo add <owner/repo> --integration-branch <branch> --installation-id <id>` | `repo.enrolled {repo, integration_branch, installation_id, spec_paths[], own: true}` | the GitHub App installation id; the core then applies the repo settings and checks merge-queue eligibility ([flow 6 §3](flows/flow-06-landing.md#3-required-checks-and-the-merge-queue-s)); no branch name is assumed (J93) |
+| `core repo add <owner/repo> --integration-branch <branch> [--installation-id <id>]` | `repo.enrolled {repo, integration_branch, installation_id?, spec_paths[], own: true}` | the GitHub App installation id, absent in the `dev` credential mode (J105); the core then applies the repo settings and checks merge-queue eligibility ([flow 6 §3](flows/flow-06-landing.md#3-required-checks-and-the-merge-queue-s)); no branch name is assumed (J93) |
 | `core host add <name> --tags <t,…> [--load-ceiling-pct <n>] [--max-jobs <n>] [--usage-probe <pool>]` | `host.enrolled {host_id, name, tags, token_hash, usage_probe_pool?}` | prints the enrolment token once; the core keeps only its hash (J57); `--usage-probe` makes this host's daemon run that pool's usage probe (below; J97) |
 | `core task add --repo <owner/repo> --title <text> --kind worker (--goal <id> \| --maintenance) --priority <P0–P3> --footprint-files <glob,…> --footprint-area <area> [--tags <t,…>] [--deps <id,…>] [--text-file <path>]` | `task.created {task_id, repo, title, text, kind, goal \| maintenance: true, priority, footprint {files[], area}, required_tags[], deps[], source: cli, actor}` | flow 1's creation checks and refusals apply; the skeleton has no goals, so its tasks are `--maintenance` |
 | `core task unstick <task> --reason <text>` | `task.unstuck {task_id, reason, actor: driver, class: unstick}`, then `job.created` and `attempt.created {reason: unstick}` | the skeleton's way to clear a red, conflicting or queue-failed PR, or a `blocked: relaunch-cap` row (the skeleton has no investigator: at the cap the task blocks and alerts). It creates a **new worker job** on the task's branch (its PR branch when it has one), placed outside the launch-queue check (host placement and pool admission still apply), not counted toward any relaunch cap (J80, J98; [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine)) |
@@ -171,7 +183,9 @@ priority, then creation order (FIFO); admission is the reservation fit of
 **Hung runs** (**judgment**, J89): an attempt with no runtime event for
 RUN_IDLE_MIN (default 20 min), or past a wall-clock cap per kind (default 3 h
 for a worker), is killed; the cause is `unknown`, which counts, unless a usage
-signal explains it
+signal explains it. The idle clock does not run while a tool call is open
+(a `tool_use` with no result yet); then only the wall clock applies
+(confirmed 2026-12-20, "Pause idle clock in tool calls")
 ([flow 5 §7.5](flows/flow-05-jobs-and-runtimes.md#75-hung-runs)).
 
 **The deliberate usage-limit hit** (the measure confirmed, round 11, G33; the
@@ -180,21 +194,25 @@ cheap jobs back to back on the subscription until the 5 h window's limit hits.
 The daemon records the exit code and signal, the stderr tail, the stream-json
 tail with the last `result` or error event, and the timing against the
 `usage.sampled` events around it (when the feed showed the limit versus when
-the run stopped). The captured shape is stored as a test fixture for the
-adapter's limit parser
+the run stopped). The run should emit the documented `system/api_retry`
+`usage_limit` event; the hit confirms that shape, and the captured stream is
+stored as a test fixture for the adapter's limit parser
 ([flow 5 §4.1](flows/flow-05-jobs-and-runtimes.md#41-claude--p-s)). Until it is
-captured, an unrecognised exit is checked against the usage feed
+captured, and for any exit without that event, an unrecognised exit is checked against the usage feed
 ([flow 5 §7.2](flows/flow-05-jobs-and-runtimes.md#72-an-unrecognised-exit-before-g33-is-captured)),
 keeping in mind that the feed can lag the real limit by hours (on 12-12 by
 about 5.5 h; puddle-workspace `.scratch/watchdog/log` and `headless.log`: the headless attempt hit the weekly limit at 16:04Z on 2026-12-12 and `usage.sh` first reported the stop line at 21:29Z; verified in the 2026-12-19 survey).
 
 **The usage probe** (confirmed 2026-12-20, "probe only, hard fail"; the
-daemon side **judgment**, J97). The usage feed comes only from a probe: the
+daemon side **judgment**, J97; job streams as a second source confirmed
+2026-12-20, details **judgment**, J102). The usage feed comes from a probe: the
 daemon of the host enrolled with `--usage-probe` supervises an interactive
 `claude` session in tmux whose status line writes `~/.claude/usage.json`.
 Every USAGE_PROBE_MIN (10 min) it clears the context, sends a cheap prompt,
 and ships the refreshed sample as `usage.sampled`; it restarts a dead probe and
-reports `usage.probe_down` / `usage.probe_restarted`. No fresh sample within
+reports `usage.probe_down` / `usage.probe_restarted`. Each `claude -p` run
+also ships its `rate_limit_event` windows as `usage.sampled` with source
+`job-stream`. No fresh sample from either source within
 USAGE_FRESH_MIN (20 min) makes the subscription pool `stale`: no new launches
 in that pool, P0 included; running jobs continue; the user is alerted; local
 pools are unaffected; nothing is estimated
@@ -209,7 +227,9 @@ through to the core. Never plaintext h2c with bearer tokens.
 labelled). Each item is done once and its result recorded in `STATUS.md`:
 
 1. An organization the user owns, with the factory-core repo in it as a
-   public repo (confirmed 2026-12-20).
+   public repo (confirmed 2026-12-20). **Done 2026-12-20:**
+   `PuddleHQ/factory-core` is public, integration branch `master` (verified,
+   `gh repo view`; the user is `admin` of PuddleHQ, plan `team`).
 2. The merge queue enabled on the integration branch's ruleset, and every
    required workflow triggered on `merge_group` as well as `pull_request`
    (F6-J4). If the queue cannot be enabled, the fallback merge applies (J84).
@@ -227,8 +247,18 @@ labelled). Each item is done once and its result recorded in `STATUS.md`:
 5. The TLS route for the daemon's gRPC stream on traefik, checked with a gRPC
    health call from the host.
 6. `claude` logged in on the work host under the daemon's user, and
-   `claude --version` answering.
-7. The usage probe (confirmed 2026-12-20; the checks **judgment**, J97):
+   `claude --version` answering **2.1.348 or newer** (confirmed 2026-12-20;
+   J103). Verified 2026-12-20 for the user's account: the work host runs
+   2.1.353, and the `-p` checks ran on the subscription login. Check again if
+   the daemon runs under another user.
+7. The usage probe (confirmed 2026-12-20; the checks **judgment**, J97).
+   **Verified 2026-12-20** (`STATUS.md`, "`claude -p` setup checks"): tmux
+   3.5a is installed; the status-line JSON carries `rate_limits.five_hour` and
+   `seven_day` (`used_percentage` an integer, `resets_at` in epoch seconds),
+   present before the first prompt, so the plan delivers them; the script
+   reruns about 1 s after each response and every `refreshInterval`, and
+   `/clear` triggers a run. Still open: whether an idle refresh sees usage
+   spent elsewhere, since 1 % steps are too coarse to tell. The checks:
    - the account's plan is Pro, Max or Ultra, since only those plans deliver
      `rate_limits` to the status line (verified, docs, 2026-12-20);
    - tmux installed on the probe host, and the daemon able to start and
@@ -245,6 +275,10 @@ labelled). Each item is done once and its result recorded in `STATUS.md`:
 8. The stream-json mid-run input check: `claude -p --input-format
    stream-json` accepts a user message mid-run
    ([flow 5 §8.2](flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe)).
+   **Verified 2026-12-20:** a message written mid-run is applied at the next
+   tool-result boundary of the same run. With stdin open the process does not
+   exit after `result`, so the adapter closes stdin then
+   ([flow 5 §4.1](flows/flow-05-jobs-and-runtimes.md#41-claude--p-s)).
 9. Token expiry: installation tokens last 1 h (verified, GitHub docs); a job
    that runs past an hour still pushes, because the daemon asks for a fresh
    token before each push, and whenever under 10 min remain (F5-J15).
@@ -258,7 +292,8 @@ drafted by the self-hosting factory (step 3) through research → decisions, and
 no agent-drafted design is applied before the user reviews it. Evidence cited
 for the split: architecture and process recommendations were taken 6 % of the
 time in the experiment and 45 % in this design's rounds (STATUS, round 10).
-Flow 1 is drafted and awaits review ([flows/README.md](flows/README.md)).
+Flows 1, 5 and 6 are drafted and were reviewed by the user on 2026-12-20
+([flows/README.md](flows/README.md)).
 
 Driver (confirmed 2026-12-19, round 13): a dedicated local agent session builds
 steps 1–2 and then operates the MWE until the factory-factory handover (step 3).

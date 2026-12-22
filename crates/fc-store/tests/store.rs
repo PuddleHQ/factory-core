@@ -1,0 +1,628 @@
+//! The event store against a real Postgres: append in one transaction,
+//! gap-free sequence numbers, idempotency keys, the projection, rebuild.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::state::STATE_VERSION;
+use fc_domain::*;
+use fc_store::{Appended, NewEvent, Store, StoreError, append};
+use fc_testkit::{TestDb, test_db};
+use tokio_postgres::NoTls;
+
+const T0: Timestamp = Timestamp(1_797_000_000_123);
+
+fn boot() -> NewEvent {
+    NewEvent::new(
+        Actor::Core,
+        EventBody::CoreBooted(CoreBooted {
+            core_version: "0.1.0".into(),
+            boot_id: "boot-1".into(),
+            at: T0,
+            config: CoreConfig::default(),
+        }),
+    )
+}
+
+fn repo_add(repo: &str) -> NewEvent {
+    NewEvent::new(
+        Actor::Driver,
+        EventBody::RepoEnrolled(RepoEnrolled {
+            repo: repo.into(),
+            integration_branch: "main".into(),
+            installation_id: None,
+            spec_paths: vec![],
+            own: true,
+        }),
+    )
+}
+
+/// A booted store with one enrolled repo: events 1 (boot), 2 (tick), 3 (repo).
+async fn started(db: &TestDb) -> (Store, State) {
+    let mut store = db.store().await;
+    let mut state = State::default();
+    store.submit(&mut state, T0, boot()).await.unwrap();
+    store
+        .submit(&mut state, T0, repo_add("acme/widgets").with_key("cmd-1"))
+        .await
+        .unwrap();
+    (store, state)
+}
+
+async fn raw(db: &TestDb) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(&db.url, NoTls).await.unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+#[tokio::test]
+async fn an_input_is_stored_with_its_tick_under_gap_free_sequence_numbers() {
+    let db = test_db().await;
+    let (store, _) = started(&db).await;
+
+    let events = store.load_events().await.unwrap();
+
+    assert_eq!(
+        events,
+        vec![
+            Event {
+                seq: 1,
+                recorded_at: T0,
+                actor: Actor::Core,
+                idem_key: None,
+                body: boot().body
+            },
+            Event {
+                seq: 2,
+                recorded_at: T0,
+                actor: Actor::Core,
+                idem_key: None,
+                body: EventBody::TickClock(TickClock {
+                    tick_no: 1,
+                    now: T0,
+                    trigger: TickTrigger::Input,
+                }),
+            },
+            Event {
+                seq: 3,
+                recorded_at: T0,
+                actor: Actor::Driver,
+                idem_key: Some("cmd-1".into()),
+                body: repo_add("acme/widgets").body,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_idempotency_key_returns_the_first_result_and_appends_nothing() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    let before = state.clone();
+    let later = Timestamp(T0.0 + 5_000);
+
+    let retried = store
+        .submit(
+            &mut state,
+            later,
+            repo_add("acme/widgets").with_key("cmd-1"),
+        )
+        .await;
+
+    let first = Event {
+        seq: 3,
+        recorded_at: T0,
+        actor: Actor::Driver,
+        idem_key: Some("cmd-1".into()),
+        body: repo_add("acme/widgets").body,
+    };
+    assert_eq!(retried.unwrap(), Appended::Duplicate(vec![first]));
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+    assert_eq!(state, before);
+}
+
+#[tokio::test]
+async fn a_duplicate_returns_the_decisions_the_first_input_caused() {
+    let db = test_db().await;
+    let mut store = db.store().await;
+    let mut state = State::default();
+    let mut on_subscription = boot();
+    if let EventBody::CoreBooted(booted) = &mut on_subscription.body {
+        let choice = RuntimeChoice {
+            runtime: "claude-cli".into(),
+            model: "sonnet".into(),
+            pool: Some("subscription:acct".into()),
+        };
+        booted.config.tiers = [(Tier::Standard, vec![choice])].into();
+    }
+    // A pool with no sample is stale, which raises an alert: one decision.
+    let first = store
+        .submit(&mut state, T0, on_subscription.clone().with_key("boot-1"))
+        .await;
+
+    let retried = store
+        .submit(&mut state, T0, on_subscription.with_key("boot-1"))
+        .await;
+
+    let first = first.unwrap();
+    let types: Vec<&str> = first.events().iter().map(|e| e.body.type_name()).collect();
+    assert_eq!(types, ["core.booted", "alert.raised"]);
+    assert_eq!(
+        retried.unwrap(),
+        Appended::Duplicate(first.events().to_vec())
+    );
+    assert_eq!(store.load_events().await.unwrap().len(), 2);
+}
+
+/// U+0000 is the one character Postgres `jsonb` and `text` refuse.
+/// U+E000 is the store's own escape character.
+const HOSTILE_TEXT: &str = "nul \u{0} here, \u{E000} alone, \u{E000}0 before a zero";
+const HOSTILE_KEY: &str = "h\u{0}1/boot\u{0}/7";
+
+fn hostile_task() -> NewEvent {
+    NewEvent::new(
+        Actor::Driver,
+        EventBody::TaskCreated(TaskCreated {
+            task_id: TaskId(1),
+            repo: "acme/widgets".into(),
+            title: "a \u{0} title".into(),
+            text: HOSTILE_TEXT.into(),
+            kind: JobKind::Worker,
+            goal: None,
+            priority: Priority::P2,
+            footprint: Footprint::default(),
+            required_tags: Tags::new(),
+            deps: vec![],
+            needs: vec![],
+            source: TaskSource::Cli,
+        }),
+    )
+}
+
+fn hostile_result() -> NewEvent {
+    let payload = serde_json::json!({
+        "key \u{0}": ["value \u{0}", {"\u{E000}": "\u{E000}0"}],
+    });
+    let body = EventBody::ResultReceived(ResultReceived {
+        host_id: "h\u{0}1".into(),
+        at: AttemptRef {
+            job_id: JobId(9),
+            attempt: 1,
+        },
+        payload,
+        exit: Exit {
+            code: Some(0),
+            signal: None,
+            runtime_subtype: "\u{0}".into(),
+        },
+        totals: Totals::default(),
+        branch_attestation: None,
+        result_resumed: false,
+        raw_tail_ref: None,
+    });
+    NewEvent::new(Actor::Daemon("h\u{0}1".into()), body).with_key(HOSTILE_KEY)
+}
+
+#[tokio::test]
+async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+
+    let task = store.submit(&mut state, T0, hostile_task()).await;
+    let result = store.submit(&mut state, T0, hostile_result()).await;
+    let retried = store.submit(&mut state, T0, hostile_result()).await;
+
+    let recorded = |appended: Result<Appended, StoreError>| match appended.unwrap() {
+        Appended::New(events) => events[1].clone(),
+        Appended::Duplicate(_) => panic!("recorded before"),
+    };
+    assert_eq!(recorded(task).body, hostile_task().body);
+    let result = recorded(result);
+    assert_eq!(
+        result,
+        Event {
+            seq: 7,
+            recorded_at: T0,
+            actor: Actor::Daemon("h\u{0}1".into()),
+            idem_key: Some(HOSTILE_KEY.into()),
+            body: hostile_result().body,
+        }
+    );
+    assert_eq!(retried.unwrap(), Appended::Duplicate(vec![result.clone()]));
+    let stored = store.load_events().await.unwrap();
+    assert_eq!(stored[4].body, hostile_task().body);
+    assert_eq!(stored[6], result);
+    assert_eq!(state.tasks[&TaskId(1)].text, HOSTILE_TEXT);
+    assert_eq!(
+        store.load_projection().await.unwrap(),
+        Some((7, state.clone()))
+    );
+    assert_eq!(store.rebuild().await.unwrap(), state);
+}
+
+#[tokio::test]
+async fn the_projection_is_the_state_at_the_end_of_the_log() {
+    let db = test_db().await;
+    let (store, state) = started(&db).await;
+
+    let projection = store.load_projection().await.unwrap();
+    let rebuilt = store.rebuild().await.unwrap();
+
+    assert_eq!(state.last_seq, 3);
+    assert_eq!(projection, Some((3, state.clone())));
+    assert_eq!(rebuilt, state);
+    assert_eq!(
+        state.repos.keys().collect::<Vec<_>>(),
+        [&RepoName::from("acme/widgets")]
+    );
+}
+
+#[tokio::test]
+async fn a_missing_or_outdated_projection_is_rebuilt_from_the_events() {
+    let db = test_db().await;
+    let (store, state) = started(&db).await;
+    let sql = raw(&db).await;
+
+    sql.execute("update projection set seq = 2", &[])
+        .await
+        .unwrap();
+    let behind = store.load_state().await.unwrap();
+    sql.execute("delete from projection", &[]).await.unwrap();
+    let missing = store.load_state().await.unwrap();
+
+    assert_eq!(behind, state);
+    assert_eq!(missing, state);
+}
+
+#[tokio::test]
+async fn a_projection_of_another_state_version_is_not_read() {
+    let db = test_db().await;
+    let (store, state) = started(&db).await;
+    let sql = raw(&db).await;
+    let stale_name = format!("state@{}", STATE_VERSION + 1);
+
+    sql.execute(
+        "update projection set name = $1, data = '{}'",
+        &[&stale_name],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(store.load_projection().await.unwrap(), None);
+    assert_eq!(store.load_state().await.unwrap(), state);
+}
+
+#[tokio::test]
+async fn events_can_be_neither_updated_nor_deleted() {
+    let db = test_db().await;
+    let (store, _) = started(&db).await;
+    let sql = raw(&db).await;
+
+    let update = sql
+        .execute("update events set actor = 'user' where seq = 3", &[])
+        .await;
+    let delete = sql.execute("delete from events where seq = 3", &[]).await;
+
+    let message = |result: Result<u64, tokio_postgres::Error>| {
+        result
+            .unwrap_err()
+            .as_db_error()
+            .map(|e| e.message().to_owned())
+    };
+    let refused = Some("events is append-only: rows are never updated or deleted".to_owned());
+    assert_eq!(message(update), refused);
+    assert_eq!(message(delete), refused);
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_state_that_is_not_the_fold_of_the_log_is_refused() {
+    let db = test_db().await;
+    let (mut store, _) = started(&db).await;
+    let mut stale = State::default();
+
+    let error = store
+        .submit(&mut stale, T0, repo_add("acme/other"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "the log ends at 3 and the state expects 0: \
+         the state is not the fold of this log, or another writer appended"
+    );
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+    assert_eq!(stale, State::default());
+}
+
+#[tokio::test]
+async fn an_append_that_is_not_committed_leaves_no_trace() {
+    let db = test_db().await;
+    let (store, state) = started(&db).await;
+    let mut sql = raw(&db).await;
+    let input = repo_add("acme/other");
+    let mut next = state.clone();
+    let decisions = step(&mut next, &input.body).unwrap();
+
+    let tx = sql.transaction().await.unwrap();
+    let appended = append(&tx, T0, &input, &decisions, &next).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    assert_eq!(
+        appended.events().iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [4]
+    );
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+    assert_eq!(store.load_projection().await.unwrap(), Some((3, state)));
+}
+
+#[tokio::test]
+async fn a_decision_is_not_accepted_as_an_input() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    let decision = EventBody::JobFinished(JobFinished {
+        job_id: JobId(9),
+        outcome: JobOutcome::Succeeded,
+    });
+
+    let error = store
+        .submit(&mut state, T0, NewEvent::new(Actor::Core, decision))
+        .await;
+
+    assert!(matches!(error, Err(StoreError::NotAnInput("job.finished"))));
+    assert_eq!(state.last_seq, 3);
+}
+
+#[tokio::test]
+async fn migrating_twice_changes_nothing() {
+    let db = test_db().await;
+    let (mut store, state) = started(&db).await;
+
+    store.migrate().await.unwrap();
+
+    assert_eq!(store.load_state().await.unwrap(), state);
+}
+
+#[tokio::test]
+async fn a_periodic_tick_is_recorded_as_its_own_input() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    let later = Timestamp(T0.0 + 15_000);
+
+    let events = store.tick(&mut state, later).await.unwrap();
+
+    assert_eq!(
+        events,
+        vec![Event {
+            seq: 4,
+            recorded_at: later,
+            actor: Actor::Core,
+            idem_key: None,
+            body: EventBody::TickClock(TickClock {
+                tick_no: 2,
+                now: later,
+                trigger: TickTrigger::Periodic,
+            }),
+        }]
+    );
+    assert_eq!(state.now, later);
+}
+
+#[tokio::test]
+async fn a_recorded_key_is_found_with_its_decisions_and_an_unknown_key_is_not() {
+    let db = test_db().await;
+    let (store, _) = started(&db).await;
+
+    let found = store.find_key("cmd-1").await.unwrap().unwrap();
+
+    assert_eq!(
+        found.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [3],
+        "repo.enrolled decides nothing"
+    );
+    assert_eq!(store.find_key("cmd-2").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_last_number_of_a_key_series_is_its_highest_recorded_seq() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    for (n, key) in [
+        "h1/boot-a/1",
+        "h1/boot-a/2",
+        "h1/boot-a/10",
+        "h1/boot-b/40",
+        "h1/boot-a/x",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = repo_add(&format!("acme/r{n}")).with_key(key);
+        store.submit(&mut state, T0, input).await.unwrap();
+    }
+
+    assert_eq!(store.last_key_number("h1/boot-a/").await.unwrap(), 10);
+    assert_eq!(store.last_key_number("h1/boot-b/").await.unwrap(), 40);
+    assert_eq!(store.last_key_number("h2/boot-a/").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn the_before_commit_hook_sees_the_events_of_the_pass() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    store.on_before_commit(Box::new(move |events| {
+        log.lock()
+            .unwrap()
+            .extend(events.iter().map(|e| e.body.type_name()));
+    }));
+
+    store
+        .submit(&mut state, T0, repo_add("acme/gadgets"))
+        .await
+        .unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), ["tick.clock", "repo.enrolled"]);
+}
+
+fn refusing_repos(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    if matches!(input, EventBody::RepoEnrolled(_)) {
+        return Err(Unsettled {
+            firing: "alert.raised",
+        });
+    }
+    step(state, input)
+}
+
+fn refusing_ticks(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    if matches!(input, EventBody::TickClock(_)) {
+        return Err(Unsettled {
+            firing: "host.lost",
+        });
+    }
+    step(state, input)
+}
+
+fn settling_only_ticks(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    if matches!(input, EventBody::TickClock(_)) {
+        return step(state, input);
+    }
+    Err(Unsettled {
+        firing: "alert.raised",
+    })
+}
+
+const UNSETTLED: &str = "the pass did not settle in 10000 decisions: alert.raised keeps firing";
+
+fn refused(input: &str, reason: &str) -> InputRefused {
+    InputRefused {
+        input: input.into(),
+        reason: reason.into(),
+    }
+}
+
+/// J124: the input is not applied and nothing of its pass is kept, the tick
+/// before it included. The refusal has the input's actor and key.
+#[tokio::test]
+async fn an_input_whose_pass_does_not_settle_is_recorded_as_refused_under_its_key() {
+    let db = test_db().await;
+    let (store, mut state) = started(&db).await;
+    let mut store = store.with_step(refusing_repos);
+    let before = state.clone();
+
+    let appended = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
+        .await
+        .unwrap();
+
+    let refusal = refused("repo.enrolled", UNSETTLED);
+    let alert = Alert {
+        kind: AlertKind::InputRefused,
+        subject: Subject::Core,
+        detail: format!("repo.enrolled: {UNSETTLED}"),
+    };
+    let recorded = vec![
+        Event {
+            seq: 4,
+            recorded_at: T0,
+            actor: Actor::Driver,
+            idem_key: Some("cmd-2".into()),
+            body: EventBody::InputRefused(refusal.clone()),
+        },
+        Event {
+            seq: 5,
+            recorded_at: T0,
+            actor: Actor::Core,
+            idem_key: None,
+            body: EventBody::AlertRaised(alert.clone()),
+        },
+    ];
+    assert_eq!(appended, Appended::New(recorded.clone()));
+    assert_eq!(
+        state,
+        State {
+            last_seq: 5,
+            refused_input: Some(refusal),
+            alerts: vec![alert],
+            ..before
+        }
+    );
+    assert_eq!(store.load_events().await.unwrap()[3..], recorded);
+    assert_eq!(store.load_state().await.unwrap(), state);
+
+    let again = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
+        .await
+        .unwrap();
+    assert_eq!(again, Appended::Duplicate(recorded));
+}
+
+/// A tick that does not settle is a fault of the state and the time, not of
+/// the input behind it. The store once recorded that input as refused under
+/// its key: a `Result` or an operator command was gone for good, and a
+/// replay after the rule was fixed was a duplicate of the refusal.
+#[tokio::test]
+async fn an_input_behind_a_tick_that_does_not_settle_is_not_recorded_and_is_recorded_once_it_does()
+{
+    let db = test_db().await;
+    let (store, mut state) = started(&db).await;
+    let mut store = store.with_step(refusing_ticks);
+    let before = state.clone();
+    let reason = "the pass did not settle in 10000 decisions: host.lost keeps firing";
+
+    let error = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StoreError::TickUnsettled(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        format!("the tick before the input did not settle, so the input is not recorded: {reason}")
+    );
+    assert_eq!(state, before);
+    assert_eq!(store.find_key("cmd-2").await.unwrap(), None);
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+
+    let ticked = store.tick(&mut state, T0).await.unwrap();
+    assert_eq!(
+        ticked[0].body,
+        EventBody::InputRefused(refused("tick.clock", reason))
+    );
+
+    let mut store = store.with_step(step);
+    let appended = store
+        .submit(&mut state, T0, repo_add("acme/other").with_key("cmd-2"))
+        .await
+        .unwrap();
+    let Appended::New(recorded) = appended else {
+        panic!("the input was recorded before: {appended:?}");
+    };
+    let types: Vec<&str> = recorded.iter().map(|e| e.body.type_name()).collect();
+    assert_eq!(types, ["tick.clock", "repo.enrolled"]);
+    assert_eq!(recorded[1].idem_key.as_deref(), Some("cmd-2"));
+    assert_eq!(state.repos.len(), 2);
+}
+
+#[tokio::test]
+async fn a_refusal_whose_own_pass_does_not_settle_fails_the_submit_and_records_nothing() {
+    let db = test_db().await;
+    let (store, mut state) = started(&db).await;
+    let mut store = store.with_step(settling_only_ticks);
+    let before = state.clone();
+
+    let error = store
+        .submit(&mut state, T0, repo_add("acme/other"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StoreError::Unsettled(_)), "{error:?}");
+    assert_eq!(error.to_string(), UNSETTLED);
+    assert_eq!(state, before);
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+}

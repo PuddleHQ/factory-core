@@ -1,0 +1,1214 @@
+//! One attempt driven in-process through `attempt::run` and
+//! `attempt::kill_orphan`: what it spools and what it records, with the fake
+//! runtime, small `sh` runtimes, and a local bare repo as the remote.
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::{assistant, git, init, result};
+use fc_daemon::attempt::{self, Control, Ctx};
+use fc_daemon::config::Config;
+use fc_daemon::cred::Creds;
+use fc_daemon::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
+use fc_daemon::mcp::Desk;
+use fc_daemon::runtime::{Fake, Runtime};
+use fc_daemon::spool::{Outbox, Spool};
+use fc_daemon::stream::epoch_ts;
+use fc_proto::hostlink::v1::{
+    Accept, Assign, BranchAttestation, Cause, Death, DirectiveDelivered, Exit, LimitError, Limits,
+    Reject, Result as RunResult, ResultResume, RuntimeEvent, RuntimeInfo, SessionInit, Started,
+    Totals, Turn, Worktree, daemon_msg::Body, reject::Reason, runtime_event::Kind,
+};
+use serde_json::{Value, json};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+const FAKE: &str = env!("CARGO_BIN_EXE_fc-fake-runtime");
+
+/// A runtime that runs `sh -c <script>`, whatever the assignment says.
+struct Sh(String, RuntimeInfo);
+
+fn sh(script: &str) -> Arc<dyn Runtime> {
+    Arc::new(Sh(
+        script.to_owned(),
+        RuntimeInfo {
+            runtime: "sh".into(),
+            available: true,
+            ..RuntimeInfo::default()
+        },
+    ))
+}
+
+impl Runtime for Sh {
+    fn info(&self) -> &RuntimeInfo {
+        &self.1
+    }
+    fn command(&self, _: &Assign, _: &Path, _: &Path, _: Option<&str>) -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", &self.0]);
+        c
+    }
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        Vec::new()
+    }
+}
+
+/// The fake runtime, except that its result resume cannot be spawned.
+struct NoResume(Fake);
+
+impl Runtime for NoResume {
+    fn info(&self) -> &RuntimeInfo {
+        self.0.info()
+    }
+    fn command(&self, a: &Assign, dir: &Path, wt: &Path, resume: Option<&str>) -> Command {
+        match resume {
+            None => self.0.command(a, dir, wt, None),
+            Some(_) => Command::new("/nonexistent/fc-runtime"),
+        }
+    }
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        self.0.env()
+    }
+}
+
+struct Rig {
+    dir: tempfile::TempDir,
+    remote: PathBuf,
+    base_sha: String,
+    ctx: Arc<Ctx>,
+}
+
+impl Rig {
+    /// The fake runtime as `fake`, plus `extra`.
+    fn new(extra: Vec<(&str, Arc<dyn Runtime>)>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let remote = d.join("remote.git");
+        git(
+            d,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                &remote.to_string_lossy(),
+            ],
+        );
+        let seed = d.join("seed");
+        git(
+            d,
+            &[
+                "clone",
+                "-q",
+                &remote.to_string_lossy(),
+                &seed.to_string_lossy(),
+            ],
+        );
+        std::fs::write(seed.join("README"), "seed\n").unwrap();
+        git(&seed, &["add", "README"]);
+        git(&seed, &["commit", "-q", "-m", "seed"]);
+        git(&seed, &["push", "-q", "origin", "HEAD:main"]);
+        let base_sha = git(&seed, &["rev-parse", "HEAD"]);
+        let config = d.join("daemon.toml");
+        std::fs::write(
+            &config,
+            format!(
+                r#"core_url = "https://localhost:1"
+ca_cert = "{d}/ca.pem"
+host_id = "h-test"
+host_token_file = "{d}/host.token"
+state_dir = "{d}/state"
+work_root = "{d}/work"
+mirror_root = "{d}/mirrors"
+resource_sample_ms = 3600000
+[runtimes.fake]
+bin = "{FAKE}"
+"#,
+                d = d.display()
+            ),
+        )
+        .unwrap();
+        let cfg = Config::load(&config).unwrap();
+        let outbox = Outbox::new(Spool::open(&cfg.state_dir.join("spool"), "boot-t").unwrap());
+        let mut runtimes: BTreeMap<String, Arc<dyn Runtime>> = BTreeMap::new();
+        runtimes.insert("fake".into(), Arc::new(fake(FAKE)));
+        for (name, rt) in extra {
+            runtimes.insert(name.into(), rt);
+        }
+        let ctx = Arc::new(Ctx {
+            exe: env!("CARGO_BIN_EXE_factory-daemon").into(),
+            outbox: outbox.clone(),
+            ledger: Ledger::open(&cfg.state_dir).unwrap(),
+            creds: Creds::new(outbox.clone()),
+            briefs: Arc::new(Desk::new(outbox, "boot-t")),
+            runtimes,
+            live: std::sync::Mutex::default(),
+            ending: std::sync::Mutex::default(),
+            cfg,
+        });
+        Self {
+            dir,
+            remote,
+            base_sha,
+            ctx,
+        }
+    }
+
+    fn assign(&self, job: &str, runtime: &str, script: &Value) -> Assign {
+        Assign {
+            job_id: job.into(),
+            attempt: 1,
+            runtime: runtime.into(),
+            rendered_prompt: script.to_string(),
+            worktree: Some(Worktree {
+                repo: self.remote.display().to_string(),
+                base_branch: "main".into(),
+                branch: format!("task/{job}"),
+                start_from_sha: String::new(),
+                task_id: job.into(),
+            }),
+            ..Assign::default()
+        }
+    }
+
+    fn worktree(&self, job: &str) -> PathBuf {
+        self.dir.path().join("work").join(job).join("a1")
+    }
+
+    fn placed(&self, job: &str) -> Placed {
+        Placed {
+            worktree: self.worktree(job),
+            branch: format!("task/{job}"),
+            base_sha: self.base_sha.clone(),
+        }
+    }
+
+    fn spawn_log(&self) -> PathBuf {
+        self.dir.path().join("spawns.log")
+    }
+
+    fn spawns(&self) -> Vec<String> {
+        std::fs::read_to_string(self.spawn_log())
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.split(' ').nth(1).unwrap().to_owned())
+            .collect()
+    }
+
+    /// Runs the attempt to its end with the control channel already closed.
+    async fn run(&self, assign: Assign) -> Vec<Body> {
+        let (_, rx) = mpsc::unbounded_channel();
+        attempt::run(self.ctx.clone(), assign, rx).await;
+        self.bodies()
+    }
+
+    fn start(
+        &self,
+        assign: Assign,
+    ) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<Control>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (tokio::spawn(attempt::run(self.ctx.clone(), assign, rx)), tx)
+    }
+
+    fn bodies(&self) -> Vec<Body> {
+        self.ctx
+            .outbox
+            .spool()
+            .after(&|_| 0)
+            .into_iter()
+            .map(|m| m.body.unwrap())
+            .collect()
+    }
+
+    /// The spooled bodies once `done` accepts them; within 30 s.
+    async fn until(&self, done: impl Fn(&[Body]) -> bool) -> Vec<Body> {
+        let deadline = Instant::now() + common::WAIT;
+        loop {
+            let bodies = self.bodies();
+            if done(&bodies) {
+                return bodies;
+            }
+            assert!(Instant::now() < deadline, "stalled after {bodies:#?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn record(&self, job: &str) -> Option<AttemptRecord> {
+        self.ctx.ledger.get(&key(job)).unwrap()
+    }
+}
+
+fn key(job: &str) -> AttemptKey {
+    AttemptKey {
+        job_id: job.into(),
+        attempt: 1,
+    }
+}
+
+fn accept(job: &str) -> Body {
+    Body::Accept(Accept {
+        job_id: job.into(),
+        attempt: 1,
+    })
+}
+
+fn event(job: &str, job_seq: u64, kind: Kind) -> Body {
+    Body::RuntimeEvent(RuntimeEvent {
+        job_id: job.into(),
+        attempt: 1,
+        job_seq,
+        kind: Some(kind),
+    })
+}
+
+fn init_event(job: &str, job_seq: u64, session: &str) -> Body {
+    event(
+        job,
+        job_seq,
+        Kind::Init(SessionInit {
+            session_ref: session.into(),
+            model: "fake-model".into(),
+            tools: vec!["Bash".into()],
+        }),
+    )
+}
+
+fn death(job: &str, cause: Cause, exit: Option<Exit>, errors: &str) -> Body {
+    Body::Death(Death {
+        job_id: job.into(),
+        attempt: 1,
+        cause: cause as i32,
+        exit,
+        schema_errors_json: errors.into(),
+        ..Death::default()
+    })
+}
+
+fn exit_code(code: i32) -> Exit {
+    Exit {
+        code: Some(code),
+        ..Exit::default()
+    }
+}
+
+fn exit_signal(signal: i32) -> Exit {
+    Exit {
+        signal: Some(signal),
+        ..Exit::default()
+    }
+}
+
+/// The `Started` the rig's attempt `job` sends, for the pid it reported.
+fn started_of(rig: &Rig, job: &str, bodies: &[Body]) -> (i32, Body) {
+    let pid = bodies
+        .iter()
+        .find_map(|b| {
+            if let Body::Started(s) = b {
+                Some(s.pid)
+            } else {
+                None
+            }
+        })
+        .expect("a Started");
+    let started = Body::Started(Started {
+        job_id: job.into(),
+        attempt: 1,
+        pgid: pid,
+        pid,
+        worktree_path: rig.worktree(job).display().to_string(),
+        branch: format!("task/{job}"),
+        base_sha: rig.base_sha.clone(),
+    });
+    (pid, started)
+}
+
+fn has_init(bodies: &[Body]) -> bool {
+    bodies
+        .iter()
+        .any(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::Init(_)))))
+}
+
+/// A stream-json line, quoted for `sh`.
+fn sh_line(v: &Value) -> String {
+    format!("'{v}'")
+}
+
+fn init_line() -> String {
+    sh_line(init("sess-1").get("emit").unwrap())
+}
+
+#[tokio::test]
+async fn a_runtime_that_is_not_there_is_rejected_and_recorded() {
+    let rig = Rig::new(vec![(
+        "gone",
+        Arc::new(fake("/nonexistent/fc-fake-runtime")),
+    )]);
+    let gone = rig.assign("A1-1", "gone", &json!({}));
+    let unknown = rig.assign("A1-2", "claude-cli", &json!({}));
+    rig.run(gone).await;
+    let bodies = rig.run(unknown).await;
+    let reject = |job: &str, rt: &str| {
+        Body::Reject(Reject {
+            job_id: job.into(),
+            attempt: 1,
+            reason: Reason::RuntimeUnavailable as i32,
+            detail: format!("runtime `{rt}` is not available"),
+        })
+    };
+    assert_eq!(
+        bodies,
+        [reject("A1-1", "gone"), reject("A1-2", "claude-cli")]
+    );
+    assert_eq!(
+        rig.record("A1-2").unwrap().phase,
+        Phase::Rejected {
+            reason: Reason::RuntimeUnavailable as i32,
+            detail: "runtime `claude-cli` is not available".into(),
+        }
+    );
+    assert!(rig.ctx.live.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_repo_that_cannot_be_cloned_is_rejected_as_a_worktree_failure() {
+    let rig = Rig::new(vec![]);
+    let mut a = rig.assign("A2-1", "fake", &json!({}));
+    let repo = rig.dir.path().join("no-such-repo");
+    a.worktree.as_mut().unwrap().repo = repo.display().to_string();
+    let bodies = rig.run(a).await;
+    let mirror = rig.dir.path().join(format!(
+        "mirrors/{}.git",
+        repo.display()
+            .to_string()
+            .trim_start_matches('/')
+            .replace(['/', '_'], "_")
+    ));
+    let detail = format!(
+        "git -c credential.helper= -c credential.helper={helper} clone --bare {repo} {mirror} in {root}: \
+         fatal: repository '{repo}' does not exist",
+        helper =
+            fc_daemon::git::helper_command(&rig.ctx.exe, &rig.ctx.cfg.cred_socket(), &key("A2-1")),
+        repo = repo.display(),
+        mirror = mirror.display(),
+        root = rig.dir.path().join("mirrors").display(),
+    );
+    assert_eq!(
+        bodies,
+        [Body::Reject(Reject {
+            job_id: "A2-1".into(),
+            attempt: 1,
+            reason: Reason::WorktreeFailed as i32,
+            detail,
+        })]
+    );
+}
+
+#[tokio::test]
+async fn a_kill_that_comes_before_the_spawn_ends_the_attempt_without_a_runtime() {
+    let rig = Rig::new(vec![]);
+    let script = json!({"spawn_log": rig.spawn_log(), "steps": [init("sess-1")]});
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(Control::Kill {
+        cause: Cause::Cancelled,
+        grace: Duration::ZERO,
+    })
+    .unwrap();
+    attempt::run(rig.ctx.clone(), rig.assign("A3-1", "fake", &script), rx).await;
+    assert_eq!(
+        rig.bodies(),
+        [accept("A3-1"), death("A3-1", Cause::Cancelled, None, "")]
+    );
+    assert_eq!(rig.spawns(), Vec::<String>::new());
+    assert_eq!(
+        rig.record("A3-1").unwrap().phase,
+        Phase::Ended {
+            placed: Some(rig.placed("A3-1"))
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_dir_that_cannot_be_made_is_an_unknown_death() {
+    let rig = Rig::new(vec![]);
+    std::fs::create_dir_all(rig.dir.path().join("state")).unwrap();
+    std::fs::write(rig.dir.path().join("state/runs"), "not a dir").unwrap();
+    let bodies = rig.run(rig.assign("A4-1", "fake", &json!({}))).await;
+    assert_eq!(
+        bodies,
+        [
+            accept("A4-1"),
+            death(
+                "A4-1",
+                Cause::Unknown,
+                None,
+                r#"["attempt dir: Not a directory (os error 20)"]"#
+            )
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_runtime_that_cannot_be_spawned_is_an_unknown_death() {
+    let rig = Rig::new(vec![]);
+    std::fs::create_dir_all(rig.dir.path().join("state/runs/A5-1.a1/stderr.log")).unwrap();
+    let bodies = rig.run(rig.assign("A5-1", "fake", &json!({}))).await;
+    assert_eq!(
+        bodies,
+        [
+            accept("A5-1"),
+            death(
+                "A5-1",
+                Cause::Unknown,
+                None,
+                r#"["spawn: Is a directory (os error 21)"]"#
+            )
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_exits_without_a_result_dies_with_its_exit() {
+    let rig = Rig::new(vec![]);
+    let script = json!({"steps": [init("sess-1"), {"exit": 3}]});
+    let bodies = rig.run(rig.assign("A6-1", "fake", &script)).await;
+    let (pid, started) = started_of(&rig, "A6-1", &bodies);
+    assert_eq!(
+        bodies,
+        [
+            accept("A6-1"),
+            started,
+            init_event("A6-1", 0, "sess-1"),
+            death("A6-1", Cause::Unknown, Some(exit_code(3)), ""),
+        ]
+    );
+    let Some(AttemptRecord {
+        phase: Phase::Ended { placed },
+        ..
+    }) = rig.record("A6-1")
+    else {
+        panic!("not ended: {:?}", rig.record("A6-1"));
+    };
+    assert_eq!(placed, Some(rig.placed("A6-1")));
+    assert!(!common::alive(pid));
+}
+
+#[tokio::test]
+async fn a_usage_limit_death_carries_the_reset_and_any_other_death_does_not() {
+    let rig = Rig::new(vec![]);
+    let limit = json!({"emit": {"type": "system", "subtype": "api_retry",
+        "usage_limit": {"rate_limit_type": "five_hour", "resets_at": 1_797_790_800u64}}});
+    let limit_event = |job: &str| {
+        event(
+            job,
+            1,
+            Kind::LimitError(LimitError {
+                window: "five_hour".into(),
+                reset_at: Some(epoch_ts(1_797_790_800)),
+            }),
+        )
+    };
+
+    let used_up = json!({"steps": [init("sess-1"), limit, {"exit": 1}]});
+    let bodies = rig.run(rig.assign("A7-1", "fake", &used_up)).await;
+    let (_, started) = started_of(&rig, "A7-1", &bodies);
+    assert_eq!(
+        bodies,
+        [
+            accept("A7-1"),
+            started,
+            init_event("A7-1", 0, "sess-1"),
+            limit_event("A7-1"),
+            Body::Death(Death {
+                job_id: "A7-1".into(),
+                attempt: 1,
+                cause: Cause::Usage as i32,
+                exit: Some(exit_code(1)),
+                limit_reset_at: Some(epoch_ts(1_797_790_800)),
+                ..Death::default()
+            }),
+        ]
+    );
+
+    let hung = json!({"steps": [init("sess-2"), limit, {"hang": true}]});
+    let (run, tx) = rig.start(rig.assign("A7-2", "fake", &hung));
+    rig.until(|b| {
+        b.iter()
+            .filter(|b| matches!(b, Body::RuntimeEvent(_)))
+            .count()
+            == 4
+    })
+    .await;
+    tx.send(Control::Kill {
+        cause: Cause::Cancelled,
+        grace: Duration::from_secs(10),
+    })
+    .unwrap();
+    run.await.unwrap();
+    assert_eq!(
+        rig.bodies().last().unwrap(),
+        &death("A7-2", Cause::Cancelled, Some(exit_signal(15)), "")
+    );
+}
+
+fn result_with(structured: &Value, turns: u32, tokens: [u64; 4], cost: f64) -> Value {
+    json!({"emit": {"type": "result", "subtype": "success", "num_turns": turns,
+        "structured_output": structured,
+        "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1],
+                  "cache_read_input_tokens": tokens[2], "cache_creation_input_tokens": tokens[3]},
+        "total_cost_usd": cost}})
+}
+
+#[tokio::test]
+async fn a_resumed_run_adds_both_runs_totals_to_its_result() {
+    let rig = Rig::new(vec![]);
+    let script = json!({"spawn_log": rig.spawn_log(),
+        "steps": [init("sess-1"), assistant("msg-1", "Bash", "tu-1"),
+                  result_with(&Value::Null, 1, [3, 50, 100, 20], 0.25)],
+        "resume_steps": [init("sess-1"), result_with(&json!({"outcome": "finish"}), 2, [5, 7, 11, 13], 0.5)]});
+    let bodies = rig.run(rig.assign("A8-1", "fake", &script)).await;
+    let (_, started) = started_of(&rig, "A8-1", &bodies);
+    let Some(Body::Result(mut r)) = bodies.last().cloned() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert!(r.branch.as_mut().unwrap().read_at.take().is_some());
+    assert_eq!(
+        bodies[..bodies.len() - 1],
+        [
+            accept("A8-1"),
+            started,
+            init_event("A8-1", 0, "sess-1"),
+            event(
+                "A8-1",
+                1,
+                Kind::Turn(Turn {
+                    turn_no: 1,
+                    input_tokens: 3,
+                    output_tokens: 7,
+                    cache_read_tokens: 100,
+                    cache_write_tokens: 20,
+                    context_tokens: 123,
+                })
+            ),
+            event(
+                "A8-1",
+                1,
+                Kind::ToolUse(fc_proto::hostlink::v1::ToolUse {
+                    tool: "Bash".into(),
+                    tool_use_id: "tu-1".into(),
+                })
+            ),
+            event(
+                "A8-1",
+                3,
+                Kind::ResultResume(ResultResume {
+                    errors: vec!["the run ended `success` without structured_output".into()],
+                    context_tokens: 123,
+                })
+            ),
+            init_event("A8-1", 3, "sess-1"),
+        ]
+    );
+    assert_eq!(
+        r,
+        RunResult {
+            job_id: "A8-1".into(),
+            attempt: 1,
+            payload_json: br#"{"outcome":"finish"}"#.to_vec(),
+            exit: Some(Exit {
+                code: Some(0),
+                signal: None,
+                runtime_subtype: "success".into(),
+            }),
+            totals: Some(Totals {
+                turns: 3,
+                input_tokens: 8,
+                output_tokens: 57,
+                cache_read_tokens: 111,
+                cache_write_tokens: 33,
+                cost_usd_estimate: 0.75,
+            }),
+            branch: Some(BranchAttestation {
+                repo: rig.remote.display().to_string(),
+                branch: "task/A8-1".into(),
+                remote_head_sha: String::new(),
+                read_at: None,
+            }),
+            result_resumed: true,
+            raw_tail_ref: String::new(),
+        }
+    );
+    assert_eq!(rig.spawns(), ["steps", "resume_steps"]);
+}
+
+/// §7.4: the resume's three-turn cap is its own, not the job's turn
+/// ceiling. A resume that runs into it still has no valid result, for the
+/// reasons the first run ended with.
+#[tokio::test]
+async fn a_resume_that_hits_its_turn_cap_dies_invalid_with_the_first_runs_errors() {
+    let rig = Rig::new(vec![]);
+    let out_of_turns = json!({"emit": {"type": "result", "subtype": "error_max_turns",
+        "num_turns": 3, "errors": ["Reached maximum number of turns (3)"]}});
+    let script = json!({"spawn_log": rig.spawn_log(),
+        "steps": [init("sess-1"), result(&Value::Null)],
+        "resume_steps": [init("sess-1"), out_of_turns]});
+
+    let bodies = rig.run(rig.assign("A12-1", "fake", &script)).await;
+
+    let Some(Body::Death(died)) = bodies.last() else {
+        panic!("no death: {bodies:#?}");
+    };
+    assert_eq!(
+        (died.cause(), died.schema_errors_json.as_str()),
+        (
+            Cause::InvalidResult,
+            r#"["the run ended `success` without structured_output"]"#
+        )
+    );
+    assert_eq!(rig.spawns(), ["steps", "resume_steps"]);
+}
+
+#[tokio::test]
+async fn a_run_past_the_resume_token_limit_dies_invalid_without_a_resume() {
+    let rig = Rig::new(vec![]);
+    let script = json!({"spawn_log": rig.spawn_log(),
+        "steps": [init("sess-1"), assistant("msg-1", "Bash", "tu-1"), result(&Value::Null)]});
+    let mut a = rig.assign("A9-1", "fake", &script);
+    a.limits = Some(Limits {
+        result_resume_max_tokens: 123,
+        ..Limits::default()
+    });
+    let bodies = rig.run(a).await;
+    assert_eq!(
+        bodies.last().unwrap(),
+        &death(
+            "A9-1",
+            Cause::InvalidResult,
+            Some(Exit {
+                code: Some(0),
+                signal: None,
+                runtime_subtype: "success".into(),
+            }),
+            r#"["the run ended `success` without structured_output"]"#
+        )
+    );
+    assert_eq!(rig.spawns(), ["steps"]);
+}
+
+#[tokio::test]
+async fn a_resume_that_cannot_be_spawned_dies_invalid_with_the_first_runs_exit() {
+    let no_resume = NoResume(fake(FAKE));
+    let rig = Rig::new(vec![("no-resume", Arc::new(no_resume))]);
+    let script = json!({"steps": [init("sess-1"), result(&Value::Null)]});
+    let bodies = rig.run(rig.assign("A11-1", "no-resume", &script)).await;
+    assert_eq!(
+        bodies.last().unwrap(),
+        &death(
+            "A11-1",
+            Cause::InvalidResult,
+            Some(Exit {
+                code: Some(0),
+                signal: None,
+                runtime_subtype: "success".into(),
+            }),
+            r#"["resume spawn: No such file or directory (os error 2)"]"#
+        )
+    );
+}
+
+fn fake(bin: &str) -> Fake {
+    Fake::new(&fc_daemon::config::RuntimeConfig {
+        enabled: true,
+        bin: Some(bin.into()),
+        slots: 1,
+    })
+    .unwrap()
+}
+
+/// Runs `script` as runtime `sh` until it has printed its init line, then
+/// kills it with `kills`, and returns the attempt's death.
+async fn kill_sh(job: &str, script: &str, kills: &[(Cause, Duration)]) -> (Body, Duration) {
+    let rig = Rig::new(vec![("sh", sh(script))]);
+    let (run, tx) = rig.start(rig.assign(job, "sh", &json!({})));
+    rig.until(has_init).await;
+    let at = Instant::now();
+    for &(cause, grace) in kills {
+        tx.send(Control::Kill { cause, grace }).unwrap();
+    }
+    run.await.unwrap();
+    let took = at.elapsed();
+    (rig.bodies().last().unwrap().clone(), took)
+}
+
+#[tokio::test]
+async fn a_runtime_that_ends_on_sigterm_within_the_grace_is_not_sigkilled() {
+    let script = format!(
+        "trap 'exit 0' TERM; echo {}; while :; do sleep 0.05; done",
+        init_line()
+    );
+    let (end, took) = kill_sh(
+        "K12",
+        &script,
+        &[(Cause::Cancelled, Duration::from_secs(20))],
+    )
+    .await;
+    assert_eq!(end, death("K12", Cause::Cancelled, Some(exit_code(0)), ""));
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+#[tokio::test]
+async fn a_runtime_that_ignores_sigterm_is_sigkilled_after_the_grace() {
+    let script = format!(
+        "trap '' TERM; echo {}; while :; do sleep 0.05; done",
+        init_line()
+    );
+    let (end, took) = kill_sh(
+        "K13",
+        &script,
+        &[(Cause::Cancelled, Duration::from_millis(300))],
+    )
+    .await;
+    assert_eq!(
+        end,
+        death("K13", Cause::Cancelled, Some(exit_signal(9)), "")
+    );
+    assert!(took >= Duration::from_millis(300), "took {took:?}");
+}
+
+#[tokio::test]
+async fn a_second_kill_changes_neither_the_cause_nor_the_grace() {
+    let script = format!(
+        "trap '' TERM; echo {}; while :; do sleep 0.05; done",
+        init_line()
+    );
+    let (end, took) = kill_sh(
+        "K14",
+        &script,
+        &[
+            (Cause::Cancelled, Duration::from_millis(500)),
+            (Cause::BudgetExceeded, Duration::ZERO),
+        ],
+    )
+    .await;
+    assert_eq!(
+        end,
+        death("K14", Cause::Cancelled, Some(exit_signal(9)), "")
+    );
+    assert!(took >= Duration::from_millis(500), "took {took:?}");
+}
+
+#[tokio::test]
+async fn a_runtime_that_closes_its_stdout_on_sigterm_is_still_sigkilled_after_the_grace() {
+    let script = format!(
+        "trap 'exec >&-' TERM; echo {}; while :; do sleep 0.05; done",
+        init_line()
+    );
+    let (end, took) = kill_sh(
+        "K15",
+        &script,
+        &[(Cause::Cancelled, Duration::from_millis(300))],
+    )
+    .await;
+    assert_eq!(
+        end,
+        death("K15", Cause::Cancelled, Some(exit_signal(9)), "")
+    );
+    assert!(took >= Duration::from_millis(300), "took {took:?}");
+}
+
+#[tokio::test]
+async fn a_directive_goes_to_stdin_until_the_result_closes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (got, go) = (dir.path().join("directive"), dir.path().join("go"));
+    let script = format!(
+        "read -r prompt; echo {init}; read -r d; printf '%s\\n' \"$d\" > {got}; echo {result}; \
+         echo {init}; while [ ! -e {go} ]; do sleep 0.05; done",
+        init = init_line(),
+        result = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
+        got = got.display(),
+        go = go.display(),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A15-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive("look at the tests".into()))
+        .unwrap();
+    rig.until(|b| {
+        b.iter()
+            .filter(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::Init(_)))))
+            .count()
+            == 2
+    })
+    .await;
+    // The result closed stdin: this one is not delivered.
+    tx.send(Control::Directive("too late".into())).unwrap();
+    std::fs::write(&go, "").unwrap();
+    run.await.unwrap();
+    let bodies = rig.bodies();
+    let (_, started) = started_of(&rig, "A15-1", &bodies);
+    assert_eq!(
+        bodies[..bodies.len() - 1],
+        [
+            accept("A15-1"),
+            started,
+            init_event("A15-1", 0, "sess-1"),
+            event(
+                "A15-1",
+                1,
+                Kind::DirectiveDelivered(DirectiveDelivered {
+                    channel: "stdin".into()
+                })
+            ),
+            init_event("A15-1", 2, "sess-1"),
+        ]
+    );
+    assert!(matches!(bodies.last(), Some(Body::Result(_))));
+    assert_eq!(
+        std::fs::read_to_string(&got).unwrap(),
+        attempt::user_line("look at the tests")
+    );
+}
+
+#[tokio::test]
+async fn a_runtime_carries_its_attempts_marker_and_only_the_allowed_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("env");
+    let script = format!(
+        "env > {}; echo {}",
+        seen.display(),
+        sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap())
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    rig.run(rig.assign("A16-1", "sh", &json!({}))).await;
+    let env = std::fs::read_to_string(&seen).unwrap();
+    let marker = format!("FC_ATTEMPT={}", attempt::marker(&rig.ctx, &key("A16-1")));
+    assert!(env.lines().any(|l| l == marker), "{env}");
+    // The test runner's own variables stay behind.
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    assert!(!env.contains("CARGO_PKG_NAME="), "{env}");
+}
+
+#[test]
+fn a_user_line_is_one_stream_json_user_message() {
+    assert_eq!(
+        attempt::user_line("say \"hi\""),
+        "{\"message\":{\"content\":\"say \\\"hi\\\"\",\"role\":\"user\"},\"parent_tool_use_id\":null,\"type\":\"user\"}\n"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_whose_remote_cannot_be_read_is_attested_with_no_head() {
+    let script = format!(
+        "git config remote.origin.url /nonexistent/remote.git; echo {init}; echo {result}; cat >/dev/null",
+        init = init_line(),
+        result = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let bodies = rig.run(rig.assign("A17-1", "sh", &json!({}))).await;
+    let Some(Body::Result(r)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    let b = r.branch.clone().unwrap();
+    assert_eq!(
+        (b.branch.as_str(), b.remote_head_sha.as_str()),
+        ("task/A17-1", "")
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_whose_record_cannot_be_written_still_reports() {
+    let rig = Rig::new(vec![]);
+    let attempts = rig.dir.path().join("state/attempts");
+    std::fs::set_permissions(&attempts, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let bodies = rig.run(rig.assign("A18-1", "claude-cli", &json!({}))).await;
+    std::fs::set_permissions(&attempts, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        bodies,
+        [Body::Reject(Reject {
+            job_id: "A18-1".into(),
+            attempt: 1,
+            reason: Reason::RuntimeUnavailable as i32,
+            detail: "runtime `claude-cli` is not available".into(),
+        })]
+    );
+    assert_eq!(rig.record("A18-1"), None);
+}
+
+// ---------- kill_orphan ----------
+
+/// `sh -c script` carrying the marker `marker`, in a process group of its
+/// own when `own_group`, once it has printed its first line: a script sets
+/// its traps before that.
+async fn orphan(script: &str, marker: &str, own_group: bool) -> tokio::process::Child {
+    let mut c = Command::new("sh");
+    c.args(["-c", script])
+        .env("FC_ATTEMPT", marker)
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if own_group {
+        c.process_group(0);
+    }
+    let mut child = c.spawn().unwrap();
+    let mut ready = String::new();
+    tokio::io::AsyncBufReadExt::read_line(
+        &mut tokio::io::BufReader::new(child.stdout.as_mut().unwrap()),
+        &mut ready,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ready, "ready\n");
+    child
+}
+
+/// The record of orphan `job`, written to the ledger.
+fn orphan_record(rig: &Rig, job: &str, phase: Phase) -> AttemptRecord {
+    let rec = AttemptRecord {
+        key: key(job),
+        task_id: job.into(),
+        repo: "r".into(),
+        phase,
+    };
+    rig.ctx.ledger.put(&rec).unwrap();
+    rec
+}
+
+fn started_phase(rig: &Rig, job: &str, pgid: i32) -> Phase {
+    Phase::Started {
+        placed: rig.placed(job),
+        pgid,
+        pid: pgid,
+        started_at_ms: 1,
+    }
+}
+
+fn orphan_death(job: &str, cause: Cause) -> Body {
+    Body::Death(Death {
+        job_id: job.into(),
+        attempt: 1,
+        cause: cause as i32,
+        ..Death::default()
+    })
+}
+
+fn pid_of(child: &tokio::process::Child) -> i32 {
+    i32::try_from(child.id().unwrap()).unwrap()
+}
+
+/// The marker `rig`'s daemon gives attempt 1 of `job`.
+fn marker_of(rig: &Rig, job: &str) -> String {
+    attempt::marker(&rig.ctx, &key(job))
+}
+
+#[tokio::test]
+async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
+    let rig = Rig::new(vec![]);
+    let job = "O1";
+    let mut child = orphan(
+        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+        &marker_of(&rig, job),
+        true,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
+    let at = Instant::now();
+    let (status, ()) = tokio::join!(
+        child.wait(),
+        attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20))
+    );
+    assert_eq!(status.unwrap().code(), Some(7));
+    assert!(
+        at.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        at.elapsed()
+    );
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
+    assert_eq!(
+        rig.record(job).unwrap().phase,
+        Phase::Ended {
+            placed: Some(rig.placed(job))
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
+    let rig = Rig::new(vec![]);
+    let job = "O2";
+    let mut child = orphan(
+        "trap '' TERM; echo ready; while :; do sleep 0.05; done",
+        &marker_of(&rig, job),
+        true,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
+    let at = Instant::now();
+    let (status, ()) = tokio::join!(
+        child.wait(),
+        attempt::kill_orphan(&rig.ctx, rec, Cause::Cancelled, Duration::from_millis(300))
+    );
+    assert_eq!(status.unwrap().signal(), Some(9));
+    assert!(at.elapsed() >= Duration::from_millis(300));
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::Cancelled)]);
+}
+
+#[tokio::test]
+async fn the_marker_sweep_kills_the_attempts_processes_and_not_another_attempts_or_daemons() {
+    let rig = Rig::new(vec![]);
+    let job = "O3";
+    let mut marked = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &marker_of(&rig, job),
+        true,
+    )
+    .await;
+    // Attempt 11 of the same job, and attempt 1 of the same job under a
+    // second daemon.
+    let mut other_attempt = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &attempt::marker(
+            &rig.ctx,
+            &AttemptKey {
+                job_id: job.into(),
+                attempt: 11,
+            },
+        ),
+        false,
+    )
+    .await;
+    let other_rig = Rig::new(vec![]);
+    let mut other_daemon = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &marker_of(&other_rig, job),
+        false,
+    )
+    .await;
+    let rec = orphan_record(
+        &rig,
+        job,
+        Phase::Accepted {
+            placed: rig.placed(job),
+        },
+    );
+    attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
+    let swept = tokio::time::timeout(Duration::from_secs(10), marked.wait())
+        .await
+        .expect("the marked process is gone");
+    assert_eq!(swept.unwrap().signal(), Some(9));
+    assert_eq!(
+        (
+            other_attempt.try_wait().unwrap(),
+            other_daemon.try_wait().unwrap()
+        ),
+        (None, None),
+        "the other attempt's and the other daemon's processes live"
+    );
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
+}
+
+/// The pgid in the ledger is from before a daemon restart, and maybe a
+/// reboot: the kernel may have given it to a process of the user's that has
+/// nothing to do with the attempt.
+#[tokio::test]
+async fn a_ledger_pgid_that_now_names_an_unrelated_group_is_not_signalled() {
+    let rig = Rig::new(vec![]);
+    let job = "O5";
+    let mut unrelated = orphan(
+        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+        "/some/other/work:X-1/a1",
+        true,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&unrelated)));
+
+    attempt::kill_orphan(
+        &rig.ctx,
+        rec,
+        Cause::CoreRestart,
+        Duration::from_millis(300),
+    )
+    .await;
+
+    assert_eq!(
+        unrelated.try_wait().unwrap(),
+        None,
+        "the unrelated process group was signalled"
+    );
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
+}
+
+/// A process of the attempt that left the attempt's group, as a shell's
+/// job control makes them, does not make another group the attempt's.
+#[tokio::test]
+async fn a_marked_process_outside_the_ledger_group_is_swept_and_the_group_is_left_alone() {
+    let rig = Rig::new(vec![]);
+    let job = "O6";
+    let mut unrelated = orphan(
+        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+        "",
+        true,
+    )
+    .await;
+    let mut escaped = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &marker_of(&rig, job),
+        true,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&unrelated)));
+
+    attempt::kill_orphan(
+        &rig.ctx,
+        rec,
+        Cause::CoreRestart,
+        Duration::from_millis(300),
+    )
+    .await;
+
+    assert_eq!(escaped.wait().await.unwrap().signal(), Some(9));
+    assert_eq!(unrelated.try_wait().unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
+    let rig = Rig::new(vec![]);
+    let job = "O4";
+    let mut gone = orphan("echo ready", &marker_of(&rig, job), true).await;
+    let pgid = pid_of(&gone);
+    gone.wait().await.unwrap();
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pgid));
+    let at = Instant::now();
+    attempt::kill_orphan(&rig.ctx, rec, Cause::HostLost, Duration::from_secs(20)).await;
+    assert!(at.elapsed() < Duration::from_secs(10));
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::HostLost)]);
+}
+
+#[test]
+fn an_attempts_marker_and_mcp_config_name_it() {
+    let rig = Rig::new(vec![]);
+    let k = key("J-1");
+    assert_eq!(
+        attempt::marker(&rig.ctx, &k),
+        format!("{}:J-1/a1", rig.dir.path().join("work").display())
+    );
+    assert_eq!(
+        attempt::mcp_config(&rig.ctx, &k),
+        json!({"mcpServers": {"factory": {
+            "type": "stdio",
+            "command": env!("CARGO_BIN_EXE_factory-daemon"),
+            "args": ["mcp", "--socket", rig.dir.path().join("state/mcp.sock"),
+                     "--job", "J-1", "--attempt", "1"],
+        }}})
+    );
+}
