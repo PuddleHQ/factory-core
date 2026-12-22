@@ -484,9 +484,12 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   `open` when the ruling applies, the row goes to the maintenance lane, because
   J32 refuses a row on a closed goal. Rows of a redesign take the original's
   priority, goal and milestone (confirmed, J10).
-- **`covers`, from its subject.** If the decision is about a task, the row takes that
-  task's `covers`. If it is a goal redesign, the row covers every item of the goal that
-  no planner result named in `already_met`. Every other carried row covers nothing. So a
+- **`covers`, from its subject.** If the decision is about a task, a row that links the
+  task's goal takes that task's `covers`. If it is a goal redesign, the row covers every
+  item that the goal had when the draft that is applied was ordered, except one that a
+  planner result named in `already_met`. An item that was added after that is not covered,
+  because the option never saw it, and it gets its own `decompose`. Every other carried
+  row covers nothing. So a
   goal's item stays covered when its row was redesigned, also when that row was dropped
   for a replaced ruling before the answer, and
   [flow 11 §6.2](flow-11-generators-goals.md#62-the-goal-rule-a-goal-is-never-idle) starts
@@ -722,7 +725,9 @@ settled, and no edge is both met and waiting.
    planner job starts for a2. The driver adds a criterion a3, and no planner job starts
    for it. The user answers D-2. The rows of the answer have the `covers` of the dropped
    row and name D-1 and D-2 in `needs`. No `decompose` starts for a2. One starts for a3,
-   and its rows do not name D-2, which is `answered`.
+   and its rows do not name D-2, which is `answered`. The same holds when D-2 is a goal
+   redesign and a3 is added after its draft was ordered: the rows of the answer do not
+   cover a3.
 9. **A duplicate of a decision elsewhere.** A row of a goal raises D-2 with a follow-up
    that needs it. D-2 closes as a duplicate of D-7, the user's, whose subject is in no
    goal. The driver drops the follow-up. The goal is not planned again until D-7 has a
@@ -1042,8 +1047,9 @@ its first event (J85). A second answer to an `answered` decision is refused.
 24. **A row made for a goal by a path that is not in the table of
     [flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)**
     has no code path (F11-J31).
-25. **A carried row of a decision about a task, or of a goal redesign, without `covers`**
-    has no code path (F2-J11).
+25. **A carried row without the `covers` of [§6](#6-carrying-a-ruling-out)** has no code
+    path (F2-J11): of a task that covers something, on a row of the same goal, or of a
+    goal redesign.
 
 ## 12. UI view
 

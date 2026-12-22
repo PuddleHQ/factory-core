@@ -591,7 +591,7 @@ judge them done.
 | **Planned** | | |
 | `decompose` ([§6.2](#62-the-goal-rule-a-goal-is-never-idle), item 1): a new goal, an item added by `join-goal` or `core goal edit`, an item whose rows went with a replaced ruling | planner rows | not while the goal waits. Each row gets `needs` on every decision about the goal that is not `answered`, and the fields of [§1.4](#14-goal) for the decisions behind its items |
 | `replan` (§6.2, item 2) | planner rows | the same |
-| a goal redesign (§6.2, item 3) | a decision. Its rows are carried rows | not raised while the goal waits. Its rows are planned for the whole goal, so they get the `needs` of a planned row too, and they cover the goal's items ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) |
+| a goal redesign (§6.2, item 3) | a decision. Its rows are carried rows | not raised while the goal waits. Its rows are planned for the whole goal, so they get the `needs` of a planned row too, and they cover the items that the goal had when the draft was ordered ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) |
 | the exit check ([§6.1](#61-states), [§7](#7-exit-check)) | the close, and fault rows, which link no goal | does not start while the goal waits. A goal that comes to wait while it is `closing` goes back to `open`, and no result is applied (§6.1) |
 | `survey` ([§3.1](#31-planner-tier-complex)) | proposed goals, as items. No row | the core refuses `tasks[]` in its result. Its items follow [§5.2](#52-items), so one that covers a decision waits |
 | **Not planned** | | |
@@ -636,7 +636,9 @@ repo meets its release bar. That is the release run's question (§8).
 dispatches an `exit-check` job at the integration branch's head. The daemon
 attests the commit it checked. The payload of
 [flow 5 §5.4](flow-05-jobs-and-runtimes.md#54-exit-check-payload-mwe-flow-11)
-gains two fields (**judgment**, F11-J17):
+gains two fields (**judgment**, F11-J17). The job is told the decisions about the goal, as
+`decompose` and `replan` are, so that it does not ask an answered question again
+(**judgment**, F11-J32):
 
 - `per_criterion[]`, with the shape of `per_spec_id[]`: `{criterion_id, met,
   evidence[]}`;
@@ -987,7 +989,7 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   decision hands that on. Nothing is planned for a goal that waits for a decision, also
   not for a new item. A planned row needs every decision about its goal that is not
   `answered`. The table of [§6.3](#63-every-way-a-row-of-a-goal-is-made) lists every
-  path. `decompose` and `replan` are told the decisions about the goal. A `survey` makes
+  path. `decompose`, `replan` and the exit check are told the decisions about the goal. A `survey` makes
   no row. The price: an unrelated new item waits, and overriding a default redoes every
   planned row of the goal that ran since.
 - **F11-J32**: a goal closes only while it waits for no decision. A `closing` goal that

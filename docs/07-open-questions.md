@@ -1241,11 +1241,11 @@ no fault rows and no research rows of an item, and it gates a whole goal.
 
 | finding | settled as | number |
 |---|---|---|
-| Blocker 1. Test 8 gave planner rows a `needs` on an answered decision, and nothing said what the rows of an answer cover. Without `covers` an item was built twice, and with it no `decompose` starts | a carried row takes the `covers` of its subject row, and the rows of a goal redesign cover the goal's items. Test 8 is corrected: the rows of the answer cover the item, no `decompose` starts for it, and a planner row never needs an `answered` decision | F2-J11 (revised) |
+| Blocker 1. Test 8 gave planner rows a `needs` on an answered decision, and nothing said what the rows of an answer cover. Without `covers` an item was built twice, and with it no `decompose` starts | a carried row takes the `covers` of its subject row, and the rows of a goal redesign cover the items that the goal had when the draft was ordered. An item added later is uncovered (third review). Test 8 is corrected: the rows of the answer cover the item, no `decompose` starts for it, and a planner row never needs an `answered` decision | F2-J11 (revised) |
 | Blocker 2. A hold whose trigger was redesigned into two rows followed `finished_by` by §4 and opened by F2-J21, with no line in the state table and no outcome. An `easy` recommendation then applied without the findings of the steer | a hold follows `finished_by` to the one row that it names. "Exactly one" is the limit only under a replaced ruling. The state table has the line, and `decision.released` gains the outcome `ruling-replaced`. Test 13 | F2-J21 (revised), F2-J9 (revised) |
 | Blocker 3. A goal that came to wait for a decision while `closing` could not close by the text, but had no guard on the close and no exit | the close has the guard, and a `closing` goal that comes to wait goes back to `open`. Its live check is cancelled and no result is applied, also a passing one. Test 14 | F11-J32 |
 | Blocker 4. "Waits for a decision in four ways" missed an ingest item in `deciding` and a release row, so a hold on a row of the next milestone could stand for ever with no alert | the fourth way is: the decision holds an earlier milestone. One list says what holds a milestone: a goal, an ingest item, a release row. Test 15 | F11-J33; F2-J9 (revised) |
-| Note 1. The label `confirmed (§1.7)` stood on a narrowed condition, the confirmed sort of F2-Q6 had changed, and the register named only J20 | the label and the glossary say what is confirmed and what is judgment. All three changes are listed below, with a fourth that blocker 3 adds | F2-J9, F2-J14 |
+| Note 1. The label `confirmed (§1.7)` stood on a narrowed condition, the confirmed sort of F2-Q6 had changed, and the register named only J20 | the label and the glossary say what is confirmed and what is judgment. All the changes are listed below | F2-J9, F2-J14 |
 | Note 2. A decision that holds only an ingest item sorted last | "Most blocking" puts first the decisions that hold the current milestone, by the same list | F2-J14 (revised), F11-J33 |
 | Note 3. The table of flow 11 §6.3 said that a copy is `blocked` as its original was | it is `blocked` only for a redesign decision about the original that is still open | F2-J21 |
 | Note 4. The row for a subject that ended excluded a decision that moved to the copy, against §7.1, §8.1 and test 10 | such a decision still counts. An unrated one closes when its rating makes it the driver's, and the copy is then `queued` | F2-J21, F2-J19 |
@@ -1258,14 +1258,14 @@ no fault rows and no research rows of an item, and it gates a whole goal.
 **Left to the user.** These are reversible defaults that the user has not seen, beside the
 three of the section above:
 
-1. **Four things that the user confirmed are changed by a judgment.** J20: a hold follows
+1. **Five things that the user confirmed are changed by a judgment.** J20: a hold follows
    its dropped trigger where it can, and opens only when it cannot (F2-J9). §1.7: a trigger
    that is `done` releases the hold with a new draft only when it did its work, and hands
    the hold on when it closed with `finished_by` or belongs to a replaced ruling (F2-J9).
    F2-Q6: "Most blocking" puts the decisions that hold the current milestone before the
    count of waiting rows (F2-J14). Round 7: a goal whose exit check passes does not close
-   while it waits for a decision (F11-J32, item 3 below). The first three were in the head
-   that was reviewed, and the fourth is new in this round.
+   while it waits for a decision (F11-J32, item 3 below). §1.9: a dep on a `done` row is
+   not met when the row belongs to a replaced ruling (F4-J19).
 2. **The price of F11-J31.** A planned row needs every decision about its goal that is not
    `answered`. So overriding one small default copies and redoes every planned row of the
    goal that ran since. The alternative ties a planned row only to the decisions behind
@@ -1280,6 +1280,6 @@ three of the section above:
    of two rows. The findings of the steer are not waited for. The alternative follows to
    the first row of the new option.
 5. **An exit check that asks a question on every run** sends its goal back to `open` each
-   time, and each question is a new decision. Nothing limits that but the decisions
-   themselves. No rule was added for it.
+   time, and each question is a new decision. The check is told the decisions about its
+   goal, so it does not repeat an answered question. No rule limits new ones.
 

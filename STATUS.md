@@ -1156,13 +1156,14 @@ above and in that file's history.
   reversible judgments.
 - **The twelve notes of issue 19** on those flows are settled in the docs, after the signoff,
   as reversible judgments (`docs/07-open-questions.md`, "The twelve notes of issue 19" and
-  "The review of pull request 23" and "The second review of pull request 23"). Four of
+  "The review of pull request 23" and "The second review of pull request 23"). Five of
   them change something that the user confirmed, and wait for the user's yes: a hold
   follows its dropped trigger where it can (F2-J9 on J20); a `done` trigger releases its
   hold with a new draft only when it did its work (F2-J9 on §1.7); "Most blocking" puts
   the decisions that hold the current milestone before the count of waiting rows (F2-J14 on
-  F2-Q6); and a goal whose exit check passes does not close while it waits for a decision
-  (F11-J32 on round 7). A random-walk model of flows 2 and 11 checked the rules about rulings, holds, goal
+  F2-Q6); a goal whose exit check passes does not close while it waits for a decision
+  (F11-J32 on round 7); and a dep on a `done` row of a replaced ruling is not met (F4-J19
+  on §1.9). A random-walk model of flows 2 and 11 checked the rules about rulings, holds, goal
   rows, the exit check and the release run.
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
