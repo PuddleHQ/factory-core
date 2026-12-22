@@ -33,10 +33,10 @@ persistent LLM orchestrator session; the orchestrator is replaced by the core
 
 (Confirmed 2026-12-22.) The user steers the **driver**, an agent session. The driver
 uses the **factory** as a user would: it submits goals and comments, and it answers
-the decisions that the factory raises. Inside the factory "the user" therefore
+the decisions that are `easy` or `moderate` to undo. Inside the factory "the user" therefore
 means the driver, except where a rule says user-only. The user does not see the
-factory's queue. The user signs off the flows and answers irreversible decisions,
-which the driver brings to them
+factory's queue. The user sets the direction: the user signs off the flows, and answers
+the `fundamental` and irreversible decisions, which the driver brings to them
 ([06-building-blocks.md — Driver](06-building-blocks.md#driver-bootstrap-operator)).
 
 ## Principles
@@ -118,8 +118,8 @@ is the only go (no `release_go` knob, confirmed 2026-12-20, J70).
 switch. How hard an option is to undo decides whether it defaults (confirmed
 2026-12-22; it narrows round 8's rule that every reversible decision defaults
 straight away). An `easy` one defaults at once, and a `moderate` one after a
-separate judging pass agrees. A `fundamental` one waits for the driver, and an
-irreversible one for the user. A default that much merged work builds on is
+separate judging pass agrees. A `fundamental` or irreversible one waits for the user.
+A default that much merged work builds on is
 flagged to the top of the driver's list, and nothing pauses (confirmed, round 8b;
 [§1.8](05-glossary.md#18-reversibility)).
 

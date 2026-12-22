@@ -79,7 +79,9 @@ mark ([§1.18](#118-milestone)).
 [8](flows/flow-08-recovery.md) and [11](flows/flow-11-generators-goals.md), and the drafts written from them. A default now depends
 on how hard the option is to undo, and no longer applies to every reversible
 decision ([§1.7](#17-decisionhold), [§1.8](#18-reversibility)). The driver answers
-open decisions. A need is met when its decision is in force
+open decisions, except `fundamental` and irreversible ones, which the user answers.
+Generated work goes by its priority, and the filler band is gone
+([§1.2](#12-launch_queue), [§1.17](#117-generator)). A need is met when its decision is in force
 ([§1.9](#19-deps)). STOP and usage are gates and no longer part of eligibility
 ([§1.2](#12-launch_queue)). The pacing line has a burst
 ([§1.14](#114-usage_state)). Generators have a config shape and no limit on open
@@ -112,13 +114,13 @@ The table below is a summary index; the subsections are the definitions.
 | 'Next to launch' | An ordered list the orchestrator read and worked | An eligibility predicate + ordering rule the scheduler computes every tick |
 | Resource classes | build / laptop / none, plus host lanes | Hosts registered with tags; tasks declare required tags; admission by a measured resource reservation ([§1.3](#13-host_tags)) |
 | Overlap groups / blast radius | Rows tagged by area, inferred from task text | Declared files and area on the row; same-file hard hold plus a per-area cap; the core reads it, never infers it ([§1.4](#14-footprint)) |
-| Priority | P1–P3 with stray P4s and loose tie-breaks | A P0 emergency tier; a total order: P0 pre-empts, then the outranking set inside the maintenance lane (failing signals, high/critical security findings, small work), then the milestone band with the rest of the maintenance lane alongside goal work, priority, started goals first, overlap fairness, age, id, with generated filler last; tie-breaks defined |
+| Priority | P1–P3 with stray P4s and loose tie-breaks | A P0 emergency tier; a total order: P0 pre-empts, then the outranking set inside the maintenance lane (failing signals, high/critical security findings, small work that is not generated), then the milestone band with the rest of the maintenance lane alongside goal work, priority, started goals first, overlap fairness, age, id; tie-breaks defined |
 | Standing orders 0–13 | Prose constraints quoted on the board | Dissolved: single-purpose knobs ([§1.6](#16-knobs)), default modes (hands-off, fill-to-cap), generators ([§1.17](#117-generator)) and milestones ([§1.18](#118-milestone)) |
 | Roadmap | `docs/plan/roadmap.md` — prose the loop could not pin down | A first-class milestone object ([§1.18](#118-milestone)) made of goals; the planner decomposes the active milestone's goals into tasks; progress computed from goal states, not stated |
 | Phases, features, spec `Status:` lines | MWE phases W1–W10 with free-text Status and an exit check; spec sections with hand-edited `built` / `designed`; spec ids cited only in prose | A first-class goal ([§1.19](#119-goal)): cites spec ids, links tasks, closes when its last task finishes and its exit check passes; spec status generated from goal closes |
 | Empty queue | The orchestrator idled or invented work | Generators produce real work when the queue runs dry ([§1.17](#117-generator)) |
 | Decision 'Held until T-N' | Text a human or agent read to know when it releases | A held state with a named trigger task; release is an event |
-| 'Easily reversible' | A judgment call about whether to default or wait | A reversibility classification on the decision; an easy one ⇒ the default applies at once; a moderate one ⇒ after a separate judging pass agrees; a fundamental one waits for the driver and an irreversible one for the user; a decay guard flags defaults that much work builds on |
+| 'Easily reversible' | A judgment call about whether to default or wait | A reversibility classification on the decision; an easy one ⇒ the default applies at once; a moderate one ⇒ after a separate judging pass agrees; a fundamental or irreversible one waits for the user; a decay guard flags defaults that much work builds on |
 | waits_on / depends_on | Implied by prose ('blocked on D-x') | An explicit dependency graph; a wait is computed, not stated — the row is *waiting*, never `blocked` |
 | Model tiers | 'Sonnet for this kind of task', by convention | A fixed job-kind → capability-tier mapping (runtime-neutral), with rotation rules, in code |
 | 75-turn nudge / checkpoint | A habit the worker followed | An engine-counted turn budget; planned death + fresh relaunch, enforced |
@@ -308,12 +310,11 @@ outranking set iff it links no goal and is one of:
   regressed exit check ([§1.19](#119-goal)), a failing health probe;
 - a **security finding with a failing signal or `high`/`critical` severity**
   (confirmed 2026-12-19, round 9: "severity decides"); a `low` or `medium`
-  finding from a generator stays in the filler band, and one from any other
-  source sorts by priority in the maintenance lane;
+  finding sorts by priority in the maintenance lane, whatever its source;
 - **small work** — a Dependabot patch or minor bump, or a row whose task class
   has a measured median run time under `small_task_min` ([§1.6](#16-knobs); 30 min,
   confirmed 2026-12-19, batch 7) and whose footprint names one area ([§1.4](#14-footprint)). A major-version bump is
-  not small.
+  not small, and neither is a generated row (confirmed 2026-12-22; F4-J20).
 
 Rows in the set are ordered among themselves by (4)–(8). Membership is computed
 by the core each time it sorts, from structured fields — the row's source, its task
@@ -321,8 +322,8 @@ class and footprint, and the semver level of the bump in Dependabot's PR
 metadata — and never read from task text (Q2). It is not stored on the row
 (**judgment**, F4-J5; J35 as confirmed stored an `outranks` reason at creation); a task class with fewer than 5 measured runs is not small, the same
 sample floor as [§1.3](#13-host_tags)'s reservations (confirmed 2026-12-19 (defaults review), J35).
-The set applies whatever the row's origin, and for security findings **severity
-decides** (confirmed 2026-12-19, round 9; J37, replaced): a security-review
+For failing signals and security findings the set applies whatever the row's origin, and
+for security findings **severity decides** (confirmed 2026-12-19, round 9; J37, replaced): a security-review
 generator's `high` or `critical` finding outranks goal work although it is
 generator output. Severity is a structured field the finding carries from the
 scanner or the reviewing job's typed result, never read from prose (**judgment**,
@@ -351,22 +352,15 @@ creation time (verified: `fill-to-cap.py:508`'s second key is board table
 order, which is append order). (8) Task id ascending (confirmed 2026-12-19 (defaults review), J24: a last key so the order is total).
 A follow-up row inherits its parent's goal and milestone (confirmed 2026-12-19 (defaults review), J10, [§1.17](#117-generator)); its own membership of the outranking set
 is computed like any other row's.
-**Generator filler band** (confirmed 2026-12-19 (defaults review), J19; it carries out
-the confirmed 2026-12-19 intent that generated work never pre-empts real work,
-[§1.5](#15-priority), [§1.17](#117-generator)). A row's `origin` — the source that created it — is a
-structured field. Rows of generator origin are placed after every other
-eligible row, in a separate filler band at the end, ordered among themselves by
-milestone band — a maintenance-lane row first (confirmed 2026-12-19 (defaults review), J33) — then (4)–(8). Three exceptions: a generator row in the outranking set sorts
-in (2) (J37, by severity for security findings), a generator row whose priority
-the user raises leaves the band and sorts by its new priority (confirmed
-2026-12-19, defaults review, J4: "unless the outranking set or the user raises
-it"), and **the planner's rows are not filler** — they are the goal work
-itself and sort in (3) (confirmed 2026-12-19 (defaults review), J40; until round 8b the
-planner's rows were in the band, which put almost all goal work behind every
-non-generator maintenance row and contradicted "the rest of the maintenance
-lane sorts by priority together with goal work"). The total order is therefore P0 → outranking set →
-milestone band → priority → started goals → overlap → age → id, then the filler
-band.
+**Generated work goes by its priority** (confirmed 2026-12-22: "the priority for
+generated tasks will decide the prio"). A row's `origin`, the source that created it, is a
+structured field. A generated row outranks goal work only as a failing signal or a
+`high` or `critical` security finding, never as small work. Otherwise it sorts in (3) by
+its priority, P3 unless its generator's config says otherwise ([§1.17](#117-generator)).
+**There is no filler band** (**judgment**, F4-J20). Until 2026-12-22 the rows of every
+generator but the planner sorted after all other rows (J19, J33, J40), so their origin
+decided and not their priority. The total order is therefore P0 → outranking set →
+milestone band → priority → started goals → overlap → age → id.
 The experiment's row-source ladder — alerts/red PRs/flakes → queued rows whose
 wait ended → planner specs → quality work → CI measurements (verified,
 `work/README.md:74-82`) — is gone (confirmed 2026-12-22, F4-Q7 A). A row is created
@@ -581,7 +575,7 @@ red-PR fixers and auto-fixers, which the factory reacts to before anything else
 confirmed 2026-12-20, decision A);
 P1 = finishing or answering it unblocks queued work or another P1 (most blocked
 tasks first, counting what follows); P2 = adds or changes core (MWE) work, nothing
-queued waits; P3 = nothing waits, including generator-produced filler. The board
+queued waits; P3 = nothing waits, the default for generated work. The board
 saw three stray P4s; the core refuses the value.
 
 **P0 membership** (J2): the tier is confirmed (user, 2026-12-13); its members are
@@ -605,9 +599,8 @@ nearest active band is confirmed 2026-12-19 (defaults review), J36) → priority
 9; J39 resolved; it was confirmed 2026-12-13, round 2, as no-milestone rows
 first after P0).
 The experiment's tie-break, product and alert work first, is not applied
-(**judgment**, F4-J5). Generator-origin rows sort last, in a filler band of their own, except
-outranking rows, rows whose priority the user raised and the planner's rows
-(confirmed 2026-12-19: defaults review for J19, J4 and J40; round 9 for J37).
+(**judgment**, F4-J5). Generated rows sort by their priority like any other row and are
+never small work (confirmed 2026-12-22; no filler band, F4-J20).
 Each step's label is in [§1.2](#12-launch_queue).
 Priority is a row field, never status-cell prose.
 
@@ -636,11 +629,9 @@ set, from the row's content ([§1.2](#12-launch_queue)).
 A generator-produced row links the goal it concerns (and so that goal's
 milestone) or no goal at all, as maintenance (confirmed 2026-12-19, round 7;
 this revises the round-2/round-4 rule that generated rows must target a
-milestone, [§1.19](#119-goal)). A follow-up row inherits its parent's goal and milestone (confirmed 2026-12-19 (defaults review), J10). What keeps [§1.17](#117-generator)'s "generated work never pre-empts
-real work" true is the filler band: a generated row sorts after every other row
-([§1.2](#12-launch_queue); J19, J33), except a row in the outranking set (J37, by severity for
-security findings), a row whose priority the user raised (J4), and the planner's
-goal work (J40).
+milestone, [§1.19](#119-goal)). A follow-up row inherits its parent's goal and milestone (confirmed 2026-12-19 (defaults review), J10). Its priority decides its place beside goal work ([§1.2](#12-launch_queue);
+confirmed 2026-12-22), except for a failing signal or a `high` or `critical` security
+finding, which outranks (J37).
 A **regression fix row** for a closed goal ([§1.19](#119-goal)) is P0 when develop is red
 (the existing P0 membership) and P1 otherwise (confirmed 2026-12-19, round 7b:
 "a P0/P1 fix task"; the split rule is **judgment**, reversible default, J42).
@@ -765,8 +756,8 @@ holds only what can be answered right now; held holds the rest — there is no
 "Waiting" tier inside Open.
 
 **Transitions:** `open → answered` (an answer, one at a time, with effort and
-reversibility per option; the driver answers, and only the user answers an
-irreversible one, confirmed 2026-12-22); `held → open` (computed: the trigger row reaches
+reversibility per option; the driver answers, and only the user answers a
+`fundamental` or irreversible one, confirmed 2026-12-22); `held → open` (computed: the trigger row reaches
 `done` — a release *event* on the same tick, the entry refreshed from the result);
 `held → open` (computed: the trigger row is `dropped` — the decision returns to
 `open` instead of waiting on a row that will never finish; confirmed 2026-12-19 (defaults review), J20); `open → defaulted` (the gate of [§1.8](#18-reversibility): an `easy` option at once, a
@@ -805,8 +796,8 @@ it.
 | recommended option | what happens |
 |---|---|
 | `easy` | the default applies at once |
-| `moderate` | a separate judging pass, never by the drafter. If it agrees, the default applies. If it disagrees, is unsure or fails, the decision stays `open` for the driver |
-| `fundamental` | stays `open` for the driver. The driver may also mark a decision `fundamental` that the factory graded lower |
+| `moderate` | a separate judging pass, never by the drafter. If it agrees, the default applies. If it disagrees, is unsure or fails, the decision stays `open` for the driver, or for the user if the judge rated it `fundamental` or irreversible |
+| `fundamental`; also when the judging pass rated the decision so, or the driver marked one so that the factory graded lower | stays `open` for the user, and the driver brings it to them. It sets the direction (confirmed 2026-12-22 for design decisions; for every `fundamental` one **judgment**, F2-J18) |
 | the decision is irreversible: an option of any draft has a class, the judging pass rated it so, or the driver marked it so (**judgment**, F2-J15) | stays `open` for the user, and the driver brings it to them |
 
 No kind of decision is an exception: redesigns, second redesigns and design
@@ -862,11 +853,12 @@ default anything `irreversible`, `fundamental` or `held`, and anything `moderate
 without the judge's `agree`. The built-on count is computed every
 tick from the dependency graph; the flag is a UI ordering, not a state.
 
-**Write owner:** the drafter job proposes. The driver answers open decisions,
-`fundamental` ones included, and overrides defaults, as events with `actor=driver`
+**Write owner:** the drafter job proposes. The driver answers open decisions that are not
+`fundamental` or irreversible, and overrides defaults, as events with `actor=driver`
 (confirmed 2026-12-22; this widens J75, which let it override defaults only).
-**Only the user's token answers an irreversible decision** (the rule confirmed
-2026-12-22; the token check **judgment**, F2-J4). The core owns the state and the
+**Only the user's token answers a `fundamental` or irreversible decision** (the rule
+confirmed 2026-12-22; the token check **judgment**, F2-J4; its reach over every
+`fundamental` one **judgment**, F2-J18). The core owns the state and the
 gate. Every verdict of a judging pass is stored with its reason, and the driver can
 flag it ([flow 2 §1.4](flows/flow-02-decisions.md#14-judgment-record)).
 
@@ -887,8 +879,8 @@ F4-J19). A decision is **in force** when it has a ruling, from an answer
 or a default, that is not suspended ([flow 2 §1.1](flows/flow-02-decisions.md#11-decision); **judgment**,
 F2-J1). A `defaulted` decision is in force, and so is one `answered` with an option. So is
 a `held` one whose default was steered. A default is suspended, and not in force until the
-answer, once the driver marks the decision `fundamental` or anyone finds it irreversible
-(F2-J8, F2-J15). When a decision closes with no option, the needs on it are removed
+user's answer, once the decision turns out `fundamental` or irreversible (F2-J8, F2-J15,
+F2-J18). When a decision closes with no option, the needs on it are removed
 (F2-J10). There is no "blocked on D-x" prose; a wait named in prose without an edge is a defect the core flags.
 
 The graph is checked every tick: a cycle is a refusal — no row in a cycle is
@@ -1272,8 +1264,8 @@ and adds generators through the UI. Each generator emits real tasks with the
 normal lifecycle ([§1.1](#11-taskstate)), footprint ([§1.4](#14-footprint)) and gates ([§1.3](#13-host_tags)); they are not a
 special class. **A generated task links the goal it concerns, or no goal**
 (confirmed 2026-12-19, round 7): with a goal it takes that goal's milestone;
-without one it is in the maintenance lane and sorts in the filler band
-([§1.2](#12-launch_queue); J19, J33).
+without one it is in the maintenance lane and sorts by its priority
+([§1.2](#12-launch_queue)).
 The planner's rows always link a goal, since they decompose one (J28). This
 **revises** the round-2/round-4 rule "every generated task targets a milestone —
 default: the active one" (confirmed 2026-12-19, rounds 2 and 4), which is
@@ -1305,18 +1297,14 @@ launch queue is empty after the normal eligible set is computed, and again
 whenever capacity frees up and the queue is still empty. A generator with no
 priority in its config defaults to P3 (**judgment**, keeps the earlier P3 default
 as the fallback). A dry-queue run waits at least DRY_MIN_INTERVAL (6 h) after the
-last one (confirmed 2026-12-22, F11-Q4). Generated tasks fill spare capacity — they never pre-empt real
-work: **their output sorts in the filler band unless the outranking set or the
-user raises it** (confirmed, defaults review, J4; filler band confirmed
-2026-12-19 (defaults review), J19). Exceptions: a generated row in the
-**outranking set** — a failing signal, small work, or a security finding with a
-failing signal or `high`/`critical` severity — sorts with that set ahead of goal
-work, while `low` and `medium` generated findings stay in the filler band
-(confirmed 2026-12-19, round 9: "severity decides"; J37 replaced); a generated
-row whose priority the user raises leaves the band (J4); and the **planner's
-rows** are goal work and sort in the milestone band, not the filler band
-(confirmed 2026-12-19 (defaults review), J40). The planner's rows take the priority of what they serve (P2 for
-MWE/core work; confirmed 2026-12-19 (defaults review), J14).
+last one (confirmed 2026-12-22, F11-Q4). **The priority
+of a generated row decides its place beside goal work** (confirmed 2026-12-22, "Priority
+decides"; [§1.2](#12-launch_queue)). At the default P3 it comes after P1 and P2 work. A
+failing signal, or a security finding with a failing signal or `high`/`critical`
+severity, outranks goal work (confirmed 2026-12-19, round 9: "severity decides"; J37
+replaced). Small generated work does not. The user can raise a row's priority (J4). The
+filler band is gone (**judgment**, F4-J20; it replaces J19 and J33). The planner's
+rows take the priority of what they serve (P2 for MWE/core work; confirmed 2026-12-19 (defaults review), J14).
 
 **Planner-proposed goals follow the ingest flow** (confirmed 2026-12-19, round
 8b), [§1.19](#119-goal). When a goal's exit check fails, the planner **re-plans the goal**
@@ -1373,17 +1361,17 @@ without a goal go in the maintenance lane and have no milestone. It holds
 operations work — CI, flakes, red develop, fixers, Dependabot, security
 findings, factory maintenance (confirmed 2026-12-19, round 7) — plus the
 follow-ups of such rows (J10) and generator output with no goal. **Inside the
-lane, broken work, `high`/`critical` security findings and small work outrank
-goal work; the rest sorts by priority alongside goal work** (confirmed
-2026-12-19, round 9; the outranking set, [§1.2](#12-launch_queue)). **Any non-maintenance work,
+lane, broken work, `high`/`critical` security findings and small work that is not
+generated outrank goal work; the rest sorts by priority alongside goal work** (confirmed
+2026-12-19, round 9; generated work 2026-12-22; the outranking set, [§1.2](#12-launch_queue)). **Any non-maintenance work,
 including the user's own requests, becomes a goal, or joins one, in the current
 or next milestone** (confirmed 2026-12-19, round 9; user: "Non-maintenance
 tasks that pop up and should be fixed before the next milestone should be a
 goal i think"). The source declares the lane as a structured field: the user
 picks a goal (or a new goal) or "maintenance" in the UI or the core CLI
 (**judgment**, J76). A generated row either links a goal (and so its milestone)
-or is maintenance with no goal, and then sorts in the generator filler band
-([§1.2](#12-launch_queue); J19, J33) (confirmed 2026-12-19, round 7; this **revises** the
+or is maintenance with no goal, and then sorts by its priority
+([§1.2](#12-launch_queue)) (confirmed 2026-12-19, round 7; this **revises** the
 round-2/round-4 rule that generated rows must name a milestone). A follow-up
 task inherits its parent's goal and milestone (confirmed 2026-12-19 (defaults review), J10, [§1.17](#117-generator)).
 
@@ -1422,8 +1410,8 @@ list is emptied before the core acts.
 **How the factory uses it:** work is ordered so the nearest milestone advances —
 after P0 emergency response and the outranking set, the milestone band follows
 the linear sequence ([§1.5](#15-priority)), and within a priority, started goals go first
-([§1.19](#119-goal)); generator-origin filler sorts after all of it, in the filler band
-([§1.2](#12-launch_queue); J19, J40). The planner job decomposes the active
+([§1.19](#119-goal)). Generated work sorts by its priority in the same order
+([§1.2](#12-launch_queue)). The planner job decomposes the active
 milestone's goals into tasks ([§1.19](#119-goal)). **Milestone progress is computed from
 goal states** — goals `closed` / `closing` / `open`, and within open goals what
 is done, open or waiting on a decision (confirmed 2026-12-19 (defaults review), J31) —
@@ -1634,9 +1622,8 @@ of the experiment's rows by keyword union). **Any other work, including the
 user's own requests, becomes a goal or joins one** in the current or next
 milestone (confirmed, round 9). Generator output (quality review, security
 review, e2e-test growth) links the goal it concerns, or none; a generated row
-with no goal is maintenance and sorts in the generator filler band unless it is
-in the outranking set — for a security finding, by severity — or the user raises
-it ([§1.2](#12-launch_queue); J19, J33, J37, J4).
+with no goal is maintenance and sorts by its priority, unless it is a failing signal or
+a severe security finding in the outranking set ([§1.2](#12-launch_queue); J37).
 
 **Spec status is generated** (confirmed 2026-12-19, round 7). When a goal
 closes, the core marks its `spec_ids` built. A spec id's status is a generated

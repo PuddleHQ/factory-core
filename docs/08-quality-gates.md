@@ -251,8 +251,8 @@ says which findings are fixed.
 dispatched when a pull request's head changes. Its typed result is the
 verdict, and the core posts the status from it. J116 proposed this.
 [Flow 6 §3.1](flows/flow-06-landing.md#31-the-review-job-mwe) now draws it for the MWE,
-once per head and after the other required checks (**judgment**, F6-J15; the user has
-not decided it yet). It is not built. Until then the session that coordinates the
+once per head and after the other required checks (the job confirmed 2026-12-22, its
+details **judgment**, F6-J15). It is not built. Until then the session that coordinates the
 work runs the review and posts the status. For the driver's own pull requests that
 stays so.
 
@@ -265,7 +265,7 @@ Pinning the required check to the factory's GitHub App (`integration_id` in the 
 would close that hole (J117). The MWE does not pin it, because the driver could then not
 post for its own pull requests, and could not repair a core that is down.
 [Flow 6 §3.2](flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe) has the
-remaining risk.
+remaining risk, which the user accepted for the MWE on 2026-12-22.
 
 ## The required checks
 

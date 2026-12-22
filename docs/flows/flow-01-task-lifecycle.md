@@ -34,7 +34,7 @@ walking skeleton passed; J101 added after the review). **Changed 2026-12-22** by
 the drafts of flows [2](flow-02-decisions.md), [4](flow-04-scheduling.md),
 [8](flow-08-recovery.md) and [11](flow-11-generators-goals.md), and not yet
 reviewed in these places: when a need is met, the row-source ladder, outranking
-computed at sort time, waiting filters and gates, the new row sources, what a
+computed at sort time, generated work by its priority, waiting filters and gates, the new row sources, what a
 follow-up inherits, a row of a replaced ruling, the PRs of a row that ends, and
 `unstick` in the MWE. **"The user" in this flow is the factory's user, which is
 the driver** (confirmed 2026-12-22, two loops). Consistent
@@ -68,7 +68,7 @@ and what every row must carry.
 | 1 | alerts, red PRs, flakes | red-develop fixer, red/conflict/queue-failed PR fixer, auto-fixer — each fixer a separate row linked by `fix_of` to the task and PR it fixes (confirmed 2026-12-20, decision A; details **judgment**, J79); a flake gets a root-cause row (a rerun only gathers evidence; a *shown* platform outage gets a plain rerun and the evidence, no row) | **P0** for red-develop, red-PR fixers and auto-fixers (verified as precedence, [§1.5](../05-glossary.md#15-priority); J2); the flake root-cause row takes the priority of the work it unblocks |
 | 2 | queued rows whose wait ended | no new row: an existing `queued` row becomes eligible when its deps reach `done`, its needed decisions are in force ([flow 2 §1.1](flow-02-decisions.md#11-decision)), its goal's milestone is reached, or its backoff ends; a `paused` row whose wait condition ended returns to `queued` ([§2](#2-the-state-machine)) | unchanged |
 | 3 | planner generator ([§1.17](../05-glossary.md#117-generator)) | the planner decomposes the active milestone's goals ([§1.19](../05-glossary.md#119-goal), [§1.18](../05-glossary.md#118-milestone)) into rows, and may add rows to an open goal (confirmed 2026-12-19 (defaults review), J28); when a goal's exit check fails it re-plans that goal and proposes the missing rows (confirmed 2026-12-19, round 7b); every planner row **links a goal** and takes its milestone (confirmed 2026-12-19, round 7); spec drift is a computed check, not a planner pass ([§1.19](../05-glossary.md#119-goal); J34) | P2 for MWE/core work, per what it unblocks (confirmed 2026-12-19 (defaults review), J14) |
-| 4 | quality work: other generators ([§1.17](../05-glossary.md#117-generator)) | quality review [MWE, daily], security review and e2e-test growth [v1]: config-driven rows. Quality-review findings are maintenance rows with an exact duplicate key, and near matches get a judging pass ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)); each generator runs on its own cadence and also when the eligible set runs dry (confirmed 2026-12-19, defaults review, J4) and **links the goal it concerns, or no goal** (maintenance lane, filler band) (confirmed 2026-12-19, round 7; revises "must target a milestone"); a security-review finding with a failing signal or `high`/`critical` severity is in the outranking set and sorts ahead of goal work despite its generator origin, while `low` and `medium` findings stay in the filler band (confirmed 2026-12-19, round 9: severity decides; J37 replaced) | the generator's default priority, **P3** unless its config sets another; a user raise lifts the row out of the filler band (confirmed 2026-12-19 (defaults review), J4/J14) |
+| 4 | quality work: other generators ([§1.17](../05-glossary.md#117-generator)) | quality review [MWE, daily], security review and e2e-test growth [v1]: config-driven rows. Quality-review findings are maintenance rows with an exact duplicate key, and near matches get a judging pass ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)); each generator runs on its own cadence and also when the eligible set runs dry (confirmed 2026-12-19, defaults review, J4) and **links the goal it concerns, or no goal** (maintenance lane) (confirmed 2026-12-19, round 7; revises "must target a milestone"); a security-review finding with a failing signal or `high`/`critical` severity is in the outranking set and sorts ahead of goal work despite its generator origin, while `low` and `medium` findings sort by priority beside goal work (confirmed 2026-12-19, round 9: severity decides; J37 replaced; no filler band since 2026-12-22, F4-J20) | the generator's default priority, **P3** unless its config sets another (confirmed 2026-12-19 (defaults review), J4/J14); this priority decides the row's place, and a generated row is never small work (confirmed 2026-12-22) |
 | 5 | CI measurements | a measurement row (queue and CI timings; the experiment's step 6, "the daily quality review, queue and CI measurements"); whether it becomes a generator is flow 11's business | **P3** (confirmed 2026-12-19 (defaults review), J14) |
 | event | decision answers and defaults ([§1.12](../05-glossary.md#112-carried_by)) | the rows the ruling's `carried_by` names — created in the same transaction ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)); a steer adds a research row, and a replaced ruling adds revert rows and copies of the rows that ran with it ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)) | the priority of what they unblock; **never a launch of their own** ([§1.5](../05-glossary.md#15-priority), traps `decision-rows`: the experiment's failure was a decision row written `running` and spawned in the same step) |
 | event | follow-ups in a job's typed result ([§1.17](../05-glossary.md#117-generator)) | one row per entry of the result's structured `follow_ups` field, created when the core applies the result, carrying the parent's id and context — a normal row source, not a generator and not a harvest of briefs (confirmed 2026-12-19, round 4) | the parent's priority and the parent's **goal and milestone** (confirmed 2026-12-19 (defaults review), J10). [MWE] It also inherits the parent's `needs` and `rulings[]`, and the rulings that the parent ran with (**judgment**, F2-J16, F2-J17), and goes to the maintenance lane when the goal is no longer `open` (**judgment**, F11-J28) |
@@ -96,7 +96,8 @@ failing signal or a structured `high`/`critical` severity; confirmed
 2026-12-19, round 9), or
 `small` (a Dependabot patch or minor bump, read from the PR's semver metadata —
 not a major bump — or a one-area row of a task class whose measured median run
-time is under `small_task_min`). Any other row has no `outranks` reason and sorts by
+time is under `small_task_min`). A generated row is never `small` (confirmed
+2026-12-22, "Priority decides"; F4-J20). Any other row has no `outranks` reason and sorts by
 priority alongside goal work.
 
 **What a row must carry at creation** — the core validates every field and refuses
@@ -142,7 +143,7 @@ the row otherwise:
   is in the outranking set, and otherwise by priority alongside goal work in the
   nearest active milestone's band (confirmed 2026-12-19, rounds 8b and 9; J36).
   A generator row links a goal or is maintenance with no goal and no milestone,
-  sorting in the filler band (confirmed 2026-12-19, round 7; J19, J33); a
+  sorting by its priority (confirmed 2026-12-19, round 7, and 2026-12-22; F4-J20); a
   follow-up row inherits its parent's (confirmed 2026-12-19 (defaults review),
   J10). At import, deterministic rules assign milestones and goals, and every
   remaining task — including one mapped to a milestone but to no goal — lands
@@ -509,8 +510,8 @@ glossary definition was **judgment** (reversible default) and is now confirmed
     without a goal** — refused (confirmed 2026-12-19 (defaults review), J32; widened from
     generator rows to every row by round 9, since non-maintenance work must link
     a goal). A generated row
-    links the goal it concerns (and takes its milestone) or no goal, as maintenance in
-    the filler band (confirmed 2026-12-19, round 7; [§1.2](../05-glossary.md#12-launch_queue), [§1.17](../05-glossary.md#117-generator),
+    links the goal it concerns (and takes its milestone) or no goal, as maintenance
+    (confirmed 2026-12-19, round 7; [§1.2](../05-glossary.md#12-launch_queue), [§1.17](../05-glossary.md#117-generator),
     [§1.19](../05-glossary.md#119-goal)). This replaces the 2026-12-19 rounds 2/4 refusal of a generator
     row with no milestone. A follow-up row is not refused: it inherits its
     parent's goal and milestone (confirmed 2026-12-19 (defaults review), J10).

@@ -1095,7 +1095,7 @@ decided you were sure about"). Rules adopted as a result:
     signoff on flows... the driver drives the application so I dont see it".
   - Two loops confirmed: the driver is the factory's user and approves what the
     factory holds for "the user", `fundamental` decisions included (widens
-    J75). Irreversible actions go from the driver to the user: "Ofcourse it is
+    J75). **Replaced the same day for `fundamental` decisions**, by the next entry. Irreversible actions go from the driver to the user: "Ofcourse it is
     expected that the driver brings those to me, thats why it exists".
   - `held` in the MWE: include it (F2-Q8 changes from B to A).
   - Milestone end: "The milestones for this work have as gate that the release
@@ -1103,6 +1103,39 @@ decided you were sure about"). Rules adopted as a result:
     milestones use `release(<release run passes>)`; goals inside them may still
     close with tracked faults.
   - J52-Q3: keep the full fixer ladder. No question of this round is open.
+
+- **2026-12-22 — Answers to the eight open questions** (confirmed, user, in the
+  user's exact words; the questions and the result are in
+  `docs/07-open-questions.md`, "The user's answers to the eight questions").
+
+  > "1. Things like fixes taking prio over goal work is intended, the priority for generated tasks will decide the prio
+  > 2. Fundamental decisions should come to the user if they concern design, the driver really focusses on making sure the factory keeps running and working towards its goal, while fundamental sets the direction. In an earlier answer I said the driver asks the user (and lets the decision stand until answered), if a UI is funtional then maybe the user could also drive the factory-factory UI to answer?
+  > 3. Yes
+  > 4. Yes
+  > 5. This machine is good
+  > 6. see Q2
+  > 7. seems good to me
+  > 8. I mean, it could... but its goal is to build it not destroy it so stopping it would go against the core objective"
+
+  Follow-up, asked whether a minor P3 generated finding under 30 min should wait
+  behind P1 goal work: "Priority decides".
+
+  Readings:
+  - Q1: a generated row never outranks goal work for being small, and sorts by its
+    priority. Failing signals and `high`/`critical` security findings still outrank,
+    and fixes that are not generated keep their rules. **Judgment** (F4-J20): the
+    filler band (J19, J33) is dropped, because it sorted a generated P1 behind P3
+    goal work.
+  - Q2 and Q6: `fundamental` decisions are answered by the user only. This replaces
+    "`fundamental` decisions included" in the entry above. Confirmed for design
+    decisions; that every `fundamental` decision sets the direction is **judgment**
+    (F2-J18). The decision stays open until answered, and the scheduler routes around
+    it. The driver presents it, and the user answers with the user's own token, by the
+    CLI, or on the MWE's decision page once that works. The driver still answers the
+    `easy` and `moderate` ones that wait for it, and may mark one `fundamental`.
+  - Q3, Q4, Q5 and Q7: the defaults are confirmed.
+  - Q8: the default stays, so the core refuses a STOP from the driver (G36).
+    **Judgment** (F4-J21), since "it could" allows the other reading.
 
 ## Open
 
@@ -1122,8 +1155,10 @@ above and in that file's history.
 - **Flows 2, 4, 8 and 11 wait for the user's review** (drafted 2026-12-22 from
   the user's answers). The MWE's code gate opens with that review. The built
   skeleton still uses the minimal flows 4 and 8 (J87, J88).
-- **Eight ranked questions for the user**, each with a default in force:
-  `docs/07-open-questions.md`, "Flows 2, 4, 8 and 11, 2026-12-22".
+- **The eight ranked questions are answered** (2026-12-22, "Decided"). Three readings
+  of the answers are judgments to confirm with the flow review: F2-J18 (every
+  `fundamental` decision is the user's), F4-J20 (no filler band) and F4-J21 (no STOP
+  by the driver).
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
@@ -1186,7 +1221,7 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
    run record. The code is on branch `skeleton`.
 2. **Skeleton setup** per the checklist (J92), recording each result under
    "Open". Items 3, 4, 5, 9 and 10 are not done in full.
-3. **The user reviews flows 2, 4, 8 and 11** and answers the eight ranked questions.
+3. **The user reviews flows 2, 4, 8 and 11.** The eight ranked questions are answered.
    The review opens the MWE's code gate.
 4. **Build the MWE** against those flows. `ARCHITECTURE.md`, "What the MWE flows
    change", lists what the code lacks.
@@ -1752,3 +1787,8 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
   `review` stays unpinned, and the core counts only its own verdict. One new question for
   the user, on that risk. The table is in `docs/07-open-questions.md`, "Flows 2, 4, 8 and
   11, 2026-12-22". Docs only. This round has had no independent review yet.
+- **2026-12-22 — the eight open questions answered and applied.** The user's words and
+  their readings are under "Decided". New judgments F2-J18, F4-J20 and F4-J21. Superseded:
+  J19 and J33 (the filler band). Confirmed: J116 and J117 for the MWE, Postgres on this
+  machine, and the jobs of the release run. Changed: flows 1, 2, 4, 6, 8 and 11, the flows
+  README, and `docs/01` to `docs/08`. Docs only, and not independently reviewed yet.

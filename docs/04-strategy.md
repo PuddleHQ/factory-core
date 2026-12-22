@@ -305,8 +305,8 @@ labelled). Each item is done once and its result recorded in `STATUS.md`:
 Per the confirmed design split "mix" (2026-12-19, round 10): flows **2, 4, 5,
 6, 8 (minimal) and 11** are drawn with the user. Flows **3, 7, 9 and 10** are
 drafted by the self-hosting factory (step 3) through research → decisions. Those
-decisions follow the normal default rules, and the driver may mark one
-`fundamental` (confirmed 2026-12-22). This replaces round 10's rule that no
+decisions follow the normal default rules. A `fundamental` one goes to the user, and the
+driver may mark one so (confirmed 2026-12-22). This replaces round 10's rule that no
 agent-drafted design is applied before the user reviews it. The user still does "a
 final signoff on flows". Evidence cited
 for the split: architecture and process recommendations were taken 6 % of the

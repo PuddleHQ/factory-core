@@ -167,9 +167,8 @@ head the fixer's current attempt attested (J79).
 `review` is a required check on factory-core
 ([08-quality-gates.md](../08-quality-gates.md#the-review-gate)), and no workflow
 produces it, because it is an agent's verdict. The MWE's loop must not depend on the
-driver, so the core runs the review itself (**judgment**, F6-J15). This takes J116
-into the MWE. The user has not decided that yet
-([open question 1](#open-questions)).
+driver, so the core runs the review itself (confirmed 2026-12-22). This takes J116
+into the MWE. The details below are **judgment** (F6-J15).
 
 - **Which PRs.** Every PR with a landing record, on a repo whose required checks
   include `review`.
@@ -205,8 +204,8 @@ into the MWE. The user has not decided that yet
 
 ### 3.2 Who can post the `review` status [MWE]
 
-The ruleset does not say who must post `review`, and the MWE leaves it so (**judgment**,
-F6-J16, which settles J117 for the MWE). Pinning the check to the factory's App would
+The ruleset does not say who must post `review`, and the MWE leaves it so. The user
+accepted the risk below on 2026-12-22 (confirmed; F6-J16, which settles J117 for the MWE). Pinning the check to the factory's App would
 refuse the status that the driver posts for its own PRs. No driver PR could then merge,
 and that includes the fix for a broken core
 ([flow 8 §8](flow-08-recovery.md#8-a-core-that-cannot-take-commands)).
@@ -227,8 +226,7 @@ and that includes the fix for a broken core
   since a workflow could answer each post with another. A PR that merged without a passing
   verdict of the core on the merged head raises the same alert.
 - **What would close it.** Pin `review` to the App, and give the driver a way to post as the
-  App that works while the core is down. The user can choose that
-  ([open question 2](#open-questions)).
+  App that works while the core is down. The MWE does not do that.
 
 ## 4. Lander pre-check
 
@@ -582,12 +580,12 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   (confirmed 2026-12-20, decision E).
 - **F6-J14** — the core closes the open PRs of a row that ended by `finished_by` or
   a drop, and drops the `fix_of` rows of any closed PR.
-- **F6-J15** — the `review` job in the MWE: once per head, after the other required
-  checks; its payload, the previous verdict in its prompt, its status on the head and on
+- **F6-J15** — the `review` job in the MWE (the job itself confirmed 2026-12-22): once
+  per head, after the other required checks; its payload, the previous verdict in its prompt, its status on the head and on
   the queue commit, and the `statuses:write` permission.
 - **F6-J16** — for a PR with a landing record, `green` and P8 need the core's own review
   verdict on that head. The check `review` stays unpinned in the MWE, with the risk of §3.2
-  and the alert `review-mismatch`.
+  (accepted by the user 2026-12-22) and the alert `review-mismatch`.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
@@ -607,16 +605,9 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 
 ## Open questions
 
-1. **Does the core run the `review` job in the MWE?** J116 was a proposal and has no
-   answer yet. Default: yes (§3.1). Without it, the driver's session must review
-   every PR of the factory, so no PR lands while that session is off, and the
-   handover's 10 PRs with no human action cannot be reached. The cost is one
-   `complex` job for each head that passes the other checks.
-2. **Is the risk of an unpinned `review` check acceptable for the MWE?** Default: yes
-   (§3.2). The core arms nothing without its own verdict, but GitHub would still merge a PR
-   that forges the status and queues itself. The alternative is to pin the check to the
-   factory's App and give the driver a key to post as the App. Then a forged status counts
-   for nothing, and the driver's session holds a credential of the App.
+None for the MWE. The user confirmed both defaults on 2026-12-22: the core runs the
+`review` job ([§3.1](#31-the-review-job-mwe)), and the risk of the unpinned check is
+accepted ([§3.2](#32-who-can-post-the-review-status-mwe)).
 
 None for the skeleton. The red-develop fixer, late red and conflict
 re-land are [v1] and follow flow 1's rules, marked in §9. The installation

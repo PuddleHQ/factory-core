@@ -9,7 +9,7 @@
   override).
 - **The driver** is the factory's user, and the user steers the driver (confirmed
   2026-12-22, [two loops](01-introduction.md#two-loops)). "The user" below means the
-  driver, except for irreversible decisions and user-only knobs.
+  driver, except for `fundamental` and irreversible decisions and user-only knobs.
 - **The user** writes only through the web UI or the core CLI, which emit events the
   core applies ([glossary header](05-glossary.md)). Steering takes few forms: a
   free-text input (tentatively "feedback") and answering decisions; no terminal
@@ -36,7 +36,7 @@
 | GitHub | PRs, checks, merge queue; the source of truth for merges (G9); a GitHub App owned by the user, whose short-lived per-job installation tokens are the only GitHub credential a host ever holds, while the core opens PRs and the minimal lander merges through the merge queue with auto-merge (confirmed 2026-12-19, walking-skeleton design points); the release-environment approval is the only owner-gated release step and the puddle release gate (round 12); a GitHub Actions workflow on factory-core builds releases; feedback issues on factory-core carry the puddle factory's input to the factory-factory (G28) | [§1.1](05-glossary.md#11-taskstate) (`prs`), [user contract](01-introduction.md#user-contract), [known gap G9](07-open-questions.md#known-gaps) |
 | Agent runtimes | run jobs: `claude -p` first, local Qwen through OpenCode on the Windows desktop; one usage pool per runtime | [D-rt](decisions/D-rt-agent-runtime.md), [§1.14](05-glossary.md#114-usage_state) |
 | Hosts | build boxes, a Windows host, remote workspaces — each runs a host agent daemon that enrols with a token and holds one outbound gRPC stream to the core | [§1.3](05-glossary.md#13-host_tags), [06-building-blocks.md — Host agent daemon](06-building-blocks.md#host-agent-daemon) |
-| Postgres server | the user's NAS or existing server, and for now this machine (**judgment**, F8-J13); holds each core instance's database; its existing backups are the durability (confirmed, gap closing batches 5–6) | [D-f1](decisions/D-f1-state-store.md), [02-constraints.md — Resilience](02-constraints.md#resilience) |
+| Postgres server | the user's NAS or existing server, and for now this machine (confirmed 2026-12-22); holds each core instance's database; its existing backups are the durability (confirmed, gap closing batches 5–6) | [D-f1](decisions/D-f1-state-store.md), [02-constraints.md — Resilience](02-constraints.md#resilience) |
 | Usage feed and limit errors | 5 h / 7 d usage samples; a limit error outranks the feed | [§1.14](05-glossary.md#114-usage_state) |
 | puddle-workspace | the experiment; its open tasks, decisions and spec status are imported once before the single cutover (build step 4), and its history stays a read-only archive (confirmed, gap closing batch 5, G32; shadow mode dropped) | [04-strategy.md — Build order](04-strategy.md#build-order) |
 | Product spec | `docs/arch/spec/*.md` (in puddle-workspace), 768 requirement ids such as `PX-12`; goals cite them, and their status is generated from goal closes | [§1.19](05-glossary.md#119-goal), [06-building-blocks.md — Spec status](06-building-blocks.md#spec-status) |

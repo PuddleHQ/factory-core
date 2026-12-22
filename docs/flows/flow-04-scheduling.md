@@ -107,8 +107,8 @@ The first line that fits applies, and again if it fits the new task too:
 **`needs` during a second look.** A steer on a defaulted decision moves it to `held`
 while the default stays in force (confirmed, F2-Q3 A). Such a decision still counts as
 settled here, or the steer would stop work that the answer says keeps moving. If the
-driver marks it `fundamental`, or anyone finds it irreversible, the default is suspended
-and the row waits again. This flow reads flow 2's rule and adds none (**judgment**,
+decision turns out `fundamental` or irreversible, the default is suspended and the row
+waits again, for the user's answer. This flow reads flow 2's rule and adds none (**judgment**,
 F4-J4).
 
 **Milestone.** The milestones for this work end with a gate on the release run,
@@ -137,22 +137,37 @@ to right:
 | band | who | label |
 |---|---|---|
 | 0 | priority P0 | confirmed (round 8b) |
-| 1 | the outranking set: no goal, and a failing signal, a `high` or `critical` security finding, or small work | confirmed (rounds 8b and 9, J77) |
-| 2 | goal work, and the rest of the maintenance lane | confirmed (J36, J40) |
-| 3 | filler: rows whose origin is a generator other than the planner, unless they are in band 0 or 1 or were raised | confirmed (J4, J19) |
+| 1 | the outranking set: no goal, and a failing signal, a `high` or `critical` security finding, or small work that is not generated | confirmed (rounds 8b and 9, J77; "not generated" 2026-12-22) |
+| 2 | goal work, and the rest of the maintenance lane, generated rows included | confirmed (J36); generated rows **judgment** (F4-J20) |
+
+**Priority decides for generated work** (confirmed 2026-12-22). The user: "Things like
+fixes taking prio over goal work is intended, the priority for generated tasks will
+decide the prio". Asked whether a minor P3 finding under 30 min should wait behind P1
+goal work: "Priority decides". Two rules follow:
+
+- A generated row is never in band 1 for being small (confirmed). A failing signal and a `high` or
+  `critical` security finding still outrank, whoever found them. Fixes that are not
+  generated keep their rules.
+- There is no filler band (**judgment**, F4-J20). It sorted every generated row last, so a P1 finding would have
+  waited behind P3 goal work, and the origin would have decided instead of the priority.
+  This replaces J19 and J33. A generator emits P3 unless its config says otherwise, so by
+  default its rows still come after P1 and P2 work.
+
+*Generated* means that the row has the source `generator`, or was split off from a
+generated row (**judgment**, F4-J20). Without the second part, a follow-up of a small
+finding would outrank goal work.
 
 - **Milestone position** is the goal's place in the sequence. In band 2 a
-  maintenance row takes the active milestone's position (confirmed, J36). In
-  band 3 a maintenance row sorts first (confirmed, J33). Bands 0 and 1 ignore
-  this key.
+  maintenance row takes the active milestone's position (confirmed, J36). Bands 0
+  and 1 ignore this key.
 - **Goal not started** is true when no task of the row's goal was ever launched,
   so work on a goal that is under way sorts first. It is false for a row with no
   goal (confirmed, J38).
 - **Which sources are what** (settled with
-  [flow 11 §11](flow-11-generators-goals.md#11-event-catalogue)). Only the source
-  `generator` is filler. The sources `planner`, `ingest`, `fault`, `surgery`,
-  `decision`, `revert` and `steer` are not. A `release-red` row is a failing
-  signal, so it is in band 1.
+  [flow 11 §11](flow-11-generators-goals.md#11-event-catalogue)). Of the
+  sources, only `generator` makes a row generated. The sources `planner`, `ingest`, `fault`,
+  `surgery`, `decision`, `revert` and `steer` do not. A `release-red` row is a
+  failing signal, so it is in band 1.
 - **`created_seq`** is the sequence number of the event that created the row or
   job, so a relaunched row keeps its age (**judgment**, F4-J5).
 - **Overlap and the area cap** are key 6 of §1.2. They are gates (§4), not sort
@@ -164,20 +179,20 @@ to right:
 **Outranking.** The core computes membership when it sorts, from the row's
 source, area, severity and class. It stores no separate mark, so a changed class
 median takes effect at once (**judgment**, F4-J5). *Small* means a one-area row
-whose class has at least 5 runs with a median under `small_task_min`, 30 min
-(confirmed). A run counts when its result was applied, and the class keeps its
+that is not generated and whose class has at least 5 runs with a median under
+`small_task_min`, 30 min (confirmed). A run counts when its result was applied, and the class keeps its
 last 20. A run that died early says nothing about size (**judgment**, F4-J5).
 
 **Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode takes
 its task's sort position. A `review` job takes that of the row whose attempt pushed
-the head, with that row's P0 exemptions. A quality review job sorts in band 3. Every
-other one sorts in band 2 at the active milestone's position, with the priority that
-its own flow sets: a decision drafter is P1 or P2 (F2-J3). Without one it is P1,
-because goal work or a decision waits on its result.
+the head, with that row's P0 exemptions. Every other one sorts in band 2 at the active
+milestone's position, with the priority that its own flow sets: a decision drafter is P1
+or P2 (F2-J3), and a quality review job has its generator's priority, P3 by default.
+Without one it is P1, because goal work or a decision waits on its result.
 
 **Raising a row.** `core task set-priority <task> <P0–P3>` records
-`task.priority_changed`. A filler row whose priority is now higher than at its
-creation leaves band 3 (confirmed, J4; the command **judgment**, F4-J6).
+`task.priority_changed`, and the row sorts by its new priority in the next pass
+(the command **judgment**, F4-J6).
 
 **The experiment's row-source ladder is gone** (confirmed, F4-Q7 A). Rows are
 created when their events arrive, and this order alone decides launches.
@@ -206,7 +221,11 @@ a task P0.
 takes every host with that tag out of placement, even for a row that does not
 require the tag, because its purpose is to free that host. A STOP blocks new
 attempts only. Running attempts, merges and closes continue, and new rows are
-still accepted (confirmed). The driver's `unstick` stays outside the queue, and
+still accepted (confirmed). Only the user sets or clears one, and the core refuses it from
+the driver's token (confirmed, G36). Asked whether the driver may, the user said on
+2026-12-22: "I mean, it could... but its goal is to build it not destroy it so stopping it
+would go against the core objective". This flow reads that as "keep the refusal"
+(**judgment**, F4-J21). A driver that wants a STOP asks the user. The driver's `unstick` stays outside the queue, and
 a hard STOP still holds it (**judgment**, J98).
 
 **Usage with several runtimes.** Gates 2 to 4 are read per (runtime, model)
@@ -413,6 +432,10 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
    (verified, LL §1.2 and §1.4).
 10. **Reading task text to order or hold a row** — no code path (confirmed, Q2).
 11. **A row that waits on a dropped task with no alert** — no code path (F4-J19).
+12. **A generated row that outranks goal work because it is small** — no code path
+    (confirmed 2026-12-22; F4-J20).
+13. **A STOP set or cleared with the driver's token** — refused (confirmed, G36;
+    F4-J21).
 
 ## 10. UI view
 
@@ -460,20 +483,18 @@ are new commands. The skeleton has the events but no command for them.
   the task; edges follow `finished_by`, duplicates and the successor under a new ruling,
   also when the old task is `done`; any other
   dropped dep raises `dep-dropped`, and `core task remove-dep` clears it.
+- **F4-J20**: generated rows sort by priority in band 2, with no filler band, and are
+  never small work. A follow-up of a generated row counts as generated.
+- **F4-J21**: the driver sets no STOP. The user's answer allows the other reading.
 
 All are reversible defaults.
 
 ## Open questions
 
-1. **Does small generated work outrank goal work?** The confirmed rule says yes
-   (§1.2: the set applies whatever the row's origin). The daily quality review is
-   now in the MWE (F11-Q1 B), and its run of 2026-11-12 made 27 rows (verified,
-   M §4). If their class measures under 30 min, they all go ahead of goal work.
-   **Default:** follow the confirmed rule. The driver can lower `small_task_min`
-   to 10 min. The alternative is to keep generated rows out of *small*.
-2. **May the driver set a STOP?** `stop` and `usage` are user-only (confirmed,
-   G36), but the driver is now the factory's user (confirmed 2026-12-22).
-   **Default:** G36 stands, and the driver asks the user.
-3. **Are the burst values right?** 40 % and 20 % are chosen, not measured.
+1. **Are the burst values right?** 40 % and 20 % are chosen, not measured.
    **Default:** keep them and compare `pace` holds with unused window at each
    reset during the first weeks of the MWE.
+
+The user answered the other two on 2026-12-22: generated work goes by its priority
+([§3](#3-the-total-order), F4-J20), and the driver sets no STOP
+([§4](#4-the-gates), F4-J21).

@@ -3,8 +3,8 @@
 *Draft, 2026-12-22, for the cut-down MWE
 ([04-strategy.md, Steps](../04-strategy.md#steps), step 2). Sources:
 `STATUS.md`, the entry "Answers to the flow 2, 4, 8 and 11 questions"
-(2026-12-22), and the [question list](questions-flows-02-04-08-11.md) it
-answers; glossary [§1.7](../05-glossary.md#17-decisionhold),
+(2026-12-22), the entry "Answers to the eight open questions" of the same day, and
+the [question list](questions-flows-02-04-08-11.md); glossary [§1.7](../05-glossary.md#17-decisionhold),
 [§1.8](../05-glossary.md#18-reversibility),
 [§1.12](../05-glossary.md#112-carried_by); [flow 1](flow-01-task-lifecycle.md)
 and [flow 5](flow-05-jobs-and-runtimes.md). Where a 2026-12-22 answer differs
@@ -16,9 +16,10 @@ from an older doc, this flow follows the answer. Not yet reviewed by the user.*
 decisions, so everything here is **[MWE]** unless it is marked **[v1]**.
 
 **Who "you" is** (confirmed 2026-12-22, two loops). The driver is the factory's
-user. It works the decision list, `fundamental` decisions included. The user
-steers the driver and does not see this list. Only irreversible decisions go
-from the driver to the user.
+user. It keeps the factory running towards its goal, and it works the decision list.
+The user sets the direction. So the driver brings two kinds of decision to the user,
+`fundamental` and irreversible ones, and only the user answers them (F2-J18). The user
+does not see the rest of the list.
 
 "Decision" here means a question with options. The event log's *decision events*
 (flow 5 §9) are a different thing: the type column of
@@ -30,12 +31,11 @@ A job that meets a question it cannot answer puts the question in its typed resu
 The core raises a decision, and a `decision-drafter` job writes the options, a
 recommendation, the reversibility grades and an undo plan. The core posts that
 entry. If the recommended option is `easy` to undo, it applies at once. If it is
-`moderate`, a separate judging pass must agree first. If it is `fundamental`, the
-decision stays open for the driver. An irreversible decision always waits for the
-user, whoever found that it is irreversible. A default or an answer creates queued
+`moderate`, a separate judging pass must agree first. A `fundamental` or irreversible
+decision stays open until the user answers it, whoever found that it is one. A default or an answer creates queued
 rows in the same transaction, and rows that waited on the decision become eligible.
-Everything else keeps running meanwhile. The driver can answer, redirect, override
-or flag at any time, through recorded commands.
+Everything else keeps running meanwhile. The driver answers the other decisions, and
+can redirect, override or flag at any time, through recorded commands.
 
 ## 1. Objects
 
@@ -50,7 +50,7 @@ or flag at any time, through recorded commands.
 | `question`, `context` | the raiser's text. Display and prompt input only; no rule reads it (Q2) | confirmed (F2-Q1 B) |
 | `drafts[]` | the entries the drafter wrote, numbered by `draft_no`. The newest is current | judgment (F2-J3) |
 | `held_until` | the one trigger task, only in `held` | confirmed (J17, F2-Q7 A) |
-| `marked_fundamental` | set by the driver, never cleared | confirmed 2026-12-22; field judgment (F2-J8) |
+| `fundamental` | `{by: drafter, judge or driver, reason, draft_no?, judgment_id?}`, set by the first of the three ways in [§1.2](#12-entry), never cleared | the driver's mark confirmed 2026-12-22; the field judgment (F2-J18) |
 | `irreversible` | `{by: drafter, judge or driver, reason, draft_no?, judgment_id?}`, set by the first of the three ways in [§1.2](#12-entry), never cleared | judgment (F2-J15) |
 | `ruling` | the option that applies: `{ruling_no, option_id, draft_no, source: default or answer, carried_by, suspended}`. `ruling_no` goes up when another option replaces it ([§7](#7-replacing-a-ruling)) | judgment (F2-J1, F2-J16) |
 
@@ -93,13 +93,27 @@ The core stores the first of these in the decision's `irreversible` field and
 never clears it. Every rule reads that field and not the entry. So a new draft
 that leaves the class out does not hand the decision back to the driver.
 
-**Setting the field suspends a default that is in force**, whichever of the three
-ways set it (**judgment**, F2-J15). A steered default is the usual case: it stays in
+**Fundamental** (**judgment**, F2-J18). A `fundamental` decision sets the direction, so
+only the user answers it. A decision becomes fundamental in one of three ways:
+
+- the **recommended** option of a posted draft is graded `fundamental`;
+- the judging pass returns `rated: fundamental`, whatever its verdict
+  ([§5](#the-judging-pass));
+- the driver marks it ([§8](#8-what-the-driver-can-do)).
+
+The `fundamental` field works as the `irreversible` one does. A later draft with a
+lower grade does not hand the decision back. A `fundamental` option that is not
+recommended leaves the decision as it is, but the driver cannot choose that option
+([§8](#8-what-the-driver-can-do)).
+
+**Setting either field suspends a default that is in force**, whichever way set it
+(**judgment**, F2-J15 and F2-J18). A steered default is the usual case: it stays in
 force while a new draft is written, and that draft or its judge can find the decision
-irreversible. The rule applies also when the class is on another option than the one
-in force. Rows that have not started wait for the user's answer. Rows that are running
-finish, and the alert `irreversible-in-force` names them, so that the driver can stop
-one ([§8](#8-what-the-driver-can-do)).
+fundamental or irreversible. The rule applies also when the class or the grade is on
+another option than the one in force. Rows that have not started wait for the user's
+answer. Rows that are running finish. For an irreversible decision the alert
+`irreversible-in-force` names them, so that the driver can stop one
+([§8](#8-what-the-driver-can-do)).
 
 Upstream filings are not decisions; they have their own tab [v1].
 
@@ -186,12 +200,12 @@ stateDiagram-v2
 | `raised` → `open` | the drafter's entry is accepted | `decision.posted`. The default gate ([§5](#5-the-default-gate)) runs in the same pass | confirmed (§1.7) |
 | `raised` → `held` | the same, and the question named a `held_until` task that is not finished | posted and held in one transaction | confirmed (README, flow 2 row) |
 | `open` → `defaulted` | the default gate passes | the recommended option becomes the ruling; [§6](#6-carrying-a-ruling-out) | confirmed 2026-12-22 |
-| `open`, `held` → `answered` | the driver or the user answers | [§8](#8-what-the-driver-can-do) | confirmed 2026-12-22; from `held` judgment (F2-J9) |
+| `open`, `held` → `answered` | the driver or the user answers; only the user if the decision is fundamental or irreversible | [§8](#8-what-the-driver-can-do) | confirmed 2026-12-22; from `held` judgment (F2-J9) |
 | `open` → `held` | the driver defers it, naming the trigger task | the trigger is not finished and does not wait on this decision | confirmed (J17); the cycle rule judgment (F2-J9) |
 | `open` → `held` | a steer, "could we do X instead?" | the core creates the research row and the hold in one transaction | confirmed (§1.7) |
 | `defaulted` → `held` | a steer | the same. The default stays in force | confirmed (F2-Q3 A) |
-| `defaulted` → `open` | the driver marks it fundamental or irreversible | the ruling is suspended ([§8](#8-what-the-driver-can-do)) | judgment (F2-J8, F2-J15) |
-| `open` or `held`, unchanged | a steered default is still in force, and a new draft, the judge or a mark makes the decision irreversible, or the driver marks it fundamental | the ruling is suspended ([§1.2](#12-entry)). The state stays | judgment (F2-J8, F2-J15) |
+| `defaulted` → `open` | the driver marks it fundamental or irreversible | the ruling is suspended ([§8](#8-what-the-driver-can-do)), and the decision waits for the user | judgment (F2-J8, F2-J15) |
+| `open` or `held`, unchanged | a steered default is still in force, and a new draft, the judge or a mark makes the decision fundamental or irreversible | the ruling is suspended ([§1.2](#12-entry)). The state stays | judgment (F2-J8, F2-J15, F2-J18) |
 | `defaulted` → `answered` | the driver keeps the default or picks another option | keep: nothing changes but the state. Another option: [§7](#7-replacing-a-ruling) | confirmed (§1.8, J75); the state change judgment (F2-J8) |
 | `held` → `open` | the trigger is `done` | a new draft is made from the trigger's brief ([§4](#4-drafting)) | confirmed (§1.7) |
 | `held` → `open` | the trigger is `dropped` | no new draft. The gate runs on the current entry | confirmed (J20) |
@@ -315,15 +329,15 @@ names it. The driver orders a new draft with `core decision redraft`.
 ## 5. The default gate
 
 The core computes the gate on every pass, for each `open` decision whose newest
-draft is in and which the driver has not marked. The first matching row decides
-(confirmed 2026-12-22, from "a straight pass for easy and a judgement pass on
-moderate"):
+draft is in. The first matching row decides (confirmed 2026-12-22, from "a straight
+pass for easy and a judgement pass on moderate", and "Fundamental decisions should come
+to the user if they concern design"; that every `fundamental` one goes to the user is
+F2-J18):
 
 | current entry | result |
 |---|---|
-| the decision is irreversible, in any of the ways of [§1.2](#12-entry) | stays `open`, for the user |
-| recommended option graded `fundamental` | stays `open`, for the driver |
-| recommended option graded `moderate` | one judging pass. `agree` → `defaulted`. Anything else → stays `open`, for the driver, or for the user if the judge rated it `irreversible` |
+| the decision is irreversible or fundamental, in any of the ways of [§1.2](#12-entry). A recommended option graded `fundamental` is one of them | stays `open`, for the user |
+| recommended option graded `moderate` | one judging pass. `agree` → `defaulted`. Anything else → stays `open`, for the driver, or for the user if the judge rated it `fundamental` or `irreversible` |
 | recommended option graded `easy` | `defaulted` at once |
 
 - **There are no special cases** (confirmed 2026-12-22). Redesign decisions, second
@@ -335,10 +349,10 @@ moderate"):
   decay guard.
 - If a steered default is still in force and the new entry stays `open`, the old
   default stays in force until the answer (**judgment**, F2-J5). This does not hold for
-  an irreversible decision or a marked one: there the default is suspended
+  a fundamental or irreversible decision: there the default is suspended
   ([§1.2](#12-entry)).
-- A decision that stays `open` blocks only the rows that need it. The scheduler
-  routes around them (principle 5).
+- A decision that stays `open` blocks only the rows that need it, however long the user
+  takes. The scheduler routes around them (principle 5).
 
 ### The judging pass
 
@@ -368,8 +382,9 @@ A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6)
   records the verdict `failed`.
 - `disagree`, `unsure` and `failed` leave the decision open. The driver sees the
   verdict and its reason beside the entry.
-- **`rated: irreversible` makes the decision irreversible** (**judgment**, F2-J15).
-  From then on only the user can answer it.
+- **`rated: irreversible` makes the decision irreversible, and `rated: fundamental` makes
+  it fundamental** (**judgment**, F2-J15 and F2-J18). From then on only the user can
+  answer it.
 - If the driver answers first, the core cancels the judge (kill reason
   `superseded`) and applies no verdict.
 
@@ -542,10 +557,10 @@ core CLI command or a button on the decision page, and one recorded event with
 
 | action | command | allowed in | effect |
 |---|---|---|---|
-| approve or choose | `core decision answer D-n --option B --draft 2 [--note …]` | `open`, `held`, `defaulted` | `answered`. In `defaulted`, the same option keeps it and another overrides it |
+| approve or choose | `core decision answer D-n --option B --draft 2 [--note …]` | `open`, `held`, `defaulted`; not on a fundamental or irreversible decision | `answered`. In `defaulted`, the same option keeps it and another overrides it |
 | have it modified | `core decision steer D-n "could we do X instead?"` | `open`, `defaulted` | a research row, and `held` on it |
 | defer | `core decision defer D-n --until T-m` | `open` | `held` on T-m |
-| mark fundamental | `core decision mark-fundamental D-n --reason …` | all but `answered` | it can no longer default |
+| mark fundamental | `core decision mark-fundamental D-n --reason …` | all but `answered` | it can no longer default, and only the user can answer it |
 | mark irreversible | `core decision mark-irreversible D-n --reason …` | all but `answered` | it can no longer default, and only the user can answer it |
 | withdraw | `core decision withdraw D-n --reason …` | `raised`, `open`, `held` | closed; refused while an unfinished row needs it, or when it has a ruling. A ruling is kept or replaced by an answer |
 | draft again | `core decision redraft D-n` | `raised`, `open` | a new drafter job |
@@ -556,14 +571,23 @@ core CLI command or a button on the decision page, and one recorded event with
   into the carried rows' prompts and no rule reads it. If the note would change what
   gets built, use a steer. Answering a `held` decision does not stop its trigger
   row. The driver drops that row if it is no longer useful.
-- **Irreversible decisions take only the user's answer** (confirmed 2026-12-22). The
-  core refuses an answer whose actor is `driver` when the decision's `irreversible`
-  field is set, whoever set it. The token already decides the actor (verified,
-  `crates/fc-core/src/operator.rs`). The driver presents the decision, and the
-  user's token answers it (**judgment**, F2-J4). On one machine this makes the
-  record honest; it does not stop a driver that reads the user's token.
+- **Fundamental and irreversible decisions take only the user's answer** (confirmed
+  2026-12-22 for irreversible ones and for `fundamental` design decisions; all other
+  `fundamental` ones **judgment**, F2-J18). The core refuses an answer whose actor is
+  `driver` when the decision's `fundamental` or `irreversible` field is set, whoever set
+  it. It also refuses the driver's answer when the chosen option is graded
+  `fundamental`. The driver then marks the decision and brings it to the user.
+- **How the user answers.** The driver presents the decision and prepares the `core
+  decision answer` command, and the user runs it with the user's own token. Once the
+  decision page of [§12](#12-ui-view) works, the user can answer there instead, with the
+  same token. That the driver asks the user is confirmed. The two ways are **judgment**
+  (F2-J18), from the user's "if a UI is funtional then maybe the user could also drive the
+  factory-factory UI to answer?". The token already decides the actor (verified,
+  `crates/fc-core/src/operator.rs`; the check **judgment**, F2-J4). On one machine this
+  makes the record honest; it does not stop a driver that reads the user's token.
 - **The marks** are for a decision that the factory graded too low (confirmed 2026-12-22
-  for `fundamental`; `irreversible` **judgment**, F2-J15). On a decision whose default
+  for `fundamental`; `irreversible` **judgment**, F2-J15). Either one hands the decision
+  to the user. On a decision whose default
   is in force, a mark suspends the default (**judgment**, F2-J8), as the other two ways
   of [§1.2](#12-entry) do. Running rows finish, and queued ones wait for the answer. The
   answer then continues or replaces the ruling by [§7](#7-replacing-a-ruling). If a
@@ -608,9 +632,12 @@ guard flagged. Both views put flagged defaults first, by built-on count.
 - **One at a time** (confirmed). `core decision next [--sort blocking|priority]`
   prints the top decision in full, and the page shows one decision per screen.
   There is no command that answers several.
-- Each decision shows who can answer it: `user` if its `irreversible` field is set,
-  otherwise `driver`. The driver takes the `user` ones to the user. No push service
-  exists yet, so the user hears of them only from the driver.
+- Each decision shows who can answer it: `user` if its `fundamental` or `irreversible`
+  field is set, otherwise `driver`. The driver takes the `user` ones to the user. No push
+  service exists yet, so the user hears of them only from the driver.
+- **`--for driver|user`** limits either view to what that one can answer (**judgment**,
+  F2-J18). Without it, a decision that waits for the user could stay at the top of
+  `core decision next` and hide the ones that the driver can answer.
 - The chosen sort is a request parameter, not stored state.
 
 ## 10. Event catalogue
@@ -652,8 +679,8 @@ New values of existing types:
   ([§7.1](#71-what-happens-to-each-row)) and `kind`, `worker` or `research`. The fold sets
   `ran_with[]` from the launch, so it needs no event.
 
-The drafter's and the judge's ways of making a decision irreversible need no event
-of their own. The fold reads them from `decision.posted` and `judgment.recorded`, and
+The drafter's and the judge's ways of making a decision fundamental or irreversible
+need no event of their own. The fold reads them from `decision.posted` and `judgment.recorded`, and
 suspends the default in the same step.
 
 **Crashes and repeats.** Each input and what it causes commit together, so a
@@ -662,16 +689,17 @@ its first event (J85). A second answer to an `answered` decision is refused.
 
 ## 11. Refusals
 
-1. **Defaulting an irreversible or `fundamental` decision, a marked one, or a
-   `held` one** has no code path (confirmed).
+1. **Defaulting an irreversible, a `fundamental` or a `held` decision** has no code
+   path (confirmed).
 2. **Defaulting a `moderate` decision without an `agree` for its current draft** is
    refused (confirmed). A second judging pass on one draft has no code path
    (F2-J6).
 3. **A reversible entry without an undo plan, or an option without effort and
    reversibility**, is refused (confirmed, J15, §1.8).
-4. **An answer by the driver to an irreversible decision** is refused, whether the
-   drafter, the judge or the driver found it irreversible (the rule confirmed
-   2026-12-22; the token check F2-J4; the three ways F2-J15).
+4. **An answer by the driver to a `fundamental` or irreversible decision, or one that
+   picks an option graded `fundamental`**, is refused, whether the drafter, the judge or
+   the driver found it so (the rule confirmed 2026-12-22, for `fundamental` as F2-J18
+   reads it; the token check F2-J4; the three ways F2-J15 and F2-J18).
 5. **An answer to a draft that is no longer the newest**, or to an `answered`
    decision, is refused (F2-J9). A changed mind is new input for the ingest flow.
 6. **A ruling without `carried_by`, or a carried row created as `running`**, is
@@ -686,21 +714,22 @@ its first event (J85). A second answer to an `answered` decision is refused.
     refused (F2-J10).
 11. **`duplicate_of` for a redesign decision, or naming a closed decision without a
     ruling**, is refused. A redesign must create its own follow-ups (F2-J10).
-12. **Lowering a grade, or clearing a mark or the `irreversible` field**, has no
-    command and no code path. The driver answers instead, or the user does.
+12. **Lowering a grade, or clearing the `fundamental` or `irreversible` field**, has no
+    command and no code path. The user answers instead.
 13. **A rule that reads the question, the note or the detail doc** has no code path
     (confirmed, Q2).
 14. **Launching a row of a replaced ruling** has no code path. The core drops it
     (F2-J16, F2-J17).
-15. **Launching a row on a default of an irreversible decision** has no code path. The
-    default is suspended (F2-J15).
+15. **Launching a row on a default of a `fundamental` or irreversible decision** has no
+    code path. The default is suspended (F2-J15, F2-J18).
 16. **Replacing a ruling without a copy of each *ran* row** that
     [§7.1](#71-what-happens-to-each-row) marks has no code path (F2-J17).
 
 ## 12. UI view
 
 The MWE ships a minimal decision page (step 2, G37). The CLI shows the same data.
-Everything is rendered from state (confirmed); the layout is **judgment** (F2-J14).
+Everything is rendered from state (confirmed); the layout is **judgment** (F2-J14). The
+user can open the same page to answer the decisions that wait for them.
 
 | where | the driver sees | it can do |
 |---|---|---|
@@ -728,7 +757,7 @@ Everything is rendered from state (confirmed); the layout is **judgment** (F2-J1
   grade, which beats an `agree`.
 - **F2-J7**: one judgment record for all flows, with one list of kinds; a flag
   changes no state.
-- **F2-J8**: the mark suspends a default in force; keeping a default makes it
+- **F2-J8**: a mark suspends a default in force; keeping a default makes it
   `answered`.
 - **F2-J9**: a release waits for the new draft before it can default; holds
   follow `finished_by`; no circular holds; `held` can be answered; answers name
@@ -752,17 +781,19 @@ Everything is rendered from state (confirmed); the layout is **judgment** (F2-J1
 - **F2-J17**: `ran_with[]` records the rulings that a row was launched with, and a row
   that ran with a replaced ruling belongs to it. If the ruling did not create the row,
   the core makes one copy of it for the new option.
+- **F2-J18**: every `fundamental` decision goes to the user, although the user named
+  design decisions. `fundamental` is a field like `irreversible`: set by the grade of the
+  recommended option, the judge's rating or the driver's mark, never cleared, and it
+  suspends a default in force. The driver cannot choose an option graded `fundamental`.
+  The user answers with the user's token, by the CLI or on the decision page. The filter
+  `--for`. After the handover the driver keeps the decisions that are not the user's, and
+  no answer to a decision resets the 7-day run.
 
 ## 14. Open questions
 
-Neither blocks the MWE. Each has a default in force.
+None. The user answered both on 2026-12-22 (`STATUS.md`, "Answers to the eight open
+questions"):
 
-1. **How does your answer to an irreversible decision reach the factory?** Default:
-   you run the `core decision answer` command that the driver prepares, with your
-   token. The alternative is that the driver records your answer from the chat and
-   quotes it. That saves you a step, but the log then shows the driver's word for
-   it.
-2. **Who answers `fundamental` decisions after the handover?** The driver then
-   comes back only for incidents (G35), so these decisions would wait and their
-   rows with them. Default: the driver keeps answering them after the handover, and
-   doing so does not break the 7-day unattended run.
+- the answer to an irreversible decision reaches the factory with the user's own token,
+  and the same holds for a `fundamental` one ([§8](#8-what-the-driver-can-do));
+- `fundamental` decisions are the user's, before and after the handover (F2-J18).

@@ -120,8 +120,8 @@ placement on the user's machine (confirmed 2026-12-22) is noted under
   no state changes; the daemons spool; boot reconciliation catches up when the
   server returns, with no human step on the core's side; the user gets an
   alert. **For now Postgres also runs on this machine**, with a nightly `pg_dump`
-  (**judgment**, F8-J13; the 2026-12-22 answer names only the core, so this is
-  [flow 8's open question 1](flows/flow-08-recovery.md#open-questions)). The alert
+  (confirmed 2026-12-22, "This machine is good";
+  [flow 8 §9](flows/flow-08-recovery.md#9-backup-and-restore-mwe)). The alert
   needs a channel outside the core, and no push service exists yet (confirmed
   2026-12-22). Until one does, the driver's check finds the outage.
 - **Crash consistency between the core, the host daemon and GitHub is proven

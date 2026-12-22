@@ -289,7 +289,7 @@ the fix.
 There is no command that edits arbitrary state. If a repair needs a state change
 that no command offers, the missing command or the wrong rule is the bug, and
 the repair is a code fix. A hard STOP and the usage limits stay with the user
-(confirmed, G36).
+(confirmed, G36; kept 2026-12-22, F4-J21).
 
 ### 7.3 A code fix while the core runs
 
@@ -369,8 +369,9 @@ repair waits for the reset, when the subscription jobs would wait too.
 
 ## 9. Backup and restore [MWE]
 
-(Confirmed, J64: without atomic snapshots, a nightly `pg_dump`. Where the dump
-goes and the restore are **judgment**, F8-J13.)
+(Confirmed, J64: without atomic snapshots, a nightly `pg_dump`. Confirmed 2026-12-22,
+"This machine is good": while the core is on this machine, Postgres and its dump are here
+too. The dump's details and the restore are **judgment**, F8-J13.)
 
 - Postgres survives a crash or a power loss by itself. A dump is only for a lost
   disk, a damaged database or a wrong repair.
@@ -378,6 +379,7 @@ goes and the restore are **judgment**, F8-J13.)
   the Windows drive, outside the WSL disk image, and keeps 14 dumps. A failed or
   missing dump raises the alert `backup-stale` after 48 h. The timer reports
   each dump with `core backup report`, which records `store.dumped`.
+- No second copy goes to another machine. Losing the PC's disk therefore loses the state.
 - The secrets in the dump are encrypted. Their key is not in the dump, so the
   user keeps a copy of it elsewhere.
 
@@ -493,7 +495,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   the database role.
 - **F8-J12** — a rebuild from the events at the first boot after a direct
   repair.
-- **F8-J13** — the dump's place and age limit, and the restore with an id floor.
+- **F8-J13** — the dump's schedule and age limit, and the restore with an id floor. The
+  place was confirmed on 2026-12-22.
 - **F8-J14** — a restored core replaces every active job of the dump with a new one
   above the floor, and closes the tasks whose PR merged after the dump before it launches
   anything.
@@ -541,14 +544,12 @@ outside the core.
 
 None of these blocks the MWE. The default applies until the user answers.
 
-1. **Where does Postgres run while the core is on this machine?** The confirmed
-   place is the user's server (G16), and the 2026-12-22 answer names only the
-   core. Default: on this machine as a system service, with §9's dump. The live
-   run used a local instance. Moving it later is a dump and a restore. The dump
-   on the Windows drive does not survive the loss of the PC's disk. A second
-   copy on `claude-sandbox` or the user's server would.
-2. **Which push service and which outside check?** The user is looking into it
+1. **Which push service and which outside check?** The user is looking into it
    (F8-Q2). Until then, nobody is told when the PC is off.
-3. **Who starts the driver when its session has ended?** §6 and §8 need a running
+2. **Who starts the driver when its session has ended?** §6 and §8 need a running
    driver session. No source says what starts it after a power loss. Default:
    the user does.
+
+Where Postgres and its dump live was answered on 2026-12-22: on this machine
+([§9](#9-backup-and-restore-mwe)). Moving Postgres to the user's server later (G16) is a
+dump and a restore.

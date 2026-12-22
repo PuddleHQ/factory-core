@@ -55,7 +55,7 @@ A generator is a config item, not code (confirmed, J4). It carries these fields
 | `kind` | a built-in job kind: `planner` or `quality-review` in the MWE |
 | `enabled` | on or off |
 | `cadence` | `{every?: <interval>, triggers: [on_dry, milestone_without_open_goal]}` |
-| `priority` | the priority of the rows it emits. P1 to P3, P3 when absent |
+| `priority` | the priority of its job and of the rows it emits. P1 to P3, P3 when absent. It alone decides their place beside goal work (confirmed 2026-12-22, "Priority decides"; [flow 4 §3](flow-04-scheduling.md#3-the-total-order)) |
 | `goal_rule` | `goal` (each row links a goal) or `maintenance` (no row does) |
 
 The two generators of the MWE (confirmed, Q1 B; the values **judgment**,
@@ -67,8 +67,8 @@ F11-J2):
 | `quality-review` | 24 h | `on_dry` | P3 | `maintenance` |
 
 **Why quality findings link no goal.** A goal closes only when all its tasks
-have finished, and generated rows sort last. A finding linked to a goal would
-therefore hold that goal open until the filler band drained (F11-J2).
+have finished, and a P3 row sorts after the P1 and P2 work. A finding linked to a goal
+would therefore hold that goal open until the queue reached it (F11-J2).
 
 A run covers one repo, and the run state is kept per (generator, repo)
 (F11-J2). The MWE has one repo.
@@ -148,9 +148,9 @@ stays unfinished, and the milestone would wait for the approval.
 
 For factory-core the release run should cover the user's three points (Q6:
 "good coverage, mutants run and a merge to dev/main") and the
-[release gate's](../06-building-blocks.md#release-gate) regression suite. A
-proposal for its jobs: every gate of `scripts/check.sh`, the full mutants sweep,
-the regression and replay tests, and the release build (**judgment**, F11-J6).
+[release gate's](../06-building-blocks.md#release-gate) regression suite.
+The jobs are every gate of `scripts/check.sh`, the full mutants sweep, the regression and
+replay tests, and the release build (confirmed 2026-12-22, "seems good to me").
 No such workflow exists yet (verified: `.github/workflows` holds `ci.yml` and
 `nightly.yml`).
 
@@ -188,9 +188,9 @@ worktree at the integration branch's head.
 
 **Its place in the queue** is flow 4's
 ([flow 4 §3](flow-04-scheduling.md#3-the-total-order)): the quality review job
-sorts in the filler band, and this flow's other jobs sort with goal work at P1.
+sorts with goal work at its generator's priority, and this flow's other jobs at P1.
 STOP, pacing and the reservation ledger apply to all of them. See
-[open question 2](#open-questions) for the quality review.
+[open question 1](#open-questions) for the quality review.
 
 **When the job fails.** A taskless job at its relaunch cap raises an alert and
 fails (F5-J1). The core starts a new job for the same subject after
@@ -227,8 +227,7 @@ keys in the same result.
 criterion that the job was given must appear in a task's
 `covers` or in `already_met`. The core refuses a result that leaves one out.
 That makes a forgotten criterion a schema error instead of a failed exit check
-days later. Planner rows link their goal and sort as goal work, not filler
-(confirmed, J40).
+days later. Planner rows link their goal and sort as goal work (confirmed, J40).
 
 ### 3.2 `quality-review`, tier `standard`
 
@@ -298,10 +297,10 @@ details are F11-J11.
 
 **A planner proposal that matches a row outside its goal is still created**
 (**judgment**, F11-J27). Dropped, it would leave the goal without a row, while the real
-work waited in the filler band. So the core records the verdict and creates the row. If
+work waited at a lower priority. So the core records the verdict and creates the row. If
 the match can finish on its own, the new row gets an `ended` edge on it
 ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)), and the match is raised to the
-proposal's priority if its own is lower, which takes it out of the filler band. A match
+proposal's priority if its own is lower. A match
 can finish on its own while it is `running`, or `queued` with no goal or with a goal
 whose milestone is reached. In every other case there is no edge, and the new row
 launches without waiting: a `paused` or `blocked` match may wait for a person, and the
@@ -348,7 +347,7 @@ F11-J12, on the confirmed ingest flow of rounds 7b and 8b):
 |---|---|---|
 | `clear-goal` | name, `acceptance[]` or `spec_ids[]`, `covers[]` | creates the goal |
 | `join-goal` | goal id, new `acceptance[]` | adds the criteria to the `open` goal. The goal rule of §6.2 then sends it to the planner. If the goal is no longer `open`, the item is `refused` |
-| `maintenance` | a task shape | creates a maintenance row, P2, not filler. It gets `needs` and `rulings[]` from the item's rulings, as a goal's row does |
+| `maintenance` | a task shape | creates a maintenance row, P2. It gets `needs` and `rulings[]` from the item's rulings, as a goal's row does |
 | `unclear` | the question and its context | creates a research task |
 | `none` | the reason | records it. The driver sees which parts led to nothing |
 
@@ -364,8 +363,8 @@ and it follows the same path (confirmed, round 8b).
 
 1. The core creates a row of kind `research` (tier `frontier`, read-only) with
    `source: ingest I-n.k`. It links no goal, because none exists yet. It is in
-   the maintenance lane, sorts by priority at P2, and is not filler, also when
-   the planner proposed the item (**judgment**, F11-J13).
+   the maintenance lane at P2, also when the planner proposed the item
+   (**judgment**, F11-J13).
 2. Its result is `{findings, verdict}` with one of three verdicts. A `research` row
    that serves a steer ([flow 2 §8](flow-02-decisions.md#8-what-the-driver-can-do))
    returns `{findings}` only, since the decision already exists.
@@ -480,7 +479,7 @@ pass, and the check would repeat without end.
 The guard on decisions is needed because a ruling can create rows for the goal,
 and a row on a `closed` goal is refused (J32). A decision is *about the goal* when the
 goal is its subject, or when a criterion or spec id of the goal rests on it (§1.4). So
-a goal does not close on a default that the driver has suspended.
+a goal does not close on a suspended default.
 
 A `closing` goal accepts no task and no edit of its criteria. While an agent check
 runs, it accepts nothing, and the driver waits for the result. **While no check job is
@@ -583,7 +582,7 @@ bar"). In detail (**judgment**, F11-J19):
   goal never closes with a fault that nobody tracks. The row carries `fault_of:
   GL-n` for traceability, as `regression_of` does (J42). It links no `goal`,
   because the goal is closed. It is in the maintenance lane at P2, beside goal
-  work, and is not filler.
+  work.
 - Fault rows skip the judging pass. Closing would otherwise wait for a judge,
   and a wrong verdict would lose the fault.
 - The driver can record a fault itself: `core task add --maintenance --fault-of
@@ -687,7 +686,7 @@ All of these were settled when the four flows were made to agree (2026-12-22).
 | flow | defines |
 |---|---|
 | 2 | `rulings[]` on a row, its inheritance, and the replacement of a ruling ([§6](flow-02-decisions.md#6-carrying-a-ruling-out), [§7](flow-02-decisions.md#7-replacing-a-ruling)). The source `goal-redesign` for both cases of §6.2 item 3 ([§3](flow-02-decisions.md#3-raising-a-question)). Entries without `rows[]` for an ingest item ([§4](flow-02-decisions.md#4-drafting)). The judgment record with its kinds, and the `judge` modes ([§1.4](flow-02-decisions.md#14-judgment-record)) |
-| 4 | Bands: `release-red` is a failing signal, and only the source `generator` is filler ([§3](flow-04-scheduling.md#3-the-total-order)). `ended` edges, and what happens to a dep whose task is dropped ([§2](flow-04-scheduling.md#2-waiting-filters)) |
+| 4 | The order: `release-red` is a failing signal, and generated rows sort by priority and are never small work ([§3](flow-04-scheduling.md#3-the-total-order)). `ended` edges, and what happens to a dep whose task is dropped ([§2](flow-04-scheduling.md#2-waiting-filters)) |
 | 5 | The job kinds, their tiers, the optional `subject`, and TOKEN_BUDGET 400k for these read-only jobs ([§1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds), [§8.1](flow-05-jobs-and-runtimes.md#81-counting); values F11-J10) |
 | 6 | The one GitHub reader, which also reads the release run and `gh.job_observed` ([§6](flow-06-landing.md#6-reading-github-the-truth-the-cadence-the-rate-limit-s)). P3 protects the spec ids of every goal that is not `withdrawn` ([§4](flow-06-landing.md#4-lander-pre-check)) |
 | 8 | The surgery bug. It has no dedupe key, and the driver names an existing bug itself ([§7.1](flow-08-recovery.md#71-the-surgery-record-mwe)) |
@@ -728,7 +727,7 @@ decision otherwise, as `task.created` already is.
 
 `task.created` gains sources: `generator {generator_id, run_no}`, `planner
 {job_id}`, `ingest {item_id}`, `fault {goal_id}` and `release-red {milestone,
-repo, run_id}`. Only `generator` rows are in the filler band. The row of a
+repo, run_id}`. Only `generator` rows, and the follow-ups of such rows, count as generated in flow 4's order. The row of a
 quality finding also carries `dedupe_key`, `category` and `severity`. Flow 4
 reads the last two: a `security` finding of `high` or `critical` severity
 outranks goal work (confirmed, round 9).
@@ -809,8 +808,8 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 - **F11-J4** — `repo` and `acceptance[]` on a goal; at least one item.
 - **F11-J5** — the MWE builds only the `release` condition.
 - **F11-J6** — a release gate per repo, apart from its merge gates;
-  `release_gate {workflow, job}`; the core reads the job; the proposed jobs for
-  factory-core.
+  `release_gate {workflow, job}`; the core reads the job. The jobs for factory-core
+  were confirmed on 2026-12-22.
 - **F11-J7** — due rules: no catch-up, the 6 h limit for both triggers, a skip
   without new commits, one live run.
 - **F11-J8** — when several generators are due on a dry queue, the planner goes
@@ -849,23 +848,19 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 
 Each has a reversible default, which this draft uses.
 
-1. **May small generated rows outrank goal work?** This is
-   [flow 4's open question 1](flow-04-scheduling.md#open-questions), whose
-   default follows the confirmed rule that they may. This flow recommends the
-   other answer. Without `max_open` the backlog of small quality fixes has no
-   limit, so it could keep goal work waiting, against the confirmed intent that
-   generated work only fills spare capacity (J19). Failing signals and `high` or
-   `critical` security findings would still outrank.
-2. **Should the daily quality review sort above the filler band when its
-   interval is due?** Flow 4 puts the job in the filler band. While goal work
-   fills every host, a due review waits with no limit. The schedule is then in
-   code, but the review can still stop running. Default: flow 4's order. The alternative costs
-   one job a day.
-3. **May a goal close when the planner finds it already built?** J26 needs at
+1. **Should the daily quality review run on time while other work fills every host?**
+   Its job has its generator's priority, P3. While P1 and P2 work fills every host, a due
+   review waits with no limit. The schedule is then in code, but the review can still stop
+   running. Default: priority decides, as for its findings, so it waits. Raising the
+   generator's priority starts it earlier, but raises its findings too.
+2. **May a goal close when the planner finds it already built?** J26 needs at
    least one `done` task, so such a goal goes to a decision (J43). A direct exit
    check would be cheaper. Default: keep J26 and J43.
-4. **Should a milestone also wait for its known faults?** The user named one
+3. **Should a milestone also wait for its known faults?** The user named one
    gate, the release run. Default: faults that do not make the run red do not
    hold the milestone.
-5. **What is in factory-core's release run?** Default: the jobs of §1.6. The
-   workflow must exist before the first milestone can end.
+
+The user answered two others on 2026-12-22. Small generated rows do not outrank goal work,
+since their priority decides ([flow 4 §3](flow-04-scheduling.md#3-the-total-order)). The
+release run has the jobs of [§1.6](#16-release-gate-of-a-repo). Its workflow must exist
+before the first milestone can end.

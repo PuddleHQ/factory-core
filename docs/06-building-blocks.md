@@ -25,9 +25,10 @@ job's task link to the task that spawned it — built into the MWE
 (confirmed 2026-12-19, gap closing batch 1, G3; shape confirmed 2026-12-19 (defaults review), J56; keyed by
 (job_id, attempt), **judgment**, J69). The order puts P0
 first, then the outranking set inside the maintenance lane (failing signals,
-`high`/`critical` security findings, small work), then the milestone band with
-the rest of the maintenance lane alongside goal work and started goals first
-within a priority (confirmed 2026-12-19, rounds 7b, 8b and 9). Waiting filters
+`high`/`critical` security findings, small work that is not generated), then the
+milestone band with the rest of the maintenance lane alongside goal work and started
+goals first within a priority (confirmed 2026-12-19, rounds 7b, 8b and 9). Generated work
+goes by its priority (confirmed 2026-12-22). Waiting filters
 decide which rows and jobs are candidates, and gates decide which candidates
 launch. A held candidate names its `binding`, and a pass that stops filling names
 its `idle_reason`. The generators are consulted when there are no candidates
@@ -39,8 +40,9 @@ its `idle_reason`. The generators are consulted when there are no candidates
 A job that cannot answer a question puts it in its typed result. The core raises a
 decision, a `decision-drafter` job writes the options, and the default gate
 decides: `easy` applies at once, `moderate` after a separate judging pass agrees,
-`fundamental` waits for the driver, and irreversible waits for the user (confirmed
-2026-12-22). A ruling creates its rows in the same transaction. The core keeps
+`fundamental` and irreversible wait for the user, and the driver answers the rest
+(confirmed 2026-12-22; that every `fundamental` one is the user's is **judgment**,
+F2-J18). A ruling creates its rows in the same transaction. The core keeps
 every factory judgment with its verdict and reason, so the driver can flag it. Flow:
 [flow 2](flows/flow-02-decisions.md).
 
@@ -257,7 +259,7 @@ replay and boot reconciliation ([principle 4](01-introduction.md#principles),
 ([D-f1](decisions/D-f1-state-store.md), confirmed 2026-12-19). Postgres runs on the user's NAS or
 existing server, and the core VM stays stateless (confirmed 2026-12-19, gap
 closing batch 5, G16). For now it runs on this machine beside the core, with a
-nightly dump (**judgment**, F8-J13;
+nightly dump (confirmed 2026-12-22;
 [flow 8 §9](flows/flow-08-recovery.md#9-backup-and-restore-mwe)). **While Postgres is down, the core waits** (confirmed
 2026-12-19, defaults review, J64): no launches and no state changes; the
 daemons spool; boot reconciliation catches up when the server returns; the user
@@ -310,8 +312,9 @@ the self-hosting factory, and the user signs it off.
 Config items, not code: the core runs each configured generator on its own
 cadence and when the queue runs dry, and creates the rows they emit (confirmed
 2026-12-19, defaults review, J4). Each emitted row links the goal it
-concerns (and so that goal's milestone) or no goal, as maintenance in the filler band
-unless the outranking set or the user raises it
+concerns (and so that goal's milestone) or no goal, as maintenance. Its priority decides
+its place beside goal work (confirmed 2026-12-22;
+[flow 4 §3](flows/flow-04-scheduling.md#3-the-total-order))
 (confirmed 2026-12-19, round 7, revising "each targets a milestone";
 [§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone), [§1.19](05-glossary.md#119-goal)). Enabled by default: planner, quality review, security review,
 e2e-test growth. The MWE has the planner and a daily quality review (confirmed
@@ -550,13 +553,15 @@ would ([two loops](01-introduction.md#two-loops)).
 **What it does:**
 - feeds goals, documents and tasks with the core CLI (`core goal add`, `core ingest
   add`, `core task add`, [Action layer](#action-layer));
-- **answers the factory's open decisions, `fundamental` ones included**, steers
-  them, overrides defaults, and marks a decision `fundamental` or `irreversible` that the factory
-  graded too low (confirmed 2026-12-22; this widens J75;
+- **answers the factory's open decisions that are `easy` or `moderate` to undo**, steers
+  decisions, overrides defaults, and marks a decision `fundamental` or `irreversible` that
+  the factory graded too low (confirmed 2026-12-22; this widens J75;
   [flow 2 §8](flows/flow-02-decisions.md#8-what-the-driver-can-do));
 - evaluates the factory's judgments and flags wrong ones (confirmed 2026-12-22);
-- brings irreversible decisions to the user, who answers them (confirmed
-  2026-12-22);
+- brings `fundamental` and irreversible decisions to the user, who answers them. The
+  driver "really focusses on making sure the factory keeps running and working towards its
+  goal, while fundamental sets the direction" (confirmed 2026-12-22; that this covers
+  every `fundamental` decision is **judgment**, F2-J18);
 - watches the MWE and diagnoses stuck work. The factory clears stuck tasks
   itself, with no user in the loop (confirmed principle 2026-12-20, decision
   B); in the skeleton, which has no fixer and no investigator, the driver
@@ -581,8 +586,9 @@ would ([two loops](01-introduction.md#two-loops)).
 
 **What it never does:**
 - tick or dispatch: the MWE's loop never depends on it;
-- answer an irreversible decision, or take an irreversible action;
-- set a STOP or change `usage` (user-only, G36);
+- answer a `fundamental` or irreversible decision, or take an irreversible action;
+- set a STOP or change `usage` (user-only, G36; for STOP kept 2026-12-22, **judgment**,
+  F4-J21);
 - edit the database of a core that still takes commands;
 - sign off flows 2, 4, 5, 6, 8 or 11. The user does.
 
@@ -602,9 +608,9 @@ driver steps back after **a 7-day unattended run**: over 7 consecutive days,
   F8-J9).
 
 Driver bug-fix PRs do not reset the count. After the handover the driver is
-summoned only for incidents. Who then answers `fundamental` decisions is
-[flow 2's open question 2](flows/flow-02-decisions.md#14-open-questions). The default
-is the driver, and answering does not reset the count.
+summoned only for incidents. The user still answers `fundamental` and irreversible
+decisions, and the driver keeps answering the others. No answer to a decision, by either
+of them, resets the count (**judgment**, F2-J18).
 
 **Bounds and identity** (confirmed 2026-12-19, batch 6, G36). A **bounds table**
 in config gives the driver a min and max per value it may tune; it is the one
