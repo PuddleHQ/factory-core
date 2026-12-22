@@ -308,8 +308,11 @@ F8-J10).
   [flow 6 §4](flow-06-landing.md#4-lander-pre-check) do not run. P4 there
   would refuse them, since no running task owns them. The merge queue is still the
   only way in, so the core and the driver share one order of merges.
-- **What the pre-checks would have caught.** A deleted spec id (P3) is the one
-  that no required check covers. The factory-core repo has no spec ids today.
+- **What the pre-checks would have caught.** A deleted spec id (P3) is one that no
+  required check covers. The factory-core repo has no spec ids today. The other is the
+  core's own review verdict (P8). For a driver PR, GitHub takes the `review` status from
+  whoever posts it, and the MWE accepts that risk
+  ([flow 6 §3.2](flow-06-landing.md#32-who-can-post-the-review-status-mwe)).
 - **A `landing` STOP** does not reach the driver's PR through the core. The driver
   checks for one with `core status` before it enters the queue. In a direct repair
   (§8) the core cannot be asked, and the driver goes on.
@@ -391,7 +394,17 @@ be undone.
    creates a new job above the floor for each, with the same kind, mode, task and
    subject and no counted deaths. A `running` task whose attempt ended this way
    returns to `queued` (**judgment**, F8-J14).
-4. The driver adds the lost tasks again. Their PR titles carry the task ids. A PR
+4. **Before its first tick**, and so before any launch, the core asks GitHub for the merged
+   PRs of each task that is not terminal, by the task's branch `task/T-<n>` (**judgment**,
+   F8-J14). The lookup of F6-J3 finds only open PRs, so without this step a task whose PR
+   merged after the dump would run again. The core records each merged PR that the task does
+   not list yet, links it, and closes the task `done` by the computed path. The task's new
+   job is `cancelled`. The brief in the dump may be older than the finish, so it only has
+   to exist, as for a `finished_by` close. A `fix_of` row has no branch of its own. If the
+   PR that it fixes has merged, it does not run again and waits for the green run of
+   [flow 6 §7](flow-06-landing.md#7-done-semantics). If GitHub cannot be reached, the
+   restored core waits and launches nothing.
+5. The driver adds the lost tasks again. Their PR titles carry the task ids. A PR
    whose head moved after the dump is refused by the head fence
    ([flow 6 §4](flow-06-landing.md#4-lander-pre-check), P1). The driver closes that
    PR on GitHub. Its row then requeues and opens a new one from the same branch
@@ -405,7 +418,7 @@ out their numbers again. For a pair that has ended, the daemon starts nothing an
 sends nothing (verified, `assign` and `answer_status` in
 `crates/fc-daemon/src/link.rs`), so the attempt would hang until its start deadline,
 once for each lost attempt. Step 3 prevents that. A task that is in the dump finds
-its open PR again by branch name (F6-J3).
+its open PR again by branch name (F6-J3), and step 4 finds a merged one.
 
 ## 10. Event catalogue
 
@@ -453,6 +466,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 9. **Resuming a killed run instead of relaunching it**: no code path (verified,
    flow 1 §5).
 10. **A new attempt of a job that a restored dump holds**: no code path (F8-J14).
+11. **A launch after a restore before the merged PRs are looked up**: no code path
+    (F8-J14).
 
 ## 12. Judgments introduced by this flow
 
@@ -480,7 +495,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   repair.
 - **F8-J13** — the dump's place and age limit, and the restore with an id floor.
 - **F8-J14** — a restored core replaces every active job of the dump with a new one
-  above the floor.
+  above the floor, and closes the tasks whose PR merged after the dump before it launches
+  anything.
 
 ## 13. UI view
 
@@ -518,6 +534,8 @@ outside the core.
    does not exit. Do the same with a Postgres outage of 10 min.
 8. Restore a dump that holds an active job whose later attempts ran after the dump.
    The work starts again under a new job id, on a daemon that still has its ledger.
+9. Restore a dump that holds a running task whose PR merged after the dump. The task
+   closes `done`, and nothing launches for it.
 
 ## Open questions
 

@@ -1,22 +1,22 @@
 # Flow 6 — Landing (draft, minimal)
 
-*Draft, 2026-12-19, **revised 2026-12-20** (the flow 5/6 cross-check:
-decisions A–F, the landing STOP, the merge path, stuck PRs; `STATUS.md` 2026-12-20),
-minimal scope for the walking skeleton and the cut-down MWE
-([04-strategy.md — Steps](../04-strategy.md#steps): the skeleton needs "flow 6
-(landing) in a minimal form", round 12). v1-only parts are marked. Sources:
-`STATUS.md` "Decided" (rounds 3, 11, 12; gap closing batches 3, 4, 7; the
-walking-skeleton design points), [flow 1](flow-01-task-lifecycle.md) (detection
-rules, the fixer ladder, done), [flow 5](flow-05-jobs-and-runtimes.md) (the branch
-attestation, tokens, cleanup messages),
-[06-building-blocks.md — Lander](../06-building-blocks.md#lander) and
+*Draft, 2026-12-19, **revised 2026-12-20** (the flow 5/6 cross-check: decisions A–F, the
+landing STOP, the merge path, stuck PRs; `STATUS.md` 2026-12-20), minimal scope for the
+walking skeleton and the cut-down MWE
+([04-strategy.md — Steps](../04-strategy.md#steps): the skeleton needs "flow 6 (landing)
+in a minimal form", round 12). v1-only parts are marked. Sources: `STATUS.md` "Decided"
+(rounds 3, 11, 12; gap closing batches 3, 4, 7; the walking-skeleton design points),
+[flow 1](flow-01-task-lifecycle.md) (detection rules, the fixer ladder, done),
+[flow 5](flow-05-jobs-and-runtimes.md) (the branch attestation, tokens, cleanup
+messages), [06-building-blocks.md — Lander](../06-building-blocks.md#lander) and
 [Spec status](../06-building-blocks.md#spec-status), and the experiment's machinery
 inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the user
-2026-12-20** (flow 6 is drawn with the user, round 10; the code gate passed).
-**Extended 2026-12-22** for the MWE flows, and not yet reviewed in these places:
-`changed_files[]` (§1), the driver's own PRs (§4), the release gate (§3), the review
-job (§3.1), the release run in the reader (§6), the PRs that the core closes itself
-(§7), and the full fixer ladder in the MWE (§9). None of this is built.*
+2026-12-20** (flow 6 is drawn with the user, round 10; the code gate passed). **Extended
+2026-12-22** for the MWE flows, and not yet reviewed in these places: `changed_files[]`
+(§1), the driver's own PRs (§4), the release gate (§3), the review job (§3.1), whose
+verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in the reader
+(§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
+(§9). None of this is built.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`; new judgments are numbered F6-J*n* and listed in
@@ -51,12 +51,12 @@ core's own arm events (**judgment**, F6-J1):
 | landing state | meaning |
 |---|---|
 | `open` | PR exists; required checks pending on the head |
-| `green` | every required check passed on the head |
+| `green` | every required check passed on the head, with `review` read from the core's own verdict (§3) |
 | `refused` | the pre-check refused the head (§4); holds until the head changes |
 | `armed` | auto-merge enabled by the core's `lander.armed` for this head (the record keeps that head; GitHub pins none, J125) |
 | `queued` | in the merge queue |
 | `merged` | GitHub reports it merged, with the merge commit |
-| `red` | a required check failed on the head |
+| `red` | a required check failed on the head, or the core's own review verdict on it is `block` [MWE] |
 | `queue-failed` | removed from the merge queue |
 | `conflict` | GitHub reports a merge conflict with the base |
 | `closed` | closed without merging |
@@ -138,6 +138,12 @@ head the fixer's current attempt attested (J79).
 - **Green** = every required check on the head has a passing conclusion
   (success; skipped and neutral count as passing, following GitHub's own rule
   for required checks) (**judgment**, F6-J4).
+- **`review` counts only as the core's own verdict** [MWE] (**judgment**, F6-J16). On a
+  repo whose required checks include `review`, a head with a landing record is green only
+  if the core holds a judgment record of kind `review` for exactly that head, with the
+  verdict `pass` or `notes`. The core does not read the `review` status on GitHub for this,
+  because anyone with write access to statuses can post it
+  ([§3.2](#32-who-can-post-the-review-status-mwe)).
 - Light CI is the product repo's own policy, not a core knob; the core offers a
   per-repo full-CI dispatch schedule as an action, whose reds become fixer rows
   [v1] (confirmed, G6).
@@ -174,6 +180,11 @@ into the MWE. The user has not decided that yet
   `review {repo, pr, head_sha}`. It is always a new job, so it never wrote what it
   judges. Its payload is
   [flow 5 §5.6](flow-05-jobs-and-runtimes.md#56-review-payload-mwe).
+- **It sees the previous verdict.** If an earlier head of the PR has one, the prompt
+  carries that head, the verdict and its findings. The reviewer first says for each
+  blocking finding whether it is fixed, and then reviews the whole diff. Without this,
+  each new head would meet a reviewer that starts from nothing. The rounds might then
+  not converge, and the fixer ladder would send a sound PR to a redesign.
 - **The verdict** is stored as a
   [judgment record](flow-02-decisions.md#14-judgment-record) of kind `review`, and
   the core posts the status `review` on the head: success for `pass` and `notes`,
@@ -192,6 +203,33 @@ into the MWE. The user has not decided that yet
   an independent reviewer and posts its verdict with
   `scripts/post-review-status.sh`, as today. That also works while the core is down.
 
+### 3.2 Who can post the `review` status [MWE]
+
+The ruleset does not say who must post `review`, and the MWE leaves it so (**judgment**,
+F6-J16, which settles J117 for the MWE). Pinning the check to the factory's App would
+refuse the status that the driver posts for its own PRs. No driver PR could then merge,
+and that includes the fix for a broken core
+([flow 8 §8](flow-08-recovery.md#8-a-core-that-cannot-take-commands)).
+
+- **What this closes.** A PR can edit a workflow and post `review: success` with its own
+  `GITHUB_TOKEN`, or overwrite the core's `failure`. The core does not read that status, so
+  it does not arm the PR.
+- **What stays open.** GitHub itself accepts the forged status. If something other than the
+  core puts such a PR in the merge queue, or turns on its auto-merge, GitHub can merge it
+  with no review. That something can be a workflow of the PR, if its token may write to
+  pull requests and contents (inferred, not tested). The core disarms auto-merge that it
+  did not turn on (§5), but only at its next observation, up to 60 s later. In the same
+  way, a head pushed to an armed PR can merge before the core sees it, if that push also
+  forges the status. A driver PR has no landing record, so only the unpinned status
+  guards it.
+- **How it shows.** When the status on a head differs from the core's verdict after the
+  core posted it, the alert `review-mismatch` names the PR. The core does not post again,
+  since a workflow could answer each post with another. A PR that merged without a passing
+  verdict of the core on the merged head raises the same alert.
+- **What would close it.** Pin `review` to the App, and give the driver a way to post as the
+  App that works while the core is down. The user can choose that
+  ([open question 2](#open-questions)).
+
 ## 4. Lander pre-check
 
 Run by the core on the PR's head **before arming**, from recorded observations
@@ -207,6 +245,7 @@ fact and leaves the PR unarmed (**judgment** unless labelled, F6-J5):
 | P5 | landing hold | a STOP with scope `landing` is on ([§1.6](../05-glossary.md#16-knobs)), for every PR including a P0 fixer's | confirmed 2026-12-20 (decision C: a landing hold is a scoped STOP, scope `landing`; no new knob); no fixer exemption **judgment**, J96 |
 | P6 | draft | the PR is a draft | judgment |
 | P7 | own repo | the repo is not configured as own | confirmed (G28: autonomous posts only to own repos) |
+| P8 | review verdict [MWE] | the repo's required checks include `review`, and the core has no `review` judgment of `pass` or `notes` for this head | judgment (F6-J16) |
 
 **P3 in detail** (confirmed 2026-12-19, gap closing batch 4, G31; mechanics
 **judgment**, F6-J6). The ids present in the repo's spec files at the merge
@@ -220,11 +259,13 @@ G31). In the skeleton there are no goals, so P3 passes trivially; it is built
 in the MWE.
 
 A refused head stays `refused` until the PR's head changes; a new head is
-pre-checked again.
+pre-checked again. P8 repeats a condition of `green`, so it never refuses a head that is
+only waiting for its review. It stands at the point of arming, so that no other way to
+`green` can pass it.
 
 **The driver's own PRs are not landed here** [MWE] (**judgment**, F8-J10). A PR
 that the driver writes belongs to no task, so it has no landing record. The core
-never arms, disarms or alerts on it, and P1 to P7 do not run. The driver puts it
+never arms, disarms or alerts on it, and P1 to P8 do not run. The driver puts it
 in GitHub's merge queue itself, and the same required checks decide
 ([flow 8 §7.3](flow-08-recovery.md#73-a-code-fix-while-the-core-runs)). This way a
 code fix can land while the core is broken. P4 stays as it is: it refuses a PR
@@ -261,7 +302,8 @@ that has a landing record but no running task.
   observation, GitHub may merge the pushed head if its required checks pass
   first. The `live-attempt` disarm closes this for the factory's own workers:
   auto-merge is off before their first push. A required check that is a status
-  on the commit, such as `review`, also blocks a head nobody reviewed.
+  on the commit, such as `review`, also blocks a head nobody reviewed, unless the push
+  forges that status ([§3.2](#32-who-can-post-the-review-status-mwe)).
 - **No other merge path.** Where the merge queue is enabled, the core never
   calls a direct merge; the direct API merge is only the fallback of §3 for a
   repo without a queue (J84). The core never force-pushes (verified: no
@@ -422,8 +464,8 @@ command that needs an open surgery
 | from → to | trigger | guard | action | label |
 |---|---|---|---|---|
 | — → `open` | `pr.opened` | attested head (§2) | `task.pr_linked`; task `waiting-on-pr` | confirmed |
-| `open` → `green` | observation | all required checks pass on the head | pre-check | judgment (F6-J1) |
-| `open`/`green` → `red` | observation | a required check failed on the head | §9 | verified (flow 1 §3) |
+| `open` → `green` | observation, or the core's review verdict [MWE] | all required checks pass on the head; for `review`, the core's own verdict is `pass` or `notes` | pre-check | judgment (F6-J1, F6-J16) |
+| `open`/`green` → `red` | observation, or the core's review verdict [MWE] | a required check failed on the head; for `review`, the core's own verdict is `block` | §9 | verified (flow 1 §3) |
 | `green` → `refused` | pre-check | a P-rule fails | §4 | per row of §4 |
 | `green` → `armed` | `lander.armed` | pre-check passed; no hold; auto-merge off before | auto-merge on, the armed head recorded | confirmed |
 | `armed` → `green` | `lander.disarmed` | the head moved, a live attempt holds the PR, or the core did not arm it (§5) | auto-merge off; pre-check again | judgment (J125) |
@@ -455,7 +497,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
 | `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
-| `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P7), `binding_fact` (e.g. the deleted ids) |
+| `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P8), `binding_fact` (e.g. the deleted ids) |
 | `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
 | `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
 | `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason`: `head-moved`, `live-attempt` or `not-armed` (J125, built); `landing-stop` (J84, not built) |
@@ -463,7 +505,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]` |
 | `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]` |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `cleanup-kept`, `github-stale`), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `cleanup-kept`, `github-stale`, and `review-mismatch` [MWE]), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -504,8 +546,11 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 12. **Merge-queue depth as a launch throttle** — no code path (verified, flow 1
     refusal 5).
 13. **Closing the PR of a row that is not terminal** — no code path (F6-J14).
-14. **A `review` status from a job that worked on the PR, or for a head it did not
-    read** — no code path (F6-J15).
+14. **The core posting a `review` status from a job that worked on the PR, or for a head
+    that the job did not read** — no code path (F6-J15). Others can post one
+    ([§3.2](#32-who-can-post-the-review-status-mwe)).
+15. **Arming a PR on a `review` status that is not the core's own verdict on that head** —
+    refused, P8 (F6-J16).
 
 ## 13. Judgments introduced by this flow
 
@@ -538,8 +583,11 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 - **F6-J14** — the core closes the open PRs of a row that ended by `finished_by` or
   a drop, and drops the `fix_of` rows of any closed PR.
 - **F6-J15** — the `review` job in the MWE: once per head, after the other required
-  checks; its payload, its status on the head and on the queue commit, and the
-  `statuses:write` permission.
+  checks; its payload, the previous verdict in its prompt, its status on the head and on
+  the queue commit, and the `statuses:write` permission.
+- **F6-J16** — for a PR with a landing record, `green` and P8 need the core's own review
+  verdict on that head. The check `review` stays unpinned in the MWE, with the risk of §3.2
+  and the alert `review-mismatch`.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
@@ -564,6 +612,11 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
    every PR of the factory, so no PR lands while that session is off, and the
    handover's 10 PRs with no human action cannot be reached. The cost is one
    `complex` job for each head that passes the other checks.
+2. **Is the risk of an unpinned `review` check acceptable for the MWE?** Default: yes
+   (§3.2). The core arms nothing without its own verdict, but GitHub would still merge a PR
+   that forges the status and queues itself. The alternative is to pin the check to the
+   factory's App and give the driver a key to post as the App. Then a forged status counts
+   for nothing, and the driver's session holds a credential of the App.
 
 None for the skeleton. The red-develop fixer, late red and conflict
 re-land are [v1] and follow flow 1's rules, marked in §9. The installation

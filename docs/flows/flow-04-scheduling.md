@@ -75,24 +75,25 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 | state | the row is `queued`, or the job is one of §1's rowless jobs, `active` with no live attempt | confirmed ([§1.2](../05-glossary.md#12-launch_queue)) |
 | backoff | now is at or past `next_attempt_at` of the row or the job | confirmed (G12); for jobs **judgment** (F4-J1) |
 | `deps` | every edge is met: its task is `done`, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
-| `needs` | every needed decision is in force, which `answered` and `defaulted` always are | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1) |
+| `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1) |
 | milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
 
 **When the task behind a dep does not finish the work** (**judgment**, F4-J19). An
 edge in `deps` is `{task_id, until}`, and `until` is `done` unless the core sets it
 to `ended`. An `ended` edge is met when the task is terminal and none of its PRs is
-open, whatever the outcome. Only the core makes them, for the chain of a replaced
-ruling ([flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling)).
+open, whatever the outcome. Only the core makes them: for the chain of a replaced
+ruling ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)), and for a planner row
+that matches a row outside its goal ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)).
 
-A task can become terminal without doing what the waiting row needs. The core then
-acts on the edge in the same pass. The first line that fits applies, and again if
-the new task is itself terminal:
+A task can become terminal without doing what the waiting row needs, or its work can be
+undone with the ruling that it followed. The core then acts on the edge in the same pass.
+The first line that fits applies, and again if it fits the new task too:
 
 | the task | a `done` edge | an `ended` edge |
 |---|---|---|
 | closed `done` with `finished_by` | moves to the follow-up, or to all rows of the ruling after a redesign | the same |
 | dropped as `duplicate of T-n` | moves to T-n | the same |
-| dropped with `ruling-replaced`, and the new ruling created rows | moves to those rows | is met |
+| belongs to a replaced ruling, whether it was dropped for that, is `running` or is `done` | moves to its successor ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)). With no successor it stays, with the alert `dep-dropped` | stays, and is met when the task ends |
 | dropped for any other reason | stays. The alert `dep-dropped` names the row and the dropped task | is met |
 
 - **The way out of `dep-dropped`** is the driver's:
@@ -103,11 +104,11 @@ the new task is itself terminal:
   already waits for this row, so this row cannot wait for it.
 - The wait condition of a `paused` row on a dep follows the same table.
 
-**`needs` during a second look.** A steer on a defaulted decision moves it to
-`held` while the default stays in force (confirmed, F2-Q3 A). Such a decision
-still counts as settled here, or the steer would stop work that the answer says
-keeps moving. If the driver marks it `fundamental`, the default is suspended and
-the row waits again. This flow reads flow 2's rule and adds none (**judgment**,
+**`needs` during a second look.** A steer on a defaulted decision moves it to `held`
+while the default stays in force (confirmed, F2-Q3 A). Such a decision still counts as
+settled here, or the steer would stop work that the answer says keeps moving. If the
+driver marks it `fundamental`, or anyone finds it irreversible, the default is suspended
+and the row waits again. This flow reads flow 2's rule and adds none (**judgment**,
 F4-J4).
 
 **Milestone.** The milestones for this work end with a gate on the release run,
@@ -337,7 +338,7 @@ and F4-J17; `dep-dropped` **judgment**, F4-J19). Each clears when its condition 
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
 | `idle` | no attempt is live and the same idle reason has stood for IDLE_REASON_STALE_H (2 h). Not for a STOP or a limit whose recorded end is still ahead | the factory needs input, for example goals or an answer |
 | `reservation-wait` | a candidate has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
-| `dep-dropped` | a row waits on a `done` edge to a dropped task (§2) | the driver removes the edge or drops the row |
+| `dep-dropped` | a row waits on a `done` edge to a dropped task, or to a row of a replaced ruling with no successor (§2) | the driver removes the edge or drops the row |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
 wait began has ended by then, so a longer wait shows that later launches took
@@ -372,7 +373,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `queue.held` | decision | core | `subject` (task or job), `binding` with its fields (§1). A launch or a terminal state ends it in the fold |
 | `fill.stopped` | decision | core | `idle_reason` with its fields, `held` (count per binding), `waiting` (count per filter), `live_attempts` |
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
-| `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle` or `removed` |
+| `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
 | `stop.set` / `stop.cleared` | input | user | [S] events; `scope` gains `host-tag`, `area` and `task-class`, each with its value |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped` |
 
@@ -456,7 +457,8 @@ are new commands. The skeleton has the events but no command for them.
 - **F4-J17**: `reservation-wait` after 3 h.
 - **F4-J18**: the UI layout and `core queue`.
 - **F4-J19**: an edge is met by `done` or, for the core's own chains, by the end of
-  the task; edges follow `finished_by`, duplicates and a new ruling; any other
+  the task; edges follow `finished_by`, duplicates and the successor under a new ruling,
+  also when the old task is `done`; any other
   dropped dep raises `dep-dropped`, and `core task remove-dep` clears it.
 
 All are reversible defaults.

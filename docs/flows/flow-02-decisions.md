@@ -61,7 +61,9 @@ option are always in force, so this agrees with
 [§1.2](../05-glossary.md#12-launch_queue). The rule is needed because a steered
 default stays in force while the decision is `held` (F2-Q3 A), and the state word
 alone would stop the work. A need on a superseded decision follows the decision
-that replaced it.
+that replaced it. When a decision closes with no option in any other way, the core
+removes the needs on it, and no later row gets one (**judgment**, F2-J10). Otherwise
+such a row would wait for a ruling that can never come.
 
 ### 1.2 Entry
 
@@ -83,12 +85,22 @@ A decision becomes irreversible in one of three ways:
 - **any** option of a posted draft has a class. This also stops defaults such as
   "do not spend the money", which costs some waiting. In return, a wrong
   recommendation cannot skip the user;
-- the judging pass returns `rated: irreversible`, whatever its verdict;
+- the judging pass returns `rated: irreversible`, whatever its verdict
+  ([§5](#the-judging-pass));
 - the driver marks it ([§8](#8-what-the-driver-can-do)).
 
 The core stores the first of these in the decision's `irreversible` field and
 never clears it. Every rule reads that field and not the entry. So a new draft
 that leaves the class out does not hand the decision back to the driver.
+
+**Setting the field suspends a default that is in force**, whichever of the three
+ways set it (**judgment**, F2-J15). A steered default is the usual case: it stays in
+force while a new draft is written, and that draft or its judge can find the decision
+irreversible. The rule applies also when the class is on another option than the one
+in force. Rows that have not started wait for the user's answer. Rows that are running
+finish, and the alert `irreversible-in-force` names them, so that the driver can stop
+one ([§8](#8-what-the-driver-can-do)).
+
 Upstream filings are not decisions; they have their own tab [v1].
 
 ### 1.3 Undo plan
@@ -179,12 +191,13 @@ stateDiagram-v2
 | `open` → `held` | a steer, "could we do X instead?" | the core creates the research row and the hold in one transaction | confirmed (§1.7) |
 | `defaulted` → `held` | a steer | the same. The default stays in force | confirmed (F2-Q3 A) |
 | `defaulted` → `open` | the driver marks it fundamental or irreversible | the ruling is suspended ([§8](#8-what-the-driver-can-do)) | judgment (F2-J8, F2-J15) |
+| `open` or `held`, unchanged | a steered default is still in force, and a new draft, the judge or a mark makes the decision irreversible, or the driver marks it fundamental | the ruling is suspended ([§1.2](#12-entry)). The state stays | judgment (F2-J8, F2-J15) |
 | `defaulted` → `answered` | the driver keeps the default or picks another option | keep: nothing changes but the state. Another option: [§7](#7-replacing-a-ruling) | confirmed (§1.8, J75); the state change judgment (F2-J8) |
 | `held` → `open` | the trigger is `done` | a new draft is made from the trigger's brief ([§4](#4-drafting)) | confirmed (§1.7) |
 | `held` → `open` | the trigger is `dropped` | no new draft. The gate runs on the current entry | confirmed (J20) |
 | `raised` → `answered` | the drafter found the same question under another id | closed as superseded; needs follow the other decision | judgment (F2-J10) |
-| `raised`, `open`, `held` → `answered` | withdrawn, or its subject ended: the redesigned row was dropped, the goal was withdrawn, or the ingest item was returned | closed with no option. An ingest item that waited on it is `returned` ([flow 11 §5.5](flow-11-generators-goals.md#55-item-states)) | judgment (F2-J10) |
-| `raised`, `open`, `held`, `defaulted` → `answered` | the ingest item it is about is read again, because an earlier ruling about that item was replaced | closed with no option, and a ruling it had ends. The core removes the needs on it from rows that stay | judgment (F11-J25) |
+| `raised`, `open`, `held` → `answered` | withdrawn, or its subject ended: the redesigned row was dropped, the goal was withdrawn, or the ingest item was returned | only while it has no ruling. Closed with no option, and the needs on it are removed ([§1.1](#11-decision)). An ingest item that waited on it is `returned` ([flow 11 §5.5](flow-11-generators-goals.md#55-item-states)) | judgment (F2-J10) |
+| `raised`, `open`, `held`, `defaulted` → `answered` | the ingest item it is about is read again, because an earlier ruling about that item was replaced | closed with no option, and the needs on it are removed. A ruling that it had ends, and its undo plan runs ([§7](#7-replacing-a-ruling)) | judgment (F11-J25) |
 
 **A `held` decision never defaults** (confirmed, F2-Q2 A). After a trigger that
 finished, the default also waits for the new draft (**judgment**, F2-J9): the old
@@ -321,7 +334,9 @@ moderate"):
   applies. The checks on it come later: the driver's mark, its flags and the
   decay guard.
 - If a steered default is still in force and the new entry stays `open`, the old
-  default stays in force until the answer (**judgment**, F2-J5).
+  default stays in force until the answer (**judgment**, F2-J5). This does not hold for
+  an irreversible decision or a marked one: there the default is suspended
+  ([§1.2](#12-entry)).
 - A decision that stays `open` blocks only the rows that need it. The scheduler
   routes around them (principle 5).
 
@@ -343,8 +358,10 @@ A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6)
  "reason": "...", "evidence": ["file, test, commit or decision id"]}
 ```
 
-- The core refuses `agree` together with a `rated` of `fundamental` or
-  `irreversible`, and a verdict without a reason.
+- **The rating beats the verdict.** The core accepts `agree` together with a `rated` of
+  `fundamental` or `irreversible`, and records the verdict as `disagree`. Refusing the
+  result would relaunch the judge, and at the cap the rating would be lost. The core
+  refuses a verdict without a reason.
 - **One verdict per draft.** The core never asks again for the same draft, so it
   cannot repeat the question until a judge agrees. An infrastructure death
   relaunches the job as usual. If the job fails at its relaunch cap, the core
@@ -369,7 +386,7 @@ A default and an answer have the same effect, in one transaction:
 
 `carried_by` is one of `tasks [T-…]`, `doc <path>`, `superseded by D-m`,
 `work-only` or `withdrawn`. The first four are §1.12's. `work-only` means that the
-option creates no rows, and the rows already waiting or the ingest item carry it.
+option creates no rows, and the rows that need the decision or the ingest item carry it.
 `withdrawn` is new
 (**judgment**, F2-J10). A decision closed with no option gets `superseded by D-m`
 or `withdrawn` from its closing event, with no `decision.carried`.
@@ -389,13 +406,19 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   decision gets these, also one that was waiting for it.
 - `rulings[]`, a list of `{decision_id, ruling_no}`: the rulings that the row
   exists for (**judgment**, F2-J16). A carried row names its own decision. If the
-  decision is about a task, the row also takes that task's `needs` and `rulings[]`.
+  decision is about a task, the row also inherits from that task, as a follow-up does.
 
-**Follow-ups inherit both** (**judgment**, F2-J16). A row that comes from another
-row's `follow_ups[]` or `finished_by` gets that row's `needs` and `rulings[]`.
-Without them, work split off from a carried row would go on building an option
-that was replaced. The rows of a goal that came from a decided ingest item get them
-from the item ([flow 11 §1.4](flow-11-generators-goals.md#14-goal)).
+**Every launch records its rulings** (**judgment**, F2-J17). When a row launches, the
+core adds to its `ran_with[]` the ruling in force of each decision that it needs, in
+the shape of `rulings[]`. So `rulings[]` says why a row exists, and `ran_with[]` says
+which options its work followed. A row that waited for a decision has only the second.
+
+**Follow-ups inherit** (**judgment**, F2-J16 and F2-J17). A row that comes from another
+row's `follow_ups[]` or `finished_by` gets that row's `needs`. Its `rulings[]` are the
+`rulings[]` and the `ran_with[]` of that row, because it exists as a result of that run.
+Without them, work split off from a row would go on building an option that was
+replaced. The rows of a goal that came from a decided ingest item get them from the item
+([flow 11 §1.4](flow-11-generators-goals.md#14-goal)).
 
 **Redesign** (confirmed, J67). The original row is `blocked` with reason
 `redesign` and `needs` on the decision, from `raised` on. The ruling creates the
@@ -409,53 +432,107 @@ state cannot occur.
 ## 7. Replacing a ruling
 
 A ruling is replaced when the driver or the user overrides a default, or when a
-new draft leads to a different default (F2-Q3 A). If the option is the same,
-nothing is created and work goes on. Otherwise `ruling_no` goes up, and in one
-transaction (**judgment**, F2-J12 and F2-J16, except as labelled):
+new draft leads to a different default (F2-Q3 A). An answer closes the decision, so
+only a default can be replaced. If the option is the same, nothing is created and work
+goes on. A ruling *ends* without a successor when its decision closes as `item-reread`.
 
-1. **Unstarted rows of the old ruling are dropped** with reason `ruling-replaced`. A
-   row is *of the old ruling* when its `rulings[]` names a `ruling_no` that is no
-   longer the current one. So this covers the rows the ruling created, the rows of a
-   goal that rests on it, and the follow-ups of both. *Unstarted* means `queued`,
-   `paused` or `blocked`.
-2. **Rows that are running** carry to the end, as started work always does. That
-   includes a row that waits on its PR.
-3. **The core creates the revert rows** of the old ruling's undo plan as queued
-   tasks (confirmed, J15). It does so only if a row that needs the decision was ever
-   launched. Otherwise there is nothing to undo. The prompt of a revert row lists
-   every task built on the old ruling with its PRs, computed from the graph when the
-   row launches. A revert row has no `rulings[]` and no `needs` on the decision: it
-   stays needed if the ruling is replaced once more, and it must not wait for
-   itself. For an ingest item it is in the maintenance lane.
-4. **The new option is carried out** as in [§6](#6-carrying-a-ruling-out).
+Otherwise `ruling_no` goes up, and the core applies this section in one transaction
+(**judgment**, F2-J12, F2-J16 and F2-J17, except as labelled). The aim fixes every
+case: **afterwards the board holds the work it would hold if the new option had been
+the first ruling, and the undo of the old option comes first.**
 
-**The rule of step 1 holds on every later pass too.** A running row of the old
-ruling that dies, checkpoints, loses its PR or becomes `blocked` is dropped instead
-of started again. A follow-up that it still creates is dropped in the same pass.
+### 7.1 What happens to each row
 
-**The order** (**judgment**, F2-J12). The core links the steps with `ended` edges
-([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)). Such an edge is met when the
-row is terminal and none of its PRs is open, whether it was `done` or `dropped`. So
-no outcome of an earlier step can hold a later one for ever.
+The first relation that fits a row applies. "The ruling" is the one being replaced.
 
-- A revert row waits for each row that needs the decision and is running, each row
-  of step 1 whose PR is not closed yet, and any earlier revert row of the decision.
-- Every unstarted row that needs the decision waits for its revert rows. That covers
-  the new option's rows, now or created later, and the rows that were already
-  waiting.
+| relation to the ruling | test | example |
+|---|---|---|
+| *made* | `rulings[]` names it | a row of the option, a planner row of a goal that rests on it, a follow-up of either |
+| *ran* | only `ran_with[]` names it | a Q1 follow-up or a driver's goal row that was launched under it |
+| *waits* | the row needs the decision, and neither field names the ruling | the same row before its first launch |
+| *revert* | it undoes an earlier ruling of this decision | — |
+| *built on* | none of the above, and a `done` edge leads to a *made* or *ran* row | a task that uses the result of a carried row |
+| *none* | all other rows | unrelated work, and `fix_of` rows, which follow their PR ([flow 6 §7](flow-06-landing.md#7-done-semantics)) |
 
-Waiting rows that the old ruling did not create stay queued and now follow the new
-one. **A decision about an ingest item** has no rows of its own to carry out. The
-goal that rests on it has rows, and steps 1 to 3 apply to them. The core then takes
-back what the item added to the goal and reads the item again
+| relation | unstarted: `queued`, `paused`, `blocked` | `running`, also while it waits on its PR | `done` | `dropped` before |
+|---|---|---|---|---|
+| *made* | dropped, `ruling-replaced` | carries to the end. If it would become unstarted, it is dropped instead | stays, and the revert rows undo its work | nothing |
+| *ran* | dropped, and **copied** | as *made*, and **copied** now | as *made*, and **copied** | nothing |
+| *waits* | stays, follows the new option, and waits for the revert rows | cannot occur: the launch made it *ran* | nothing. It closed without a run, as a redesigned row does | nothing |
+| *revert* | stays | carries on | nothing | nothing |
+| *built on* | stays. Its edge moves to the successor ([§7.2](#72-who-waits-for-whom)) | carries on. If it becomes unstarted, its edge moves then | stays. The prompt of the revert rows lists it | nothing |
+| *none* | nothing | nothing | nothing | nothing |
+
+**The core then creates three kinds of row**, all `queued`:
+
+1. **Revert rows**, from the undo plan of the replaced ruling's draft (confirmed, J15),
+   if the `ran_with[]` of any row names the ruling. Otherwise there is nothing to undo.
+   A plan without `rows[]` gives one row that carries its other lists. The prompt lists
+   every task built on the old ruling with its PRs, computed from the graph when the row
+   launches. A revert row has no `rulings[]` and no `needs` on the decision: it stays
+   needed if the ruling is replaced once more, and it must not wait for itself. For an
+   ingest item it is in the maintenance lane.
+2. **The rows of the new option**, as in [§6](#6-carrying-a-ruling-out). There are none
+   when the ruling ended.
+3. **One copy of each *ran* row** that the table marks. That row was not created by the
+   option, so no option creates it again, and its work is about to be undone. Without the
+   copy a `work-only` option would have nobody to build it. The copy has the original's
+   source, text, kind, priority, goal, `covers`, footprint, tags, `needs`, `rulings[]` and
+   `done` edges. It has `copy_of`, and no PR, brief or attempts of its own. Its prompt
+   names the brief of the original and says which option that one followed. If the goal is
+   `closed` or `closing`, the copy goes to the maintenance lane. If it is `withdrawn`,
+   there is no copy. A row that already belonged to another replaced ruling gets no copy
+   either, since that replacement has provided for its work.
+
+**The rows of an old ruling.** A row belongs to an old ruling when its `rulings[]` or
+`ran_with[]` names a `ruling_no` that is no longer the current one. **Such a row never
+starts again.** This holds on every later pass: when it dies, checkpoints, loses its PR
+or becomes `blocked`, the core drops it instead. A follow-up that it still creates is
+dropped in the same pass.
+
+**Dropped follow-ups are shown to the driver.** A follow-up may report something that
+has nothing to do with the option, such as a bug. The core cannot tell, because it reads
+no text. So the alert `follow-ups-dropped` names the decision and each row from
+`follow_ups[]` that was dropped this way, and the decision page lists them. The driver
+adds the ones that still matter with `core task add`.
+
+### 7.2 Who waits for whom
+
+An `ended` edge ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)) is met when the
+row is terminal and none of its PRs is open, whether it was `done` or `dropped`.
+
+| waiting row | waits for | edge | set |
+|---|---|---|---|
+| a revert row | each *made* or *ran* row that is `running`, and each one that is terminal with an open PR | `ended` | only when the revert row is created |
+| a revert row | each unfinished *revert* row of the decision | `ended` | only when the revert row is created |
+| an unstarted row that needs the decision, or a copy | each unfinished revert row of the decision | `ended` | at the replacement, or when the row is created later |
+| any unstarted row that stays or is new, with a `done` edge to a row of an old ruling | that row's successor, instead of the row | `done` | on every pass |
+
+**The successor** of a row is its copy. If it has none, it is the copy of the row that it
+was split off from. If there is none either, it is all rows of the current option. If
+there is nothing at all, the edge stays and the alert `dep-dropped` names it.
+
+**No cycle can form.** A revert row waits only for earlier revert rows and for rows that
+were running or terminal at the replacement. Those rows never become unstarted again,
+because the core drops them instead. So they never wait for a revert row. A requeued row
+is the case that used to deadlock, and its work is now in its copy. A successor edge that
+would close a cycle is removed, as flow 4 says.
+
+**A decision about an ingest item** has no rows of its own to carry out. The goal that
+rests on it has rows, and the tables apply to them. The core then takes back what the
+item added to the goal and reads the item again
 ([flow 11 §5.6](flow-11-generators-goals.md#56-when-a-ruling-behind-an-item-is-replaced)).
+That can end the ruling of a later decision about the same item. The revert rows of the
+later decision then come first, and those of this decision wait for them. The later ones
+never wait for this decision, so this adds no cycle.
 
-**The decay guard** (confirmed, round 8b, G27, J41). For each `defaulted`
-decision the core counts the `done` rows whose `needs` names it, plus their
-`done` dependents through `deps`, each once. At `decay_flag_n` (5) it moves to the
-top of the list as "getting expensive to undo". Nothing pauses. Keeping or
-overriding the default clears the flag. The count is computed, so it has no
-event.
+### 7.3 The decay guard
+
+(Confirmed, round 8b, G27, J41.) For each `defaulted` decision the core counts the
+`done` rows whose `needs` names it, plus their `done` dependents through `deps`, each
+once. At `decay_flag_n` (5) it moves to the top of the list as "getting expensive to
+undo". Nothing pauses. Keeping or overriding the default clears the flag. The count is
+computed, so it has no event.
 
 ## 8. What the driver can do
 
@@ -470,7 +547,7 @@ core CLI command or a button on the decision page, and one recorded event with
 | defer | `core decision defer D-n --until T-m` | `open` | `held` on T-m |
 | mark fundamental | `core decision mark-fundamental D-n --reason …` | all but `answered` | it can no longer default |
 | mark irreversible | `core decision mark-irreversible D-n --reason …` | all but `answered` | it can no longer default, and only the user can answer it |
-| withdraw | `core decision withdraw D-n --reason …` | `raised`, `open`, `held` | closed; refused while an unfinished row needs it |
+| withdraw | `core decision withdraw D-n --reason …` | `raised`, `open`, `held` | closed; refused while an unfinished row needs it, or when it has a ruling. A ruling is kept or replaced by an answer |
 | draft again | `core decision redraft D-n` | `raised`, `open` | a new drafter job |
 | flag a judgment | `core judgment flag V-n --reason …` | any judgment | recorded for the retro; changes no state |
 
@@ -485,15 +562,16 @@ core CLI command or a button on the decision page, and one recorded event with
   `crates/fc-core/src/operator.rs`). The driver presents the decision, and the
   user's token answers it (**judgment**, F2-J4). On one machine this makes the
   record honest; it does not stop a driver that reads the user's token.
-- **The marks** are for a decision that the factory graded too low (confirmed
-  2026-12-22 for `fundamental`; `irreversible` **judgment**, F2-J15). On a decision
-  whose default is in force, a mark suspends the default (**judgment**, F2-J8).
-  Running rows finish, and queued ones wait for the answer. The answer then
-  continues or replaces the ruling by [§7](#7-replacing-a-ruling). If a running row
-  is about to do something that cannot be undone, the driver ends its run with
-  `core attempt kill` in a surgery
-  ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)).
-  The relaunch then waits for the answer like every other queued row.
+- **The marks** are for a decision that the factory graded too low (confirmed 2026-12-22
+  for `fundamental`; `irreversible` **judgment**, F2-J15). On a decision whose default
+  is in force, a mark suspends the default (**judgment**, F2-J8), as the other two ways
+  of [§1.2](#12-entry) do. Running rows finish, and queued ones wait for the answer. The
+  answer then continues or replaces the ruling by [§7](#7-replacing-a-ruling). If a
+  running row is about to do something that cannot be undone, the driver ends its run
+  with `core attempt kill` in a surgery
+  ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)). The
+  row then waits for the answer like every other queued row. If the answer picks another
+  option, [§7.1](#71-what-happens-to-each-row) drops it.
 - **A flag is not a correction.** To change the outcome, the driver also answers,
   steers or marks. The daily retro reads flags, marks and overrides per judgment
   kind and tier [v1]. Until flow 9 exists they are recorded and listed.
@@ -549,7 +627,7 @@ events, appended in the same transaction.
 | `decision.posted` | decision | core | `decision_id`, `draft_no`, `job_id`, `entry` |
 | `decision.defaulted` | decision | core | `decision_id`, `draft_no`, `option_id`, `judgment_id?` (the pass that agreed) |
 | `decision.answered` | input | driver / user | `decision_id`, `draft_no`, `option_id`, `note?` |
-| `decision.carried` | decision | core | `decision_id`, `ruling_no`, `option_id`, `carried_by`, `revert_tasks[]`, `dropped_tasks[]` |
+| `decision.carried` | decision | core | `decision_id`, `ruling_no`, `option_id`, `carried_by`, `revert_tasks[]`, `dropped_tasks[]`, `copies[]` of `{task_id, copy_of}` |
 | `decision.steered` | input | driver / user | `decision_id`, `proposal` |
 | `decision.deferred` | input | driver / user | `decision_id`, `until` |
 | `decision.held` | decision | core | `decision_id`, `until`, `cause`: `posted`, `steered`, `deferred` or `trigger-moved` |
@@ -557,24 +635,26 @@ events, appended in the same transaction.
 | `decision.marked_fundamental` | input | driver / user | `decision_id`, `reason` |
 | `decision.marked_irreversible` | input | driver / user | `decision_id`, `reason` |
 | `decision.withdrawn` | input | driver / user | `decision_id`, `reason` |
-| `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?` |
+| `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]` and `copies[]` |
 | `judgment.recorded` | decision | core | the record of [§1.4](#14-judgment-record) |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason` |
-| `alert.raised` / `alert.cleared` | decision | core | new kind `decision-draft-failed`; cleared by the next `decision.posted` or by a close |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted` or by a close. `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision; cleared when none is, or by the answer. `follow-ups-dropped`: one occurrence, stays until acknowledged (J109) |
 
 New values of existing types:
 
 - job kinds `decision-drafter` and `judge`, with the modes of
   [§1.4](#14-judgment-record);
-- task sources `decision {decision_id, option_id}`, `revert {decision_id}` and
-  `steer {decision_id}`;
+- task sources `decision {decision_id, option_id}`, `revert {decision_id, ruling_no}`
+  and `steer {decision_id}`. A copy keeps the source of its original;
 - drop reason `ruling-replaced {decision_id}`, the one drop that the core makes for
   a decision;
-- task fields `rulings[]` ([§6](#6-carrying-a-ruling-out)) and `kind`, `worker` or
-  `research`.
+- task fields `rulings[]` and `ran_with[]` ([§6](#6-carrying-a-ruling-out)), `copy_of`
+  ([§7.1](#71-what-happens-to-each-row)) and `kind`, `worker` or `research`. The fold sets
+  `ran_with[]` from the launch, so it needs no event.
 
 The drafter's and the judge's ways of making a decision irreversible need no event
-of their own. The fold reads them from `decision.posted` and `judgment.recorded`.
+of their own. The fold reads them from `decision.posted` and `judgment.recorded`, and
+suspends the default in the same step.
 
 **Crashes and repeats.** Each input and what it causes commit together, so a
 `kill -9` leaves either all of a ruling or none of it. A repeated command returns
@@ -602,7 +682,8 @@ its first event (J85). A second answer to an `answered` decision is refused.
 8. **A hold on a task that waits on this decision**, through `needs`, `deps` or
    another hold, is refused. Neither could ever finish (F2-J9; extends J73).
 9. **A steer on a `held` decision** is refused and names the trigger it waits for.
-10. **Withdrawing a decision that an unfinished row needs** is refused.
+10. **Withdrawing a decision that an unfinished row needs, or that has a ruling**, is
+    refused (F2-J10).
 11. **`duplicate_of` for a redesign decision, or naming a closed decision without a
     ruling**, is refused. A redesign must create its own follow-ups (F2-J10).
 12. **Lowering a grade, or clearing a mark or the `irreversible` field**, has no
@@ -610,7 +691,11 @@ its first event (J85). A second answer to an `answered` decision is refused.
 13. **A rule that reads the question, the note or the detail doc** has no code path
     (confirmed, Q2).
 14. **Launching a row of a replaced ruling** has no code path. The core drops it
-    (F2-J16).
+    (F2-J16, F2-J17).
+15. **Launching a row on a default of an irreversible decision** has no code path. The
+    default is suspended (F2-J15).
+16. **Replacing a ruling without a copy of each *ran* row** that
+    [§7.1](#71-what-happens-to-each-row) marks has no code path (F2-J17).
 
 ## 12. UI view
 
@@ -621,7 +706,7 @@ Everything is rendered from state (confirmed); the layout is **judgment** (F2-J1
 |---|---|---|
 | Blocked on you | one decision at a time: question, options with effort and reversibility, recommendation and why, undo plan, detail doc, the judge's verdict and reason, the rows that wait, who can answer, and the view switch | every action of §8 |
 | In progress | `raised` decisions with their drafter job; `open` ones being judged or redrafted; `held` ones with their trigger | either mark; withdraw; answer once posted |
-| Defaulted | the ruling, its rows, the built-on count against `decay_flag_n`, and the undo plan | keep, override, steer, either mark |
+| Defaulted | the ruling, its rows, the built-on count against `decay_flag_n`, the undo plan, and the follow-ups that a replacement dropped | keep, override, steer, either mark |
 | Judgments | newest first, with filters on kind, verdict and flagged | flag |
 | Task row | each decision it needs, and that decision's state | open the decision |
 
@@ -640,7 +725,7 @@ Everything is rendered from state (confirmed); the layout is **judgment** (F2-J1
   force until it is replaced.
 - **F2-J6**: the job kind `judge` and its modes; the judging pass: mode
   `decision-default`, tier `complex`, one verdict per draft, its own rating of the
-  grade.
+  grade, which beats an `agree`.
 - **F2-J7**: one judgment record for all flows, with one list of kinds; a flag
   changes no state.
 - **F2-J8**: the mark suspends a default in force; keeping a default makes it
@@ -649,19 +734,24 @@ Everything is rendered from state (confirmed); the layout is **judgment** (F2-J1
   follow `finished_by`; no circular holds; `held` can be answered; answers name
   their draft.
 - **F2-J10**: closing without an option: duplicates, withdrawals, dropped
-  originals, withdrawn goals.
+  originals, withdrawn goals. The needs on it are removed. A decision with a ruling
+  cannot be withdrawn.
 - **F2-J11**: what a carried row gets, above all `needs` on its decision; the
   maintenance lane when its goal is no longer `open`.
-- **F2-J12**: how a ruling is replaced: drop unstarted rows, let running ones
-  finish, revert only if something launched, then build the new option. The steps
-  are linked with `ended` edges.
+- **F2-J12**: how a ruling is replaced: the tables of [§7](#7-replacing-a-ruling). Drop
+  unstarted rows, let running ones finish, revert only if something ran, then build the
+  new option. The `ended` edges of a revert row are fixed when it is created.
 - **F2-J13**: the driver event class `decide`.
 - **F2-J14**: `paused` and `blocked` rows count as waiting; the page layout.
 - **F2-J15**: irreversible is a field of the decision, set by a class in any draft, by
-  the judge's rating or by the driver's `mark-irreversible`, and never cleared.
+  the judge's rating or by the driver's `mark-irreversible`, and never cleared. Each of
+  the three suspends a default in force, with an alert while a row still runs on it.
 - **F2-J16**: rulings are numbered, and a row names the rulings it exists for.
   Follow-ups inherit `needs` and `rulings[]`. A row of a replaced ruling never
-  starts again.
+  starts again. Follow-ups dropped for that reason are shown to the driver.
+- **F2-J17**: `ran_with[]` records the rulings that a row was launched with, and a row
+  that ran with a replaced ruling belongs to it. If the ruling did not create the row,
+  the core makes one copy of it for the new option.
 
 ## 14. Open questions
 

@@ -1122,7 +1122,7 @@ above and in that file's history.
 - **Flows 2, 4, 8 and 11 wait for the user's review** (drafted 2026-12-22 from
   the user's answers). The MWE's code gate opens with that review. The built
   skeleton still uses the minimal flows 4 and 8 (J87, J88).
-- **Seven ranked questions for the user**, each with a default in force:
+- **Eight ranked questions for the user**, each with a default in force:
   `docs/07-open-questions.md`, "Flows 2, 4, 8 and 11, 2026-12-22".
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
@@ -1186,7 +1186,7 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
    run record. The code is on branch `skeleton`.
 2. **Skeleton setup** per the checklist (J92), recording each result under
    "Open". Items 3, 4, 5, 9 and 10 are not done in full.
-3. **The user reviews flows 2, 4, 8 and 11** and answers the seven ranked questions.
+3. **The user reviews flows 2, 4, 8 and 11** and answers the eight ranked questions.
    The review opens the MWE's code gate.
 4. **Build the MWE** against those flows. `ARCHITECTURE.md`, "What the MWE flows
    change", lists what the code lacks.
@@ -1743,5 +1743,12 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
 - **2026-12-22 — the independent review of the four drafts, `block (8)`, 16 findings,
   all fixed.** New judgments F2-J15, F2-J16, F4-J19, F6-J14, F6-J15, F8-J14 and F11-J24
   to J28, and one new question (the `review` job in the MWE), all in
-  `docs/07-open-questions.md`, "Flows 2, 4, 8 and 11, 2026-12-22". Docs only. The fixes
-  have had no second review yet.
+  `docs/07-open-questions.md`, "Flows 2, 4, 8 and 11, 2026-12-22". Docs only.
+- **2026-12-22 — the second independent review, `block (4)` with 7 notes, all fixed.**
+  Three of the four blockers were about replacing a ruling, which the first round had
+  patched already. Flow 2 §7 is now one table over every relation and row state, and the
+  rules follow from it. New judgments F2-J17 and F6-J16. Revised: F2-J6, F2-J10, F2-J12,
+  F2-J15, F2-J16, F4-J19, F6-J15, F8-J14, F11-J25 and F11-J27. J117 is settled for the MWE:
+  `review` stays unpinned, and the core counts only its own verdict. One new question for
+  the user, on that risk. The table is in `docs/07-open-questions.md`, "Flows 2, 4, 8 and
+  11, 2026-12-22". Docs only. This round has had no independent review yet.

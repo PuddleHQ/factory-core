@@ -215,7 +215,8 @@ ever-blocked rows, round-4 board count), never dropped them.
 | running → done | worker's typed result | brief exists and validates ([§1.15](#115-brief)); or computed: every PR in `prs` merged and no land process |
 | running → done | typed result: the finish needs an undecided question | the core creates the follow-up carrying the context, with `needs` on the decision, and closes the original `done` with `finished_by` (confirmed 2026-12-13, Q1; verified precedent, above) |
 | queued/paused/blocked → dropped | user event | via the UI only; always available (confirmed 2026-12-19, round 4) |
-| queued/paused/blocked → dropped [MWE] | computed | the row belongs to a replaced ruling (F2-J16) or a withdrawn goal (F11-J15, F11-J28). A `fix_of` row whose PR was closed is dropped from any state (F6-J14). When a row ends with an open PR, the core closes that PR (F6-J14). All **judgment**; [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine) |
+| queued/paused/blocked → dropped [MWE] | computed | the row belongs to a replaced ruling, which created it or which it ran with (F2-J16, F2-J17), or a withdrawn goal (F11-J15, F11-J28). A `fix_of` row whose PR was closed is dropped from any state (F6-J14). When a row ends with an open PR, the core closes that PR (F6-J14). All **judgment**; [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine) |
+| queued/paused/blocked → done [MWE] | computed, once after a restore | a PR of the row's branch merged after the dump (**judgment**, F8-J14; [flow 8 §9](flows/flow-08-recovery.md#9-backup-and-restore-mwe)) |
 | done/dropped → archived | archive step | automatic, same tick; `done` needs its brief (validating, or existing for a `finished_by` close), `dropped` archives without one (verified: `board-set` refused only `done` with no brief, T-3029) |
 
 **Backoff by cause** (confirmed 2026-12-19, gap closing batch 2; closes G12).
@@ -827,7 +828,8 @@ rows, never a launch of their own ([§1.5](#15-priority)).
   work proceeds; correction later. Defaulted is a revisit list, never a block.
 - `irreversible` — any option is outward-facing or cannot be undone (that one
   such option is enough is **judgment**, F2-J4), or the judging pass or the driver
-  found the decision irreversible. That is never cleared (**judgment**, F2-J15).
+  found the decision irreversible. That is never cleared, and it suspends a default that is
+  in force (**judgment**, F2-J15).
   The list: filing upstream, spending
   money or using **paid resources** (never autonomous; confirmed 2026-12-19,
   round 3), deleting user data, security-model changes, and credentials
@@ -878,14 +880,16 @@ computed, never stated: for scheduling, a row is *waiting* — never `blocked`,
 which is a typed hold ([§1.1](#11-taskstate)) — iff any dep is not `done`, any needed decision
 is not in force, or the milestone of its goal is not reached
 ([flow 4 §2](flows/flow-04-scheduling.md#2-waiting-filters)). In the MWE an edge moves
-when its task closes with `finished_by`, is a duplicate, or belonged to a replaced
+when its task closes with `finished_by`, is a duplicate, or belongs to a replaced
 ruling. Any other dropped dep raises the alert `dep-dropped`, and the edges that the core
 makes to undo a ruling are met when the task ends, whatever the outcome (**judgment**,
 F4-J19). A decision is **in force** when it has a ruling, from an answer
 or a default, that is not suspended ([flow 2 §1.1](flows/flow-02-decisions.md#11-decision); **judgment**,
-F2-J1). An `answered` or `defaulted` decision is in force. So is a `held` one whose
-default was steered, and a default that the driver marked `fundamental` is not
-until it is answered. There is no "blocked on D-x" prose; a wait named in prose without an edge is a defect the core flags.
+F2-J1). A `defaulted` decision is in force, and so is one `answered` with an option. So is
+a `held` one whose default was steered. A default is suspended, and not in force until the
+answer, once the driver marks the decision `fundamental` or anyone finds it irreversible
+(F2-J8, F2-J15). When a decision closes with no option, the needs on it are removed
+(F2-J10). There is no "blocked on D-x" prose; a wait named in prose without an edge is a defect the core flags.
 
 The graph is checked every tick: a cycle is a refusal — no row in a cycle is
 eligible, and the cycle is reported with its members (**judgment**, J73, follows from
@@ -1288,7 +1292,7 @@ created from followups in task results is one of the normal ways tasks are
 created"). A job's typed result schema carries a structured `follow_ups` field;
 when the core applies the result it creates one row per entry, carrying the
 parent's id and context. Nothing scans briefs for loose ends. A follow-up row
-**inherits its parent's goal, milestone and priority** (confirmed 2026-12-19 (defaults review), J10; the goal is added in round 7), and in the MWE its `needs` and `rulings[]` (**judgment**, F2-J16). The experiment instead ran a follow-up harvest job over recent
+**inherits its parent's goal, milestone and priority** (confirmed 2026-12-19 (defaults review), J10; the goal is added in round 7), and in the MWE its `needs`, its `rulings[]` and the rulings it ran with (**judgment**, F2-J16, F2-J17). The experiment instead ran a follow-up harvest job over recent
 briefs — 29 times (`work/README.md:77`, T-3316) — the prose workaround this
 field replaces.
 

@@ -244,7 +244,8 @@ changed needs a new review first.
 `DESIGN.md`, `ARCHITECTURE.md` and the flow the change implements. It answers in
 puddle's verdict format (b1): `pass`, `notes only (N)` or `block (N)`, each
 finding as `file:line, what, why, way out`. The reviewer never wrote the
-change.
+change. For a new head of a reviewed pull request, it also gets the previous verdict and
+says which findings are fixed.
 
 **In the factory.** The core runs the review as a job of a new kind, `review`,
 dispatched when a pull request's head changes. Its typed result is the
@@ -256,9 +257,15 @@ work runs the review and posts the status. For the driver's own pull requests th
 stays so.
 
 **Forgery.** A workflow in the repository can post a status named `review` with
-its own token, and a pull request can change the workflow. Pinning the
-required check to the factory's GitHub App (`integration_id` in the ruleset)
-closes that hole once the App posts the status (J117).
+its own token, and a pull request can change the workflow. In the MWE the core
+therefore arms a factory pull request only on its own recorded verdict for that head, and
+ignores the status (**judgment**, F6-J16; not built). GitHub still accepts a forged status,
+so a pull request that something else puts in the merge queue can merge without a review.
+Pinning the required check to the factory's GitHub App (`integration_id` in the ruleset)
+would close that hole (J117). The MWE does not pin it, because the driver could then not
+post for its own pull requests, and could not repair a core that is down.
+[Flow 6 §3.2](flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe) has the
+remaining risk.
 
 ## The required checks
 

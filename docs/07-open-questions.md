@@ -42,15 +42,15 @@ defaults that come up with the flow review:
 
 | flow | judgments | list |
 |---|---|---|
-| 2 | F2-J1 to F2-J14 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
-| 4 | F4-J1 to F4-J18 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
+| 2 | F2-J1 to F2-J17 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
+| 4 | F4-J1 to F4-J19 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
 | 5 | F5-J1 to F5-J29 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
-| 6 | F6-J1 to F6-J13 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
-| 8 | F8-J1 to F8-J13 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
-| 11 | F11-J1 to F11-J23 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
+| 6 | F6-J1 to F6-J16 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
+| 8 | F8-J1 to F8-J14 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
+| 11 | F11-J1 to F11-J28 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
-The user has reviewed those of flows 5 and 6 (2026-12-20). Those of flows 2, 4, 8 and
-11 are new and unreviewed.
+The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). F6-J14 to F6-J16
+and those of flows 2, 4, 8 and 11 are new and unreviewed.
 
 | # | Item | Where | Status | Resolution | Evidence |
 |---|---|---|---|---|---|
@@ -170,7 +170,7 @@ The user has reviewed those of flows 5 and 6 (2026-12-20). Those of flows 2, 4, 
 | J114 | The merge gate of factory-core (new, 2026-12-20) | [08-quality-gates.md](08-quality-gates.md) | `judgment` — default applied (the failures it answers `verified`, research F1–F3) | One required aggregate check, `gates`, on `pull_request` and `merge_group`, over every gate of `scripts/check.sh` (no light mode, no path filter); each gate runs in its own process and passes only by reaching its end | [research-puddle-quality-gates.md](research-puddle-quality-gates.md) F1 (light CI: ~657 of ~820 develop runs red), F2 (an `exit 0` skipped the other gates for 16 days), F3 (non-required mutants: 18 late reds) |
 | J115 | Coverage and exclusion limits (new, 2026-12-20) | [08-quality-gates.md — Exclusions](08-quality-gates.md#exclusions) | `judgment` — default applied | Every added line covered; floors and a baseline that may only rise (`scripts/coverage-baseline.json`, 0.05-point wobble); at most 40 coverage exclusions and 40 mutant exclusions, each with a written reason, keyed by text or function, failing when stale | Research a10, a11, F5 (puddle's 1,036 exclusion rows, 185 of them reachable error paths) |
 | J116 | The `review` job kind (new, 2026-12-20; proposal, not built) | [08-quality-gates.md — The review gate](08-quality-gates.md#the-review-gate) | `judgment` — proposal for the user; drawn for the MWE 2026-12-22 as a default (F6-J15) | The core dispatches a read-only `review` job when a PR head changes; its typed result (`pass`, `notes`, `block` with findings) becomes the required `review` status on the head, and on the merge-queue commit when the queued head is the reviewed one. Until it is built, the coordinating session runs the review and posts the status with `scripts/post-review-status.sh` | Research b1, b2, F6 (both prose-only reviews faded; the one deep review found a high-severity bypass every mechanical gate passed) |
-| J117 | Who may post a required status (new, 2026-12-20; proposal) | [08-quality-gates.md — The review gate](08-quality-gates.md#the-review-gate) | `judgment` — not applied | Pin `gates` to GitHub Actions (`integration_id` 15368, as puddle's ruleset does) and `review` to the factory's GitHub App once the App posts it, so a workflow a PR edits cannot post a passing `review` | Puddle's develop ruleset pins `linux (all gates)` to 15368 (`gh api`, 2026-12-20); a PR can change the workflow that its own `GITHUB_TOKEN` runs |
+| J117 | Who may post a required status (new, 2026-12-20; settled for the MWE 2026-12-22) | [08-quality-gates.md — The review gate](08-quality-gates.md#the-review-gate), [flow 6 §3.2](flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe) | `judgment` — the pin is not applied in the MWE (F6-J16) | **For the MWE:** `review` stays unpinned, so that the driver can post it for its own PRs while the core is down. The core arms a factory PR only on its own recorded verdict. **Remaining risk:** GitHub accepts a forged `review`, so a PR that is queued by something other than the core can merge without a review. **The proposal, still open:** pin `gates` to GitHub Actions (`integration_id` 15368, as puddle's ruleset does) and `review` to the factory's GitHub App once the App posts it, so a workflow a PR edits cannot post a passing `review` | Puddle's develop ruleset pins `linux (all gates)` to 15368 (`gh api`, 2026-12-20); a PR can change the workflow that its own `GITHUB_TOKEN` runs |
 | J118 | Advisories on a pull request (new, 2026-12-20) | [08-quality-gates.md — The gates](08-quality-gates.md#the-gates) | `judgment` — default applied | `deny` checks advisories only when `Cargo.lock` changed since the base; the nightly job checks every dependency and opens an issue | Research a7: puddle kept advisories off develop PRs because "a new advisory fails every pull request at once", and they escaped three times before lock-file PRs ran them |
 | J119 | How mutants are judged (new, 2026-12-20) | [08-quality-gates.md — mutants](08-quality-gates.md#mutants) | `judgment` — default applied | Every mutant on a changed line, in the PR and in the merge queue, judged by the mutated package's own tests (`test_workspace = false`); a survivor or a timeout fails; nextest kills a runaway test at 60 s so an endless loop counts as caught | Research a12, F3; the 2026-12-20 timeout of `delete ! in settle` |
 | J120 | The lint policy (new, 2026-12-20) | [08-quality-gates.md — clippy](08-quality-gates.md#clippy) | `judgment` — default applied | `pedantic` plus puddle's restriction set and `wildcard_enum_match_arm`, at `-D warnings`; `unwrap` and `expect` only in tests; `missing_errors_doc` and `missing_panics_doc` off; suppression only by `#[expect(lint, reason)]`; `fc-proto` (generated) keeps its own lints | Research a4, b3; the 2026-12-20 census: 0 `unwrap` and about 25 `expect` in production code |
@@ -1000,6 +1000,28 @@ a reversible default:
 | 15. Follow-ups of a withdrawn goal were refused | they go to the maintenance lane | F11-J28 |
 | 16. A release gate per repo was labelled confirmed | relabelled, and the citation in flow 6 §9 corrected | F11-J6 |
 
+**The second independent review** (2026-12-22) returned `block (4)` with 7 notes, all
+fixed. The replacement of a ruling had needed two rounds of fixes, so it is now one table
+over every relation and every row state
+([flow 2 §7.1](flows/flow-02-decisions.md#71-what-happens-to-each-row)), and the rules
+follow from it. A throwaway model of the table ran 40,000 random walks over two decisions
+with no deadlock, no lost work and no double copy. The same model of the earlier text
+found both blockers 2 and 4.
+
+| finding | settled as | number |
+|---|---|---|
+| Blocker 1. A steered default kept running after the decision turned out irreversible | whichever way sets `irreversible` also suspends the default, and an alert names the rows still running on it | F2-J15 (revised) |
+| Blocker 2. The undo chain could deadlock on a requeued row | each launch records its rulings in `ran_with[]`. A row that ran with a replaced ruling belongs to it and never starts again, so no revert row can wait for an unstarted row | F2-J17, F2-J12 (revised) |
+| Blocker 3. The `review` status can be forged | for a PR with a landing record, `green` and the pre-check P8 need the core's own verdict on that head. The check stays unpinned in the MWE, with the risk stated | F6-J16, J117 |
+| Blocker 4. Overriding a default lost the work of the row that waited on it | the core makes one copy of each row that ran with the old ruling and was not created by it | F2-J17 |
+| Note 1. `agree` with `rated: irreversible` was refused, and the rating lost | accepted, and recorded as `disagree` | F2-J6 (revised) |
+| Note 2. A new row could wait for a match that cannot launch | the edge exists only while the match can finish on its own | F11-J27 (revised) |
+| Note 3. A row could need a decision that was closed with no option | every such close removes the needs on it, and a decision with a ruling cannot be withdrawn | F2-J10 (revised) |
+| Note 4. The undo plan of a later default never ran | its ruling ends by the same table, and its revert rows come first | F11-J25 (revised) |
+| Note 5. Follow-ups about something else were dropped in silence | the alert `follow-ups-dropped`, and a list on the decision page | F2-J16 (revised) |
+| Note 6. Reviews of new heads might not converge | the prompt carries the previous verdict, and the result answers each blocking finding | F6-J15 (revised) |
+| Note 7. A restore relaunched a task whose PR had merged | the core looks up merged PRs by branch before its first tick | F8-J14 (revised) |
+
 **Open questions for the user, most important first.** Each has a default in force.
 The flows' own lists hold the smaller ones.
 
@@ -1015,17 +1037,22 @@ The flows' own lists hold the smaller ones.
    of the factory, and the handover's 10 PRs with no human action cannot be reached.
    It costs one `complex` job for each head that passes the other checks
    ([flow 6, question 1](flows/flow-06-landing.md#open-questions)).
-4. **Where does Postgres run while the core is on this machine, and where does a
+4. **Is the risk of an unpinned `review` check acceptable for the MWE?** Default: yes.
+   The core arms nothing without its own verdict. GitHub would still merge a PR that forges
+   the status and queues itself. The alternative is to pin the check to the factory's App
+   and give the driver a key to post as the App
+   ([flow 6, question 2](flows/flow-06-landing.md#open-questions)).
+5. **Where does Postgres run while the core is on this machine, and where does a
    second dump copy go?** Default: on this machine, with a nightly dump to the Windows
    drive. The confirmed place is the user's server (G16), and the dump does not
    survive the loss of the PC's disk
    ([flow 8, question 1](flows/flow-08-recovery.md#open-questions)).
-5. **How does the user's answer to an irreversible decision reach the core?** Default:
+6. **How does the user's answer to an irreversible decision reach the core?** Default:
    the user runs the command that the driver prepared, with the user's token
    ([flow 2, question 1](flows/flow-02-decisions.md#14-open-questions)).
-6. **What is in factory-core's release run?** Default: every gate of
+7. **What is in factory-core's release run?** Default: every gate of
    `scripts/check.sh`, the full mutants sweep, the regression and replay tests, and
    the release build. The workflow must exist before the first milestone can end
    ([flow 11, question 5](flows/flow-11-generators-goals.md#open-questions)).
-7. **May the driver set a STOP?** Default: no, G36 stands
+8. **May the driver set a STOP?** Default: no, G36 stands
    ([flow 4, question 2](flows/flow-04-scheduling.md#open-questions)).

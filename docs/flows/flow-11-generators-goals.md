@@ -105,14 +105,15 @@ The fields of [§1.19](../05-glossary.md#119-goal) hold: name, `milestone`,
   spec ids came from. An item stores the rulings it was read with
   ([§5.5](#55-item-states)).
 
-**A row of a goal is tied to the goal's decisions** (**judgment**, F11-J24). When
-the core creates a row that links a goal, it takes the criteria and spec ids that
-the row covers, or all of the goal's when the row names none. For each one that
-rests on a decision, the row gets `needs` on that decision. A planner row also gets
-the ruling in its `rulings[]`; a row that the driver added does not, since no ruling
-caused it. So the decay count, a suspended default and the undo plan of
-[flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling) work for a goal as they do
-for the rows of any other ruling. Follow-ups inherit both fields.
+**A row of a goal is tied to the goal's decisions** (**judgment**, F11-J24). When the
+core creates a row that links a goal, it takes the criteria and spec ids that the row
+covers, or all of the goal's when the row names none. For each one that rests on a
+decision, the row gets `needs` on that decision, unless the decision was closed with no
+option ([flow 2 §1.1](flow-02-decisions.md#11-decision)). A planner row also gets the
+ruling in its `rulings[]`; a row that the driver added does not, since no ruling caused
+it. So the decay count, a suspended default and the undo plan of
+[flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling) work for a goal as they do for
+the rows of any other ruling. Follow-ups inherit both fields.
 
 A goal that cites spec ids needs a repo enrolled with `spec_paths`. Each id must
 exist once in the spec (confirmed, J34).
@@ -296,13 +297,18 @@ details are F11-J11.
    row. A duplicate row costs one task. A dropped finding is lost.
 
 **A planner proposal that matches a row outside its goal is still created**
-(**judgment**, F11-J27). Dropped, it would leave the goal without a row, while the
-real work waited in the filler band. So the core records the verdict and creates the
-row. If the match is `queued` or `running`, the new row gets an `ended` edge on it
+(**judgment**, F11-J27). Dropped, it would leave the goal without a row, while the real
+work waited in the filler band. So the core records the verdict and creates the row. If
+the match can finish on its own, the new row gets an `ended` edge on it
 ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)), and the match is raised to the
-proposal's priority if its own is lower, which takes it out of the filler band. The
-prompt of the new row names the match, so its worker first checks what is left to do.
-The price is one short run.
+proposal's priority if its own is lower, which takes it out of the filler band. A match
+can finish on its own while it is `running`, or `queued` with no goal or with a goal
+whose milestone is reached. In every other case there is no edge, and the new row
+launches without waiting: a `paused` or `blocked` match may wait for a person, and the
+row of a later milestone waits for the very milestone that the new row belongs to. If a
+match stops fitting later, for example because the user pauses it, the core removes the
+edge (`match-held`). The prompt of the new row names the match, so its worker first
+checks what is left to do. The price is one short run.
 
 The proposals of one planner result are created together, after the verdict. A
 dependency on a proposal that turned out to be a duplicate points at the
@@ -403,7 +409,7 @@ can end.
 |---|---|---|
 | `reading` | the `ingest` job for this item, after an answer. The first reading is the document's own job | by the verdict of [§5.2](#52-items): `judging`, `goal-created`, `joined`, `task-created`, `researching`, `none` or `refused`. `returned` if it is still `unclear` after 2 research rounds. A job that fails at its cap starts again after 6 h, with an alert ([§2](#2-when-a-generator-runs)) |
 | `researching` | its research row | by the result: `judging`, `goal-created`, `deciding` or `none`. If the row closed with `finished_by`, the item stays and follows that row, which is a `research` row too ([flow 2 §4](flow-02-decisions.md#4-drafting)). If the row was dropped: `returned` |
-| `deciding` | every decision that the research raised | all in force: `reading`. One superseded by D-m: the item follows D-m, and reads on at once if D-m is in force. One closed with no option: `returned`, and the item's other undecided decisions are closed (`item-returned`) |
+| `deciding` | every decision that the research raised | all in force: `reading`. One superseded by D-m: the item follows D-m, and reads on at once if D-m is in force. One closed with no option: `returned`, and the item's other decisions that have no ruling are closed (`item-returned`) |
 | `judging` | the duplicate pass on its proposed goal | `duplicate` when the verdict names a goal; in every other case, a failed judge included, `goal-created` |
 
 The final states are `goal-created`, `joined`, `task-created`, `duplicate`, `none`,
@@ -416,14 +422,19 @@ final item leaves its state only by
 ### 5.6 When a ruling behind an item is replaced
 
 (**judgment**, F11-J25.) An item is *stale* when it was read with a ruling that has
-been replaced since. [Flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling) has then
+been replaced since. [Flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row) has then
 dropped the unstarted rows of that ruling and created the revert rows. For a stale
 item, in any state, the core does the rest:
 
 1. **It ends what is under way.** A live `ingest` or `judge` job of the item is
    cancelled. Its research row is dropped, or if it is running, finishes with a result
-   that nothing uses. Decisions that the item raised after the replaced one are closed
-   (`item-reread`).
+   that nothing uses. Decisions that the item raised after the replaced one, and that are
+   not `answered`, are closed (`item-reread`). If one of them has a ruling, that ruling
+   ends by the same tables of flow 2, so **its own undo plan runs too**. This happens in the
+   pass of the replacement, before anything launches. The revert rows of the replaced
+   decision, and the rows that need it, get an `ended` edge on these later revert rows, so
+   the later work is undone first. A later decision that is `answered` stays. The rows
+   built on it also need the replaced decision, so its revert rows list them.
 2. **It takes back what the item added to a goal**, by the goal's state:
 
    | goal | what the core does |
@@ -756,8 +767,8 @@ outranks goal work (confirmed, round 9).
     F11-J20).
 15. **A planner or ingest job that creates a goal, a row or a milestone state
     itself** — no code path. Results propose, the core applies (confirmed).
-16. **A goal row without `needs` on the decisions it rests on** — no code path
-    (judgment, F11-J24).
+16. **A goal row without `needs` on the decisions it rests on** — no code path, except
+    for a decision closed with no option (judgment, F11-J24).
 17. **Withdrawing a goal for a replaced ruling while it holds a criterion from
     elsewhere** — no code path (judgment, F11-J25).
 18. **A static check on a job that no run shows, without `--new-job`** — refused
@@ -825,11 +836,12 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 - **F11-J24** — the item states with their exits; where a criterion came from; a
   goal's rows get `needs` and `rulings[]` from the decisions behind it.
 - **F11-J25** — what a replaced ruling takes back from a goal, by the goal's state,
-  before the item is read again.
+  before the item is read again. A later default of the item ends with it, and its own
+  undo plan runs first.
 - **F11-J26** — a static check is looked up at creation, alerts after 48 h, and can be
   changed while no check job is live.
-- **F11-J27** — a planner proposal that matches a row outside its goal is created and
-  waits for that row.
+- **F11-J27** — a planner proposal that matches a row outside its goal is created, and
+  waits for that row only while it can finish on its own.
 - **F11-J28** — running rows of a withdrawn goal finish, and their follow-ups are
   maintenance.
 
