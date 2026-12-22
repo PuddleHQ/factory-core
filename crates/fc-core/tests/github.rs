@@ -13,14 +13,16 @@ use fc_core::effects;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint, HostProperties,
-    LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason, Resources,
-    RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskKind, TaskSource, Tier, Totals,
+    Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
+    HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason,
+    Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, Subject, TaskKind, TaskSource, Tier,
+    Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
     GhRateLimited, HostEnrolled, HostRegistered, LanderArm, LanderDisarm, PrObserved, PrReadBack,
-    RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
+    PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted,
+    TokenRevoked,
 };
 use fc_domain::state::Revoke;
 use fc_domain::{
@@ -175,15 +177,6 @@ impl GitHub for Scripted {
         self.fake.observe(repo, integration_branch, tracked).await
     }
 
-    async fn branch_head(
-        &self,
-        repo: &RepoName,
-        branch: &str,
-    ) -> fc_github::Result<Option<String>> {
-        self.enter("branch_head")?;
-        self.fake.branch_head(repo, branch).await
-    }
-
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
         self.enter("enable_auto_merge")?;
         let enabled = self.fake.enable_auto_merge(pr, expected_head).await;
@@ -269,11 +262,61 @@ async fn enrol(writer: &Writer) {
         .unwrap();
 }
 
+/// How long a test waits for the core, in real time.
+const PATIENCE: Duration = Duration::from_secs(45);
+
+/// A wait that fails after `PATIENCE`, so a test whose condition never holds
+/// fails and does not hang. A thread measures it: a tokio timer would pass
+/// at once on the paused clock, and move that clock under the test.
+struct Wait {
+    expired: tokio::sync::oneshot::Receiver<()>,
+    /// Dropped with the wait, which ends the thread.
+    _waiting: std::sync::mpsc::Sender<()>,
+}
+
+impl Wait {
+    fn start() -> Self {
+        let (waiting, ended) = std::sync::mpsc::channel::<()>();
+        let (expire, expired) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            if ended.recv_timeout(PATIENCE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                expire.send(()).ok();
+            }
+        });
+        Self {
+            expired,
+            _waiting: waiting,
+        }
+    }
+
+    /// The writer's next state.
+    async fn next_state<T>(&mut self, watch: &mut tokio::sync::watch::Receiver<T>) {
+        tokio::select! {
+            changed = watch.changed() => changed.unwrap(),
+            _ = &mut self.expired => panic!("the core did not get there in {PATIENCE:?}"),
+        }
+    }
+}
+
 /// Waits on the writer's state until `done` holds.
 async fn until(writer: &Writer, done: impl Fn(&fc_domain::State) -> bool) {
+    let mut wait = Wait::start();
     let mut watch = writer.watch();
     while !done(&watch.borrow_and_update()) {
-        watch.changed().await.unwrap();
+        wait.next_state(&mut watch).await;
+    }
+}
+
+/// Waits on the paused clock until `done` holds, for what no new state
+/// announces: a failed effect records nothing.
+async fn poll_until(done: impl Fn() -> bool) {
+    let since = std::time::Instant::now();
+    while !done() {
+        assert!(
+            since.elapsed() < PATIENCE,
+            "the core did not get there in {PATIENCE:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -574,9 +617,14 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
         }),
     )
     .await;
+    add_task(writer, 1).await
+}
+
+/// Adds task T-`n`, which is dispatched to `h1`.
+async fn add_task(writer: &Writer, n: u64) -> AttemptRef {
     writer
         .command(
-            "op/t1".into(),
+            format!("op/t{n}"),
             Actor::User,
             Box::new(|state| {
                 Ok(EventBody::TaskCreated(TaskCreated {
@@ -598,7 +646,7 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
         .await
         .unwrap();
     let state = writer.state();
-    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(n)]).unwrap();
     AttemptRef {
         job_id: job.job_id,
         attempt: attempt.no,
@@ -712,13 +760,27 @@ async fn finish(
     enrol(&writer).await;
     until(&writer, settings_applied).await;
     let at = dispatch_one(&writer).await;
-    until(&writer, |state| {
+    report_finish(&writer, gh, at, 1, verified).await;
+    (writer, runner)
+}
+
+/// Runs the attempt `at` of T-`n`, once its token is minted, to a `finish`
+/// result on the pushed branch `task/T-<n>`.
+async fn report_finish(
+    writer: &Writer,
+    gh: &Scripted,
+    at: AttemptRef,
+    n: u64,
+    verified: serde_json::Value,
+) {
+    let branch = format!("task/T-{n}");
+    until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
     })
     .await;
-    gh.fake.push(&repo(), "task/T-1", TASK_HEAD).unwrap();
+    gh.fake.push(&repo(), &branch, TASK_HEAD).unwrap();
     input(
-        &writer,
+        writer,
         EventBody::AttemptAccepted(AttemptAccepted {
             host_id: HostId("h1".into()),
             at,
@@ -727,14 +789,14 @@ async fn finish(
     )
     .await;
     input(
-        &writer,
+        writer,
         EventBody::AttemptStarted(AttemptStarted {
             host_id: HostId("h1".into()),
             at,
             pgid: 1,
             pid: 2,
-            worktree_path: "/w/T-1".into(),
-            branch: "task/T-1".into(),
+            worktree_path: format!("/w/T-{n}"),
+            branch: branch.clone(),
             base_sha: MAIN_HEAD.into(),
         }),
     )
@@ -744,7 +806,7 @@ async fn finish(
         "kind": "worker",
         "payload": {
             "outcome": "finish",
-            "branch": {"name": "task/T-1", "head_sha": TASK_HEAD},
+            "branch": {"name": branch, "head_sha": TASK_HEAD},
             "pr": {"title": "ignored", "body_md": "Adds GET /health."}
         },
         "brief_final": {
@@ -757,7 +819,7 @@ async fn finish(
         }
     });
     input(
-        &writer,
+        writer,
         EventBody::ResultReceived(ResultReceived {
             host_id: HostId("h1".into()),
             at,
@@ -766,7 +828,7 @@ async fn finish(
             totals: Totals::default(),
             branch_attestation: Some(BranchAttestation {
                 repo: repo(),
-                branch: "task/T-1".into(),
+                branch,
                 remote_head_sha: TASK_HEAD.into(),
                 read_at: now(),
             }),
@@ -775,14 +837,14 @@ async fn finish(
         }),
     )
     .await;
-    (writer, runner)
 }
 
 /// Waits until the core recorded an event `pick` matches.
 async fn recorded_once(db: &TestDb, writer: &Writer, pick: impl Fn(&EventBody) -> bool) {
+    let mut wait = Wait::start();
     let mut watch = writer.watch();
     while recorded(db, &pick).await.is_empty() {
-        watch.changed().await.unwrap();
+        wait.next_state(&mut watch).await;
     }
 }
 
@@ -1021,6 +1083,45 @@ async fn a_lost_answer_to_the_arm_is_read_back_and_not_enabled_again() {
     );
 }
 
+/// The arm reads first too: with no read of the PR, it enables nothing.
+#[tokio::test]
+async fn an_arm_waits_while_its_pr_cannot_be_read() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    let green = observed_green(&gh).await;
+    make_unreadable(
+        &gh,
+        Some("Could not resolve to a PullRequest with the number of 1."),
+    );
+    let reads = gh.count("observe");
+
+    tokio::time::pause();
+    writer
+        .submit(NewEvent::new(Actor::Core, green))
+        .await
+        .unwrap();
+    // The runner's second read shows that its first one ended, and how.
+    poll_until(|| gh.count("observe") >= reads + 2 || landing_of(&writer).is_armed()).await;
+    let while_unreadable = (
+        gh.count("enable_auto_merge"),
+        landing_of(&writer).is_armed(),
+    );
+    make_unreadable(&gh, None);
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+
+    assert_eq!(while_unreadable, (0, false));
+    assert_eq!(
+        (
+            gh.count("observe") - reads,
+            gh.count("enable_auto_merge"),
+            the_pr(&gh).auto_merge
+        ),
+        (3, 1, true)
+    );
+}
+
 const PUSHED_HEAD: &str = "3333333333333333333333333333333333333333";
 
 /// T-1's PR armed at `TASK_HEAD` with no poller, then a push of a head
@@ -1157,6 +1258,97 @@ async fn a_lost_answer_to_the_disarm_is_read_back_and_not_disabled_again() {
     );
 }
 
+/// A PR GitHub cannot read says nothing of its auto-merge. The poller read
+/// the pushed head, and GitHub loses the PR before the runner's own read:
+/// the disarm does nothing and records nothing until the PR reads again.
+#[tokio::test]
+async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not_merge() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    make_unreadable(
+        &gh,
+        Some("Could not resolve to a PullRequest with the number of 1."),
+    );
+    let reads = gh.count("observe");
+    let disarm = LanderDisarm {
+        pr: pr(),
+        head_sha: PUSHED_HEAD.into(),
+        reason: DisarmReason::HeadMoved,
+    };
+
+    tokio::time::pause();
+    let pushed = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    input(&writer, EventBody::GhPrObserved(pushed)).await;
+    // The runner's second read shows that its first one ended, and how.
+    poll_until(|| {
+        gh.count("observe") >= reads + 2 || landing_of(&writer).disarm_requested.is_none()
+    })
+    .await;
+    let waiting = landing_of(&writer);
+    let on_github = the_pr(&gh);
+    make_unreadable(&gh, None);
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    let reads_to_disarm = gh.count("observe") - reads;
+    // CI reports on the pushed head at its tenth observation.
+    for _ in 0..12 {
+        observe_and_record(&gh, &writer).await;
+    }
+
+    assert_eq!(
+        (waiting.auto_merge, waiting.disarm_requested),
+        (
+            fc_domain::state::AutoMerge::Armed {
+                head: TASK_HEAD.into()
+            },
+            Some(disarm.clone())
+        )
+    );
+    assert_eq!(
+        (on_github.state, on_github.auto_merge),
+        (PrState::Open, true)
+    );
+    // Two reads found the PR unreadable; the third read it and disarmed.
+    assert_eq!(
+        (
+            reads_to_disarm,
+            gh.count("disable_auto_merge"),
+            gh.count("dequeue")
+        ),
+        (3, 1, 0)
+    );
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.auto_merge, after.head_sha.as_str()),
+        (PrState::Open, false, PUSHED_HEAD)
+    );
+    assert_eq!(
+        recorded(&db, |b| matches!(b, EventBody::LanderDisarmed(_)))
+            .await
+            .into_iter()
+            .map(|e| e.body)
+            .collect::<Vec<_>>(),
+        vec![EventBody::LanderDisarmed(disarm)]
+    );
+    let record = landing_of(&writer);
+    assert_eq!(
+        (
+            record.auto_merge,
+            record.state,
+            record.refusal.map(|r| r.rule)
+        ),
+        (
+            fc_domain::state::AutoMerge::Off,
+            LandingState::Refused,
+            Some(PrecheckRule::P1)
+        )
+    );
+}
+
 #[tokio::test]
 async fn a_pr_the_queue_already_holds_is_not_armed_again() {
     let db = fc_testkit::test_db().await;
@@ -1225,5 +1417,115 @@ async fn an_unchanged_red_pr_is_recorded_once() {
         (red, checks.last()),
         (1, Some(&vec![Conclusion::Failure])),
         "{checks:?}"
+    );
+}
+
+/// What GitHub says of PR 1 while it cannot resolve it, or `None` to let
+/// it be read again.
+fn make_unreadable(gh: &Scripted, reason: Option<&str>) {
+    gh.fake
+        .with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().prs[0].unreadable = reason.map(str::to_owned);
+        })
+        .unwrap();
+}
+
+fn is_done(state: &fc_domain::State, task: u64) -> bool {
+    matches!(
+        state.tasks[&TaskId(task)].state,
+        fc_domain::model::TaskState::Done { .. }
+    )
+}
+
+/// The observations of `number` the poller recorded, without their times.
+async fn observations_of(db: &TestDb, number: u64) -> Vec<PrObserved> {
+    recorded(db, |_| true)
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let EventBody::GhPrObserved(seen) = e.body else {
+                return None;
+            };
+            Some(PrObserved {
+                observed_at: Timestamp(0),
+                ..seen
+            })
+        })
+        .filter(|seen| seen.pr == number)
+        .collect()
+}
+
+/// One PR that GitHub could not resolve once failed every poll of its repo,
+/// so no PR of the repo was observed and none landed (F6-J17).
+#[tokio::test]
+async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_lands() {
+    let gone = "Could not resolve to a PullRequest with the number of 1.";
+    let unreadable = Alert {
+        kind: AlertKind::PrUnreadable,
+        subject: Subject::Pr { pr: pr() },
+        detail: gone.into(),
+    };
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+    // A draft is refused by the pre-check, so PR 1 waits with one unchanged
+    // observation.
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().prs[0].draft = true)
+        .unwrap();
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_FAST);
+    until(&writer, |state| {
+        state.landing(&pr()).unwrap().state == LandingState::Refused
+    })
+    .await;
+    let read_before = observations_of(&db, 1).await;
+
+    make_unreadable(&gh, Some(gone));
+    until(&writer, |state| !state.alerts.is_empty()).await;
+    // GitHub words the failure anew on a later poll: the alert keeps its
+    // first reason and does not end and start again.
+    make_unreadable(
+        &gh,
+        Some("Something went wrong while executing your query."),
+    );
+    let second = add_task(&writer, 2).await;
+    report_finish(&writer, &gh, second, 2, serde_json::json!([])).await;
+    until(&writer, |state| is_done(state, 2)).await;
+    let while_unreadable = writer.state();
+    let failures = recorded(&db, |b| matches!(b, EventBody::GhPrUnreadable(_))).await;
+    make_unreadable(&gh, None);
+    until(&writer, |state| state.alerts.is_empty()).await;
+
+    assert_eq!(while_unreadable.alerts, vec![unreadable.clone()]);
+    assert_eq!(gh.fake.world().unwrap().repos[&repo()].merged, [2]);
+    // Every poll since found the PR unreadable, the later ones for another
+    // reason; the failure is recorded once.
+    assert_eq!(
+        failures.into_iter().map(|e| e.body).collect::<Vec<_>>(),
+        vec![EventBody::GhPrUnreadable(PrUnreadable {
+            repo: repo(),
+            pr: 1,
+            reason: gone.into(),
+        })]
+    );
+    // The PR reads again as it read before: that observation is recorded
+    // all the same, and ends the alert.
+    let read_after = observations_of(&db, 1).await;
+    assert_eq!(
+        read_after,
+        [
+            read_before.clone(),
+            vec![read_before[read_before.len() - 1].clone()]
+        ]
+        .concat()
+    );
+    assert_eq!(
+        recorded(&db, |b| matches!(b, EventBody::AlertCleared(_)))
+            .await
+            .into_iter()
+            .map(|e| e.body)
+            .collect::<Vec<_>>(),
+        vec![EventBody::AlertCleared(unreadable)]
     );
 }

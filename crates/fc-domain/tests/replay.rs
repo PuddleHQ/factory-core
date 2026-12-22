@@ -140,6 +140,11 @@ fn lifecycle() -> Sim {
         retry_after_s: None,
         until: T0 + Span::secs(120),
     }));
+    sim.input(EventBody::GhPrUnreadable(PrUnreadable {
+        repo: REPO.into(),
+        pr: 7,
+        reason: "Could not resolve to a PullRequest with the number of 7.".into(),
+    }));
     sim.input(green(HEAD));
     sim.input(EventBody::LanderArmed(LanderArm {
         pr: pr(7),

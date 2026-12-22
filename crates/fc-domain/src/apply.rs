@@ -505,6 +505,15 @@ impl State {
                     landing::observe(record, e, required.as_deref());
                 }
             }
+            EventBody::GhPrUnreadable(e) => {
+                let pr = PrRef {
+                    repo: e.repo.clone(),
+                    number: e.pr,
+                };
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
+                    record.unreadable = Some(e.reason.clone());
+                }
+            }
             EventBody::GhBranchRunObserved(e) => {
                 if let Some(repo) = self.repos.get_mut(&e.repo)
                     && repo.integration_branch == e.branch
@@ -1021,6 +1030,7 @@ impl State {
             head_sha,
             state: LandingState::Open,
             observation: None,
+            unreadable: None,
             arm_requested: false,
             auto_merge: AutoMerge::Off,
             disarm_requested: None,

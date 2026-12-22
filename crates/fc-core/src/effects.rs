@@ -7,7 +7,7 @@
 use crate::kill;
 use crate::writer::Writer;
 use fc_domain::payload::{
-    LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied, TokenMinted, TokenRevoked,
+    LanderArm, LanderDisarm, PrObserved, PrReadBack, RepoSettingsApplied, TokenMinted, TokenRevoked,
 };
 use fc_domain::result::parse_worker_result;
 use fc_domain::state::State;
@@ -70,6 +70,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
                             wait.max(Duration::from_millis(ms))
                         }
                         GitHubError::Api { .. }
+                        | GitHubError::PrUnreadable { .. }
                         | GitHubError::Transport(_)
                         | GitHubError::Unsupported(_)
                         | GitHubError::Fake(_) => wait,
@@ -177,13 +178,11 @@ async fn execute<G: GitHub>(
         } => {
             // The queue may hold the head already: auto-merge puts a green
             // head there with no further call.
-            let branch = integration_branch(state, &pr.repo);
-            let snapshot = gh.observe(&pr.repo, &branch, &[pr.number]).await?;
-            let seen = snapshot.prs.iter().find(|seen| seen.pr == pr.number);
-            if seen.is_some_and(|seen| seen.queue_entry.is_some()) {
+            let seen = read_pr(gh, state, &pr).await?;
+            if seen.queue_entry.is_some() {
                 gh.dequeue(&pr).await?;
             }
-            if seen.is_some_and(|seen| seen.auto_merge) {
+            if seen.auto_merge {
                 gh.disable_auto_merge(&pr).await?;
             }
             Ok(EventBody::LanderDisarmed(LanderDisarm {
@@ -205,13 +204,18 @@ async fn armed_on_github<G: GitHub>(
     pr: &PrRef,
     head_sha: &str,
 ) -> Result<bool, GitHubError> {
+    let seen = read_pr(gh, state, pr).await?;
+    Ok(seen.head_sha == head_sha
+        && (seen.auto_merge || seen.queue_entry.is_some() || seen.merge_commit_sha.is_some()))
+}
+
+/// The PR as GitHub has it now. A PR GitHub cannot read is an error, so the
+/// intent stays in the outbox and is tried again: an effect records only
+/// what it read or did, and an unread PR may still have auto-merge on.
+async fn read_pr<G: GitHub>(gh: &G, state: &State, pr: &PrRef) -> Result<PrObserved, GitHubError> {
     let branch = integration_branch(state, &pr.repo);
     let snapshot = gh.observe(&pr.repo, &branch, &[pr.number]).await?;
-    Ok(snapshot.prs.iter().any(|seen| {
-        seen.pr == pr.number
-            && seen.head_sha == head_sha
-            && (seen.auto_merge || seen.queue_entry.is_some() || seen.merge_commit_sha.is_some())
-    }))
+    snapshot.tracked(pr)
 }
 
 fn integration_branch(state: &State, repo: &fc_domain::RepoName) -> String {

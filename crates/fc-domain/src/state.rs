@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 11;
+pub const STATE_VERSION: u32 = 12;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -544,6 +544,9 @@ pub struct LandingRecord {
     pub head_sha: String,
     pub state: LandingState,
     pub observation: Option<PrObserved>,
+    /// Why the last poll could not read the PR, until one reads it again.
+    /// `observation` is then the last one that did read.
+    pub unreadable: Option<String>,
     pub arm_requested: bool,
     pub auto_merge: AutoMerge,
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.

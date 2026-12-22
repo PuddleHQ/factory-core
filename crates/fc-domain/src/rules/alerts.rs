@@ -41,6 +41,20 @@ pub(crate) fn refused_input(state: &State) -> Batch {
         .collect()
 }
 
+/// One PR a poll cannot read is that PR's alert alone, until it reads
+/// again: the rest of the repo is observed and lands (F6-J17).
+fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state.landings.iter().filter_map(|record| {
+        Some(Alert {
+            kind: AlertKind::PrUnreadable,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail: record.unreadable.clone()?,
+        })
+    })
+}
+
 fn wanted(state: &State) -> Vec<Alert> {
     let mut out = Vec::new();
 
@@ -89,6 +103,8 @@ fn wanted(state: &State) -> Vec<Alert> {
             });
         }
     }
+
+    out.extend(unreadable_prs(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     for candidate in candidates(state) {

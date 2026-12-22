@@ -627,6 +627,15 @@ impl PrObserved {
     }
 }
 
+/// A tracked PR that one poll could not read, while the rest of the poll
+/// read (F6-J17). `reason` is GitHub's message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrUnreadable {
+    pub repo: RepoName,
+    pub pr: u64,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchRunObserved {
     pub repo: RepoName,

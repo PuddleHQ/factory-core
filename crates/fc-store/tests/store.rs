@@ -283,17 +283,19 @@ async fn a_projection_of_another_state_version_is_not_read() {
     let db = test_db().await;
     let (store, state) = started(&db).await;
     let sql = raw(&db).await;
-    let stale_name = format!("state@{}", STATE_VERSION + 1);
 
-    sql.execute(
-        "update projection set name = $1, data = '{}'",
-        &[&stale_name],
-    )
-    .await
-    .unwrap();
+    for version in (0..STATE_VERSION).chain([STATE_VERSION + 1]) {
+        let stale_name = format!("state@{version}");
+        sql.execute(
+            "update projection set name = $1, data = '{}'",
+            &[&stale_name],
+        )
+        .await
+        .unwrap();
 
-    assert_eq!(store.load_projection().await.unwrap(), None);
-    assert_eq!(store.load_state().await.unwrap(), state);
+        assert_eq!(store.load_projection().await.unwrap(), None, "{stale_name}");
+        assert_eq!(store.load_state().await.unwrap(), state, "{stale_name}");
+    }
 }
 
 #[tokio::test]

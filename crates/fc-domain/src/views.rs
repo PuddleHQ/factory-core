@@ -330,6 +330,7 @@ impl State {
             | EventBody::PrOpened(_)
             | EventBody::PrUpdated(_)
             | EventBody::GhPrObserved(_)
+            | EventBody::GhPrUnreadable(_)
             | EventBody::GhBranchRunObserved(_)
             | EventBody::GhPoll(_)
             | EventBody::GhRateLimited(_)
