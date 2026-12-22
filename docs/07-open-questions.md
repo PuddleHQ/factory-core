@@ -3,7 +3,7 @@
 Everything open in the design, in one place: the judgment register, the open
 forks and the known gaps, followed by the record of what was resolved. The user
 reviewed flows 1, 5 and 6 with the register on 2026-12-20 (the code gate
-passed). Flows 2, 4, 8 and 11 are drafted and wait for the user's review
+passed). The user signed off flows 2, 4, 8 and 11 on 2026-12-22
 ([below](#flows-2-4-8-and-11-2026-12-22)).
 
 ## Judgment register
@@ -944,8 +944,8 @@ Decision trail: `.audit/quality-gates.tsv`.
 
 The user answered the [question file](flows/questions-flows-02-04-08-11.md) and its
 follow-ups (`STATUS.md`, 2026-12-22). Four drafts were written from the answers, and
-then made to agree with each other and with the older docs. The drafts are
-unreviewed, so the code gate for the MWE is still closed. No code changed. What the
+then made to agree with each other and with the older docs. The user
+signed them off the same day ([below](#signoff-of-flows-2-4-8-and-11-2026-12-22)). No code changed. What the
 code lacks is listed in
 [ARCHITECTURE.md](../ARCHITECTURE.md#what-the-mwe-flows-change).
 
@@ -1026,12 +1026,12 @@ found both blockers 2 and 4.
 ### The user's answers to the eight questions, 2026-12-22
 
 The eight ranked questions of this round are closed. The user's exact words are in
-`STATUS.md`, "Answers to the eight open questions". The code gate for the MWE still waits
-for the user's review of the four flows.
+`STATUS.md`, "Answers to the eight open questions". The signoff of the four
+flows followed the same day.
 
 | question | answer | label | where |
 |---|---|---|---|
-| 1. May small generated rows outrank goal work? | No, their priority decides. Fixes that are not generated still outrank. The filler band is gone, because it let the origin decide | confirmed; the end of the filler band **judgment** | [flow 4 §3](flows/flow-04-scheduling.md#3-the-total-order), F4-J20 |
+| 1. May small generated rows outrank goal work? | No, their priority decides. Fixes that are not generated still outrank. The filler band is gone, because it let the origin decide | confirmed, with the end of the filler band | [flow 4 §3](flows/flow-04-scheduling.md#3-the-total-order), F4-J20 |
 | 2. Who answers `fundamental` decisions? | Only the user, before and after the handover. This replaces the earlier reading that the driver approves them | confirmed for design decisions; for every `fundamental` one **judgment** | [flow 2 §1.2, §8](flows/flow-02-decisions.md#8-what-the-driver-can-do), F2-J18 |
 | 3. Does the core run the `review` job in the MWE? | Yes | confirmed | [flow 6 §3.1](flows/flow-06-landing.md#31-the-review-job-mwe), J116 |
 | 4. Is the risk of an unpinned `review` check acceptable for the MWE? | Yes | confirmed | [flow 6 §3.2](flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), J117 |
@@ -1062,3 +1062,11 @@ All fixes are **judgment**.
 Two paths stay outside the core's reach, and the table says so. The core cannot see that a
 typed-in task or goal assumes an answer, since it reads no text. A restored dump loses the
 marks and answers recorded after it.
+
+### Signoff of flows 2, 4, 8 and 11, 2026-12-22
+
+The user approved the four flows ("All good"), including the removal of the generator
+filler band (F4-J20). That opened the code gate of the MWE. The other judgments of these
+flows keep their label. They are reversible defaults that the user has seen as part of the
+flows and did not name one by one. The notes of issue 19 are settled in the flows before
+the code that they touch.

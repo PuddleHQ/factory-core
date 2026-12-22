@@ -1,29 +1,15 @@
 # STATUS
 
-**Current phase: build step 1, the walking skeleton** (code gate passed
-2026-12-20; the code contract is `ARCHITECTURE.md`; first live run
-2026-12-20, `docs/skeleton-run-2026-12-20.md`). **Code gate (round 12, 2026-12-19):** each build
-step starts once the flows it needs are drawn and reviewed. This replaces the
-12-13 rule that every flow had to be drawn first. **All known gaps G1–G37 were
-closed on 2026-12-19** (gap closing, batches 1–7; applied to `docs/` the same
-day). **Flows 1, 5 and 6 were reviewed by the user on 2026-12-20 and the code
-gate is passed** ("yes, pin 2.1.348 or newer, flows are review so proceed");
-the review decisions are applied as J89 revised, F5-J18 revised and
-J100–J105 (see "Open"). **Next, build step 2, the MWE:** flows 2, 4, 8 and 11
-were drafted on 2026-12-22 and wait for the user's review, which opens its code
-gate. The glossary was
-final 2026-12-13 and was **reopened and revised 2026-12-19** after the
-validation pass. Flow 1 is drafted; the Q1–Q5 answers, the 2026-12-19 answers
-and the round-4 judgment-audit answers are applied (2026-12-19), and so are the
-round-5 review fixes (same day; new reversible judgments J18–J25), and round 7
-adds the **goal** concept (same day; glossary §1.19, judgments J26–J34, gaps
-G20–G25). The docs split
-and the judgment audit are **done**; flow 1 was reviewed with flows 5 and 6
-on 2026-12-20. See "Pending work".
-`DESIGN.md` is now the index of the `docs/` tree. **Round 9, the review of the
-reversible defaults, the consistency-review fixes and the walking-skeleton
-design points are applied to `docs/`** (2026-12-19; new judgments J67–J78; see
-the session log).
+**Current phase: build step 2, the cut-down MWE** (started 2026-12-22). The user
+signed off flows 2, 4, 8 and 11 that day ("All good"), which opened its code gate.
+Build step 1, the walking skeleton, is on `master` and ran live on 2026-12-20
+(`docs/skeleton-run-2026-12-20.md`). Two of its items are open: the GitHub App mode and
+the deliberate usage-limit hit (J90), which needs the user's yes first.
+
+**To take over:** read this section, "Open", "The MWE build plan" and "Pending work", then
+`DESIGN.md`, `ARCHITECTURE.md` and the Driver section of `docs/06-building-blocks.md`.
+`DESIGN.md` is the index of the design. A code gate opens per build step, once the flows
+that the step needs are signed off (round 12, 2026-12-19).
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -1137,6 +1123,15 @@ decided you were sure about"). Rules adopted as a result:
   - Q8: the default stays, so the core refuses a STOP from the driver (G36).
     **Judgment** (F4-J21), since "it could" allows the other reading.
 
+- **2026-12-22 — Flows 2, 4, 8 and 11 signed off** (confirmed, user: "All good"),
+  including the removal of the generator filler band. The code gate of the MWE is open.
+  In the same message the user set how the driver works: the user does not review diffs,
+  and work lands through the gates, which are an independent agent review posted as the
+  `review` status and then the merge queue. The driver brings the user only irreversible
+  actions, `fundamental` or design decisions, and things only the user can do, one question
+  at a time. The core runs on this WSL machine for now. The dev credential mode stays until
+  the driver asks for the GitHub App. The usage-limit hit (J90) needs a question first.
+
 ## Open
 
 **The current list is `docs/07-open-questions.md`** (judgment register J1–J133 and
@@ -1152,13 +1147,15 @@ above and in that file's history.
   F5-J18 revised, J97 revised (job streams as a second usage source), and
   new judgments J100–J105. The skeleton is being built against
   `ARCHITECTURE.md`.
-- **Flows 2, 4, 8 and 11 wait for the user's review** (drafted 2026-12-22 from
-  the user's answers). The MWE's code gate opens with that review. The built
-  skeleton still uses the minimal flows 4 and 8 (J87, J88).
-- **The eight ranked questions are answered** (2026-12-22, "Decided"). Three readings
-  of the answers are judgments to confirm with the flow review: F2-J18 (every
-  `fundamental` decision is the user's), F4-J20 (no filler band) and F4-J21 (no STOP
-  by the driver).
+- **Flows 2, 4, 8 and 11 are signed off** (2026-12-22). The signoff names the end of the
+  filler band (F4-J20). Two other readings of the user's answers are in the approved flows
+  and stay judgments, because the user did not name them: F2-J18 (every `fundamental`
+  decision is the user's) and F4-J21 (no STOP by the driver).
+- **The MWE extensions of flows 5 and 6** (2026-12-22) follow from the four approved flows.
+  The signoff did not name them. Their headers list the places, and they are built as
+  reversible judgments.
+- **Notes on those flows** are in issue 19. They are settled in the docs before the code
+  that they touch.
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
@@ -1213,18 +1210,45 @@ the usage probe and the final-review fixes (2026-12-20); the user's review of
 flows 1, 5 and 6, which passed the code gate, and applying its decisions
 (2026-12-20).
 
-1. **Build the walking skeleton** against `ARCHITECTURE.md`. The skeleton ran
-   live on 2026-12-20 (`docs/skeleton-run-2026-12-20.md`): two tasks landed
-   through the merge queue, one of them across a `kill -9` of the core, and
-   the replay check passed on the live database. Still open for step 1: the
-   GitHub App mode, the deliberate usage-limit hit, and the open items of the
-   run record. The code is on branch `skeleton`.
-2. **Skeleton setup** per the checklist (J92), recording each result under
-   "Open". Items 3, 4, 5, 9 and 10 are not done in full.
-3. **The user reviews flows 2, 4, 8 and 11.** The eight ranked questions are answered.
-   The review opens the MWE's code gate.
-4. **Build the MWE** against those flows. `ARCHITECTURE.md`, "What the MWE flows
-   change", lists what the code lacks.
+1. **Build the MWE** by the plan below.
+2. **Skeleton leftovers** (J92): setup items 3 (GitHub App), 4 (backup), 5 (remote TLS), 9
+   (token expiry) and 10 (the usage-limit hit). Item 4 comes with unit 16.
+3. **Operate the MWE** as its user until the handover
+   ([Driver](docs/06-building-blocks.md#driver-bootstrap-operator)).
+
+### The MWE build plan
+
+Each unit is one or a few small pull requests, and each leaves `master` working. A unit
+starts when the units it needs have merged. Agents build in worktrees under
+`~/repos/factory-core-wt/`, one branch `mwe/<unit>` each. An agent that did not write the
+change reviews it. The driver posts the verdict and puts the pull request in the merge
+queue. The state of a unit is the state of its pull request, so this table names no states.
+
+| # | unit | builds | needs |
+|---|---|---|---|
+| 1 | `gate-scripts` | issues 15, 16 and 18: the review status on the queue commit, a self-test that cannot touch the real repo, a stricter workflow check | — |
+| 2 | `flow-notes` | issue 19: the twelve notes, in the docs | — |
+| 3 | `daemon-runs` | issues 5 and 11: every run can be killed, and cleanup works after a commit | — |
+| 4 | `github-adapter` | issues 7, 12, 14 and 17 | — |
+| 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |
+| 6 | `failed-effects` | issues 6 and 8: an effect that fails for good is recorded and raises an alert; a superseded kill is owed until answered | 4, 5 |
+| 7 | `scheduling` | flow 4: edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands | 2, 5 |
+| 8 | `review-job` | flow 6 §3: the `review` job, its status, green on the core's own verdict, closing the PR of an ended row; issue 13 | 4, 5 |
+| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator | 7, 8 |
+| 10 | `decisions` | flow 2 §1 to §6: raise, draft, gate, judge, carry, the driver's commands | 2, 5, 7 |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test | 10 |
+| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check | 7, 10 |
+| 13 | `ingest` | flow 11 §5 | 11, 12 |
+| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates | 12 |
+| 15 | `release-run` | flow 11 §8, and the release workflow of factory-core | 12 |
+| 16 | `recovery` | flow 8: the wait for Postgres, the clock gap, the crash-loop guard, service units, surgery, backup and restore | 6 |
+| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
+| 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
+| 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
+
+**Milestones for the user's reports:** a task that the factory reviews and lands by itself
+(8), a red pull request that it repairs by itself (9), a question that it answers or brings
+to the driver (10), a goal that it plans, builds and closes (12).
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 
@@ -1798,3 +1822,6 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
   unrated ones. New judgments F2-J19 and F11-J29. Revised: F2-J6, F2-J10, F4-J1 and F4-J20.
   The findings are in `docs/07-open-questions.md`, "The user's answers to the eight
   questions". Docs only, and these fixes have had no independent review yet.
+- **2026-12-22 — the MWE build started.** The signoff is recorded in the flows, `DESIGN.md`,
+  `ARCHITECTURE.md` and `docs/01` to `docs/07`. The plan is under "Pending work". Units 1 to 5
+  started in parallel. Decision trail: `.audit/mwe.tsv`.

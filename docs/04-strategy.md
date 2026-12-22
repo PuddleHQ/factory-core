@@ -106,7 +106,7 @@ The puddle factory is not touched until steps 4 and 5.
      close below that bar with its faults tracked
      ([flow 11 §7 and §8](flows/flow-11-generators-goals.md#7-exit-check)).
 
-   The four flows are drafted and wait for the user's review.
+   The user signed off the four flows on 2026-12-22, which opened this step's code gate.
 3. **Self-hosting factory-factory builds the rest** (confirmed 2026-12-19,
    rounds 9 and 11). The MWE runs as the factory-factory on the factory-core
    repo and builds v1. It auto-deploys its own versions with automatic
@@ -323,8 +323,8 @@ It is never part of the loop
 Code gate (**confirmed 2026-12-19, round 12**; was J53): "implementation starts only after the glossary and
 the flows are drawn" now applies per step — a step's code starts once the
 user-drawn flows that step needs are drawn and reviewed; flows 3, 7, 9 and 10
-do not block steps 1 and 2. For step 2 the gate is still closed: it opens when the
-user has reviewed flows 2, 4, 8 and 11.
+do not block steps 1 and 2. The gate of step 2 opened on
+2026-12-22, when the user signed off flows 2, 4, 8 and 11.
 
 ### Complexity and risks
 
@@ -342,7 +342,7 @@ Top risks, ranked:
    [D-seat](decisions/D-seat.md));
 2. crash consistency between the core, the daemon and GitHub — needs
    fault-injection tests ([02-constraints.md](02-constraints.md#resilience), J50);
-3. flows not yet reviewed (2, 4, 8 and 11) or not yet drawn (3, 7, 9 and 10);
+3. flows not yet drawn (3, 7, 9 and 10);
 4. the build-order contradiction — resolved by round 11's confirmed order above.
 
 ### Superseded: stages A–D

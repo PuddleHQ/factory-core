@@ -4,7 +4,7 @@
 
 **Status: the walking skeleton is built and ran live on 2026-12-20** ([the run
 record](skeleton-run-2026-12-20.md)). The flows of the next step, the cut-down MWE,
-are drafted and wait for the user's review. This design (the `docs/` tree) is the single
+were signed off by the user on 2026-12-22, and its build has started. This design (the `docs/` tree) is the single
 reference the build starts from. It is a living document; [07-open-questions.md](07-open-questions.md) lists what is open.
 **Code gate per build step** (confirmed 2026-12-19, round 12; it replaces the
 2026-12-13 rule that every flow be drawn first): each build step's code starts

@@ -361,7 +361,7 @@ planner, or when it was split off from a generated row (**judgment**, F4-J20). A
 generated row outranks goal work only as a failing signal or a
 `high` or `critical` security finding, never as small work. Otherwise it sorts in (3) by
 its priority, P3 unless its generator's config says otherwise ([§1.17](#117-generator)).
-**There is no filler band** (**judgment**, F4-J20). Until 2026-12-22 the rows of every
+**There is no filler band** (confirmed 2026-12-22, F4-J20). Until 2026-12-22 the rows of every
 generator but the planner sorted after all other rows (J19, J33, J40), so their origin
 decided and not their priority. The total order is therefore P0 → outranking set →
 milestone band → priority → started goals → overlap → age → id.
@@ -1312,7 +1312,7 @@ decides"; [§1.2](#12-launch_queue)). At the default P3 it comes after P1 and P2
 failing signal, or a security finding with a failing signal or `high`/`critical`
 severity, outranks goal work (confirmed 2026-12-19, round 9: "severity decides"; J37
 replaced). Small generated work does not. The user can raise a row's priority (J4). The
-filler band is gone (**judgment**, F4-J20; it replaces J19 and J33). The planner's
+filler band is gone (confirmed 2026-12-22, F4-J20; it replaces J19 and J33). The planner's
 rows take the priority of what they serve (P2 for MWE/core work; confirmed 2026-12-19 (defaults review), J14).
 
 **Planner-proposed goals follow the ingest flow** (confirmed 2026-12-19, round

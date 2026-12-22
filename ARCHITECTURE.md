@@ -117,11 +117,11 @@ decision, compare with the recorded ones byte for byte.
 
 ## What the MWE flows change
 
-Nothing in this section is built. Flows [2](docs/flows/flow-02-decisions.md),
+Flows [2](docs/flows/flow-02-decisions.md),
 [4](docs/flows/flow-04-scheduling.md), [8](docs/flows/flow-08-recovery.md) and
-[11](docs/flows/flow-11-generators-goals.md) were drafted on 2026-12-22, and their
-code starts once the user has reviewed them. The list says where the code of
-2026-12-22 differs from them.
+[11](docs/flows/flow-11-generators-goals.md) were signed off on 2026-12-22. The list
+says where the code of 2026-12-22 differs from them. A pull request that builds a row
+removes it here.
 
 | area | the code today | the MWE needs |
 |---|---|---|
