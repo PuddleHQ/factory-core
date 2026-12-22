@@ -180,6 +180,7 @@ bin = "{FAKE}"
                 start_from_sha: String::new(),
                 task_id: job.into(),
                 judged_head: false,
+                last_failure: String::new(),
             }),
             ..Assign::default()
         }
@@ -1185,6 +1186,71 @@ async fn a_run_that_judges_a_head_starts_beside_its_checkout_and_attests_no_bran
         std::fs::read_to_string(servers).unwrap(),
         r#"{"mcpServers":{}}"#
     );
+}
+
+/// The errors of a result quote what the run returned, and the CLI reads the
+/// file that an `@path` in a prompt names, without a tool call and past the
+/// run's read boundary. So the resume of a run that judges a head names a
+/// file that holds the errors, and its line holds no word of them. A worker
+/// has a shell, so its prompt is no boundary, and its line holds the errors.
+#[tokio::test]
+async fn the_resume_of_a_run_that_judges_a_head_names_a_file_and_holds_no_word_of_the_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    let invalid = json!({"type": "result", "subtype": "error_during_execution",
+        "errors": ["unknown variant `@/etc/passwd`"]});
+    // Each run records the line it is fed. It ends with a valid result when
+    // it finds the file, which is in the resume of the judged head only.
+    let script = format!(
+        "head -n 1 >> {seen}; echo {init}; \
+         if [ -e last-failure.txt ]; then echo {valid}; else echo {invalid}; fi; cat >/dev/null",
+        seen = seen.display(),
+        init = init_line(),
+        valid = sh_line(result(&json!({"verdict": "pass"})).get("emit").unwrap()),
+        invalid = sh_line(&invalid),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let mut judged = rig.assign("J-8", "sh", &json!({}));
+    judged.worktree = Some(Worktree {
+        branch: String::new(),
+        start_from_sha: rig.base_sha.clone(),
+        judged_head: true,
+        ..judged.worktree.unwrap()
+    });
+
+    let of_the_judged_head = rig.run(judged).await;
+    let of_the_worker = rig.run(rig.assign("A19-1", "sh", &json!({}))).await;
+
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        [
+            "{}",
+            "submit your result: the file `last-failure.txt` says what was wrong with the last one",
+            "{}",
+            "submit your result: unknown variant `@/etc/passwd`",
+        ]
+        .map(attempt::user_line)
+        .concat()
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig.worktree("J-8").join("last-failure.txt")).unwrap(),
+        "unknown variant `@/etc/passwd`\n"
+    );
+    let Some(Body::Result(result)) = of_the_judged_head.last() else {
+        panic!("no result: {of_the_judged_head:#?}");
+    };
+    assert!(result.result_resumed);
+    let Some(Body::Death(death)) = of_the_worker.last() else {
+        panic!("no death: {of_the_worker:#?}");
+    };
+    assert_eq!(
+        (death.cause, death.schema_errors_json.as_str()),
+        (
+            Cause::InvalidResult as i32,
+            r#"["unknown variant `@/etc/passwd`"]"#
+        )
+    );
+    assert!(!rig.worktree("A19-1").join("last-failure.txt").exists());
 }
 
 #[tokio::test]

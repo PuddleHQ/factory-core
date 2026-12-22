@@ -14,6 +14,7 @@ use fc_proto::hostlink::v1::{
     Result as RunResultMsg, ResultResume, RuntimeEvent, Started, Totals, daemon_msg::Body,
     reject::Reason, runtime_event::Kind,
 };
+use fc_proto::judged;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -333,7 +334,7 @@ async fn drive(
                 context_tokens: *context_tokens,
             })),
         }));
-        let prompt = format!("submit your result: {}", errors.join("; "));
+        let prompt = resume_prompt(wt.judged_head.then_some(placed.worktree.as_path()), errors);
         let session = last.parser.session_ref.clone().unwrap_or_default();
         let parser = StreamParser::continuing(&last.parser);
         match run
@@ -618,6 +619,29 @@ impl Run<'_> {
         };
         self.ctx.send(body);
     }
+}
+
+/// The line that asks a run for its result once more, with what was wrong
+/// with the last one. The errors quote what the run returned. A run that
+/// judges a head gets them as a file in `judged_dir` that the line names:
+/// the CLI reads the file that an `@path` in a prompt names, without a tool
+/// call and past the run's read boundary. A worker has a shell, so its
+/// prompt is no boundary and holds the errors.
+fn resume_prompt(judged_dir: Option<&Path>, errors: &[String]) -> String {
+    let Some(dir) = judged_dir else {
+        return format!("submit your result: {}", errors.join("; "));
+    };
+    // Best effort: without the file the run still learns that its result
+    // was not valid, and the schema is in its session.
+    std::fs::write(
+        dir.join(judged::LAST_FAILURE),
+        format!("{}\n", errors.join("\n")),
+    )
+    .ok();
+    format!(
+        "submit your result: the file `{}` says what was wrong with the last one",
+        judged::LAST_FAILURE
+    )
 }
 
 /// The runtime's stdin and the lines that wait for it: the prompt, then the

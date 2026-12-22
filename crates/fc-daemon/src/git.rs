@@ -28,11 +28,16 @@ pub fn helper_command(exe: &Path, socket: &Path, key: &AttemptKey) -> String {
 }
 
 pub async fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    git_with(dir, args, &[]).await
+}
+
+async fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> anyhow::Result<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(env.iter().copied())
         .output()
         .await
         .context("running git")?;
@@ -62,23 +67,26 @@ async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<S
 /// out or compares.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// Git on a commit somebody else wrote. The commit's attributes select no
-/// filter, diff driver or text conversion, and no hook, file monitor or
-/// submodule the config names runs for it. An older git that has no
-/// `--attr-source` fails here, and so places nothing.
-async fn git_inert(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+/// Git in the repository of a judged head (`place_judged`), on a commit
+/// somebody else wrote. The only config it reads is that repository's own,
+/// which names no filter, driver, hook or monitor: not the user's config and
+/// not the system's. It reads no attributes of the commit and no attributes
+/// file of the user, so no attribute changes a checked-out file or hides a
+/// file's diff. A git older than 2.41 has no `--attr-source` and fails here,
+/// and so places nothing.
+async fn git_judged(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
     let no_attributes = format!("--attr-source={EMPTY_TREE}");
     let mut all = vec![
         no_attributes.as_str(),
         "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "submodule.recurse=false",
+        "core.attributesFile=/dev/null",
     ];
     all.extend_from_slice(args);
-    git(dir, &all).await
+    let own_config_only = [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_SYSTEM", "/dev/null"),
+    ];
+    git_with(repo, &all, &own_config_only).await
 }
 
 static MIRROR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
@@ -251,61 +259,45 @@ pub async fn prepare(
 }
 
 /// Places the commit a run judges (`Worktree.judged_head`) in `dir`: the
-/// commit itself, detached and on no branch, in `head`, and its diff against
-/// the merge base with the integration branch in `base.diff`. The run starts
-/// in `dir`, which is no repository, so the runtime reads the checkout as
-/// files and takes no settings from it. The daemon writes the diff, because
-/// the run has no shell to ask git for it. No branch of the remote is
-/// preferred over the commit, and no credential is configured.
+/// commit itself, detached and on no branch, in `head`, its diff against
+/// the merge base with the integration branch in `base.diff`, and the
+/// core's `last_failure`, if any, in `last-failure.txt`. The run starts in
+/// `dir`, which is no repository, so the runtime reads the checkout as files
+/// and takes no settings from it. The daemon writes the diff, because the
+/// run has no shell to ask git for it.
+///
+/// `head` is a repository of its own that borrows the mirror's objects. A
+/// run with a shell shares the mirror, and what it leaves there (a replace
+/// ref, `info/attributes`, a filter or a hook in the config) would change
+/// what a worktree of the mirror holds. The mirror gives this repository its
+/// objects and the integration branch's commit id, and nothing else.
 async fn place_judged(mirror: &Path, dir: &Path, wt: &Worktree) -> anyhow::Result<Placed> {
     let head = wt.start_from_sha.as_str();
     let checkout = dir.join(judged::CHECKOUT);
     std::fs::create_dir_all(dir)?;
-    git_inert(
-        mirror,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            &checkout.to_string_lossy(),
-            head,
-        ],
-    )
-    .await?;
-    // The empty value drops every helper configured elsewhere.
-    git(
-        &checkout,
-        &[
-            "config",
-            "--worktree",
-            "--replace-all",
-            "credential.helper",
-            "",
-        ],
-    )
-    .await?;
+    // No template: a template directory can hold hooks and `info/attributes`.
+    git_judged(dir, &["init", "--quiet", "--template=", judged::CHECKOUT]).await?;
+    let alternates = format!("{}\n", mirror.join("objects").display());
+    std::fs::write(checkout.join(".git/objects/info/alternates"), alternates)?;
+    git_judged(&checkout, &["checkout", "--quiet", "--detach", head]).await?;
     let integration = format!("refs/remotes/origin/{}", wt.base_branch);
-    let base = git(mirror, &["merge-base", &integration, head])
-        .await
-        .with_context(|| {
-            format!(
-                "the head has no base on the integration branch {:?}",
-                wt.base_branch
-            )
-        })?;
+    let base = async {
+        // The name is not peeled, so git reads the ref and no object.
+        let tip = git(mirror, &["rev-parse", "--verify", "--quiet", &integration]).await?;
+        git_judged(&checkout, &["merge-base", &tip, head]).await
+    }
+    .await
+    .with_context(|| {
+        format!(
+            "the head has no base on the integration branch {:?}",
+            wt.base_branch
+        )
+    })?;
     let output = format!("--output={}", dir.join(judged::DIFF).display());
-    git_inert(
-        mirror,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            &output,
-            &base,
-            head,
-        ],
-    )
-    .await?;
+    git_judged(&checkout, &["diff", &output, &base, head]).await?;
+    if !wt.last_failure.is_empty() {
+        std::fs::write(dir.join(judged::LAST_FAILURE), &wt.last_failure)?;
+    }
     Ok(Placed {
         worktree: dir.to_owned(),
         branch: String::new(),

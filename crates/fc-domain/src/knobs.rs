@@ -70,8 +70,9 @@ pub const WORKER_LIMITS: Limits = Limits {
 /// The result schema id and version of a worker job (flow 5 §5).
 pub const WORKER_SCHEMA: &str = "worker/1";
 
-/// The default reservation of a `review` job. It checks out the repo and may
-/// run its tests, so it takes the worker's until its class is measured.
+/// The default reservation of a `review` job. It reads a checkout of the repo
+/// and runs nothing, since it has no shell. It takes the worker's until its
+/// class is measured.
 pub const REVIEW_SIZE: Size = WORKER_SIZE;
 
 /// §8.1: the budgets of a kind that writes no branch.
