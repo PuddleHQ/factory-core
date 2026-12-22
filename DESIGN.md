@@ -8,10 +8,10 @@ held the whole design; it is now split into per-topic docs under `docs/`
 index.
 
 **Status: build step 1 (the walking skeleton) started 2026-12-20.** The
-glossary was revised 2026-12-19; flows 1, 5 and 6 (minimal) are drafted and reviewed, flows 2, 4, 8 and 11 are
-drafted and not yet reviewed,
+glossary was revised 2026-12-19. Flows 1, 5 and 6 (minimal) are drafted,
 cross-checked and reviewed by the user (2026-12-20), which passed the
-walking skeleton's code gate; the code contract is
+walking skeleton's code gate. Flows 2, 4, 8 and 11 are drafted (2026-12-22)
+and not yet reviewed; the code contract is
 [ARCHITECTURE.md](ARCHITECTURE.md); D-f1, D-f2 and D-rt (for v1) are decided. Build order (confirmed 2026-12-19, round 11): walking skeleton →
 cut-down MWE → self-hosting factory-factory builds the rest → one-time import
 of puddle's open state → single puddle cutover, in Rust (shadow mode was dropped
