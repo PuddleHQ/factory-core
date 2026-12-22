@@ -194,6 +194,7 @@ initiates everything else.
 | blocked → queued | investigator typed result: `infrastructure` | the row is `blocked` with reason `relaunch-cap` | the classified deaths (network, host, runtime, usage limit) are removed from the relaunch count; requeue with the backoff for the cause (confirmed 2026-12-19; schedule by cause confirmed in gap closing batch 2, G12, [§1.1](../05-glossary.md#11-taskstate)) | investigator proposes; core applies |
 | blocked → blocked | investigator typed result: `task` | the row is `blocked` with reason `relaunch-cap` | a redesign decision is drafted (flow 2; confirmed 2026-12-19, round 2); the reason becomes `redesign` and the row gains `needs` on the decision — the same shape as a fixer-ladder escalation (confirmed 2026-12-20, J67) | investigator proposes; core applies |
 | blocked → done | the redesign decision is in force | the row is `blocked` with reason `redesign` | the answer's `carried_by` rows are created as follow-ups carrying the original's context ([§1 creation table](#1-creation)); the original closes `done` with `finished_by`, its brief must exist (verified precedent: the experiment closed such originals "finished by T-x", e.g. T-1432→T-1794, T-1522→T-1790; J23, J67) | core only |
+| blocked → queued [MWE] | the redesign decision closed with no option | the row is `blocked` with reason `redesign`. Only the copy of a row of a replaced ruling can meet this ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)) | the `needs` on the decision is removed, and the copy starts the work over (**judgment**, F2-J21) | core only |
 | blocked → queued | the next failure | the row is `blocked` with reason `not-reproducible` | the check/test the row records in a structured field failed again (confirmed 2026-12-19, round 4) | core only |
 | blocked → dropped | duplicate | the row is `blocked` with reason `duplicate` | the named original exists; the drop reason is `duplicate of T-N` (confirmed 2026-12-19, round 4) | core only |
 | running → done | typed result: the finish needs an undecided question | the row is `running` | the core creates the follow-up carrying the context, with `needs` on the decision, and closes the original `done` with `finished_by` the follow-up; the original's brief must exist — it is the context handed over (confirmed 2026-12-13, Q1; verified precedent, T-1432→T-1794, T-1522→T-1790) | job proposes; core applies |
@@ -211,7 +212,8 @@ decision yields a follow-up task carrying the context (confirmed 2026-12-13, Q1)
 and the original closes `done` with `finished_by`; a user hold is `paused` with a
 reason. **Out of `blocked`**: every `blocked` row has a typed exit (relaunch cap →
 investigator; not reproducible → reopens on the next failure; duplicate →
-dropped; redesign → the decision's answer), user drop
+dropped; redesign → the decision's answer, or `queued` when the decision closes
+with no option), user drop
 stays available, and a `stale-blocked` alert catches a row whose exit never fires
 (confirmed 2026-12-19, round 4; supersedes the 2026-12-13 Q3 "drop-only"). The
 evidence — 123 ever-blocked rows, 33 zombies at HEAD, no script ever unblocking

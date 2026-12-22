@@ -406,7 +406,7 @@ be undone.
    brief at all, and `done` needs one
    ([flow 1 §8](flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic), refusal
    14). For such a task the core writes a *restore brief* in the same transaction, from
-   the recorded observation of the merged PR: its number, title, merge commit and changed
+   the recorded observation of the merged PR: its number, merge commit and changed
    files, and the note that the task's own brief was lost with the period after the dump
    (**judgment**, F8-J15). So every `done` row still has a brief, and a follow-up or a
    new draft that reads it finds the PR. A `fix_of` row has no branch of its own. If the

@@ -103,9 +103,9 @@ The first line that fits applies, and again if it fits the new task too:
   knows whether it is still needed.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
-- The wait condition of a `paused` row on a dep follows the same table. So does the hold
-  of a decision on its trigger
-  ([flow 2 §2](flow-02-decisions.md#2-states-and-transitions)).
+- The wait condition of a `paused` row on a dep follows the same table. So do the hold
+  of a decision on its trigger and the subject of a redesign decision, each with its own
+  limit ([flow 2 §2](flow-02-decisions.md#2-states-and-transitions)).
 - **Each edge has one reading.** The filter and this table are one rule: an edge that the
   table moves or keeps for a replaced ruling is waiting, never met. The work of such a row
   is being undone, so a row that builds on it would build on nothing.
