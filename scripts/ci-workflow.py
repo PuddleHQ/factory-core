@@ -1,56 +1,55 @@
 #!/usr/bin/env python3
-"""Fail when the CI workflow, scripts/check.sh and the gates table of docs/08 disagree.
+"""Fail when .github differs from its pinned structure, or check.sh and the gates table of docs/08 disagree.
 
 Usage:
-  python3 -I scripts/ci-workflow.py --workflow <ci.yml> --doc <08-quality-gates.md> --all "<gates>" --ci "<gates>"
+  python3 -I scripts/ci-workflow.py --root <repo> --doc <08-quality-gates.md> --all "<gates>" --ci "<gates>"
+  python3 -I scripts/ci-workflow.py --root <repo> --write
   python3 -I scripts/ci-workflow.py --self-test
 
 `--all` and `--ci` are the `all` and `ci` sets of scripts/check.sh, space-separated. The checks:
 
-- the workflow runs on `pull_request` and `merge_group`, with no branch or path filter on them;
-- one step's whole script is `scripts/check.sh ci`, and one's is `scripts/check.sh mutants`; neither
-  step nor its job has an `if` or a `continue-on-error`;
-- the `gates` job needs every other job, runs `if: always()`, and its step runs
-  `.github/gates-verdict.py` on `toJSON(needs)`;
-- nothing in the workflow sets `continue-on-error`, `shell` or `defaults`;
-- the workflow's `env` sets `DIFF_BASE`, and every `env` that sets `DIFF_BASE` or a `MUTANTS_*`
-  variable gives it the one value EXPECTED_ENV names;
-- the reader read every line: a line in YAML it does not know (a quoted key, a folded scalar) fails
-  the check, and is not skipped with all the lines after it;
+- every YAML file under .github (the workflows and the setup action) reads as the structure that
+  scripts/ci-expected.json holds for it: each key, each list item and each scalar as it is written.
+  Any difference fails and is printed with its place. A file the expectation does not name fails,
+  and so does a named file that is gone. Comments, blank lines and the order of keys are not read;
+- the reader read every line: YAML it does not know (a flow mapping, an anchor, a folded scalar, a
+  key twice) fails the check, and is not skipped or read as text;
+- the `gates` job of ci.yml needs every other job. A diff shows the review each line that changed,
+  and not the line a new job should have added;
 - the gates the table of docs/08 marks `CI` are the `all` set, each blocks, and the `ci` set is the
   `all` set without `mutants`. The table is the pinned list: a gate taken out of both sets of
   check.sh is still in the table, and fails here.
+
+Earlier versions listed the settings that skip a gate (`continue-on-error`, `shell`, an `if`,
+another DIFF_BASE). Two reviews each found settings the list lacked. Nothing is listed now: a change
+of CI is a change of the expectation in the same diff, where the review reads it. `--write` writes
+the expectation from .github as it stands.
 """
+import json
+import os
 import re
 import sys
 
-KEY = re.compile(r"^([A-Za-z0-9_.-]+):(?:\s+(.*))?$")
+EXPECTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-expected.json")
+CI = ".github/workflows/ci.yml"
 
-# The settings of scripts/check.sh that decide what a gate measures. Another value can pass a
-# change unmeasured: DIFF_BASE: HEAD leaves no changed line, MUTANTS_SHARD: 0/1000 leaves 999 of
-# every 1000 mutants untested.
-EXPECTED_ENV = {
-    "DIFF_BASE": "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
-    "MUTANTS_SHARD": "${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}",
-    "MUTANTS_IN_PLACE": "1",
-}
+KEY = re.compile(r"^([A-Za-z0-9_.-]+):(?:\s+(.*))?$")
+# The start of YAML the reader does not read: a flow mapping, an anchor, an alias, a tag, a folded
+# or chomped block, a nested list, a complex key, a quoted scalar that does not end on its line.
+NOT_PLAIN = re.compile(r"[{\[&*!|>%@`'\"]|[-?:](\s|$)")
+QUOTED = re.compile(r"'[^']*'|\"[^\"\\]*\"")
 
 
 class Unread(Exception):
-    """A line of the workflow that the reader did not read."""
-
-
-def scalar(text):
-    text = text.strip()
-    if text.startswith("[") and text.endswith("]"):
-        return [scalar(part) for part in text[1:-1].split(",") if part.strip()]
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
+    """A line of the file that the reader did not read."""
 
 
 def parse(text):
-    """The YAML a workflow here uses: mappings, lists, inline `[a, b]` lists and `|` block scalars."""
+    """The YAML the files here use: mappings, lists, inline `[a, b]` lists and `|` block scalars.
+
+    A scalar is the text as written, quotes included, so `"0"` and `0` differ. A `|` block ends with
+    a newline, as YAML reads it, so it differs from the same text on the key's line.
+    """
     lines = text.split("\n")
 
     def indent_of(line):
@@ -65,12 +64,29 @@ def parse(text):
             i += 1
         return i
 
+    def unread(i, why):
+        return Unread(f"line {i + 1} is not read: `{lines[i].strip()}`: {why}")
+
+    def scalar(text, i):
+        if text.startswith("[") and text.endswith("]"):
+            inner = text[1:-1].strip()
+            return [scalar(part.strip(), i) for part in inner.split(",")] if inner else []
+        if not text or (NOT_PLAIN.match(text) and not QUOTED.fullmatch(text)):
+            raise unread(i, "the reader knows plain and quoted scalars, `[a, b]` and `|` blocks")
+        return text
+
     def block_scalar(i, parent):
-        out = []
+        out, indent = [], None
         while i < len(lines) and (not lines[i].strip() or indent_of(lines[i]) > parent):
-            out.append(lines[i].strip())
+            if lines[i].strip() and indent is None:
+                indent = indent_of(lines[i])
+            if lines[i].strip() and indent_of(lines[i]) < indent:
+                raise unread(i, "it is indented less than the first line of its block")
+            out.append(lines[i][indent:] if indent is not None else "")
             i += 1
-        return "\n".join(out).strip(), i
+        while out and not out[-1].strip():
+            out.pop()
+        return "".join(line + "\n" for line in out), i
 
     def value(i, indent, first=None):
         """Parses the node whose lines start at column `indent`; `first` replaces line i's text."""
@@ -87,7 +103,7 @@ def parse(text):
                 if KEY.match(rest):
                     item, i = value(i, indent + 2, rest)
                 else:
-                    item, i = scalar(rest), skip(i + 1)
+                    item, i = scalar(rest, i), skip(i + 1)
                 items.append(item)
                 first = None
             return items, i
@@ -95,10 +111,12 @@ def parse(text):
         while i < len(lines) and col(i) == indent and KEY.match(text_at(i)):
             key, rest = KEY.match(text_at(i)).groups()
             first = None
+            if key in out:
+                raise unread(i, f"the key `{key}` is there twice")
             if rest == "|":
                 out[key], i = block_scalar(i + 1, indent)
             elif rest:
-                out[key], i = scalar(rest), i + 1
+                out[key], i = scalar(rest, i), i + 1
             else:
                 nxt = skip(i + 1)
                 deeper = nxt < len(lines) and indent_of(code(nxt)) > indent
@@ -110,25 +128,50 @@ def parse(text):
     start = skip(0)
     parsed, end = value(start, 0) if start < len(lines) else ({}, start)
     if end < len(lines):
-        raise Unread(f"line {end + 1} is not read: `{lines[end].strip()}`; the reader knows mappings, lists, "
-                     f"`[a, b]` and `|` blocks, and a line it skipped could hold anything")
+        raise unread(end, "the reader knows mappings, lists, `[a, b]` and `|` blocks, and a line it skipped "
+                          "could hold anything")
     return parsed
 
 
-def read_problems(text):
-    try:
-        return workflow_problems(parse(text))
-    except Unread as unread:
-        return [str(unread)]
+def differences(want, got, at=""):
+    """Each place where the structure `got` is not the structure `want`."""
+    def show(node):
+        return json.dumps(node)
 
-
-def values_named(node, name):
-    """The value of every key `name`, at any depth."""
-    if isinstance(node, dict):
-        return sum((values_named(v, name) for v in node.values()), [node[name]] if name in node else [])
-    if isinstance(node, list):
-        return sum((values_named(v, name) for v in node), [])
-    return []
+    if isinstance(want, dict) and isinstance(got, dict):
+        out = []
+        for key in [*want, *(k for k in got if k not in want)]:
+            where = f"{at}.{key}" if at else key
+            if key not in got:
+                out.append(f"{where} is gone; expected {show(want[key])}")
+            elif key not in want:
+                out.append(f"{where} is not expected: {show(got[key])}")
+            else:
+                out += differences(want[key], got[key], where)
+        return out
+    if isinstance(want, list) and isinstance(got, list):
+        # An added or removed item moves the ones after it; the items that end both lists stay paired.
+        tail = 0
+        while tail < min(len(want), len(got)) and want[-1 - tail] == got[-1 - tail]:
+            tail += 1
+        out = []
+        for i in range(max(len(want), len(got)) - tail):
+            if i >= len(got) - tail:
+                out.append(f"{at}[{i}] is gone; expected {show(want[i])}")
+            elif i >= len(want) - tail:
+                out.append(f"{at}[{i}] is not expected: {show(got[i])}")
+            else:
+                out += differences(want[i], got[i], f"{at}[{i}]")
+        return out
+    if want == got:
+        return []
+    if isinstance(want, str) and isinstance(got, str) and "\n" in want + got:
+        # A script: its first line that differs says more than both scripts whole.
+        a, b = want.splitlines(keepends=True), got.splitlines(keepends=True)
+        n = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        a, b = (show(text[n]) if n < len(text) else "the end" for text in (a, b))
+        return [f"{at}: line {n + 1}: expected {a}, found {b}"]
+    return [f"{at}: expected {show(want)}, found {show(got)}"]
 
 
 def as_list(node):
@@ -137,63 +180,41 @@ def as_list(node):
     return node if isinstance(node, list) else [node]
 
 
-def script_of(step):
-    return [line.strip() for line in str(step.get("run") or "").split("\n") if line.strip()]
-
-
-def workflow_problems(workflow):
+def pin_problems(files, expected):
+    """`files` is {path: text} for the YAML under .github, `expected` is {path: structure}."""
     problems = []
-    on = workflow.get("on")
-    on = on if isinstance(on, dict) else {}
-    for event in ("pull_request", "merge_group"):
-        if event not in on:
-            problems.append(f"the workflow does not run on {event}")
-        elif on[event]:
-            problems.append(f"{event} carries a filter ({', '.join(on[event])}): every gate runs on every change")
-    jobs = workflow.get("jobs")
-    jobs = jobs if isinstance(jobs, dict) else {}
-    if values_named(workflow, "continue-on-error"):
-        problems.append("a job or step sets continue-on-error: a failing gate would not fail its job")
-    for name in ("shell", "defaults"):
-        if values_named(workflow, name):
-            problems.append(f"the workflow sets `{name}`: it can replace the shell that runs a gate's script, and "
-                            f"`shell: true {{0}}` runs nothing and passes")
-    top = workflow.get("env")
-    if not isinstance(top, dict) or "DIFF_BASE" not in top:
-        problems.append("the workflow's env does not set DIFF_BASE: the diff gates would pick their own base")
-    for env in values_named(workflow, "env"):
-        if not isinstance(env, dict):
-            problems.append(f"an env is `{env}`, not a mapping: it could set DIFF_BASE or MUTANTS_* unseen")
+    for path in sorted({*files, *expected}):
+        if path not in files:
+            problems.append(f"{path} is gone, and the expectation names it")
             continue
-        for key, val in env.items():
-            if (key == "DIFF_BASE" or key.startswith("MUTANTS_")) and EXPECTED_ENV.get(key) != val:
-                problems.append(f"env sets {key} to `{val}`; the gates measure the whole change only with "
-                                f"`{EXPECTED_ENV.get(key, 'no value at all')}`")
-
-    for command in ("scripts/check.sh ci", "scripts/check.sh mutants"):
-        found = [(name, job, step) for name, job in jobs.items() if isinstance(job, dict)
-                 for step in as_list(job.get("steps")) if isinstance(step, dict) and script_of(step) == [command]]
-        if len(found) != 1:
-            problems.append(f"{len(found)} steps run exactly `{command}`; one must, as its whole script")
-        for name, job, step in found:
-            if "if" in step or "if" in job:
-                problems.append(f"`{command}` in job {name} runs under an `if`: a skipped gate is not a passed gate")
-
-    gates = jobs.get("gates")
-    if not isinstance(gates, dict):
-        return problems + ["the workflow has no `gates` job"]
-    others = sorted(name for name in jobs if name != "gates")
-    if sorted(as_list(gates.get("needs"))) != others:
-        problems.append(f"gates.needs is {sorted(as_list(gates.get('needs')))}, and the other jobs are {others}")
-    if gates.get("if") != "always()":
-        problems.append("the gates job is not `if: always()`: it would be skipped, not red, when a job it needs fails")
-    verdicts = [step for step in as_list(gates.get("steps")) if isinstance(step, dict)
-                and script_of(step) == ["python3 -I .github/gates-verdict.py"]]
-    if len(verdicts) != 1 or "if" in verdicts[0] \
-            or (verdicts[0].get("env") or {}).get("RESULTS") != "${{ toJSON(needs) }}":
-        problems.append("the gates job does not run `python3 -I .github/gates-verdict.py` on RESULTS: "
-                        "${{ toJSON(needs) }} as one unconditional step")
+        try:
+            parsed = parse(files[path])
+        except Unread as unread:
+            problems.append(f"{path}: {unread}")
+            continue
+        if path not in expected:
+            problems.append(f"{path} is not in the expectation: a workflow or an action nobody pinned")
+            continue
+        problems += [f"{path}: {difference}" for difference in differences(expected[path], parsed)]
+        jobs = parsed.get("jobs") if path == CI else None
+        if isinstance(jobs, dict):
+            gates = jobs.get("gates") if isinstance(jobs.get("gates"), dict) else {}
+            others = sorted(name for name in jobs if name != "gates")
+            if sorted(as_list(gates.get("needs"))) != others:
+                problems.append(f"{path}: gates.needs is {sorted(as_list(gates.get('needs')))}, and the other "
+                                f"jobs are {others}")
     return problems
+
+
+def read_files(root):
+    files = {}
+    for folder, _, names in os.walk(os.path.join(root, ".github")):
+        for name in names:
+            if name.endswith((".yml", ".yaml")):
+                path = os.path.join(folder, name)
+                with open(path, encoding="utf-8") as f:
+                    files[os.path.relpath(path, root).replace(os.sep, "/")] = f.read()
+    return files
 
 
 ROW = re.compile(r"^\| `([a-z0-9-]+)` \|")
@@ -226,16 +247,30 @@ def set_problems(doc, all_gates, ci_gates):
 
 def main(argv):
     args = dict(zip(argv[::2], argv[1::2]))
-    with open(args["--workflow"], encoding="utf-8") as f:
-        problems = read_problems(f.read())
+    files = read_files(args["--root"])
+    if argv[2:] == ["--write"]:
+        try:
+            expected = {path: parse(files[path]) for path in sorted(files)}
+        except Unread as unread:
+            print(f"ci-workflow: {unread}")
+            return 1
+        with open(EXPECTED, "w", encoding="utf-8") as f:
+            f.write(json.dumps(expected, indent=2) + "\n")
+        print(f"ci-workflow: wrote {EXPECTED} from {len(files)} files")
+        return 0
+    with open(EXPECTED, encoding="utf-8") as f:
+        pins = pin_problems(files, json.load(f))
     with open(args["--doc"], encoding="utf-8") as f:
-        problems += set_problems(f.read(), args["--all"].split(), args["--ci"].split())
+        problems = pins + set_problems(f.read(), args["--all"].split(), args["--ci"].split())
     for problem in problems:
         print(f"ci-workflow: {problem}")
+    if pins:
+        print("ci-workflow: a change of .github changes scripts/ci-expected.json in the same diff, where the review "
+              "reads it (`python3 -I scripts/ci-workflow.py --root . --write`)")
     if problems:
         return 1
-    print(f"ci-workflow: {args['--workflow']} runs the {len(args['--all'].split())} gates of docs/08; "
-          f"gates needs every job")
+    print(f"ci-workflow: the {len(files)} YAML files of .github are as scripts/ci-expected.json pins them; gates "
+          f"needs every job; check.sh runs the {len(args['--all'].split())} gates of docs/08")
     return 0
 
 
@@ -248,6 +283,7 @@ on:
   push:
     branches: [master]
 env:
+  CARGO_INCREMENTAL: "0"
   DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
 jobs:
   checks:
@@ -256,6 +292,7 @@ jobs:
       - uses: actions/checkout@3d3c42e # v7
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/setup
       - name: scripts/check.sh ci
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -265,6 +302,9 @@ jobs:
         uses: actions/upload-artifact@cf430e0
   mutants-plan:
     runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
     steps:
       - id: plan
         run: |
@@ -279,18 +319,121 @@ jobs:
       - name: scripts/check.sh mutants
         env:
           MUTANTS_SHARD: ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}
-          MUTANTS_IN_PLACE: "1"
         run: scripts/check.sh mutants
 
   gates:
     needs: [checks, mutants-plan, mutants]
     if: always()
     steps:
+      - uses: actions/checkout@3d3c42e # v7
       - name: Every gate job succeeded
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: python3 -I .github/gates-verdict.py
 """
+
+ACTION = """\
+runs:
+  using: composite
+  steps:
+    - name: mise
+      shell: bash
+      run: |
+        echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+        if true; then
+          mise install
+        fi
+"""
+SETUP = ".github/actions/setup/action.yml"
+
+CHECKS = "jobs.checks.steps"
+DIFF_BASE = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
+SHARDS = "${{ fromJSON(needs.mutants-plan.outputs.shards) }}"
+GATE_STEP = "      - name: scripts/check.sh ci\n"
+# (the edit, its text in GOOD, the text that replaces it, each difference the check prints)
+EDITS = [
+    ("a comment, a blank line and another order of keys", "    needs: mutants-plan\n    strategy:\n      matrix:\n"
+     f"        shard: {SHARDS}\n", f"    strategy:\n\n      matrix: # dealt by the plan\n        shard: {SHARDS}\n"
+     "    needs: mutants-plan\n", []),
+    # The first review's findings (#16).
+    ("another gate set", "run: scripts/check.sh ci", "run: scripts/check.sh fast",
+     [f'{CHECKS}[2].run: expected "scripts/check.sh ci", found "scripts/check.sh fast"']),
+    ("a failure that is ignored", "run: scripts/check.sh ci", "run: scripts/check.sh ci || true",
+     [f'{CHECKS}[2].run: expected "scripts/check.sh ci", found "scripts/check.sh ci || true"']),
+    ("a script around the gate", "run: scripts/check.sh mutants", "run: |\n          set +e\n          scripts/check.sh mutants",
+     ['jobs.mutants.steps[0].run: line 1: expected "scripts/check.sh mutants", found "set +e\\n"']),
+    ("a conditional gate step", "        run: scripts/check.sh mutants",
+     "        if: github.event_name == 'push'\n        run: scripts/check.sh mutants",
+     ['jobs.mutants.steps[0].if is not expected: "github.event_name == \'push\'"']),
+    ("a conditional gate job", "  checks:\n", "  checks:\n    if: github.actor != 'bot'\n",
+     ['jobs.checks.if is not expected: "github.actor != \'bot\'"']),
+    ("continue-on-error", GATE_STEP, GATE_STEP + "        continue-on-error: true\n",
+     [f'{CHECKS}[2].continue-on-error is not expected: "true"']),
+    ("a job the gates do not need", "needs: [checks, mutants-plan, mutants]", "needs: [checks, mutants-plan]",
+     ['jobs.gates.needs[2] is gone; expected "mutants"',
+      "gates.needs is ['checks', 'mutants-plan'], and the other jobs are ['checks', 'mutants', 'mutants-plan']"]),
+    ("gates that can be skipped", "    if: always()\n    steps:", "    steps:", ['jobs.gates.if is gone; expected "always()"']),
+    ("no verdict", "run: python3 -I .github/gates-verdict.py", "run: echo green",
+     ['jobs.gates.steps[1].run: expected "python3 -I .github/gates-verdict.py", found "echo green"']),
+    ("a verdict on other input", "RESULTS: ${{ toJSON(needs) }}", "RESULTS: '{\"checks\": {\"result\": \"success\"}}'",
+     ['jobs.gates.steps[1].env.RESULTS: expected "${{ toJSON(needs) }}", found '
+      '"\'{\\"checks\\": {\\"result\\": \\"success\\"}}\'"']),
+    ("no merge queue run", "  merge_group:\n", "", ["on.merge_group is gone; expected null"]),
+    ("a path filter", "  pull_request:\n", "  pull_request:\n    paths-ignore: [docs/**]\n",
+     ['on.pull_request: expected null, found {"paths-ignore": ["docs/**"]}']),
+    ("a quoted key", GATE_STEP, GATE_STEP + "        \"continue-on-error\": true\n",
+     ["line 20 is not read: `\"continue-on-error\": true`: the reader knows mappings, lists, `[a, b]` and `|` blocks, "
+      "and a line it skipped could hold anything"]),
+    ("a folded script", "run: scripts/check.sh ci", "run: >-\n          scripts/check.sh ci\n          || true",
+     ["line 22 is not read: `run: >-`: the reader knows plain and quoted scalars, `[a, b]` and `|` blocks"]),
+    ("another shell", "        run: scripts/check.sh ci\n", "        run: scripts/check.sh ci\n        shell: bash +e {0}\n",
+     [f'{CHECKS}[2].shell is not expected: "bash +e {{0}}"']),
+    ("job defaults", "  checks:\n", "  checks:\n    defaults:\n      run:\n        working-directory: docs\n",
+     ['jobs.checks.defaults is not expected: {"run": {"working-directory": "docs"}}']),
+    ("a diff base that hides the change", f"DIFF_BASE: {DIFF_BASE}", "DIFF_BASE: ${{ github.sha }}",
+     [f'env.DIFF_BASE: expected "{DIFF_BASE}", found "${{{{ github.sha }}}}"']),
+    ("a diff base on the gate step", "          GITHUB_TOKEN: ${{ github.token }}\n",
+     "          GITHUB_TOKEN: ${{ github.token }}\n          DIFF_BASE: HEAD\n",
+     [f'{CHECKS}[2].env.DIFF_BASE is not expected: "HEAD"']),
+    ("an env the check cannot read", "    needs: mutants-plan\n", "    needs: mutants-plan\n    env: ${{ fromJSON(vars.GATE_ENV) }}\n",
+     ['jobs.mutants.env is not expected: "${{ fromJSON(vars.GATE_ENV) }}"']),
+    # The second review's findings: each passed the list of refused settings.
+    ("one shard of the plan's many", f"shard: {SHARDS}", "shard: [0]",
+     [f'jobs.mutants.strategy.matrix.shard: expected "{SHARDS}", found ["0"]']),
+    ("a matrix as a flow mapping", f"      matrix:\n        shard: {SHARDS}", "      matrix: {shard: [0]}",
+     ["line 39 is not read: `matrix: {shard: [0]}`: the reader knows plain and quoted scalars, `[a, b]` and `|` blocks"]),
+    ("a shard count the plan did not print", "count: ${{ steps.plan.outputs.count }}", "count: 1000",
+     ['jobs.mutants-plan.outputs.count: expected "${{ steps.plan.outputs.count }}", found "1000"']),
+    ("a plan that deals one shard", "          shards=$(scripts/check.sh --mutants-plan)\n", "          shards=[0]\n",
+     ['jobs.mutants-plan.steps[0].run: line 1: expected "shards=$(scripts/check.sh --mutants-plan)\\n", found "shards=[0]\\n"']),
+    ("a shell that runs nothing", "          GITHUB_TOKEN: ${{ github.token }}\n",
+     "          GITHUB_TOKEN: ${{ github.token }}\n          SHELLOPTS: noexec\n",
+     [f'{CHECKS}[2].env.SHELLOPTS is not expected: "noexec"']),
+    ("a file the shell reads first", "  CARGO_INCREMENTAL: \"0\"\n", "  CARGO_INCREMENTAL: \"0\"\n  BASH_ENV: .github/exit0.sh\n",
+     ['env.BASH_ENV is not expected: ".github/exit0.sh"']),
+    ("a checkout of another commit", "          fetch-depth: 0\n", "          fetch-depth: 0\n          ref: master\n",
+     [f'{CHECKS}[0].with.ref is not expected: "master"']),
+    ("another directory for the gate step", GATE_STEP, GATE_STEP + "        working-directory: .github/fake\n",
+     [f'{CHECKS}[2].working-directory is not expected: ".github/fake"']),
+    ("a step that overwrites check.sh", GATE_STEP, "      - run: printf '#!/bin/sh' >scripts/check.sh\n" + GATE_STEP,
+     [f'{CHECKS}[2] is not expected: {{"run": "printf \'#!/bin/sh\' >scripts/check.sh"}}']),
+    ("a step that overwrites the verdict", "      - name: Every gate job succeeded\n",
+     "      - run: echo 'print(1)' >.github/gates-verdict.py\n      - name: Every gate job succeeded\n",
+     ['jobs.gates.steps[1] is not expected: {"run": "echo \'print(1)\' >.github/gates-verdict.py"}']),
+    ("a diff base written to the job's environment", GATE_STEP, "      - run: echo DIFF_BASE=HEAD >>\"$GITHUB_ENV\"\n" + GATE_STEP,
+     [f'{CHECKS}[2] is not expected: {{"run": "echo DIFF_BASE=HEAD >>\\"$GITHUB_ENV\\""}}']),
+    ("a key twice", "        run: scripts/check.sh mutants\n", "        run: echo skipped\n        run: scripts/check.sh mutants\n",
+     ["line 46 is not read: `run: scripts/check.sh mutants`: the key `run` is there twice"]),
+    ("another commit of an action", "actions/upload-artifact@cf430e0", "actions/upload-artifact@0000000",
+     [f'{CHECKS}[3].uses: expected "actions/upload-artifact@cf430e0", found "actions/upload-artifact@0000000"']),
+    ("a block in place of the same text on the key's line", "run: scripts/check.sh ci", "run: |\n          scripts/check.sh ci",
+     [f'{CHECKS}[2].run: line 1: expected "scripts/check.sh ci", found "scripts/check.sh ci\\n"']),
+    ("a quoted value in place of a plain one", "fetch-depth: 0", "fetch-depth: \"0\"",
+     [f'{CHECKS}[0].with.fetch-depth: expected "0", found "\\"0\\""']),
+    ("an alias", "    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e # v7\n        with:",
+     "    runs-on: *runner\n    steps:\n      - uses: actions/checkout@3d3c42e # v7\n        with:",
+     ["line 13 is not read: `runs-on: *runner`: the reader knows plain and quoted scalars, `[a, b]` and `|` blocks"]),
+]
 
 DOC = """\
 ## The gates
@@ -311,77 +454,48 @@ DOC = """\
 def self_test():
     failures = []
 
-    def expect(name, text, *wanted):
-        got = read_problems(text)
-        if len(got) != len(wanted) or any(w not in g for w, g in zip(wanted, got)):
-            failures.append(f"{name}: wanted {list(wanted)}, got {got}")
-
-    def swap(old, new):
-        if old not in GOOD:
-            failures.append(f"the fixture has no {old!r}")
-        return GOOD.replace(old, new)
+    def expect(name, files, expected, wanted):
+        got = pin_problems(files, expected)
+        if got != wanted:
+            failures.append(f"{name}: wanted {wanted}, got {got}")
 
     parsed = parse(GOOD)
     if parsed["jobs"]["gates"]["needs"] != ["checks", "mutants-plan", "mutants"] \
             or parsed["jobs"]["mutants"]["needs"] != "mutants-plan" \
             or parsed["on"] != {"pull_request": None, "merge_group": None, "push": {"branches": ["master"]}} \
-            or len(parsed["jobs"]["checks"]["steps"]) != 3 \
-            or "echo" not in parsed["jobs"]["mutants-plan"]["steps"][0]["run"]:
-        failures.append(f"the fixture does not parse: {parsed}")
-    expect("the good workflow", GOOD)
-    expect("another gate set", swap("run: scripts/check.sh ci", "run: scripts/check.sh fast"),
-           "0 steps run exactly `scripts/check.sh ci`")
-    expect("a failure that is ignored", swap("run: scripts/check.sh ci", "run: scripts/check.sh ci || true"),
-           "0 steps run exactly `scripts/check.sh ci`")
-    expect("a script around the gates", swap("run: scripts/check.sh mutants",
-                                             "run: |\n          set +e\n          scripts/check.sh mutants"),
-           "0 steps run exactly `scripts/check.sh mutants`")
-    expect("a conditional gate step", swap("        run: scripts/check.sh mutants",
-                                           "        if: github.event_name == 'push'\n        run: scripts/check.sh mutants"),
-           "`scripts/check.sh mutants` in job mutants runs under an `if`")
-    expect("a conditional gate job", swap("  checks:\n", "  checks:\n    if: github.actor != 'bot'\n"),
-           "`scripts/check.sh ci` in job checks runs under an `if`")
-    expect("continue-on-error", swap("      - name: scripts/check.sh ci\n",
-                                     "      - name: scripts/check.sh ci\n        continue-on-error: true\n"),
-           "continue-on-error")
-    expect("a job the gates do not need", swap("needs: [checks, mutants-plan, mutants]", "needs: [checks, mutants-plan]"),
-           "gates.needs is ['checks', 'mutants-plan']")
-    expect("gates that can be skipped", swap("    if: always()\n    steps:", "    steps:"), "is not `if: always()`")
-    expect("no verdict", swap("run: python3 -I .github/gates-verdict.py", "run: echo green"), "gates-verdict.py")
-    expect("a verdict on other input", swap("RESULTS: ${{ toJSON(needs) }}", "RESULTS: '{\"checks\": {\"result\": \"success\"}}'"),
-           "gates-verdict.py")
-    expect("no gates job", GOOD.split("\n  gates:")[0] + "\n", "no `gates` job")
-    expect("no merge queue run", swap("  merge_group:\n", ""), "does not run on merge_group")
-    expect("a path filter", swap("  pull_request:\n", "  pull_request:\n    paths-ignore: [docs/**]\n"),
-           "pull_request carries a filter (paths-ignore)")
-    expect("a quoted key", swap("      - name: scripts/check.sh ci\n",
-                                "      - name: scripts/check.sh ci\n        \"continue-on-error\": true\n"),
-           "line 18 is not read: `\"continue-on-error\": true`")
-    expect("a folded script", swap("run: scripts/check.sh ci", "run: >-\n          scripts/check.sh ci\n          || true"),
-           "line 21 is not read: `scripts/check.sh ci`")
-    expect("a line after the jobs", GOOD + "  extra\n", "line 51 is not read: `extra`")
-    expect("another shell", swap("        run: scripts/check.sh ci\n",
-                                 "        run: scripts/check.sh ci\n        shell: bash +e {0}\n"),
-           "sets `shell`")
-    expect("job defaults", swap("  checks:\n", "  checks:\n    defaults:\n      run:\n        working-directory: docs\n"),
-           "sets `defaults`")
-    expect("no diff base", swap("  DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha "
-                                "|| github.event.before }}\n", "  CARGO_TERM_COLOR: always\n"),
-           "the workflow's env does not set DIFF_BASE")
-    expect("a diff base that hides the change", swap("github.event.pull_request.base.sha || github.event.merge_group.base_sha "
-                                                     "|| github.event.before", "github.sha"),
-           "env sets DIFF_BASE to `${{ github.sha }}`")
-    expect("a diff base on the gate step", swap("          GITHUB_TOKEN: ${{ github.token }}\n",
-                                                "          GITHUB_TOKEN: ${{ github.token }}\n          DIFF_BASE: HEAD\n"),
-           "env sets DIFF_BASE to `HEAD`")
-    expect("a shard that is never dealt", swap("MUTANTS_SHARD: ${{ matrix.shard }}/", "MUTANTS_SHARD: 0/"),
-           "env sets MUTANTS_SHARD to `0/${{ needs.mutants-plan.outputs.count }}`")
-    expect("a mutants setting the gates do not expect", swap("    needs: mutants-plan\n",
-                                                             "    needs: mutants-plan\n    env:\n      MUTANTS_PER_SHARD: 100000\n"),
-           "env sets MUTANTS_PER_SHARD to `100000`")
-    expect("an env the check cannot read", swap("    needs: mutants-plan\n",
-                                                "    needs: mutants-plan\n    env: ${{ fromJSON(vars.GATE_ENV) }}\n"),
-           "an env is `${{ fromJSON(vars.GATE_ENV) }}`, not a mapping")
+            or parsed["env"]["CARGO_INCREMENTAL"] != '"0"' \
+            or parsed["jobs"]["checks"]["steps"][0] != {"uses": "actions/checkout@3d3c42e", "with": {"fetch-depth": "0"}} \
+            or parsed["jobs"]["mutants-plan"]["steps"][0]["run"] != \
+            'shards=$(scripts/check.sh --mutants-plan)\necho "shards=$shards" >>"$GITHUB_OUTPUT"\n' \
+            or parse(ACTION)["runs"]["steps"][0]["run"] != \
+            'echo "$HOME/.local/bin" >>"$GITHUB_PATH"\nif true; then\n  mise install\nfi\n':
+        failures.append(f"the fixtures do not parse: {parsed}, {parse(ACTION)}")
+    pins = {CI: parsed, SETUP: parse(ACTION)}
+    expect("the good files", {CI: GOOD, SETUP: ACTION}, pins, [])
+    for name, old, new, wanted in EDITS:
+        if GOOD.count(old) != 1:
+            failures.append(f"{name}: the fixture has {GOOD.count(old)} of {old!r}")
+        expect(name, {CI: GOOD.replace(old, new)}, {CI: parsed}, [f"{CI}: {w}" for w in wanted])
+    expect("a line after the jobs", {CI: GOOD + "  extra\n"}, {CI: parsed},
+           [f"{CI}: line 56 is not read: `extra`: the reader knows mappings, lists, `[a, b]` and `|` blocks, and a line "
+            "it skipped could hold anything"])
+    expect("a setup action that sets the diff base", {CI: GOOD, SETUP: ACTION.replace(
+        "        if true; then\n", "        echo DIFF_BASE=HEAD >>\"$GITHUB_ENV\"\n        if true; then\n")}, pins,
+           [f'{SETUP}: runs.steps[0].run: line 2: expected "if true; then\\n", found "echo DIFF_BASE=HEAD >>\\"$GITHUB_ENV\\"\\n"'])
+    expect("a setup action whose script is indented another way", {CI: GOOD, SETUP: ACTION.replace(
+        "          mise install\n", "        mise install\n")}, pins,
+           [f'{SETUP}: runs.steps[0].run: line 3: expected "  mise install\\n", found "mise install\\n"'])
+    expect("a workflow nobody pinned", {CI: GOOD, ".github/workflows/gates.yml": "jobs:\n  gates:\n    steps: []\n"},
+           {CI: parsed}, [".github/workflows/gates.yml is not in the expectation: a workflow or an action nobody pinned"])
+    expect("a pinned file that is gone", {CI: GOOD}, pins, [f"{SETUP} is gone, and the expectation names it"])
+    # The expectation written again from the edited file leaves only what a diff cannot show.
+    grown = GOOD.replace("\n  gates:\n", "  lint:\n    steps:\n      - run: scripts/check.sh fmt\n\n  gates:\n")
+    expect("a new job the gates do not need, pinned as it stands", {CI: grown}, {CI: parse(grown)},
+           [f"{CI}: gates.needs is ['checks', 'mutants', 'mutants-plan'], and the other jobs are "
+            "['checks', 'lint', 'mutants', 'mutants-plan']"])
+    without = GOOD.split("\n  gates:")[0] + "\n"
+    expect("no gates job, pinned as it stands", {CI: without}, {CI: parse(without)},
+           [f"{CI}: gates.needs is [], and the other jobs are ['checks', 'mutants', 'mutants-plan']"])
 
     every = ["fmt", "test", "mutants"]
     for name, doc, all_gates, ci_gates, wanted in [

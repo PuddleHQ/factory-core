@@ -17,7 +17,10 @@
 # posts the verdict on the queue commit of pull request <n> only when all of
 # these hold, and names the one that does not:
 #
-# - the status on the pull request's head is already the same state;
+# - the pull request targets the default branch. A review judges
+#   `git diff origin/<default>...<head>` whatever the pull request's base is,
+#   so its verdict is for a merge into the default branch and no other;
+# - the newest `review` status on the pull request's head is the same state;
 # - exactly one ref is named pr-<n>-<sha> (pr-2- is not pr-20-);
 # - the queue commit has one parent (the queue squashes);
 # - its tree is the tree git gives for the reviewed head merged onto that
@@ -55,11 +58,14 @@ trap '[ -z "$work" ] || rm -rf "$work"' EXIT
 
 # Sets `target` to the queue commit of pull request $1, or refuses: see the header.
 queue_commit() {
-    local pr=$1 state=$2 doc head base url reviewed prefix ref sha parents tree merged rc=0
+    local pr=$1 state=$2 doc head base default url reviewed prefix ref sha parents tree merged rc=0
     local -a found=()
     doc=$(api "pulls/$pr")
-    doc=$(json "' '.join([d['head']['sha'], d['base']['ref'], d['base']['repo']['clone_url']])" <<<"$doc")
-    read -r head base url <<<"$doc"
+    doc=$(json "' '.join([d['head']['sha'], d['base']['ref'], d['base']['repo']['default_branch'], d['base']['repo']['clone_url']])" <<<"$doc")
+    read -r head base default url <<<"$doc"
+    [ "$base" = "$default" ] ||
+        die "PR #$pr targets '$base', not the default branch '$default': a review judges the diff against $default, so its verdict is for a merge into $default only"
+    # The API lists a commit's statuses newest first.
     doc=$(api "commits/$head/statuses")
     reviewed=$(json "next((s['state'] for s in d if s['context'] == 'review'), 'none')" <<<"$doc")
     [ "$reviewed" = "$state" ] ||
@@ -97,7 +103,8 @@ queue_commit() {
 # Offline: a stub gh serves a throwaway repository's pull requests, statuses
 # and refs, and records each status it is asked to post.
 self_test() {
-    local tmp remote m0 m1 h2 h20 q2 q20 q7 moved conflicting posts
+    local tmp remote m0 m1 h2 h20 q2 q20 q7 moved conflicting posts state
+    local -a items
     tmp=$(mktemp -d)
     work=$tmp
     remote=$tmp/remote
@@ -119,12 +126,19 @@ self_test() {
         g update-ref "refs/heads/gh-readonly-queue/master/$2" HEAD
         g rev-parse HEAD
     }
+    # pull <number> <head> [base branch]
     pull() {
         g update-ref "refs/pull/$1/head" "$2"
-        printf '{"head": {"sha": "%s"}, "base": {"ref": "master", "repo": {"clone_url": "%s"}}}\n' "$2" "$remote" >"$tmp/pulls/$1"
+        printf '{"head": {"sha": "%s"}, "base": {"ref": "%s", "repo": {"default_branch": "master", "clone_url": "%s"}}}\n' \
+            "$2" "${3:-master}" "$remote" >"$tmp/pulls/$1"
     }
+    # reviewed <commit> <state>...: the commit's review statuses, newest first, as the API lists them.
     reviewed() {
-        printf '[{"context": "gates", "state": "pending"}, {"context": "review", "state": "%s"}]\n' "$2" >"$tmp/statuses/$1"
+        items=('{"context": "gates", "state": "pending"}')
+        for state in "${@:2}"; do
+            items+=("{\"context\": \"review\", \"state\": \"$state\"}")
+        done
+        (IFS=, && echo "[${items[*]}]") >"$tmp/statuses/$1"
     }
     # try <case> <commit that gets the status, or ''> <the refusal's reason> <arguments>
     try() {
@@ -202,8 +216,11 @@ STUB
     try "the entry in front: pr-2- is not pr-20-" "$q2" "" --queue 2 success ok
     try "something that is no pull request number" "" "--queue takes a pull request number" --queue "$h20" success ok
 
-    reviewed "$h20" failure
-    try "a head with another verdict" "" "PR #20 head $h20 has review 'failure', not 'success'" --queue 20 success ok
+    reviewed "$h20" failure success
+    try "a head whose newest review blocks, after one that passed" "" \
+        "PR #20 head $h20 has review 'failure', not 'success'" --queue 20 success ok
+    reviewed "$h20" success failure
+    try "a head whose newest review passes, after one that blocked" "$q20" "" --queue 20 success ok
     rm "$tmp/statuses/$h20"
     try "a head without a review" "" "PR #20 head $h20 has review 'none', not 'success'" --queue 20 success ok
 
@@ -220,6 +237,12 @@ STUB
     try "a head that does not merge onto the parent" "" "the merge gives a conflict" --queue 20 success ok
 
     try "an API that does not answer" "" "the GitHub API did not answer repos/o/r/pulls/99" --queue 99 success ok
+
+    # A queue of another branch holds a commit that would pass every other test.
+    g update-ref "refs/heads/gh-readonly-queue/release/pr-5-$m1" "$q2"
+    pull 5 "$h2" release
+    try "a pull request into a branch that is not the default" "" \
+        "PR #5 targets 'release', not the default branch 'master'" --queue 5 success ok
 
     pull 3 "$h2"
     try "a pull request that is not queued" "" "PR #3 is not in the merge queue" --queue 3 success ok
