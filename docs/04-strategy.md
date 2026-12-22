@@ -83,17 +83,30 @@ The puddle factory is not touched until steps 4 and 5.
    G37). Settled for the MWE (confirmed 2026-12-19, gap closing batches 1 and
    7):
    - **the reservation ledger is built in** ([§1.3](05-glossary.md#13-host_tags); G3) — this overrides
-     J52's proposed cut to fixed concurrency, which ran against J3;
+     J52's cut to fixed concurrency, which ran against J3;
    - **re-attach is in the daemon protocol from the start, and the MWE kills
      and relaunches**: on re-register, running jobs are killed and relaunched
      fresh from the brief; adoption is switched on later with no protocol
      change ([06-building-blocks.md](06-building-blocks.md#host-agent-daemon)).
 
-   **Remaining proposed cuts** (**judgment**, Fable, 2026-12-19, J52 —
-   proposals to confirm with the user when the MWE is scoped, not applied):
-   - goals typed in by the user rather than ingested ([§1.19](05-glossary.md#119-goal));
-   - the host daemon on the core host at first;
-   - a single fixer round ([flow 1 §4](flows/flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
+      **Scope settled 2026-12-22** (confirmed, the answers to the questions for flows
+   2, 4, 8 and 11, unless labelled). This closes J52:
+   - the ingest is in the MWE, and the driver uses it. Goals can also be typed in
+     ([flow 11 §5](flows/flow-11-generators-goals.md#5-ingest); J52-Q1, a
+     **judgment** reading of the answer to F11-Q7);
+   - the core and the daemon run on the user's WSL machine for now, with the
+     deployment later (J52-Q2;
+     [flow 8 §1](flows/flow-08-recovery.md#1-where-the-parts-run-mwe));
+   - the full fixer ladder, with the investigator and the redesign escalation. The
+     cut to a single round is dropped (J52-Q3);
+   - `held` decisions ([flow 2](flows/flow-02-decisions.md));
+   - two generators, the planner and a daily quality review, with no limit on open
+     rows ([flow 11 §1.2](flows/flow-11-generators-goals.md#12-generator));
+   - milestones that end only when the target repo's release run passes. A goal may
+     close below that bar with its faults tracked
+     ([flow 11 §7 and §8](flows/flow-11-generators-goals.md#7-exit-check)).
+
+   The four flows are drafted and wait for the user's review.
 3. **Self-hosting factory-factory builds the rest** (confirmed 2026-12-19,
    rounds 9 and 11). The MWE runs as the factory-factory on the factory-core
    repo and builds v1. It auto-deploys its own versions with automatic
@@ -125,7 +138,10 @@ The puddle factory is not touched until steps 4 and 5.
 *Added 2026-12-20. The holes that stood between the drafted flows and skeleton
 code, each closed as a **judgment** — a reversible default, registered in
 [07-open-questions.md](07-open-questions.md#judgment-register) (J85–J92) and
-shown to the user with the flow review. Confirmed items are labelled.*
+shown to the user with the flow review. Confirmed items are labelled. **This section
+describes the skeleton as built.** For the MWE, [flow 4](flows/flow-04-scheduling.md)
+replaces the minimal flow 4 below (J87), and [flow 8](flows/flow-08-recovery.md)
+replaces the minimal flow 8 (J88).*
 
 **Event store** — one append-only `events` table, projections maintained in
 the same transaction, versioned event types with upcasters, idempotency keys:
@@ -152,7 +168,7 @@ key returns the first result. The skeleton needs:
 | `core repo add <owner/repo> --integration-branch <branch> [--installation-id <id>]` | `repo.enrolled {repo, integration_branch, installation_id?, spec_paths[], own: true}` | the GitHub App installation id, absent in the `dev` credential mode (J105); the core then applies the repo settings and checks merge-queue eligibility ([flow 6 §3](flows/flow-06-landing.md#3-required-checks-and-the-merge-queue-s)); no branch name is assumed (J93) |
 | `core host add <name> --tags <t,…> [--load-ceiling-pct <n>] [--max-jobs <n>] [--usage-probe <pool>]` | `host.enrolled {host_id, name, tags, token_hash, usage_probe_pool?}` | prints the enrolment token once; the core keeps only its hash (J57); `--usage-probe` makes this host's daemon run that pool's usage probe (below; J97) |
 | `core task add --repo <owner/repo> --title <text> --kind worker (--goal <id> \| --maintenance) --priority <P0–P3> --footprint-files <glob,…> --footprint-area <area> [--tags <t,…>] [--deps <id,…>] [--text-file <path>]` | `task.created {task_id, repo, title, text, kind, goal \| maintenance: true, priority, footprint {files[], area}, required_tags[], deps[], source: cli, actor}` | flow 1's creation checks and refusals apply; the skeleton has no goals, so its tasks are `--maintenance` |
-| `core task unstick <task> --reason <text>` | `task.unstuck {task_id, reason, actor: driver, class: unstick}`, then `job.created` and `attempt.created {reason: unstick}` | the skeleton's way to clear a red, conflicting or queue-failed PR, or a `blocked: relaunch-cap` row (the skeleton has no investigator: at the cap the task blocks and alerts). It creates a **new worker job** on the task's branch (its PR branch when it has one), placed outside the launch-queue check (host placement and pool admission still apply), not counted toward any relaunch cap (J80, J98; [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine)) |
+| `core task unstick <task> --reason <text>` | `task.unstuck {task_id, reason, actor: driver, class: unstick}`, then `job.created` and `attempt.created {reason: unstick}` | the skeleton's way to clear a red, conflicting or queue-failed PR, or a `blocked: relaunch-cap` row (the skeleton has no investigator: at the cap the task blocks and alerts). It creates a **new worker job** on the task's branch (its PR branch when it has one), placed outside the launch-queue check (host placement and pool admission still apply), not counted toward any relaunch cap. In the MWE the fixer ladder and the investigator come first, and the command needs an open surgery ([flow 8 §7.2](flows/flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) (J80, J98; [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine)) |
 
 **Tick** (**judgment**, J87). The core reconciles **on every recorded input
 event** (a daemon message, a CLI command, a GitHub observation) and on a
@@ -288,12 +304,16 @@ labelled). Each item is done once and its result recorded in `STATUS.md`:
 
 Per the confirmed design split "mix" (2026-12-19, round 10): flows **2, 4, 5,
 6, 8 (minimal) and 11** are drawn with the user. Flows **3, 7, 9 and 10** are
-drafted by the self-hosting factory (step 3) through research → decisions, and
-no agent-drafted design is applied before the user reviews it. Evidence cited
+drafted by the self-hosting factory (step 3) through research → decisions. Those
+decisions follow the normal default rules. A `fundamental` one goes to the user, and the
+driver may mark one so (confirmed 2026-12-22). This replaces round 10's rule that no
+agent-drafted design is applied before the user reviews it. The user still does "a
+final signoff on flows". Evidence cited
 for the split: architecture and process recommendations were taken 6 % of the
 time in the experiment and 45 % in this design's rounds (STATUS, round 10).
-Flows 1, 5 and 6 are drafted and were reviewed by the user on 2026-12-20
-([flows/README.md](flows/README.md)).
+Flows 1, 5 and 6 are drafted and were reviewed by the user on 2026-12-20. Flows
+2, 4, 8 and 11 were drafted on 2026-12-22 from the user's answers and are not
+reviewed yet ([flows/README.md](flows/README.md)).
 
 Driver (confirmed 2026-12-19, round 13): a dedicated local agent session builds
 steps 1–2 and then operates the MWE until the factory-factory handover (step 3).
@@ -303,7 +323,8 @@ It is never part of the loop
 Code gate (**confirmed 2026-12-19, round 12**; was J53): "implementation starts only after the glossary and
 the flows are drawn" now applies per step — a step's code starts once the
 user-drawn flows that step needs are drawn and reviewed; flows 3, 7, 9 and 10
-do not block steps 1 and 2.
+do not block steps 1 and 2. For step 2 the gate is still closed: it opens when the
+user has reviewed flows 2, 4, 8 and 11.
 
 ### Complexity and risks
 
@@ -321,7 +342,7 @@ Top risks, ranked:
    [D-seat](decisions/D-seat.md));
 2. crash consistency between the core, the daemon and GitHub — needs
    fault-injection tests ([02-constraints.md](02-constraints.md#resilience), J50);
-3. flows not yet drawn;
+3. flows not yet reviewed (2, 4, 8 and 11) or not yet drawn (3, 7, 9 and 10);
 4. the build-order contradiction — resolved by round 11's confirmed order above.
 
 ### Superseded: stages A–D

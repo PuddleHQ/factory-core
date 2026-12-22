@@ -18,7 +18,15 @@ ledger and G7 in `.drafts/gap-options-2026-12-19.md` are used only where STATUS
 confirms them; everything beyond is labelled **judgment**. **Reviewed by the
 user 2026-12-20** (flow 5 is drawn with the user, round 10; the code gate
 passed); the review's decisions are applied: J89 revised, the `claude -p`
-adapter corrected (F5-J18 revised), job-stream usage samples, and J100–J105.*
+adapter corrected (F5-J18 revised), job-stream usage samples, and J100–J105.
+**Extended 2026-12-22** for flows [2](flow-02-decisions.md),
+[4](flow-04-scheduling.md), [8](flow-08-recovery.md) and
+[11](flow-11-generators-goals.md), and not yet reviewed in these places: jobs
+without a task and the new job kinds (§1.1), `questions[]` and
+`follow_ups[].needs` (§5.1, §5.2), the redesign shape of J67 (§5.3), the
+exit-check, judge and review payloads (§5.4 to §5.6), what a follow-up row inherits
+(§5.2), and the cause `surgery` (§7.1).
+None of this is built.*
 
 **Labels** (working agreement, 2026-12-13): `verified` (evidence settles it,
 cited), `confirmed` (the user decided it, dated), `judgment` (a proposal and a
@@ -81,7 +89,9 @@ recorded, never applied (refusal 5).
 | `kind` | the closed set below | confirmed (job kinds, 2026-12-13; per-kind tier map J5, [§1.10](../05-glossary.md#110-model_tier)) |
 | `tier` | from the fixed kind → tier map in code ([§1.10](../05-glossary.md#110-model_tier)) | verified (J5) |
 | `runtime`, `model` | chosen at placement from the user's tier → (runtime, model) config ([§1.10](../05-glossary.md#110-model_tier)); recorded on the attempt, since a relaunch may land on another runtime of the same tier | confirmed (tier map is user runtime config, 2026-12-13); per-attempt recording judgment (F5-J2) |
-| `task_id` | optional link to a task; planner and generator jobs have none | judgment (F5-J1) |
+| `task_id` | optional link to a task. Planner, quality-review, ingest, exit-check, decision-drafter, judge and review jobs have none. The code requires it today (`JobCreated`), which is MWE work | judgment (F5-J1) |
+| `subject` | [MWE] what a job without a task works on: `decision {decision_id, draft_no}`, `goal {goal_id}`, `generator-run {generator_id, repo, run_no}`, `ingest {ingest_id}`, `ingest-item {item_id}`, `proposals {job_id}` or `review {repo, pr, head_sha}`. A job has a `task_id` or a `subject`, never both | judgment (F11-J10) |
+| `priority` | [MWE] optional, for a job without a task: its place in the queue ([flow 4 §3](flow-04-scheduling.md#3-the-total-order)). Absent means P1 | judgment (F4-J1) |
 | `pr` | the PR a `fix_of` row's job works on, copied from the row's `fix_of` (one PR head per fix round, [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder)) | confirmed (decision A, 2026-12-20); field judgment (J79) |
 | `mode` | sub-mode of a kind: an investigator runs as `deaths` (a job of the capped task) or `red` (the job of a `fix_of` row, fixer ladder) | judgment (F5-J9, J79) |
 | `attempt` | the current attempt number, from 1 | confirmed (claim per (job, attempt), G17) |
@@ -98,8 +108,20 @@ recorded, never applied (refusal 5).
 | `fixer` | standard | yes, the PR's branch (the branch of the task in `fix_of`) | `worker` + required `head_sha` (§5.2) | [MWE] |
 | `investigator` | complex | `deaths` mode: no; `red` mode: the PR's branch, pushed only when its plan hands the fix to itself (J79) | `investigator` (§5.3) | [MWE] |
 | `exit-check` (agent) | complex (confirmed, G25) | no | `exit_check` (§5.4) | [MWE] (flow 11) |
-| `judge` | one tier above the higher runner (J59) | no | `judge` (§5.5) | [v1] (comparison mode) |
-| planner, ingest, steward, retro, decision-drafter, resume-check | per [§1.10](../05-glossary.md#110-model_tier) | no | defined in flows 2, 7, 9, 11 on the shared envelope (§5.1) | [MWE]/[v1] per flow |
+| `decision-drafter` | complex | no | [flow 2 §4](flow-02-decisions.md#4-drafting) | [MWE] |
+| `judge` | per mode ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)): `decision-default` complex, `duplicate` standard, `comparison` one tier above the higher runner (J59) | no | §5.5 | [MWE]; `comparison` [v1] |
+| `planner` | complex | no | [flow 11 §3.1](flow-11-generators-goals.md#31-planner-tier-complex) | [MWE] |
+| `quality-review` | standard | no | [flow 11 §3.2](flow-11-generators-goals.md#32-quality-review-tier-standard) | [MWE] |
+| `ingest` | complex (J29) | no | [flow 11 §5.2](flow-11-generators-goals.md#52-items) | [MWE] |
+| `research` | frontier ([§1.10](../05-glossary.md#110-model_tier)) | no. It is a task row's job | [flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path) | [MWE] |
+| `review` | complex | no | §5.6 | [MWE] ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe); **judgment**, F6-J15) |
+| steward, retro, resume-check | per [§1.10](../05-glossary.md#110-model_tier) | no | defined in flows 7 and 9 on the shared envelope (§5.1) | [v1] |
+
+**A job may exist before its first attempt** [MWE] (**judgment**, F4-J1). The
+flow that wants a job without a task appends `job.created`, and the job waits in
+the launch queue for a host like a row does. It waits there again after a death or a
+`Reject`, until the next attempt. A `deaths`-mode investigator waits the same way,
+though it links a task.
 
 ### 1.2 Attempt
 
@@ -294,7 +316,8 @@ One Postgres transaction appends, in this order, and commits or appends nothing
 (confirmed: "charged at dispatch, in the same transaction as the job and attempt
 records", G3; the transaction's content **judgment**, F5-J8):
 
-1. `job.created` (only for a new job; a relaunch reuses the job);
+1. `job.created` (only for a new job; a relaunch reuses the job, and a job that
+   was created earlier and waited in the queue has its event already);
 2. `attempt.created {job_id, attempt, host_id, runtime, model, reason}`;
 3. `reservation.charged {job_id, attempt, task_id?, host_id, class, size}`;
 4. the task's `task.state_changed {queued → running}` (flow 1's event), when the
@@ -674,14 +697,15 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
   footprint includes `.github/workflows` ([§1.4](../05-glossary.md#14-footprint));
   otherwise such a push fails. A `fix_of` row's job (fixer, `red`-mode
   investigator) pushes the PR's branch with the same rule. `deaths`-mode
-  investigator, exit-check and judge jobs push nothing: they get
+  investigator, exit-check, judge and review jobs push nothing: they get
   `contents:read`, or no token if the repo is public (**judgment**, F5-J15).
   The core's own token, which no host sees, has `pull_requests:write`,
   `administration` (rulesets), `actions:write` and `checks:read` (confirmed,
   decision D), plus `contents:write`, which enabling auto-merge and the
   fallback merge of
   [flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue) need
-  (**judgment**, J95: verify at setup).
+  (**judgment**, J95: verify at setup). Posting the `review` status needs
+  `statuses:write` too [MWE] (**judgment**, F6-J15: verify at setup).
 - **Expiry** (verified, GitHub docs, decision D): an installation token lasts
   1 h and can be scoped to one repository. The daemon sends `TokenRequest`
   **before each push, and whenever under 10 min remain**; the core mints a
@@ -979,7 +1003,9 @@ sketches (**judgment**, F5-J9); they are versioned, and the version is part of
   "required": ["schema", "kind", "payload", "brief_final"],
   "properties": {
     "schema":  {"const": "<kind>/<version>"},
-    "kind":    {"enum": ["worker", "fixer", "investigator", "exit-check", "judge"]},
+    "kind":    {"enum": ["worker", "fixer", "investigator", "exit-check", "judge",
+                         "decision-drafter", "planner", "quality-review",
+                         "ingest", "research", "review"]},
     "payload": {"$ref": "<per-kind schema>"},
     "brief_final": {
       "type": "object",
@@ -991,10 +1017,17 @@ sketches (**judgment**, F5-J9); they are versioned, and the version is part of
         "assumed":   {"type": "array", "items": {"$ref": "#/$defs/claim_with_command"}},
         "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
         "dead_ends": {"type": "array", "items": {"$ref": "#/$defs/dead_end"}},
-        "open_questions": {"type": "array", "items": {"type": "string"}},
+                "open_questions": {"type": "array", "items": {"type": "string"}},
         "next_step": {"type": "string"}
       }
-    }
+    },
+    "questions": {"type": "array", "maxItems": 5, "items": {
+      "required": ["key", "question", "context"],
+      "properties": {
+        "key": {"type": "string"}, "question": {"type": "string"},
+        "context": {"type": "string"},
+        "options_seen": {"type": "array", "items": {"type": "string"}},
+        "held_until": {"type": "string", "description": "a task id"}}}}
   },
   "$defs": {
     "claim_with_command": {"required": ["claim", "command"]},
@@ -1009,6 +1042,11 @@ branch sha comes from its attestation (§3.7), never from the payload's word
 alone. `brief_final` maps onto the brief's fields
 ([§1.15](../05-glossary.md#115-brief)) and is merged into the core-store brief
 as the last update (§6).
+
+**`questions[]`** [MWE] raises decisions
+([flow 2 §3](flow-02-decisions.md#3-raising-a-question); **judgment**, F2-J2). It
+differs from `brief_final.open_questions`, which is display text that no rule
+reads.
 
 ### 5.2 `worker` and `fixer` payload
 
@@ -1028,14 +1066,17 @@ as the last update (§6).
          "name": {"type": "string"}, "text": {"type": "string"},
          "footprint": {"required": ["files", "area"]},
          "required_tags": {"type": "array"},
-         "deps": {"type": "array", "items": {"type": "string"}}}}},
+         "deps": {"type": "array", "items": {"type": "string"}},
+         "needs": {"type": "array", "items": {"type": "string"},
+                   "description": "[MWE] decision ids or keys of questions[]"}}}},
     "hold": {"type": "object", "oneOf": [
        {"properties": {"reason": {"const": "not-reproducible"},
                        "check": {"required": ["kind", "name"],
                                  "properties": {"kind": {"enum": ["ci_job", "test"]}}}}},
        {"properties": {"reason": {"const": "duplicate"},
                        "of_task": {"type": "string"}}}]},
-    "needs_decision": {"type": "string", "description": "id of the held decision"},
+    "needs_decision": {"type": "string",
+                       "description": "a decision id, or a key of questions[] [MWE]"},
     "fixed_run_id": {"type": "string", "description": "fixer: the failing run it fixed"}
   },
   "allOf": [
@@ -1056,7 +1097,7 @@ typed field):
 | `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)). The typed `outcome: checkpoint` is the only checkpoint signal; there is no text marker | verified + confirmed (D-180); the typed field **judgment** (F5-J21) |
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
 | `finish-needs-decision` | follow-up carrying the context with `needs` on the decision; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
-| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone. At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; the cap **judgment** (J123) |
+| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone, and its `needs` and `rulings[]`, with the rulings that the parent ran with added [MWE] ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). If the parent's goal is no longer `open`, the row goes to the maintenance lane instead of being refused ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; `needs` and `rulings[]` **judgment** (F2-J16, F2-J17); the maintenance lane **judgment** (F11-J28); the cap **judgment** (J123) |
 | fixer | additionally: the attested head must differ from the head the round started on, and equal `branch.head_sha` (T-2072); the core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
 
 The PR title and body are display text only; no rule reads them (confirmed, Q2).
@@ -1088,9 +1129,11 @@ The PR title and body are display text only; no rule reads them (confirmed, Q2).
 
 - `deaths` mode (confirmed, round 2): every death classified `infrastructure` is
   removed from the job's count and the row requeues with the backoff for its
-  cause; any `task` death → a redesign decision plus a follow-up carrying the
-  context, and the original closes `done` with `finished_by`. The
-  `infra_cause` is one of J78's attested causes; a runtime parse failure that
+  cause. Any `task` death raises a redesign decision. The row stays `blocked`,
+  now with reason `redesign` and `needs` on that decision. Once the decision is in
+  force, the core creates the follow-ups that its ruling names, and the original
+  closes `done` with `finished_by` (confirmed 2026-12-20, J67;
+  [flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). The `infra_cause` is one of J78's attested causes; a runtime parse failure that
   J58 lets the investigator call infrastructure is classified `runtime-dropped`
   (**judgment**, J81). Evidence must cite recorded event or attachment ids; an
   entry without evidence is refused (**judgment**, F5-J9).
@@ -1100,6 +1143,10 @@ The PR title and body are display text only; no rule reads them (confirmed, Q2).
   `fix_of` row with a write token on the PR's branch, and a `self` hand-off
   result carries `branch` and follows the fixer rules of §5.2 (**judgment**,
   J79). The 2-cycle backstop is flow 1's.
+- **The verdict is a judgment** (**judgment**, F2-J7). The core stores it as a
+  [judgment record](flow-02-decisions.md#14-judgment-record) of kind
+  `investigation`, so the driver can see and flag it. In `deaths` mode the verdict
+  is `task` or `infrastructure`.
 
 ### 5.4 `exit-check` payload [MWE] (flow 11)
 
@@ -1116,19 +1163,48 @@ The PR title and body are display text only; no rule reads them (confirmed, Q2).
           "required": ["kind", "ref"],
           "properties": {"kind": {"enum": ["file", "test", "commit", "ci_run"]},
                          "ref": {"type": "string"}}}}}}},
+        "per_criterion": {"type": "array", "description": "as per_spec_id, with criterion_id"},
+    "known_faults": {"type": "array", "maxItems": 20,
+                     "description": "task shapes with evidence"},
     "failures": {"type": "array", "items": {"type": "string"}}
   }
 }
 ```
 
-The core refuses a pass that lacks evidence for any spec id the goal cites
-(confirmed, G25). A refused pass is a death `invalid-result` (§7).
+The core refuses a pass that lacks evidence for any spec id or criterion of the
+goal (confirmed for spec ids, G25; criteria **judgment**, F11-J17). It also
+refuses a pass with an unmet item and a fail that names none. A refused result is
+a death `invalid-result` (§7). What the check asks, and what may be a fault, is
+[flow 11 §7](flow-11-generators-goals.md#7-exit-check).
 
-### 5.5 `judge` payload [v1]
+### 5.5 `judge` payloads [MWE]
+
+The modes are defined in
+[flow 2 §1.4](flow-02-decisions.md#14-judgment-record). `decision-default` has the
+payload of [flow 2 §5](flow-02-decisions.md#the-judging-pass), and `duplicate` that
+of [flow 11 §4](flow-11-generators-goals.md#4-duplicates). `comparison` [v1] is
+the one defined here:
 
 `{pick: "A" | "B" | "none", scores: {correctness, scope, tests, brief}, reason}`
 — the rubric and blind judging are judgments (J59); a double block (`none`) goes
 straight to an investigator (confirmed, G19).
+
+### 5.6 `review` payload [MWE]
+
+(**judgment**, F6-J15, with the verdicts of
+[08-quality-gates.md](../08-quality-gates.md#the-review-gate).)
+
+`{verdict: "pass" | "notes" | "block", findings: [{file, line?, what, why, way_out,
+blocking}], summary}`
+
+When an earlier head of the PR has a verdict, the prompt carries it, and the payload also
+has `previous: [{finding, fixed, why}]` with one entry for each blocking finding of that
+verdict. The core refuses a result that leaves one out, and a finding that is not `fixed`
+must be in `findings` again.
+
+The core refuses a `block` without a blocking finding, and a `pass` or `notes` with
+one. What the core does with the verdict is
+[flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe).
 
 ## 6. The brief API
 
@@ -1194,6 +1270,7 @@ G12).
 | `network` | the adapter's structured API-error event of a connection class, or the daemon's own failed reachability check of the runtime's endpoint at the time of death | no | 5, 15, 45, then 120 min, capped at 6 h | confirmed (cause and schedule, G12); the attestation rule **judgment** (F5-J23) |
 | `core-restart` | the core: kill-and-relaunch on re-register (§3.5) | no | none | **judgment** (J78, F5-J12) |
 | `cancelled` | the core: the task was dropped or the job superseded | — (no relaunch) | — | judgment (F5-J23) |
+| `surgery` [MWE] | the core: the driver ended the run with `core attempt kill` during an open surgery ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) | no | none; relaunched fresh | **judgment** (F8-J10) |
 | `checkpoint` | the typed result's `outcome: checkpoint` | no (planned) | none | verified + confirmed ([§1.11](../05-glossary.md#111-turn_budget)) |
 | `invalid-result` | the daemon: the run ended without a valid result after §7.4 | **yes** | none; the relaunch carries `last_failure` | confirmed (G7); hint J58 |
 | `budget-exceeded` | the core: past the ceiling with no checkpoint result (§8) | **yes** | none | verified (flow 1 §3 `checkpointed`) |
@@ -1202,7 +1279,8 @@ G12).
 The infrastructure causes are J78's: `usage`, `host-lost`, `runtime-dropped`,
 `network` and `core-restart`; with `invalid-result` and `unknown` they are the
 causes a crash or a failed run can have. `checkpoint`, `budget-exceeded` and
-`cancelled` are ends the core itself decides.
+`cancelled` are ends the core itself decides, and `surgery` is one the driver
+orders.
 
 **A daemon `Reject` is not a death** (**judgment**, J81). A `Reject`, whatever
 its reason (`RUNTIME_UNAVAILABLE`, `DISK_FULL`, `CAPACITY`, `WORKTREE_FAILED`,
@@ -1260,7 +1338,9 @@ limit hit (G33) confirms that shape as a fixture.
   2; flow 1 §5). **[S]** The skeleton has no investigator: at the cap the task
   is blocked and an alert is raised, and the driver's `unstick` clears it by
   creating a new worker job (attempt reason `unstick`) that starts with no
-  counted deaths (**judgment**, J98). A job with no task at that point raises an alert and ends
+  counted deaths (**judgment**, J98). In the MWE the investigator comes first, and
+  `unstick` needs an open surgery
+  ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)). A job with no task at that point raises an alert and ends
   `failed` (**judgment**, F5-J1).
 - Only the investigator's typed classification removes a counted death from the
   count (confirmed; flow 1 refusal 23).
@@ -1344,7 +1424,7 @@ and 165; engine-side counting **judgment**,
 |---|---|---|
 | TURN_BUDGET | 75 | verified + confirmed (D-180) |
 | TURN_CEILING | 150, passed as `--max-turns` / the steps cap | verified (`work/README.md:266`) |
-| TOKEN_BUDGET (per kind) | worker, fixer: 250k context tokens; investigator, exit-check: 400k | knob confirmed ([§1.11](../05-glossary.md#111-turn_budget)); values **judgment** (F5-J26) |
+| TOKEN_BUDGET (per kind) | worker, fixer: 250k context tokens; investigator, exit-check and the other kinds that write no branch: 400k | knob confirmed ([§1.11](../05-glossary.md#111-turn_budget)); values **judgment** (F5-J26) |
 | TOKEN_CEILING (per kind) | 1.5 × TOKEN_BUDGET | **judgment** (F5-J26) |
 | RESULT_RESUME_MAX_TOKENS | 100k | judgment (J58) |
 
@@ -1395,7 +1475,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
 | `input.refused` | input | the refused input's producer | `input` (its event type or daemon message name), `reason` | recorded in the input's place, under its idempotency key, when the input's own pass does not settle or a daemon message cannot be read; raises one `input-refused` alert (J124). An input whose preceding tick does not settle is not recorded at all (J131) |
 | `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
-| `host.revoked` | input | user | `host_id` | host `revoked` |
+| `host.revoked` | input | user; driver with an open surgery [MWE] | `host_id`, `surgery_id?` | host `revoked`. The event is not built, and no command exists yet ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) |
 | `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `finished[]`, `spool[]` | host `online`; a `finished` attempt waits for its spooled `Result` or `Death` (§3.5, J106) |
 | `host.session_opened` | decision | core | `host_id`, `session_epoch`, `dispositions[]` | epoch; adopt or kill per attempt |
 | `host.spool_acked` | input | core (the writer, at a `Register` or before an ack) | `host_id`, `boot_id`, `seq` | recorded only when a `finished` attempt named at or below `seq` has no `Result` or `Death`: it dies `core-restart` (§3.5, J106) |
@@ -1405,7 +1485,7 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
 | `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
-| `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `pr?`, `limits`, `schema` | job `active` |
+| `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `subject?`, `priority?`, `pr?`, `limits`, `schema` | job `active`; without an attempt it is a candidate in the launch queue [MWE] |
 | `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`) | attempt `assigned`; `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
 | `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
 | `job.assign_pending` | decision | core | `job_id`, `attempt`, `host_id` | outbox |
@@ -1431,12 +1511,12 @@ Every event carries `event_seq`, `recorded_at` (core clock) and `actor`
 | `result.applied` | decision | core | `job_id`, `attempt`, `transitions[]` (flow 1 events it caused) | attempt `ended`; job `succeeded` |
 | `result.refused` | decision | core | `job_id`, `attempt`, `refusal`, `reason` | death `invalid-result` |
 | `death.reported` | input | daemon | `job_id`, `attempt`, `cause`, `exit`, `limit_reset_at?`, `schema_errors?`, `wip_push?`, `raw_tail_ref` | — |
-| `attempt.kill_ordered` | decision | core | `job_id`, `attempt`, `reason` (`core-restart`, `cancelled`, `budget-exceeded`, `hung-idle`, `hung-wall`, `superseded`, `usage-limit`) | `Kill` sent; `usage-limit` ends a run that waits on a limit (§4.1, J103) |
+| `attempt.kill_ordered` | decision | core | `job_id`, `attempt`, `reason` (`core-restart`, `cancelled`, `budget-exceeded`, `hung-idle`, `hung-wall`, `superseded`, `usage-limit`, `surgery` [MWE]) | `Kill` sent; `usage-limit` ends a run that waits on a limit (§4.1, J103) |
 | `death.classified` | decision | core | `job_id`, `attempt`, `cause`, `attested_by`, `counted`, `next_attempt_at?` | attempt `dead`; count; backoff. The one event that ends an attempt as dead, whatever reported it (a daemon `Death`, a host loss, a core restart) |
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal |
-| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, …), `subject` | UI alert |
+| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
 | `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109) | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
@@ -1487,8 +1567,8 @@ verified or confirmed; one that only follows from a definition is judgment.
     6).
 16. **A worker's own turn count as budget truth** — refused (verified, flow 1
     refusal 11).
-17. **A pass from an agent exit check missing evidence for a cited spec id** —
-    refused (confirmed, G25).
+17. **A pass from an agent exit check missing evidence for a cited spec id or a
+    criterion** — refused (confirmed, G25; criteria judgment, F11-J17).
 18. **A token, or any secret, written to the spool or an event** — no code path
     (judgment, F5-J11).
 19. **Kill on STOP** — no code path: a STOP blocks launches only (confirmed,
@@ -1585,7 +1665,7 @@ Reversible defaults, for the register in
 - **F5-J25** — the daemon decides the bounded result resume from `Assign`
   limits and reports it.
 - **F5-J26** — context tokens as the token measure; TOKEN_BUDGET 250k
-  (worker/fixer) and 400k (investigator/exit-check); TOKEN_CEILING 1.5×.
+  (worker/fixer) and 400k (every kind that writes no branch); TOKEN_CEILING 1.5×.
 - **F5-J27** — two-channel checkpoint delivery (input channel + MCP reply
   piggyback).
 - **F5-J28** — input vs decision events; the replay test compares recomputed

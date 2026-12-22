@@ -10,7 +10,10 @@ walking-skeleton design points of 2026-12-19 (GitHub App tokens, the minimal
 lander, the core CLI), and the flow 5/6 cross-check of 2026-12-20 (decisions
 A–F, secrets, the skeleton holes as judgments J79–J94), and the usage probe
 and the final-review fixes of 2026-12-20 (J97–J99), and the user's flow
-review of 2026-12-20 (J100–J105), labelled per item.
+review of 2026-12-20 (J100–J105), and the MWE flows
+[2](flows/flow-02-decisions.md), [4](flows/flow-04-scheduling.md),
+[8](flows/flow-08-recovery.md) and [11](flows/flow-11-generators-goals.md) of
+2026-12-22 (drafts, not reviewed yet), labelled per item.
 
 ## Scheduler
 
@@ -22,12 +25,26 @@ job's task link to the task that spawned it — built into the MWE
 (confirmed 2026-12-19, gap closing batch 1, G3; shape confirmed 2026-12-19 (defaults review), J56; keyed by
 (job_id, attempt), **judgment**, J69). The order puts P0
 first, then the outranking set inside the maintenance lane (failing signals,
-`high`/`critical` security findings, small work), then the milestone band with
-the rest of the maintenance lane alongside goal work and started goals first
-within a priority (confirmed 2026-12-19, rounds 7b, 8b and 9). Enforces the
-fill mandate: every stop names its binding constraint as an `idle_reason`, and
-the generators are consulted when the eligible set runs dry ([§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator)). Flow:
-[§2 flow 4](flows/README.md).
+`high`/`critical` security findings, small work that is not generated), then the
+milestone band with the rest of the maintenance lane alongside goal work and started
+goals first within a priority (confirmed 2026-12-19, rounds 7b, 8b and 9). Generated work
+goes by its priority (confirmed 2026-12-22). Waiting filters
+decide which rows and jobs are candidates, and gates decide which candidates
+launch. A held candidate names its `binding`, and a pass that stops filling names
+its `idle_reason`. The generators are consulted when there are no candidates
+([§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator)). Flow:
+[flow 4](flows/flow-04-scheduling.md).
+
+## Decisions
+
+A job that cannot answer a question puts it in its typed result. The core raises a
+decision, a `decision-drafter` job writes the options, and the default gate
+decides: `easy` applies at once, `moderate` after a separate judging pass agrees,
+`fundamental` and irreversible wait for the user, and the driver answers the rest
+(confirmed 2026-12-22; that every `fundamental` one is the user's is **judgment**,
+F2-J18). A ruling creates its rows in the same transaction. The core keeps
+every factory judgment with its verdict and reason, so the driver can flag it. Flow:
+[flow 2](flows/flow-02-decisions.md).
 
 ## Job runner
 
@@ -218,9 +235,13 @@ pinned to the attested sha (**judgment**, J84). A minimal lander is part of the 
 skeleton (build step 1, [04-strategy.md](04-strategy.md#steps)): **it merges through the GitHub
 merge queue**, enabling auto-merge once the PR is green, and **reads merges back
 from GitHub as the truth** (confirmed 2026-12-19, walking-skeleton design
-points; G9). Every PR lands through the lander, including the driver's
-([Driver](#driver-bootstrap-operator)). The pre-check refuses a PR that
-deletes a spec id a goal cites (confirmed 2026-12-19, G31; [Spec status](#spec-status)),
+points; G9). Every PR of a factory job lands through the lander. **The driver's
+own PRs go straight into the same merge queue**, behind the same required checks
+(**judgment**, F8-J10; [flow 8 §7.3](flows/flow-08-recovery.md#73-a-code-fix-while-the-core-runs)).
+They belong to no task, so the lander's pre-check would refuse them, and a code fix
+must be able to land while the core is broken. The pre-check refuses a PR that
+deletes a spec id that a goal cites, `withdrawn` goals not counted (confirmed
+2026-12-19, G31; [Spec status](#spec-status)),
 and lands only a head sha the current attempt reported (J57).
 
 **CI policy** (confirmed 2026-12-19, gap closing batch 7, G6). Light CI is the
@@ -237,7 +258,9 @@ replay and boot reconciliation ([principle 4](01-introduction.md#principles),
 [§2 flow 8](flows/README.md)). The store is Postgres, with the core as its only writer and no state in git
 ([D-f1](decisions/D-f1-state-store.md), confirmed 2026-12-19). Postgres runs on the user's NAS or
 existing server, and the core VM stays stateless (confirmed 2026-12-19, gap
-closing batch 5, G16). **While Postgres is down, the core waits** (confirmed
+closing batch 5, G16). For now it runs on this machine beside the core, with a
+nightly dump (confirmed 2026-12-22;
+[flow 8 §9](flows/flow-08-recovery.md#9-backup-and-restore-mwe)). **While Postgres is down, the core waits** (confirmed
 2026-12-19, defaults review, J64): no launches and no state changes; the
 daemons spool; boot reconciliation catches up when the server returns; the user
 gets an alert. The event log is an append-only table and the board, queue and
@@ -251,8 +274,8 @@ fact and a fingerprint, never the secret.
 Briefs live in the core store (confirmed 2026-12-19, [§1.15](05-glossary.md#115-brief)).
 Every git branch has one writer (G11 closed, confirmed): a PR branch is written
 only by the attempt that holds it, the repo's configured integration branch and
-release branch change only through GitHub merges by the lander — the driver's PRs included — and each job has its own
-worktree.
+release branch change only through GitHub merges, by the merge queue where the repo
+has one (J84), the driver's PRs included; and each job has its own worktree.
 
 ## External watchdog
 
@@ -263,6 +286,11 @@ The skeleton's restart order — projections, then daemon re-registrations, then
 GitHub intents, then host-lost timers — is in
 [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
 (**judgment**, J88).
+
+In the MWE, systemd restarts the core and stops after 5 starts in 10 min
+(**judgment**, F8-J4). The driver repairs a core that crash-loops. An outside
+check and a push service are designed and not set up: no push service exists yet
+(confirmed 2026-12-22). Flow: [flow 8](flows/flow-08-recovery.md).
 
 ## Web UI
 
@@ -277,19 +305,24 @@ output, a **typed JSON API** and **server-sent events**; there is **no Node at
 runtime**; login is handled at the traefik layer. This supersedes J49 (a page
 rendered on the server by the Rust core). The MWE ships only a minimal decision
 page ([04-strategy.md](04-strategy.md#steps), step 2); flow 10 is drafted by
-the self-hosting factory and reviewed by the user.
+the self-hosting factory, and the user signs it off.
 
 ## Generators
 
 Config items, not code: the core runs each configured generator on its own
 cadence and when the queue runs dry, and creates the rows they emit (confirmed
 2026-12-19, defaults review, J4). Each emitted row links the goal it
-concerns (and so that goal's milestone) or no goal, as maintenance in the filler band
-unless the outranking set or the user raises it
+concerns (and so that goal's milestone) or no goal, as maintenance. Its priority decides
+its place beside goal work (confirmed 2026-12-22;
+[flow 4 §3](flows/flow-04-scheduling.md#3-the-total-order))
 (confirmed 2026-12-19, round 7, revising "each targets a milestone";
 [§1.17](05-glossary.md#117-generator), [§1.18](05-glossary.md#118-milestone), [§1.19](05-glossary.md#119-goal)). Enabled by default: planner, quality review, security review,
-e2e-test growth. Follow-ups are not a generator: the core creates them from a
-job's typed result ([§1.17](05-glossary.md#117-generator)). Config shape: [§2 flow 11](flows/README.md).
+e2e-test growth. The MWE has the planner and a daily quality review (confirmed
+2026-12-22, F11-Q1). A generator has no limit on open rows; exact duplicates are
+dropped by a structured key, and near matches get a judging pass
+([flow 11 §4](flows/flow-11-generators-goals.md#4-duplicates)). Follow-ups are not a generator: the core creates them from a
+job's typed result ([§1.17](05-glossary.md#117-generator)). Config shape:
+[flow 11 §1.2](flows/flow-11-generators-goals.md#12-generator).
 
 **Planner.** Decomposes the active milestone's goals into tasks and may add tasks
 to an open goal (confirmed 2026-12-19 (defaults review), J28); proposes goals of its own (confirmed
@@ -299,7 +332,7 @@ its typed result proposes goals (confirmed 2026-12-19, round 7; tier `complex`,
 confirmed 2026-12-19 (defaults review), J29; [§1.10](05-glossary.md#110-model_tier)). Both follow the **ingest flow** (confirmed
 2026-12-19, rounds 7b and 8b): clear input becomes a goal straight away; unclear
 input becomes a research task, which may end in a decision under the normal
-reversibility rules; items paused by the user, or waiting on held decisions, are
+default rules; items paused by the user, or waiting on held decisions, are
 never proposed; there is no approval step (G22 resolved;
 [§1.19](05-glossary.md#119-goal); clarity as a typed-result field and the core-side
 refusal are confirmed 2026-12-19 (defaults review), J48). The planner also **re-plans a goal whose exit
@@ -328,7 +361,12 @@ with no secrets, never on the core — a goal names a check and never contains
 one; agent checks run at `complex` and must give evidence per cited spec id;
 each check has a `rerun` field, `on_merge` or `nightly`, plus a rerun on a late
 red; agent-checked goals are not re-judged (confirmed, batch 3, G23, G25;
-[§1.19](05-glossary.md#119-goal)). Flow: [§2 flow 11](flows/README.md).
+[§1.19](05-glossary.md#119-goal)). A goal has spec ids, acceptance criteria or both,
+and may close below the release bar with its known faults as tracked tasks
+(confirmed 2026-12-22). When every goal of a milestone is closed or withdrawn, the
+core starts the target repo's release run, and the next milestone starts only when
+that run passes (confirmed 2026-12-22). Flow:
+[flow 11](flows/flow-11-generators-goals.md).
 
 ## Spec status
 
@@ -501,18 +539,29 @@ that list made first-class, with approval per filing instead of a blanket
 
 **Scope** (confirmed 2026-12-19 (defaults review), J60): none of this is in the
 walking skeleton or the MWE; the factory-factory drafts the upstream flow and
-the fork-tracking design in step 3 through research → decisions, and the user
-reviews it before it is applied (round 10 split).
+the fork-tracking design in step 3 through research → decisions, under the normal
+default rules (round 10 split; its review-first rule was dropped 2026-12-22).
 
 ## Driver (bootstrap operator)
 
 The driver is a dedicated local Claude Code session that builds the walking
 skeleton and the first MWE, then operates the MWE until the factory-factory
-handover (confirmed 2026-12-19, round 13).
+handover (confirmed 2026-12-19, round 13). **It is the factory's user** (confirmed
+2026-12-22): the user steers the driver, and the driver uses the factory as a user
+would ([two loops](01-introduction.md#two-loops)).
 
 **What it does:**
-- feeds goals and tasks from reviewed design docs, inserting tasks with the
-  core CLI (`core task add`, [Action layer](#action-layer));
+- feeds goals, documents and tasks with the core CLI (`core goal add`, `core ingest
+  add`, `core task add`, [Action layer](#action-layer));
+- **answers the factory's open decisions that are `easy` or `moderate` to undo**, steers
+  decisions, overrides defaults, and marks a decision `fundamental` or `irreversible` that
+  the factory graded too low (confirmed 2026-12-22; this widens J75;
+  [flow 2 §8](flows/flow-02-decisions.md#8-what-the-driver-can-do));
+- evaluates the factory's judgments and flags wrong ones (confirmed 2026-12-22);
+- brings `fundamental` and irreversible decisions to the user, who answers them. The
+  driver "really focusses on making sure the factory keeps running and working towards its
+  goal, while fundamental sets the direction" (confirmed 2026-12-22; that this covers
+  every `fundamental` decision is **judgment**, F2-J18);
 - watches the MWE and diagnoses stuck work. The factory clears stuck tasks
   itself, with no user in the loop (confirmed principle 2026-12-20, decision
   B); in the skeleton, which has no fixer and no investigator, the driver
@@ -520,24 +569,32 @@ handover (confirmed 2026-12-19, round 13).
   row, with a logged `unstick`, which creates a new worker job (attempt reason
   `unstick`, not counted) (**judgment**, J80, J98;
   [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red));
-- fixes the core through PRs, which need no human approval: after CI and the
-  regression suite they **land through the lander like every PR** (the GitHub
-  merge queue), so develop keeps one writer (review fix 2026-12-19; round 13's
-  "merge its own PRs" read as "its PRs need no approval");
-- **overrides a reversible default within its rights**: the MWE's reversible
-  technical decisions default straight away ([§1.8](05-glossary.md#18-reversibility)); the driver may
-  replace a default with another option, as an event with `actor=driver`, and
-  the user can still reverse it — it does not answer open decisions
-  (**judgment**, J75: the wording of round 13's "answer the MWE's reversible
-  technical decisions");
+- **does surgery when ordinary actions do not solve it** (confirmed 2026-12-22).
+  State changes go through recorded core commands and never through database edits,
+  code fixes pass the merge gates, irreversible actions stay with the user, and each
+  surgery files a factory bug. In the MWE `unstick` is one of these commands. A core
+  too broken to take commands is repaired directly and the repair recorded
+  afterwards ([flow 8 §7 and §8](flows/flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck));
+- fixes the core through PRs, which need no human approval. It puts them **straight
+  into the GitHub merge queue**, where the required checks decide, so the
+  integration branch keeps one writer (**judgment**, F8-J10; this replaces the
+  2026-12-19 review fix that sent them through the lander);
+- checks `core status` every 15 min while its session runs (**judgment**, F8-J8);
 - tunes knobs and threshold config within its bounds table, each change logged
   as an event;
 - prepares design questions for the user.
 
 **What it never does:**
 - tick or dispatch: the MWE's loop never depends on it;
-- settle design decisions, or draw flows 2, 4, 5, 6, 8 or 11;
-- apply agent-drafted design before the user has reviewed it.
+- answer or withdraw a `fundamental` or irreversible decision (withdrawing **judgment**,
+  F2-J19), or take an irreversible action;
+- set a STOP or change `usage` (user-only, G36; for STOP kept 2026-12-22, **judgment**,
+  F4-J21);
+- edit the database of a core that still takes commands;
+- sign off flows 2, 4, 5, 6, 8 or 11. The user does.
+
+Until 2026-12-22 the list also forbade it to settle design decisions and to apply
+agent-drafted design before the user's review. Both are dropped (confirmed).
 
 **State:** kept in the factory-core repo (`STATUS.md` handoff), so a fresh
 session can take over after a context reset or death.
@@ -548,10 +605,13 @@ driver steps back after **a 7-day unattended run**: over 7 consecutive days,
 - at least 10 factory-core PRs merged with no human action;
 - at least one goal closed by its exit check;
 - at least one usage stop with an automatic resume at the reset;
-- zero driver `unstick` actions.
+- zero driver `unstick` actions. An opened surgery counts as one (**judgment**,
+  F8-J9).
 
 Driver bug-fix PRs do not reset the count. After the handover the driver is
-summoned only for incidents.
+summoned only for incidents. The user still answers `fundamental` and irreversible
+decisions, and the driver keeps answering the others. No answer to a decision, by either
+of them, resets the count (**judgment**, F2-J18).
 
 **Bounds and identity** (confirmed 2026-12-19, batch 6, G36). A **bounds table**
 in config gives the driver a min and max per value it may tune; it is the one
@@ -560,7 +620,8 @@ alike. `stop`, `usage` and the reserve are **user-only**
 (confirmed, G36), and so is `focus` (**judgment**, J75: it steers what the
 factory works on). The driver has **its own
 token**, so every event it causes carries `actor=driver` and a class: `tune`,
-`unstick`, `feed` or `fix`; the handover count reads these classes. The bounds:
+`unstick`, `feed`, `fix` or `decide` (the last **judgment**, F2-J13, for answers,
+steers, marks and flags); the handover count reads these classes. The bounds:
 
 | value | kind | bounds | label |
 |---|---|---|---|

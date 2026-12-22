@@ -1,0 +1,6 @@
+time	decision	why	evidence	result
+2026-12-22T18:44:19Z	parallel drafts, one file each, one writer for shared docs afterwards	four writers on glossary and register would collide	docs/flows/README.md one file per flow	judgment
+2026-12-22T18:52:20Z	4 drafts delivered; one opus writer reconciles them with the shared docs	authors reported cross-draft conflicts (goal ids, surgery key, driver PR path)	agent reports	in progress
+2026-12-22T19:04:17Z	reconciled drafts with shared docs; DESIGN.md index added	writer report: links 0 broken, fast set passed	1405 links checked	verified by writer, rerun before commit
+2026-12-22T19:32:34Z	flow 2 section 7 rewritten as one table; launches record ran_with[], rows that ran with a replaced ruling are copied	two rounds of fixes assumed rulings[] and needs name every row of a ruling; a waiting row that launched was in neither	throwaway model, 40000 random walks over two decisions: new table 0 failures, no copy guard 7918 double copies, text at e845346 22460 lost-work and 4785 cycle failures	judgment F2-J17
+2026-12-22T20:28:04Z	every path that could settle a decision is one table, flow 2 section 8.1	the refusal covered answers only, so the driver could withdraw a fundamental decision	review block (1) with 6 notes; paths read from the commands and rules of flows 1, 2, 4, 8 and 11; no model was run	judgment F2-J19, F11-J29
