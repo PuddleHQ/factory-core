@@ -402,7 +402,14 @@ be undone.
    merged after the dump would run again. The core records each merged PR that the task does
    not list yet, links it, and closes the task `done` by the computed path. The task's new
    job is `cancelled`. The brief in the dump may be older than the finish, so it only has
-   to exist, as for a `finished_by` close. A `fix_of` row has no branch of its own. If the
+   to exist, as for a `finished_by` close. A task that had not started at the dump has no
+   brief at all, and `done` needs one
+   ([flow 1 §8](flow-01-task-lifecycle.md#8-refusals-that-make-it-deterministic), refusal
+   14). For such a task the core writes a *restore brief* in the same transaction, from
+   the recorded observation of the merged PR: its number, merge commit and changed
+   files, and the note that the task's own brief was lost with the period after the dump
+   (**judgment**, F8-J15). So every `done` row still has a brief, and a follow-up or a
+   new draft that reads it finds the PR. A `fix_of` row has no branch of its own. If the
    PR that it fixes has merged, it does not run again and waits for the green run of
    [flow 6 §7](flow-06-landing.md#7-done-semantics). If GitHub cannot be reached, the
    restored core waits and launches nothing.
@@ -474,6 +481,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 10. **A new attempt of a job that a restored dump holds**: no code path (F8-J14).
 11. **A launch after a restore before the merged PRs are looked up**: no code path
     (F8-J14).
+12. **A task closed `done` after a restore without a brief**: no code path. The core
+    writes the restore brief (F8-J15).
 
 ## 12. Judgments introduced by this flow
 
@@ -504,6 +513,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J14** — a restored core replaces every active job of the dump with a new one
   above the floor, and closes the tasks whose PR merged after the dump before it launches
   anything.
+- **F8-J15**: a task that has no brief in the dump and whose PR merged after it gets a
+  restore brief, written by the core from the merged PR.
 
 ## 13. UI view
 
@@ -543,6 +554,9 @@ outside the core.
    The work starts again under a new job id, on a daemon that still has its ledger.
 9. Restore a dump that holds a running task whose PR merged after the dump. The task
    closes `done`, and nothing launches for it.
+10. Restore a dump that holds a `queued` task which had never started, and whose PR merged
+    after the dump. The task closes `done` with a restore brief that names the PR, it is
+    archived, and nothing launches for it.
 
 ## Open questions
 

@@ -75,7 +75,7 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 |---|---|---|
 | state | the row is `queued`, or the job is one of §1's rowless jobs, `active` with no live attempt | confirmed ([§1.2](../05-glossary.md#12-launch_queue)) |
 | backoff | now is at or past `next_attempt_at` of the row or the job | confirmed (G12); for jobs **judgment** (F4-J1) |
-| `deps` | every edge is met: its task is `done`, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
+| `deps` | every edge is met: its task is `done` and is not a row of a replaced ruling, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
 | `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1) |
 | milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
 
@@ -94,7 +94,7 @@ The first line that fits applies, and again if it fits the new task too:
 |---|---|---|
 | closed `done` with `finished_by` | moves to the follow-up, or to all rows of the ruling after a redesign | the same |
 | dropped as `duplicate of T-n` | moves to T-n | the same |
-| belongs to a replaced ruling, whether it was dropped for that, is `running` or is `done` | moves to its successor ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)). With no successor it stays, with the alert `dep-dropped` | stays, and is met when the task ends |
+| belongs to a replaced ruling, whether it was dropped for that, is `running` or is `done` | moves to its successor ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)). With no successor it stays and is **not met**, also when the task is `done`, with the alert `dep-dropped` | stays, and is met when the task ends |
 | dropped for any other reason | stays. The alert `dep-dropped` names the row and the dropped task | is met |
 
 - **The way out of `dep-dropped`** is the driver's:
@@ -103,7 +103,15 @@ The first line that fits applies, and again if it fits the new task too:
   knows whether it is still needed.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
-- The wait condition of a `paused` row on a dep follows the same table.
+- The wait condition of a `paused` row on a dep follows the same table. So do the hold
+  of a decision on its trigger, an ingest item on its research row and the subject of a
+  redesign decision, each with its own limit. A hold follows to one row, so after a
+  redesign it takes the row that `finished_by` names and not all rows of the ruling
+  ([flow 2 §2](flow-02-decisions.md#2-states-and-transitions) has the one table of these
+  limits).
+- **Each edge has one reading.** The filter and this table are one rule: an edge that the
+  table moves or keeps for a replaced ruling is waiting, never met. The work of such a row
+  is being undone, so a row that builds on it would build on nothing.
 
 **`needs` during a second look.** A steer on a defaulted decision moves it to `held`
 while the default stays in force (confirmed, F2-Q3 A). Such a decision still counts as
@@ -438,6 +446,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
    (verified, LL §1.2 and §1.4).
 10. **Reading task text to order or hold a row** — no code path (confirmed, Q2).
 11. **A row that waits on a dropped task with no alert** — no code path (F4-J19).
+    **A `done` edge that is met by a row of a replaced ruling** has no code path either
+    (F4-J19).
 12. **A generated row that outranks goal work because it is small** — no code path
     (confirmed 2026-12-22; F4-J20).
 13. **A STOP set or cleared with the driver's token** — refused (confirmed, G36;
@@ -488,7 +498,8 @@ are new commands. The skeleton has the events but no command for them.
 - **F4-J18**: the UI layout and `core queue`.
 - **F4-J19**: an edge is met by `done` or, for the core's own chains, by the end of
   the task; edges follow `finished_by`, duplicates and the successor under a new ruling,
-  also when the old task is `done`; any other
+  also when the old task is `done`, and an edge to a row of a replaced ruling is never
+  met by that row; any other
   dropped dep raises `dep-dropped`, and `core task remove-dep` clears it.
 - **F4-J20** (the end of the filler band confirmed 2026-12-22): generated rows sort by
   priority in band 2, with no filler band, and are
