@@ -1671,16 +1671,16 @@ Reversible defaults, for the register in
 - **F5-J28** — input vs decision events; the replay test compares recomputed
   decisions; flow 1 events in the same transaction.
 - **F5-J29** — the UI layout.
-- **F5-J30** — `job.requested` (input, v1: `kind`, `subject`, `priority?`) asks
+- **F5-J31** — `job.requested` (input, v1: `kind`, `subject`, `priority?`) asks
   for a job without a task. The core answers it with `job.created`. Nothing in
   the core records it yet: it is the test path of the mechanism until each
   kind's own rule appends `job.created` (flow 6 §3.1 for `review`).
-- **F5-J31** — the backoff of a job without a task. Its `death.classified`
+- **F5-J32** — the backoff of a job without a task. Its `death.classified`
   carries `next_attempt_at`; the job of a task leaves the field null, because
   its row's `queued.not_before` holds the time. After a `Reject` (J81) the job
   is a candidate again one tick later. No event carries that time: the fold
   of `attempt.rejected` sets it.
-- **F5-J32** — the first read-only job, `review`. Its reservation default is
+- **F5-J33** — the first read-only job, `review`. Its reservation default is
   the worker's until its class has measured peaks. Its tools are `Read`,
   `Glob`, `Grep` and `Bash`, with `git diff`, `git log`, `git show` and
   `git status` approved and `git push`, `gh` and `curl` denied. It has no
@@ -1688,7 +1688,7 @@ Reversible defaults, for the register in
   brief by job; that is not built). Its worktree is `<job_id>/a<n>` on the
   local branch `review/<job_id>`, from the reviewed head. No rule removes
   that worktree yet.
-- **F5-J33** — until flow 6 §3.1 creates the `review` job with the position of
+- **F5-J34** — until flow 6 §3.1 creates the `review` job with the position of
   its row (F4-J1), a `review` job sorts by its own `priority` (P1 when it has
   none) and then by `created_seq`.
 
