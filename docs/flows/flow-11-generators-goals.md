@@ -55,7 +55,7 @@ A generator is a config item, not code (confirmed, J4). It carries these fields
 | `kind` | a built-in job kind: `planner` or `quality-review` in the MWE |
 | `enabled` | on or off |
 | `cadence` | `{every?: <interval>, triggers: [on_dry, milestone_without_open_goal]}` |
-| `priority` | the priority of its job and of the rows it emits. P1 to P3, P3 when absent. It alone decides their place beside goal work (confirmed 2026-12-22, "Priority decides"; [flow 4 §3](flow-04-scheduling.md#3-the-total-order)) |
+| `priority` | the priority of the job of each of its runs, and of the rows it emits. P1 to P3, P3 when absent. It decides their place beside goal work (confirmed 2026-12-22, "Priority decides"), except that a failing signal and a `high` or `critical` security finding outrank goal work at any priority ([flow 4 §3](flow-04-scheduling.md#3-the-total-order)) |
 | `goal_rule` | `goal` (each row links a goal) or `maintenance` (no row does) |
 
 The two generators of the MWE (confirmed, Q1 B; the values **judgment**,
@@ -187,8 +187,10 @@ transaction. The job has no task. It carries a `subject`
 worktree at the integration branch's head.
 
 **Its place in the queue** is flow 4's
-([flow 4 §3](flow-04-scheduling.md#3-the-total-order)): the quality review job
-sorts with goal work at its generator's priority, and this flow's other jobs at P1.
+([flow 4 §3](flow-04-scheduling.md#3-the-total-order)): the job of a generator run
+sorts with goal work at its generator's priority, so the quality review at P3 and the
+planner's `survey` at P2. This flow's other jobs sort at P1, `decompose` and `replan`
+included.
 STOP, pacing and the reservation ledger apply to all of them. See
 [open question 1](#open-questions) for the quality review.
 
@@ -346,8 +348,8 @@ F11-J12, on the confirmed ingest flow of rounds 7b and 8b):
 | verdict | carries | the core does |
 |---|---|---|
 | `clear-goal` | name, `acceptance[]` or `spec_ids[]`, `covers[]` | creates the goal |
-| `join-goal` | goal id, new `acceptance[]` | adds the criteria to the `open` goal. The goal rule of §6.2 then sends it to the planner. If the goal is no longer `open`, the item is `refused` |
-| `maintenance` | a task shape | creates a maintenance row, P2. It gets `needs` and `rulings[]` from the item's rulings, as a goal's row does |
+| `join-goal` | goal id, new `acceptance[]`, `covers[]` | adds the criteria to the `open` goal. The goal rule of §6.2 then sends it to the planner. If the goal is no longer `open`, the item is `refused` |
+| `maintenance` | a task shape, `covers[]` | creates a maintenance row, P2. It gets `needs` and `rulings[]` from the item's rulings, as a goal's row does |
 | `unclear` | the question and its context | creates a research task |
 | `none` | the reason | records it. The driver sees which parts led to nothing |
 
@@ -355,6 +357,13 @@ F11-J12, on the confirmed ingest flow of rounds 7b and 8b):
 goal that covers a user-paused row or a `held` decision, or that cites a spec id
 of a goal with a user-paused row (confirmed rule, J48; the structured fields
 F11-J12). There is no approval step (confirmed, G22).
+
+**An item that covers a decision which is still the user's to make waits for it**
+(**judgment**, F11-J29). The job gets the ids and questions of all decisions that are not
+`answered`. If `covers[]` of any of the three verdicts names one that is `raised` or `open`
+and is not the driver's ([flow 2 §1.2](flow-02-decisions.md#12-entry)), the core creates
+nothing. The item goes to `deciding` and is read again with the answer. Otherwise a new text
+that contains its own choice would go around the user.
 
 A planner proposal is the same item with the verdict `clear-goal` or `unclear`,
 and it follows the same path (confirmed, round 8b).
@@ -406,9 +415,9 @@ can end.
 
 | state | it waits for | leaves to |
 |---|---|---|
-| `reading` | the `ingest` job for this item, after an answer. The first reading is the document's own job | by the verdict of [§5.2](#52-items): `judging`, `goal-created`, `joined`, `task-created`, `researching`, `none` or `refused`. `returned` if it is still `unclear` after 2 research rounds. A job that fails at its cap starts again after 6 h, with an alert ([§2](#2-when-a-generator-runs)) |
+| `reading` | the `ingest` job for this item, after an answer. The first reading is the document's own job | by the verdict of [§5.2](#52-items): `judging`, `goal-created`, `joined`, `task-created`, `researching`, `none` or `refused`. `deciding` if it covers a decision that is still the user's to make. `returned` if it is still `unclear` after 2 research rounds. A job that fails at its cap starts again after 6 h, with an alert ([§2](#2-when-a-generator-runs)) |
 | `researching` | its research row | by the result: `judging`, `goal-created`, `deciding` or `none`. If the row closed with `finished_by`, the item stays and follows that row, which is a `research` row too ([flow 2 §4](flow-02-decisions.md#4-drafting)). If the row was dropped: `returned` |
-| `deciding` | every decision that the research raised | all in force: `reading`. One superseded by D-m: the item follows D-m, and reads on at once if D-m is in force. One closed with no option: `returned`, and the item's other decisions that have no ruling are closed (`item-returned`) |
+| `deciding` | every decision that the research raised or that its verdict covers | all in force: `reading`. One superseded by D-m: the item follows D-m, and reads on at once if D-m is in force. One closed with no option: `returned`, and the subject of the item's other decisions has ended. Those that have no ruling and are the driver's close (`item-returned`). The user's stay open ([flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision)) |
 | `judging` | the duplicate pass on its proposed goal | `duplicate` when the verdict names a goal; in every other case, a failed judge included, `goal-created` |
 
 The final states are `goal-created`, `joined`, `task-created`, `duplicate`, `none`,
@@ -428,8 +437,10 @@ item, in any state, the core does the rest:
 1. **It ends what is under way.** A live `ingest` or `judge` job of the item is
    cancelled. Its research row is dropped, or if it is running, finishes with a result
    that nothing uses. Decisions that the item raised after the replaced one, and that are
-   not `answered`, are closed (`item-reread`). If one of them has a ruling, that ruling
-   ends by the same tables of flow 2, so **its own undo plan runs too**. This happens in the
+   not `answered`, are closed (`item-reread`) if they are the driver's. The user's stay open,
+   and the new reading waits for one that it covers ([§5.2](#52-items)). If one of them has
+   a ruling, that ruling ends by the same tables of flow 2 whether the decision closes or
+   stays, so **its own undo plan runs too**. This happens in the
    pass of the replacement, before anything launches. The revert rows of the replaced
    decision, and the rows that need it, get an `ended` edge on these later revert rows, so
    the later work is undone first. A later decision that is `answered` stays. The rows
@@ -443,7 +454,8 @@ item, in any state, the core does the rest:
    | `closed` | leaves it closed, since a milestone may have ended on it. The merged work is undone by the revert rows, in the maintenance lane. The item's spec ids go from built to `not-built` |
    | `withdrawn` | nothing |
 
-3. **It reads the item again** with the new answer, in the state `reading`, and the
+3. **It reads the item again** with the new answer and with the item's other answers that
+   still stand, in the state `reading`, and the
    count of research rounds starts at zero. A new goal takes the old goal's milestone
    while that one is `active` or `pending`, and otherwise follows
    [§5.4](#54-where-a-new-goal-goes). The duplicate pass leaves out goals that this
@@ -467,7 +479,7 @@ out to be wrong would keep its milestone open forever.
 | `open` → `closing` | the last open task finishes | every linked task is `done` or `dropped`; at least one became `done` since the last failed check; no planner job or proposal of the goal is live, and no decision about the goal waits for a ruling or has a suspended one | the exit check starts | confirmed (J26); "since the last failed check" and the last two conditions **judgment** (F11-J15) |
 | `closing` → `closed` | the check passes | §7 | spec status written; a task per known fault | confirmed (round 7) |
 | `closing` → `open` | the check fails | — | §6.2 dispatches `replan` | confirmed (round 7b, J43) |
-| `open` → `withdrawn` | the driver's command, or the core when its last criterion is taken back ([§5.6](#56-when-a-ruling-behind-an-item-is-replaced)) | a reason is given | the goal's `queued`, `paused` and `blocked` rows are dropped (`goal-withdrawn`), and the decisions whose subject is the goal and that have no ruling are closed. Running rows finish (below) | judgment (F11-J15, F11-J25) |
+| `open` → `withdrawn` | the driver's command, or the core when its last criterion is taken back ([§5.6](#56-when-a-ruling-behind-an-item-is-replaced)) | a reason is given | the goal's `queued`, `paused` and `blocked` rows are dropped (`goal-withdrawn`), and the decisions whose subject is the goal and that have no ruling are closed if they are the driver's. The user's stay open ([flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision)). Running rows finish (below) | judgment (F11-J15, F11-J25) |
 | `closing` → `closing` | the driver changes `exit_check` | no check job is live | the new check starts, with the next `check_no` | judgment (F11-J26) |
 | `closing` → `withdrawn` | the driver's command | no check job is live | as from `open` | judgment (F11-J26) |
 | `closed` → `open` | a failed regression fix | — | — | [v1] (§9) |
@@ -774,6 +786,8 @@ outranks goal work (confirmed, round 9).
     (judgment, F11-J26).
 19. **An item that ends with no goal, task, reason or alert** — no code path
     (judgment, F11-J24).
+20. **A goal, a criterion or a row from an item that covers an unanswered decision of the
+    user's** — no code path. The item waits (judgment, F11-J29).
 
 ## 13. Commands and views
 
@@ -843,6 +857,8 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   waits for that row only while it can finish on its own.
 - **F11-J28** — running rows of a withdrawn goal finish, and their follow-ups are
   maintenance.
+- **F11-J29** — an ingest item that covers a decision which is still the user's to make
+  waits for it. `covers[]` is on every verdict that makes work.
 
 ## Open questions
 

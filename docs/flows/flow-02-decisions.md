@@ -96,7 +96,8 @@ that leaves the class out does not hand the decision back to the driver.
 **Fundamental** (**judgment**, F2-J18). A `fundamental` decision sets the direction, so
 only the user answers it. A decision becomes fundamental in one of three ways:
 
-- the **recommended** option of a posted draft is graded `fundamental`;
+- the **recommended** option of a posted draft is graded `fundamental`, in that draft or
+  in an earlier one;
 - the judging pass returns `rated: fundamental`, whatever its verdict
   ([§5](#the-judging-pass));
 - the driver marks it ([§8](#8-what-the-driver-can-do)).
@@ -104,7 +105,22 @@ only the user answers it. A decision becomes fundamental in one of three ways:
 The `fundamental` field works as the `irreversible` one does. A later draft with a
 lower grade does not hand the decision back. A `fundamental` option that is not
 recommended leaves the decision as it is, but the driver cannot choose that option
-([§8](#8-what-the-driver-can-do)).
+([§8](#8-what-the-driver-can-do)). **The grade `fundamental` stays with the option id**:
+an option that any draft graded so counts as `fundamental` in every later draft.
+
+**Whose decision it is** (**judgment**, F2-J19). One test decides it, and the rules below
+use these three words:
+
+| the decision is | when |
+|---|---|
+| *the user's* | its `fundamental` or `irreversible` field is set, in any state |
+| *unrated* | neither field is set, and one of these holds: the newest draft that was ordered is not in, that draft recommends a `moderate` option and its judging pass has not ended, or a pass on an older draft still runs |
+| *the driver's* | neither field is set, and nothing is left that could still set one by a rating |
+
+Only the driver's own decisions can default, or be answered or withdrawn with the
+driver's token. [§8.1](#81-every-path-that-could-settle-a-decision) lists every path and
+what it does to the other two. A decision that closes as a duplicate hands both fields to
+the decision that replaces it.
 
 **Setting either field suspends a default that is in force**, whichever way set it
 (**judgment**, F2-J15 and F2-J18). A steered default is the usual case: it stays in
@@ -200,7 +216,7 @@ stateDiagram-v2
 | `raised` → `open` | the drafter's entry is accepted | `decision.posted`. The default gate ([§5](#5-the-default-gate)) runs in the same pass | confirmed (§1.7) |
 | `raised` → `held` | the same, and the question named a `held_until` task that is not finished | posted and held in one transaction | confirmed (README, flow 2 row) |
 | `open` → `defaulted` | the default gate passes | the recommended option becomes the ruling; [§6](#6-carrying-a-ruling-out) | confirmed 2026-12-22 |
-| `open`, `held` → `answered` | the driver or the user answers; only the user if the decision is fundamental or irreversible | [§8](#8-what-the-driver-can-do) | confirmed 2026-12-22; from `held` judgment (F2-J9) |
+| `open`, `held` → `answered` | the driver or the user answers; only the user if the decision is fundamental or irreversible, or still unrated | [§8](#8-what-the-driver-can-do) | confirmed 2026-12-22 for irreversible decisions and `fundamental` design decisions; every other `fundamental` one judgment (F2-J18); unrated judgment (F2-J19); from `held` judgment (F2-J9) |
 | `open` → `held` | the driver defers it, naming the trigger task | the trigger is not finished and does not wait on this decision | confirmed (J17); the cycle rule judgment (F2-J9) |
 | `open` → `held` | a steer, "could we do X instead?" | the core creates the research row and the hold in one transaction | confirmed (§1.7) |
 | `defaulted` → `held` | a steer | the same. The default stays in force | confirmed (F2-Q3 A) |
@@ -209,9 +225,12 @@ stateDiagram-v2
 | `defaulted` → `answered` | the driver keeps the default or picks another option | keep: nothing changes but the state. Another option: [§7](#7-replacing-a-ruling) | confirmed (§1.8, J75); the state change judgment (F2-J8) |
 | `held` → `open` | the trigger is `done` | a new draft is made from the trigger's brief ([§4](#4-drafting)) | confirmed (§1.7) |
 | `held` → `open` | the trigger is `dropped` | no new draft. The gate runs on the current entry | confirmed (J20) |
-| `raised` → `answered` | the drafter found the same question under another id | closed as superseded; needs follow the other decision | judgment (F2-J10) |
-| `raised`, `open`, `held` → `answered` | withdrawn, or its subject ended: the redesigned row was dropped, the goal was withdrawn, or the ingest item was returned | only while it has no ruling. Closed with no option, and the needs on it are removed ([§1.1](#11-decision)). An ingest item that waited on it is `returned` ([flow 11 §5.5](flow-11-generators-goals.md#55-item-states)) | judgment (F2-J10) |
-| `raised`, `open`, `held`, `defaulted` → `answered` | the ingest item it is about is read again, because an earlier ruling about that item was replaced | closed with no option, and the needs on it are removed. A ruling that it had ends, and its undo plan runs ([§7](#7-replacing-a-ruling)) | judgment (F11-J25) |
+| `raised` → `answered` | the drafter found the same question under another id | closed as superseded; needs follow the other decision, and so do the `fundamental` and `irreversible` fields | judgment (F2-J10, F2-J19) |
+| `raised`, `open`, `held` → `answered` | withdrawn, by the driver only if the decision is the driver's | only while it has no ruling and no unfinished row needs it. Closed with no option. An ingest item that waited on it is `returned` ([flow 11 §5.5](flow-11-generators-goals.md#55-item-states)) | judgment (F2-J10, F2-J19) |
+| `raised`, `open`, `held` → `answered` | its subject ended: the redesigned row was dropped, the goal was withdrawn, or the ingest item was returned | only while it has no ruling, and **only if the decision is the driver's**. Closed with no option, and the needs on it are removed ([§1.1](#11-decision)). An unrated one closes when its rating makes it the driver's. The user's stays as it is and waits for the user ([§8.1](#81-every-path-that-could-settle-a-decision)) | judgment (F2-J10, F2-J19) |
+| `raised`, `open`, `held`, `defaulted` → `answered` | the ingest item it is about is read again, because an earlier ruling about that item was replaced | as in the row above, but also with a ruling. That ruling ends at once and its undo plan runs ([§7](#7-replacing-a-ruling)), whether the decision closes or stays | judgment (F11-J25, F2-J19) |
+
+No other event closes a decision.
 
 **A `held` decision never defaults** (confirmed, F2-Q2 A). After a trigger that
 finished, the default also waits for the new draft (**judgment**, F2-J9): the old
@@ -299,7 +318,8 @@ id, an option without effort, grade or reason, or a reversible entry without an
 undo plan. For the sources `redesign` and `goal-redesign` it also refuses an option
 with no rows. The original task closes `finished_by` one of them, and a goal
 without new tasks would raise the same decision again. A driver who wants to
-abandon the work drops the row or withdraws the goal. A refused entry is a death
+abandon the work drops the row or withdraws the goal. A decision that is the user's stays
+open then ([§8.1](#81-every-path-that-could-settle-a-decision)). A refused entry is a death
 `invalid-result`, as in flow 5.
 
 **A redesign of a `research` row stays research** (**judgment**, F2-J3). `kind` is
@@ -314,8 +334,10 @@ goal that would hold the rows does not exist yet. The ruling is carried as
 `work-only`, and [flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path)
 reads the item again with the answer.
 
-**A new draft keeps option ids.** An option that is still the same keeps its id,
-and the option in force must stay in the list. The core compares ids to see
+**A new draft keeps option ids.** An option that is still the same keeps its id.
+The option in force must stay in the list, and so must each option that any draft graded
+`fundamental` (**judgment**, F2-J19). Otherwise a new draft could offer such an option
+again under a new id and a lower grade. The core compares ids to see
 whether the recommendation changed.
 
 **Detail docs live in the core store**, like briefs, since the drafter writes no
@@ -328,8 +350,10 @@ names it. The driver orders a new draft with `core decision redraft`.
 
 ## 5. The default gate
 
-The core computes the gate on every pass, for each `open` decision whose newest
-draft is in. The first matching row decides (confirmed 2026-12-22, from "a straight
+A draft that recommends a `moderate` option gets its judging pass when it is posted, also
+when the decision is `held`, unless the decision is the user's already (**judgment**,
+F2-J19). The core computes the gate on every pass, for each `open` decision that is not
+*unrated* ([§1.2](#12-entry)). The first matching row decides (confirmed 2026-12-22, from "a straight
 pass for easy and a judgement pass on moderate", and "Fundamental decisions should come
 to the user if they concern design"; that every `fundamental` one goes to the user is
 F2-J18):
@@ -337,7 +361,7 @@ F2-J18):
 | current entry | result |
 |---|---|
 | the decision is irreversible or fundamental, in any of the ways of [§1.2](#12-entry). A recommended option graded `fundamental` is one of them | stays `open`, for the user |
-| recommended option graded `moderate` | one judging pass. `agree` → `defaulted`. Anything else → stays `open`, for the driver, or for the user if the judge rated it `fundamental` or `irreversible` |
+| recommended option graded `moderate` | the verdict of its one judging pass. `agree` → `defaulted`. Anything else → stays `open`, for the driver, or for the user if the judge rated it `fundamental` or `irreversible` |
 | recommended option graded `easy` | `defaulted` at once |
 
 - **There are no special cases** (confirmed 2026-12-22). Redesign decisions, second
@@ -385,8 +409,11 @@ A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6)
 - **`rated: irreversible` makes the decision irreversible, and `rated: fundamental` makes
   it fundamental** (**judgment**, F2-J15 and F2-J18). From then on only the user can
   answer it.
-- If the driver answers first, the core cancels the judge (kill reason
-  `superseded`) and applies no verdict.
+- **Nothing that the driver does ends a pass early** (**judgment**, F2-J19). The core
+  refuses the driver's answer and withdrawal until the pass has ended. After a steer, a
+  deferral or a redraft the pass runs on. Its rating then still counts for the decision,
+  and its verdict only for its own draft. If the user answers or withdraws first, the core
+  cancels the judge (kill reason `superseded`) and applies no verdict.
 
 ## 6. Carrying a ruling out
 
@@ -449,7 +476,8 @@ state cannot occur.
 A ruling is replaced when the driver or the user overrides a default, or when a
 new draft leads to a different default (F2-Q3 A). An answer closes the decision, so
 only a default can be replaced. If the option is the same, nothing is created and work
-goes on. A ruling *ends* without a successor when its decision closes as `item-reread`.
+goes on. A ruling *ends* without a successor when the item that its decision is about is
+read again.
 
 Otherwise `ruling_no` goes up, and the core applies this section in one transaction
 (**judgment**, F2-J12, F2-J16 and F2-J17, except as labelled). The aim fixes every
@@ -557,12 +585,12 @@ core CLI command or a button on the decision page, and one recorded event with
 
 | action | command | allowed in | effect |
 |---|---|---|---|
-| approve or choose | `core decision answer D-n --option B --draft 2 [--note …]` | `open`, `held`, `defaulted`; not on a fundamental or irreversible decision | `answered`. In `defaulted`, the same option keeps it and another overrides it |
+| approve or choose | `core decision answer D-n --option B --draft 2 [--note …]` | `open`, `held`, `defaulted`; only on a decision that is the driver's ([§1.2](#12-entry)) | `answered`. In `defaulted`, the same option keeps it and another overrides it |
 | have it modified | `core decision steer D-n "could we do X instead?"` | `open`, `defaulted` | a research row, and `held` on it |
 | defer | `core decision defer D-n --until T-m` | `open` | `held` on T-m |
 | mark fundamental | `core decision mark-fundamental D-n --reason …` | all but `answered` | it can no longer default, and only the user can answer it |
 | mark irreversible | `core decision mark-irreversible D-n --reason …` | all but `answered` | it can no longer default, and only the user can answer it |
-| withdraw | `core decision withdraw D-n --reason …` | `raised`, `open`, `held` | closed; refused while an unfinished row needs it, or when it has a ruling. A ruling is kept or replaced by an answer |
+| withdraw | `core decision withdraw D-n --reason …` | `raised`, `open`, `held`; only on a decision that is the driver's. The user can withdraw any | closed; refused while an unfinished row needs it, or when it has a ruling. A ruling is kept or replaced by an answer |
 | draft again | `core decision redraft D-n` | `raised`, `open` | a new drafter job |
 | flag a judgment | `core judgment flag V-n --reason …` | any judgment | recorded for the retro; changes no state |
 
@@ -575,8 +603,14 @@ core CLI command or a button on the decision page, and one recorded event with
   2026-12-22 for irreversible ones and for `fundamental` design decisions; all other
   `fundamental` ones **judgment**, F2-J18). The core refuses an answer whose actor is
   `driver` when the decision's `fundamental` or `irreversible` field is set, whoever set
-  it. It also refuses the driver's answer when the chosen option is graded
-  `fundamental`. The driver then marks the decision and brings it to the user.
+  it. It also refuses the driver's answer when any draft graded the chosen option
+  `fundamental`. The driver then marks the decision and brings it to the user. The same
+  test covers `core decision withdraw`, because a withdrawal settles the question too
+  (**judgment**, F2-J19).
+- **An unrated decision waits for its rating** (**judgment**, F2-J19). Until then the core
+  refuses the driver's answer and withdrawal, and the refusal names the job it waits for.
+  The price is one drafter or judge run. If the drafter fails at its cap, the driver orders
+  a new draft, or the user answers or withdraws.
 - **How the user answers.** The driver presents the decision and prepares the `core
   decision answer` command, and the user runs it with the user's own token. Once the
   decision page of [§12](#12-ui-view) works, the user can answer there instead, with the
@@ -615,6 +649,65 @@ core CLI command or a button on the decision page, and one recorded event with
   (**judgment**, F2-J13). They are ordinary use, so they are not `unstick` and do
   not count against the handover.
 
+### 8.1 Every path that could settle a decision
+
+(**judgment**, F2-J19, except where another rule is named.) This table lists every command
+and every core rule that can close, replace or regrade a decision, or go around it. It
+says what each one does when the decision is the user's or still unrated
+([§1.2](#12-entry)). A new command or rule that touches decisions needs a row here. "Driver"
+means the driver's token.
+
+| path | the user's decision | an unrated decision |
+|---|---|---|
+| **Commands on the decision** | | |
+| `core decision answer` | refused for the driver | refused for the driver until it is rated |
+| `core decision answer` with an option that any draft graded `fundamental` | refused for the driver | refused for the driver, also after the rating |
+| `core decision withdraw` | refused for the driver | refused for the driver until it is rated |
+| `core decision steer`, `defer` | allowed. The decision is `held`, stays the user's and stays in the user's list. The user can answer it meanwhile | allowed from `open`. A pass that runs goes on, and its rating counts |
+| `core decision redraft` | allowed. Neither field is cleared, and an option keeps the grade `fundamental` | allowed. The decision stays unrated until the new draft is rated |
+| `core decision mark-fundamental`, `mark-irreversible` | can set the second field too. No command clears either | the decision becomes the user's |
+| `core judgment flag` | changes no state, also on the judgment that set the field | the same |
+| **Other commands** | | |
+| `core task drop` on the redesigned row, `core goal withdraw` on the goal | the decision stays open. The user's list shows who ended its subject, and why | the rating goes on. The decision then closes if it is the driver's, and otherwise stays open for the user |
+| `core task drop` on a row that needs it | the row ends. The decision stays open | the same |
+| `core decision answer` or `withdraw` on another decision about the same ingest item, after which the item is `returned` or read again | the decision stays open. A suspended default that it had ends and is undone | as for a dropped row. A default that it had ends and is undone |
+| `core ingest add` with a text that assumes an answer | the item waits for the decision if the `ingest` job names it in `covers[]` ([flow 11 §5.2](flow-11-generators-goals.md#52-items)) | the same |
+| `core task add`, `core goal add`, `core goal edit` with work that assumes an answer | the decision stays open, and every row that needs it still waits. **The core cannot see that the new work goes around it**, because it reads no text | the same |
+| `core task remove-dep` | takes a task only. No command removes a `needs` | the same |
+| `core task unstick` | refused: it takes a row that is `blocked` for `relaunch-cap`, and this one is `blocked` for `redesign` | the same |
+| `core attempt kill`, `core host revoke` on the drafter or the judge | the job starts again and the death is not counted | the same, so neither can end a rating |
+| **Core rules** | | |
+| the default gate ([§5](#5-the-default-gate)) | no default. One that is in force is suspended | waits for the rating |
+| the judge's `agree` with a `rated` of `fundamental` or `irreversible` | recorded as `disagree` | the decision becomes the user's |
+| a judge that fails at its cap | nothing | the pass has ended with `failed`. The decision becomes the driver's, on the drafter's grade `moderate`, and cannot default on this draft |
+| a new draft with a lower grade or without the class | the fields stay | an option that was graded `fundamental` keeps that grade. If the draft recommends it, the decision becomes the user's |
+| the trigger of a hold is `done` or dropped | the decision opens for the user | the gate waits for the rating |
+| the drafter returns `duplicate_of` D-m | D-m gets the fields, so D-m becomes the user's and its default is suspended. Refused if D-m was answered with the driver's token | closed. The needs follow D-m, and D-m's own rating applies |
+| the core ends the subject: it drops the row for a replaced ruling or a withdrawn goal, withdraws a goal with no criterion left, returns the item or reads it again | as for the commands above: the decision stays open | as for the commands above |
+| the replacement of a ruling ([§7](#7-replacing-a-ruling)) | only the user's answer replaces its suspended default | a steered default stays in force until the decision is rated |
+| the decay guard | flags only | flags only |
+| **Outside the core** | | |
+| a restored dump ([flow 8 §9](flow-08-recovery.md#9-backup-and-restore-mwe)) | the decision has its state in the dump. A field or an answer recorded since is lost. The driver tells the user which period was lost, marks the decision again, and the user answers again | the lost draft or pass runs again |
+
+**A user's decision whose subject ended** stays in its state, and its hold, if it has one,
+ends as usual. So the direction is still the user's to set, and rows elsewhere that need the
+decision do not start without an answer. The user has two ways to end it:
+
+- **An answer.** The option's rows are created as in [§6](#6-carrying-a-ruling-out), and go
+  to the maintenance lane if their goal is no longer `open`. A row or goal that ended stays
+  ended.
+- **A withdrawal**, when no unfinished row needs it.
+
+An unrated decision whose subject ended closes as soon as its rating makes it the
+driver's. This comes before the default gate, so it creates no rows.
+
+If the subject was an ingest item, and an item comes to wait on the decision again, the
+decision has a subject again.
+
+**Two paths are left to the driver's instructions**, since no structured field shows them:
+typed-in work that assumes an answer, and a restore. For the first one the decision itself
+stays open and in the user's list.
+
 ## 9. "Blocked on you": two views
 
 One list, two sort orders, and the first is the default (confirmed 2026-12-22,
@@ -632,12 +725,15 @@ guard flagged. Both views put flagged defaults first, by built-on count.
 - **One at a time** (confirmed). `core decision next [--sort blocking|priority]`
   prints the top decision in full, and the page shows one decision per screen.
   There is no command that answers several.
-- Each decision shows who can answer it: `user` if its `fundamental` or `irreversible`
-  field is set, otherwise `driver`. The driver takes the `user` ones to the user. No push
-  service exists yet, so the user hears of them only from the driver.
-- **`--for driver|user`** limits either view to what that one can answer (**judgment**,
-  F2-J18). Without it, a decision that waits for the user could stay at the top of
-  `core decision next` and hide the ones that the driver can answer.
+- Each decision shows whose it is ([§1.2](#12-entry)): `user`, `driver` or `unrated`. The
+  driver takes the `user` ones to the user. No push service exists yet, so the user hears
+  of them only from the driver.
+- **`--for driver|user`** limits either view (**judgment**, F2-J18 and F2-J19). Without it,
+  a decision that waits for the user could stay at the top of `core decision next` and
+  hide the ones that the driver can answer. `--for driver` leaves out the unrated ones,
+  because the driver cannot answer them yet. `--for user` also holds the user's decisions
+  that are `held`, each with its trigger, so that a deferral hides nothing. It shows when
+  the subject of a decision has ended, by whom and why.
 - The chosen sort is a request parameter, not stored state.
 
 ## 10. Event catalogue
@@ -681,7 +777,9 @@ New values of existing types:
 
 The drafter's and the judge's ways of making a decision fundamental or irreversible
 need no event of their own. The fold reads them from `decision.posted` and `judgment.recorded`, and
-suspends the default in the same step.
+suspends the default in the same step. From `decision.closed` with the reason `superseded`
+it copies both fields to the decision in `by`. That the subject of a decision ended is
+computed from the state of the row, goal or item.
 
 **Crashes and repeats.** Each input and what it causes commit together, so a
 `kill -9` leaves either all of a ruling or none of it. A repeated command returns
@@ -697,9 +795,10 @@ its first event (J85). A second answer to an `answered` decision is refused.
 3. **A reversible entry without an undo plan, or an option without effort and
    reversibility**, is refused (confirmed, J15, §1.8).
 4. **An answer by the driver to a `fundamental` or irreversible decision, or one that
-   picks an option graded `fundamental`**, is refused, whether the drafter, the judge or
-   the driver found it so (the rule confirmed 2026-12-22, for `fundamental` as F2-J18
-   reads it; the token check F2-J4; the three ways F2-J15 and F2-J18).
+   picks an option that any draft graded `fundamental`**, is refused, whether the drafter,
+   the judge or the driver found it so (the rule confirmed 2026-12-22, for `fundamental` as
+   F2-J18 reads it; the token check F2-J4; the three ways F2-J15 and F2-J18). So is the
+   driver's answer to an unrated decision (F2-J19).
 5. **An answer to a draft that is no longer the newest**, or to an `answered`
    decision, is refused (F2-J9). A changed mind is new input for the ingest flow.
 6. **A ruling without `carried_by`, or a carried row created as `running`**, is
@@ -711,11 +810,15 @@ its first event (J85). A second answer to an `answered` decision is refused.
    another hold, is refused. Neither could ever finish (F2-J9; extends J73).
 9. **A steer on a `held` decision** is refused and names the trigger it waits for.
 10. **Withdrawing a decision that an unfinished row needs, or that has a ruling**, is
-    refused (F2-J10).
+    refused (F2-J10). **A withdrawal by the driver of a decision that is the user's or
+    unrated** is refused too (F2-J19).
 11. **`duplicate_of` for a redesign decision, or naming a closed decision without a
-    ruling**, is refused. A redesign must create its own follow-ups (F2-J10).
-12. **Lowering a grade, or clearing the `fundamental` or `irreversible` field**, has no
-    command and no code path. The user answers instead.
+    ruling**, is refused. A redesign must create its own follow-ups (F2-J10). It is also
+    refused in any draft but the first, and from a user's decision to one that was answered
+    with the driver's token (F2-J19).
+12. **Lowering the grade `fundamental` of an option, by a new draft too, or clearing the
+    `fundamental` or `irreversible` field**, has no command and no code path. The user
+    answers instead.
 13. **A rule that reads the question, the note or the detail doc** has no code path
     (confirmed, Q2).
 14. **Launching a row of a replaced ruling** has no code path. The core drops it
@@ -724,6 +827,8 @@ its first event (J85). A second answer to an `answered` decision is refused.
     code path. The default is suspended (F2-J15, F2-J18).
 16. **Replacing a ruling without a copy of each *ran* row** that
     [§7.1](#71-what-happens-to-each-row) marks has no code path (F2-J17).
+17. **Closing a decision that is the user's or unrated because its subject ended** has no
+    code path (F2-J19).
 
 ## 12. UI view
 
@@ -733,8 +838,8 @@ user can open the same page to answer the decisions that wait for them.
 
 | where | the driver sees | it can do |
 |---|---|---|
-| Blocked on you | one decision at a time: question, options with effort and reversibility, recommendation and why, undo plan, detail doc, the judge's verdict and reason, the rows that wait, who can answer, and the view switch | every action of §8 |
-| In progress | `raised` decisions with their drafter job; `open` ones being judged or redrafted; `held` ones with their trigger | either mark; withdraw; answer once posted |
+| Blocked on you | one decision at a time: question, options with effort and reversibility, recommendation and why, undo plan, detail doc, the judge's verdict and reason, the rows that wait, whose decision it is, whether its subject ended, and the view switch | every action of §8 |
+| In progress | `raised` decisions with their drafter job; `open` ones being judged or redrafted; `held` ones with their trigger | either mark; answer or withdraw once rated |
 | Defaulted | the ruling, its rows, the built-on count against `decay_flag_n`, the undo plan, and the follow-ups that a replacement dropped | keep, override, steer, either mark |
 | Judgments | newest first, with filters on kind, verdict and flagged | flag |
 | Task row | each decision it needs, and that decision's state | open the decision |
@@ -754,7 +859,7 @@ user can open the same page to answer the decisions that wait for them.
   force until it is replaced.
 - **F2-J6**: the job kind `judge` and its modes; the judging pass: mode
   `decision-default`, tier `complex`, one verdict per draft, its own rating of the
-  grade, which beats an `agree`.
+  grade, which beats an `agree`. When a pass starts and what can end it is F2-J19.
 - **F2-J7**: one judgment record for all flows, with one list of kinds; a flag
   changes no state.
 - **F2-J8**: a mark suspends a default in force; keeping a default makes it
@@ -764,7 +869,7 @@ user can open the same page to answer the decisions that wait for them.
   their draft.
 - **F2-J10**: closing without an option: duplicates, withdrawals, dropped
   originals, withdrawn goals. The needs on it are removed. A decision with a ruling
-  cannot be withdrawn.
+  cannot be withdrawn. Which decisions may close this way is F2-J19.
 - **F2-J11**: what a carried row gets, above all `needs` on its decision; the
   maintenance lane when its goal is no longer `open`.
 - **F2-J12**: how a ruling is replaced: the tables of [§7](#7-replacing-a-ruling). Drop
@@ -788,6 +893,12 @@ user can open the same page to answer the decisions that wait for them.
   The user answers with the user's token, by the CLI or on the decision page. The filter
   `--for`. After the handover the driver keeps the decisions that are not the user's, and
   no answer to a decision resets the 7-day run.
+- **F2-J19**: a decision is the user's, unrated or the driver's, and only the driver's own
+  can default, or be answered or withdrawn by the driver. An unrated one waits for its
+  draft and its judging pass, which also runs for a `held` decision and which the driver
+  cannot end. The user's decision stays open when its subject ends. The grade
+  `fundamental` stays with an option id. A duplicate hands its fields over. The table of
+  [§8.1](#81-every-path-that-could-settle-a-decision) is the list of all paths.
 
 ## 14. Open questions
 

@@ -1791,4 +1791,10 @@ flows 1, 5 and 6, which passed the code gate, and applying its decisions
   their readings are under "Decided". New judgments F2-J18, F4-J20 and F4-J21. Superseded:
   J19 and J33 (the filler band). Confirmed: J116 and J117 for the MWE, Postgres on this
   machine, and the jobs of the release run. Changed: flows 1, 2, 4, 6, 8 and 11, the flows
-  README, and `docs/01` to `docs/08`. Docs only, and not independently reviewed yet.
+  README, and `docs/01` to `docs/08`. Docs only.
+- **2026-12-22 — the independent review of those changes, `block (1)` with 6 notes, all
+  fixed.** The driver could withdraw a `fundamental` decision. Flow 2 §8.1 is now one table
+  of every path that could settle a decision, with its effect on the user's decisions and on
+  unrated ones. New judgments F2-J19 and F11-J29. Revised: F2-J6, F2-J10, F4-J1 and F4-J20.
+  The findings are in `docs/07-open-questions.md`, "The user's answers to the eight
+  questions". Docs only, and these fixes have had no independent review yet.

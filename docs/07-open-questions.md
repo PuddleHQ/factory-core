@@ -42,12 +42,12 @@ defaults that come up with the flow review:
 
 | flow | judgments | list |
 |---|---|---|
-| 2 | F2-J1 to F2-J18 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
+| 2 | F2-J1 to F2-J19 | [§13](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow) |
 | 4 | F4-J1 to F4-J21 | [§11](flows/flow-04-scheduling.md#11-judgments-introduced-by-this-flow) |
 | 5 | F5-J1 to F5-J29 | [§13](flows/flow-05-jobs-and-runtimes.md#13-judgments-introduced-by-this-flow) |
 | 6 | F6-J1 to F6-J16 | [§13](flows/flow-06-landing.md#13-judgments-introduced-by-this-flow) |
 | 8 | F8-J1 to F8-J14 | [§12](flows/flow-08-recovery.md#12-judgments-introduced-by-this-flow) |
-| 11 | F11-J1 to F11-J28 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
+| 11 | F11-J1 to F11-J29 | [§14](flows/flow-11-generators-goals.md#14-judgments-introduced-by-this-flow) |
 
 The user has reviewed those of flow 5, and F6-J1 to F6-J13 (2026-12-20). F6-J14 to F6-J16
 and those of flows 2, 4, 8 and 11 are new and unreviewed.
@@ -91,7 +91,7 @@ and those of flows 2, 4, 8 and 11 are new and unreviewed.
 | J35 | Outranking-set membership computed at creation (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation) | `confirmed` 2026-12-19 (defaults review) (the set itself `confirmed` 2026-12-19, round 8b) | An `outranks` reason (`failing-signal` / `security` / `small`) set from structured fields: source, task class, footprint, Dependabot's semver level; a task class with < 5 measured runs is not small. **Changed by F4-J5** (2026-12-22, judgment): the core computes the reason each time it sorts and stores no mark, so a changed class median counts at once | No string-scanning (Q2); the 5-sample floor is §1.3's reservation floor |
 | J36 | No-milestone rows outside the outranking set sort in the nearest active milestone's band (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority) | `confirmed` 2026-12-19 (defaults review) | Carries out "other upkeep sorts by priority together with goal work" (confirmed, round 8b), which names no milestone band | — |
 | J37 | The outranking set applies whatever the row's origin (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator) | **`confirmed`** 2026-12-19 (round 9), **replaced** | Replaced by the severity rule: a security finding with a failing signal or `high`/`critical` severity outranks goal work whatever its origin; `low` and `medium` generated findings stay in the filler band ("severity decides"), and since 2026-12-22 sort by priority instead (F4-J20) | Round 8b lists security findings without naming a source; the security-review generator is their main source (round 4) |
-| J38 | Started-goal key and the `goal_wip` filter (new, round 7b) | [§1.2](05-glossary.md#12-launch_queue), [§1.6](05-glossary.md#16-knobs), [§1.19](05-glossary.md#119-goal) | `confirmed` 2026-12-19 (defaults review) (preference and knob `confirmed` 2026-12-19, round 7b, default unlimited) | Key placed after priority; no-goal rows rank with started goals; *in progress* = `open` with ≥ 1 linked task launched at least once; the cap is an eligibility filter, binding reason `goal_wip` | — |
+| J38 | Started-goal key and the `goal_wip` filter (new, round 7b) | [§1.2](05-glossary.md#12-launch_queue), [§1.6](05-glossary.md#16-knobs), [§1.19](05-glossary.md#119-goal) | `confirmed` 2026-12-19 (defaults review) (preference and knob `confirmed` 2026-12-19, round 7b, default unlimited) | Key placed after priority; no-goal rows rank with started goals (**changed 2026-12-22** for a generated row with no goal, which ranks with the goals not started: `judgment`, F4-J20); *in progress* = `open` with ≥ 1 linked task launched at least once; the cap is an eligibility filter, binding reason `goal_wip` | — |
 | J39 | The immediate tier (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.5](05-glossary.md#15-priority), [§1.18](05-glossary.md#118-milestone) | **resolved**, `confirmed` 2026-12-19 (round 9) | The immediate tier is removed (the user hedged "i think"). Rows with no goal form the maintenance lane; non-maintenance work, including the user's own requests, becomes or joins a goal in the current or next milestone. The term "immediate" is retired | Round 2 (2026-12-13) confirmed no-milestone rows first after P0 |
 | J40 | The planner's rows are not filler (new, round 8b) | [§1.2](05-glossary.md#12-launch_queue), [§1.17](05-glossary.md#117-generator) | `confirmed` 2026-12-19 (defaults review) | The planner's rows sort in the milestone band as goal work, not in the filler band | With J19 as it stood, nearly all goal work sat behind every non-generator upkeep row, against round 8b |
 | J41 | Decay guard's built-on count (new, round 8b) | [§1.8](05-glossary.md#18-reversibility) | `confirmed` 2026-12-19 (defaults review) (the guard `confirmed` 2026-12-19, round 8b) | Built on = `done` rows whose `needs` names the decision plus their `done` dependents through `deps`, each counted once; a user review (keep or reverse) clears the flag | — |
@@ -1042,3 +1042,23 @@ for the user's review of the four flows.
 
 The flows keep a few smaller open questions of their own, each with a default in force:
 flow 4 one, flow 8 two and flow 11 three.
+
+**The independent review of these changes** (2026-12-22) returned `block (1)` with 6
+notes, all fixed. For the blocker, flow 2 now has one table of every command and core rule
+that can close, replace, regrade or go around a decision
+([flow 2 §8.1](flows/flow-02-decisions.md#81-every-path-that-could-settle-a-decision)).
+All fixes are **judgment**.
+
+| finding | settled as | number |
+|---|---|---|
+| Blocker. The driver could withdraw a `fundamental` decision, and so close it without the user | a decision is the user's, unrated or the driver's. The driver can answer and withdraw only its own. The user's stays open when its task, goal or ingest item ends. An ingest item that covers one waits for the answer | F2-J19, F11-J29, F2-J10 (revised) |
+| Note 1. The driver could answer while the judge was still rating | refused until the pass has ended. `--for driver` leaves such a decision out, and nothing that the driver does ends a pass | F2-J19, F2-J6 (revised) |
+| Note 2. A redraft could lower an option's `fundamental` grade | the grade stays with the option id in every later draft, and the option stays in the list | F2-J19 |
+| Note 3. P3 findings could keep a P3 goal waiting without limit | a generated row with no goal sorts with the goals that have not started, so age decides | F4-J20 (revised) |
+| Note 4. The priority of the planner's survey job was unclear | the job of a generator run has its generator's priority, so the survey is P2. `decompose` and `replan` are P1 | F4-J1 (revised) |
+| Note 5. Two docs did not count a follow-up of a generated row as generated | added to the glossary and flow 1 | F4-J20 |
+| Note 6. Three places called the user's right over every `fundamental` decision confirmed | confirmed for design decisions, and F2-J18 for the others | F2-J18 |
+
+Two paths stay outside the core's reach, and the table says so. The core cannot see that a
+typed-in task or goal assumes an answer, since it reads no text. A restored dump loses the
+marks and answers recorded after it.

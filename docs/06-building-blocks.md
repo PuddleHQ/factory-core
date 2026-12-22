@@ -586,7 +586,8 @@ would ([two loops](01-introduction.md#two-loops)).
 
 **What it never does:**
 - tick or dispatch: the MWE's loop never depends on it;
-- answer a `fundamental` or irreversible decision, or take an irreversible action;
+- answer or withdraw a `fundamental` or irreversible decision (withdrawing **judgment**,
+  F2-J19), or take an irreversible action;
 - set a STOP or change `usage` (user-only, G36; for STOP kept 2026-12-22, **judgment**,
   F4-J21);
 - edit the database of a core that still takes commands;

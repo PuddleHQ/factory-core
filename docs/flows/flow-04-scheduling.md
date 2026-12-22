@@ -162,7 +162,10 @@ finding would outrank goal work.
   and 1 ignore this key.
 - **Goal not started** is true when no task of the row's goal was ever launched,
   so work on a goal that is under way sorts first. It is false for a row with no
-  goal (confirmed, J38).
+  goal (confirmed, J38). A generated row with no goal is the exception: for it the key is
+  true (**judgment**, F4-J20). Such a row then competes by age with goals of its priority
+  that have not started. Otherwise the daily findings at P3 would all go ahead of a P3 goal
+  that has not started, and could keep it waiting without limit.
 - **Which sources are what** (settled with
   [flow 11 §11](flow-11-generators-goals.md#11-event-catalogue)). Of the
   sources, only `generator` makes a row generated. The sources `planner`, `ingest`, `fault`,
@@ -187,8 +190,10 @@ last 20. A run that died early says nothing about size (**judgment**, F4-J5).
 its task's sort position. A `review` job takes that of the row whose attempt pushed
 the head, with that row's P0 exemptions. Every other one sorts in band 2 at the active
 milestone's position, with the priority that its own flow sets: a decision drafter is P1
-or P2 (F2-J3), and a quality review job has its generator's priority, P3 by default.
-Without one it is P1, because goal work or a decision waits on its result.
+or P2 (F2-J3), and the job of a generator run has its generator's priority. That is P3 for
+the quality review and P2 for the planner's `survey`. A job for which no flow sets a priority
+is P1, because goal work or a decision waits on its result. The planner's `decompose` and
+`replan` jobs are P1 too: the goal rule starts them, not a generator run.
 
 **Raising a row.** `core task set-priority <task> <P0–P3>` records
 `task.priority_changed`, and the row sorts by its new priority in the next pass
@@ -454,7 +459,8 @@ are new commands. The skeleton has the events but no command for them.
 ## 11. Judgments introduced by this flow
 
 - **F4-J1**: candidates include jobs without a row, for their first attempt and every
-  later one, with the same backoff; their sort positions.
+  later one, with the same backoff; their sort positions. The job of a generator run has
+  its generator's priority.
 - **F4-J2**: STOP and usage are gates, not filters; a queue is dry when it has
   no candidates. A queue held only by overlap or the area cap is not dry.
 - **F4-J3**: a row waits until its goal's milestone is reached, which means
@@ -484,7 +490,8 @@ are new commands. The skeleton has the events but no command for them.
   also when the old task is `done`; any other
   dropped dep raises `dep-dropped`, and `core task remove-dep` clears it.
 - **F4-J20**: generated rows sort by priority in band 2, with no filler band, and are
-  never small work. A follow-up of a generated row counts as generated.
+  never small work. A follow-up of a generated row counts as generated. A generated row
+  with no goal sorts with the goals that have not started.
 - **F4-J21**: the driver sets no STOP. The user's answer allows the other reading.
 
 All are reversible defaults.

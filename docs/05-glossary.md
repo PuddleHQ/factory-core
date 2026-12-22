@@ -314,7 +314,8 @@ outranking set iff it links no goal and is one of:
 - **small work** — a Dependabot patch or minor bump, or a row whose task class
   has a measured median run time under `small_task_min` ([§1.6](#16-knobs); 30 min,
   confirmed 2026-12-19, batch 7) and whose footprint names one area ([§1.4](#14-footprint)). A major-version bump is
-  not small, and neither is a generated row (confirmed 2026-12-22; F4-J20).
+  not small, and neither is a generated row (confirmed 2026-12-22), nor a row that was
+  split off from a generated row (**judgment**, F4-J20).
 
 Rows in the set are ordered among themselves by (4)–(8). Membership is computed
 by the core each time it sorts, from structured fields — the row's source, its task
@@ -344,7 +345,8 @@ work launches before same-priority backlog (verified, `work/README.md:85`, step
 4c; not applied, since no structured field says which row is product work,
 **judgment**, F4-J5). (5) **Started goals first** (confirmed 2026-12-19, round 7b): within a
 priority, a row whose goal is already in progress sorts before a row whose goal
-has not started; a row with no goal sorts with the started ones. Placing this
+has not started; a row with no goal sorts with the started ones, except a generated row,
+which sorts with the goals that have not started (**judgment**, F4-J20). Placing this
 key after priority, so that "the rest of the maintenance lane sorts by priority
 together with goal work" (round 8b's "other upkeep") holds literally, and the no-goal placement are confirmed 2026-12-19 (defaults review; J38). (6) No row alongside a same-file overlap, and at most
 FILL_AREA_CAP rows per area ([§1.4](#14-footprint); verified there). (7) Oldest first, by
@@ -354,7 +356,9 @@ A follow-up row inherits its parent's goal and milestone (confirmed 2026-12-19 (
 is computed like any other row's.
 **Generated work goes by its priority** (confirmed 2026-12-22: "the priority for
 generated tasks will decide the prio"). A row's `origin`, the source that created it, is a
-structured field. A generated row outranks goal work only as a failing signal or a
+structured field. A row is *generated* when its origin is a generator other than the
+planner, or when it was split off from a generated row (**judgment**, F4-J20). A
+generated row outranks goal work only as a failing signal or a
 `high` or `critical` security finding, never as small work. Otherwise it sorts in (3) by
 its priority, P3 unless its generator's config says otherwise ([§1.17](#117-generator)).
 **There is no filler band** (**judgment**, F4-J20). Until 2026-12-22 the rows of every
@@ -600,7 +604,8 @@ nearest active band is confirmed 2026-12-19 (defaults review), J36) → priority
 first after P0).
 The experiment's tie-break, product and alert work first, is not applied
 (**judgment**, F4-J5). Generated rows sort by their priority like any other row and are
-never small work (confirmed 2026-12-22; no filler band, F4-J20).
+never small work (confirmed 2026-12-22). There is no filler band, and a row split off from
+a generated row counts as generated (**judgment**, F4-J20).
 Each step's label is in [§1.2](#12-launch_queue).
 Priority is a row field, never status-cell prose.
 
@@ -757,7 +762,8 @@ holds only what can be answered right now; held holds the rest — there is no
 
 **Transitions:** `open → answered` (an answer, one at a time, with effort and
 reversibility per option; the driver answers, and only the user answers a
-`fundamental` or irreversible one, confirmed 2026-12-22); `held → open` (computed: the trigger row reaches
+`fundamental` or irreversible one, confirmed 2026-12-22; for a `fundamental` one that does
+not concern design **judgment**, F2-J18); `held → open` (computed: the trigger row reaches
 `done` — a release *event* on the same tick, the entry refreshed from the result);
 `held → open` (computed: the trigger row is `dropped` — the decision returns to
 `open` instead of waiting on a row that will never finish; confirmed 2026-12-19 (defaults review), J20); `open → defaulted` (the gate of [§1.8](#18-reversibility): an `easy` option at once, a
@@ -858,7 +864,10 @@ tick from the dependency graph; the flag is a UI ordering, not a state.
 (confirmed 2026-12-22; this widens J75, which let it override defaults only).
 **Only the user's token answers a `fundamental` or irreversible decision** (the rule
 confirmed 2026-12-22; the token check **judgment**, F2-J4; its reach over every
-`fundamental` one **judgment**, F2-J18). The core owns the state and the
+`fundamental` one **judgment**, F2-J18). The driver cannot withdraw such a decision either,
+nor answer or withdraw one that is still being rated, and it stays open when its task or
+goal ends (**judgment**, F2-J19;
+[flow 2 §8.1](flows/flow-02-decisions.md#81-every-path-that-could-settle-a-decision)). The core owns the state and the
 gate. Every verdict of a judging pass is stored with its reason, and the driver can
 flag it ([flow 2 §1.4](flows/flow-02-decisions.md#14-judgment-record)).
 

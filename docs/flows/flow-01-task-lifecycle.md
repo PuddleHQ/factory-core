@@ -97,7 +97,8 @@ failing signal or a structured `high`/`critical` severity; confirmed
 `small` (a Dependabot patch or minor bump, read from the PR's semver metadata —
 not a major bump — or a one-area row of a task class whose measured median run
 time is under `small_task_min`). A generated row is never `small` (confirmed
-2026-12-22, "Priority decides"; F4-J20). Any other row has no `outranks` reason and sorts by
+2026-12-22, "Priority decides"), and neither is a row that was split off from a generated
+row (**judgment**, F4-J20). Any other row has no `outranks` reason and sorts by
 priority alongside goal work.
 
 **What a row must carry at creation** — the core validates every field and refuses

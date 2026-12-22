@@ -406,7 +406,11 @@ be undone.
    PR that it fixes has merged, it does not run again and waits for the green run of
    [flow 6 §7](flow-06-landing.md#7-done-semantics). If GitHub cannot be reached, the
    restored core waits and launches nothing.
-5. The driver adds the lost tasks again. Their PR titles carry the task ids. A PR
+5. The driver tells the user which period was lost. A mark, a rating or an answer on a
+   decision that was recorded in it is gone, so the driver marks the decision again and the
+   user answers again
+   ([flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision);
+   **judgment**, F2-J19). The driver adds the lost tasks again. Their PR titles carry the task ids. A PR
    whose head moved after the dump is refused by the head fence
    ([flow 6 §4](flow-06-landing.md#4-lander-pre-check), P1). The driver closes that
    PR on GitHub. Its row then requeues and opens a new one from the same branch
