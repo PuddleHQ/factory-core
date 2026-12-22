@@ -671,7 +671,8 @@ the design does not rely on it (**judgment**, F5-J13).
   (default 30 s, **judgment**, F5-J14), then SIGKILL, and reports a `Death` with
   the cause the core named in `reason` (`core-restart`, `cancelled`,
   `budget-exceeded`, `unknown` for a hung run, §7.5). `claude -p` exits 143 on SIGTERM (verified, round 10
-  research).
+  research). The exit of the runtime's process ends the run, whoever still
+  holds its stdout (§7.6), so a `Kill` always ends it.
 - `Interrupt` [v1]: OpenCode only — abort the current generation and keep the
   session, used to deliver a directive (§8.2). `claude -p` has no equivalent;
   the adapter reports it unsupported.
@@ -1411,6 +1412,42 @@ judgment):
   comes later is a stray and is killed (refusal 2). A silent host is left to
   host loss (§3.6) (**judgment**, J111).
 
+### 7.6 The end of a run's stream
+
+A run ends when the runtime's own process exits, by itself or by a signal.
+At that exit the daemon kills the process group, takes what the stdout pipe
+holds at that moment, and reads nothing after it. It then kills every process
+that it finds with the attempt's marker in its environment. The marker is the
+variable `FC_ATTEMPT`, which the daemon gives the runtime and every child
+inherits. Then it reports the `Result` or the `Death` (**judgment**, F5-J37;
+issue 25).
+
+- All that the runtime wrote before its exit is in the pipe by then. So none
+  of its output is lost, and a `result` in it counts.
+- A line that is not UTF-8 is treated as a line that is not JSON: it takes its
+  `job_seq` and gives no event. The lines after it are read, before the exit
+  and in what the pipe holds at the exit.
+- A process that left the group (a child that called `setsid`) still carries
+  the marker. The daemon kills it at the exit. It looks three times, because one
+  look misses a child that is forked during it. It gives up after 10 s, because
+  a process that is stuck in the kernel can block the look.
+- A shared server that an attempt starts, such as a build cache for the whole
+  user, carries that attempt's marker and dies with it, also when another attempt
+  uses it by then.
+- A daemon that runs inside an attempt gives its own runtimes its own marker. The
+  end of the outer attempt kills the inner daemon and not those runtimes.
+- A process that left the group and also dropped the marker (it was started
+  with a cleaned environment) lives on. It can hold stdout open after the
+  exit, and no kill of the daemon's reaches it. The daemon does not wait for
+  it, and does not read what it writes after the exit. Without this rule a
+  process outside the group kept the attempt `running`, with its reservation,
+  for as long as it lived: the core orders one kill per attempt (§7.5), and
+  that kill found an empty group.
+- A process of the group that writes after the runtime's exit is not read
+  either. It is killed with the group, with or without the marker.
+- stderr goes to a file that the daemon never reads, so no process holds a run
+  open through it.
+
 ## 8. Budgets
 
 ### 8.1 Counting
@@ -1681,6 +1718,14 @@ Reversible defaults, for the register in
 - **F5-J29** — the UI layout.
 - **F5-J30** (2026-12-22): git's automatic maintenance is off in each worktree and on in
   the mirror, where the fetch runs it.
+- **F5-J37** (2026-12-22): the exit of the runtime's own process ends the run's
+  stream. The daemon takes what the stdout pipe holds at the exit and reads
+  nothing after it (§7.6). The other choice was to read on for a fixed time
+  after the exit. That time holds the reservation on every such run, and on a
+  slow host it can end before a `result` that is already in the pipe is read.
+  What the pipe holds at the exit needs no clock.
+  At the exit the daemon also kills the group and every process that carries the
+  attempt's marker, so that little of the attempt can run on without a reservation (§7.6 names what can).
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
