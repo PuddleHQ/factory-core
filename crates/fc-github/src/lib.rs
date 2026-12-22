@@ -14,7 +14,7 @@ pub use fake::{CiScript, FakePr, FakeRepo, FakeRuleset, FileFake, World};
 pub use http::{HttpGitHub, install_crypto_provider};
 
 use fc_domain::model::RevokeOutcome;
-use fc_domain::payload::{BranchRunObserved, PrObserved};
+use fc_domain::payload::{BranchRunObserved, PrObserved, PrUnreadable};
 use fc_domain::{PrRef, RepoName, Span, Timestamp};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -102,13 +102,39 @@ pub struct NewPr {
 /// One poll of one repo: every open factory PR and every PR the caller still
 /// tracks, the newest completed run per workflow on the integration branch's
 /// head, and the rate budget left. `observed_at` is left at zero: the poller
-/// stamps the time it records.
+/// stamps the time it records. A tracked PR is in `prs` or in `unreadable`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoSnapshot {
     pub prs: Vec<PrObserved>,
+    /// The tracked PRs GitHub could not read while it read the rest (F6-J17).
+    pub unreadable: Vec<PrUnreadable>,
     pub branch_runs: Vec<BranchRunObserved>,
     pub rate_remaining: u32,
 }
+
+impl RepoSnapshot {
+    /// The observation of one PR the caller tracked, for a caller that acts
+    /// on it. A PR that is not in `prs` was not read: its absence says
+    /// nothing about its auto-merge or its queue entry, so it is an error
+    /// and never "off".
+    pub fn tracked(self, pr: &PrRef) -> Result<PrObserved> {
+        if let Some(seen) = self.prs.into_iter().find(|seen| seen.pr_ref() == *pr) {
+            return Ok(seen);
+        }
+        let reason = self
+            .unreadable
+            .into_iter()
+            .find(|failed| failed.repo == pr.repo && failed.pr == pr.number)
+            .map_or_else(|| NOT_IN_ANSWER.to_owned(), |failed| failed.reason);
+        Err(GitHubError::PrUnreadable {
+            pr: pr.number,
+            reason,
+        })
+    }
+}
+
+/// The reason for a tracked PR that an answer has neither data nor an error for.
+pub(crate) const NOT_IN_ANSWER: &str = "the answer has no such pull request";
 
 /// The repo settings as read back after applying them (flow 6 §3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +164,9 @@ pub enum GitHubError {
     },
     #[error("GitHub answered {status}: {message}")]
     Api { status: u16, message: String },
+    /// GitHub read the rest of the answer and not this PR (F6-J17).
+    #[error("GitHub cannot read pull request {pr}: {reason}")]
+    PrUnreadable { pr: u64, reason: String },
     #[error("transport: {0}")]
     Transport(String),
     #[error("not supported: {0}")]
@@ -173,20 +202,15 @@ pub trait GitHub: Send + Sync + 'static {
 
     /// One query per repo (F6-J8): every open PR whose head starts with
     /// `task/`, each PR in `tracked` whatever its state, and the integration
-    /// branch's head runs.
+    /// branch's head runs. A tracked PR that cannot be read is reported in
+    /// the snapshot; an error is a failure of the whole poll. A caller that
+    /// acts on one PR reads it with [`RepoSnapshot::tracked`].
     fn observe(
         &self,
         repo: &RepoName,
         integration_branch: &str,
         tracked: &[u64],
     ) -> impl Future<Output = Result<RepoSnapshot>> + Send;
-
-    /// The head of `branch`, `None` when it does not exist.
-    fn branch_head(
-        &self,
-        repo: &RepoName,
-        branch: &str,
-    ) -> impl Future<Output = Result<Option<String>>> + Send;
 
     /// Turns auto-merge on if the PR's head is `expected_head` at the call
     /// (GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`). The
@@ -253,6 +277,81 @@ mod tests {
 
         assert_eq!(secret.expose(), "gho_test");
         assert_eq!(format!("{secret:?}"), "Secret(sha256:bd64091717dc440f)");
+    }
+
+    fn observed(number: u64) -> PrObserved {
+        PrObserved {
+            repo: RepoName("acme/widgets".into()),
+            pr: number,
+            head_sha: "2222222222222222222222222222222222222222".into(),
+            base: "main".into(),
+            state: fc_domain::model::PrState::Open,
+            draft: false,
+            mergeable: fc_domain::model::Mergeable::Mergeable,
+            checks: Vec::new(),
+            auto_merge: true,
+            queue_entry: None,
+            merge_commit_sha: None,
+            observed_at: Timestamp(0),
+        }
+    }
+
+    #[test]
+    fn a_tracked_pr_is_its_observation_or_an_error_and_never_absent() {
+        let repo = RepoName("acme/widgets".into());
+        let pr = |number| PrRef {
+            repo: repo.clone(),
+            number,
+        };
+        let snapshot = RepoSnapshot {
+            prs: vec![observed(1), observed(2)],
+            unreadable: vec![
+                PrUnreadable {
+                    repo: RepoName("acme/other".into()),
+                    pr: 3,
+                    reason: "another repo's".into(),
+                },
+                PrUnreadable {
+                    repo: repo.clone(),
+                    pr: 4,
+                    reason: "another PR's".into(),
+                },
+                PrUnreadable {
+                    repo: repo.clone(),
+                    pr: 3,
+                    reason: "Could not resolve to a PullRequest with the number of 3.".into(),
+                },
+            ],
+            branch_runs: Vec::new(),
+            rate_remaining: 5_000,
+        };
+        let other_repo = PrRef {
+            repo: RepoName("acme/other".into()),
+            number: 1,
+        };
+
+        assert_eq!(snapshot.clone().tracked(&pr(2)), Ok(observed(2)));
+        assert_eq!(
+            snapshot.clone().tracked(&pr(3)),
+            Err(GitHubError::PrUnreadable {
+                pr: 3,
+                reason: "Could not resolve to a PullRequest with the number of 3.".into(),
+            })
+        );
+        assert_eq!(
+            snapshot.clone().tracked(&pr(5)),
+            Err(GitHubError::PrUnreadable {
+                pr: 5,
+                reason: "the answer has no such pull request".into(),
+            })
+        );
+        assert_eq!(
+            snapshot.tracked(&other_repo),
+            Err(GitHubError::PrUnreadable {
+                pr: 1,
+                reason: "the answer has no such pull request".into(),
+            })
+        );
     }
 
     #[test]

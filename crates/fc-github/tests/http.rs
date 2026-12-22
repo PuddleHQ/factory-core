@@ -107,11 +107,22 @@ fn wall_clock() -> Timestamp {
     Timestamp(i64::try_from(since_epoch.as_millis()).unwrap())
 }
 
-/// Calls `branch_head` once and returns the rate limit it fails with, after
+/// One REST read, the probe of the tests of the budget and the transport:
+/// the open PR of `task/T-1`.
+async fn read(gh: &HttpGitHub) -> Result<Option<PrHandle>> {
+    gh.find_open_pr(&repo(), "task/T-1").await
+}
+
+/// The URL that `read` gets.
+fn read_url(base: &str) -> String {
+    format!("{base}/repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task%2FT-1")
+}
+
+/// Reads once and returns the rate limit the read fails with, after
 /// checking that it waits `secs` from the moment of the call.
 async fn rate_limit_waiting(gh: &HttpGitHub, secs: i64) -> GitHubError {
     let before = wall_clock();
-    let error = gh.branch_head(&repo(), "master").await.unwrap_err();
+    let error = read(gh).await.unwrap_err();
     let after = wall_clock();
     let GitHubError::RateLimited { until, .. } = error else {
         panic!("expected a rate limit, got {error:?}")
@@ -129,7 +140,7 @@ async fn a_429_with_retry_after_backs_off_without_calling_again() {
     let gh = client(&base);
 
     let first = rate_limit_waiting(&gh, 30).await;
-    let second = gh.branch_head(&repo(), "master").await.unwrap_err();
+    let second = read(&gh).await.unwrap_err();
 
     let GitHubError::RateLimited {
         status: 429,
@@ -246,10 +257,7 @@ async fn a_403_that_exhausted_the_budget_waits_for_the_reset() {
     )])
     .await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -270,10 +278,7 @@ async fn a_403_that_is_no_rate_limit_is_an_api_error() {
     )])
     .await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -286,22 +291,20 @@ async fn a_403_that_is_no_rate_limit_is_an_api_error() {
 
 #[tokio::test]
 async fn a_repeated_read_is_conditional_and_a_304_answers_from_the_cache() {
-    let branch = json!({"commit": {"sha": "abc"}}).to_string();
+    let prs = json!([{"number": 7, "head": {"sha": "abc"}}]).to_string();
     let (base, seen) = serve(vec![
-        (200, vec![("etag", "\"v1\"".into())], branch),
+        (200, vec![("etag", "\"v1\"".into())], prs),
         (304, vec![], String::new()),
     ])
     .await;
     let gh = client(&base);
+    let found = Some(PrHandle {
+        number: 7,
+        head_sha: "abc".into(),
+    });
 
-    assert_eq!(
-        gh.branch_head(&repo(), "master").await.unwrap(),
-        Some("abc".into())
-    );
-    assert_eq!(
-        gh.branch_head(&repo(), "master").await.unwrap(),
-        Some("abc".into())
-    );
+    assert_eq!(read(&gh).await.unwrap(), found);
+    assert_eq!(read(&gh).await.unwrap(), found);
 
     let seen = seen.lock().unwrap();
     assert!(
@@ -405,6 +408,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         snapshot,
         RepoSnapshot {
             prs: vec![open(7), merged],
+            unreadable: vec![],
             branch_runs: vec![fc_domain::payload::BranchRunObserved {
                 repo: repo(),
                 branch: "master".into(),
@@ -612,15 +616,13 @@ async fn a_server_that_refuses_the_connection_is_a_transport_error() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
         GitHubError::Transport(format!(
-            "error sending request for url ({base}/repos/PuddleHQ/factory-core/branches/master)"
+            "error sending request for url ({})",
+            read_url(&base)
         ))
     );
 }
@@ -628,19 +630,17 @@ async fn a_server_that_refuses_the_connection_is_a_transport_error() {
 #[tokio::test]
 async fn a_body_cut_short_is_a_transport_error() {
     let (base, _) = serve_raw(vec![
-        "HTTP/1.1 200 X\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"commit\"".into(),
+        "HTTP/1.1 200 X\r\ncontent-length: 100\r\nconnection: close\r\n\r\n[{\"number\"".into(),
     ])
     .await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
         GitHubError::Transport(format!(
-            "error decoding response body for url ({base}/repos/PuddleHQ/factory-core/branches/master)"
+            "error decoding response body for url ({})",
+            read_url(&base)
         ))
     );
 }
@@ -649,10 +649,7 @@ async fn a_body_cut_short_is_a_transport_error() {
 async fn a_body_that_is_not_json_is_a_transport_error() {
     let (base, _) = serve(vec![(200, vec![], "<html>".into())]).await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -664,10 +661,7 @@ async fn a_body_that_is_not_json_is_a_transport_error() {
 async fn a_304_for_a_url_never_read_is_an_error() {
     let (base, _) = serve(vec![(304, vec![], String::new())]).await;
 
-    let error = client(&base)
-        .branch_head(&repo(), "master")
-        .await
-        .unwrap_err();
+    let error = read(&client(&base)).await.unwrap_err();
 
     assert_eq!(
         error,
@@ -701,9 +695,9 @@ async fn a_write_is_never_conditional() {
 
 #[tokio::test]
 async fn every_call_carries_the_token_and_the_api_version() {
-    let (base, seen) = serve(vec![ok(&json!({"commit": {"sha": "abc"}}))]).await;
+    let (base, seen) = serve(vec![ok(&json!([]))]).await;
 
-    client(&base).branch_head(&repo(), "master").await.unwrap();
+    read(&client(&base)).await.unwrap();
 
     let request = seen.lock().unwrap()[0].to_ascii_lowercase();
     for header in [
@@ -714,19 +708,6 @@ async fn every_call_carries_the_token_and_the_api_version() {
     ] {
         assert!(request.contains(header), "{header} in {request}");
     }
-}
-
-#[tokio::test]
-async fn a_branch_that_is_not_there_has_no_head() {
-    let (base, _) = serve(vec![
-        (404, vec![], r#"{"message":"Branch not found"}"#.into()),
-        ok(&json!({"name": "master"})),
-    ])
-    .await;
-    let gh = client(&base);
-
-    assert_eq!(gh.branch_head(&repo(), "gone").await.unwrap(), None);
-    assert_eq!(gh.branch_head(&repo(), "master").await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -751,7 +732,62 @@ async fn the_open_pr_of_a_head_is_looked_up_by_owner_and_branch() {
 
     assert_eq!(
         request_lines(&seen.lock().unwrap())[0],
-        "GET /repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task/T-1 HTTP/1.1"
+        "GET /repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task%2FT-1 HTTP/1.1"
+    );
+}
+
+/// A `#` once ended the path, so the rules of the branch `release/1.0` were
+/// read for this one, and a `%` or a `+` changed the name GitHub decoded.
+#[tokio::test]
+async fn every_name_in_a_url_is_escaped() {
+    let odd: RepoName = "Puddle#HQ/factory?core".into();
+    let (base, seen) = serve(vec![
+        ok(&json!([])),
+        ok(&json!({"data": {"repository": {}}})),
+        ok(&json!([])),
+    ])
+    .await;
+    let gh = client(&base);
+
+    gh.observe(&odd, "release/1.0#a%b", &[]).await.unwrap();
+    gh.find_open_pr(&odd, "task/T-1+x~y_z").await.unwrap();
+
+    assert_eq!(
+        request_lines(&seen.lock().unwrap()),
+        [
+            "GET /repos/Puddle%23HQ/factory%3Fcore/rules/branches/release%2F1.0%23a%25b HTTP/1.1",
+            "POST /graphql HTTP/1.1",
+            "GET /repos/Puddle%23HQ/factory%3Fcore/pulls?state=open&head=Puddle%23HQ:task%2FT-1%2Bx~y_z HTTP/1.1",
+        ]
+    );
+}
+
+/// A URL parser drops a `.` part and takes a `..` part as "one up", escaped
+/// or not, and an empty part is another path.
+#[tokio::test]
+async fn a_name_that_would_change_the_path_is_refused_before_any_call() {
+    let gh = client("http://127.0.0.1:9");
+    let refused =
+        |name: &str| GitHubError::Unsupported(format!("{name:?} cannot be a part of a URL path"));
+
+    for (repo, part) in [("/widgets", ""), ("acme/.", "."), ("../widgets", "..")] {
+        assert_eq!(
+            gh.merge(
+                &PrRef {
+                    repo: repo.into(),
+                    number: 7
+                },
+                "h1"
+            )
+            .await
+            .unwrap_err(),
+            refused(part),
+            "{repo}"
+        );
+    }
+    assert_eq!(
+        gh.observe(&repo(), "..", &[]).await.unwrap_err(),
+        refused("..")
     );
 }
 
@@ -1182,6 +1218,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     observed_at: Timestamp(0),
                 },
             ],
+            unreadable: vec![],
             branch_runs: vec![fc_domain::payload::BranchRunObserved {
                 repo: repo(),
                 branch: "master".into(),
@@ -1222,6 +1259,7 @@ async fn a_poll_of_a_repo_with_no_branch_or_no_answer() {
         gh.observe(&repo(), "master", &[3]).await.unwrap(),
         RepoSnapshot {
             prs: vec![],
+            unreadable: vec![unreadable(3, "the answer has no such pull request")],
             branch_runs: vec![],
             rate_remaining: u32::MAX,
         }
@@ -1293,13 +1331,146 @@ async fn the_app_mode_makes_no_call_and_knows_no_token() {
         "the GitHub App credential mode is not built yet; run with credentials mode dev".into(),
     );
 
-    assert_eq!(
-        gh.branch_head(&repo(), "master").await.unwrap_err(),
-        unsupported
-    );
+    assert_eq!(read(&gh).await.unwrap_err(), unsupported);
     assert_eq!(
         gh.revoke_token(&key.fingerprint()).await.unwrap_err(),
         unsupported
     );
     assert_eq!(gh.token(&key.fingerprint()), None);
+}
+
+/// A closed tracked PR as GraphQL returns it, and what a poll reads from it.
+fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved) {
+    let head = format!("h{number}");
+    let node = json!({"number": number, "headRefName": "task/T-1", "headRefOid": head,
+        "baseRefName": "master", "state": "CLOSED", "commits": {"nodes": []}});
+    let observed = fc_domain::payload::PrObserved {
+        repo: repo(),
+        pr: number,
+        head_sha: head,
+        base: "master".into(),
+        state: PrState::Closed,
+        draft: false,
+        mergeable: Mergeable::Unknown,
+        checks: vec![],
+        auto_merge: false,
+        queue_entry: None,
+        merge_commit_sha: None,
+        observed_at: Timestamp(0),
+    };
+    (node, observed)
+}
+
+fn unreadable(pr: u64, reason: &str) -> fc_domain::payload::PrUnreadable {
+    fc_domain::payload::PrUnreadable {
+        repo: repo(),
+        pr,
+        reason: reason.into(),
+    }
+}
+
+/// GitHub's answer for a PR it cannot resolve, as read from the real API.
+fn not_found(number: u64) -> serde_json::Value {
+    json!({"type": "NOT_FOUND", "path": ["repository", format!("t{number}")],
+        "locations": [{"line": 1, "column": 101}],
+        "message": format!("Could not resolve to a PullRequest with the number of {number}.")})
+}
+
+/// One such PR once failed the whole poll, so no PR of the repo was
+/// observed and none landed.
+#[tokio::test]
+async fn a_pr_that_cannot_be_read_is_reported_alone_and_the_others_are_read() {
+    let (seven, observed) = closed_pr(7);
+    let (five, _) = closed_pr(5);
+    let graphql = json!({
+        "data": {"repository": {
+            "open": {"nodes": []}, "t7": seven, "t9": null, "t5": five, "t6": null, "ref": null}},
+        "errors": [
+            not_found(9),
+            {"path": ["repository", "t5", "commits"], "message": "Something went wrong"},
+            {"path": ["repository", "t5", "mergeable"], "message": "and again"},
+            {"path": ["repository", "t6"]},
+        ]
+    });
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7, 9, 5, 6, 3])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        snapshot,
+        RepoSnapshot {
+            prs: vec![observed],
+            unreadable: vec![
+                unreadable(
+                    9,
+                    "Could not resolve to a PullRequest with the number of 9."
+                ),
+                unreadable(5, "Something went wrong"),
+                unreadable(6, r#"{"path":["repository","t6"]}"#),
+                unreadable(3, "the answer has no such pull request"),
+            ],
+            branch_runs: vec![],
+            rate_remaining: u32::MAX,
+        }
+    );
+}
+
+/// The open list read the PR whole, so the failed alias took nothing away.
+#[tokio::test]
+async fn a_pr_the_open_list_read_is_observed_whatever_its_alias_answered() {
+    let (mut seven, mut observed) = closed_pr(7);
+    seven["state"] = json!("OPEN");
+    observed.state = PrState::Open;
+    let graphql = json!({
+        "data": {"repository": {"open": {"nodes": [seven]}, "t7": null, "ref": null}},
+        "errors": [not_found(7)]
+    });
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (snapshot.prs, snapshot.unreadable),
+        (vec![observed], vec![])
+    );
+}
+
+/// Only an error whose path names the alias of a tracked PR is that PR's
+/// alone. Any other leaves the rest of the answer in doubt.
+#[tokio::test]
+async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
+    let (seven, _) = closed_pr(7);
+    let repository = json!({"open": {"nodes": []}, "t7": seven, "t9": null, "ref": null});
+    for other in [
+        json!({"message": "Something went wrong while executing your query."}),
+        json!({"type": "NOT_FOUND", "path": ["repository"], "message": "no repository"}),
+        json!({"path": ["repository", "ref", "target"], "message": "no ref"}),
+        json!({"path": ["repository", "open", "nodes", 0], "message": "no node"}),
+        json!({"path": ["repository", "t8"], "message": "an alias nobody asked for"}),
+        json!({"path": ["repository", "tracked"], "message": "no alias"}),
+    ] {
+        let errors = json!([not_found(9), other]);
+        let graphql = json!({"data": {"repository": repository}, "errors": errors});
+        let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+        let error = client(&base)
+            .observe(&repo(), "master", &[7, 9])
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            GitHubError::Api {
+                status: 200,
+                message: errors.to_string()
+            },
+            "{other}"
+        );
+    }
 }

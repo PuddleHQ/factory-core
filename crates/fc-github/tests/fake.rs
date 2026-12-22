@@ -12,6 +12,7 @@ use fc_domain::model::*;
 use fc_domain::payload::BranchRunObserved;
 use fc_domain::{PrRef, RepoName};
 use fc_github::*;
+use std::collections::BTreeMap;
 
 const REPO: &str = "PuddleHQ/factory-core";
 const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -114,10 +115,9 @@ async fn a_pr_goes_through_ci_the_queue_and_merges_when_armed() {
         }]
     );
     assert_eq!(
-        fake.branch_head(&repo(), "master").await.unwrap(),
-        Some(merge)
+        fake.world().unwrap().repos[&repo()].branches,
+        BTreeMap::from([("master".to_owned(), merge)])
     );
-    assert_eq!(fake.branch_head(&repo(), "task/T-1").await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -237,7 +237,7 @@ async fn an_unknown_repo_or_pr_is_a_404() {
     let other: RepoName = "PuddleHQ/other".into();
 
     assert_eq!(
-        fake.branch_head(&other, "master").await.unwrap_err(),
+        fake.find_open_pr(&other, "task/T-1").await.unwrap_err(),
         not_found("repo PuddleHQ/other")
     );
     assert_eq!(
@@ -681,11 +681,11 @@ async fn a_world_file_that_cannot_be_read_fails_every_call() {
     std::fs::create_dir(&directory).unwrap();
 
     let corrupt = FileFake::open(corrupt)
-        .branch_head(&repo(), "master")
+        .find_open_pr(&repo(), "task/T-1")
         .await
         .unwrap_err();
     let directory = FileFake::open(directory)
-        .branch_head(&repo(), "master")
+        .find_open_pr(&repo(), "task/T-1")
         .await
         .unwrap_err();
 
@@ -742,11 +742,11 @@ async fn a_followed_git_repo_moves_the_branches_and_prs() {
 
     fake.follow_git(&repo(), &remote).unwrap();
     assert_eq!(
-        (
-            fake.branch_head(&repo(), "master").await.unwrap(),
-            fake.branch_head(&repo(), "task/T-1").await.unwrap()
-        ),
-        (Some(base), Some(first.clone()))
+        fake.world().unwrap().repos[&repo()].branches,
+        BTreeMap::from([
+            ("master".to_owned(), base),
+            ("task/T-1".to_owned(), first.clone())
+        ])
     );
     let pr = fake.create_pr(&new_pr()).await.unwrap();
     assert_eq!(pr.head_sha, first);
@@ -768,7 +768,7 @@ async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
     let missing = dir.path().join("missing");
 
     fake.follow_git(&repo(), &missing).unwrap();
-    let error = fake.branch_head(&repo(), "master").await.unwrap_err();
+    let error = fake.find_open_pr(&repo(), "task/T-1").await.unwrap_err();
 
     assert_eq!(
         error,
@@ -776,5 +776,71 @@ async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
             "fatal: cannot change to '{}': No such file or directory\n",
             missing.display()
         ))
+    );
+}
+
+/// A tracked PR is read or reported: a number GitHub has no PR for is not
+/// left out of the answer.
+#[tokio::test]
+async fn a_tracked_number_with_no_pr_is_reported_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+
+    let snapshot = fake.observe(&repo(), "master", &[7, 1]).await.unwrap();
+
+    assert_eq!(
+        (
+            snapshot.prs.iter().map(|pr| pr.pr).collect::<Vec<_>>(),
+            snapshot.unreadable
+        ),
+        (
+            vec![1],
+            vec![fc_domain::payload::PrUnreadable {
+                repo: repo(),
+                pr: 7,
+                reason: "Could not resolve to a PullRequest with the number of 7.".into(),
+            }]
+        )
+    );
+}
+
+/// As GitHub answers a PR it cannot resolve: the rest of the poll reads.
+#[tokio::test]
+async fn a_pr_made_unreadable_is_reported_when_tracked_and_never_observed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    let make_unreadable = |reason: Option<&str>| {
+        fake.with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().prs[0].unreadable = reason.map(str::to_owned);
+        })
+        .unwrap();
+    };
+
+    make_unreadable(Some("gone"));
+    let untracked = fake.observe(&repo(), "master", &[]).await.unwrap();
+    let tracked = fake.observe(&repo(), "master", &[1]).await.unwrap();
+    make_unreadable(None);
+    let read_again = fake.observe(&repo(), "master", &[1]).await.unwrap();
+
+    assert_eq!((untracked.prs, untracked.unreadable), (vec![], vec![]));
+    assert_eq!(
+        (tracked.prs, tracked.unreadable),
+        (
+            vec![],
+            vec![fc_domain::payload::PrUnreadable {
+                repo: repo(),
+                pr: 1,
+                reason: "gone".into(),
+            }]
+        )
+    );
+    assert_eq!(
+        (
+            read_again.prs.iter().map(|pr| pr.pr).collect::<Vec<_>>(),
+            read_again.unreadable
+        ),
+        (vec![1], vec![])
     );
 }
