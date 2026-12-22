@@ -9,13 +9,13 @@ use crate::ids::{
     Tags, TaskId, Timestamp,
 };
 use crate::model::{
-    AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion, CoreConfig,
-    DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobKind,
-    JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState, PrecheckRule,
-    Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources,
-    ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
-    StopScope, TaskClass, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason,
-    UsageWindow, WorkerOutcome,
+    Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion,
+    CoreConfig, DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad,
+    HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState,
+    PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
+    Resources, ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
+    SpoolCursor, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals,
+    TransitionCause, UnlinkReason, UsageWindow, Work,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,7 +77,7 @@ pub struct TaskCreated {
     pub repo: RepoName,
     pub title: String,
     pub text: String,
-    pub kind: JobKind,
+    pub kind: TaskKind,
     /// `None` is the maintenance lane.
     pub goal: Option<GoalId>,
     pub priority: Priority,
@@ -212,11 +212,21 @@ pub struct UsageLimitHit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobCreated {
     pub job_id: JobId,
-    pub kind: JobKind,
+    /// `kind` and `task_id`, or `kind`, `subject` and `priority`.
+    #[serde(flatten)]
+    pub work: Work,
     pub tier: Tier,
-    pub task_id: TaskId,
     pub limits: Limits,
     pub schema: String,
+}
+
+/// A job without a task is asked for. The flows' own rules create their
+/// jobs with `job.created` directly; this input has no producer in the core
+/// and is how a test starts one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobRequested {
+    #[serde(flatten)]
+    pub job: Taskless,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,7 +243,8 @@ pub struct AttemptCreated {
 pub struct ReservationCharged {
     #[serde(flatten)]
     pub at: AttemptRef,
-    pub task_id: TaskId,
+    /// The task the job links, so the task view sums it (§1.3).
+    pub task_id: Option<TaskId>,
     pub host_id: HostId,
     pub class: TaskClass,
     pub size: Size,
@@ -484,7 +495,8 @@ pub struct ResultReceived {
 pub struct ResultApplied {
     #[serde(flatten)]
     pub at: AttemptRef,
-    pub outcome: WorkerOutcome,
+    #[serde(flatten)]
+    pub outcome: Applied,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,6 +537,9 @@ pub struct DeathClassified {
     pub cause: Cause,
     pub attested_by: AttestedBy,
     pub counted: bool,
+    /// The backoff end of a job that waits in the launch queue itself. A
+    /// task's row keeps its own in `queued.not_before`.
+    pub next_attempt_at: Option<Timestamp>,
 }
 
 // ---------- tasks ----------

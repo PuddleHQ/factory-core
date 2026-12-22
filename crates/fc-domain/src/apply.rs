@@ -8,19 +8,19 @@ use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    AttemptReason, Cause, HostProperties, HostState, JobOutcome, JobState, KillReason,
-    LandingState, RejectReason, TaskClass, TaskState, WorkerOutcome,
+    Applied, AttemptReason, Cause, HostProperties, HostState, JobOutcome, JobState, KillReason,
+    LandingState, RejectReason, TaskClass, TaskState, Work, WorkerOutcome,
 };
 use crate::payload::{
-    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, ResultApplied,
-    TaskCreated, TaskPrLinked,
+    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, JobCreated,
+    ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::parse_worker_result;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, Host, Job, LandingRecord, LimitHit, LimitSignal, Poll, PrIntent, ProbeHealth,
-    ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings, Reservation, Revoke, Run,
-    Sample, State, Stop, Stray, Task, Token,
+    DeathReport, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner, Poll, PrIntent,
+    ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings, Reservation,
+    Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -117,7 +117,7 @@ impl State {
                     load: None,
                 });
             }
-            EventBody::TaskCreated(e) => self.task_created(e),
+            EventBody::TaskCreated(e) => self.task_created(seq, e),
             EventBody::TaskUnstuck(e) => {
                 if self.can_unstick(e.task_id).is_ok()
                     && let Some(task) = self.tasks.get_mut(&e.task_id)
@@ -240,26 +240,8 @@ impl State {
                 }
             }
 
-            EventBody::JobCreated(e) => {
-                self.jobs.insert(
-                    e.job_id,
-                    Job {
-                        job_id: e.job_id,
-                        kind: e.kind,
-                        tier: e.tier,
-                        task_id: e.task_id,
-                        limits: e.limits,
-                        schema: e.schema.clone(),
-                        state: JobState::Active,
-                        counted_deaths: 0,
-                        attempts: Vec::new(),
-                    },
-                );
-                if let Some(task) = self.tasks.get_mut(&e.task_id) {
-                    task.current_job = Some(e.job_id);
-                    task.jobs.push(e.job_id);
-                }
-            }
+            EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
+            EventBody::JobCreated(e) => self.job_created(e),
             EventBody::AttemptCreated(e) => self.attempt_created(e),
             EventBody::ReservationCharged(e) => {
                 let now = self.now;
@@ -429,7 +411,7 @@ impl State {
                     && attempt.result.is_none()
                 {
                     attempt.result = Some(ReceivedResult {
-                        parsed: parse_worker_result(&e.payload),
+                        payload: e.payload.clone(),
                         attestation: e.branch_attestation.clone(),
                         totals: e.totals,
                     });
@@ -636,8 +618,53 @@ impl State {
     }
 
     fn task_of_mut(&mut self, job_id: JobId) -> Option<&mut Task> {
-        let task_id = self.jobs.get(&job_id)?.task_id;
+        let task_id = self.jobs.get(&job_id)?.task_id()?;
         self.tasks.get_mut(&task_id)
+    }
+
+    /// The backoff of a job that waits in the launch queue itself.
+    fn wait_of_mut(&mut self, job_id: JobId) -> Option<&mut Wait> {
+        match &mut self.jobs.get_mut(&job_id)?.owner {
+            Owner::Own { wait, .. } => Some(wait),
+            Owner::Task { .. } => None,
+        }
+    }
+
+    fn job_created(&mut self, e: &JobCreated) {
+        let owner = match &e.work {
+            Work::Task { kind, task_id } => {
+                if let Some(task) = self.tasks.get_mut(task_id) {
+                    task.current_job = Some(e.job_id);
+                    task.jobs.push(e.job_id);
+                }
+                Owner::Task {
+                    kind: *kind,
+                    task_id: *task_id,
+                }
+            }
+            Work::Taskless(job) => {
+                if let Some(asked) = self.job_requests.iter().position(|r| r == job) {
+                    self.job_requests.remove(asked);
+                }
+                Owner::Own {
+                    job: job.clone(),
+                    wait: Wait::default(),
+                }
+            }
+        };
+        self.jobs.insert(
+            e.job_id,
+            Job {
+                job_id: e.job_id,
+                owner,
+                tier: e.tier,
+                limits: e.limits,
+                schema: e.schema.clone(),
+                state: JobState::Active,
+                counted_deaths: 0,
+                attempts: Vec::new(),
+            },
+        );
     }
 
     /// The attempt a daemon message is about, when it is current and placed
@@ -702,7 +729,7 @@ impl State {
             .find(|l| l.pr == *pr && l.head_sha == head_sha)
     }
 
-    fn task_created(&mut self, e: &TaskCreated) {
+    fn task_created(&mut self, seq: u64, e: &TaskCreated) {
         self.next_task_no = self.next_task_no.max(e.task_id.0 + 1);
         self.tasks.entry(e.task_id).or_insert_with(|| Task {
             task_id: e.task_id,
@@ -727,6 +754,7 @@ impl State {
             infra_streak: 0,
             brief: Brief::default(),
             cleanups: Vec::new(),
+            created_seq: seq,
         });
     }
 
@@ -744,7 +772,7 @@ impl State {
             .find(|choice| choice.runtime == e.runtime && choice.model == e.model)
             .and_then(|choice| choice.pool.clone());
         if e.reason == AttemptReason::Unstick
-            && let Some(task) = self.tasks.get_mut(&job.task_id)
+            && let Some(task) = job.task_id().and_then(|id| self.tasks.get_mut(&id))
         {
             task.unstick = None;
         }
@@ -792,6 +820,12 @@ impl State {
         }
         attempt.state = AttemptState::Rejected { reason: e.reason };
         let runtime = attempt.runtime.clone();
+        // A row is requeued by the rule that handles the reject. A job that
+        // waits itself is a candidate again on the next tick (§7.1).
+        let next_tick = self.now + knobs::TICK;
+        if let Some(wait) = self.wait_of_mut(e.at.job_id) {
+            wait.not_before = Some(next_tick);
+        }
         // Until the next heartbeat reports it available again, so placement
         // does not pick the same host at once.
         if e.reason == RejectReason::RuntimeUnavailable
@@ -866,8 +900,16 @@ impl State {
         let Some(attempt) = self.attempt_mut(e.at) else {
             return;
         };
+        let outcome = match e.outcome {
+            Applied::Worker { outcome } => outcome,
+            // A review ends its job and leaves no brief behind.
+            Applied::Review { .. } => {
+                attempt.state = AttemptState::Ended;
+                return;
+            }
+        };
         // A checkpoint is a planned death: its `death.classified` follows.
-        if e.outcome != WorkerOutcome::Checkpoint {
+        if outcome != WorkerOutcome::Checkpoint {
             attempt.state = AttemptState::Ended;
         }
         let Some(received) = &attempt.result else {
@@ -877,12 +919,10 @@ impl State {
             .attestation
             .as_ref()
             .map(|a| a.remote_head_sha.clone());
-        let last = received
-            .parsed
-            .as_ref()
+        let last = parse_worker_result(&received.payload)
             .ok()
-            .map(|result| result.brief_final.clone());
-        if e.outcome == WorkerOutcome::Finish {
+            .map(|result| result.brief_final);
+        if outcome == WorkerOutcome::Finish {
             attempt.reported_head_sha.clone_from(&head);
         }
         if let Some(task) = self.task_of_mut(e.at.job_id) {
@@ -914,6 +954,17 @@ impl State {
             && e.counted
         {
             job.counted_deaths += 1;
+        }
+        if let Some(wait) = self.wait_of_mut(e.at.job_id) {
+            wait.not_before = e.next_attempt_at;
+            wait.infra_streak = if e.cause.is_infrastructure() {
+                wait.infra_streak + 1
+            } else {
+                0
+            };
+            if matches!(e.cause, Cause::Network | Cause::Unknown) {
+                wait.backoff_step += 1;
+            }
         }
         let Some(task) = self.task_of_mut(e.at.job_id) else {
             return;

@@ -1,0 +1,236 @@
+//! The events the walking skeleton stored still decode and replay, and the
+//! current wire shape of a job with and without a task.
+
+mod common;
+use common::*;
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::replay::{fold, replay};
+use fc_domain::state::Owner;
+use fc_domain::*;
+use serde_json::{Value, json};
+
+/// A log the skeleton's code recorded before `job.created`,
+/// `reservation.charged`, `death.classified` and `result.applied` moved to
+/// v2: a task relaunched after a death, a reject and a refused result, then
+/// finished, with its PR opened and green.
+const SKELETON_LOG: &str = include_str!("fixtures/skeleton-v1-log.jsonl");
+
+const AT: AttemptRef = AttemptRef {
+    job_id: JobId(13),
+    attempt: 1,
+};
+
+fn stored(event_type: &str, version: u32, payload: Value) -> Envelope {
+    Envelope {
+        event_type: event_type.into(),
+        version,
+        payload,
+    }
+}
+
+fn v1(event_type: &str, payload: Value) -> Result<EventBody, DecodeError> {
+    EventBody::from_envelope(stored(event_type, 1, payload))
+}
+
+fn worker_job_v1() -> Value {
+    json!({
+        "job_id": "J-13", "kind": "worker", "schema": "worker/1", "task_id": "T-1",
+        "tier": "standard",
+        "limits": {
+            "result_resume_max_tokens": 100_000, "token_budget": 250_000,
+            "token_ceiling": 375_000, "turn_budget": 75, "turn_ceiling": 150
+        }
+    })
+}
+
+fn review_job() -> Value {
+    json!({
+        "job_id": "J-13", "kind": "review", "schema": "review/1", "priority": "P0",
+        "subject": {"kind": "review", "repo": REPO, "pr": 7, "head_sha": HEAD},
+        "tier": "complex",
+        "limits": {
+            "result_resume_max_tokens": 100_000, "token_budget": 400_000,
+            "token_ceiling": 600_000, "turn_budget": 75, "turn_ceiling": 150
+        }
+    })
+}
+
+#[test]
+fn the_log_the_skeleton_stored_decodes_and_replays() {
+    let v1_of = |event_type: &str| {
+        let marker = format!("\"type\":\"{event_type}\",\"version\":1");
+        SKELETON_LOG.lines().filter(|l| l.contains(&marker)).count()
+    };
+    assert_eq!(
+        [
+            v1_of("job.created"),
+            v1_of("reservation.charged"),
+            v1_of("death.classified"),
+            v1_of("result.applied")
+        ],
+        [1, 4, 2, 1]
+    );
+
+    let log: Vec<Event> = SKELETON_LOG
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let state = replay(&log).unwrap();
+
+    assert_eq!(fold(&log), state);
+    assert_eq!(state.last_seq, 130);
+    let job = &state.jobs[&JobId(13)];
+    assert_eq!(
+        job.owner,
+        Owner::Task {
+            kind: TaskKind::Worker,
+            task_id: TaskId(1)
+        }
+    );
+    assert_eq!(
+        (job.state, job.attempts.len(), job.counted_deaths),
+        (JobState::Succeeded, 4, 2)
+    );
+    // The row stays `running` while its PR lands.
+    assert_eq!(state.tasks[&TaskId(1)].state, TaskState::Running);
+}
+
+#[test]
+fn a_v1_job_is_the_worker_job_of_its_task() {
+    let body = v1("job.created", worker_job_v1()).unwrap();
+
+    assert_eq!(body, job_created(13, 1));
+    // Every v1 payload is a v2 payload: a worker job is stored as before.
+    assert_eq!(
+        serde_json::to_value(&body).unwrap(),
+        json!({"type": "job.created", "version": 2, "payload": worker_job_v1()})
+    );
+}
+
+#[test]
+fn a_job_without_a_task_is_stored_with_its_subject_and_priority() {
+    let body = EventBody::JobCreated(JobCreated {
+        job_id: JobId(13),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: HEAD.into(),
+                },
+            },
+            priority: Some(Priority::P0),
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: "review/1".into(),
+    });
+
+    let json = serde_json::to_value(&body).unwrap();
+
+    assert_eq!(
+        json,
+        json!({"type": "job.created", "version": 2, "payload": review_job()})
+    );
+    assert_eq!(serde_json::from_value::<EventBody>(json).unwrap(), body);
+}
+
+#[test]
+fn a_job_is_not_stored_with_the_owner_of_another_kind() {
+    let decode = |payload: Value| {
+        EventBody::from_envelope(stored("job.created", 2, payload))
+            .map_err(|error| error.to_string())
+    };
+    let without = |mut payload: Value, field: &str| {
+        payload.as_object_mut().unwrap().remove(field);
+        payload
+    };
+    let mut review_of_a_task = without(review_job(), "subject");
+    review_of_a_task["task_id"] = json!("T-1");
+    let refused = Err(
+        "job.created payload does not decode: data did not match any variant of untagged \
+         enum Work"
+            .to_owned(),
+    );
+
+    assert_eq!(decode(without(worker_job_v1(), "task_id")), refused);
+    assert_eq!(decode(review_of_a_task), refused);
+    assert_eq!(decode(without(review_job(), "subject")), refused);
+}
+
+#[test]
+fn a_v1_reservation_names_its_task() {
+    let body = v1(
+        "reservation.charged",
+        json!({
+            "job_id": "J-13", "attempt": 1, "host_id": "h1", "task_id": "T-1",
+            "class": {"area": "core", "kind": "worker", "tags": ["linux"]},
+            "size": {"cores_milli": 4_000, "disk_mb": 20_480, "ram_mb": 8_192}
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(body, charged(AT, 1, "h1"));
+}
+
+#[test]
+fn a_v1_death_has_no_backoff_end_of_its_own() {
+    let body = v1(
+        "death.classified",
+        json!({
+            "job_id": "J-13", "attempt": 1, "attested_by": "daemon", "cause": "unknown",
+            "counted": true
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        body,
+        classified(AT, Cause::Unknown, AttestedBy::Daemon, true)
+    );
+}
+
+#[test]
+fn a_v1_applied_result_is_a_workers() {
+    let body = v1(
+        "result.applied",
+        json!({"job_id": "J-13", "attempt": 4, "outcome": "finish"}),
+    )
+    .unwrap();
+
+    assert_eq!(
+        body,
+        EventBody::ResultApplied(ResultApplied {
+            at: at(13, 4),
+            outcome: Applied::Worker {
+                outcome: WorkerOutcome::Finish
+            },
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&body).unwrap(),
+        json!({
+            "type": "result.applied", "version": 2,
+            "payload": {"job_id": "J-13", "attempt": 4, "kind": "worker", "outcome": "finish"}
+        })
+    );
+}
+
+#[test]
+fn an_applied_review_is_stored_with_its_verdict() {
+    let body = EventBody::ResultApplied(ResultApplied {
+        at: AT,
+        outcome: Applied::Review {
+            verdict: ReviewVerdict::Notes,
+        },
+    });
+
+    assert_eq!(
+        serde_json::to_value(&body).unwrap(),
+        json!({
+            "type": "result.applied", "version": 2,
+            "payload": {"job_id": "J-13", "attempt": 1, "kind": "review", "verdict": "notes"}
+        })
+    );
+}

@@ -1,22 +1,25 @@
 //! What the core decides about an attempt's own stream: rejects, results,
 //! deaths, hung runs, limits and tokens (flow 5 §5, §7, §3.9).
 
-use super::dispatch::token_permissions;
+use super::dispatch::token_scope;
 use super::{Batch, at, death, name, release};
 use crate::event::EventBody;
 use crate::ids::{TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    Alert, AlertKind, AttestedBy, BlockedReason, Cause, HostState, JobKind, JobOutcome, KillReason,
-    LimitSource, ReleaseCause, ResultRefusal, Subject, TaskSource, TaskState, TransitionCause,
+    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, HostState, JobOutcome, KillReason,
+    LimitSource, RejectReason, ReleaseCause, ResultRefusal, Subject, TaskKind, TaskSource,
+    TaskState, TasklessWork, TransitionCause,
 };
 use crate::payload::{
     AttemptKillOrdered, BriefUpdateRefused, JobFinished, PrOpenRequested, ResultApplied,
     ResultRefused, TaskCreated, TaskStateChanged, TokenMintOrdered, TokenRevokeOrdered,
     UsageLimitHit,
 };
-use crate::result::{FollowUp, Hold, Outcome};
-use crate::state::{Attempt, AttemptState, DeathReport, Job, ReceivedResult, State, Task};
+use crate::result::{
+    FollowUp, Hold, Outcome, ReviewResult, WorkerResult, parse_review_result, parse_worker_result,
+};
+use crate::state::{Attempt, AttemptState, DeathReport, Job, Owner, ReceivedResult, State, Task};
 
 pub(crate) fn brief_refusals(state: &State) -> Batch {
     state
@@ -70,8 +73,22 @@ pub(crate) fn limit_signals(state: &State) -> Batch {
     Vec::new()
 }
 
+fn host_rejected(job: &Job, attempt: &Attempt, reason: RejectReason) -> EventBody {
+    EventBody::AlertRaised(Alert {
+        kind: AlertKind::HostRejected,
+        subject: Subject::Host {
+            host_id: attempt.host_id.clone(),
+        },
+        detail: format!("{}: {}", at(job, attempt), name(reason)),
+    })
+}
+
 /// J81: a `Reject` is not a death. The reservation is released, an alert is
 /// raised, and the job is placed again on the next tick.
+///
+/// A job without a task has no row to requeue. Its delay is set when its
+/// `attempt.rejected` is folded, and the released reservation marks the
+/// reject as handled.
 pub(crate) fn rejects(state: &State) -> Batch {
     for task in state
         .tasks
@@ -87,13 +104,7 @@ pub(crate) fn rejects(state: &State) -> Batch {
         let mut out: Batch = release(job, attempt, ReleaseCause::Rejected)
             .into_iter()
             .collect();
-        out.push(EventBody::AlertRaised(Alert {
-            kind: AlertKind::HostRejected,
-            subject: Subject::Host {
-                host_id: attempt.host_id.clone(),
-            },
-            detail: format!("{}: {}", at(job, attempt), name(reason)),
-        }));
+        out.push(host_rejected(job, attempt, reason));
         out.push(EventBody::TaskStateChanged(TaskStateChanged {
             task_id: task.task_id,
             from: TaskState::Running,
@@ -104,54 +115,111 @@ pub(crate) fn rejects(state: &State) -> Batch {
         }));
         return out;
     }
-    Vec::new()
+    state
+        .jobs
+        .values()
+        .filter(|job| matches!(job.owner, Owner::Own { .. }))
+        .find_map(|job| {
+            let attempt = job.attempts.last()?;
+            let AttemptState::Rejected { reason } = attempt.state else {
+                return None;
+            };
+            let released = release(job, attempt, ReleaseCause::Rejected)?;
+            Some(vec![released, host_rejected(job, attempt, reason)])
+        })
+        .unwrap_or_default()
 }
 
-/// Applies or refuses a received result (flow 5 §5.2). A result only
+/// Applies or refuses a received result (flow 5 §5). A result only
 /// proposes: the core applies it after its own checks.
+///
+/// The payload is parsed here, as the result of the job's kind, so each
+/// kind's result reaches only that kind's rule.
 pub(crate) fn results(state: &State) -> Batch {
     state
         .live_attempts()
         .find_map(|(job, attempt)| {
             let received = attempt.result.as_ref()?;
-            let task = state.tasks.get(&job.task_id)?;
-            Some(apply_result(state, task, job, attempt, received))
+            let payload = &received.payload;
+            let refuse_schema = |reason| refuse(state, job, attempt, ResultRefusal::Schema, reason);
+            Some(match &job.owner {
+                Owner::Task {
+                    kind: TaskKind::Worker,
+                    task_id,
+                } => {
+                    let task = state.tasks.get(task_id)?;
+                    match parse_worker_result(payload) {
+                        Ok(result) => apply_worker(state, task, job, attempt, received, &result),
+                        Err(reason) => refuse_schema(reason),
+                    }
+                }
+                Owner::Own { job: taskless, .. } => match &taskless.work {
+                    TasklessWork::Review { .. } => match parse_review_result(payload) {
+                        Ok(result) => apply_review(job, attempt, &result),
+                        Err(reason) => refuse_schema(reason),
+                    },
+                },
+            })
         })
         .unwrap_or_default()
+}
+
+/// Refuses a result: the attempt dies `invalid-result`, which counts
+/// (refusal 7).
+fn refuse(
+    state: &State,
+    job: &Job,
+    attempt: &Attempt,
+    refusal: ResultRefusal,
+    reason: String,
+) -> Batch {
+    let mut out = vec![EventBody::ResultRefused(ResultRefused {
+        at: at(job, attempt),
+        refusal,
+        reason,
+    })];
+    out.extend(death(
+        state,
+        job,
+        attempt,
+        Cause::InvalidResult,
+        AttestedBy::Core,
+        None,
+    ));
+    out
+}
+
+/// A review result ends its job. What the verdict does to its PR is flow 6
+/// §3.1's rule to add; nothing here touches a task.
+fn apply_review(job: &Job, attempt: &Attempt, result: &ReviewResult) -> Batch {
+    let mut out = vec![EventBody::ResultApplied(ResultApplied {
+        at: at(job, attempt),
+        outcome: Applied::Review {
+            verdict: result.verdict,
+        },
+    })];
+    out.extend(release(job, attempt, ReleaseCause::Ended));
+    out.push(EventBody::JobFinished(JobFinished {
+        job_id: job.job_id,
+        outcome: JobOutcome::Succeeded,
+    }));
+    out
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "one match over every worker outcome, each arm beside its refusals"
 )]
-fn apply_result(
+fn apply_worker(
     state: &State,
     task: &Task,
     job: &Job,
     attempt: &Attempt,
     received: &ReceivedResult,
+    result: &WorkerResult,
 ) -> Batch {
     let at = at(job, attempt);
-    let refuse = |refusal, reason: String| {
-        let mut out = vec![EventBody::ResultRefused(ResultRefused {
-            at,
-            refusal,
-            reason,
-        })];
-        out.extend(death(
-            state,
-            job,
-            attempt,
-            Cause::InvalidResult,
-            AttestedBy::Core,
-            None,
-        ));
-        out
-    };
-    let result = match &received.parsed {
-        Ok(result) => result,
-        Err(reason) => return refuse(ResultRefusal::Schema, reason.clone()),
-    };
+    let refuse = |refusal, reason: String| refuse(state, job, attempt, refusal, reason);
     let known = |id: &TaskId| state.tasks.contains_key(id);
     if let Some(dep) = result
         .follow_ups
@@ -167,7 +235,9 @@ fn apply_result(
 
     let applied = EventBody::ResultApplied(ResultApplied {
         at,
-        outcome: result.outcome.kind(),
+        outcome: Applied::Worker {
+            outcome: result.outcome.kind(),
+        },
     });
     let transition = |to, cause| {
         EventBody::TaskStateChanged(TaskStateChanged {
@@ -312,7 +382,7 @@ fn follow_up_rows(state: &State, parent: &Task, entries: &[FollowUp]) -> Batch {
                 repo: parent.repo.clone(),
                 title: entry.name.clone(),
                 text: entry.text.clone(),
-                kind: JobKind::Worker,
+                kind: TaskKind::Worker,
                 goal: parent.goal.clone(),
                 priority: parent.priority,
                 footprint: entry.footprint.clone(),
@@ -552,11 +622,11 @@ pub(crate) fn token_requests(state: &State) -> Batch {
         .live_attempts()
         .filter(|(_, attempt)| attempt.token_requested && !attempt.mint_pending)
         .filter_map(|(job, attempt)| {
-            let task = state.tasks.get(&job.task_id)?;
+            let (repo, permissions) = token_scope(state, job)?;
             Some(EventBody::TokenMintOrdered(TokenMintOrdered {
                 at: at(job, attempt),
-                repo: task.repo.clone(),
-                permissions: token_permissions(task),
+                repo,
+                permissions,
             }))
         })
         .take(1)

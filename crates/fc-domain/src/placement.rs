@@ -1,12 +1,67 @@
 //! The minimal flow 4 of the skeleton (J87) and the placement rule of
-//! flow 5 §2.1: which rows are eligible, in what order, and on which host a
-//! row's next attempt fits.
+//! flow 5 §2.1: which rows and jobs are candidates, in what order, and on
+//! which host a candidate's next attempt fits.
 
-use crate::ids::{HostId, RuntimeName, Size, TaskId};
+use crate::ids::{HostId, RuntimeName, Size, Tags, TaskId};
 use crate::knobs;
-use crate::model::{HostState, JobKind, TaskClass, TaskState};
-use crate::state::{Host, Registration, State, Task};
+use crate::model::{
+    HostState, JobKind, JobState, Priority, Subject, TaskClass, TaskState, Taskless,
+};
+use crate::state::{Host, Job, Owner, Registration, State, Task};
 use std::cmp::Reverse;
+
+/// Something the core could launch now (flow 4 §1): a queued row, or a job
+/// without a task that has no live attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Candidate<'a> {
+    Row(&'a Task),
+    Job(&'a Job, &'a Taskless),
+}
+
+impl Candidate<'_> {
+    #[must_use]
+    pub fn kind(&self) -> JobKind {
+        match self {
+            Self::Row(task) => task.kind.into(),
+            Self::Job(_, taskless) => taskless.work.kind(),
+        }
+    }
+
+    /// §1.3: the class its reservation is sized by. A job without a task
+    /// has no area and requires no tag.
+    #[must_use]
+    pub fn class(&self) -> TaskClass {
+        match self {
+            Self::Row(task) => task.class(),
+            Self::Job(_, taskless) => TaskClass {
+                kind: taskless.work.kind(),
+                area: String::new(),
+                tags: Tags::new(),
+            },
+        }
+    }
+
+    /// What an alert about the candidate names.
+    #[must_use]
+    pub fn subject(&self) -> Subject {
+        match self {
+            Self::Row(task) => Subject::Task {
+                task_id: task.task_id,
+            },
+            Self::Job(job, _) => Subject::Job { job_id: job.job_id },
+        }
+    }
+
+    /// Flow 4 §3, cut to the keys the code has: the priority, then the
+    /// sequence number of the event that created the row or the job. A
+    /// job's id is that number (F5-J1).
+    fn sort_key(&self) -> (Priority, u64) {
+        match self {
+            Self::Row(task) => (task.priority, task.created_seq),
+            Self::Job(job, taskless) => (taskless.priority(), job.job_id.0),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placement {
@@ -36,6 +91,7 @@ pub enum Binding {
 pub fn class_size(state: &State, class: &TaskClass) -> Size {
     measured_size(state.peaks_of(class)).unwrap_or(match class.kind {
         JobKind::Worker => knobs::WORKER_SIZE,
+        JobKind::Review => knobs::REVIEW_SIZE,
     })
 }
 
@@ -77,15 +133,41 @@ pub fn is_eligible(state: &State, task: &Task) -> bool {
     not_before.is_none_or(|t| state.now >= t) && task.needs.is_empty() && task.deps.iter().all(done)
 }
 
-/// The computed launch queue: eligible rows by priority, then creation order.
-#[must_use]
-pub fn launch_queue(state: &State) -> Vec<&Task> {
-    let mut queue: Vec<&Task> = state
+/// Flow 4 §2 for a job without a task: `active`, no live attempt, and out
+/// of backoff.
+fn waiting_job<'a>(state: &State, job: &'a Job) -> Option<Candidate<'a>> {
+    let Owner::Own {
+        job: taskless,
+        wait,
+    } = &job.owner
+    else {
+        return None;
+    };
+    let idle = job.attempts.last().is_none_or(|a| !a.state.is_live());
+    let due = wait.not_before.is_none_or(|t| state.now >= t);
+    (job.state == JobState::Active && idle && due).then_some(Candidate::Job(job, taskless))
+}
+
+/// Every candidate, unordered: the eligible rows, then the jobs that wait
+/// for an attempt themselves.
+pub fn candidates(state: &State) -> impl Iterator<Item = Candidate<'_>> {
+    let rows = state
         .tasks
         .values()
         .filter(|task| is_eligible(state, task))
-        .collect();
-    queue.sort_by_key(|task| (task.priority, task.task_id));
+        .map(Candidate::Row);
+    let jobs = state
+        .jobs
+        .values()
+        .filter_map(|job| waiting_job(state, job));
+    rows.chain(jobs)
+}
+
+/// The computed launch queue: the candidates by priority, then by age.
+#[must_use]
+pub fn launch_queue(state: &State) -> Vec<Candidate<'_>> {
+    let mut queue: Vec<Candidate<'_>> = candidates(state).collect();
+    queue.sort_by_key(Candidate::sort_key);
     queue
 }
 
@@ -136,16 +218,16 @@ fn free_cores_after(
         .then(|| capacity.cores_milli - charged.cores_milli)
 }
 
-/// Flow 5 §2.1: the host for the row's next attempt. Among the hosts that
-/// qualify and fit, the one with the most free cores after placement; ties
-/// by `host_id`. The tier's choices are tried in the user's order.
-pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
-    let class = task.class();
+/// Flow 5 §2.1: the host for the candidate's next attempt. Among the hosts
+/// that qualify and fit, the one with the most free cores after placement;
+/// ties by `host_id`. The tier's choices are tried in the user's order.
+pub fn place(state: &State, candidate: &Candidate<'_>) -> Result<Placement, Binding> {
+    let class = candidate.class();
     let size = class_size(state, &class);
     let choices = state
         .config
         .tiers
-        .get(&task.kind.tier())
+        .get(&candidate.kind().tier())
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut binding = None;
@@ -164,7 +246,7 @@ pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
             .filter_map(|host| {
                 host.registration
                     .as_ref()
-                    .filter(|r| r.tags.is_superset(&task.required_tags))
+                    .filter(|r| r.tags.is_superset(&class.tags))
                     .map(|r| (host, r))
             })
             .filter(|(host, r)| has_free_slot(state, host, r, &choice.runtime))
@@ -195,15 +277,16 @@ pub fn place(state: &State, task: &Task) -> Result<Placement, Binding> {
     Err(binding.unwrap_or(Binding::Runtime))
 }
 
-/// Whether any registered host could hold the row at all: its tags cover the
-/// row's and the reservation fits an empty host. A row no host could ever fit
-/// raises an alert instead of waiting silently (J56).
+/// Whether any registered host could hold the candidate at all: its tags
+/// cover the candidate's and the reservation fits an empty host. One no host
+/// could ever fit raises an alert instead of waiting silently (J56).
 #[must_use]
-pub fn could_ever_fit(state: &State, task: &Task) -> bool {
-    let size = class_size(state, &task.class());
+pub fn could_ever_fit(state: &State, candidate: &Candidate<'_>) -> bool {
+    let class = candidate.class();
+    let size = class_size(state, &class);
     state.hosts.values().any(|host| {
         host.registration.as_ref().is_some_and(|r| {
-            r.tags.is_superset(&task.required_tags)
+            r.tags.is_superset(&class.tags)
                 && size.fits_within(r.resources.capacity().scaled(host.load_ceiling_pct()))
         })
     })

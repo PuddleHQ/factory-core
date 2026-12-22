@@ -10,17 +10,17 @@
 )]
 
 use fc_core::convert::{
-    FAKE_RUNTIME, assign, daemon_event, disposition, key_segment, kill, proto_time, registered,
-    render_prompt, timestamp, token_grant, whole_secs, wire_name,
+    Assigned, FAKE_RUNTIME, assign, daemon_event, disposition, key_segment, kill, proto_time,
+    registered, render_prompt, render_review_prompt, timestamp, token_grant, whole_secs, wire_name,
 };
 use fc_domain::brief::{Brief, Claim};
 use fc_domain::knobs;
 use fc_domain::model::{
     AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, CoreConfig, Disposition,
-    DispositionAction, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobKind,
-    KeptPath, KillReason, Priority, ProbeDownReason, Protocol, RejectReason, Resources,
-    RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, TaskSource, Tier,
-    Totals, UsageWindow,
+    DispositionAction, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, KeptPath,
+    KillReason, Priority, ProbeDownReason, Protocol, RejectReason, Resources, ReviewSubject,
+    RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, TaskKind, TaskSource,
+    Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptRejected, AttemptResultResumed,
@@ -106,7 +106,7 @@ fn state_with(probe_pool: Option<&str>) -> State {
             repo: RepoName("acme/widgets".into()),
             title: "add a health endpoint".into(),
             text: "Serve GET /health.".into(),
-            kind: JobKind::Worker,
+            kind: TaskKind::Worker,
             goal: None,
             priority: Priority::P2,
             footprint: Footprint::default(),
@@ -120,9 +120,11 @@ fn state_with(probe_pool: Option<&str>) -> State {
         &mut state,
         EventBody::JobCreated(JobCreated {
             job_id: JobId(5),
-            kind: JobKind::Worker,
+            work: Work::Task {
+                kind: TaskKind::Worker,
+                task_id: TaskId(1),
+            },
             tier: Tier::Standard,
-            task_id: TaskId(1),
             limits: knobs::WORKER_LIMITS,
             schema: knobs::WORKER_SCHEMA.into(),
         }),
@@ -1269,7 +1271,7 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
     let token = token_grant(AT, "ghs_x", None);
     let limits = knobs::WORKER_LIMITS;
     let sent = assign(
-        &task,
+        Assigned::Task(&task),
         AT,
         &attempt,
         "/srv/remote.git".into(),
@@ -1347,7 +1349,14 @@ fn the_fake_runtime_is_assigned_the_task_text_as_its_script() {
     let task = task(&state);
     let mut attempt = state.attempt(AT).unwrap().clone();
     attempt.runtime = RuntimeName(FAKE_RUNTIME.into());
-    let sent = assign(&task, AT, &attempt, "r".into(), "b".into(), None);
+    let sent = assign(
+        Assigned::Task(&task),
+        AT,
+        &attempt,
+        "r".into(),
+        "b".into(),
+        None,
+    );
     assert_eq!(
         (
             sent.rendered_prompt,
@@ -1362,4 +1371,155 @@ fn the_fake_runtime_is_assigned_the_task_text_as_its_script() {
             None
         )
     );
+}
+
+fn review() -> Taskless {
+    Taskless {
+        work: TasklessWork::Review {
+            subject: ReviewSubject {
+                repo: RepoName("acme/widgets".into()),
+                pr: 7,
+                head_sha: "cafe".into(),
+            },
+        },
+        priority: None,
+    }
+}
+
+const REVIEW_PROMPT: &str = "# Review pull request #7 of acme/widgets\n\nThe head cafe is checked \
+    out here. Review its diff against origin/main. Change no file and push nothing.\n\nReturn \
+    the structured result. `verdict` is `block` when a finding must be fixed before the merge, \
+    `notes` when you have findings and none blocks, and `pass` otherwise. Each finding names its \
+    `file`, `what` is wrong, `why` it matters and the `way_out`.\n";
+
+/// The `Assign` of attempt 2 of the review job J-9, as `state` holds it.
+fn review_assign() -> pb::Assign {
+    let mut state = state();
+    apply(
+        &mut state,
+        EventBody::JobCreated(JobCreated {
+            job_id: JobId(9),
+            work: Work::Taskless(review()),
+            tier: Tier::Complex,
+            limits: knobs::READER_LIMITS,
+            schema: knobs::REVIEW_SCHEMA.into(),
+        }),
+    );
+    let at = AttemptRef {
+        job_id: JobId(9),
+        attempt: 2,
+    };
+    let attempt = state.attempt(AT).expect("the worker's attempt").clone();
+    let work = Assigned::of(&state, &state.jobs[&JobId(9)]).expect("a job without a task");
+    assert_eq!(work.repo(), &RepoName("acme/widgets".into()));
+    assign(
+        work,
+        at,
+        &attempt,
+        "/srv/remote.git".into(),
+        "main".into(),
+        None,
+    )
+}
+
+#[test]
+fn the_result_schema_of_a_review_job_is_the_review_payload() {
+    let sent = review_assign();
+
+    let schema: serde_json::Value = serde_json::from_str(&sent.result_schema_json).unwrap();
+    assert_eq!(
+        (
+            &schema["properties"]["schema"],
+            &schema["properties"]["kind"],
+            &schema["properties"]["payload"]["required"],
+            &schema["properties"]["payload"]["properties"]["verdict"]["enum"],
+            &schema["properties"]["payload"]["properties"]["findings"]["items"]["required"],
+        ),
+        (
+            &json!({"enum": ["review/1"]}),
+            &json!({"enum": ["review"]}),
+            &json!(["verdict", "summary"]),
+            &json!(["pass", "notes", "block"]),
+            &json!(["file", "what", "why", "way_out", "blocking"]),
+        )
+    );
+}
+
+#[test]
+fn a_review_job_is_assigned_a_read_only_checkout_of_the_head_it_reviews() {
+    let sent = review_assign();
+
+    assert_eq!(
+        sent,
+        pb::Assign {
+            job_id: "J-9".into(),
+            attempt: 2,
+            kind: "review".into(),
+            runtime: "claude-cli".into(),
+            model: "sonnet".into(),
+            rendered_prompt: REVIEW_PROMPT.into(),
+            result_schema_json: sent.result_schema_json.clone(),
+            limits: Some(pb::Limits {
+                turn_ceiling: 150,
+                token_budget: 400_000,
+                token_ceiling: 600_000,
+                result_resume_max_tokens: 100_000,
+            }),
+            worktree: Some(pb::Worktree {
+                repo: "/srv/remote.git".into(),
+                base_branch: "main".into(),
+                branch: "review/J-9".into(),
+                start_from_sha: "cafe".into(),
+                task_id: "J-9".into(),
+            }),
+            tools: Some(pb::ToolProfile {
+                tools: ["Read", "Glob", "Grep", "Bash"].map(String::from).to_vec(),
+                allow: [
+                    "Read",
+                    "Glob",
+                    "Grep",
+                    "Bash(git diff *)",
+                    "Bash(git log *)",
+                    "Bash(git show *)",
+                    "Bash(git status*)",
+                ]
+                .map(String::from)
+                .to_vec(),
+                deny: [
+                    "WebFetch",
+                    "WebSearch",
+                    "Bash(git push*)",
+                    "Bash(gh *)",
+                    "Bash(curl *)",
+                ]
+                .map(String::from)
+                .to_vec(),
+            }),
+            token: None,
+        }
+    );
+    assert_eq!(
+        render_review_prompt(
+            &ReviewSubject {
+                repo: RepoName("acme/widgets".into()),
+                pr: 7,
+                head_sha: "cafe".into(),
+            },
+            "main"
+        ),
+        REVIEW_PROMPT
+    );
+}
+
+#[test]
+fn a_job_of_a_task_the_state_does_not_hold_has_nothing_to_assign() {
+    let mut state = state();
+    let job = state.jobs[&JobId(5)].clone();
+    state.tasks.clear();
+
+    assert!(Assigned::of(&state, &job).is_none());
+    assert!(matches!(
+        Assigned::of(&self::state(), &job),
+        Some(Assigned::Task(task)) if task.task_id == TaskId(1)
+    ));
 }

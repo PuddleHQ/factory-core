@@ -171,7 +171,7 @@ fn hostile_task() -> NewEvent {
             repo: "acme/widgets".into(),
             title: "a \u{0} title".into(),
             text: HOSTILE_TEXT.into(),
-            kind: JobKind::Worker,
+            kind: TaskKind::Worker,
             goal: None,
             priority: Priority::P2,
             footprint: Footprint::default(),

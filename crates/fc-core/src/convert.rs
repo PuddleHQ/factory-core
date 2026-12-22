@@ -6,8 +6,8 @@ use fc_domain::brief::Brief;
 use fc_domain::model::{
     BranchAttestation, BriefOp, BriefOpKind, Cause, Disposition, DispositionAction, Exit,
     FinishedAttempt, HostLoad, HostProperties, JobKind, KeptPath, KillReason, ProbeDownReason,
-    Protocol, RejectReason, Resources, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
-    Totals, UsageWindow,
+    Protocol, RejectReason, Resources, ReviewSubject, RunningAttempt, RuntimeInfo, SampleSource,
+    SpoolCursor, Taskless, TasklessWork, Totals, UsageWindow,
 };
 use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptRejected, AttemptResultResumed, AttemptStarted,
@@ -16,7 +16,7 @@ use fc_domain::payload::{
     RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, TokenRequested,
     UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
-use fc_domain::state::{Attempt, State, Task};
+use fc_domain::state::{Attempt, Job, Owner, State, Task};
 use fc_domain::{
     AttemptRef, Bp, EventBody, HostId, JobId, ParseIdError, PoolId, RepoName, RuntimeName, Size,
     Span, Timestamp, knobs,
@@ -306,7 +306,8 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             let brief_key = state
                 .jobs
                 .get(&at.job_id)
-                .map_or_else(String::new, |job| job.task_id.to_string());
+                .and_then(Job::task_id)
+                .map_or_else(String::new, |task_id| task_id.to_string());
             let ops = m
                 .ops
                 .into_iter()
@@ -481,14 +482,12 @@ pub fn wire_name<T: serde::Serialize>(value: T) -> String {
     }
 }
 
-/// The result schema a worker's runtime is held to (flow 5 §5.1, §5.2). It
-/// requires what `parse_worker_result` requires, so a result the runtime's
-/// own schema check passes is one the core can read; the descriptions are
-/// the worker's instructions for the fields.
-fn worker_result_schema() -> String {
-    let text = || json!({"type": "string"});
-    let list = |items: Value| json!({"type": "array", "items": items});
-    let object = |required: &[&str], properties: Value| json!({"type": "object", "required": required, "properties": properties});
+/// The result schema a job's runtime is held to (flow 5 §5): the envelope of
+/// §5.1 around the payload of the job's kind. It requires what the kind's
+/// parser in `fc_domain::result` requires, so a result the runtime's own
+/// schema check passes is one the core can read; the descriptions are the
+/// agent's instructions for the fields.
+fn result_schema(kind: JobKind) -> String {
     let claim = object(
         &["claim", "command"],
         json!({"claim": text(), "command": {"type": "string",
@@ -522,6 +521,49 @@ fn worker_result_schema() -> String {
                 "description": "What a successor would do next; `none` when the task is finished."},
         }),
     );
+    let payload = match kind {
+        JobKind::Worker => worker_payload_schema(),
+        JobKind::Review => review_payload_schema(),
+    };
+    object(
+        &["schema", "kind", "payload", "brief_final"],
+        json!({
+            "schema": {"enum": [kind.schema()]},
+            "kind": {"enum": [wire_name(kind)]},
+            "payload": payload,
+            "brief_final": brief_final,
+        }),
+    )
+    .to_string()
+}
+
+fn text() -> Value {
+    json!({"type": "string"})
+}
+
+fn schema_of<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn list(items: Value) -> Value {
+    schema_of([("type", "array".into()), ("items", items)])
+}
+
+fn object(required: &[&str], properties: Value) -> Value {
+    schema_of([
+        ("type", "object".into()),
+        ("required", required.into()),
+        ("properties", properties),
+    ])
+}
+
+/// §5.2.
+fn worker_payload_schema() -> Value {
     let follow_up = object(
         &["name", "text", "footprint", "required_tags"],
         json!({
@@ -532,7 +574,7 @@ fn worker_result_schema() -> String {
             "deps": list(json!({"type": "string", "description": "A task id, T-<n>."})),
         }),
     );
-    let payload = object(
+    object(
         &["outcome"],
         json!({
             "outcome": {"enum": ["finish", "checkpoint", "hold", "finish-needs-decision"],
@@ -558,17 +600,37 @@ fn worker_result_schema() -> String {
                 "of_task": {"type": "string", "description": "duplicate: the task id, T-<n>."}}},
             "needs_decision": {"type": "string", "description": "The id of the held decision."},
         }),
+    )
+}
+
+/// §5.6.
+fn review_payload_schema() -> Value {
+    let finding = object(
+        &["file", "what", "why", "way_out", "blocking"],
+        json!({
+            "file": text(),
+            "line": {"type": "integer", "minimum": 1},
+            "what": text(),
+            "why": text(),
+            "way_out": text(),
+            "blocking": {"type": "boolean",
+                "description": "Whether the head must change before it merges."},
+        }),
     );
     object(
-        &["schema", "kind", "payload", "brief_final"],
+        &["verdict", "summary"],
         json!({
-            "schema": {"enum": [knobs::WORKER_SCHEMA]},
-            "kind": {"enum": ["worker"]},
-            "payload": payload,
-            "brief_final": brief_final,
+            "verdict": {"enum": ["pass", "notes", "block"],
+                "description": "block: at least one finding is blocking. notes: findings, none \
+                    blocking. pass: nothing to change."},
+            "findings": list(finding),
+            "previous": list(object(
+                &["finding", "fixed", "why"],
+                json!({"finding": text(), "fixed": {"type": "boolean"}, "why": text()}),
+            )),
+            "summary": text(),
         }),
     )
-    .to_string()
 }
 
 /// The tools of a job kind (flow 5 §4.1, F5-J18): the built-in tools that
@@ -594,6 +656,28 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
                 ]),
             }
         }
+        // The read-only profile: no `Edit` or `Write` exists in the run, the
+        // shell is pre-approved for inspecting the checkout only, and no
+        // push is allowed. A job without a task has no brief to update.
+        JobKind::Review => pb::ToolProfile {
+            tools: list(&["Read", "Glob", "Grep", "Bash"]),
+            allow: list(&[
+                "Read",
+                "Glob",
+                "Grep",
+                "Bash(git diff *)",
+                "Bash(git log *)",
+                "Bash(git show *)",
+                "Bash(git status*)",
+            ]),
+            deny: list(&[
+                "WebFetch",
+                "WebSearch",
+                "Bash(git push*)",
+                "Bash(gh *)",
+                "Bash(curl *)",
+            ]),
+        },
     }
 }
 
@@ -620,46 +704,112 @@ pub fn render_prompt(task: &Task, brief: &Brief) -> String {
 /// The daemon's scripted runtime (`fc-fake-runtime`).
 pub const FAKE_RUNTIME: &str = "fake";
 
+/// The prompt of a review attempt. Flow 6 §3.1 adds the previous verdict of
+/// the PR once the core keeps verdicts.
+#[must_use]
+pub fn render_review_prompt(subject: &ReviewSubject, base_branch: &str) -> String {
+    format!(
+        "# Review pull request #{} of {}\n\nThe head {} is checked out here. Review its diff \
+         against origin/{base_branch}. Change no file and push nothing.\n\nReturn the \
+         structured result. `verdict` is `block` when a finding must be fixed before the merge, \
+         `notes` when you have findings and none blocks, and `pass` otherwise. Each finding \
+         names its `file`, `what` is wrong, `why` it matters and the `way_out`.\n",
+        subject.pr, subject.repo, subject.head_sha,
+    )
+}
+
+/// What an attempt works on, which its `Assign` is built from: the row of a
+/// task's job, or a job without a task.
+#[derive(Debug, Clone, Copy)]
+pub enum Assigned<'a> {
+    Task(&'a Task),
+    Taskless(&'a Taskless),
+}
+
+impl<'a> Assigned<'a> {
+    /// `None` for the job of a task the state does not hold.
+    #[must_use]
+    pub fn of(state: &'a State, job: &'a Job) -> Option<Self> {
+        match &job.owner {
+            Owner::Task { task_id, .. } => state.tasks.get(task_id).map(Self::Task),
+            Owner::Own { job, .. } => Some(Self::Taskless(job)),
+        }
+    }
+
+    /// The repo the attempt's worktree is a checkout of.
+    #[must_use]
+    pub fn repo(&self) -> &'a RepoName {
+        match self {
+            Self::Task(task) => &task.repo,
+            Self::Taskless(job) => job.work.repo(),
+        }
+    }
+}
+
 /// `remote` is where the daemon clones and pushes: the repo name, or the
 /// path or URL the config maps it to. `base_branch` is the repo's
 /// integration branch, whose head the daemon resolves on the remote (J127).
 #[must_use]
 pub fn assign(
-    task: &Task,
+    work: Assigned<'_>,
     at: AttemptRef,
     attempt: &Attempt,
     remote: String,
     base_branch: String,
     token: Option<pb::TokenGrant>,
 ) -> pb::Assign {
-    let limits = knobs::WORKER_LIMITS;
+    let fake = attempt.runtime.0 == FAKE_RUNTIME;
+    let (kind, rendered_prompt, worktree) = match work {
+        Assigned::Task(task) => (
+            JobKind::from(task.kind),
+            // The test runtime's prompt is its script: the task text as given.
+            if fake {
+                task.text.clone()
+            } else {
+                render_prompt(task, &task.brief)
+            },
+            pb::Worktree {
+                repo: remote,
+                base_branch,
+                branch: task.branch(),
+                start_from_sha: task.brief.state.head_sha.clone().unwrap_or_default(),
+                task_id: task.task_id.to_string(),
+            },
+        ),
+        // The read-only worktree (flow 11 §2): the reviewed head, on a
+        // branch of the job's own that no remote has. The daemon keys a
+        // worktree's directory by `task_id`, which is the job id here.
+        Assigned::Taskless(job) => match &job.work {
+            TasklessWork::Review { subject } => (
+                JobKind::Review,
+                render_review_prompt(subject, &base_branch),
+                pb::Worktree {
+                    repo: remote,
+                    base_branch,
+                    branch: format!("review/{}", at.job_id),
+                    start_from_sha: subject.head_sha.clone(),
+                    task_id: at.job_id.to_string(),
+                },
+            ),
+        },
+    };
+    let limits = kind.limits();
     pb::Assign {
         job_id: at.job_id.to_string(),
         attempt: at.attempt,
-        kind: wire_name(task.kind),
+        kind: wire_name(kind),
         runtime: attempt.runtime.0.clone(),
         model: attempt.model.clone(),
-        // The test runtime's prompt is its script: the task text as given.
-        rendered_prompt: if attempt.runtime.0 == FAKE_RUNTIME {
-            task.text.clone()
-        } else {
-            render_prompt(task, &task.brief)
-        },
-        result_schema_json: worker_result_schema(),
+        rendered_prompt,
+        result_schema_json: result_schema(kind),
         limits: Some(pb::Limits {
             turn_ceiling: limits.turn_ceiling,
             token_budget: limits.token_budget,
             token_ceiling: limits.token_ceiling,
             result_resume_max_tokens: limits.result_resume_max_tokens,
         }),
-        worktree: Some(pb::Worktree {
-            repo: remote,
-            base_branch,
-            branch: task.branch(),
-            start_from_sha: task.brief.state.head_sha.clone().unwrap_or_default(),
-            task_id: task.task_id.to_string(),
-        }),
-        tools: Some(tool_profile(task.kind)),
+        worktree: Some(worktree),
+        tools: Some(tool_profile(kind)),
         token,
     }
 }

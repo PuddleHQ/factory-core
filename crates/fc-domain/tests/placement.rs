@@ -8,7 +8,7 @@
 mod common;
 use common::*;
 use fc_domain::model::*;
-use fc_domain::placement::{Binding, place};
+use fc_domain::placement::{Binding, Candidate, place};
 use fc_domain::*;
 
 fn host_of(sim: &Sim, n: u64) -> HostId {
@@ -47,7 +47,7 @@ fn max_jobs_admits_live_attempts_up_to_the_cap() {
     assert_eq!(host_of(&sim, 2), HostId::from("h1"));
     assert_eq!(sim.task_state(3), queued(None));
     assert_eq!(
-        place(&sim.state, &sim.state.tasks[&TaskId(3)]),
+        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(3)])),
         Err(Binding::Runtime)
     );
 }

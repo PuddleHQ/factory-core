@@ -9,6 +9,7 @@ use crate::writer::Writer;
 use fc_domain::payload::{
     LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied, TokenMinted, TokenRevoked,
 };
+use fc_domain::result::parse_worker_result;
 use fc_domain::state::State;
 use fc_domain::{Actor, EventBody, Intent, PrRef, TaskId};
 use fc_github::{GitHub, GitHubError, NewPr};
@@ -228,8 +229,8 @@ fn pr_text(state: &State, task_id: TaskId) -> (String, String) {
         return (task_id.to_string(), String::new());
     };
     let pr = state.current_attempt(task).and_then(|(_, attempt)| {
-        let result = attempt.result.as_ref()?.parsed.as_ref().ok()?;
-        result.pr.clone()
+        let received = attempt.result.as_ref()?;
+        parse_worker_result(&received.payload).ok()?.pr
     });
     let mut body = pr.map(|p| p.body_md).unwrap_or_default();
     let verified = serde_json::to_value(&task.brief)

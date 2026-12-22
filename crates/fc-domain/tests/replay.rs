@@ -251,6 +251,19 @@ fn detours() -> Vec<Sim> {
         input: "LimitError".into(),
         reason: "no attempt".into(),
     }));
+    // A job without a task, which waits because no runtime serves its tier.
+    undelivered.input(EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: HEAD.into(),
+                },
+            },
+            priority: Some(Priority::P0),
+        },
+    }));
 
     vec![rejected, limited, stuck, overtaken, undelivered]
 }

@@ -14,8 +14,8 @@ use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint, HostProperties,
-    JobKind, LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason, Resources,
-    RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskSource, Tier, Totals,
+    LandingState, PrState, PrecheckRule, Priority, Protocol, RejectReason, Resources,
+    RevokeOutcome, RuntimeChoice, RuntimeInfo, TaskKind, TaskSource, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
@@ -584,7 +584,7 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
                     repo: repo(),
                     title: "add a health endpoint".into(),
                     text: String::new(),
-                    kind: JobKind::Worker,
+                    kind: TaskKind::Worker,
                     goal: None,
                     priority: Priority::P2,
                     footprint: Footprint::default(),
