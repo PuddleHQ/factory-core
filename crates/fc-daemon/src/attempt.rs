@@ -5,8 +5,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fc_proto::hostlink::v1::{
@@ -14,10 +16,11 @@ use fc_proto::hostlink::v1::{
     Result as RunResultMsg, ResultResume, RuntimeEvent, Started, Totals, daemon_msg::Body,
     reject::Reason, runtime_event::Kind,
 };
+use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::ChildStdin;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
 use crate::config::Config;
@@ -428,8 +431,9 @@ struct Run<'a> {
 
 impl Run<'_> {
     /// Spawns one process (the run, or its resume), feeds it `prompt`, and
-    /// normalises its stream until it exits. `started` is the record to move
-    /// to `Started` (first run only).
+    /// normalises its stream until it exits. Its exit ends the stream, with
+    /// what the pipe holds then (F5-J35). `started` is the record to move to
+    /// `Started` (first run only).
     async fn once(
         &self,
         resume: Option<&str>,
@@ -463,7 +467,11 @@ impl Run<'_> {
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("the runtime's stdout is not piped"))?;
-        let mut lines = BufReader::new(stdout).lines();
+        let mut lines = BufReader::new(Stdout {
+            pipe: stdout,
+            tail: None,
+        })
+        .lines();
         let mut stdout_open = true;
         let mut ordered: Option<Cause> = None;
         let mut sigkill_at: Option<tokio::time::Instant> = None;
@@ -472,9 +480,7 @@ impl Run<'_> {
             tokio::select! {
                 line = lines.next_line(), if stdout_open => match line {
                     Ok(Some(l)) => {
-                        for out in parser.feed(&l, SystemTime::now()) {
-                            self.emit(out);
-                        }
+                        self.feed(&mut parser, &l);
                         // With stdin open, `claude -p` never exits after its
                         // result (fixtures fx3, fx3b).
                         if parser.result.is_some() {
@@ -485,8 +491,7 @@ impl Run<'_> {
                     // still reaches it.
                     _ => stdout_open = false,
                 },
-                // Not before the stream is over: every line is read first.
-                status = child.wait(), if !stdout_open => break status?,
+                status = child.wait() => break status?,
                 c = ctl.recv(), if ctl_open => match c {
                     Some(Control::Kill { cause, grace }) if ordered.is_none() => {
                         ordered = Some(cause);
@@ -519,6 +524,10 @@ impl Run<'_> {
         };
         // Nothing of the attempt outlives its runtime process.
         signal_group(group, Signal::SIGKILL);
+        lines.get_mut().get_mut().end();
+        while let Ok(Some(l)) = lines.next_line().await {
+            self.feed(&mut parser, &l);
+        }
         let exit = Exit {
             code: status.code(),
             signal: std::os::unix::process::ExitStatusExt::signal(&status),
@@ -586,6 +595,12 @@ impl Run<'_> {
         }));
     }
 
+    fn feed(&self, parser: &mut StreamParser, line: &str) {
+        for out in parser.feed(line, SystemTime::now()) {
+            self.emit(out);
+        }
+    }
+
     fn emit(&self, out: Out) {
         let body = match out {
             Out::Event { job_seq, kind } => Body::RuntimeEvent(RuntimeEvent {
@@ -601,6 +616,49 @@ impl Run<'_> {
             }
         };
         self.ctx.send(body);
+    }
+}
+
+/// The runtime's stdout, which ends with the runtime's exit (F5-J35).
+///
+/// A process that left the runtime's group can hold the pipe open for as
+/// long as it lives, and no kill of the group reaches it. So the end of the
+/// file is not waited for once the runtime has exited.
+struct Stdout {
+    pipe: ChildStdout,
+    /// After the runtime's exit: what the pipe held then.
+    tail: Option<Cursor<Vec<u8>>>,
+}
+
+impl Stdout {
+    /// The runtime has exited. Takes what the pipe holds now, which is all
+    /// the runtime wrote and nobody read yet; nothing after it is read.
+    fn end(&mut self) {
+        let capacity = fcntl(&self.pipe, FcntlArg::F_GETPIPE_SZ)
+            .ok()
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .unwrap_or_default();
+        let mut tail = vec![0; capacity];
+        // One read takes all of it: a pipe holds no more than its capacity.
+        // The read never waits: tokio made the pipe non-blocking, and an
+        // empty pipe that someone still holds is an error here.
+        let held = nix::unistd::read(&self.pipe, &mut tail).unwrap_or_default();
+        tail.truncate(held);
+        self.tail = Some(Cursor::new(tail));
+    }
+}
+
+impl AsyncRead for Stdout {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        match &mut this.tail {
+            None => Pin::new(&mut this.pipe).poll_read(cx, buf),
+            Some(tail) => Pin::new(tail).poll_read(cx, buf),
+        }
     }
 }
 

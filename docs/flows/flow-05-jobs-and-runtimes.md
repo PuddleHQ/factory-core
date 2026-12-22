@@ -671,7 +671,8 @@ the design does not rely on it (**judgment**, F5-J13).
   (default 30 s, **judgment**, F5-J14), then SIGKILL, and reports a `Death` with
   the cause the core named in `reason` (`core-restart`, `cancelled`,
   `budget-exceeded`, `unknown` for a hung run, §7.5). `claude -p` exits 143 on SIGTERM (verified, round 10
-  research).
+  research). The exit of the runtime's process ends the run, whoever still
+  holds its stdout (§7.6), so a `Kill` always ends it.
 - `Interrupt` [v1]: OpenCode only — abort the current generation and keep the
   session, used to deliver a directive (§8.2). `claude -p` has no equivalent;
   the adapter reports it unsupported.
@@ -1411,6 +1412,26 @@ judgment):
   comes later is a stray and is killed (refusal 2). A silent host is left to
   host loss (§3.6) (**judgment**, J111).
 
+### 7.6 The end of a run's stream
+
+A run ends when the runtime's own process exits, by itself or by a signal.
+At that exit the daemon kills the process group, takes what the stdout pipe
+holds at that moment, and reads nothing after it. Then it reports the
+`Result` or the `Death` (**judgment**, F5-J35; issue 25).
+
+- All that the runtime wrote before its exit is in the pipe by then. So none
+  of its output is lost, and a `result` in it counts.
+- A process that left the group (a child that called `setsid`) can hold stdout
+  open after the exit, and no kill of the group reaches it. The daemon does not
+  wait for it, and does not read what it writes after the exit. Without this
+  rule such a process kept the attempt `running`, with its reservation, for as
+  long as it lived: the core orders one kill per attempt (§7.5), and that kill
+  found an empty group.
+- A process of the group that writes after the runtime's exit is not read
+  either. It is killed with the group.
+- stderr goes to a file that the daemon never reads, so no process holds a run
+  open through it.
+
 ## 8. Budgets
 
 ### 8.1 Counting
@@ -1681,6 +1702,12 @@ Reversible defaults, for the register in
 - **F5-J29** — the UI layout.
 - **F5-J30** (2026-12-22): git's automatic maintenance is off in each worktree and on in
   the mirror, where the fetch runs it.
+- **F5-J35** (2026-12-22): the exit of the runtime's own process ends the run's
+  stream. The daemon takes what the stdout pipe holds at the exit and reads
+  nothing after it (§7.6). The other choice was to read on for a fixed time
+  after the exit. That time holds the reservation on every such run, and on a
+  slow host it can end before a `result` that is already in the pipe is read.
+  What the pipe holds at the exit needs no clock.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
