@@ -1,6 +1,6 @@
-# Flow 4 — Scheduling and fill (draft, minimal)
+# Flow 4 — Scheduling and fill (minimal)
 
-*Draft, 2026-12-22, minimal scope for the cut-down MWE
+*Drafted 2026-12-22, minimal scope for the cut-down MWE
 ([04-strategy.md, Steps](../04-strategy.md#steps)). It replaces the skeleton's
 minimal flow 4 (J87). Sources: `STATUS.md` 2026-12-22 (the user's answers, F4-Q1
 to F4-Q7 all A, with a note on Q5), the
@@ -8,7 +8,8 @@ to F4-Q7 all A, with a note on Q5), the
 the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
-and the experiment's `fill-to-cap.py` at `dd33402d6`. Not reviewed.*
+and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
+the filler band included.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
 `confirmed`, `judgment`. New judgments are numbered F4-J*n* and listed in
@@ -148,7 +149,7 @@ goal work: "Priority decides". Two rules follow:
 - A generated row is never in band 1 for being small (confirmed). A failing signal and a `high` or
   `critical` security finding still outrank, whoever found them. Fixes that are not
   generated keep their rules.
-- There is no filler band (**judgment**, F4-J20). It sorted every generated row last, so a P1 finding would have
+- There is no filler band (confirmed 2026-12-22, with the signoff; F4-J20). It sorted every generated row last, so a P1 finding would have
   waited behind P3 goal work, and the origin would have decided instead of the priority.
   This replaces J19 and J33. A generator emits P3 unless its config says otherwise, so by
   default its rows still come after P1 and P2 work.
@@ -489,7 +490,8 @@ are new commands. The skeleton has the events but no command for them.
   the task; edges follow `finished_by`, duplicates and the successor under a new ruling,
   also when the old task is `done`; any other
   dropped dep raises `dep-dropped`, and `core task remove-dep` clears it.
-- **F4-J20**: generated rows sort by priority in band 2, with no filler band, and are
+- **F4-J20** (the end of the filler band confirmed 2026-12-22): generated rows sort by
+  priority in band 2, with no filler band, and are
   never small work. A follow-up of a generated row counts as generated. A generated row
   with no goal sorts with the goals that have not started.
 - **F4-J21**: the driver sets no STOP. The user's answer allows the other reading.
