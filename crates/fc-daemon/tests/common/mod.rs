@@ -293,6 +293,14 @@ impl Host {
 
     /// As `with_config`, with `top` among the config's top-level keys.
     pub fn with_top_config(core: &Core, top: &str, extra: &str) -> Self {
+        // Without a command the probe runs the `claude` on `PATH`. No test
+        // but one that names a runtime or a probe may start that, also when
+        // the daemon under test is broken.
+        let probe = if extra.contains("[probe]") || extra.contains("[runtimes.claude-cli]") {
+            ""
+        } else {
+            "[probe]\ncommand = \"/bin/false\"\n"
+        };
         let mut dir = tempfile::tempdir().unwrap();
         #[expect(
             clippy::print_stderr,
@@ -351,7 +359,8 @@ cores = 4
 ram_mb = 8192
 disk_gb_free = 50
 disk_gb_total = 100
-{extra}"#,
+{extra}
+{probe}"#,
                 port = core.port,
                 ca = p("ca.pem"),
                 token = p("host.token"),
@@ -387,9 +396,6 @@ disk_gb_total = 100
         let log = std::fs::File::create(self.dir.path().join(format!("daemon-{n}.log"))).unwrap();
         Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
             .args(["run", "--config", &self.config.to_string_lossy()])
-            // tmux keeps its sockets under this directory, so the usage
-            // probe of each host has a tmux server of its own.
-            .env("TMUX_TMPDIR", self.dir.path())
             .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(log)
@@ -456,8 +462,9 @@ impl Drop for ProbeTmux<'_> {
     fn drop(&mut self) {
         // The server may be gone already; there is nothing left to clean up then.
         Command::new("tmux")
-            .env("TMUX_TMPDIR", self.0.dir.path())
-            .args(["-L", "fc-probe-h-test", "kill-server"])
+            .arg("-S")
+            .arg(self.0.dir.path().join("state/tmux.sock"))
+            .arg("kill-server")
             .output()
             .ok();
     }
@@ -466,6 +473,17 @@ impl Drop for ProbeTmux<'_> {
 pub fn alive(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .is_ok_and(|s| s.split_whitespace().nth(2).is_none_or(|st| st != "Z"))
+}
+
+/// Polls `done` every 100 ms for up to 10 s.
+pub async fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    done()
 }
 
 /// Waits until process `pid` has gone; within 30 s.
@@ -573,4 +591,88 @@ pub fn web_remote(reply: Option<&'static str>) -> (String, Arc<std::sync::Mutex<
         }
     });
     (url, requests)
+}
+
+/// The folder in which the real `claude` keeps the transcripts and the
+/// auto-memory of the project at `path`: the path with a dash for every
+/// character that is no letter and no digit.
+fn claude_project(path: &Path) -> PathBuf {
+    let name: String = path
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".claude/projects")
+        .join(name)
+}
+
+/// The text of the auto-memory that `plant_auto_memory` writes.
+pub const PLANTED: &str = "QUOKKA-3307";
+
+/// The auto-memory of a project of a test, removed on drop.
+pub struct PlantedMemory(PathBuf);
+
+/// Gives the project at `path` an auto-memory, as an earlier session of the
+/// user would have left it. `claude` keeps one per repository, and per
+/// folder outside of one.
+pub fn plant_auto_memory(path: &Path) -> PlantedMemory {
+    let dir = claude_project(path).join("memory");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("MEMORY.md"), format!("- {PLANTED}\n")).unwrap();
+    PlantedMemory(dir)
+}
+
+impl Drop for PlantedMemory {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// What the one transcript of the real `claude` in `cwd` says of the
+/// context, by name and never by content: each instruction or memory file,
+/// each entry about the session, each MCP server with instructions, and the
+/// planted memory if its text is there. The format is `claude`'s own and
+/// undocumented (seen in 2.1.355).
+pub fn context_sources(cwd: &Path) -> Vec<String> {
+    let transcripts: Vec<PathBuf> = std::fs::read_dir(claude_project(cwd))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+        .collect();
+    let [transcript] = &transcripts[..] else {
+        panic!("one transcript was due: {transcripts:?}")
+    };
+    let text = std::fs::read_to_string(transcript).unwrap();
+    let mut sources = Vec::new();
+    for line in text.lines() {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        let part = |path: &str| entry.pointer(&format!("/attachment/{path}"));
+        match part("type").and_then(Value::as_str) {
+            Some("instructions") => sources.extend(
+                part("files")
+                    .and_then(Value::as_array)
+                    .unwrap()
+                    .iter()
+                    .map(|f| format!("file {:?}", f.get("type"))),
+            ),
+            Some("session_context") => sources.extend(
+                part("context")
+                    .and_then(Value::as_object)
+                    .unwrap()
+                    .keys()
+                    .map(|k| format!("session {k}")),
+            ),
+            Some("mcp_instructions_delta") => {
+                sources.push(format!("mcp {:?}", part("addedNames")));
+            }
+            _ => {}
+        }
+    }
+    if text.contains(PLANTED) {
+        sources.push("the planted memory".to_owned());
+    }
+    sources.sort();
+    sources.dedup();
+    sources
 }

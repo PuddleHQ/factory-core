@@ -3,6 +3,7 @@
 //! order, dispositions, heartbeats.
 
 use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,6 +15,7 @@ use fc_proto::hostlink::v1::{
     RegisterReply, RegisterRequest, Reject, RunningAttempt, Started, core_msg, daemon_msg::Body,
     disposition::Action, host_link_client::HostLinkClient, reject::Reason,
 };
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
@@ -44,8 +46,12 @@ pub struct Daemon {
     token: String,
     last_cmd_seq: AtomicU64,
     probe_started: AtomicBool,
+    tmux: Arc<probe::Tmux>,
 }
 
+/// Runs the daemon until SIGTERM or SIGINT, and ends its usage probe then
+/// (F5-J77). The runtimes run on: the next start reports them, and the core
+/// has them killed (§3.5).
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
     for dir in [&cfg.state_dir, &cfg.work_root, &cfg.mirror_root] {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -73,6 +79,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let daemon = Arc::new(Daemon {
         token: cfg.host_token()?,
         last_cmd_seq: AtomicU64::new(ledger.last_cmd_seq()?),
+        tmux: Arc::new(probe::Tmux::new(cfg.tmux_socket())),
         ctx: Arc::new(Ctx {
             exe: std::env::current_exe()?,
             cfg,
@@ -121,15 +128,18 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         }
     });
 
-    let mut backoff = Duration::from_secs(1);
-    loop {
-        match daemon.clone().session(&mut backoff).await {
-            Ok(()) => crate::log("link closed"),
-            Err(e) => crate::log(&format!("link: {e:#}")),
-        }
-        tokio::time::sleep(backoff).await;
-        backoff = next_backoff(backoff);
-    }
+    // Until here a signal ends the process by itself: the start can hang, and
+    // no probe runs before the link.
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    let signal = tokio::select! {
+        never = daemon.clone().stay_linked() => match never {},
+        _ = term.recv() => "SIGTERM",
+        _ = int.recv() => "SIGINT",
+    };
+    crate::log(&format!("{signal}: stopping"));
+    daemon.tmux.end().await;
+    Ok(())
 }
 
 /// The wait before the next reconnect: twice the last, at most
@@ -139,6 +149,19 @@ fn next_backoff(last: Duration) -> Duration {
 }
 
 impl Daemon {
+    /// One session after another, for ever.
+    async fn stay_linked(self: Arc<Self>) -> Infallible {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            match self.clone().session(&mut backoff).await {
+                Ok(()) => crate::log("link closed"),
+                Err(e) => crate::log(&format!("link: {e:#}")),
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = next_backoff(backoff);
+        }
+    }
+
     async fn connect(&self) -> anyhow::Result<Channel> {
         let cfg = &self.ctx.cfg;
         let ca = std::fs::read(&cfg.ca_cert)
@@ -300,7 +323,11 @@ impl Daemon {
             self.kill(&key, Cause::CoreRestart, DEFAULT_GRACE)?;
         }
         if !reply.usage_probe_pool.is_empty() && !self.probe_started.swap(true, Ordering::SeqCst) {
-            tokio::spawn(probe::run(self.ctx.clone(), reply.usage_probe_pool.clone()));
+            tokio::spawn(probe::run(
+                self.ctx.clone(),
+                reply.usage_probe_pool.clone(),
+                self.tmux.clone(),
+            ));
         }
         Ok(())
     }

@@ -70,6 +70,37 @@ async fn a_real_claude_run_returns_structured_output() {
     );
 }
 
+/// A run that judges a head, which starts in no repository, so its project
+/// is its own folder. The email address of the login is among the sources:
+/// `claude` has no switch for it (flow 5 §4.1, F5-J76).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the real claude CLI and spends usage"]
+async fn a_real_claude_run_has_no_auto_memory_and_no_source_the_factory_does_not_know() {
+    let mut core = Core::start().await;
+    let host = Host::with_config(&core, "[runtimes.claude-cli]\nslots = 1\n");
+    let seed = host.dir.path().join("seed");
+    git(&seed, &["rm", "-q", "README"]);
+    git(&seed, &["commit", "-q", "-m", "a change to judge"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let cwd = host.dir.path().join("work/J-at-1/a1");
+    let _memory = plant_auto_memory(&cwd);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let prompt = "Call no tool but the one for the structured result: `shown` is ok and \
+        `tool_calls` is 0.";
+
+    let msgs = judged_run(&mut link, &host, &head, 1, prompt.to_owned(), String::new()).await;
+
+    assert!(
+        matches!(msgs.last().unwrap().body, Some(Body::Result(_))),
+        "{:?}",
+        shapes(&msgs)
+    );
+    assert_eq!(context_sources(&cwd), ["session userEmail"]);
+}
+
 /// The names of the files in `dir`: each command of the head that ran left one.
 fn ran(dir: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)

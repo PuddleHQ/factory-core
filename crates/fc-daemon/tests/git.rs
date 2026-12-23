@@ -859,21 +859,31 @@ fn processes_that_name(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The clock jumps past the limit once the remote has the request, so the
+/// load of the machine does not matter.
 #[tokio::test]
 async fn a_judged_placement_ends_at_its_limit_and_leaves_no_process_and_no_directory() {
     let mut rig = Rig::new();
     let (url, requests) = web_remote(None);
-    rig.cfg.judged_placement_s = 1;
+    rig.cfg.judged_placement_s = 540;
     let wt = Worktree {
         repo: url.clone(),
         ..judged(&rig, "J-1", &rig.base_sha)
     };
+    let pass_the_limit = async {
+        while requests.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(540)).await;
+        tokio::time::resume();
+    };
 
-    let error = refused(&rig, "J-1", &wt).await;
+    let (error, ()) = tokio::join!(refused(&rig, "J-1", &wt), pass_the_limit);
 
     assert_eq!(processes_that_name(&url), Vec::<String>::new());
     assert!(
-        error.ends_with("stopped, the placement has a limit of 1 s"),
+        error.ends_with("stopped, the placement has a limit of 540 s"),
         "{error}"
     );
     assert_eq!(requests.lock().unwrap().len(), 1);

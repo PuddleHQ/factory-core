@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use fc_proto::hostlink::v1::{UsageProbe, UsageSample, daemon_msg::Body, usage_probe::State};
 use serde_json::Value;
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use crate::attempt::Ctx;
 use crate::config::ProbeConfig;
@@ -19,11 +20,75 @@ use crate::stream::epoch_ts;
 /// the config does not say it.
 const REFRESH_WAIT_MAX: Duration = Duration::from_secs(120);
 
+/// How long a daemon that stops waits for tmux to end the probe.
+const END_WAIT: Duration = Duration::from_secs(5);
+
+/// The daemon's own tmux server, not the user's.
+pub struct Tmux {
+    socket: PathBuf,
+    /// Held during a call, and for good from `end` on.
+    turn: tokio::sync::Semaphore,
+}
+
+impl Tmux {
+    #[must_use]
+    pub fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            turn: tokio::sync::Semaphore::new(1),
+        }
+    }
+
+    /// What tmux answers to `args`, if it succeeds.
+    async fn call(&self, args: &[&str]) -> Option<String> {
+        let _turn = self.turn.acquire().await.ok()?;
+        self.run(args).await
+    }
+
+    async fn run(&self, args: &[&str]) -> Option<String> {
+        let out = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.socket)
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .output()
+            .await
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Ends the server with the probe's session, also one that a crashed
+    /// daemon left (F5-J77). It waits for the call before it, and a later call
+    /// never returns: the daemon is about to exit, and the probe must neither
+    /// start a new session nor report the ended one as lost.
+    pub async fn end(&self) {
+        let ending = async {
+            if let Ok(turn) = self.turn.acquire().await {
+                turn.forget();
+            }
+            self.run(&["kill-server"]).await;
+        };
+        if tokio::time::timeout(END_WAIT, ending).await.is_err() {
+            crate::log(&format!(
+                "the usage probe's session may run on: tmux did not answer in {END_WAIT:?}"
+            ));
+        }
+    }
+}
+
+/// How long `claude` may take to show its prompt, the trust dialog included.
+/// It painted within a second of its start on 2.1.355.
+const START_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a key may take to show on the pane before it is sent again.
+const KEY_WAIT: Duration = Duration::from_secs(3);
+
 struct Probe {
     cfg: ProbeConfig,
     dir: PathBuf,
-    /// The tmux server socket name: the daemon's own server, not the user's.
-    socket: String,
+    tmux: Arc<Tmux>,
     command: Vec<String>,
 }
 
@@ -77,7 +142,7 @@ pub fn refreshed(before: Option<&Reading>, after: &Reading, prompt_at: SystemTim
     after.written > prompt_at && before.is_none_or(|b| after.api_ms != b.api_ms)
 }
 
-pub async fn run(ctx: Arc<Ctx>, pool: String) {
+pub async fn run(ctx: Arc<Ctx>, pool: String, tmux: Arc<Tmux>) {
     let cfg = ctx.cfg.probe.clone();
     let dir = ctx.cfg.state_dir.join("probe");
     let program = cfg.command.clone().or_else(|| {
@@ -93,13 +158,16 @@ pub async fn run(ctx: Arc<Ctx>, pool: String) {
         return;
     };
     let p = Probe {
-        socket: format!("fc-probe-{}", ctx.cfg.host_id),
+        tmux,
         command: vec![
             program.display().to_string(),
             "--settings".into(),
             dir.join("settings.json").display().to_string(),
             "--setting-sources".into(),
             "project,local".into(),
+            // `--tools` names built-in tools only: without this flag the
+            // probe has the tools of the account's MCP servers.
+            "--strict-mcp-config".into(),
             "--model".into(),
             "haiku".into(),
             "--tools".into(),
@@ -169,6 +237,17 @@ fn trust_question(pane: &str) -> Option<String> {
     Some(format!("{title} {}", lines.next().unwrap_or_default()))
 }
 
+/// The key that brings the trust dialog on `pane` nearer to "Yes". The
+/// selected answer has a mark before it. None while no answer is painted.
+fn trust_key(pane: &str) -> Option<&'static str> {
+    let yes = pane.lines().find(|l| l.contains("Yes, I trust"))?;
+    Some(if yes.trim_start().starts_with("Yes") {
+        "Down"
+    } else {
+        "Enter"
+    })
+}
+
 fn report(ctx: &Ctx, pool: &str, state: State, detail: &str) {
     crate::log(&format!("usage probe {pool}: {state:?}: {detail}"));
     ctx.send(Body::UsageProbe(UsageProbe {
@@ -198,33 +277,25 @@ impl Probe {
         let settings = serde_json::json!({
             "statusLine": {"type": "command", "command": script, "refreshInterval": 60},
             "claudeMdExcludes": crate::runtime::ancestor_memory_excludes(&self.dir),
+            "env": crate::runtime::settings_env(),
         });
         std::fs::write(self.dir.join("settings.json"), settings.to_string())
     }
 
-    async fn tmux(&self, args: &[&str]) -> Option<String> {
-        let out = Command::new("tmux")
-            .args(["-L", &self.socket, "-f", "/dev/null"])
-            .args(args)
-            .output()
-            .await
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    }
-
     async fn alive(&self) -> bool {
-        self.tmux(&["has-session", "-t", &self.cfg.tmux_session])
+        self.tmux
+            .call(&["has-session", "-t", &self.cfg.tmux_session])
             .await
             .is_some()
     }
 
     async fn keys(&self, text: &str) {
-        self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "-l", text])
+        self.tmux
+            .call(&["send-keys", "-t", &self.cfg.tmux_session, "-l", text])
             .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "Enter"])
+        self.tmux
+            .call(&["send-keys", "-t", &self.cfg.tmux_session, "Enter"])
             .await;
     }
 
@@ -233,7 +304,8 @@ impl Probe {
     /// whole repository when the directory is inside one; the probe does
     /// not grant that, and the session ends with the reason as the error.
     async fn restart(&self) -> Result<(), String> {
-        self.tmux(&["kill-session", "-t", &self.cfg.tmux_session])
+        self.tmux
+            .call(&["kill-session", "-t", &self.cfg.tmux_session])
             .await;
         let dir = self.dir.display().to_string();
         let mut args = vec![
@@ -249,37 +321,56 @@ impl Probe {
             &dir,
         ];
         args.extend(self.command.iter().map(String::as_str));
-        self.tmux(&args).await;
-        // The dialog is the first screen claude paints, with "No, exit"
-        // selected.
-        for _ in 0..30 {
+        self.tmux.call(&args).await;
+        tokio::time::timeout(START_WAIT, self.pass_first_screen())
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "claude did not get past its first screen in {START_WAIT:?}"
+                ))
+            })
+    }
+
+    /// Waits for the prompt of `claude`, and answers the trust dialog before
+    /// it. The dialog starts at "No, exit", and `claude` can miss a key that
+    /// comes before it reads any. So Enter waits until the pane shows "Yes"
+    /// as selected, and a key without an effect is sent again.
+    async fn pass_first_screen(&self) -> Result<(), String> {
+        let mut sent: Option<(&str, Instant)> = None;
+        loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let pane = self
-                .tmux(&["capture-pane", "-p", "-t", &self.cfg.tmux_session])
+            let Some(pane) = self
+                .tmux
+                .call(&["capture-pane", "-p", "-t", &self.cfg.tmux_session])
                 .await
-                .unwrap_or_default();
-            match trust_question(&pane) {
-                Some(question) if question.starts_with("Trust this folder?") => {
-                    self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "Down"])
-                        .await;
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    self.tmux(&["send-keys", "-t", &self.cfg.tmux_session, "Enter"])
-                        .await;
-                    break;
+            else {
+                // The session has ended. The next look of `run` reports it.
+                return Ok(());
+            };
+            let Some(question) = trust_question(&pane) else {
+                if pane.trim().is_empty() {
+                    continue;
                 }
-                Some(question) => {
-                    self.tmux(&["kill-session", "-t", &self.cfg.tmux_session])
-                        .await;
-                    return Err(format!(
-                        "claude asks \"{question}\" and the probe trusts only its own folder: \
-                         put state_dir outside a git repository"
-                    ));
-                }
-                None if !pane.trim().is_empty() => break,
-                None => {}
+                return Ok(());
+            };
+            if !question.starts_with("Trust this folder?") {
+                self.tmux
+                    .call(&["kill-session", "-t", &self.cfg.tmux_session])
+                    .await;
+                return Err(format!(
+                    "claude asks \"{question}\" and the probe trusts only its own folder: \
+                     put state_dir outside a git repository"
+                ));
+            }
+            if let Some(key) = trust_key(&pane)
+                && sent.is_none_or(|(last, at)| last != key || at.elapsed() >= KEY_WAIT)
+            {
+                self.tmux
+                    .call(&["send-keys", "-t", &self.cfg.tmux_session, key])
+                    .await;
+                sent = Some((key, Instant::now()));
             }
         }
-        Ok(())
     }
 
     /// Restarts with backoff 1, 2, 4 … units, capped (J97), and reports the
@@ -319,8 +410,8 @@ impl Probe {
             Some(s) => Duration::from_secs(s),
             None => (interval / 2).min(REFRESH_WAIT_MAX),
         };
-        let deadline = tokio::time::Instant::now() + wait;
-        while tokio::time::Instant::now() < deadline {
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(500)).await;
             if let Some(after) = self.read()
                 && refreshed(before.as_ref(), &after, prompt_at)

@@ -73,10 +73,11 @@ fn a_config_with_only_the_required_keys_takes_every_default() {
         )
     );
     assert_eq!(
-        (cfg.cred_socket(), cfg.mcp_socket()),
+        (cfg.cred_socket(), cfg.mcp_socket(), cfg.tmux_socket()),
         (
             PathBuf::from("/var/lib/fc/cred.sock"),
-            PathBuf::from("/var/lib/fc/mcp.sock")
+            PathBuf::from("/var/lib/fc/mcp.sock"),
+            PathBuf::from("/var/lib/fc/tmux.sock")
         )
     );
 }
@@ -216,5 +217,28 @@ fn the_limit_on_a_judged_placement_ends_a_minute_before_the_start_deadline_of_th
     assert_eq!(
         i64::try_from(START_DEADLINE_S).unwrap(),
         fc_domain::knobs::START_DEADLINE.as_secs()
+    );
+}
+
+/// The kernel takes 107 bytes for the path of a socket. Without the check the
+/// daemon would run without its credential socket and its probe.
+#[test]
+fn a_state_dir_too_long_for_its_sockets_is_refused() {
+    let state_dir = |bytes: usize| format!("/{}", "s".repeat(bytes - 1));
+    let with = |bytes| REQUIRED.replace("/var/lib/fc", &state_dir(bytes));
+    let dir = tempfile::tempdir().unwrap();
+    // `/cred.sock` and `/tmux.sock` are 10 bytes each.
+    let longest = load(dir.path(), &with(97)).unwrap();
+    assert_eq!(
+        [longest.cred_socket(), longest.tmux_socket()].map(|p| p.as_os_str().len()),
+        [107, 107]
+    );
+    assert_eq!(
+        error(&with(98)),
+        format!(
+            "state_dir is too long: {}/cred.sock is 108 bytes, and the path of a socket has at \
+             most 107",
+            state_dir(98)
+        )
     );
 }

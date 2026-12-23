@@ -21,10 +21,14 @@ fn main() -> anyhow::Result<()> {
     match args.first().map(String::as_str) {
         Some("run") => {
             let cfg = fc_daemon::config::Config::load(&PathBuf::from(flag(&args, "--config")?))?;
-            tokio::runtime::Builder::new_multi_thread()
+            let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
-                .build()?
-                .block_on(fc_daemon::link::run(cfg))
+                .build()?;
+            let stopped = runtime.block_on(fc_daemon::link::run(cfg));
+            // A read of `/proc` on a blocking thread can be stuck in the
+            // kernel, and dropping the runtime would wait for it.
+            runtime.shutdown_background();
+            stopped
         }
         Some("git-credential") => {
             let op = args.last().cloned().unwrap_or_default();

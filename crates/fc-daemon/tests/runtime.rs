@@ -211,7 +211,6 @@ async fn the_fake_runtime_writes_coverage_counters_where_the_daemon_does() {
         Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
             .args(["run", "--config", &host.config.to_string_lossy()])
             .env("LLVM_PROFILE_FILE", &profile)
-            .env("TMUX_TMPDIR", host.dir.path())
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()

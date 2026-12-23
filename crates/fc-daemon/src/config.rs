@@ -113,6 +113,9 @@ pub const START_DEADLINE_S: u64 = 600;
 /// removal of the directory and for the way to the core.
 const JUDGED_PLACEMENT_MAX_S: u64 = START_DEADLINE_S - 60;
 
+/// What Linux takes for the path of a socket, without the closing zero.
+const SOCKET_PATH_MAX: usize = 107;
+
 /// The highest `probe.refresh_wait_s`: an hour, six of the default
 /// intervals. A wait without a limit can lie past the end of the clock.
 const REFRESH_WAIT_MAX_S: u64 = 3600;
@@ -173,6 +176,16 @@ impl Config {
                  with 0 no answer is in time, and the probe restarts for ever"
             );
         }
+        for socket in [cfg.cred_socket(), cfg.mcp_socket(), cfg.tmux_socket()] {
+            let bytes = socket.as_os_str().len();
+            if bytes > SOCKET_PATH_MAX {
+                bail!(
+                    "state_dir is too long: {} is {bytes} bytes, and the path of a socket has at \
+                     most {SOCKET_PATH_MAX}",
+                    socket.display()
+                );
+            }
+        }
         for (name, rt) in &cfg.runtimes {
             match name.as_str() {
                 "claude-cli" => {}
@@ -216,5 +229,12 @@ impl Config {
     #[must_use]
     pub fn mcp_socket(&self) -> PathBuf {
         self.state_dir.join("mcp.sock")
+    }
+
+    /// The socket of the usage probe's tmux server. Its folder and not the
+    /// host name tells two daemons of one user apart (F5-J77).
+    #[must_use]
+    pub fn tmux_socket(&self) -> PathBuf {
+        self.state_dir.join("tmux.sock")
     }
 }

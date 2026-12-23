@@ -729,17 +729,6 @@ async fn the_git_config_of_the_user_and_of_the_system_does_not_reach_a_judged_he
     assert_eq!(fired(), ["hook", "monitor", "smudge"]);
 }
 
-/// Polls `done` every 100 ms for up to 10 s.
-async fn eventually(done: impl Fn() -> bool) -> bool {
-    for _ in 0..100 {
-        if done() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    done()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_ends_while_the_core_is_unreachable_is_reported_finished_and_replays_its_result()
 {

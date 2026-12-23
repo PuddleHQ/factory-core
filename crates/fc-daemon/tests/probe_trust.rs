@@ -65,15 +65,33 @@ async fn the_probe_answers_no_trust_dialog_but_its_own_folders() {
 }
 
 /// Paints nothing for a second, then the dialog `claude` shows for a new
-/// folder, records the key that answers it, and then answers prompts like
-/// the status-line stand-in of `probe.rs`.
+/// folder. It misses the first arrow key, as a `claude` can that has painted
+/// and does not read its keys yet. It records each key, ends on an Enter at
+/// "No, exit", and answers prompts after one at "Yes" like the status-line
+/// stand-in of `probe.rs`.
 const FOLDER_CLAUDE: &str = r#"#!/bin/bash
 [ "$1" = --version ] && { echo "2.1.353 (Claude Code)"; exit; }
-dir=$(dirname "$2"); n=0
+dir=$(dirname "$2"); n=0; arrows=0; no='>'; yes=' '
+paint() {
+  printf '\033[H\033[2J Trust this folder?\n\n %s\n\n %s No, exit\n %s Yes, I trust this folder\n' "$dir" "$no" "$yes"
+}
 sleep 1
-printf ' Trust this folder?\n\n %s\n\n > No, exit\n   Yes, I trust this folder\n' "$dir"
-IFS= read -r answer
-printf '%s' "$answer" > "$dir/answered"
+stty -echo
+paint
+while IFS= read -rsn1 key; do
+  if [ -z "$key" ]; then
+    echo "enter at $yes" >> "$dir/keys"
+    [ "$yes" = '>' ] && break
+    exit
+  fi
+  read -rsn2 rest
+  echo "arrow $rest" >> "$dir/keys"
+  arrows=$((arrows+1))
+  [ "$arrows" = 1 ] && continue
+  no=' '; yes='>'
+  paint
+done
+printf '\033[H\033[2Jready\n'
 while IFS= read -r line; do
   case "$line" in
     /clear) ;;
@@ -119,9 +137,66 @@ async fn the_probe_trusts_its_own_folder_and_then_samples() {
         (sample.pool.as_str(), sample.five_h_pct),
         ("subscription:t", 33.0)
     );
-    // The arrow key that moves to "Yes", as the terminal hands it over.
+    // The arrow that was missed is sent again, and Enter only once "Yes" is
+    // selected.
     assert_eq!(
-        std::fs::read_to_string(host.dir.path().join("state/probe/answered")).unwrap(),
-        "\u{1b}[B"
+        std::fs::read_to_string(host.dir.path().join("state/probe/keys")).unwrap(),
+        "arrow [B\narrow [B\nenter at >\n"
     );
+}
+
+/// Shows the dialog and records the keys, and none has an effect.
+const DEAF_CLAUDE: &str = "#!/bin/bash\n\
+    stty -echo -icanon\n\
+    printf ' Trust this folder?\\n\\n /srv/x\\n\\n > No, exit\\n   Yes, I trust this folder\\n'\n\
+    exec cat > \"$(dirname \"$2\")/keys\"\n";
+
+/// A prompt that is typed at the dialog would answer it with "No, exit".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dialog_that_takes_no_key_is_a_failed_start() {
+    let mut core = Core::start().await;
+    let scripts = tempfile::tempdir().unwrap();
+    let fake = scripts.path().join("fake-claude");
+    std::fs::write(&fake, DEAF_CLAUDE).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host = Host::with_config(
+        &core,
+        &format!(
+            "[probe]\ninterval_s = 1\ncommand = \"{}\"\n",
+            fake.display()
+        ),
+    );
+    let _tmux = host.probe_tmux();
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let reply = RegisterReply {
+        usage_probe_pool: "subscription:t".into(),
+        ..register_reply(1)
+    };
+    let mut link = core.reply(reply).await;
+
+    // The harness waits 30 s for one message, which is as long as the start.
+    let started = std::time::Instant::now();
+    let report = loop {
+        if let Some(m) = link.next().await {
+            break m;
+        }
+        assert!(started.elapsed() < 3 * WAIT, "no report came");
+    };
+
+    let Some(Body::UsageProbe(p)) = report.body else {
+        panic!("not a report: {report:?}")
+    };
+    assert_eq!(
+        (p.state(), p.detail.as_str()),
+        (
+            State::Down,
+            "claude did not get past its first screen in 30s"
+        )
+    );
+    let keys = std::fs::read_to_string(host.dir.path().join("state/probe/keys")).unwrap();
+    let arrows = keys.matches("\u{1b}[B").count();
+    assert_eq!(keys, "\u{1b}[B".repeat(arrows), "no Enter at \"No, exit\"");
+    // One at the start, and one more after each 3 s at the earliest.
+    assert!((1..=10).contains(&arrows), "{arrows} arrows");
 }
