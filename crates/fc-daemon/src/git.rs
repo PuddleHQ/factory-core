@@ -66,11 +66,12 @@ fn answer(dir: &Path, args: &[&str], out: &Output) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// How many bytes of a command's complaint an error holds.
-const COMPLAINT_MAX: usize = 4096;
+/// How many bytes an error holds of each end of a command's complaint.
+const COMPLAINT_END: usize = 2048;
 
-/// Why a command failed: the first lines it wrote to its standard error, or
-/// its exit status when it wrote none.
+/// Why a command failed: what it wrote to its standard error, or its exit
+/// status when it wrote nothing. Of a long text it holds the first lines and
+/// the last, where git names the cause.
 ///
 /// The text goes to the core. `rm` writes a line for each file that it cannot
 /// remove, and a message over gRPC's 4 MiB ends every session that sends it,
@@ -81,12 +82,15 @@ fn failure(out: &Output) -> String {
     if text.is_empty() {
         return out.status.to_string();
     }
-    if text.len() <= COMPLAINT_MAX {
+    if text.len() <= 2 * COMPLAINT_END {
         return text.to_owned();
     }
-    let start = &text[..text.floor_char_boundary(COMPLAINT_MAX)];
-    let lines = start.rfind('\n').map_or(start, |end| &start[..end]);
-    format!("{lines}\n... and {} bytes more", text.len() - lines.len())
+    let first = &text[..text.floor_char_boundary(COMPLAINT_END)];
+    let first = first.rfind('\n').map_or(first, |end| &first[..end]);
+    let last = &text[text.ceil_char_boundary(text.len() - COMPLAINT_END)..];
+    let last = last.split_once('\n').map_or(last, |(_, whole)| whole);
+    let left_out = text.len() - first.len() - last.len();
+    format!("{first}\n... {left_out} bytes left out ...\n{last}")
 }
 
 /// Gives git our credential helper and no other: the empty value drops every
@@ -473,7 +477,8 @@ async fn place_judged(
     };
     let head = wt.start_from_sha.as_str();
     let checkout = dir.join(judged::CHECKOUT);
-    std::fs::create_dir_all(cfg.work_root.join(&wt.task_id))?;
+    let of_job = cfg.work_root.join(&wt.task_id);
+    std::fs::create_dir_all(&of_job).with_context(|| format!("creating {}", of_job.display()))?;
     let judged_dir = JudgedDir::open(cfg, &wt.task_id, key.attempt)?;
     let judged_dir = judged_dir.context("the directory of the job is gone")?;
     judged_dir.delete()?;

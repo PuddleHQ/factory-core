@@ -1164,7 +1164,10 @@ progress.)
   its own attempt in the same way, and a link in the place of the job's directory is a
   `worktree-failed`. The work root itself may be a link. A directory that is not there
   counts as removed, so a cleanup can run twice. A file system that is mounted inside the
-  directory is emptied, and only root can make a mount that the daemon sees.
+  directory is emptied. Root can make such a mount, and so can the daemon's own user through
+  FUSE. The rule about links covers deletions only. During a placement git and the diff are
+  written by path. When another process of the same user puts a link there meanwhile, they can
+  be written elsewhere, and nothing is deleted there.
 - **[MWE] It waits before it keeps** (**judgment**, F6-J38). A host that was away can get the
   `Kill` of an attempt and the cleanup of its job together. The core sends the kill first. The
   daemon waits up to 40 s for the attempts of the job to end, and then up to 5 s for a process

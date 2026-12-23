@@ -1246,19 +1246,32 @@ async fn complaint(script: &str) -> String {
 /// The error goes to the core, and a message over 4 MiB would end every
 /// session that sends it.
 #[tokio::test]
-async fn an_error_holds_the_first_lines_of_a_long_complaint() {
-    let numbers = |to: u32| (1..=to).map(|n| n.to_string()).collect::<Vec<_>>();
-    let whole = "0".repeat(4096);
+async fn an_error_holds_both_ends_of_a_long_complaint() {
+    let numbers = |from: u32, to: u32| {
+        let lines: Vec<String> = (from..=to).map(|n| n.to_string()).collect();
+        lines.join("\n")
+    };
 
     assert_eq!(
         complaint("seq 1 1000000 >&2; exit 3; :").await,
-        format!("{}\n... and 6884803 bytes more", numbers(1040).join("\n"))
+        format!(
+            "{}\n... 6884804 bytes left out ...\n{}",
+            numbers(1, 539),
+            numbers(999_709, 1_000_000)
+        )
     );
-    assert_eq!(complaint("printf %04096d 0 >&2; exit 3; :").await, whole);
-    // One line of characters that take two bytes each, after one of one byte.
     assert_eq!(
-        complaint("printf 'a%.0s' 1 >&2; printf '\\303\\251%.0s' $(seq 3000) >&2; exit 3; :").await,
-        format!("a{}\n... and 1906 bytes more", "\u{e9}".repeat(2047))
+        complaint("printf %04096d 0 >&2; exit 3; :").await,
+        "0".repeat(4096)
+    );
+    // One line, and both cuts would fall inside a character of two bytes.
+    assert_eq!(
+        complaint("printf a >&2; printf '\\303\\251%.0s' $(seq 3000) >&2; printf b >&2; exit 3; :")
+            .await,
+        format!(
+            "a{e}\n... 1908 bytes left out ...\n{e}b",
+            e = "\u{e9}".repeat(1023)
+        )
     );
 }
 
@@ -1266,4 +1279,19 @@ async fn an_error_holds_the_first_lines_of_a_long_complaint() {
 async fn an_error_of_a_silent_command_names_its_exit_status() {
     assert_eq!(complaint("exit 3; :").await, "exit status: 3");
     assert_eq!(complaint("kill -9 $PPID; :").await, "signal: 9 (SIGKILL)");
+}
+
+#[tokio::test]
+async fn a_judged_placement_names_the_directory_that_it_cannot_make() {
+    let rig = Rig::new();
+    let of_job = rig.cfg.work_root.join("J-1");
+    std::fs::create_dir_all(&rig.cfg.work_root).unwrap();
+    std::fs::write(&of_job, "a file").unwrap();
+
+    let error = refused(&rig, "J-1", &judged(&rig, "J-1", &rig.base_sha)).await;
+
+    assert_eq!(
+        error,
+        format!("creating {}: File exists (os error 17)", of_job.display())
+    );
 }

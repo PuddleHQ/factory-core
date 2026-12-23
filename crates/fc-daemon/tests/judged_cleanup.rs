@@ -304,7 +304,10 @@ async fn a_directory_that_cannot_be_removed_is_kept_with_the_reason() {
     );
     assert!(
         only.reason.starts_with("remove failed: rm: cannot remove ")
-            && only.reason.ends_with(" bytes more")
+            && only
+                .reason
+                .contains(" bytes left out ...\nrm: cannot remove ")
+            && only.reason.ends_with(": Permission denied")
             && only.reason.len() < 4200,
         "{}",
         only.reason
