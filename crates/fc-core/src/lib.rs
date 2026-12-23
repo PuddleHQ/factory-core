@@ -144,7 +144,6 @@ async fn serve<G: GitHub>(
             gh.clone(),
             writer.clone(),
             config.required_checks.clone(),
-            effects::Backoff::default(),
         )),
     );
     let cadence = poller::Cadence {

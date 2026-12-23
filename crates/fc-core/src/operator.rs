@@ -106,7 +106,8 @@ const MAX_REPO: usize = 100;
 
 /// Passes `owner/repo` as GitHub names a repository: an owner of ASCII
 /// letters, digits, `-` and `_`, and a name of those and `.` that is not
-/// `.` or `..`. Any other name is one that no call could reach. Only this
+/// `.` or `..` and does not end in `.git`. Any other name is one that no
+/// call could reach. Only this
 /// command holds a name to the rule: a log that enrolled another name
 /// before the rule replays as it was recorded (F6-J21).
 fn check_repo(repo: &str) -> Result<(), String> {
@@ -121,6 +122,8 @@ fn check_repo(repo: &str) -> Result<(), String> {
         "its name has a character other than a letter, a digit, '-', '_' or '.'"
     } else if name == "." || name == ".." {
         "its name is '.' or '..'"
+    } else if name.to_ascii_lowercase().ends_with(".git") {
+        "its name ends in '.git'"
     } else if owner.len() > MAX_OWNER || name.len() > MAX_REPO {
         "its owner is longer than 39 bytes or its name longer than 100"
     } else {

@@ -20,7 +20,13 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The longest one call may take, and the longest its connect may take.
+/// The effect runner makes one call at a time, so a call that never ends
+/// would hold back every effect after it, a disarm included.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const FIRST_BACKOFF_S: i64 = 120;
 const MAX_BACKOFF_S: i64 = 15 * 60;
@@ -206,6 +212,8 @@ impl HttpGitHub {
         install_crypto_provider();
         let client = reqwest::Client::builder()
             .user_agent("factory-core")
+            .timeout(CALL_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|e| GitHubError::Transport(e.to_string()))?;
         Ok(Self {
@@ -686,6 +694,24 @@ fn read_alias<T>(
     Ok(parse(node).ok_or(WRONG_SHAPE)?)
 }
 
+/// The contexts of the status rollup of a PR's head commit. GitHub answers
+/// a null rollup for a commit that no check reported on, and no commit for
+/// a PR whose branch was reset to its base: neither has a check. `None` for
+/// any other shape, which says nothing of the checks.
+fn rollup_contexts(node: &Value) -> Option<&[Value]> {
+    let Some(head) = node.pointer("/commits/nodes")?.as_array()?.first() else {
+        return Some(&[]);
+    };
+    let rollup = head.pointer("/commit/statusCheckRollup")?;
+    if rollup.is_null() {
+        return Some(&[]);
+    }
+    rollup
+        .pointer("/contexts/nodes")?
+        .as_array()
+        .map(Vec::as_slice)
+}
+
 /// A GraphQL pull request node as the domain's observation, still without
 /// its changed files, and the number of files the PR changes. `required`
 /// comes from the branch rules: `isRequired` needs the PR number as an
@@ -702,14 +728,9 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
     let auto_merge = node.get("autoMergeRequest")?;
     let queue_entry = node.get("mergeQueueEntry")?;
     let merge_commit = node.get("mergeCommit")?;
-    let contexts = node
-        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let checks = contexts
+    let checks = rollup_contexts(node)?
         .iter()
-        .filter_map(|c| {
+        .map(|c| {
             let (name, done, run_id) = match str_at(c, "/__typename")? {
                 "CheckRun" => {
                     let completed = str_at(c, "/status") == Some("COMPLETED");
@@ -735,7 +756,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
                 run_id,
             })
         })
-        .collect();
+        .collect::<Option<Vec<Check>>>()?;
     let seen = PrObserved {
         repo: repo.clone(),
         pr: node.get("number")?.as_u64()?,
@@ -1024,6 +1045,16 @@ impl GitHub for HttpGitHub {
             .await?;
 
         let (required, merge_queue) = self.branch_rules(repo, integration_branch).await?;
+        // The rules in force are what GitHub holds a PR to. A ruleset that
+        // lists a check and does not bind the branch requires nothing there.
+        if let Some(lacking) = required_checks.iter().find(|c| !required.contains(c)) {
+            return Err(GitHubError::Api {
+                status: 200,
+                message: format!(
+                    "the rules in force on {integration_branch} do not require {lacking:?}"
+                ),
+            });
+        }
         let read = self.call(Method::GET, &repo_path, None).await?;
         Ok(AppliedSettings {
             ruleset: RULESET.into(),

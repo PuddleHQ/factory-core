@@ -386,7 +386,8 @@ fn p5_holds_arming_while_a_landing_stop_is_on_and_arms_when_it_ends() {
 }
 
 /// The arm was requested before the STOP, so the pre-check's hold came too
-/// late for it: the outbox holds it back until the STOP ends.
+/// late for it. The STOP takes it back, and it is requested again when the
+/// STOP ends.
 #[test]
 fn an_arm_requested_before_a_landing_stop_is_carried_out_only_when_it_ends() {
     let (mut sim, _) = linked();
@@ -403,13 +404,85 @@ fn an_arm_requested_before_a_landing_stop_is_carried_out_only_when_it_ends() {
         reason: "release freeze".into(),
     }));
     let held = landing_intents(&sim);
-    sim.input(EventBody::StopCleared(StopCleared {
+    let released = sim.input(EventBody::StopCleared(StopCleared {
         scope: StopScope::Landing,
     }));
 
     assert_eq!(
         (before, held, landing_intents(&sim)),
         (arm.clone(), vec![], arm)
+    );
+    assert_eq!(released, vec![arm_requested(HEAD)]);
+}
+
+/// An arm that waited through a STOP was carried out as it was requested,
+/// though the PR had become a draft in the meantime. The STOP takes the
+/// request back, and the head is pre-checked again when it ends.
+#[test]
+fn a_head_is_pre_checked_again_after_a_landing_stop_and_refused_if_it_changed() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "release freeze".into(),
+    }));
+    sim.input(observed(PrObserved {
+        draft: true,
+        ..observation(HEAD, Some(Conclusion::Success))
+    }));
+
+    let released = sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+
+    assert_eq!(
+        released,
+        vec![refused(HEAD, PrecheckRule::P6, "the PR is a draft")]
+    );
+    assert_eq!(landing_intents(&sim), vec![]);
+}
+
+/// With the arm request still standing, auto-merge that someone turned on
+/// during the STOP was read as the core's own arm and stayed on.
+#[test]
+fn auto_merge_turned_on_during_a_landing_stop_is_turned_off() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "release freeze".into(),
+    }));
+
+    let decisions = sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+
+    assert_eq!(
+        decisions,
+        vec![disarm_requested(HEAD, DisarmReason::NotArmed)]
+    );
+}
+
+/// A STOP of another scope leaves an arm on its way: it is not taken back,
+/// so it is not requested a second time either.
+#[test]
+fn a_stop_of_another_scope_takes_back_no_arm() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+
+    let decisions = sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(1),
+        reason: "maintenance".into(),
+    }));
+
+    assert_eq!(decisions, vec![]);
+    assert_eq!(
+        landing_intents(&sim),
+        vec![Intent::Arm {
+            pr: pr(7),
+            head_sha: HEAD.into(),
+        }]
     );
 }
 

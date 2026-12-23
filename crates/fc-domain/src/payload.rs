@@ -631,7 +631,9 @@ impl PrObserved {
 }
 
 /// A tracked PR that one poll could not read, while the rest of the poll
-/// read (F6-J17). `reason` is GitHub's message.
+/// read (F6-J17). `reason` is GitHub's message, or the core's own words when
+/// the answer held no such PR or one of a shape the core does not read
+/// (F6-J19).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrUnreadable {
     pub repo: RepoName,
