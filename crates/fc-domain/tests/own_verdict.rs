@@ -232,6 +232,45 @@ fn a_head_pushed_after_a_pass_needs_a_verdict_of_its_own() {
     assert_eq!(back, [arm_requested(HEAD)]);
 }
 
+/// Issue 13 with a forged status: the head that the worker pushes passes every
+/// check on GitHub at once, while auto-merge is still on from the head before.
+#[test]
+fn the_workers_second_head_is_not_armed_on_a_forged_review() {
+    let mut sim = landing_on(&["ci", "review"]);
+    sim.input(green(HEAD));
+    pass(&mut sim, head(7, HEAD));
+    sim.input(armed(HEAD));
+    let auto_merge_on = |seen: PrObserved| PrObserved {
+        auto_merge: true,
+        ..seen
+    };
+    sim.input(observed(auto_merge_on(observation(HEAD, FAIL))));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "ci is red".into(),
+    }));
+    let second = sim.current(1);
+    sim.start(second);
+    sim.input(finish_with_branch(second, HEAD2));
+
+    let forged = shows(&sim, HEAD2, &[("review", PASS)]);
+    let on_push = sim.input(observed(auto_merge_on(forged.clone())));
+    let after_push = state_of(&sim, 7);
+    let mut on_read_back = sim.input(EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::LiveAttempt,
+    }));
+    on_read_back.extend(sim.input(observed(forged)));
+    let on_verdict = pass(&mut sim, head(7, HEAD2));
+
+    assert!(!on_push.contains(&arm_requested(HEAD2)));
+    assert_eq!(after_push, Some(LandingState::Open));
+    assert_eq!(on_read_back, []);
+    assert!(on_verdict.contains(&arm_requested(HEAD2)));
+    sim.assert_replays();
+}
+
 /// GitHub shows the pass of PR 7 on PR 8 too, since both have its commit.
 #[test]
 fn a_blocked_pull_request_is_red_at_once_when_it_is_back_on_a_shared_head() {

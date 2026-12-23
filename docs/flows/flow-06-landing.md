@@ -810,7 +810,8 @@ against a local bare repository:
    arm. In every order of these four inputs, `lander.arm_requested` comes after the verdict or
    while the ruleset does not require `review`.
 9. Issue 13. With auto-merge on, a second head whose checks pass at once is not queued and not
-   merged until the core has judged it.
+   merged until the core has judged it. When the worker pushed that head and somebody posts
+   `review: success` on it, the core does not arm it again.
 10. `unstick` after a `block` is accepted.
 11. GitHub shows `Review` or `REVIEW`, as a status or as a check run: the state is that of the
     core's verdict, and one that contradicts it raises `review-mismatch`. A ruleset that
