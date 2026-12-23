@@ -28,7 +28,7 @@ time	decision	why	evidence	result
 2026-12-23T11:05:00Z	PR 63 deletes only paths made from a job id and an attempt number	a command that carries a path lets a wrong core delete anything	attack runs with hostile ids and swapped links	merged as #63
 2026-12-23T11:05:00Z	PR 65 stops held-up looks only before a result resume	a look that ended late killed the run's own resume; a stop after every wait would let leftovers live	1045 tests; probes with a hanging read	merged as #65; closes 35
 2026-12-23T11:05:00Z	PR 68 refuses a result that is too large and cuts any other text	a higher limit alone can be passed again, and a cut result is no result (F5-J53)	10 bad frames and 28 disconnects against a live core	merged as #68; closes 56
-2026-12-23T11:05:00Z	two pull requests that land together are built and tested as one first	git saw no conflict, but a test of #68 called a helper that #67 had changed	queue run on ff4a641	#67 merged master and went back to CI
+2026-12-23T11:05:00Z	two pull requests that land together are built and tested as one first	git saw no conflict, but a test of #68 called a helper that #67 had changed	queue run on ff4a641	merged as #67 after a merge of master
 2026-12-23T11:05:00Z	a relink replaces the old landing record (F6-J53)	the rules read the closed record and launched a second worker	probe of the reviewer on 604735c	on mwe/review-rejects
 2026-12-23T11:05:00Z	row 10 of unit 8 was started late and still lands before row 9	row 9 was started first against the order in STATUS.md	this file and STATUS.md, "Unit 8, in order"	row 9 waits for row 10
 2026-12-23T11:05:00Z	the nightly jobs get the job's token	8 of 80 mutants shards got a 403 from GitHub's API while building the test Postgres	nightly run 51303630590	PR 72 open
