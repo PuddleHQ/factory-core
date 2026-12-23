@@ -834,6 +834,11 @@ learns its path.
   branch.
 - The diff is empty: "the head changes nothing against <base_branch>"
   (**judgment**, F5-J40). A review of nothing would pass.
+- A file of the commit or the diff was not written whole, for example because the disk
+  was full. Git exits 0 for a file that a checkout cuts short, and for a diff that
+  `--output=<file>` cuts short (both verified 2026-12-23 with git 2.47.3). So the daemon
+  compares the checkout with git's index, and makes `base.diff` the standard output of
+  git, whose writes git checks.
 - The placement takes longer than the daemon's setting `judged_placement_s` (300 s), from
   the first git command to the diff (**judgment**, F5-J41). The daemon kills its git processes and
   the text names the limit. The limit is under START_DEADLINE (10 min), so the

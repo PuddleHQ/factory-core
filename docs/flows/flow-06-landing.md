@@ -440,6 +440,7 @@ that neither table names has not been looked at.
 | a push after the arm, with no forged status | the new head has no `review` status, so GitHub does not merge it, and the core disarms (§5) |
 | another commit in place of the reviewed one | the run gets a commit id, and git checks the id of what it fetches (F5-J39) |
 | an emptied or changed diff through the repo's mirror | nothing of a judged run comes from the mirror (F5-J39), and an empty diff is refused (F5-J40) |
+| a disk that a worker fills while the head is placed | a checkout or a diff that was not written whole is refused ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)) |
 | hooks, filters, attributes, instruction files or settings in the head | the daemon's git and the runtime do not read them (F5-J33) |
 | the reviewed text makes the reviewer run something | the run has `Read`, `Glob` and `Grep` only (F5-J33) |
 | a verdict for another PR or head | the subject comes from the job, never from the result |

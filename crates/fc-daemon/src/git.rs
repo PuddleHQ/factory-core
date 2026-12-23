@@ -116,6 +116,17 @@ const KILLED_LIMIT: Duration = Duration::from_secs(10);
 /// hides a file's diff. A git older than 2.41 has no `--attr-source` and
 /// fails here, and so places nothing.
 async fn git_judged(repo: &Path, limit: &Limit, args: &[&str]) -> anyhow::Result<String> {
+    git_judged_to(repo, limit, args, Stdio::piped()).await
+}
+
+/// `git_judged` with another standard output. With a file there, git puts
+/// what it prints into the file as it is, and returns nothing here.
+async fn git_judged_to(
+    repo: &Path,
+    limit: &Limit,
+    args: &[&str],
+    stdout: Stdio,
+) -> anyhow::Result<String> {
     let no_attributes = format!("--attr-source={EMPTY_TREE}");
     let mut all = vec![
         no_attributes.as_str(),
@@ -128,7 +139,7 @@ async fn git_judged(repo: &Path, limit: &Limit, args: &[&str]) -> anyhow::Result
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
         .context("running git")?;
@@ -396,6 +407,11 @@ async fn place_judged(
         &["checkout", "--quiet", "--detach", head],
     )
     .await?;
+    // A checkout that could not write all of a file still exits 0.
+    let changed = ["diff-files", "--quiet", "--ignore-submodules"];
+    git_judged(&checkout, &limit, &changed)
+        .await
+        .context("the checkout does not hold the files of the head")?;
     let base = git_judged(&checkout, &limit, &["merge-base", JUDGED_BASE, head])
         .await
         .with_context(|| {
@@ -405,10 +421,12 @@ async fn place_judged(
             )
         })?;
     let diff = dir.join(judged::DIFF);
-    let output = format!("--output={}", diff.display());
+    // Git checks every write to its standard output, up to the last flush, and
+    // exits 128 when one fails. With `--output=<file>` it exits 0 all the same.
+    let file = std::fs::File::create(&diff)?;
     // `.gitmodules` of the head can say that a submodule's change is ignored.
-    let whole = "--ignore-submodules=none";
-    git_judged(&checkout, &limit, &["diff", whole, &output, &base, head]).await?;
+    let args = ["diff", "--ignore-submodules=none", &base, head];
+    git_judged_to(&checkout, &limit, &args, file.into()).await?;
     if std::fs::metadata(&diff)?.len() == 0 {
         bail!("the head changes nothing against {}", wt.base_branch);
     }

@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -312,11 +313,7 @@ async fn a_kill_ends_a_hung_run_with_the_ordered_cause() {
     assert!(!alive(started.pid));
 
     // A dirty worktree is kept, never force-deleted.
-    std::fs::write(
-        std::path::Path::new(&started.worktree_path).join("scratch"),
-        "x",
-    )
-    .unwrap();
+    std::fs::write(Path::new(&started.worktree_path).join("scratch"), "x").unwrap();
     link.send(
         3,
         core_msg::Body::Cleanup(Cleanup {
@@ -379,6 +376,91 @@ async fn a_run_without_structured_output_is_resumed_once() {
         .map(|l| l.split(' ').nth(1).unwrap().to_owned())
         .collect();
     assert_eq!(kinds, ["steps", "resume_steps"]);
+}
+
+/// No write that fails gives the reviewer a part of the change. The daemon's
+/// `git` here is the real one with a limit on the size of a file, so a write
+/// past the limit fails with EFBIG and what came before it stays. It stands
+/// in for a full disk, which this test does not make: there the writes fail
+/// with ENOSPC, and the smaller files that git writes later fail too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_head_whose_files_or_diff_are_cut_short_is_rejected() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (bin, limit, seed) = (d.join("bin"), d.join("limit"), d.join("seed"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let git_itself = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    // An ignored SIGXFSZ turns the kill at the limit into a failed write.
+    std::fs::write(
+        bin.join("git"),
+        format!(
+            "#!/bin/sh\ntrap '' XFSZ\nexec prlimit --fsize=\"$(cat {})\" {} \"$@\"\n",
+            limit.display(),
+            git_itself.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bin.join("git"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let news = "one line of the change\n".repeat(20_000);
+    std::fs::write(seed.join("NEWS"), &news).unwrap();
+    git(&seed, &["add", "NEWS"]);
+    git(&seed, &["commit", "-q", "-m", "change"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let diff = format!("{}\n", git(&seed, &["diff", "HEAD~1", "HEAD"]));
+    let with_the_shim = format!("{}:{path}", bin.display());
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&with_the_shim))]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"verdict": "pass"}))]});
+
+    let mut ends = Vec::new();
+    for (seq, bytes) in [(1, news.len() - 1), (2, diff.len() - 1), (3, diff.len())] {
+        std::fs::write(&limit, bytes.to_string()).unwrap();
+        let job = format!("J-{seq}");
+        let core_msg::Body::Assign(mut judged) = host.assign(&job, &job, &steps) else {
+            unreachable!()
+        };
+        let worktree = judged.worktree.as_mut().unwrap();
+        worktree.branch = String::new();
+        worktree.start_from_sha.clone_from(&head);
+        worktree.judged_head = true;
+        link.send(seq, core_msg::Body::Assign(judged)).await;
+        let msgs = link
+            .until(|b| matches!(b, Body::Reject(_)) || is_terminal(b))
+            .await;
+        ends.push(match msgs.last().unwrap().body.as_ref().unwrap() {
+            Body::Reject(reject) => reject.detail.clone(),
+            _ => "placed".to_owned(),
+        });
+    }
+
+    assert!(
+        ends[0].starts_with("the checkout does not hold the files of the head: "),
+        "{}",
+        ends[0]
+    );
+    assert!(
+        ends[1].ends_with("write failure on standard output"),
+        "{}",
+        ends[1]
+    );
+    assert_eq!(ends[2], "placed");
+    assert!(!d.join("work/J-1/a1").exists());
+    assert!(!d.join("work/J-2/a1").exists());
+    assert_eq!(
+        std::fs::read_to_string(d.join("work/J-3/a1/base.diff")).unwrap(),
+        diff
+    );
 }
 
 /// The user's git config sends every fetch from the remote elsewhere. It
