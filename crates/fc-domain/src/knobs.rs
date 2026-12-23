@@ -80,8 +80,8 @@ pub const TASKLESS_RETRY: Span = Span::hours(6);
 /// before it gets no more (F6-J34): two reviews at the relaunch cap.
 pub const REVIEW_DEATHS_MAX: u32 = 2 * (RELAUNCH_MAX + 1);
 /// The `protocol_minor` from which a daemon fetches a judged head from GitHub
-/// (flow 5 §3.10, F5-J44).
-pub const JUDGED_HEAD_MINOR: u32 = 1;
+/// and writes the last verdict and the task beside it (flow 5 §3.10, F5-J44).
+pub const JUDGED_HEAD_MINOR: u32 = 2;
 
 /// `IDLE_REASON_STALE_H`: nothing has run, and one idle reason has stood, for
 /// this long (flow 4 §6).

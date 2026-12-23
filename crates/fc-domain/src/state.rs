@@ -11,11 +11,11 @@ use crate::knobs;
 use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
-    CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState,
-    KeptPath, KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
-    ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
-    RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind,
-    TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
+    CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobKind,
+    JobState, KeptPath, KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule,
+    Priority, ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject,
+    RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass,
+    TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
 };
 use crate::payload::{
     InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 34;
+pub const STATE_VERSION: u32 = 35;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -214,6 +214,15 @@ pub struct Registration {
     pub resources: Resources,
     pub properties: HostProperties,
     pub runtimes: Vec<RuntimeInfo>,
+}
+
+impl Registration {
+    /// Whether the daemon can place what the kind works on. An older one takes
+    /// a judged head from the mirror, which a worker can write, or leaves out
+    /// a file that the prompt of a review names (F5-J44).
+    pub(crate) fn places(&self, kind: JobKind) -> bool {
+        !kind.judges_a_head() || self.protocol.minor >= knobs::JUDGED_HEAD_MINOR
+    }
 }
 
 /// Where the core stands on an attempt its host reported finished (J106).
@@ -499,6 +508,14 @@ impl Job {
         match &self.owner {
             Owner::Task { task_id, .. } => Some(*task_id),
             Owner::Own { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> JobKind {
+        match &self.owner {
+            Owner::Task { kind, .. } => (*kind).into(),
+            Owner::Own { job, .. } => job.work.kind(),
         }
     }
 
@@ -936,6 +953,25 @@ impl State {
             let Judged::Review { subject, .. } = &judgment.judged;
             subject == head
         })
+    }
+
+    /// The verdict that a review of `head` answers: the newest one of the
+    /// same PR, on another head (flow 6 §3.1). A review that failed or was
+    /// cancelled left none.
+    #[must_use]
+    pub fn last_verdict(&self, head: &ReviewSubject) -> Option<&JudgmentRecorded> {
+        self.judgments.values().rev().find(|judgment| {
+            let Judged::Review { subject, .. } = &judgment.judged;
+            subject.pr_ref() == head.pr_ref() && subject.head_sha != head.head_sha
+        })
+    }
+
+    /// The row that the PR belongs to now, while it holds the PR and has not
+    /// ended.
+    #[must_use]
+    pub fn row_of(&self, pr: &PrRef) -> Option<&Task> {
+        self.landing(pr)
+            .and_then(|record| reviews::row(self, record))
     }
 
     #[must_use]

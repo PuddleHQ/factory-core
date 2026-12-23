@@ -12,7 +12,7 @@ use fc_domain::model::{
     TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, RepoEnrolled, TaskCreated,
+    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, Repeats, RepoEnrolled, TaskCreated,
     TaskDepChanged, TaskDropRequested, TaskUnstuck,
 };
 use fc_domain::placement::Board;
@@ -167,9 +167,10 @@ fn new_token() -> Result<String, Status> {
     Ok(format!("fch_{}", crate::hex(&bytes)))
 }
 
-/// The longest reason of an `unstick`, in bytes: the worker's prompt holds all
-/// of it. It is the 256 KB of an ingested document (F6-J57).
-const MAX_UNSTICK_REASON: usize = 256_000;
+/// The most bytes of prose that one command brings into an `Assign`: the
+/// reason of an `unstick`, or the title and the text of a task. It is the
+/// 256 KB of an ingested document (F6-J57, F5-J65).
+const MAX_PROSE: usize = 256_000;
 
 /// GitHub's longest owner and repository names, in bytes.
 const MAX_OWNER: usize = 39;
@@ -299,6 +300,12 @@ impl Operator for OperatorService {
         if r.title.trim().is_empty() {
             return Err(invalid("a task needs a title"));
         }
+        let prose = r.title.len() + r.text.len();
+        if prose > MAX_PROSE {
+            return Err(invalid(format!(
+                "the title and the text of a task have {prose} bytes, at most {MAX_PROSE}"
+            )));
+        }
         let deps = r
             .deps
             .iter()
@@ -349,9 +356,9 @@ impl Operator for OperatorService {
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
         }
-        if r.reason.len() > MAX_UNSTICK_REASON {
+        if r.reason.len() > MAX_PROSE {
             return Err(invalid(format!(
-                "the reason of an unstick has {} bytes, at most {MAX_UNSTICK_REASON}",
+                "the reason of an unstick has {} bytes, at most {MAX_PROSE}",
                 r.reason.len()
             )));
         }
@@ -471,20 +478,32 @@ fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
     let Judged::Review {
         subject,
         verdict,
-        evidence,
+        previous,
+        ..
     } = &judgment.judged;
-    let findings = evidence
-        .iter()
-        .zip(1_u32..)
-        .map(|(finding, place)| pb::JudgmentFinding {
-            id: format!("{id}.{place}"),
+    let answers = previous.iter().map(|answer| pb::JudgmentAnswer {
+        finding: answer.finding.clone(),
+        fixed: answer.fixed,
+        why: answer.why.clone(),
+    });
+    let findings = judgment.findings().map(|(finding_id, finding)| {
+        let (repeats, repeats_unknown) = match finding.repeats.clone() {
+            Some(Repeats::Known(id)) => (id, String::new()),
+            Some(Repeats::Unknown(named)) => (String::new(), named),
+            None => Default::default(),
+        };
+        pb::JudgmentFinding {
+            id: finding_id.to_string(),
             file: finding.file.clone(),
             line: finding.line,
             what: finding.what.clone(),
             why: finding.why.clone(),
             way_out: finding.way_out.clone(),
             blocking: finding.blocking,
-        });
+            repeats,
+            repeats_unknown,
+        }
+    });
     pb::JudgmentShowReply {
         judgment_id: id.to_string(),
         kind: wire_tag(&judgment.judged),
@@ -493,6 +512,7 @@ fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
         verdict: wire_name(verdict),
         reason: judgment.reason.clone(),
         findings: findings.collect(),
+        previous: answers.collect(),
     }
 }
 

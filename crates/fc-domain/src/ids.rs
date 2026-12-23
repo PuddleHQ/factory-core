@@ -77,6 +77,20 @@ numbered_id!(
     JudgmentId, "V-"
 );
 
+/// `V-<n>.<k>`: the finding at place `k` of a judgment's `evidence`, counted
+/// from 1 (F2-J23). It is computed and never stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindingId {
+    pub judgment_id: JudgmentId,
+    pub place: usize,
+}
+
+impl fmt::Display for FindingId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.judgment_id, self.place)
+    }
+}
+
 /// An id chosen outside the core: a name with one meaning.
 macro_rules! named_id {
     ($(#[$doc:meta])* $name:ident) => {

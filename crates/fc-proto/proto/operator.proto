@@ -137,10 +137,14 @@ message JudgmentShowReply {
   string judgment_id = 1; string kind = 2; string job_id = 3;
   string subject = 4; string verdict = 5; string reason = 6;
   repeated JudgmentFinding findings = 7;
+  repeated JudgmentAnswer previous = 8;  // to the findings of the last verdict
 }
 message JudgmentFinding {
   string id = 1;                       // V-3.1 (F2-J23)
   string file = 2; optional uint32 line = 3;
   string what = 4; string why = 5; string way_out = 6;
   bool blocking = 7;
+  string repeats = 8;                  // the old finding it brings back, V-2.1
+  string repeats_unknown = 9;          // what it named and the last verdict has not
 }
+message JudgmentAnswer { string finding = 1; bool fixed = 2; string why = 3; }

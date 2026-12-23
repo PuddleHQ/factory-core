@@ -215,7 +215,7 @@ fn is_obsolete(state: &State, job: &Job, subject: &ReviewSubject) -> bool {
 }
 
 /// The row that the PR belongs to, while it has not ended and holds the PR.
-fn row<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s Task> {
+pub(crate) fn row<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s Task> {
     state
         .tasks
         .get(&record.task_id)

@@ -122,7 +122,7 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
         stored,
         json!({
             "type": "judgment.recorded",
-            "version": 1,
+            "version": 2,
             "payload": {
                 "judgment_id": "V-1",
                 "job_id": review.job_id.to_string(),
@@ -140,7 +140,8 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
                         "why": "the flag was renamed", "way_out": "write --all",
                         "blocking": false
                     }
-                ]
+                ],
+                "previous": []
             }
         })
     );
@@ -158,8 +159,7 @@ fn the_second_review_in_the_log_is_v_2() {
     let mut sim = reviewing();
     sim.input(result(J, block(), None));
 
-    let second = start_placed_review(&mut sim, head(7, HEAD2));
-    let decisions = sim.input(result(second, pass(), None));
+    let decisions = pass_placed(&mut sim, head(7, HEAD2));
 
     assert_eq!(recorded(&decisions)[0]["judgment_id"], json!("V-2"));
     assert_eq!(

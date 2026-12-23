@@ -174,7 +174,7 @@ retried command with the same key returns the first result. `core task drop` and
 | `core task remove-dep <task> <dep>` [MWE] | `task.dep_changed {task_id, dep, to: [], cause: removed}` | the row no longer waits for that task. Refused for a row that has started, and for an edge that the core set itself (F4-J23) |
 | `core effect retry --reason <text>` | `effect.retried {reason}` | the core tries again every effect on GitHub that it gave up, for example after the token got a missing permission. Refused when no effect is given up. A restart of the core does the same ([flow 6 §6.1](flows/flow-06-landing.md#61-effects-that-keep-failing-s), F6-J36) |
 | `core status` | nothing | a read, with no idempotency key: the tasks with their PRs and each PR's review, the jobs without a task, hosts, pools and alerts ([flow 5 §11](flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](flows/flow-06-landing.md#14-ui-view)) |
-| `core judgment show V-<n>` | nothing | a read, with no idempotency key: a verdict of the factory, its reason and each finding with its id ([flow 2 §1.4](flows/flow-02-decisions.md#14-judgment-record)) |
+| `core judgment show V-<n>` | nothing | a read, with no idempotency key: a verdict of the factory, its reason, each finding with its id and each answer to the last verdict ([flow 2 §1.4](flows/flow-02-decisions.md#14-judgment-record)) |
 
 The CLI escapes what a person at a terminal would not see: control characters, line
 separators, spaces other than the ASCII one, and the characters that Unicode shows as nothing,

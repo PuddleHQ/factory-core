@@ -226,6 +226,7 @@ fn a_pass_ends_the_job_and_touches_no_task() {
                     },
                     verdict: ReviewVerdict::Pass,
                     evidence: vec![],
+                    previous: vec![],
                 },
                 reason: "nothing to change".into(),
             }),
@@ -323,6 +324,7 @@ fn a_review_result_is_parsed_into_its_verdict_and_findings() {
                 why: "the flag was renamed".into(),
                 way_out: "write --all".into(),
                 blocking: false,
+                repeats: None,
             }],
             previous: vec![PreviousFinding {
                 finding: "unchecked index".into(),
@@ -596,7 +598,7 @@ fn a_job_no_host_could_hold_raises_an_alert_and_waits() {
             alert(
                 AlertKind::Unfittable,
                 Subject::Job { job_id: JobId(11) },
-                "no registered host has the tags and the capacity, with a daemon of protocol minor 1 \
+                "no registered host has the tags and the capacity, with a daemon of protocol minor 2 \
                  or later"
             ),
         ]

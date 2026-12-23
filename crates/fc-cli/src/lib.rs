@@ -530,6 +530,22 @@ fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
             format!("  why: {}", f.why),
             format!("  way out: {}", f.way_out),
         ]);
+        if !f.repeats.is_empty() {
+            lines.push(format!("  repeats: {}", f.repeats));
+        }
+        if !f.repeats_unknown.is_empty() {
+            lines.push(format!(
+                "  repeats: {}, which the last verdict does not have",
+                f.repeats_unknown
+            ));
+        }
+    }
+    for answer in &judgment.previous {
+        let now = if answer.fixed { "fixed" } else { "not fixed" };
+        lines.extend([
+            format!("answer to {}: {now}", answer.finding),
+            format!("  why: {}", answer.why),
+        ]);
     }
     lines
 }
