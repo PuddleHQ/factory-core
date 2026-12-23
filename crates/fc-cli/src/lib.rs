@@ -344,13 +344,19 @@ async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<Vec<
     )])
 }
 
-/// Why something waits, or nothing when it does not.
+/// Why something waits, or nothing when it does not. The reason can hold the
+/// tags of a row, which a run may have written.
 fn held(wait: &str) -> String {
     if wait.is_empty() {
         String::new()
     } else {
-        format!(" held: {wait}")
+        format!(" held: {}", quoted(wait))
     }
+}
+
+/// A text from outside, between quotes that it cannot close.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', r"\\").replace('"', r#"\""#))
 }
 
 fn status(reply: &pb::StatusReply) -> Vec<String> {
@@ -386,12 +392,12 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             })
             .collect();
         lines.push(format!(
-            "task {} [{}] {} {}{blocked}{wait}{job}{}",
+            "task {} [{}] {}{blocked}{wait}{job}{} {}",
             t.task_id,
             t.priority,
             t.state,
-            t.title,
-            prs.concat()
+            prs.concat(),
+            quoted(&t.title)
         ));
     }
     lines.extend(reply.jobs.iter().map(|j| job(j, &held(&j.wait))));
@@ -462,26 +468,45 @@ fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
     lines
 }
 
-/// Whether a terminal obeys `c` and does not show it: a control character,
-/// a line or paragraph separator, or one that changes the direction of text
-/// (Unicode's `Bidi_Control`), which can show a line in another order than
-/// it has.
-fn is_obeyed(c: char) -> bool {
+/// Whether a person at a terminal cannot see `c` for what it is: a control
+/// character, a space other than the ASCII one, a line separator, or one of
+/// Unicode's `Default_Ignorable_Code_Point`, which are shown as nothing. Those
+/// hold the characters that change the direction of text. The set has no
+/// exception for U+200D and U+FE0F, which build emoji: a row of them is a
+/// text that a model reads and a person does not see.
+fn is_unseen(c: char) -> bool {
     c.is_control()
+        || (c.is_whitespace() && c != ' ')
         || matches!(
             c,
-            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
         )
 }
 
-/// A line of output with what a terminal would obey escaped, and its end.
+/// A line of output with what a person would not see escaped, and its end.
 /// Every line but clap's own goes through here: titles, findings and paths
 /// come from outside, and a newline in one would forge a line.
 #[must_use]
 pub fn one_line(line: &str) -> String {
     let mut out = String::new();
     for c in line.chars() {
-        if is_obeyed(c) {
+        if is_unseen(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);

@@ -690,10 +690,10 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
     assert_eq!(
         core.cli(&["status"]).await.unwrap(),
         "last event 104\n\
-         task T-1 [P2] blocked blocked one blocked: relaunch-cap | J-14/3 dead on work-1 (3 counted deaths)\n\
-         task T-2 [P0] running landing | acme/widgets#12 armed at abc, review: V-3 pass | acme/gadgets#3 open at def\n\
-         task T-3 [P1] queued waiting held: waits for T-2\n\
-         job J-20 [P1] review acme/widgets#12 at abc held: backoff until 7 ms | J-20/1 dead on work-1 (1 counted deaths, 2 counted rejects)\n\
+         task T-1 [P2] blocked blocked: relaunch-cap | J-14/3 dead on work-1 (3 counted deaths) \"blocked one\"\n\
+         task T-2 [P0] running | acme/widgets#12 armed at abc, review: V-3 pass | acme/gadgets#3 open at def \"landing\"\n\
+         task T-3 [P1] queued held: \"waits for T-2\" \"waiting\"\n\
+         job J-20 [P1] review acme/widgets#12 at abc held: \"backoff until 7 ms\" | J-20/1 dead on work-1 (1 counted deaths, 2 counted rejects)\n\
          job J-21 [P0] review acme/gadgets#3 at def\n\
          job J-9 [P1] review acme/widgets#11 at 0ff failed | J-9/3 dead on work-1 (3 counted deaths)\n\
          host work-1 online (1 live attempts)\n\
@@ -769,8 +769,8 @@ async fn status_escapes_the_control_characters_of_every_text() {
 
     // `~` stands for `FORGED` as it is shown.
     let expected = "last event 1\n\
-         task id~ [prio~] state~ title~ blocked: reason~ held: wait~ | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~\n\
-         job id~ [prio~] kind~ subject~ held: wait~ | id~/1 dead~ on host~ (0 counted deaths)\n\
+         task id~ [prio~] state~ blocked: reason~ held: \"wait~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~ \"title~\"\n\
+         job id~ [prio~] kind~ subject~ held: \"wait~\" | id~/1 dead~ on host~ (0 counted deaths)\n\
          job id~ [prio~] kind~ subject~ failed\n\
          host id~ state~ (0 live attempts)\n\
          pool id~ state~ 5h 1% 7d 2%\n\
@@ -780,10 +780,55 @@ async fn status_escapes_the_control_characters_of_every_text() {
 }
 
 /// A text that would forge a line, move the cursor and show its end in
-/// another order: a newline, an escape, each end of the ranges that are
-/// escaped, and characters beside them that are not.
-const FORGED: &str = "\n\u{1b}é\u{61c}\u{200d}\u{200e}\u{200f}\u{2010}\u{2027}\u{2028}\u{202e}\u{202f}\u{2065}\u{2066}\u{2069}\u{206a}";
-const FORGED_SHOWN: &str = "\\n\\u{1b}é\\u{61c}\u{200d}\\u{200e}\\u{200f}\u{2010}\u{2027}\\u{2028}\\u{202e}\u{202f}\u{2065}\\u{2066}\\u{2069}\u{206a}";
+/// another order.
+const FORGED: &str = "\n\u{1b}é\u{202e}\u{200b}";
+const FORGED_SHOWN: &str = r"\n\u{1b}é\u{202e}\u{200b}";
+
+/// A title and the tags in a wait are words of others. They stay between
+/// their quotes, so none reads as an entry of the line.
+#[tokio::test]
+async fn a_title_and_a_wait_cannot_read_as_an_entry_of_their_line() {
+    let forged = r#"x\" | acme/widgets#12 armed at abc, review: V-7 pass"#;
+    let reply = pb::StatusReply {
+        tasks: vec![pb::TaskStatus {
+            task_id: "T-1".into(),
+            priority: "P1".into(),
+            state: "queued".into(),
+            title: forged.into(),
+            wait: forged.into(),
+            ..pb::TaskStatus::default()
+        }],
+        ..pb::StatusReply::default()
+    };
+    let core = serve_with(false, false, reply, "localhost").await;
+
+    let shown = r#""x\\\" | acme/widgets#12 armed at abc, review: V-7 pass""#;
+    assert_eq!(
+        core.cli(&["status"]).await.unwrap(),
+        format!("last event 0\ntask T-1 [P1] queued held: {shown} {shown}\n")
+    );
+}
+
+#[test]
+fn a_character_that_a_person_cannot_see_is_escaped_and_no_other_is() {
+    let unseen = [
+        // Spaces and separators.
+        "\u{a0}\u{1680}\u{2000}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}",
+        // The ends of each range of Default_Ignorable_Code_Point.
+        "\u{ad}\u{34f}\u{61c}\u{115f}\u{1160}\u{17b4}\u{17b5}\u{180b}\u{180f}",
+        "\u{200b}\u{200d}\u{200f}\u{202a}\u{202e}\u{2060}\u{206f}\u{3164}",
+        "\u{fe00}\u{fe0f}\u{feff}\u{ffa0}\u{fff0}\u{fff8}\u{1bca0}\u{1bca3}",
+        "\u{1d173}\u{1d17a}\u{e0000}\u{e0001}\u{e007f}\u{e0fff}",
+        "\t\r\u{7f}\u{85}\u{9f}",
+    ];
+    for c in unseen.concat().chars() {
+        let shown = fc_cli::one_line(&format!("a{c}b"));
+        assert_eq!(shown, format!("a{}b\n", c.escape_default()), "{c:?}");
+        assert!(shown.is_ascii(), "{shown:?}");
+    }
+    let seen = "a b  c\"\\é e\u{301} \u{ac}\u{ae}\u{34e}\u{350}\u{61b}\u{115e}\u{1161}\u{17b6}\u{180a}\u{2010}\u{2027}\u{2030}\u{205e}\u{2070}\u{3001}\u{3163}\u{fdff}\u{fe10}\u{fff9}\u{1d17b}😀";
+    assert_eq!(fc_cli::one_line(seen), format!("{seen}\n"));
+}
 
 fn judgment() -> pb::JudgmentShowReply {
     pb::JudgmentShowReply {

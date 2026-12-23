@@ -81,10 +81,22 @@ fn invalid(why: impl Into<String>) -> Status {
     Status::invalid_argument(why.into())
 }
 
-fn ids<T: std::str::FromStr<Err = ParseIdError>>(list: &[String]) -> Result<Vec<T>, Status> {
-    list.iter()
-        .map(|s| s.parse().map_err(|e: ParseIdError| invalid(e.to_string())))
-        .collect()
+/// An id as the core writes it. The parser of the domain also takes `T-01` and
+/// `T-+1`. It stays so, because the log keeps the text of a result, and a
+/// replay reads the `deps` in it again.
+fn id<T>(text: &str) -> Result<T, Status>
+where
+    T: std::str::FromStr<Err = ParseIdError> + std::fmt::Display,
+{
+    let id: T = text
+        .parse()
+        .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+    let written = id.to_string();
+    if written == text {
+        Ok(id)
+    } else {
+        Err(invalid(format!("{text:?} is not an id: write {written}")))
+    }
 }
 
 /// A host name is also its id and a key segment.
@@ -237,7 +249,11 @@ impl Operator for OperatorService {
         if r.title.trim().is_empty() {
             return Err(invalid("a task needs a title"));
         }
-        let deps = ids::<TaskId>(&r.deps)?;
+        let deps = r
+            .deps
+            .iter()
+            .map(|dep| id(dep))
+            .collect::<Result<Vec<TaskId>, _>>()?;
         let repo = RepoName(r.repo);
         let footprint = Footprint {
             files: r.footprint_files,
@@ -279,10 +295,7 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::TaskUnstickReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let task_id: TaskId = r
-            .task_id
-            .parse()
-            .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+        let task_id: TaskId = id(&r.task_id)?;
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
         }
@@ -331,11 +344,7 @@ impl Operator for OperatorService {
         request: Request<pb::JudgmentShowRequest>,
     ) -> Result<Response<pb::JudgmentShowReply>, Status> {
         self.actor(&request)?;
-        let id: JudgmentId = request
-            .into_inner()
-            .judgment_id
-            .parse()
-            .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+        let id: JudgmentId = id(&request.into_inner().judgment_id)?;
         let state = self.writer.state();
         let judgment = state
             .judgments

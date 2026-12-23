@@ -44,7 +44,7 @@ the first difference and exits 0.
 | `fc-github` | lib | `GitHub` trait (find/create PR, observe repo, arm, disarm, merge, settings, tokens); `Credentials` (`dev` = the user's gh token, `app` = GitHub App); `HttpGitHub` (REST + GraphQL) and `FileFake` (a JSON-file GitHub for tests, survives kill -9) | reqwest |
 | `fc-core` | bin `factory-core` | the single-writer loop, the gRPC servers (HostLink, Operator), TLS, the effect runner, the periodic tick, boot reconciliation (J88) | all of the above |
 | `fc-daemon` | bin `factory-daemon` | register/link, the spool, `(job, attempt)` dedupe, worktrees, runtime adapters (`claude-cli`, `fake`), the credential helper, the MCP server `brief_update` (J112), resource samples (J108), the usage probe | fc-proto |
-| `fc-cli` | bin `core` | operator commands (`repo add`, `host add`, `task add`, `task unstick`, `effect retry`) and two reads (`status`, `judgment show`), every line of output escaped | fc-proto |
+| `fc-cli` | bin `core` | operator commands (`repo add`, `host add`, `task add`, `task unstick`, `effect retry`) and two reads (`status`, `judgment show`). What a person would not see in a line of output is escaped, except in the usage errors of clap | fc-proto |
 | `fc-testkit` | lib (dev) | embedded Postgres (`postgresql_embedded`, bundled), process spawning, kill -9 helpers, the replay checker | all |
 
 ## Domain shape (`fc-domain`)

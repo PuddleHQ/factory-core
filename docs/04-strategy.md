@@ -173,9 +173,13 @@ retried command with the same key returns the first result. The skeleton needs:
 | `core status` | nothing | a read, with no idempotency key: the tasks with their PRs and each PR's review, the jobs without a task, hosts, pools and alerts ([flow 5 §11](flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](flows/flow-06-landing.md#14-ui-view)) |
 | `core judgment show V-<n>` | nothing | a read, with no idempotency key: a verdict of the factory, its reason and each finding with its id ([flow 2 §1.4](flows/flow-02-decisions.md#14-judgment-record)) |
 
-The CLI escapes what a terminal would obey and not show: control characters, line and
-paragraph separators, and the characters that change the direction of text. A title or a
-finding comes from outside, so it can forge no line and move no cursor.
+The CLI escapes what a person at a terminal would not see: control characters, line
+separators, spaces other than the ASCII one, and the characters that Unicode shows as nothing,
+such as zero-width ones and those that change the direction of text. The usage errors of the
+argument parser are not escaped. They repeat only what the person typed. Titles and waits are
+printed in quotes. So a text from outside cannot start a line of the output, move the cursor
+or close its quotes. It can start a row of the screen when the terminal wraps a long line. To
+see the lines as they are, pipe the output to `less -S`.
 
 **Tick** (**judgment**, J87). The core reconciles **on every recorded input
 event** (a daemon message, a CLI command, a GitHub observation) and on a

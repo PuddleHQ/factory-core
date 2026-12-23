@@ -1436,6 +1436,18 @@ async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
     let shown = core.judgment_show("V-1").await.unwrap();
     let unknown = refusal(core.judgment_show("V-9").await);
     let no_id = refusal(core.judgment_show("J-1").await);
+    let other_spellings = [
+        refusal(core.judgment_show("V-01").await),
+        refusal(core.judgment_show("V-+1").await),
+        refusal(core.unstick("u1", "T-01", "r").await),
+        refusal(
+            core.task_add(pb::TaskAddRequest {
+                deps: vec!["T-+1".into()],
+                ..task("t9", "dep")
+            })
+            .await,
+        ),
+    ];
     let stranger = pb::JudgmentShowRequest {
         judgment_id: "V-1".into(),
     };
@@ -1479,6 +1491,16 @@ async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
     );
     assert_eq!(unknown, (Code::NotFound, "no judgment V-9".into()));
     assert_eq!(no_id.0, Code::InvalidArgument);
+    assert_eq!(
+        other_spellings,
+        [
+            r#""V-01" is not an id: write V-1"#,
+            r#""V-+1" is not an id: write V-1"#,
+            r#""T-01" is not an id: write T-1"#,
+            r#""T-+1" is not an id: write T-1"#,
+        ]
+        .map(|why| (Code::InvalidArgument, why.to_owned()))
+    );
     assert_eq!(
         stranger,
         (Code::Unauthenticated, "unknown operator token".into())
