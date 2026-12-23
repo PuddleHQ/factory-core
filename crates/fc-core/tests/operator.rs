@@ -367,12 +367,102 @@ async fn a_repo_is_enrolled_once_per_key_under_the_tokens_actor() {
 #[tokio::test]
 async fn a_repo_must_be_owner_slash_repo() {
     let core = core().await;
-    for bad in ["widgets", "acme/", "/widgets", "acme/widgets/x"] {
+    for bad in ["widgets", "acme/", "/widgets", "acme/widgets/x", "acme//x"] {
         assert_eq!(
             refusal(core.repo_add("k1", bad).await),
             (Code::InvalidArgument, format!("{bad:?} is not owner/repo"))
         );
     }
+}
+
+/// A name with `#`, or the name `.` or `..`, was enrolled, and no call to
+/// GitHub could then reach the repo.
+#[tokio::test]
+async fn a_repo_is_one_that_github_can_name() {
+    let core = core().await;
+    let long_owner = format!("{}/widgets", "a".repeat(40));
+    let long_name = format!("acme/{}", "w".repeat(101));
+    for (bad, why) in [
+        (
+            "ac#me/widgets",
+            "its owner has a character other than a letter, a digit, '-' or '_'",
+        ),
+        (
+            "ac.me/widgets",
+            "its owner has a character other than a letter, a digit, '-' or '_'",
+        ),
+        (
+            "acme/wid#gets",
+            "its name has a character other than a letter, a digit, '-', '_' or '.'",
+        ),
+        (
+            "acme/wid gets",
+            "its name has a character other than a letter, a digit, '-', '_' or '.'",
+        ),
+        ("acme/.", "its name is '.' or '..'"),
+        ("acme/..", "its name is '.' or '..'"),
+        ("acme/widgets.git", "its name ends in '.git'"),
+        ("acme/widgets.GIT", "its name ends in '.git'"),
+        ("acme/.git", "its name ends in '.git'"),
+        (
+            long_owner.as_str(),
+            "its owner is longer than 39 bytes or its name longer than 100",
+        ),
+        (
+            long_name.as_str(),
+            "its owner is longer than 39 bytes or its name longer than 100",
+        ),
+    ] {
+        assert_eq!(
+            refusal(core.repo_add("k1", bad).await),
+            (
+                Code::InvalidArgument,
+                format!("{bad:?} is not a repository on GitHub: {why}")
+            )
+        );
+    }
+    assert_eq!(core.writer.state().repos.len(), 0);
+
+    let longest = format!("{}/{}", "a".repeat(39), "w".repeat(100));
+    for (key, good) in [
+        ("k1", "Acme-HQ_1/wid.gets_2-x"),
+        ("k2", "acme/..."),
+        ("k4", "acme/widgets.github"),
+        ("k3", longest.as_str()),
+    ] {
+        core.repo_add(key, good).await.unwrap();
+    }
+
+    assert_eq!(
+        core.writer.state().repos.keys().collect::<Vec<_>>(),
+        [
+            &RepoName("Acme-HQ_1/wid.gets_2-x".into()),
+            &RepoName(longest.clone()),
+            &RepoName("acme/...".into()),
+            &RepoName("acme/widgets.github".into()),
+        ]
+    );
+}
+
+/// Only the command holds a name to the rule. A log that enrolled another
+/// name before the rule replays to the state it had.
+#[tokio::test]
+async fn a_repo_name_enrolled_before_the_rule_still_replays() {
+    let core = core().await;
+    let old = RepoName("acme/wid#gets".into());
+    core.submit(EventBody::RepoEnrolled(RepoEnrolled {
+        repo: old.clone(),
+        integration_branch: "main".into(),
+        installation_id: None,
+        spec_paths: Vec::new(),
+        own: true,
+    }))
+    .await;
+
+    let replayed = core.db.store().await.load_state().await.unwrap();
+
+    assert_eq!(replayed.repos.keys().collect::<Vec<_>>(), [&old]);
+    assert_eq!(replayed.repos, core.writer.state().repos);
 }
 
 /// The daemon holds every branch of an `Assign` to the same rule. A name

@@ -100,6 +100,38 @@ fn new_token() -> Result<String, Status> {
     Ok(format!("fch_{}", crate::hex(&bytes)))
 }
 
+/// GitHub's longest owner and repository names, in bytes.
+const MAX_OWNER: usize = 39;
+const MAX_REPO: usize = 100;
+
+/// Passes `owner/repo` as GitHub names a repository: an owner of ASCII
+/// letters, digits, `-` and `_`, and a name of those and `.` that is not
+/// `.` or `..` and does not end in `.git`. Any other name is one that no
+/// call could reach. Only this
+/// command holds a name to the rule: a log that enrolled another name
+/// before the rule replays as it was recorded (F6-J21).
+fn check_repo(repo: &str) -> Result<(), String> {
+    let (owner, name) = repo
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .ok_or_else(|| format!("{repo:?} is not owner/repo"))?;
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let why = if !owner.chars().all(word) {
+        "its owner has a character other than a letter, a digit, '-' or '_'"
+    } else if !name.chars().all(|c| word(c) || c == '.') {
+        "its name has a character other than a letter, a digit, '-', '_' or '.'"
+    } else if name == "." || name == ".." {
+        "its name is '.' or '..'"
+    } else if name.to_ascii_lowercase().ends_with(".git") {
+        "its name ends in '.git'"
+    } else if owner.len() > MAX_OWNER || name.len() > MAX_REPO {
+        "its owner is longer than 39 bytes or its name longer than 100"
+    } else {
+        return Ok(());
+    };
+    Err(format!("{repo:?} is not a repository on GitHub: {why}"))
+}
+
 #[tonic::async_trait]
 impl Operator for OperatorService {
     async fn repo_add(
@@ -108,10 +140,7 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::RepoAddReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let valid = r.repo.split('/').filter(|part| !part.is_empty()).count() == 2;
-        if !valid {
-            return Err(invalid(format!("{:?} is not owner/repo", r.repo)));
-        }
+        check_repo(&r.repo).map_err(invalid)?;
         // An empty branch is the domain's to refuse: no name is assumed.
         if !r.integration_branch.is_empty() {
             fc_proto::branch::check(&r.integration_branch)

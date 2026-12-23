@@ -9,7 +9,7 @@ use crate::knobs;
 use crate::landing;
 use crate::model::{
     Applied, AttemptReason, Cause, HostProperties, HostState, JobOutcome, JobState, KillReason,
-    LandingState, RejectReason, TaskClass, TaskState, Work, WorkerOutcome,
+    LandingState, RejectReason, StopScope, TaskClass, TaskState, Work, WorkerOutcome,
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, JobCreated,
@@ -138,6 +138,16 @@ impl State {
                     until: e.until,
                     reason: e.reason.clone(),
                 });
+                // A landing STOP takes back every arm that is not read back
+                // yet (flow 6 §5). The lander pre-checks the head again when
+                // the STOP ends: its base or draft flag may have changed.
+                // And auto-merge that turns on during the STOP has then no
+                // request of the core behind it, so it is turned off.
+                if e.scope == StopScope::Landing {
+                    for record in &mut self.landings {
+                        record.arm_requested = false;
+                    }
+                }
             }
             EventBody::StopCleared(e) => self.stops.retain(|stop| stop.scope != e.scope),
 
