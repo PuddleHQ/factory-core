@@ -1371,6 +1371,15 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   (§7); every 5 min otherwise. 60 s is the experiment's TTL (verified). There
   are no webhooks: the core sits behind the internal traefik with no inbound
   route from GitHub.
+  - **A head that the core knows and did not see yet** (**judgment**, F6-J96). A red,
+    conflicting, queue-failed or refused PR waits for a hand, so it is read every 5 min. Once
+    the current attempt of its task attests another head than the one last observed, the hand has
+    come. A repo that was read every 5 min is then read at once, and every 60 s until an
+    observation shows that head. A repo that is already read every 60 s keeps its cadence, and a
+    result that arrives during a read waits for the next one, 60 s later. The
+    fast reads end 10 min after the last runtime event of the run, or when another attempt
+    becomes the current one. A budget that runs low ends them too, as it does every fast read,
+    but not the read at once.
 - **Rate limit** (**judgment**, F6-J8): the reader tracks the remaining budget
   from the response headers. On a 403 or 429 it honours `Retry-After` or the
   reset header; without one it backs off 120 s (verified, `gh-cached.sh`),
@@ -1760,7 +1769,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   → P0 fixer row with the ids.
 - **F6-J7** — a new head is pre-checked and re-armed.
 - **F6-J8** — the single GitHub reader: one query per repo, 60 s / 5 min
-  cadence, 120 s → 15 min backoff, 20 % budget floor, conditional REST reads,
+  cadence (F6-J96 adds a case to the 60 s), 120 s → 15 min backoff, 20 % budget floor,
+  conditional REST reads,
   stale-observation rules; a used-up budget (REST or GraphQL) holds back its own calls only.
 - **F6-J9** — observations recorded on change, plus a `gh.poll` heartbeat.
   Revised 2026-12-22: "change" is measured against the last recorded
@@ -2132,7 +2142,8 @@ One of 2026-12-23, for a refusal whose facts are gone (§4, a part of issue 77).
   live. So P4 raises none. A `queued` row launches again, and the new attempt decides on the
   head. A PR that no row links is not the core's to land. Between a run's result and the next
   poll the record can hold the head from before that run. The alert then comes and goes, as
-  `pr-red` does.
+  `pr-red` does. In the live trial `pr-refused` stood for 9 s and `pr-red` for 4 min. That poll
+  now comes at once (F6-J96), so both alerts normally stand for as long as one read takes.
   The price is one record for each change of a fact, and none for a poll that shows the same one.
   Rejected: ending only P1, because the other rules leave the same silent state. Rejected: a new
   pre-check at every poll, because the log would get one refusal per poll. Rejected: the
@@ -2215,6 +2226,28 @@ Six more of 2026-12-23, for an armed head that GitHub does not queue (§5, issue
   GitHub refused to run the scan of the trial's head again, and a new head freed the PR. In the
   trial that took a detour: the PR was made a draft, so that the core refused it and `unstick` took
   the row. An `unstick` that waits for a host is cancelled when GitHub queues the head first.
+
+One more of 2026-12-23, for a repaired head that the core read late (§6, issue 97).
+
+- **F6-J96**: a PR is read fast while the current attempt of its task attested another head than
+  the one last observed. In the live trial a worker repaired a red PR, and the core read it
+  4 min 18 s after the result. The first read comes at once if the repo was read slowly. It is
+  one request more for each result, and none for a PR at rest.
+  The bound is 10 min from the last runtime event of the run. A push normally shows on GitHub in
+  seconds, so a head that is not there after 10 min is taken for lost or pushed over, and that needs
+  a hand. Such a head costs about ten polls instead of two. When 10 min or more pass between
+  the last event and the result, because the machine of the core slept or its clock jumped, the
+  head gets no fast read and waits up to 5 min, as before. A bound from the time of the result would
+  close that and needs a new field in the state, which this rare case is not worth. The state holds that time already, and it is
+  on the core's clock. Rejected: the time at which the daemon read the head. It is on the clock
+  of the host, and it is old when a host comes back with a spooled result.
+  The alerts keep their rules. `pr-red` and `pr-refused` can still be raised at the result and
+  end with the read. They stand longer when GitHub shows the head late, when the read fails, or
+  when another PR of the repo already had it on the 60 s cadence.
+  Left out: the same after `task.unstuck`. At that moment there is no new head to see. The new
+  attempt holds the PR, no rule acts on it before the result, and the result now brings the read.
+  An `unstick` that waits for a host is cancelled up to 5 min late when somebody repairs the PR by
+  hand, as before.
 
 Left out: a first arm that waits for the repository's own `code_scanning` rule. F6-J90 alone frees
 the head of the live case. GitHub queued 6 of 6 heads by itself when the scan ended last, so the

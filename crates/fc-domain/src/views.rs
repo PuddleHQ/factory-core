@@ -11,7 +11,7 @@ use crate::model::{
 use crate::payload::{HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews::{self, NoReview};
-use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
+use crate::state::{AttemptState, FailingEffect, LandingRecord, Owner, Refused, State};
 use std::collections::BTreeMap;
 
 /// An effect the core decided and has no read-back for yet. The effect
@@ -282,6 +282,23 @@ impl State {
         self.landing(pr)
             .and_then(|record| reviews::contradiction(self, record))
             .is_some_and(|shown| !shown.is_later)
+    }
+
+    /// Whether GitHub has yet to show the head that the current attempt on the
+    /// PR attested (F6-J96). The wait runs from the last runtime event of the
+    /// run, which is on the core's clock. It is normally just before the
+    /// result. When the machine slept in between, the wait can be over already.
+    #[must_use]
+    pub fn awaits_head(&self, record: &LandingRecord, now: Timestamp) -> bool {
+        let row = reviews::row(self, record);
+        let Some((_, attempt)) = row.and_then(|task| self.current_attempt(task)) else {
+            return false;
+        };
+        let attested = attempt.reported_head_sha.as_ref();
+        attested.is_some_and(|head| *head != record.head_sha)
+            && attempt
+                .last_activity
+                .is_some_and(|last| now < last + knobs::HEAD_WAIT)
     }
 
     /// Whether the current head of `pr` needs a review now, and why not when

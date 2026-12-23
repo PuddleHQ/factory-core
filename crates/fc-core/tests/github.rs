@@ -972,12 +972,23 @@ async fn report_finish_at(
     head: &str,
     verified: serde_json::Value,
 ) {
+    gh.fake.push(&repo(), &format!("task/T-{n}"), head).unwrap();
+    attest_finish(writer, at, n, head, verified).await;
+}
+
+/// The result of `report_finish_at` alone: whoever calls it pushes `head`.
+async fn attest_finish(
+    writer: &Writer,
+    at: AttemptRef,
+    n: u64,
+    head: &str,
+    verified: serde_json::Value,
+) {
     let branch = format!("task/T-{n}");
     until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
     })
     .await;
-    gh.fake.push(&repo(), &branch, head).unwrap();
     input(
         writer,
         EventBody::AttemptAccepted(AttemptAccepted {
@@ -4531,4 +4542,110 @@ async fn a_head_that_github_blocks_for_a_quarter_raises_an_alert_and_keeps_its_a
         (gh.count("disable_auto_merge"), the_pr(&gh).auto_merge),
         (calls, true)
     );
+}
+
+// ---------- a head that the core knows and did not see yet (F6-J96) ----------
+
+/// T-1's PR is red at `TASK_HEAD`, and an `unstick` gave the row a second
+/// attempt. No poller runs.
+async fn red_with_a_second_attempt(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+) -> (Writer, tokio::task::JoinHandle<()>, AttemptRef) {
+    gh.fake
+        .with_world(|world| {
+            world.repos.get_mut(&repo()).unwrap().ci = fc_github::CiScript {
+                checks: vec![("ci".into(), Conclusion::Failure)],
+                polls: 0,
+            };
+        })
+        .unwrap();
+    let (writer, runner) = finish(db, gh, serde_json::json!([]), None).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    observe_and_record(gh, &writer).await;
+    assert_eq!(landing_of(&writer).state, LandingState::Red);
+    let unstick = TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "ci is red".into(),
+    };
+    input(&writer, EventBody::TaskUnstuck(unstick)).await;
+    let state = writer.state();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    let second = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+    (writer, runner, second)
+}
+
+fn is_at(state: &fc_domain::State, head: &str) -> bool {
+    state.landing(&pr()).unwrap().head_sha == head
+}
+
+/// The live case of 2026-12-23: the worker repaired a red PR, and the core
+/// read GitHub 4 min 18 s after its result. No cadence is due in this test,
+/// so the second read is the one that the result asks for.
+#[tokio::test]
+async fn a_repaired_head_of_a_red_pr_is_read_once_and_at_once_after_the_result() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner, second) = red_with_a_second_attempt(&db, &gh).await;
+    assert_eq!(poll_once(&db, &gh, &writer).await, "gh.poll");
+
+    report_finish_at(&writer, &gh, second, 1, PUSHED_HEAD, serde_json::json!([])).await;
+    until(&writer, |state| is_at(state, PUSHED_HEAD)).await;
+
+    assert_eq!(gh.count("observe"), 2);
+}
+
+/// GitHub shows the push late. Once it shows it, the PR is red again and at
+/// rest, with the attempt that attested its head still the current one.
+#[tokio::test]
+async fn an_attested_head_is_read_fast_until_github_shows_it_and_slowly_after_that() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner, second) = red_with_a_second_attempt(&db, &gh).await;
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_SLOW);
+
+    attest_finish(&writer, second, 1, PUSHED_HEAD, serde_json::json!([])).await;
+    let reported = gh.count("observe");
+    until(&writer, |_| gh.count("observe") >= reported + 5).await;
+    let waiting = gh.gaps("observe").split_off(reported);
+    gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
+    until(&writer, |state| is_at(state, PUSHED_HEAD)).await;
+    let shown = gh.count("observe");
+    until(&writer, |_| gh.count("observe") > shown).await;
+    let resting = gh.gaps("observe")[shown - 1];
+
+    assert_eq!(landing_of(&writer).state, LandingState::Red);
+    assert!(waiting.iter().all(|ms| *ms < 2_500), "{waiting:?}");
+    assert!(resting >= 5_000, "{resting}");
+}
+
+/// The gaps between the first three reads of a core that starts `ago` after
+/// the result, while GitHub never shows the attested head.
+async fn gaps_with_a_lost_push(ago: Span) -> Vec<u128> {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner, second) = red_with_a_second_attempt(&db, &gh).await;
+    attest_finish(&writer, second, 1, PUSHED_HEAD, serde_json::json!([])).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrUpdated(_))).await;
+    runner.abort();
+    drop(writer);
+    let later = start_with(&aged(&db, ago).await, standard_tier()).await;
+    tokio::time::pause();
+    spawn_poller(&gh, &later);
+    until(&later, |_| gh.count("observe") >= 3).await;
+    assert!(is_at(&later.state(), TASK_HEAD));
+    gh.gap_secs("observe")[..2].to_vec()
+}
+
+#[tokio::test]
+async fn a_head_that_github_has_not_shown_for_eight_minutes_is_read_fast() {
+    assert_eq!(gaps_with_a_lost_push(Span::mins(8)).await, [1, 1]);
+}
+
+#[tokio::test]
+async fn a_head_that_github_has_not_shown_for_eleven_minutes_is_read_slowly() {
+    assert_eq!(gaps_with_a_lost_push(Span::mins(11)).await, [10, 10]);
 }
