@@ -302,14 +302,13 @@ dispatched when a pull request's head changes. Its typed result is the
 verdict, and the core posts the status from it. J116 proposed this.
 [Flow 6 §3.1](flows/flow-06-landing.md#31-the-review-job-mwe) now draws it for the MWE,
 once per head and after the other required checks (the job confirmed 2026-12-22, its
-details **judgment**, F6-J15). It is not built. Until then the session that coordinates the
-work runs the review and posts the status. For the driver's own pull requests that
-stays so.
+details **judgment**, F6-J15). It is built (#84). For the driver's own pull
+requests the session that coordinates the work still runs the review and posts the status.
 
 **Forgery.** A workflow in the repository can post a status named `review` with
 its own token, and a pull request can change the workflow. In the MWE the core
 therefore arms a factory pull request only on its own recorded verdict for that head, and
-ignores the status (**judgment**, F6-J16; not built). GitHub still accepts a forged status,
+ignores the status (**judgment**, F6-J16; built, #81). GitHub still accepts a forged status,
 so a pull request that something else puts in the merge queue can merge without a review.
 Pinning the required check to the factory's GitHub App (`integration_id` in the ruleset)
 would close that hole (J117). It would not stop a worker that runs as the core's own OS user

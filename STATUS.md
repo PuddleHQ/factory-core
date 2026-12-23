@@ -1174,7 +1174,7 @@ above and in that file's history.
   [open questions of flow 4](docs/flows/flow-04-scheduling.md#open-questions), and none blocks
   the build.
 - **The live run is allowed** (user, 2026-12-23), in a public scratch repo, usage included. It
-  waits until #84, the edges with `core task drop`, and issues 80 and 82 are on `master`. The
+  waits until the edges with `core task drop` and the fixes of issues 80 and 82 are on `master`. The
   plan is `~/.claude/orchestrate/factory-core-mwe/plan-live-trial.md`. The same answer covers
   workers that run as the OS user of the core, on the user's own repositories only.
 - **Two questions on the review job wait for the user** (2026-12-23): which model reviews, and
@@ -1328,7 +1328,7 @@ the other.
 | 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head. The subject comes from the observation, 40 lower-case hex digits. Merged as #84 | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F6-J54 to J58, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
 | 11 | the last verdict and the task as files, the checks of `previous`, `maxItems` on `previous`, a limit on the task text that the `Assign` carries, and `protocol_minor` 2 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
 | 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7, 9; `core task drop` of unit 7, for test 12.7 |
-| 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11; the live run also issues 80 and 82 (the user allowed it on 2026-12-23) |
+| 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11 for the fault suite; the live run needs 9, the edges with `core task drop`, and issues 80 and 82, and not 11 (allowed by the user on 2026-12-23) |
 
 A pull request that adds an event, changes the stored state or changes a rule raises the
 version that belongs to it, and takes the next free number when it is rebased. The findings of a
