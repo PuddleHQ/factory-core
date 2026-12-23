@@ -370,6 +370,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         state: PrState::Open,
         draft: false,
         mergeable: Mergeable::Mergeable,
+        merge_state: MergeState::Unknown,
         checks: vec![
             Check {
                 name: "ci".into(),
@@ -1166,7 +1167,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
     });
     let graphql = json!({"data": {"repository": {
         "open": {"nodes": [conflicting, {"number": 9, "headRefName": "task/T-9"}]},
-        "t7": conflicting,
+        "t7": {"mergeStateStatus": "DIRTY"},
         "t4": {"number": 4, "headRefName": "task/T-4", "headRefOid": "h4", "baseRefName": "master",
                "state": "CLOSED", "isDraft": false, "autoMergeRequest": null,
                "mergeQueueEntry": null, "changedFiles": 0, "mergeCommit": null, "commits": {"nodes": []}},
@@ -1196,6 +1197,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     state: PrState::Open,
                     draft: true,
                     mergeable: Mergeable::Conflicting,
+                    merge_state: MergeState::Dirty,
                     checks,
                     auto_merge: false,
                     queue_entry: None,
@@ -1211,6 +1213,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     state: PrState::Closed,
                     draft: false,
                     mergeable: Mergeable::Unknown,
+                    merge_state: MergeState::Unknown,
                     checks: vec![],
                     auto_merge: false,
                     queue_entry: None,
@@ -1355,6 +1358,7 @@ fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved)
         state: PrState::Closed,
         draft: false,
         mergeable: Mergeable::Unknown,
+        merge_state: MergeState::Unknown,
         checks: vec![],
         auto_merge: false,
         queue_entry: None,
@@ -1371,6 +1375,53 @@ fn unreadable(pr: u64, reason: &str) -> fc_domain::payload::PrUnreadable {
         pr,
         reason: reason.into(),
     }
+}
+
+/// GitHub takes long to work out the merge state, so the poll asks for it only
+/// for the PRs that the core tracks. A word that is new or missing says
+/// nothing, and takes no PR away.
+#[tokio::test]
+async fn the_merge_state_is_read_for_each_tracked_pr_and_not_for_the_list() {
+    let words = [
+        (Some("CLEAN"), MergeState::Clean),
+        (Some("UNSTABLE"), MergeState::Unstable),
+        (Some("HAS_HOOKS"), MergeState::HasHooks),
+        (Some("BLOCKED"), MergeState::Blocked),
+        (Some("BEHIND"), MergeState::Behind),
+        (Some("DIRTY"), MergeState::Dirty),
+        (Some("DRAFT"), MergeState::Draft),
+        (Some("UNKNOWN"), MergeState::Unknown),
+        (Some("SOMETHING_NEW"), MergeState::Unknown),
+        (None, MergeState::Unknown),
+    ];
+    let mut repository =
+        json!({"ref": null, "open": {"nodes": [closed_pr(20).0, closed_pr(21).0]}});
+    let mut expected = vec![closed_pr(20).1, closed_pr(21).1];
+    expected[0].merge_state = MergeState::Clean;
+    repository["t20"] = json!({"mergeStateStatus": "CLEAN"});
+    for (number, (word, state)) in (1..).zip(words) {
+        let (mut node, mut seen) = closed_pr(number);
+        node["mergeStateStatus"] = json!(word);
+        seen.merge_state = state;
+        repository[format!("t{number}")] = node;
+        expected.push(seen);
+    }
+    let (base, seen) = serve(vec![
+        ok(&json!([])),
+        ok(&json!({"data": {"repository": repository}})),
+    ])
+    .await;
+    let tracked: Vec<u64> = std::iter::once(20).chain(1..=10).collect();
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &tracked)
+        .await
+        .unwrap();
+
+    assert_eq!((snapshot.prs, snapshot.unreadable), (expected, vec![]));
+    let query = seen.lock().unwrap()[1].clone();
+    assert_eq!(query.matches("mergeStateStatus").count(), tracked.len());
+    assert!(query.contains("t20: pullRequest(number: 20) { mergeStateStatus number"));
 }
 
 /// GitHub's answer for a PR it cannot resolve, as read from the real API.

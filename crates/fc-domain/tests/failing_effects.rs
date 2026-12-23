@@ -311,7 +311,7 @@ fn an_unstick_takes_a_task_whose_pull_request_cannot_be_opened() {
     };
     let refused = Err(state::Refused(
         "T-1 is Running: unstick needs blocked relaunch-cap, or running with a red, \
-         conflicting, queue-failed or refused PR"
+         conflicting, queue-failed, refused or unqueued PR"
             .into(),
     ));
 

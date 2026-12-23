@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::payload::Judged;
 use crate::placement::{Board, Candidate};
-use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, State};
+use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, Stall, State};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn raise(state: &State) -> Batch {
@@ -229,6 +229,42 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
+/// An armed head that does not get into the merge queue, though each required
+/// check passes: GitHub leaves it out arm after arm (F6-J92), or says that
+/// something else holds it (F6-J94). The alert ends once GitHub queues it.
+fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let owned = |record: &&LandingRecord| {
+        let task = state.tasks.get(&record.task_id);
+        task.is_some_and(|task| owns(task, &record.pr))
+    };
+    state.landings.iter().filter(owned).filter_map(|record| {
+        let why = match record.stall()? {
+            Stall::PassedOver => format!(
+                "GitHub could merge it and did not queue it after {} arms. The core arms it \
+                 again every {} min. Add it to the merge queue on GitHub",
+                knobs::UNQUEUED_ARMS_ALERT,
+                knobs::QUEUE_WAIT_SLOW.as_secs() / 60
+            ),
+            Stall::Held(says) => format!(
+                "it is armed, its required checks pass, and GitHub still says `{}` after {} min. \
+                 Look on GitHub for the rule that holds it, such as a missing code scanning result",
+                name(says),
+                knobs::BLOCKED_WAIT.as_secs() / 60
+            ),
+        };
+        Some(Alert {
+            kind: AlertKind::PrNotQueued,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail: format!(
+                "{}: {why}, or get a new head with `core task unstick {}`",
+                record.head_sha, record.task_id
+            ),
+        })
+    })
+}
+
 /// A PR where GitHub and the core's own verdict disagree (F6-J32). The core
 /// repairs neither: a workflow could answer each post with another.
 fn review_mismatches(state: &State) -> impl Iterator<Item = Alert> + '_ {
@@ -434,6 +470,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(jobs_without_a_token(state));
     out.extend(unanswered_kills(state));
     out.extend(refused_prs(state));
+    out.extend(unqueued_prs(state));
     out.extend(unreadable_prs(state));
     out.extend(unjudged_prs(state));
     out.extend(repos_without_a_reviewer(state));

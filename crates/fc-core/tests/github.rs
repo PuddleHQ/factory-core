@@ -16,10 +16,10 @@ use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     Alert, AlertKind, BranchAttestation, Check, Conclusion, CoreConfig, DisarmReason, Exit,
-    Footprint, HostProperties, JobState, LandingState, Mergeable, PrState, PrecheckRule, Priority,
-    Protocol, QueueEntry, RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice,
-    RuntimeInfo, StatusState, StopScope, Subject, TaskKind, TaskSource, TasklessWork, Tier, Totals,
-    Work,
+    Footprint, HostProperties, JobState, LandingState, MergeState, Mergeable, PrState,
+    PrecheckRule, Priority, Protocol, QueueEntry, RejectReason, Resources, ReviewSubject,
+    RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, StopScope, Subject, TaskKind,
+    TaskSource, TasklessWork, Tier, Totals, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
@@ -29,12 +29,12 @@ use fc_domain::payload::{
 };
 use fc_domain::state::{FailingEffect, Owner, Revoke};
 use fc_domain::{
-    Actor, AttemptRef, Event, EventBody, HostId, NoReview, PrRef, RepoName, RuntimeName, TaskId,
-    Timestamp,
+    Actor, AttemptRef, Event, EventBody, HostId, Kind, NoReview, PrRef, RepoName, RuntimeName,
+    Span, TaskId, Timestamp,
 };
 use fc_github::{
     AppliedSettings, ArmState, ClosedPr, FakeQueue, FakeStatus, FileFake, GitHub, GitHubError,
-    MintedToken, NewPr, PrHandle, RepoSnapshot, Secret, SeenStatus,
+    KeptOut, MintedToken, NewPr, PrHandle, RepoSnapshot, Secret, SeenStatus,
 };
 use fc_proto::operator::v1::operator_server::Operator as _;
 use fc_proto::operator::v1::{StatusReply, StatusRequest};
@@ -3296,6 +3296,7 @@ async fn start_review_of(writer: &Writer, number: u64, head: &str) -> AttemptRef
             state: PrState::Open,
             draft: false,
             mergeable: Mergeable::Mergeable,
+            merge_state: MergeState::Clean,
             checks: vec![Check {
                 name: "ci".into(),
                 required: true,
@@ -4306,4 +4307,196 @@ async fn a_head_whose_entry_shows_after_the_disarm_gets_no_status_in_the_queue()
     assert_eq!(waiting, (PrState::Open, LandingState::Queued));
     assert_eq!(landing_of(&writer).state, LandingState::QueueFailed);
     assert_eq!(posted_on(&db).await, [TASK_HEAD]);
+}
+
+// ---------- a head that GitHub leaves out of its queue (F6-J90) ----------
+
+/// The log of `db` as if all of it had happened `by` earlier, in a database of
+/// its own. The core reads the machine's clock, so a wait of minutes has to
+/// lie behind it.
+async fn aged(db: &TestDb, by: Span) -> TestDb {
+    let old = fc_testkit::test_db().await;
+    let mut store = old.store().await;
+    let mut state = store.load_state().await.unwrap();
+    let earlier = |at: Timestamp| Timestamp(at.0 - by.0);
+    // The store makes a tick of its own before each input.
+    let is_input = |b: &EventBody| b.kind() == Kind::Input && !matches!(b, EventBody::TickClock(_));
+    for mut event in recorded(db, is_input).await {
+        if let EventBody::CoreBooted(boot) = &mut event.body {
+            boot.at = earlier(boot.at);
+        } else if let EventBody::GhPrObserved(seen) = &mut event.body {
+            seen.observed_at = earlier(seen.observed_at);
+        }
+        let input = NewEvent::new(event.actor, event.body);
+        let at = earlier(event.recorded_at);
+        store.submit(&mut state, at, input).await.unwrap();
+    }
+    old
+}
+
+/// `ci` passes, the core arms the head, and code scanning passes last. The log
+/// ends `ago` with a poll of that head, and GitHub says `says` of it. No core
+/// runs.
+async fn armed_before_the_scan(gh: &Arc<Scripted>, ago: Span, says: MergeState) -> TestDb {
+    let db = fc_testkit::test_db().await;
+    let (writer, runner) = finish(&db, gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().code_scanning = Some(5))
+        .unwrap();
+    input(&writer, observed_green(gh).await).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    if says == MergeState::Blocked {
+        change_the_pr(gh, |pr| pr.kept_out = KeptOut::Held);
+    }
+    for _ in 0..6 {
+        observe_and_record(gh, &writer).await;
+    }
+    let seen = landing_of(&writer).observation.unwrap();
+    assert_eq!(
+        (seen.merge_state, seen.auto_merge, seen.queue_entry),
+        (says, true, None)
+    );
+    runner.abort();
+    aged(&db, ago).await
+}
+
+/// The live case of 2026-12-23: GitHub could merge the head for three minutes,
+/// and does not queue it.
+async fn passed_over(gh: &Arc<Scripted>) -> TestDb {
+    let db = armed_before_the_scan(gh, Span::mins(3), MergeState::Clean).await;
+    assert_eq!(the_pr(gh).kept_out, KeptOut::PassedOver);
+    db
+}
+
+/// The core on the log of `db`, with its effects and its poller.
+async fn run_core(db: &TestDb, gh: &Arc<Scripted>) -> Writer {
+    let writer = start_with(db, standard_tier()).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    spawn_poller_with(gh, &writer, LANDING_FAST, LANDING_SLOW);
+    writer
+}
+
+async fn until_merged(writer: &Writer) {
+    until(writer, |state| {
+        state.landing(&pr()).unwrap().state == LandingState::Merged
+    })
+    .await;
+}
+
+/// What the lander asked for and read back, in order.
+async fn lander_events(db: &TestDb) -> Vec<String> {
+    let of_the_lander = |b: &EventBody| b.type_name().starts_with("lander.");
+    let name = |event: Event| {
+        if let EventBody::LanderDisarmRequested(e) = event.body {
+            format!("disarm for {:?}", e.reason)
+        } else {
+            event.body.type_name().to_owned()
+        }
+    };
+    let events = recorded(db, of_the_lander).await;
+    events.into_iter().map(name).collect()
+}
+
+const ARMED_TWICE: [&str; 6] = [
+    "lander.arm_requested",
+    "lander.armed",
+    "disarm for NotQueued",
+    "lander.disarmed",
+    "lander.arm_requested",
+    "lander.armed",
+];
+
+#[tokio::test]
+async fn a_head_that_github_does_not_queue_after_a_late_scan_is_armed_again_and_merges() {
+    let gh = Scripted::new();
+    let db = passed_over(&gh).await;
+
+    let writer = run_core(&db, &gh).await;
+    until_merged(&writer).await;
+
+    assert_eq!(the_pr(&gh).state, PrState::Merged);
+    assert_eq!(lander_events(&db).await, ARMED_TWICE);
+    assert_eq!(
+        (
+            gh.count("enable_auto_merge"),
+            gh.count("disable_auto_merge"),
+            gh.count("dequeue")
+        ),
+        (2, 1, 0)
+    );
+    assert_eq!(writer.state().alerts, []);
+}
+
+/// The core stops after auto-merge went off and before it is on again. Its
+/// second try to arm waits for GitHub at that moment.
+#[tokio::test]
+async fn a_restart_between_off_and_on_still_arms_the_head_again() {
+    let gh = Scripted::new();
+    let db = passed_over(&gh).await;
+    gh.before("enable_auto_merge", |gh| gh.hang(HOUR));
+    gh.fail("enable_auto_merge", api_error());
+    let writer = start_with(&db, standard_tier()).await;
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::EffectFailed(_))).await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    let between = (the_pr(&gh).auto_merge, landing_of(&writer).state);
+    drop(writer);
+
+    gh.answer_again();
+    let restarted = run_core(&db, &gh).await;
+    until_merged(&restarted).await;
+
+    assert_eq!(between, (false, LandingState::Green));
+    assert_eq!(lander_events(&db).await, ARMED_TWICE);
+}
+
+/// GitHub queues the head by itself in the moment that the core takes it out,
+/// or in the moment that the core arms it again. It merges once either way.
+#[tokio::test]
+async fn a_head_that_github_queues_while_it_is_armed_again_merges() {
+    for (call, dequeued) in [("disable_auto_merge", 1), ("enable_auto_merge", 0)] {
+        let gh = Scripted::new();
+        let db = passed_over(&gh).await;
+        gh.before(call, move |gh| {
+            queue_the_head(gh, true);
+            // The core reads the entry before the queue has merged it.
+            if dequeued > 0 {
+                set_queue(gh, FakeQueue::Holds);
+                gh.before("dequeue", |gh| set_queue(gh, FakeQueue::Runs));
+            }
+        });
+
+        let writer = run_core(&db, &gh).await;
+        until_merged(&writer).await;
+
+        assert_eq!(lander_events(&db).await, ARMED_TWICE, "{call}");
+        assert_eq!(gh.count("dequeue"), dequeued, "{call}");
+        assert_eq!(gh.fake.world().unwrap().repos[&repo()].merged, [1]);
+        assert_eq!(writer.state().alerts, []);
+    }
+}
+
+/// The second case of the live trial: every check is green, and a rule that no
+/// check shows holds the head. Another arm frees nothing, so the core asks for
+/// a person.
+#[tokio::test]
+async fn a_head_that_github_blocks_for_a_quarter_raises_an_alert_and_keeps_its_arm() {
+    let gh = Scripted::new();
+    let db = armed_before_the_scan(&gh, Span::mins(16), MergeState::Blocked).await;
+    let calls = gh.count("disable_auto_merge");
+
+    let writer = run_core(&db, &gh).await;
+    until(&writer, |state| !state.alerts.is_empty()).await;
+
+    let state = writer.state();
+    let kinds: Vec<AlertKind> = state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(kinds, [AlertKind::PrNotQueued]);
+    assert_eq!(state.can_unstick(TaskId(1)), Ok(()));
+    assert_eq!(
+        (gh.count("disable_auto_merge"), the_pr(&gh).auto_merge),
+        (calls, true)
+    );
 }

@@ -1063,6 +1063,100 @@ async fn a_required_name_that_fails_on_the_queue_commit_ends_the_entry() {
     assert_ne!(queue_commit(&fake).unwrap(), failed);
 }
 
+/// The PR's merge state and whether it is queued, at each of `steps`.
+async fn merge_states(fake: &FileFake, steps: usize) -> Vec<(MergeState, bool)> {
+    let mut out = Vec::new();
+    for _ in 0..steps {
+        let seen = fake.observe(&repo(), "master", &[]).await.unwrap();
+        out.push((seen.prs[0].merge_state, seen.prs[0].queue_entry.is_some()));
+    }
+    out
+}
+
+fn change(fake: &FileFake, change: impl FnOnce(&mut FakeRepo)) {
+    fake.with_world(|world| change(world.repos.get_mut(&repo()).unwrap()))
+        .unwrap();
+}
+
+/// What the live trial of 2026-12-23 showed (F6-J90): the scan passes after
+/// the required checks, the head is `CLEAN`, and GitHub does not queue it. The
+/// same auto-merge, turned on again, queues it at once.
+#[tokio::test]
+async fn a_scan_that_passes_last_makes_no_entry_until_auto_merge_is_turned_on_again() {
+    use MergeState::{Clean, Unstable};
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    change(&fake, |repo| repo.code_scanning = Some(3));
+
+    let passed_over = merge_states(&fake, 6).await;
+    let world = fake.world().unwrap();
+    let kept_out = world.repos[&repo()].prs[0].kept_out;
+    fake.disable_auto_merge(&pr_ref(1)).await.unwrap();
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    set_queue(&fake, FakeQueue::Holds);
+    let armed_again = merge_states(&fake, 1).await;
+
+    assert_eq!(
+        passed_over,
+        [
+            (Unstable, false),
+            (Unstable, false),
+            (Unstable, false),
+            (Clean, false),
+            (Clean, false),
+            (Clean, false),
+        ]
+    );
+    assert_eq!(kept_out, KeptOut::PassedOver);
+    assert_eq!(armed_again, [(Clean, true)]);
+}
+
+/// The scan is over before auto-merge is on, or GitHub never saw both: then
+/// the entry comes as it does without a scan.
+#[tokio::test]
+async fn an_arm_after_the_scan_is_queued_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    fake.disable_auto_merge(&pr_ref(1)).await.unwrap();
+    change(&fake, |repo| repo.code_scanning = Some(3));
+    set_queue(&fake, FakeQueue::Holds);
+    let scanned = merge_states(&fake, 4).await;
+
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+
+    assert_eq!(scanned.last(), Some(&(MergeState::Clean, false)));
+    assert_eq!(merge_states(&fake, 1).await, [(MergeState::Clean, true)]);
+}
+
+/// A rule that no check shows holds the head, also while the scan runs. Arming
+/// again does not help, and a new head does.
+#[tokio::test]
+async fn a_held_head_is_blocked_with_every_check_green_until_a_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    merge_states(&fake, 1).await;
+    change(&fake, |repo| {
+        repo.code_scanning = Some(3);
+        repo.prs[0].kept_out = KeptOut::Held;
+    });
+    set_queue(&fake, FakeQueue::Holds);
+    let held = merge_states(&fake, 3).await;
+    fake.disable_auto_merge(&pr_ref(1)).await.unwrap();
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    let armed_again = merge_states(&fake, 2).await;
+
+    change(&fake, |repo| repo.code_scanning = None);
+    fake.push(&repo(), "task/T-1", MOVED).unwrap();
+    let pushed = merge_states(&fake, 2).await;
+
+    assert_eq!(held, [(MergeState::Blocked, false); 3]);
+    assert_eq!(armed_again, [(MergeState::Blocked, false); 2]);
+    assert_eq!(
+        pushed,
+        [(MergeState::Clean, false), (MergeState::Clean, true)]
+    );
+}
+
 /// GitHub names no commit for an entry until it has built one.
 #[tokio::test]
 async fn an_entry_without_a_commit_waits_until_the_queue_names_one() {

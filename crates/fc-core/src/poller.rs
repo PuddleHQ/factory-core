@@ -193,6 +193,7 @@ fn changes(
         let news = !same
             || seen.auto_merge != believed_on
             || record.unreadable.is_some()
+            || record.awaits_answer(asked_at)
             || state.review_unconfirmed(&record.pr);
         if news {
             out.push(EventBody::GhPrObserved(PrObserved {

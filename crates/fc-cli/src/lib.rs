@@ -112,7 +112,8 @@ pub enum JudgmentCommand {
 pub enum TaskCommand {
     Add(TaskAdd),
     /// Clear a red, conflicting, queue-failed or refused PR, one that cannot be
-    /// opened, or a relaunch-cap block, with a new worker job.
+    /// opened, one that GitHub does not queue, or a relaunch-cap block, with a
+    /// new worker job.
     Unstick {
         task: String,
         /// Write a text that starts with a hyphen as `--reason=-x`.

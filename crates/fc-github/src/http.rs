@@ -16,7 +16,7 @@ use crate::{
     RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Span, StatusState,
     Timestamp, WRONG_SHAPE, check_commit, check_status, is_factory_branch, is_review,
 };
-use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
+use fc_domain::model::{Check, Conclusion, MergeState, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -893,6 +893,9 @@ const ARM_FIELDS: &str =
 /// The fields a poll reads. The list of changed files is not one of them, only
 /// its length: an error below the list of open PRs would fail the whole poll,
 /// and so would a list that takes GitHub too long.
+///
+/// `mergeStateStatus` is asked of the tracked PRs only: for a list of 100 open
+/// PRs it takes GitHub too long (F6-J90).
 const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable changedFiles \
     autoMergeRequest { enabledAt } mergeQueueEntry { state headCommit { oid } } mergeCommit { oid } \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
@@ -913,6 +916,21 @@ pub(crate) fn conclusion(name: &str) -> Option<Conclusion> {
         "STARTUP_FAILURE" => Conclusion::StartupFailure,
         _ => return None,
     })
+}
+
+/// What GitHub says of a merge of the PR `node`. No word, or one that the core
+/// does not know, says nothing, and the PR stays readable.
+fn merge_state(node: &Value) -> MergeState {
+    match str_at(node, "/mergeStateStatus") {
+        Some("CLEAN") => MergeState::Clean,
+        Some("UNSTABLE") => MergeState::Unstable,
+        Some("HAS_HOOKS") => MergeState::HasHooks,
+        Some("BLOCKED") => MergeState::Blocked,
+        Some("BEHIND") => MergeState::Behind,
+        Some("DIRTY") => MergeState::Dirty,
+        Some("DRAFT") => MergeState::Draft,
+        _ => MergeState::Unknown,
+    }
 }
 
 fn str_at<'v>(value: &'v Value, pointer: &str) -> Option<&'v str> {
@@ -1036,6 +1054,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
             Some("CONFLICTING") => Mergeable::Conflicting,
             _ => Mergeable::Unknown,
         },
+        merge_state: merge_state(node),
         checks,
         // An enabled request names no head: GitHub keeps it when someone
         // with write access pushes, and merges the head that turns green.
@@ -1115,7 +1134,11 @@ impl GitHub for HttpGitHub {
         let required = self.required_checks(repo, integration_branch).await?;
         let aliases = tracked.iter().fold(String::new(), |mut out, n| {
             // Writing to a String cannot fail.
-            write!(out, "t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} ").ok();
+            write!(
+                out,
+                "t{n}: pullRequest(number: {n}) {{ mergeStateStatus {PR_FIELDS} }} "
+            )
+            .ok();
             out
         });
         let query = format!(
@@ -1141,7 +1164,9 @@ impl GitHub for HttpGitHub {
                 .collect();
         let mut unreadable = Vec::new();
         for n in tracked {
-            if read.iter().any(|(seen, _)| seen.pr == *n) {
+            if let Some((seen, _)) = read.iter_mut().find(|(seen, _)| seen.pr == *n) {
+                let alias = repository.get(format!("t{n}"));
+                seen.merge_state = alias.map_or(MergeState::Unknown, merge_state);
                 continue;
             }
             match read_alias(&repository, &failed, *n, |node| {

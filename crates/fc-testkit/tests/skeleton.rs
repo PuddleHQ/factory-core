@@ -74,6 +74,7 @@ fn observation(ci: Option<Conclusion>) -> PrObserved {
         state: PrState::Open,
         draft: false,
         mergeable: Mergeable::Mergeable,
+        merge_state: MergeState::Clean,
         checks: vec![Check {
             name: "ci".into(),
             required: true,

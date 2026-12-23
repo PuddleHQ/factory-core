@@ -8,7 +8,7 @@ use crate::model::{
     ReviewVerdict, StopScope, TaskState,
 };
 use crate::payload::{Judged, JudgmentRecorded, PrObserved};
-use crate::state::{AutoMerge, LandingRecord, Refusal, Repo, RepoSettings, State, Task};
+use crate::state::{AutoMerge, LandingRecord, Refusal, Repo, RepoSettings, State, Task, Unqueued};
 
 /// The required check that no workflow reports: it is the core's verdict.
 pub(crate) const REVIEW: &str = "review";
@@ -114,6 +114,7 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
         record.arm_requested = false;
         record.was_queued = false;
         record.was_armed = false;
+        record.unqueued_arms = 0;
         record.refusal = None;
     }
     match (seen.auto_merge, &record.auto_merge) {
@@ -127,7 +128,10 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
             record.auto_merge = AutoMerge::Off;
         }
     }
-    record.was_queued |= seen.queue_entry.is_some();
+    // An answer to a question from before the last disarm can show the entry
+    // that the disarm took out. The queue did not fail that one (F6-J93).
+    let is_newer = record.disarmed_at.is_none_or(|at| at <= seen.observed_at);
+    record.was_queued |= seen.queue_entry.is_some() && is_newer;
     record.observation = Some(seen.clone());
     record.unreadable = None;
 
@@ -161,6 +165,48 @@ pub(crate) fn settle(state: &State, record: &mut LandingRecord) {
         let required = required_checks(state, &record.pr.repo);
         record.state = landing_state(record, seen, required, own);
     }
+}
+
+/// Keeps how long the armed head waits for an entry in the merge queue, and
+/// for how many arms (F6-J90). `State::apply` asks after every event.
+///
+/// GitHub answers `Unknown` for a moment when the base moves, so that ends no
+/// wait, and starts none. A head that GitHub could not merge waits only while
+/// each required check passes: otherwise it waits for the one that does not. A
+/// head that it could merge waits only on a repo with a merge queue. Without
+/// one GitHub merges the head itself, and refuses an arm of it.
+pub(crate) fn watch_queue(state: &State, record: &mut LandingRecord) {
+    let Some(seen) = &record.observation else {
+        return;
+    };
+    let could_merge = seen.could_merge();
+    if could_merge == Some(false) || seen.queue_entry.is_some() || !record.is_open() {
+        record.unqueued_arms = 0;
+    }
+    let is_armed = record.state == LandingState::Armed && record.disarm_requested.is_none();
+    let last = record.unqueued.filter(|_| is_armed);
+    record.unqueued = match could_merge {
+        None => last,
+        Some(could_merge) => {
+            let waits = is_armed
+                && if could_merge {
+                    has_queue(state, &record.pr.repo)
+                } else {
+                    let own = own_verdict(state, &record.pr, &record.head_sha);
+                    is_green(seen, required_checks(state, &record.pr.repo), own)
+                };
+            let same = last.filter(|last| last.held.is_none() == could_merge);
+            waits.then(|| Unqueued {
+                since: same.map_or(state.now, |same| same.since),
+                held: (!could_merge).then_some(seen.merge_state),
+            })
+        }
+    };
+}
+
+fn has_queue(state: &State, repo: &RepoName) -> bool {
+    let settings = state.repos.get(repo).and_then(|r| r.settings.as_ref());
+    settings.is_some_and(|settings| settings.merge_queue)
 }
 
 fn landing_state(

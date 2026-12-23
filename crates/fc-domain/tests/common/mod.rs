@@ -555,6 +555,7 @@ pub fn observation(sha: &str, ci: Option<Conclusion>) -> PrObserved {
         state: PrState::Open,
         draft: false,
         mergeable: Mergeable::Mergeable,
+        merge_state: MergeState::Unknown,
         checks: vec![check(ci)],
         auto_merge: false,
         queue_entry: None,
