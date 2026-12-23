@@ -2765,6 +2765,8 @@ The next eight are of 2026-12-23, for the `review` job.
   Rejected: the header or the line with the mode, because their words are those of `claude` and
   change with it. Rejected: the text of the unknown screen in the report, because it can name the
   account; the report says how to look at the session instead.
+  Open: an unknown dialog that shows together with the status line, or that appears later in a
+  running session, still gets the keys. Neither was seen with 2.1.355.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

@@ -25,8 +25,9 @@ pub const BASE: &str = "0000000000000000000000000000000000000000";
 pub const OPERATOR_TOKEN: &str = "fco_test_operator_token";
 
 /// How long the core may take to start or to die. Only one that hangs reaches
-/// it, also on a loaded machine.
-const HANG: Duration = Duration::from_secs(120);
+/// it, also on a loaded machine. It is under the 120 s after which nextest ends
+/// a test, so that the failure still shows the core's log.
+const HANG: Duration = Duration::from_secs(60);
 
 pub const CI: &str = r#"["ci"]"#;
 pub const CI_AND_REVIEW: &str = r#"["ci", "review"]"#;
