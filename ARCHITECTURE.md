@@ -16,9 +16,17 @@ and calls `decide`, which returns decision events. Input and decisions are
 appended in **one transaction**. Effects (send `Assign`, call GitHub) are
 driven by decision events that are *intents*; their outcomes come back as
 new input events (read-backs). Replay = refold the inputs, recompute every
-decision, compare with the recorded ones byte for byte. What was decided
-before the last change of the rules is folded as recorded instead
+decision, compare with the recorded ones byte for byte. `core.booted` records
+the version of the rules (`RULES_VERSION`). A replay recomputes each part of the
+log, from one boot to the next, that its own version decided. It folds every
+other part, older or newer, as recorded
 ([flow 5 §9](docs/flows/flow-05-jobs-and-runtimes.md#9-event-catalogue), F5-J38).
+`fc-dev replay-check` prints how many inputs it recomputed and which parts it
+folded. It exits 0 for a pass, 1 for a failure, and 2 with `NOT CHECKED` when it
+recomputed nothing. `--to <seq>` leaves out later events and the comparison with
+the projection. It also exits 2 when the last input that is left lacks decisions.
+`--diff` recomputes the whole log with the current rules, reports
+the first difference and exits 0.
 
 ```
  input ─▶ append(input) ─▶ fold ─▶ decide(state) ─▶ append(decisions) ─▶ commit
@@ -147,41 +155,21 @@ removes it here.
 ### Before flow 6 §3.1 creates `review` jobs
 
 The job of [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe) runs
-through the mechanism of F5-J31 to F5-J36. The unit that builds it settles these
-first. None of them is built.
+through the mechanism of F5-J31 to F5-J36. The list says where the code of that
+mechanism differs from the flows. The numbers are the pull requests of
+[unit 8](STATUS.md#unit-8-in-order), and 2 to 4 and 10 come before the first review. The
+pull request that builds a row removes it.
 
-- **A head that can no longer be fetched, and the other rejects that last.** A
-  reject is not a death (J81): nothing counts it, and the job is placed again one
-  tick later. So a reject that every attempt gets never ends its job. A job
-  without a task has four of them:
-  - The daemon fetches `refs/heads/*`. The head of a deleted branch, of a
-    force-pushed branch or of a fork is not in the mirror, so every placement
-    fails (`worktree-failed`).
-  - A head that shares no commit with the integration branch has no merge base,
-    so every placement fails there (`worktree-failed`).
-  - A git older than 2.41 has no `--attr-source`, so every placement on that host
-    fails (`worktree-failed`).
-  - A daemon from before `Worktree.judged_head` rejects every such `Assign`
-    (`other`), because it names no branch.
+| PR | the code today | the rule |
+|---|---|---|
+| 2 | no reject counts, so a job whose every attempt is rejected is placed every 15 s for ever. A head without a common commit, a git older than 2.41 (no `--attr-source`) and a daemon from before `Worktree.judged_head` do that | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 |
+| 3 | a job without a task has no cancel path | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 |
+| 4 | no rule removes the directory of such a job, and the keep rules read it as unreadable. When the daemon dies during a placement, its ledger names no path for what is left, and the git processes run on: they carry no `FC_ATTEMPT`, so no sweep finds them, and a fetch from a remote that never answers has no limit of its own. When an error ends the daemon, it kills them and removes the directory at once, and a git process that is still ending can leave a file there | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 |
+| 5 | `core status` lists rows only | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view) |
+| 9 | `job.requested`, its rule and `State.job_requests` are the test path (F5-J31). The unit deletes them. A job whose tier has no runtime waits with no alert, and the core places a judged head on a daemon of any `protocol_minor` | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J26, F6-J34, F6-J35, and [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J44 |
 
-  The unit needs a cap on the rejects of one job, or a reject reason that ends
-  the job, and an answer for a head that is not on a branch of the repo.
-- **No limit on a placement.** Nothing limits the size or the time of the checkout
-  or of the diff of a judged head. The daemon makes both while it holds the lock
-  of the repo's mirror, so every other placement in that repo waits for them.
-- **No cancel.** A job without a task has no cancel path. §3.1 cancels a review when
-  the head moves or the PR closes.
-- **No cleanup.** No rule removes the directory of such a job. The directory is not a
-  worktree, so the keep rules of flow 6 §8 read it as unreadable. `head` in it is a
-  repository of its own, which the mirror does not list, so the cleanup removes the
-  directory and nothing in the mirror.
-- **Not in `status`.** `core status` lists rows, so it shows no job without a task.
-- **`job.requested` goes.** It is the test path (F5-J31). When §3.1 appends
-  `job.created` itself, the event, its rule and `State.job_requests` are deleted.
-- **One verdict is not proof.** The reviewer reads what the author wrote, and that
-  text can argue for a `pass` (F5-J33).
-- **The dev token.** In the `dev` credential mode the daemon fetches with a token
-  that has full rights (F5-J33).
+What a verdict does not prove, and what a worker on the same machine can do to a review, is in
+[flow 6 §3.4](docs/flows/flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe).
 
 ### The job that links a task and waits by itself
 

@@ -6,7 +6,6 @@ use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::placement::{Candidate, launch_queue};
-use fc_domain::replay::replay;
 use fc_domain::result::{Finding, PreviousFinding, ReviewResult, parse_review_result};
 use fc_domain::*;
 use serde_json::{Value, json};
@@ -668,7 +667,7 @@ fn a_run_of_a_job_without_a_task_replays() {
     start(&mut sim, at(13, 2));
     sim.input(result(at(13, 2), pass(), None));
 
-    assert_eq!(replay(&sim.log), Ok(sim.state.clone()));
+    sim.assert_replays();
     let json = serde_json::to_string(&sim.log).unwrap();
     assert_eq!(serde_json::from_str::<Vec<Event>>(&json).unwrap(), sim.log);
     let projection = serde_json::to_value(&sim.state).unwrap();

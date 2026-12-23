@@ -9,12 +9,10 @@ publish.workspace = true
 fc-domain.workspace = true
 fc-store.workspace = true
 postgresql_embedded.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

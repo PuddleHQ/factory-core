@@ -29,7 +29,9 @@ use crate::stream::cause_of_kill_reason;
 use crate::{git, host, probe, wire};
 
 pub const PROTOCOL_MAJOR: u32 = 1;
-pub const PROTOCOL_MINOR: u32 = 0;
+/// 1: a judged head and its base come from the remote and not from the
+/// mirror (F5-J39).
+pub const PROTOCOL_MINOR: u32 = 1;
 /// `Kill.grace_s` when the core leaves it 0, and the grace of a disposition
 /// KILL, which carries none (F5-J14).
 const DEFAULT_GRACE: Duration = Duration::from_secs(30);

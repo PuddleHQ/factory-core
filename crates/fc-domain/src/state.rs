@@ -74,6 +74,7 @@ pub struct Boot {
     pub core_version: String,
     pub boot_id: String,
     pub at: Timestamp,
+    pub rules_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

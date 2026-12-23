@@ -53,6 +53,7 @@ impl State {
                     core_version: e.core_version.clone(),
                     boot_id: e.boot_id.clone(),
                     at: self.now,
+                    rules_version: e.rules_version,
                 });
                 self.boot_count += 1;
                 self.retry_effects();

@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{fold, replay};
+use fc_domain::replay::fold;
 use fc_domain::*;
 use serde_json::json;
 
@@ -76,7 +76,7 @@ fn a_core_restart_does_not_forget_the_kill() {
 
     assert_eq!(on_boot, vec![]);
     assert_eq!(fold(&sim.log).outbox(), vec![kill_of("h1", STRAY)]);
-    assert_eq!(replay(&sim.log), Ok(sim.state.clone()));
+    sim.assert_replays();
 }
 
 #[test]

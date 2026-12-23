@@ -110,11 +110,21 @@ fn a_judged_head_names_its_commit_and_no_branch() {
     };
     let refused = Err("a judged head names its commit and no branch".to_owned());
 
-    assert_eq!(judged("", "0a1B2c"), Ok(()));
-    assert_eq!(judged("review/J-1", "0a1B2c"), refused);
+    let whole = "0a1B2c3d".repeat(5);
+    assert_eq!(judged("", &whole), Ok(()));
+    assert_eq!(judged("review/J-1", &whole), refused);
     assert_eq!(judged("", ""), refused);
+    for part in [&whole[..39], &format!("{whole}0")] {
+        assert_eq!(
+            judged("", part),
+            Err(format!(
+                "start_from_sha {part:?} is not a whole commit id of 40 hex digits"
+            ))
+        );
+    }
+    let no_hex = "z".repeat(40);
     assert_eq!(
-        judged("", "zz"),
-        Err("start_from_sha \"zz\" is not a commit id".to_owned())
+        judged("", &no_hex),
+        Err(format!("start_from_sha {no_hex:?} is not a commit id"))
     );
 }

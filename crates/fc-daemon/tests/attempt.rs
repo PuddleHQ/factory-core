@@ -187,6 +187,16 @@ bin = "{FAKE}"
         }
     }
 
+    /// The commit of a branch `change` on the remote, for a run to judge.
+    fn change(&self) -> String {
+        let seed = self.dir.path().join("seed");
+        std::fs::write(seed.join("NEWS"), "x\n").unwrap();
+        git(&seed, &["add", "NEWS"]);
+        git(&seed, &["commit", "-q", "-m", "change"]);
+        git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+        git(&seed, &["rev-parse", "HEAD"])
+    }
+
     fn worktree(&self, job: &str) -> PathBuf {
         self.dir.path().join("work").join(job).join("a1")
     }
@@ -417,6 +427,29 @@ async fn a_repo_that_cannot_be_cloned_is_rejected_as_a_worktree_failure() {
             detail,
         })]
     );
+}
+
+#[tokio::test]
+async fn a_judged_head_that_changes_nothing_is_rejected_as_a_worktree_failure() {
+    let rig = Rig::new(vec![]);
+    let mut assign = rig.assign("J-6", "fake", &json!({}));
+    let worktree = assign.worktree.as_mut().unwrap();
+    worktree.branch = String::new();
+    worktree.start_from_sha.clone_from(&rig.base_sha);
+    worktree.judged_head = true;
+
+    let bodies = rig.run(assign).await;
+
+    assert_eq!(
+        bodies,
+        [Body::Reject(Reject {
+            job_id: "J-6".into(),
+            attempt: 1,
+            reason: Reason::WorktreeFailed as i32,
+            detail: "the head changes nothing against main".into(),
+        })]
+    );
+    assert!(!rig.worktree("J-6").exists());
 }
 
 #[tokio::test]
@@ -1527,10 +1560,11 @@ async fn a_run_that_judges_a_head_starts_beside_its_checkout_and_attests_no_bran
         result = sh_line(result(&json!({"verdict": "pass"})).get("emit").unwrap()),
     );
     let rig = Rig::new(vec![("sh", sh(&script))]);
+    let head = rig.change();
     let mut assign = rig.assign("J-7", "sh", &json!({}));
     assign.worktree = Some(Worktree {
         branch: String::new(),
-        start_from_sha: rig.base_sha.clone(),
+        start_from_sha: head.clone(),
         judged_head: true,
         ..assign.worktree.unwrap()
     });
@@ -1540,7 +1574,7 @@ async fn a_run_that_judges_a_head_starts_beside_its_checkout_and_attests_no_bran
     let at = rig.worktree("J-7").display().to_string();
     assert_eq!(
         std::fs::read_to_string(&seen).unwrap(),
-        format!("{at}\nbase.diff\nhead\n{}\n", rig.base_sha)
+        format!("{at}\nbase.diff\nhead\n{head}\n")
     );
     let started = bodies.iter().find_map(|body| {
         let Body::Started(started) = body else {
@@ -1552,7 +1586,7 @@ async fn a_run_that_judges_a_head_starts_beside_its_checkout_and_attests_no_bran
             started.base_sha.clone(),
         ))
     });
-    assert_eq!(started, Some((at, String::new(), rig.base_sha.clone())));
+    assert_eq!(started, Some((at, String::new(), head)));
     let Some(Body::Result(result)) = bodies.last() else {
         panic!("no result: {bodies:#?}");
     };
@@ -1593,7 +1627,7 @@ async fn the_resume_of_a_run_that_judges_a_head_names_a_file_and_holds_no_word_o
     let mut judged = rig.assign("J-8", "sh", &json!({}));
     judged.worktree = Some(Worktree {
         branch: String::new(),
-        start_from_sha: rig.base_sha.clone(),
+        start_from_sha: rig.change(),
         judged_head: true,
         ..judged.worktree.unwrap()
     });

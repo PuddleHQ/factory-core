@@ -26,6 +26,7 @@ async fn booted(db: &TestDb) -> (Store, State, Client, State) {
         boot_id: "boot-1".into(),
         at: T0,
         config: model::CoreConfig::default(),
+        rules_version: RULES_VERSION,
     });
     store
         .submit(&mut state, T0, NewEvent::new(Actor::Core, boot))
@@ -54,7 +55,7 @@ async fn store_projection(sql: &Client, seq: i64, state: &State) {
 #[tokio::test]
 async fn a_start_reads_the_projection_stored_under_this_state_version() {
     let db = test_db().await;
-    let (store, _, sql, marked) = booted(&db).await;
+    let (mut store, _, sql, marked) = booted(&db).await;
 
     store_projection(&sql, 1, &marked).await;
 
@@ -64,7 +65,7 @@ async fn a_start_reads_the_projection_stored_under_this_state_version() {
 #[tokio::test]
 async fn a_projection_behind_the_log_is_not_read() {
     let db = test_db().await;
-    let (store, state, sql, marked) = booted(&db).await;
+    let (mut store, state, sql, marked) = booted(&db).await;
 
     store_projection(&sql, 0, &marked).await;
 

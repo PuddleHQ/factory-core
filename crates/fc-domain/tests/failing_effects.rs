@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{fold, replay};
+use fc_domain::replay::fold;
 use fc_domain::*;
 
 const NOT_FOUND: &str = "GitHub answered 404: Not Found";
@@ -95,7 +95,7 @@ fn an_effect_alerts_after_fifteen_minutes_and_is_given_up_after_ten_refusals() {
 
         assert_eq!(decisions, decided, "{refusals} refusals, {failing_s} s");
         assert_eq!(sim.state.outbox(), owed);
-        assert_eq!(replay(&sim.log), Ok(sim.state));
+        sim.assert_replays();
     }
 }
 

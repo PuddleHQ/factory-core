@@ -9,7 +9,7 @@ crates/fc-core/src/poller.rs	run	} // the writer stopped	racy: the end of run, r
 crates/fc-core/src/lib.rs	serve	}	the end of serve: the server future never finishes without an error, which returns early
 crates/fc-core/src/effects.rs	execute	unreachable!("an intent with no effect on GitHub")	run takes only intents that have an Effect, and these have none
 crates/fc-core/src/effects.rs	pr_text	return (task_id.to_string(), String::new());	an OpenPr intent comes from a task in the same state, so the task is never missing
-crates/fc-testkit/src/bin/fc-dev.rs	*	*	a developer tool outside the product: tools/dev-live.sh runs it by hand to start a persistent local Postgres and replay-check a live database; no factory process and no test calls it
+crates/fc-testkit/src/bin/fc-dev.rs	*	*	a developer tool outside the product: tools/dev-live.sh runs it by hand to start a persistent local Postgres and replay-check a live database; no factory process calls it, and a test runs only its replay-check
 crates/fc-testkit/src/postgres.rs	start	let log = std::fs::read_to_string(postgres.settings().data_dir.join("start.log"))	runs only when the test server fails to start, and a green test run has no such start
 crates/fc-testkit/src/postgres.rs	start	.unwrap_or_else(|e| format!("(no start.log: {e})"));	runs only when the test server fails to start, and a green test run has no such start
 crates/fc-testkit/src/postgres.rs	start	panic!("the embedded Postgres starts: {error}\nits log:\n{log}");	runs only when the test server fails to start, and a green test run has no such start
