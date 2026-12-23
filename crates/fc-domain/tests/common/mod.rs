@@ -81,6 +81,13 @@ impl Sim {
         self.input(started("h1", at));
     }
 
+    /// `start`, in a worktree made from `base`, the head of the task's branch.
+    pub fn start_from(&mut self, at: AttemptRef, base: &str) {
+        self.input(minted(at));
+        self.input(accept("h1", at));
+        self.input(started_from("h1", at, base));
+    }
+
     pub fn advance(&mut self, span: Span) -> &mut Self {
         self.clock = self.clock + span;
         self
@@ -385,6 +392,15 @@ pub fn started(host: &str, at: AttemptRef) -> EventBody {
         branch: "task/T-1".into(),
         base_sha: "0000000000000000000000000000000000000000".into(),
     })
+}
+
+/// `started`, in a worktree made from `base`.
+pub fn started_from(host: &str, at: AttemptRef, base: &str) -> EventBody {
+    let mut event = started(host, at);
+    if let EventBody::AttemptStarted(e) = &mut event {
+        e.base_sha = base.into();
+    }
+    event
 }
 
 pub fn turn(at: AttemptRef, turn_no: u32) -> EventBody {

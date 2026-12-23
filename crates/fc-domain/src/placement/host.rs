@@ -26,7 +26,9 @@ pub(super) struct HostRoom<'a> {
 
 pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
     let mut live: BTreeMap<&HostId, BTreeMap<&RuntimeName, usize>> = BTreeMap::new();
-    for (_, attempt) in state.live_attempts() {
+    // A run whose kill no host answered may still hold its slot (F5-J55).
+    let unanswered = state.unanswered().map(|(job, attempt, _)| (job, attempt));
+    for (_, attempt) in state.live_attempts().chain(unanswered) {
         *live
             .entry(&attempt.host_id)
             .or_default()

@@ -41,29 +41,39 @@ pub(crate) enum OwnVerdict<'s> {
     Blocks(&'s JudgmentRecorded),
 }
 
-impl OwnVerdict<'_> {
+impl<'s> OwnVerdict<'s> {
+    /// `judgment` finds the core's judgment of the head.
+    pub(crate) fn of(
+        state: &State,
+        repo: &RepoName,
+        judgment: impl FnOnce() -> Option<&'s JudgmentRecorded>,
+    ) -> Self {
+        if !requires_review(state, repo) {
+            return Self::NotRequired;
+        }
+        let Some(judgment) = judgment() else {
+            return Self::Missing;
+        };
+        let Judged::Review { verdict, .. } = &judgment.judged;
+        match verdict {
+            ReviewVerdict::Pass | ReviewVerdict::Notes => Self::Passes(judgment),
+            ReviewVerdict::Block => Self::Blocks(judgment),
+        }
+    }
+
     pub(crate) fn lets_land(self) -> bool {
         matches!(self, Self::NotRequired | Self::Passes(_))
     }
 }
 
 pub(crate) fn own_verdict<'s>(state: &'s State, pr: &PrRef, head_sha: &str) -> OwnVerdict<'s> {
-    if !requires_review(state, &pr.repo) {
-        return OwnVerdict::NotRequired;
-    }
-    let subject = ReviewSubject {
-        repo: pr.repo.clone(),
-        pr: pr.number,
-        head_sha: head_sha.to_owned(),
-    };
-    let Some(judgment) = state.verdict_on(&subject) else {
-        return OwnVerdict::Missing;
-    };
-    let Judged::Review { verdict, .. } = &judgment.judged;
-    match verdict {
-        ReviewVerdict::Pass | ReviewVerdict::Notes => OwnVerdict::Passes(judgment),
-        ReviewVerdict::Block => OwnVerdict::Blocks(judgment),
-    }
+    OwnVerdict::of(state, &pr.repo, || {
+        state.verdict_on(&ReviewSubject {
+            repo: pr.repo.clone(),
+            pr: pr.number,
+            head_sha: head_sha.to_owned(),
+        })
+    })
 }
 
 /// Folds one observation, the event `seq`, into the record.

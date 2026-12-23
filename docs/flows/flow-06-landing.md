@@ -293,7 +293,7 @@ verdict of a PR cannot change while a review of it runs.
 
 | situation | what happens |
 |---|---|
-| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. Then the seven conditions are read for the new head |
+| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. It takes KILL_DEADLINE (5 min) when the host is online and never reports the death, and the alert `kill-unanswered` then names the host until it does ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)). Then the seven conditions are read for the new head |
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
 | a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
@@ -1299,6 +1299,9 @@ progress.)
   kept[{path, reason}]}` (the experiment's `task-cleanup-merged.sh` keep rules,
   verified: unpushed commits, dirty tree, live process, running row). A kept
   path raises an alert, never a forced delete (**judgment**, F6-J11).
+- A host whose run died at the kill deadline and may still live is asked only once it
+  says that the run is over ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers),
+  F5-J61). This holds for a task and for a job without one.
 - **[MWE] A job without a task is cleaned up when it finishes**, whatever its outcome
   (**judgment**, F6-J31). The core appends one `cleanup.requested {job_id, host_id, paths[]}`
   for every host that got one of its attempts and did not reject it. `paths[]` is empty,
@@ -1742,6 +1745,10 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. [MWE] `review`: `none`, with what holds it if condition 4 of §3.1 does, such as `none (P6)`, `none (live attempt)` or `none (unstick waits)`; `running J-41`; or the verdict on the head, `V-3 block` (F6-J26). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
 | Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task |
+
+The `review` of a PR is that of its current head. A job for another head is not shown there,
+and has its own line under Jobs. `running J-41` names an active job, also while it waits, and
+the line of the job says what holds it.
 
 ## Open questions
 

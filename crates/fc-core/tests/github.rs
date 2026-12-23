@@ -997,13 +997,33 @@ async fn report_finish(
     .await;
 }
 
-/// Waits until the core recorded an event `pick` matches.
+/// Waits until the core recorded an event `pick` matches and published the
+/// state that holds it.
 async fn recorded_once(db: &TestDb, writer: &Writer, pick: impl Fn(&EventBody) -> bool) {
+    recorded_nth(db, writer, 0, pick).await;
+}
+
+/// The event number `n`, from 0, that `pick` matches, once the state holds
+/// it. The writer commits before it publishes, so for a moment the log is
+/// ahead of the state.
+async fn recorded_nth(
+    db: &TestDb,
+    writer: &Writer,
+    n: usize,
+    pick: impl Fn(&EventBody) -> bool,
+) -> Event {
     let mut wait = Wait::start();
     let mut watch = writer.watch();
-    while recorded(db, &pick).await.is_empty() {
+    let event = loop {
+        if let Some(event) = recorded(db, &pick).await.into_iter().nth(n) {
+            break event;
+        }
+        wait.next_state(&mut watch).await;
+    };
+    while watch.borrow_and_update().last_seq < event.seq {
         wait.next_state(&mut watch).await;
     }
+    event
 }
 
 /// `finish`, with the poller on the landing cadence, until the PR is armed.
@@ -1528,14 +1548,8 @@ async fn poll_once(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer) -> &'static
     let of_a_poll = |b: &EventBody| matches!(b, EventBody::GhPoll(_) | EventBody::GhPrObserved(_));
     let before = recorded(db, of_a_poll).await.len();
     spawn_poller_with(gh, writer, HOUR, HOUR);
-    let mut wait = Wait::start();
-    let mut watch = writer.watch();
-    loop {
-        if let Some(first) = recorded(db, of_a_poll).await.get(before) {
-            return first.body.type_name();
-        }
-        wait.next_state(&mut watch).await;
-    }
+    let first = recorded_nth(db, writer, before, of_a_poll).await;
+    first.body.type_name()
 }
 
 /// The last two observations of PR 1 that the core recorded, without their times.
@@ -3165,13 +3179,20 @@ async fn the_status_names_the_block_that_holds_back_a_pass_on_the_same_head() {
     let at = start_review(&writer, 1).await;
     give_notes(&writer, at).await;
 
-    let held: Vec<String> = status_of_core(&writer)
+    let shown: Vec<(String, String)> = status_of_core(&writer)
         .await
         .tasks
         .into_iter()
         .flat_map(|task| task.prs)
-        .map(|pr| pr.review_held_by)
+        .map(|pr| (pr.review, pr.review_held_by))
         .collect();
 
-    assert_eq!(held, ["acme/widgets#2 (V-1 block)", ""]);
+    assert_eq!(
+        shown,
+        [
+            ("V-2 notes", "acme/widgets#2 (V-1 block)"),
+            ("V-1 block", "")
+        ]
+        .map(|(review, held)| (review.to_owned(), held.to_owned()))
+    );
 }

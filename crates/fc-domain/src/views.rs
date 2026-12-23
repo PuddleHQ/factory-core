@@ -12,6 +12,7 @@ use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews;
 use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
+use std::collections::BTreeMap;
 
 /// An effect the core decided and has no read-back for yet. The effect
 /// runner executes each idempotently (read first, then write) and records
@@ -168,11 +169,11 @@ impl State {
                         host_id: attempt.host_id.clone(),
                     });
                 }
-                if let Some(reason) = attempt.kill_ordered.filter(|_| live) {
+                if let Some(order) = attempt.kill_ordered.as_ref().filter(|_| live) {
                     out.push(Intent::Kill {
                         at,
                         host_id: attempt.host_id.clone(),
-                        reason,
+                        reason: order.reason,
                     });
                 }
                 for token in &attempt.tokens {
@@ -251,11 +252,11 @@ impl State {
         }
     }
 
-    /// The PR whose `block` holds back the `success` of `pr`, with that
-    /// verdict: both have the same head (F6-J43).
+    /// Each PR whose `success` is held back, with the PR whose `block` does it
+    /// and that verdict: both have the same head (F6-J43).
     #[must_use]
-    pub fn review_held_by(&self, pr: &PrRef) -> Option<(&PrRef, JudgmentId)> {
-        reviews::held_by(self, self.landing(pr)?)
+    pub fn reviews_held(&self) -> BTreeMap<&PrRef, (&PrRef, JudgmentId)> {
+        reviews::held(self)
     }
 
     /// Whether the last observation of `pr` contradicts the core's posted
@@ -300,6 +301,14 @@ impl State {
         }
         for (_, attempt) in self.live_attempts() {
             due.extend(self.start_deadline(attempt));
+            if let (Some(order), Some(deadline)) =
+                (&attempt.kill_ordered, self.kill_deadline(attempt))
+            {
+                due.push(deadline);
+                // The usage feed can hold the death at the deadline until
+                // then (§7.2).
+                due.push(order.at + knobs::USAGE_FRESH);
+            }
             if let Some(report) = &attempt.death_report {
                 due.push(report.at + knobs::USAGE_FRESH);
             }

@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
 use crate::state::{AttemptState, Job, LandingRecord, Owner, State};
+use std::collections::BTreeMap;
 
 /// The subject of a review. `None` for the job of a task's row.
 fn subject(job: &Job) -> Option<&ReviewSubject> {
@@ -32,7 +33,7 @@ pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
     let ordered = job
         .attempts
         .last()
-        .is_some_and(|attempt| attempt.kill_ordered == Some(KillReason::Cancelled));
+        .is_some_and(|attempt| attempt.kill_ordered_for(KillReason::Cancelled));
     subject(job).is_some_and(|subject| ordered || is_obsolete(state, job, subject))
 }
 
@@ -121,24 +122,61 @@ pub(crate) fn allowed(state: &State, record: &LandingRecord) -> Vec<ReviewStatus
     }
 }
 
+/// A PR whose `block` holds back the `success` of another, with that verdict.
+type Holder<'s> = (&'s PrRef, JudgmentId);
+
 /// The open PR whose `block` holds back the `success` of this one, since both
 /// have the same head. GitHub keeps a status per commit and not per PR
 /// (F6-J43).
-pub(crate) fn held_by<'s>(
-    state: &'s State,
+fn held_by<'s>(state: &'s State, record: &LandingRecord) -> Option<Holder<'s>> {
+    holder(record, &state.landings, |of| {
+        own_verdict(state, &of.pr, &of.head_sha)
+    })
+}
+
+/// `held_by` of every PR that is held, without a walk per PR.
+pub(crate) fn held(state: &State) -> BTreeMap<&PrRef, Holder<'_>> {
+    // A head has one verdict at most (F6-J24).
+    let verdicts: BTreeMap<_, _> = state
+        .judgments
+        .values()
+        .map(|judgment| {
+            let Judged::Review { subject: of, .. } = &judgment.judged;
+            ((&of.repo, of.pr, of.head_sha.as_str()), judgment)
+        })
+        .collect();
+    let mut heads: BTreeMap<_, Vec<&LandingRecord>> = BTreeMap::new();
+    for record in &state.landings {
+        let head = (&record.pr.repo, record.head_sha.as_str());
+        heads.entry(head).or_default().push(record);
+    }
+    let own = |of: &LandingRecord| {
+        let head = (&of.pr.repo, of.pr.number, of.head_sha.as_str());
+        OwnVerdict::of(state, &of.pr.repo, || verdicts.get(&head).copied())
+    };
+    let of_one_head = heads.values().flat_map(|records| {
+        records.iter().filter_map(|record| {
+            let holder = holder(record, records.iter().copied(), own)?;
+            Some((&record.pr, holder))
+        })
+    });
+    of_one_head.collect()
+}
+
+fn holder<'s>(
     record: &LandingRecord,
-) -> Option<(&'s PrRef, JudgmentId)> {
-    let own = own_verdict(state, &record.pr, &record.head_sha);
-    if !record.is_open() || !matches!(own, OwnVerdict::Passes(_)) {
+    among: impl IntoIterator<Item = &'s LandingRecord>,
+    own: impl Fn(&LandingRecord) -> OwnVerdict<'s>,
+) -> Option<Holder<'s>> {
+    if !record.is_open() || !matches!(own(record), OwnVerdict::Passes(_)) {
         return None;
     }
-    state
-        .landings
-        .iter()
+    among
+        .into_iter()
         .filter(|other| other.is_open())
         .filter(|other| other.pr.repo == record.pr.repo && other.head_sha == record.head_sha)
         .find_map(|other| {
-            let OwnVerdict::Blocks(block) = own_verdict(state, &other.pr, &other.head_sha) else {
+            let OwnVerdict::Blocks(block) = own(other) else {
                 return None;
             };
             Some((&other.pr, block.judgment_id))

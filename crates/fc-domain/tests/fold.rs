@@ -10,9 +10,9 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::state::{AttemptState, BriefRefusal, Pool, ReceivedResult, Stop, Stray};
+use fc_domain::state::{AttemptState, BriefRefusal, Pool, ReceivedResult, Run, Stop, Stray};
 use fc_domain::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// `state` with `body` folded in as the next event, and no rule run.
 fn fold(state: &State, body: EventBody) -> State {
@@ -454,8 +454,61 @@ fn events_about_a_host_or_task_the_state_does_not_hold_change_nothing() {
     assert_ignored(&sim.state, opened_unknown);
 }
 
+/// An attempt of a job whose task is gone, with a result that the daemon
+/// attested at `HEAD`. It started from `base`, if it started.
+fn with_result(payload: &Value, base: Option<&str>) -> (State, AttemptRef) {
+    let (mut state, at) = orphan_job();
+    attempt_mut(&mut state, at).run = base.map(|base| Run {
+        started_at: T0,
+        pgid: 4242,
+        pid: 4243,
+        worktree_path: "/work/J-50/a1".into(),
+        branch: "task/T-9".into(),
+        base_sha: base.into(),
+    });
+    attempt_mut(&mut state, at).result = Some(ReceivedResult {
+        payload: worker_payload(payload),
+        attestation: Some(attestation("task/T-9", HEAD)),
+        totals: Totals::default(),
+    });
+    (state, at)
+}
+
+fn reported_head(state: &State, at: AttemptRef, outcome: WorkerOutcome) -> Option<String> {
+    fold(state, applied(at, outcome))
+        .attempt(at)
+        .expect("attempt")
+        .reported_head_sha
+        .clone()
+}
+
 #[test]
-fn an_applied_finish_records_the_attested_head_even_when_the_task_is_gone() {
+fn an_applied_finish_records_the_head_it_names_even_when_the_task_is_gone() {
+    let named = json!({"outcome": "finish", "branch": {"name": "task/T-9", "head_sha": HEAD}});
+    let (state, at) = with_result(&named, None);
+    let mut expected = advanced(&state);
+    let attempt = attempt_mut(&mut expected, at);
+    attempt.state = AttemptState::Ended;
+    attempt.reported_head_sha = Some(HEAD.into());
+
+    assert_eq!(fold(&state, applied(at, WorkerOutcome::Finish)), expected);
+}
+
+#[test]
+fn an_applied_finish_that_names_no_branch_records_only_the_head_it_started_from() {
+    let finish = json!({"outcome": "finish"});
+    let (unmoved, at) = with_result(&finish, Some(HEAD));
+    let (moved, _) = with_result(&finish, Some(HEAD2));
+    let (never_started, _) = with_result(&finish, None);
+    let head = |state| reported_head(state, at, WorkerOutcome::Finish);
+
+    assert_eq!(head(&unmoved), Some(HEAD.into()));
+    assert_eq!(head(&moved), None);
+    assert_eq!(head(&never_started), None);
+}
+
+#[test]
+fn an_applied_finish_whose_payload_does_not_parse_records_no_head_it_did_not_start_from() {
     let (mut state, at) = orphan_job();
     attempt_mut(&mut state, at).result = Some(ReceivedResult {
         payload: json!({"schema": "worker/1"}),
@@ -463,11 +516,20 @@ fn an_applied_finish_records_the_attested_head_even_when_the_task_is_gone() {
         totals: Totals::default(),
     });
     let mut expected = advanced(&state);
-    let attempt = attempt_mut(&mut expected, at);
-    attempt.state = AttemptState::Ended;
-    attempt.reported_head_sha = Some(HEAD.into());
+    attempt_mut(&mut expected, at).state = AttemptState::Ended;
 
     assert_eq!(fold(&state, applied(at, WorkerOutcome::Finish)), expected);
+}
+
+#[test]
+fn an_outcome_that_is_no_finish_records_no_head() {
+    let hold = json!({
+        "outcome": "hold",
+        "hold": {"reason": "not-reproducible", "check": {"kind": "ci_job", "name": "ci"}}
+    });
+    let (state, at) = with_result(&hold, Some(HEAD));
+
+    assert_eq!(reported_head(&state, at, WorkerOutcome::Hold), None);
 }
 
 #[test]

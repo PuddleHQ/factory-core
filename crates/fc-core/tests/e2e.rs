@@ -126,7 +126,9 @@ async fn assert_converged(
 ) {
     let status = h.cli(&["status"]).await.unwrap();
     assert!(
-        status.contains("task T-1 [P2] done add a health endpoint"),
+        status.lines().any(|line| {
+            line.starts_with("task T-1 [P2] done ") && line.ends_with(r#" "add a health endpoint""#)
+        }),
         "{status}"
     );
     h.stop().await;

@@ -495,6 +495,22 @@ pub enum KillReason {
     UsageLimit,
 }
 
+impl KillReason {
+    /// The cause that the daemon reports for a run it killed for this reason
+    /// (§3.8). The core takes the same one when the daemon reports none
+    /// (F5-J55).
+    #[must_use]
+    pub fn cause(self) -> Cause {
+        match self {
+            Self::CoreRestart => Cause::CoreRestart,
+            Self::Cancelled | Self::Superseded => Cause::Cancelled,
+            Self::BudgetExceeded => Cause::BudgetExceeded,
+            Self::UsageLimit => Cause::Usage,
+            Self::HungIdle | Self::HungWall => Cause::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RejectReason {
@@ -910,6 +926,9 @@ pub enum AlertKind {
     CleanupKept,
     GithubStale,
     StartDeadline,
+    /// A host did not report the end of a run that it was told to kill. The
+    /// run may still live there (F5-J55).
+    KillUnanswered,
     InputRefused,
     /// A job without a task failed at its relaunch cap (flow 11 §2, F5-J1).
     SubjectJobFailed,
@@ -952,6 +971,7 @@ impl AlertKind {
             | Self::IntegrationRed
             | Self::CleanupKept
             | Self::GithubStale
+            | Self::KillUnanswered
             | Self::EffectFailing
             | Self::DisarmFailing => true,
             Self::InfraRequeues

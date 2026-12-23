@@ -8,7 +8,9 @@ use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::AutoMerge;
 use fc_domain::*;
+use serde_json::json;
 
+const HEAD3: &str = "3333333333333333333333333333333333333333";
 const Q1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 const PASS: Option<Conclusion> = Some(Conclusion::Success);
@@ -269,6 +271,45 @@ fn the_workers_second_head_is_not_armed_on_a_forged_review() {
     assert_eq!(on_read_back, []);
     assert!(on_verdict.contains(&arm_requested(HEAD2)));
     sim.assert_replays();
+}
+
+/// The arm needs two words on one head: the attempt's that it is the task's
+/// work (P1, F5-J60) and the core's that it may land. A run that outlived its
+/// attempt pushed `HEAD3` here.
+#[test]
+fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
+    let finish = |at, read| {
+        let payload = worker_payload(&json!({"outcome": "finish"}));
+        result(at, payload, Some(attestation("task/T-1", read)))
+    };
+    for verdict_first in [true, false] {
+        let mut sim = landing_on(&["ci", "review"]);
+        sim.input(observed(observation(HEAD, FAIL)));
+        sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+            task_id: TaskId(1),
+            reason: "ci is red".into(),
+        }));
+        let moved = sim.current(1);
+        sim.start_from(moved, HEAD);
+        sim.input(finish(moved, HEAD3));
+        let speaks = sim.current(1);
+        sim.start_from(speaks, HEAD3);
+        let forged = shows(&sim, HEAD3, &[("review", PASS)]);
+        sim.input(observed(forged));
+
+        let (one, both) = if verdict_first {
+            let on_verdict = pass(&mut sim, head(7, HEAD3));
+            (on_verdict, sim.input(finish(speaks, HEAD3)))
+        } else {
+            let on_finish = sim.input(finish(speaks, HEAD3));
+            (on_finish, pass(&mut sim, head(7, HEAD3)))
+        };
+
+        assert_ne!(moved, speaks);
+        assert!(!one.contains(&arm_requested(HEAD3)), "{verdict_first}");
+        assert!(both.contains(&arm_requested(HEAD3)), "{verdict_first}");
+        sim.assert_replays();
+    }
 }
 
 /// GitHub shows the pass of PR 7 on PR 8 too, since both have its commit.

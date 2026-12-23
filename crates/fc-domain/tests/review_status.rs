@@ -484,7 +484,7 @@ fn a_block_on_one_of_two_pull_requests_with_the_same_head_stands_on_the_commit()
     let on_pass = pass(&mut sim, head(7, HEAD));
     let while_blocked = owed(&sim);
     let held_by = |sim: &Sim, number| {
-        let held = sim.state.review_held_by(&pr(number));
+        let held = sim.state.reviews_held().remove(&pr(number));
         held.map(|(by, verdict)| (by.clone(), verdict))
     };
     let held = (held_by(&sim, 7), held_by(&sim, 8));
@@ -580,7 +580,10 @@ fn a_pull_request_that_is_over_or_needs_no_review_is_held_by_nothing() {
         pass(&mut sim, head(7, HEAD));
         sim
     };
-    let holder = |sim: &Sim| sim.state.review_held_by(&pr(7)).map(|(by, _)| by.clone());
+    let holder = |sim: &Sim| {
+        let held = sim.state.reviews_held().remove(&pr(7));
+        held.map(|(by, _)| by.clone())
+    };
     let mut closed = held_on(&["ci", "review"]);
     let while_open = holder(&closed);
     let mut ended = seen(7, HEAD);

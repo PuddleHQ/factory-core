@@ -20,7 +20,8 @@ fn a_run_with_no_runtime_event_for_run_idle_min_is_killed() {
 
     let early = sim.wait(Span::secs(1_180));
     let at_the_limit = sim.wait(Span::secs(20));
-    let later = sim.wait(Span::mins(5));
+    // Up to the kill deadline, which is another rule's (F5-J55).
+    let later = sim.wait(Span::secs(280));
 
     assert_eq!(early, vec![]);
     assert_eq!(at_the_limit, kill(at, KillReason::HungIdle));

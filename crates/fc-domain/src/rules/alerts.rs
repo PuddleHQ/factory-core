@@ -5,6 +5,7 @@
 
 use super::{Batch, fill, name, reviews};
 use crate::event::EventBody;
+use crate::knobs;
 use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
 use crate::payload::Judged;
 use crate::placement::Board;
@@ -110,6 +111,25 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
         })
 }
 
+/// A host that did not report the end of a run it was told to kill, until it
+/// says that the run is over (F5-J55).
+fn unanswered_kills(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state.unanswered().map(|(job, attempt, order)| Alert {
+        kind: AlertKind::KillUnanswered,
+        subject: Subject::Host {
+            host_id: attempt.host_id.clone(),
+        },
+        detail: format!(
+            "{}/{}: no end reported {} s after its kill ({}); the run may still live, \
+             and its reservation is kept",
+            job.job_id,
+            attempt.no,
+            knobs::KILL_DEADLINE.as_secs(),
+            name(order.reason),
+        ),
+    })
+}
+
 fn wanted(state: &State) -> Vec<Alert> {
     let mut out: Vec<Alert> = failing_effects(state).collect();
 
@@ -159,6 +179,7 @@ fn wanted(state: &State) -> Vec<Alert> {
         }
     }
 
+    out.extend(unanswered_kills(state));
     out.extend(unreadable_prs(state));
     out.extend(review_mismatches(state));
     out.extend(fill::alerts(state));
