@@ -28,6 +28,10 @@ exit-check, judge and review payloads (§5.4 to §5.6), what a follow-up row inh
 (§5.2), and the cause `surgery` (§7.1).
 None of this is built.*
 
+*Extended 2026-12-23, before the `review` job of flow 6 is built, and not reviewed by the
+user: the placement of a judged head (§3.10), the rules of the `review` payload (§5.6) and the
+rejects that count (§7.1).*
+
 **Labels** (working agreement, 2026-12-13): `verified` (evidence settles it,
 cited), `confirmed` (the user decided it, dated), `judgment` (a proposal and a
 reversible default; new ones are numbered F5-J*n* and listed in
@@ -530,7 +534,8 @@ message Assign {
                                        // token_ceiling, result_resume_max_tokens
   Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha;
                                        // judged_head and last_failure for a kind
-                                       // that judges a head (§3.10, F5-J33)
+                                       // that judges a head (§3.10, F5-J33);
+                                       // previous_verdict, task_text [MWE] (F5-J44, J45)
   ToolProfile tools = 10;              // per kind, in code (§4.1)
   TokenGrant token = 11;               // never written to the spool
 }
@@ -680,7 +685,9 @@ the design does not rely on it (**judgment**, F5-J13).
   the adapter reports it unsupported.
 - The core kills an attempt when: the task is dropped (user, flow 1); the core
   restarts or the daemon re-registers ([S]/[MWE] policy, §3.5); the attempt
-  passes the token ceiling (§8); the attempt is superseded (refusal 2); the run
+  passes the token ceiling (§8); the attempt is superseded (refusal 2); a `review` is
+  obsolete ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), reason
+  `cancelled`); the run
   hangs (§7.5); the run waits on a usage limit (§4.1, J103). A STOP never kills: started work carries to the end (confirmed,
   2026-12-13).
 
@@ -719,7 +726,9 @@ credentials. Permissions confirmed 2026-12-20, decision D.)
   reads back a `token.minted` with that token's fingerprint, no
   `expires_at` and permissions `dev`. The daemon serves it through the same
   credential helper, so it still never lands in the worktree, the agent's
-  environment or the spool (F5-J11). `token.revoke_ordered` reads back `outcome: skipped`, since
+  environment or the spool (F5-J11). The helper answers every process of the
+  daemon's OS user, so a worker can ask it for that token
+  ([flow 6 §3.4](flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe)). `token.revoke_ordered` reads back `outcome: skipped`, since
   revoking would log the user out. The per-job scoping and the 1 h expiry do
   not hold in `dev`; the head-sha fence (§3.7) and the protected integration
   branch still keep a stray push from landing. `core repo add` takes no
@@ -774,14 +783,74 @@ F5-J33). Its `Assign` sets `Worktree.judged_head`, names the commit in
 `start_from_sha` and names no branch. The daemon makes `<root>/<job_id>/a<attempt>`
 a plain directory, and the runtime starts in it. The directory holds:
 
-- `head`: the commit, checked out detached in a repository of its own that
-  borrows the mirror's objects;
+- `head`: the commit, checked out detached in a repository of its own;
 - `base.diff`: the diff of the commit against its merge base with the
   integration branch;
-- `last-failure.txt`, for a relaunch only: `Worktree.last_failure`, which says
-  why the last attempt left no valid result (§7.1, F5-J36).
+- `last-failure.txt`, which says why the last result or the last attempt was not
+  valid. The daemon writes it at the placement of a relaunch, from
+  `Worktree.last_failure` (§7.1, F5-J36). It writes it again, over that text,
+  before the resume of a run whose result was not valid (§7.4). A first attempt
+  has no such file until then;
+- [MWE] `previous-verdict.txt`, for a `review` of a PR that has an earlier
+  verdict: `Worktree.previous_verdict`. It holds the head that was judged, the
+  verdict, and each finding with its id (**judgment**, F5-J44);
+- [MWE] `task.txt`, for a `review`: `Worktree.task_text`. It holds the title and
+  the text of the row that owns the PR, between words of the core that say what
+  they are (**judgment**, F5-J45). Without it the reviewer cannot say that a
+  change does the wrong thing well. The text is not always the operator's: a
+  follow-up's comes from a worker's result, and a planned row's from the
+  planner. So it is a file for the same reason as the others.
 
-No rule removes that directory yet.
+The prompt names each file that is there and holds no word of it (F5-J33).
+
+**Where the commit comes from** [MWE] (**judgment**, F5-J39). Both the commit and
+the base come from GitHub, into the run's own repository. Nothing comes from the
+mirror: no object, no ref and no config. The daemon runs one fetch there, with the
+attempt's credential helper and the git config of F5-J33:
+
+`git fetch --no-tags --no-write-fetch-head --no-auto-maintenance <url> <head_sha>
++refs/heads/<base_branch>:refs/judged/base`
+
+`<url>` comes from the daemon's config. The repository has no remote configured, so
+no config can point the fetch elsewhere. The merge base, the checkout and the diff
+follow from the commit and `refs/judged/base`. A deleted branch does not stop a
+placement: GitHub gave the head of a merged PR by its id after its branch was deleted
+(verified 2026-12-23, pull request 20 of factory-core). A local bare repository gave a
+commit that no ref held (verified the same day). That GitHub also gives a head that a
+force-push replaced is inferred from the two, and was not tried. If it does not, the
+placement is rejected as below, and the new head gets its own review.
+The placement does not take the mirror's lock, so it holds up no worker, and no worker
+holds it up.
+
+**What ends such a placement** [MWE]. Each of these is a `Reject` with
+`WORKTREE_FAILED`. The daemon removes the directory first, because the core never
+learns its path.
+
+- GitHub does not have the commit, or it has no common commit with the integration
+  branch.
+- The diff is empty: "the head changes nothing against <base_branch>"
+  (**judgment**, F5-J40). A review of nothing would pass.
+- The placement takes longer than the daemon's setting `judged_placement_s` (300 s), from
+  the first git command to the diff (**judgment**, F5-J41). The daemon kills its git processes and
+  the text names the limit. The limit is under START_DEADLINE (10 min), so the
+  daemon's own reason arrives first. The size of the diff has no limit.
+
+**An older daemon** is kept out by its `protocol_minor` (**judgment**, F5-J44). The core
+places a judged head only on a host whose daemon registered with the minor that the
+job needs, or a later one:
+
+| minor | the daemon |
+|---|---|
+| 0 | takes the head, the base and the diff from the mirror, which a worker can write |
+| 1 | fetches them from GitHub (F5-J39) |
+| 2 | also writes `previous-verdict.txt` and `task.txt`. Minor 1 ignores the two fields, and its run cannot answer (§5.6) |
+
+The core asks for minor 1 from the pull request that creates `review` jobs, and for
+minor 2 from the one that sends the two fields. A job with no such host waits with the
+binding `runtime` and raises `unfittable`.
+
+Flow 6 §8 removes the directory once the job has finished
+([flow 6 §8](flow-06-landing.md#8-cleanup), F6-J31).
 
 ### 3.11 The daemon-local MCP server
 
@@ -1222,15 +1291,58 @@ straight to an investigator (confirmed, G19).
 [08-quality-gates.md](../08-quality-gates.md#the-review-gate).)
 
 `{verdict: "pass" | "notes" | "block", findings: [{file, line?, what, why, way_out,
-blocking}], summary}`
+blocking, repeats?}], previous: [{finding, fixed, why}], summary}`
 
-When an earlier head of the PR has a verdict, the prompt carries it, and the payload also
-has `previous: [{finding, fixed, why}]` with one entry for each blocking finding of that
-verdict. The core refuses a result that leaves one out, and a finding that is not `fixed`
-must be in `findings` again.
+- **`findings`** has at most REVIEW_FINDINGS_MAX (50) entries (**judgment**, F5-J43). The
+  list goes into the log and into the `Assign` of the next review. The schema that the run gets
+  says `maxItems: 50`, so the runtime can hold the run to it. The core's refusal is the
+  backstop.
+- **`previous`** answers the last verdict of the PR, which the run reads in
+  `previous-verdict.txt` (§3.10). `finding` is the id of a finding of that verdict, such as
+  `V-1.1` ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)). Each *blocking* finding of
+  it needs an entry. Two entries for one finding count as not fixed if either says so. The core
+  ignores an entry for a finding that did not block, for an id that the verdict does not have,
+  and every entry when the PR has no earlier verdict.
+- **`fixed`** means "it does not block any more" (**judgment**, F5-J46). A finding that was
+  wrong is `fixed: true`, with the reason in `why`. Otherwise a wrong finding could never end.
+- **`repeats`** is the id of an old finding that this one brings back (**judgment**, F5-J46). A
+  blocking finding that is not `fixed` must be repeated by a blocking finding of the new list.
+  The next review reads only the newest verdict, so a finding that nobody repeats would be
+  lost while it still blocks. An id that the last verdict does not have is dropped, and the
+  record says so: the finding in `evidence[]` then has `repeats_unknown` with that id in place
+  of `repeats` ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)).
 
-The core refuses a `block` without a blocking finding, and a `pass` or `notes` with
-one. What the core does with the verdict is
+**A paid review is not thrown away for a slip that changes nothing.** The core refuses only what
+leaves the verdict unclear, or is too large to store.
+
+**What the core refuses.** The first line that applies gives the text. The texts are
+stored, so they never change under one version of the rules (F5-J35, F5-J38):
+
+| the result | the text |
+|---|---|
+| has more than 50 findings | `51 findings, at most 50` |
+| is a `block` without a blocking finding (built) | `verdict block requires a blocking finding` |
+| is a `pass` or `notes` with one (built) | `a blocking finding requires the verdict block` |
+| has no entry for a blocking finding of the last verdict | `previous names no answer to V-1.1` |
+| has a blocking old finding that is not fixed and not repeated | `V-1.1 is not fixed, and no blocking finding repeats it` |
+
+The third line and the last together give the rule that an open finding forces the verdict
+`block`. The ids in the last two lines are the core's own, so no line above quotes the result.
+
+**A quoted string** (**judgment**, F5-J46). Where the core puts a string of a `review` result into
+a text or a field of its own, as in `repeats_unknown`, it first cuts the string to its first 80
+characters and adds `...` if it cut. Then it escapes the control characters, quotes and
+backslashes as Rust's `{:?}` does, without the outer quotes. The built texts
+`schema "..", expected ".."` and `kind "..", expected ".."` escape in the same way and do not
+cut. Those two stay as they are.
+
+**The schema id stays `review/1`** (**judgment**, F5-J46). `repeats` is optional, so every result
+that was valid stays readable, and no log holds the result of a real review yet. `maxItems` only
+says to the run what the core refuses. A later change that makes an old result unreadable takes
+`review/2`.
+
+A refused result is an `invalid-result` death (§7.1), and `last-failure.txt` gives the
+next attempt the text. What the core does with the verdict is
 [flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe).
 
 ## 6. The brief API
@@ -1296,7 +1408,7 @@ G12).
 | `runtime-dropped` | the daemon's probe or an OpenCode session error during the run [v1] | no | none: eligible once the runtime is available | confirmed (G18) |
 | `network` | the adapter's structured API-error event of a connection class, or the daemon's own failed reachability check of the runtime's endpoint at the time of death | no | 5, 15, 45, then 120 min, capped at 6 h | confirmed (cause and schedule, G12); the attestation rule **judgment** (F5-J23) |
 | `core-restart` | the core: kill-and-relaunch on re-register (§3.5) | no | none | **judgment** (J78, F5-J12) |
-| `cancelled` | the core: the task was dropped or the job superseded | — (no relaunch) | — | judgment (F5-J23) |
+| `cancelled` | the core: the task was dropped, the job superseded, or the `review` obsolete ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) | — (no relaunch) | — | judgment (F5-J23) |
 | `surgery` [MWE] | the core: the driver ended the run with `core attempt kill` during an open surgery ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) | no | none; relaunched fresh | **judgment** (F8-J10) |
 | `checkpoint` | the typed result's `outcome: checkpoint` | no (planned) | none | verified + confirmed ([§1.11](../05-glossary.md#111-turn_budget)) |
 | `invalid-result` | the daemon: the run ended without a valid result after §7.4 | **yes** | none; the relaunch carries `last_failure` | confirmed (G7); hint J58 |
@@ -1317,6 +1429,22 @@ attempt on the next tick. Nothing is counted and no cause is recorded. A
 `RUNTIME_UNAVAILABLE` reject also marks that runtime unavailable on the host
 until the next heartbeat reports it available, so placement does not pick the
 same host again at once.
+
+**Some rejects of a job without a task count** [MWE] (**judgment**, F5-J42). A
+`WORKTREE_FAILED` or an `OTHER` can come from what the job asks for, and then every
+attempt gets it. Without a limit such a job would be placed every 15 s for ever.
+
+- A counted reject waits by the network schedule, 5, 15, 45 and 120 min, with the
+  jitter of the job. **The fifth in a row** ends the job: `job.finished {failed}` and
+  the alert `subject-job-failed`. So an outage of GitHub that is shorter than about 3 h
+  fails no review.
+- An `attempt.accepted` sets the count back to 0. The count is not a count of deaths, and
+  it does not touch the backoff of those.
+- `CAPACITY`, `DISK_FULL` and `RUNTIME_UNAVAILABLE` say something about the host and not
+  about the job. They count nothing and wait one tick, as above.
+- The rule does not look for another host. A broken host can therefore fail a job that
+  another host would run.
+- A task's row keeps the rule above it: no count and one tick.
 
 After 5 infrastructure requeues in a row for one task, the core raises an alert,
 never a stop (confirmed, G12). Jitter comes from the task id, so replay gives
@@ -1379,13 +1507,16 @@ limit hit (G33) confirms that shape as a fixture.
   the brief. No adapter exposes a session resume to the core.
 - **The one exception** (confirmed 2026-12-19, G7): a run that ends without a
   valid result, whose session is under RESULT_RESUME_MAX_TOKENS (100k context
-  tokens, J58), is resumed **once by the daemon** with only "submit your result:
-  <errors>" and a 3-turn cap. For `claude -p`: `claude -p --resume
-  <session_ref> --max-turns 3` with the same `--json-schema`, MCP config and
-  tool profile; for OpenCode: one more prompt in the same session with a 3-step
-  cap. The daemon decides from the `Assign` limits and the recorded counters, and
-  reports `RuntimeEvent{result_resume}`, so the decision is replayable
-  (**judgment**, F5-J25).
+  tokens, J58), is resumed **once by the daemon** with only one line that asks
+  for the result, and a 3-turn cap. For a worker the line is "submit your
+  result: <errors>". For a run that judges a head it holds no error, because an
+  error quotes the run's own result: it names the file `last-failure.txt`, to
+  which the daemon has written the errors (§3.10, F5-J33). For `claude -p`:
+  `claude -p --resume <session_ref> --max-turns 3` with the same `--json-schema`,
+  MCP config and tool profile; for OpenCode: one more prompt in the same session
+  with a 3-step cap. The daemon decides from the `Assign` limits and the recorded
+  counters, and reports `RuntimeEvent{result_resume}`, so the decision is
+  replayable (**judgment**, F5-J25).
 - A run that ended because it hit TURN_CEILING (`--max-turns`, the steps cap)
   or was killed at TOKEN_CEILING is not resumed: it dies `budget-exceeded`
   (§8.2) (**judgment**, F5-J25).
@@ -1567,7 +1698,7 @@ after which a recorded input gives other decisions raises the version.
 | `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
 | `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
-| `job.requested` | input | a test only: nothing in the core records it (F5-J31) | `kind`, `subject`, `priority?` | asks for a job without a task; the core answers with `job.created`. It goes when each kind's own rule appends `job.created` |
+| `job.requested` | input | a test only: nothing in the core records it (F5-J31) | `kind`, `subject`, `priority?` | asks for a job without a task; the core answers with `job.created`. It goes, with its rule, when flow 6 §3.1 appends `job.created` for a `review`. A log that holds one does not load after that |
 | `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `subject?`, `priority?`, `pr?`, `limits`, `schema` | job `active`; without an attempt it is a candidate in the launch queue [MWE] |
 | `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`) | attempt `assigned`; `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
 | `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
@@ -1576,7 +1707,7 @@ after which a recorded input gives other decisions raises the version.
 | `token.minted` | input | core (effect runner read-back) | `job_id`, `attempt`, `repo`, `permissions`, `expires_at`, `fingerprint` | the attempt's current token; `Assign` can go out (§2.2, J100) |
 | `token.revoked` | input | core (effect runner read-back) | `job_id`, `attempt`, `fingerprint`, `outcome` (`revoked` \| `failed` \| `skipped`) | — (best effort, F5-J13; J100) |
 | `attempt.accepted` | input | daemon | `job_id`, `attempt`, `boot_id` | attempt `accepted` |
-| `attempt.rejected` | input | daemon | `job_id`, `attempt`, `reason`, `detail` | attempt `rejected` (not a death, J81); reservation released; `host-rejected` alert; the job is placed again |
+| `attempt.rejected` | input | daemon | `job_id`, `attempt`, `reason`, `detail` | attempt `rejected` (not a death, J81); reservation released; `host-rejected` alert; the job is placed again, or `failed` at the fifth counted reject [MWE] (§7.1, F5-J42) |
 | `attempt.started` | input | daemon | `job_id`, `attempt`, `pgid`, `pid`, `worktree_path`, `branch`, `base_sha` | attempt `running` |
 | `runtime.session_init` | input | daemon | `job_id`, `attempt`, `session_ref`, `model` | — |
 | `runtime.turn` | input | daemon | `job_id`, `attempt`, `job_seq`, `turn_no`, token counts | counters (§8) |
@@ -1598,7 +1729,7 @@ after which a recorded input gives other decisions raises the version.
 | `death.classified` | decision | core | `job_id`, `attempt`, `cause`, `attested_by`, `counted`, `next_attempt_at?` | attempt `dead`; count; backoff. The one event that ends an attempt as dead, whatever reported it (a daemon `Death`, a host loss, a core restart) |
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
-| `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal |
+| `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
 | `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
 | `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109) | UI alert removed |
 
@@ -1657,6 +1788,16 @@ verified or confirmed; one that only follows from a definition is judgment.
 19. **Kill on STOP** — no code path: a STOP blocks launches only (confirmed,
     2026-12-13).
 20. **A replay check of a log with a boot of newer rules**: refused (judgment, F5-J38).
+21. **A judged head, its base or its diff taken from the mirror**: no code path (judgment,
+    F5-J39).
+22. **A judged head whose diff is empty, or whose placement takes over 5 min**: rejected
+    (judgment, F5-J40, F5-J41).
+23. **A sixth attempt after five counted rejects in a row, for a job without a task**: no code
+    path (judgment, F5-J42).
+24. **A `review` result that §5.6 lists**: refused with the text of its row (judgment, F5-J43,
+    F5-J46). An entry or an id that §5.6 ignores is no refusal.
+25. **A `review` placed on a daemon that reads the mirror, or that would not write its files**:
+    refused as `runtime` (judgment, F5-J44).
 
 ## 11. UI view
 
@@ -1667,7 +1808,7 @@ layout is **judgment** (F5-J29).
 |---|---|---|
 | Task row (flow 1's `running`) | the current job's kind, tier → model, runtime and host; attempt n and "relaunch n of 2"; turns vs TURN_BUDGET, context tokens vs TOKEN_BUDGET; reservation vs measured peaks; time since the last runtime event; each past attempt with its death cause and whether it counted | drop the task (kills its jobs); read the brief and the raw tail |
 | Task row (`queued`) | expected reservation from its class; the binding wait ("waiting for 4 cores / 8 GB on tags X", "runtime", "usage: subscription stop until 17:00") | flow 1's actions |
-| Jobs | every active job with the same counters; taskless jobs (planner, generators) | — |
+| Jobs | every active job with the same counters; taskless jobs (planner, generators). [MWE] `core status` prints one line for each active job without a task, and for one that failed in the last 24 h: its id, kind and subject, the running attempt and its host or the wait with its end, the counted deaths and the counted rejects | — |
 | Hosts | state (`online`, `suspect` with seconds silent, `lost`, `revoked`), tags, capacity vs reserved, runtimes and availability, daemon version, last heartbeat age | `core host add` / revoke (CLI); a scoped STOP on a host tag (flow 3) |
 | Pools | per runtime pool: state, the windows, the reset time, the source of the last stop (runtime error or feed check); for the subscription pool, the age of the last probe sample and the probe's state (running, down, restarted) | — (usage knobs are user-only, flow 3) |
 | Alerts | 5 infrastructure requeues in a row, an unfittable row, `host-rejected`, stale brief, a `stale` usage feed, a relaunch cap in the skeleton | acknowledge |
@@ -1765,7 +1906,7 @@ Reversible defaults, for the register in
   carries `next_attempt_at`; the job of a task leaves the field null, because
   its row's `queued.not_before` holds the time. After a `Reject` (J81) the job
   is a candidate again one tick later. No event carries that time: the fold
-  of `attempt.rejected` sets it.
+  of `attempt.rejected` sets it. A counted reject waits longer (F5-J42).
 - **F5-J33** (2026-12-22, replaces the first read-only profile; revised the same
   day after its second review) — a kind that judges a head somebody else wrote
   runs under one rule, `JobKind::judges_a_head`. `review` is the first such kind.
@@ -1785,9 +1926,9 @@ Reversible defaults, for the register in
   - **A repository of its own.** A run with a shell shares the mirror, and can
     leave a replace ref, an `info/attributes` file, a filter or a hook in it. A
     worktree of the mirror obeys all four. So `head` is no worktree of the mirror.
-    It is a new repository that borrows the mirror's objects
-    (`objects/info/alternates`). From the mirror it takes the objects and the
-    commit id of the integration branch, and nothing else.
+    It is a new repository. It took the mirror's objects and the commit id of the
+    integration branch from the mirror, and F5-J39 ends both: a worker can write
+    them too.
   - **The daemon's git**, for the checkout, the merge base and the diff, reads one
     config: that repository's own, which holds what `git init` writes. It reads no
     config of the user or of the system (`GIT_CONFIG_GLOBAL` and
@@ -1832,14 +1973,15 @@ Reversible defaults, for the register in
     reviewer has the new content in `head` and not the old one, so it cannot see
     what changed. The daemon's own environment variables and the files that only
     root writes (`/etc/gitattributes`) still act on the daemon's git: they are the
-    operator's. Nothing limits the size or the time of the checkout or of the
-    diff (ARCHITECTURE.md). In the `dev` credential mode the token the daemon
+    operator's. Nothing limits the size of the checkout or of the diff. F5-J41
+    limits the time. In the `dev` credential mode the token the daemon
     fetches with has full rights. A kind that must run the head's tests
     (`exit-check`) needs a sandbox, which this rule does not give, and §4.1 still
     lists a read-only `Bash` for `investigator`, `exit-check` and `judge`. The unit
-    that builds each of them settles that.
-  - The reservation default is the worker's until the class has measured peaks. No
-    rule removes the directory yet.
+    that builds each of them settles that. What an attack on a review can still do is
+    listed in one place,
+    [flow 6 §3.4](flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe).
+  - The reservation default is the worker's until the class has measured peaks.
 - **F5-J34** — until flow 6 §3.1 creates the `review` job with the position of
   its row (F4-J1), a `review` job sorts by its own `priority` (P1 when it has
   none) and then by `created_seq`.
@@ -1877,6 +2019,45 @@ Reversible defaults, for the register in
   ever, or to drop the old logs. It narrows two judgments. The
   replay test of F5-J28 recomputes only the decisions since the last older boot. A stored
   text that F5-J35 fixes may change when the version is raised.
+
+The next eight are of 2026-12-23, for the `review` job.
+
+- **F5-J39** (revises F5-J33): a judged commit and its base are fetched from GitHub by URL,
+  into the run's own repository. A worker can write the mirror's refs, config and objects, and
+  a review of a changed mirror read an empty diff (issue 36). Rejected: the mirror's objects
+  with a base from `git ls-remote`, because a worker can write the objects too, the mirror's
+  lock stays, and a head without a branch still fails. The price is a full fetch for each
+  attempt: 1.0 s and 1.6 MB for factory-core (measured 2026-12-23).
+- **F5-J40**: an empty diff is rejected. Rejected: a review that says so, because a `pass` on
+  nothing looks like a review.
+- **F5-J41**: a placement of a judged head may take 5 min. Rejected: START_DEADLINE alone,
+  because it ends the attempt as `runtime-dropped`, which is not counted, and leaves the git
+  processes running. Rejected: a limit on the size, because a large diff can be right.
+- **F5-J42** (narrows J81; [07-open-questions.md](../07-open-questions.md#the-review-job-before-the-code-2026-12-23)
+  names the confirmed rule it touches): the rejects of a job without a task that count, and the
+  end at the fifth. Rejected: a reject reason that ends the job at once, because the daemon
+  cannot tell a head that is gone from an outage. Rejected: the same for a task's row, which
+  has other exits and is a change of its own.
+- **F5-J43** (the refusal text is hard to reverse once a log holds it): at most 50 findings.
+  Rejected: no limit, because the list goes into every later `Assign`. Rejected: the refusal
+  alone, without `maxItems` in the schema, because the run would learn the limit by a death.
+- **F5-J44** (corrects §5.6 and flow 6 §3.1, which put the verdict in the prompt): the last
+  verdict reaches the reviewer as a file. Only a daemon whose `protocol_minor` says that it
+  fetches from GitHub and writes the files gets the job.
+  Rejected: the prompt, because the CLI reads the file that an `@path` in a prompt names
+  (F5-J33). Rejected: an older daemon with the file left out, because every result of that run
+  would be refused, and each refusal counts.
+- **F5-J45**: the reviewer gets the task's title and text, as a file. Rejected: the diff alone,
+  which cannot show that the change is not what was asked for.
+- **F5-J46** (the refusal texts, `repeats_unknown`, the cut at 80 and the schema id are hard
+  to reverse once a log holds them): what `fixed` means, `repeats`, and which slips are
+  ignored. Rejected: a refusal for an unknown id, for a double entry or for an answer to no
+  verdict, because each costs a paid review and three of them end the job. Rejected: the new
+  id `review/2`, because no old result becomes unreadable. Rejected: "must be in `findings`
+  again" as it stood, because nothing can match two free texts. Rejected: to ask only for the
+  verdict `block` when an old finding is open. A review that blocks on something new and
+  forgets the old finding would pass that check, and the review after it would never hear of
+  the old one.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
