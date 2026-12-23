@@ -2,7 +2,7 @@
 //! fit the state (an answer for an attempt that is not current, an unknown
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
-use crate::binding::Waiter;
+use crate::binding::{BindingKind, IdleReason, Waiter};
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
@@ -255,18 +255,36 @@ impl State {
             }
 
             EventBody::QueueHeld(e) => {
-                let since = self.now;
+                let now = self.now;
                 if let Some(held) = self.held_mut(e.subject) {
+                    let known = held.as_ref().and_then(|hold| hold.no_room_since);
+                    let no_room_since = match e.binding.kind() {
+                        BindingKind::Reservation => known.or(Some(now)),
+                        BindingKind::Runtime => known,
+                        BindingKind::Backoff
+                        | BindingKind::Deps
+                        | BindingKind::Needs
+                        | BindingKind::Stop
+                        | BindingKind::Usage => None,
+                    };
                     *held = Some(Hold {
                         binding: e.binding.clone(),
-                        since,
+                        no_room_since,
                     });
                 }
             }
             EventBody::FillStopped(e) => {
+                let last = self.fill.binding.as_ref();
+                let since = if IdleReason::of(last) == e.idle_reason {
+                    // The reset of a pool ends one time and starts another.
+                    let reset = last.and_then(|binding| self.reset_of(binding));
+                    self.fill.since.max(reset.unwrap_or_default().min(self.now))
+                } else {
+                    self.now
+                };
                 self.fill = Fill {
                     binding: e.binding.clone(),
-                    since: self.now,
+                    since,
                 };
             }
 

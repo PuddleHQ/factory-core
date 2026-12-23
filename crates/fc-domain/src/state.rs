@@ -67,12 +67,20 @@ pub struct State {
     pub last_run_end: Option<Timestamp>,
 }
 
-/// What the last `queue.held` of a wait recorded. The wait has stood for this
-/// reason since then: the event is recorded only for another reason.
+/// What the last `queue.held` of a wait recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hold {
     pub binding: Binding,
-    pub since: Timestamp,
+    /// When the wait first lacked room on a host. It goes on while no host has
+    /// a free slot, and ends when another gate or a filter binds (F4-J38).
+    pub no_room_since: Option<Timestamp>,
+}
+
+impl Hold {
+    /// Whether room on a host is what lacks now.
+    pub(crate) fn lacks_room(&self) -> bool {
+        self.binding.kind() == BindingKind::Reservation
+    }
 }
 
 /// What the last `fill.stopped` recorded. A core that never recorded one had
@@ -82,6 +90,8 @@ pub struct Fill {
     /// The gate that holds most of the candidates. `None` when nothing is a
     /// candidate: a shortage of work.
     pub binding: Option<Binding>,
+    /// Since when the idle reason is the same, whichever binding it cites. A
+    /// usage stop with a known reset ends at that reset (F4-J38).
     pub since: Timestamp,
 }
 
@@ -276,6 +286,12 @@ impl Pool {
     /// The reset time of everything that stops the pool now: a limit hit, and
     /// each window at `USAGE_STOP`. An item is `None` when no reset is known.
     fn stops(&self, now: Timestamp) -> impl Iterator<Item = Option<Timestamp>> {
+        self.all_stops()
+            .filter(move |reset| reset.is_none_or(|at| now < at))
+    }
+
+    /// `stops`, with those whose reset has passed.
+    fn all_stops(&self) -> impl Iterator<Item = Option<Timestamp>> {
         let limit = self.limit.iter().map(|limit| Some(limit.reset_at));
         let windows = self
             .last_sample
@@ -283,9 +299,14 @@ impl Pool {
             .flat_map(|sample| [sample.five_h, sample.seven_d])
             .filter(|window| window.used >= knobs::USAGE_STOP)
             .map(|window| window.resets_at);
-        limit
-            .chain(windows)
-            .filter(move |reset| reset.is_none_or(|at| now < at))
+        limit.chain(windows)
+    }
+
+    /// The last of its resets, passed or ahead. `None` when nothing stops the
+    /// pool, or something does with no known reset.
+    pub(crate) fn last_reset(&self) -> Option<Timestamp> {
+        let resets: Option<Vec<Timestamp>> = self.all_stops().collect();
+        resets?.into_iter().max()
     }
 
     /// Why the pool admits no job of any priority, P0 included. It is stopped
@@ -876,12 +897,13 @@ impl State {
         rows.chain(jobs)
     }
 
-    /// Each wait for room on a host, and since when it has lasted.
-    pub(crate) fn waits_for_room(&self) -> impl Iterator<Item = (Waiter, Timestamp)> {
-        self.waits().filter_map(|(waiter, hold)| {
-            let hold = hold?;
-            (hold.binding.kind() == BindingKind::Reservation).then_some((waiter, hold.since))
-        })
+    /// The last reset of the pool that `binding` cites. `None` for another
+    /// binding.
+    pub(crate) fn reset_of(&self, binding: &Binding) -> Option<Timestamp> {
+        let Binding::Usage { pool, .. } = binding else {
+            return None;
+        };
+        self.pools.get(pool)?.last_reset()
     }
 
     /// Since when no attempt has been live and the idle reason has been the

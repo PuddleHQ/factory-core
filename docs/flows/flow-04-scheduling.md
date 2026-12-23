@@ -511,7 +511,7 @@ value exists for a cap the factory invents (verified, the idle night of
 2026-10-26). The core computes the reason afresh on every pass, so it cannot go
 stale as the prose line of 11-24 did.
 
-**When the reason has changed** (**judgment**, F4-J37). It has when the kind or the subject of
+**When the pass records another one** (**judgment**, F4-J37). It does when the kind or the subject of
 the cited binding differs, as for a row (F4-J15, F4-J34), or when a shortage begins or ends.
 The counts are numbers.
 
@@ -532,8 +532,8 @@ F4-J22). Each clears when its condition ends
 | alert | condition | meaning |
 |---|---|---|
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
-| `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same idle reason (F4-J37) has stood as long. Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
-| `reservation-wait` | a candidate or a held `unstick` has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
+| `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same `idle_reason` has stood as long, whichever binding it cites (F4-J38). Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
+| `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
 | `dep-dropped` | a row waits on a `done` edge to a dropped task, or to a row of a replaced ruling with no successor (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
 
@@ -542,21 +542,38 @@ wait began has ended by then, so a longer wait shows that later launches took
 the room. The core does nothing else about it: backfill stays pure (confirmed,
 F4-Q4 A). A row that no host could ever fit has its own alert, `unfittable` [S].
 
-**From when the two spans count** (**judgment**, F4-J38).
+**From when the two spans count** (**judgment**, F4-J38). `queue.held` and `fill.stopped` carry
+no time. The state takes it from the `tick.clock` of their pass, so it is there for every log that
+has the events.
 
-- A binding and an idle reason stand since the event that recorded them. `queue.held` and
-  `fill.stopped` carry no time. The state takes it from the `tick.clock` of their pass, so it is
-  there for every log that has the events.
-- For `idle`, the time without a live attempt counts from the end of the last one, and from
-  the first boot of a factory that never ran one. A time that the core was down counts, since
-  nothing ran then either.
-- **The end ahead is the current one**, not the one of the event. An end that becomes known
-  later clears the alert. The end itself brings another reason, so the 2 h start there: a pool
-  that is `stale` after its reset gives its probe 2 h.
-- **A break starts the 3 h again.** A small job that takes the last slot is one, because the
-  row is then bound by `runtime`. So is a restart of the core for the time until a host
-  registers. A row that meets such a break every 3 h raises no alert.
+*The 2 h of `idle`*:
+
+- **They follow the `idle_reason`, not the binding that it cites.** Another binding with the same
+  reason goes on with the same time: a host that is short of slots and then of room, or another
+  pool. Otherwise a host that misses its lease every hour would keep the alert away for ever. The
+  alert names the reason and no binding, so such a change does not raise it again.
+- **Another `idle_reason` starts them again**, for example a STOP between two times of `limit`.
+- **A known reset of a pool starts them again too.** The wait up to the reset was expected. After
+  it the probe has 2 h to bring a sample.
+- **The end ahead is the current one**, not the one of the event. An end that becomes known later
+  clears the alert. In a shortage it can also be the end of what holds an `unstick`.
+- The time without a live attempt counts from the end of the last one, and from the first boot of
+  a factory that never ran one. A time that the core was down counts, since nothing ran then
+  either.
+
+*The 3 h of `reservation-wait`*:
+
+- **They start when the row first is bound by `reservation`.** A time at `runtime` before that does
+  not count. A row that waits long for a slot in a busy factory gives no alert.
+- **They go on while the row is bound by `runtime`**, for example while its host is `suspect`, or
+  after a restart of the core until a host registers. They end when the row launches, or when a
+  filter or another gate binds it.
+- **The alert is raised only while the row is bound by `reservation`.** Once raised, it stands
+  through a time at `runtime`.
 - A row that no host could ever fit can have both `unfittable` and `reservation-wait`.
+
+**Known gap.** A row that is bound by `runtime` all the time, because other rows take every free
+slot, gets no alert while something runs.
 
 **What `fill-violation` reads** (**judgment**, F4-J39). It reads the state and not the queue of
 the walk. Every `queued` row, every `unstick` and every active job with no task and no live
@@ -741,10 +758,9 @@ time ([open question 3](#open-questions)).
   smaller, but then the log no longer says for a row what held it.
 - **F4-J37** (2026-12-23, adds to F4-J15): when the idle reason has changed, and which binding it
   cites. A factory starts with a `shortage`.
-- **F4-J38** (2026-12-23, adds to F4-J17 and F4-J32): from when the 2 h and the 3 h count, and
-  that a break in a wait for room starts the 3 h again. The other choice was to let a wait go on
-  through a short time at another gate. The condition says "without a break", and the number of
-  breaks is not measured yet.
+- **F4-J38** (2026-12-23, adds to F4-J32, changes F4-J17): the 2 h follow the `idle_reason`, and
+  the 3 h go on through a time at `runtime`. F4-J17 said "without a break". One missed lease or one
+  restart of the core was a break then, and could keep the alert away for ever.
 - **F4-J39** (2026-12-23, adds to F4-J16): `fill-violation` tests what is on record, also for an
   `unstick`.
 

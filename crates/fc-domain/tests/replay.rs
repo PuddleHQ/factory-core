@@ -368,9 +368,16 @@ fn deadlines() -> Vec<Sim> {
     vec![silent, not_started, idle, endless, stale]
 }
 
+/// `h1` stays silent past its lease and comes back.
+fn miss_the_lease(sim: &mut Sim) {
+    sim.advance(Span::secs(40)).tick();
+    sim.input(heartbeat("h1"));
+}
+
 /// Factories in which nothing runs, or a row lacks room, until the alert for
 /// it: an empty one, one on a pool that stops and then goes stale, one under a
-/// STOP, and one with a run that takes the room for as long as it may.
+/// STOP, one with a run that takes the room for as long as it may, and one whose
+/// host is too small and misses its lease.
 fn standstills() -> Vec<Sim> {
     let mut empty = Sim::ready();
     up_to(&mut empty, knobs::IDLE_REASON_STALE);
@@ -398,14 +405,24 @@ fn standstills() -> Vec<Sim> {
     let end = T0 + knobs::RESERVATION_WAIT_ALERT;
     let just_before = Timestamp(end.0 - 1);
     while no_room.clock < just_before {
-        // Within the lease, or the wait breaks while the host is suspect.
+        // Within the lease, or no host takes a launch while `h1` is suspect.
         no_room.clock = (no_room.clock + Span::secs(29)).min(just_before);
         no_room.input(heartbeat("h1"));
     }
     no_room.clock = end;
     no_room.input(heartbeat("h1"));
+    miss_the_lease(&mut no_room);
 
-    let runs = vec![empty, no_usage, stopped, no_room];
+    // The binding flips between room and a slot, and the reason stands.
+    let mut no_host = Sim::ready();
+    no_host.input(register("h1", 2, &[]));
+    no_host.input(add_task(1, Priority::P2));
+    up_to(&mut no_host, Span::hours(1));
+    miss_the_lease(&mut no_host);
+    up_to(&mut no_host, Span::hours(2));
+    miss_the_lease(&mut no_host);
+
+    let runs = vec![empty, no_usage, stopped, no_room, no_host];
     let standing =
         |sim: &Sim| -> Vec<AlertKind> { sim.state.alerts.iter().map(|a| a.kind).collect() };
     let alerts: Vec<Vec<AlertKind>> = runs.iter().map(standing).collect();
@@ -416,6 +433,11 @@ fn standstills() -> Vec<Sim> {
             vec![AlertKind::UsageStale, AlertKind::Idle],
             vec![],
             vec![AlertKind::ReservationWait],
+            vec![
+                AlertKind::Unfittable,
+                AlertKind::Idle,
+                AlertKind::ReservationWait
+            ],
         ]
     );
     runs

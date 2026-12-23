@@ -435,11 +435,179 @@ fn a_new_reason_starts_the_2_h_again() {
     assert_eq!(early, vec![]);
     assert_eq!(
         alerts(&sim),
-        vec![idle(
-            "nothing runs since 1797003600000: limit, no online host with gpu has a free slot \
-             for claude-cli"
-        )]
+        vec![idle("nothing runs since 1797003600000: limit")]
     );
+}
+
+/// T-1 needs 4 cores, `h1` has 2, and `h2` with its 16 is lost. Nothing runs.
+fn no_host_with_room() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(enrol_host("h2"));
+    sim.input(register("h2", 16, &[]));
+    sim.input(host_with(2, 4, &[]));
+    let lost = T0 + knobs::HOST_LOST;
+    while sim.clock < lost {
+        sim.advance(Span::secs(20));
+        sim.input(heartbeat("h1"));
+    }
+    sim.input(add_task(1, Priority::P2));
+    sim
+}
+
+/// The reasons of the log, each with the kind of binding it cites.
+fn reasons(sim: &Sim) -> Vec<(IdleReason, Option<BindingKind>)> {
+    let decided: Vec<EventBody> = sim.log.iter().map(|event| event.body.clone()).collect();
+    fills(&decided)
+        .iter()
+        .map(|fill| (fill.idle_reason, fill.binding.as_ref().map(Binding::kind)))
+        .collect()
+}
+
+const NO_SLOT: (IdleReason, Option<BindingKind>) = (IdleReason::Limit, Some(BindingKind::Runtime));
+const NO_ROOM: (IdleReason, Option<BindingKind>) =
+    (IdleReason::Limit, Some(BindingKind::Reservation));
+
+#[test]
+fn a_host_that_misses_its_lease_now_and_then_leaves_the_factory_idle() {
+    let mut sim = no_host_with_room();
+    let start = sim.clock;
+
+    for _ in 0..3 {
+        sim.wait(Span::mins(110));
+        // No heartbeat for 40 s: `h1` is suspect, and comes back.
+        sim.advance(Span::secs(40)).tick();
+        sim.input(heartbeat("h1"));
+    }
+
+    assert_eq!(
+        reasons(&sim),
+        [
+            NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM
+        ]
+    );
+    let detail = format!("nothing runs since {}: limit", start.0);
+    assert_eq!(alerts(&sim), vec![idle(&detail), no_room_since(1, start)]);
+    // Each was raised once, and no flip cleared it.
+    assert_eq!(alert_changes(&sim), 2);
+    sim.assert_replays();
+}
+
+#[test]
+fn a_core_that_restarts_now_and_then_leaves_the_factory_idle() {
+    let mut sim = no_host_with_room();
+    let start = sim.clock;
+
+    for _ in 0..3 {
+        sim.wait(Span::mins(110));
+        restart(&mut sim);
+        sim.input(host_with(2, 4, &[]));
+    }
+
+    assert_eq!(
+        reasons(&sim),
+        [
+            NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM
+        ]
+    );
+    let detail = format!("nothing runs since {}: limit", start.0);
+    assert_eq!(alerts(&sim), vec![idle(&detail), no_room_since(1, start)]);
+    assert_eq!(alert_changes(&sim), 2);
+}
+
+#[test]
+fn another_limit_is_the_same_reason_for_the_2_h() {
+    let mut sim = no_host_with_room();
+    let start = sim.clock;
+    sim.wait(Span::hours(1));
+
+    // Two rows without a host outnumber the one without room.
+    sim.input(tagged(2, "gpu"));
+    sim.input(tagged(3, "gpu"));
+    sim.wait(just_under(Span::hours(1)));
+    let early = alerts(&sim);
+    sim.wait(ONE_MS);
+
+    assert_eq!(reasons(&sim), [NO_ROOM, NO_SLOT]);
+    assert_eq!(early, vec![]);
+    let detail = format!("nothing runs since {}: limit", start.0);
+    assert_eq!(alerts(&sim), vec![idle(&detail)]);
+}
+
+#[test]
+fn another_pool_is_the_same_reason_for_the_2_h() {
+    let mut config = config(Some("subscription:acct"));
+    let mut other = config
+        .tiers
+        .get(&Tier::Standard)
+        .cloned()
+        .unwrap_or_default();
+    for choice in &mut other {
+        choice.pool = Some("subscription:other".into());
+    }
+    config.tiers.insert(Tier::Complex, other);
+    let mut sim = Sim::ready_with(config);
+    sim.input(review_requested());
+    sim.wait(Span::hours(1));
+
+    // The row comes before the job, and its pool is another one.
+    let on_row = sim.input(add_task(1, Priority::P2));
+    sim.wait(just_under(Span::hours(1)));
+    let early = alerts(&sim);
+    sim.wait(ONE_MS);
+
+    assert_eq!(fills(&on_row).len(), 1);
+    assert_eq!(early, vec![]);
+    assert_eq!(
+        alerts(&sim),
+        vec![idle("nothing runs since 1797000000000: usage")]
+    );
+}
+
+#[test]
+fn a_stop_starts_the_2_h_of_the_reason_after_it() {
+    let mut sim = no_host_with_room();
+    sim.wait(Span::hours(1));
+    let until = sim.clock + Span::mins(30);
+    sim.input(stop_until(until));
+    sim.wait(Span::mins(30));
+
+    sim.wait(just_under(Span::hours(2)));
+    let early = alerts(&sim);
+    sim.wait(ONE_MS);
+
+    assert_eq!(early, vec![]);
+    let detail = format!("nothing runs since {}: limit", until.0);
+    assert_eq!(alerts(&sim), vec![idle(&detail)]);
+}
+
+#[test]
+fn a_reset_that_became_known_later_starts_the_2_h_too() {
+    let mut sim = Sim::ready_on_subscription();
+    let reset = T0 + Span::hours(5);
+    sim.input(at_the_limit(None));
+    sim.input(add_task(1, Priority::P2));
+    sim.input(at_the_limit(Some(reset)));
+
+    sim.wait(Span::hours(5));
+    sim.wait(just_under(Span::hours(2)));
+    let early = alerts(&sim);
+    sim.wait(ONE_MS);
+
+    assert_eq!(early, vec![]);
+    let detail = format!("nothing runs since {}: usage", reset.0);
+    assert_eq!(alerts(&sim), vec![idle(&detail)]);
+}
+
+#[test]
+fn an_unstick_that_a_stop_holds_has_an_end_ahead() {
+    let mut sim = Sim::ready();
+    waiting_unstick(&mut sim, 16, 0);
+    sim.input(stop_until(T0 + Span::hours(5)));
+
+    sim.wait(just_under(Span::hours(5)));
+
+    assert_eq!(sim.state.fill.binding, None);
+    assert_eq!(alert_changes(&sim), 0);
 }
 
 #[test]
@@ -471,10 +639,7 @@ fn a_stopped_pool_with_its_reset_ahead_is_not_idle_and_goes_stale_at_the_reset()
 
     // The stale pool is a new reason, and the probe has 2 h to end it.
     assert_eq!((at_the_reset, early), (vec![], vec![]));
-    let detail = format!(
-        "nothing runs since {}: usage, no fresh usage sample of subscription:acct",
-        reset.0
-    );
+    let detail = format!("nothing runs since {}: usage", reset.0);
     assert_eq!(alerts(&sim), vec![idle(&detail)]);
 }
 
@@ -490,9 +655,7 @@ fn a_stale_pool_has_no_end_and_is_idle() {
     assert_eq!(early, vec![]);
     assert_eq!(
         alerts(&sim),
-        vec![idle(
-            "nothing runs since 1797000000000: usage, no fresh usage sample of subscription:acct"
-        )]
+        vec![idle("nothing runs since 1797000000000: usage")]
     );
 }
 
@@ -507,10 +670,7 @@ fn a_stopped_pool_is_idle_only_while_its_reset_is_unknown() {
     // The binding of the row and the reason of the pass stay the same.
     let known = sim.input(at_the_limit(Some(T0 + Span::hours(5))));
 
-    let idle = idle(
-        "nothing runs since 1797000000000: usage, usage limit of subscription:acct, with no \
-         known reset time",
-    );
+    let idle = idle("nothing runs since 1797000000000: usage");
     assert_eq!(unknown, vec![idle.clone()]);
     assert_eq!(known, vec![EventBody::AlertCleared(idle)]);
 }
@@ -579,8 +739,13 @@ fn work_on(sim: &mut Sim, at: AttemptRef, span: Span) {
 #[test]
 fn a_row_that_lacks_room_for_3_h_raises_an_alert_until_it_launches() {
     let (mut sim, first) = no_room_for_the_second();
+    // T-1 dies and starts again later, so its own cap is not at the 3 h.
+    work_on(&mut sim, first, Span::mins(10));
+    sim.input(death(first, Cause::InvalidResult));
+    let first = sim.current(1);
+    sim.start(first);
 
-    work_on(&mut sim, first, just_under(Span::hours(3)));
+    work_on(&mut sim, first, just_under(Span::mins(170)));
     let early = alerts(&sim);
     let due = sim.state.next_due();
     let at_3_h = sim.advance(ONE_MS).tick();
@@ -604,28 +769,110 @@ fn a_row_that_lacks_room_for_3_h_raises_an_alert_until_it_launches() {
     sim.assert_replays();
 }
 
+/// `h1` stays silent for 40 s, so no host takes a launch. It comes back, and
+/// `at` works on.
+fn miss_the_lease(sim: &mut Sim, at: AttemptRef) -> Vec<EventBody> {
+    let decisions = sim.advance(Span::secs(40)).tick();
+    sim.input(heartbeat("h1"));
+    sim.input(turn(at, 1));
+    decisions
+}
+
 #[test]
-fn a_wait_for_room_that_breaks_starts_again() {
+fn a_wait_for_room_goes_on_through_a_time_without_a_slot() {
+    let (mut sim, first) = no_room_for_the_second();
+    work_on(&mut sim, first, Span::hours(1));
+
+    let on_silence = miss_the_lease(&mut sim, first);
+
+    assert!(on_silence.contains(&row_held(2, no_slot(&["linux"]))));
+    let hold = sim.state.tasks.get(&TaskId(2)).and_then(|t| t.held.clone());
+    assert_eq!(
+        hold,
+        Some(state::Hold {
+            binding: no_room(),
+            no_room_since: Some(T0),
+        })
+    );
+}
+
+/// No slot at the end of the 3 h: the alert waits until room is what lacks.
+/// From then on it stands, also while no slot is free.
+#[test]
+fn the_alert_comes_while_room_lacks_and_stands_while_no_slot_is_free() {
+    let (mut sim, first) = no_room_for_the_second();
+    // The run outlives its wall cap while a tool runs.
+    sim.input(tool_use(first, "toolu_1"));
+    sim.wait(just_under(Span::hours(3)));
+    let due = sim.state.next_due();
+    sim.advance(Span::secs(40)).tick();
+    let without_a_slot = (alerts(&sim), sim.state.next_due());
+    let back = sim.input(heartbeat("h1"));
+    let on_silence = sim.advance(Span::secs(40)).tick();
+    let standing = alerts(&sim);
+
+    let alert = no_room_since(2, T0);
+    assert_eq!(due, Some(T0 + Span::hours(3)));
+    assert_eq!(without_a_slot.0, vec![]);
+    assert!(back.contains(&EventBody::AlertRaised(alert.clone())));
+    assert!(on_silence.contains(&row_held(2, no_slot(&["linux"]))));
+    assert_eq!(standing, vec![alert]);
+    assert_eq!(alert_changes(&sim), 1);
+    sim.assert_replays();
+}
+
+#[test]
+fn a_row_that_waited_for_a_slot_starts_the_3_h_when_it_lacks_room() {
+    let mut sim = Sim::ready();
+    sim.input(host_with(6, 1, &[]));
+    let first = sim.start_task(1);
+    sim.input(add_task(2, Priority::P2));
+    let held = |sim: &Sim| sim.state.tasks.get(&TaskId(2)).and_then(|t| t.held.clone());
+    let without_a_slot = held(&sim);
+
+    // The heartbeat offers 4 slots, so room is what lacks from here on.
+    sim.advance(Span::secs(20));
+    sim.input(heartbeat("h1"));
+
+    assert_eq!(first, sim.current(1));
+    assert_eq!(
+        (without_a_slot, held(&sim)),
+        (
+            Some(state::Hold {
+                binding: no_slot(&["linux"]),
+                no_room_since: None,
+            }),
+            Some(state::Hold {
+                binding: no_room(),
+                no_room_since: Some(T0 + Span::secs(20)),
+            })
+        )
+    );
+}
+
+#[test]
+fn a_stop_ends_the_wait_for_room() {
     let (mut sim, first) = no_room_for_the_second();
     work_on(&mut sim, first, Span::hours(1));
     let until = sim.clock + Span::mins(30);
     sim.input(stop_until(until));
+    let under_the_stop = sim.state.tasks.get(&TaskId(2)).and_then(|t| t.held.clone());
     work_on(&mut sim, first, Span::mins(30));
-    // Killing the run at its wall cap would free the room.
-    sim.input(tool_use(first, "toolu_1"));
 
-    let again = sim.state.tasks[&TaskId(2)].held.clone();
-    sim.clock = T0 + Span::hours(3);
-    sim.input(heartbeat("h1"));
-
+    let after = sim.state.tasks.get(&TaskId(2)).and_then(|t| t.held.clone());
     assert_eq!(
-        again,
-        Some(state::Hold {
-            binding: no_room(),
-            since: until,
-        })
+        (under_the_stop, after),
+        (
+            Some(state::Hold {
+                binding: hard_stop(until),
+                no_room_since: None,
+            }),
+            Some(state::Hold {
+                binding: no_room(),
+                no_room_since: Some(until),
+            })
+        )
     );
-    assert_eq!(alerts(&sim), vec![]);
 }
 
 #[test]
@@ -651,7 +898,12 @@ fn with_a_review(cores: u32) -> (Sim, Vec<EventBody>) {
     }
     let mut sim = Sim::ready_with(config);
     sim.input(host_with(cores, 4, &[]));
-    let decisions = sim.input(EventBody::JobRequested(JobRequested {
+    let decisions = sim.input(review_requested());
+    (sim, decisions)
+}
+
+fn review_requested() -> EventBody {
+    EventBody::JobRequested(JobRequested {
         job: Taskless {
             work: TasklessWork::Review {
                 subject: ReviewSubject {
@@ -662,8 +914,7 @@ fn with_a_review(cores: u32) -> (Sim, Vec<EventBody>) {
             },
             priority: None,
         },
-    }));
-    (sim, decisions)
+    })
 }
 
 #[test]

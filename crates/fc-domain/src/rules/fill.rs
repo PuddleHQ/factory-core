@@ -2,7 +2,7 @@
 //! standing still in silence (flow 4 §6, steps 3 to 5).
 
 use super::{Batch, name};
-use crate::binding::{Binding, BindingKind, IdleReason, UsageHold};
+use crate::binding::{Binding, IdleReason, UsageHold};
 use crate::event::EventBody;
 use crate::knobs;
 use crate::model::{Alert, AlertKind, Subject};
@@ -10,7 +10,7 @@ use crate::payload::{FillStopped, QueueHeld};
 use crate::placement::Board;
 use crate::state::State;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Records what holds each row, job and `unstick` that did not launch, once
 /// it is another reason than the one on record. Then why the pass stopped,
@@ -82,14 +82,25 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
             subject: waiter.into(),
             detail: "no binding".to_owned(),
         });
-    let no_room = state
-        .waits_for_room()
-        .filter(|(_, since)| state.now - *since >= knobs::RESERVATION_WAIT_ALERT)
-        .map(|(waiter, since)| Alert {
+    let standing: BTreeSet<&Alert> = state
+        .alerts
+        .iter()
+        .filter(|alert| alert.kind == AlertKind::ReservationWait)
+        .collect();
+    let no_room = state.waits().filter_map(move |(waiter, hold)| {
+        let hold = hold?;
+        let since = hold.no_room_since?;
+        if state.now - since < knobs::RESERVATION_WAIT_ALERT {
+            return None;
+        }
+        let alert = Alert {
             kind: AlertKind::ReservationWait,
             subject: waiter.into(),
             detail: format!("since {}", since.0),
-        });
+        };
+        // It comes only while room is what lacks, and stands from then on.
+        (hold.lacks_room() || standing.contains(&alert)).then_some(alert)
+    });
     unbound.chain(no_room).chain(idle(state))
 }
 
@@ -99,8 +110,10 @@ fn has_passed(state: &State, binding: &Binding) -> bool {
     match binding {
         Binding::Backoff { until } => *until <= state.now,
         Binding::Deps { tasks } => tasks.iter().all(|task_id| state.is_done(*task_id)),
-        Binding::Needs { .. }
-        | Binding::Stop { .. }
+        // No decision can be answered yet, so any of them still holds. Once
+        // one can, this has to look at each.
+        Binding::Needs { decisions } => decisions.is_empty(),
+        Binding::Stop { .. }
         | Binding::Usage { .. }
         | Binding::Runtime { .. }
         | Binding::Reservation { .. } => false,
@@ -112,13 +125,13 @@ fn idle(state: &State) -> Option<Alert> {
     if state.now - since < knobs::IDLE_REASON_STALE || end_is_ahead(state) {
         return None;
     }
-    let binding = state.fill.binding.as_ref();
-    let reason = name(IdleReason::of(binding));
-    let cites = binding.map(|b| format!(", {b}")).unwrap_or_default();
+    // The binding may change while the reason stands, so it is no part of the
+    // alert.
+    let reason = name(IdleReason::of(state.fill.binding.as_ref()));
     Some(Alert {
         kind: AlertKind::Idle,
         subject: Subject::Core,
-        detail: format!("nothing runs since {}: {reason}{cites}", since.0),
+        detail: format!("nothing runs since {}: {reason}", since.0),
     })
 }
 
@@ -126,24 +139,28 @@ fn idle(state: &State) -> Option<Alert> {
 /// by itself then, and needs nobody.
 fn end_is_ahead(state: &State) -> bool {
     match &state.fill.binding {
-        // The end on record is that of the first pass with this reason. A
-        // STOP always has one, and the pool names its current one.
-        Some(Binding::Stop { .. }) => true,
-        Some(Binding::Usage { pool, .. }) => {
-            let hold = state.pools.get(pool).and_then(|p| p.hold(state.now));
-            matches!(hold, Some(UsageHold::Stop { reset_at: Some(_) }))
-        }
-        Some(
-            Binding::Runtime { .. }
-            | Binding::Reservation { .. }
-            | Binding::Backoff { .. }
-            | Binding::Deps { .. }
-            | Binding::Needs { .. },
-        ) => false,
+        Some(binding) => ends_by_itself(state, binding),
+        // In a shortage, a filter or the gate of an `unstick` can end.
         None => state
             .waits()
             .filter_map(|(_, hold)| hold)
-            .any(|hold| hold.binding.kind() == BindingKind::Backoff),
+            .any(|hold| ends_by_itself(state, &hold.binding)),
+    }
+}
+
+/// The end on record is that of the first pass with this binding, so the pool
+/// has to name its current one. A STOP and a backoff always have one.
+fn ends_by_itself(state: &State, binding: &Binding) -> bool {
+    match binding {
+        Binding::Stop { .. } | Binding::Backoff { .. } => true,
+        Binding::Usage { pool, .. } => {
+            let hold = state.pools.get(pool).and_then(|p| p.hold(state.now));
+            matches!(hold, Some(UsageHold::Stop { reset_at: Some(_) }))
+        }
+        Binding::Deps { .. }
+        | Binding::Needs { .. }
+        | Binding::Runtime { .. }
+        | Binding::Reservation { .. } => false,
     }
 }
 
@@ -294,6 +311,12 @@ mod tests {
                 false,
             ),
             (
+                Binding::Needs {
+                    decisions: [].into(),
+                },
+                true,
+            ),
+            (
                 Binding::Runtime {
                     runtime: None,
                     tags: [].into(),
@@ -305,7 +328,7 @@ mod tests {
             let mut state = folded(&[row(1), done(1), row(2)]);
             state.tasks.get_mut(&TaskId(2)).unwrap().held = Some(Hold {
                 binding: binding.clone(),
-                since: NOW,
+                no_room_since: None,
             });
 
             let raised: Vec<Alert> = alerts(&state).collect();

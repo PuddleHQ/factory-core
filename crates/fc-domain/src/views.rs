@@ -230,8 +230,9 @@ impl State {
         }
         due.extend(self.stops.iter().map(|stop| stop.until));
         due.extend(
-            self.waits_for_room()
-                .map(|(_, since)| since + knobs::RESERVATION_WAIT_ALERT),
+            self.waits()
+                .filter_map(|(_, hold)| hold.filter(|hold| hold.lacks_room())?.no_room_since)
+                .map(|since| since + knobs::RESERVATION_WAIT_ALERT),
         );
         due.extend(
             self.idle_from()
