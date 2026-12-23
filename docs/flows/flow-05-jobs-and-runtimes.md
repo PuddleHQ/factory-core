@@ -1637,7 +1637,8 @@ issue 25).
 - The daemon stops such looks in one case: before it starts the result resume (§7.4). The
   resume carries the marker of the run before it, and a kill that lands after the resume
   began would end the attempt as a death that counts. The looks at the end of the resume
-  find what the stopped looks had not reached.
+  find what the stopped looks had not reached. When the resume cannot be started, the daemon
+  looks once more itself.
 - While the read hangs, a marked process outside the group lives on, and for good when the
   daemon ends before the read comes free. Nothing looks for it again: the attempt's record
   is ended, so no later `Kill` and no new start of the daemon finds the attempt. The

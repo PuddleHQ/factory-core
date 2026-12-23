@@ -2339,8 +2339,8 @@ async fn an_orphan_gets_no_sigkill_on_a_look_at_its_group_that_is_held_up() {
 }
 
 /// The look whether the group in the record is still the attempt's reads
-/// `/proc` as a walk does. Held up, it says no after its limit: the group
-/// gets no signal, the death is reported, and the walks kill when the read
+/// `/proc` as a walk does. Held up, it gives no answer after its limit: the
+/// group gets no signal, the death is reported, and the walks kill when the read
 /// comes free.
 #[tokio::test]
 async fn an_orphan_whose_group_cannot_be_looked_up_gets_no_signal_and_is_reported_dead() {
