@@ -6,12 +6,14 @@
 //! the rules.
 
 use crate::ids::{
-    AttemptRef, Bp, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName, RuntimeName, Size, Tags,
-    TaskId, Timestamp,
+    AttemptRef, Bp, HostId, JobId, JudgmentId, ParseIdError, PoolId, PrRef, RepoName, RuntimeName,
+    Size, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 // ---------- tasks (flow 1) ----------
 
@@ -292,6 +294,75 @@ impl Work {
         match self {
             Self::Task { kind, .. } => kind.tier(),
             Self::Taskless(job) => job.work.tier(),
+        }
+    }
+}
+
+/// Whose directories a cleanup removes (flow 6 §8): a task's worktrees, or
+/// the directories of a job without a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "CleanupIds", into = "CleanupIds")]
+pub enum CleanupOf {
+    Task(TaskId),
+    Job(JobId),
+}
+
+/// The stored fields of [`CleanupOf`].
+#[derive(Serialize, Deserialize)]
+struct CleanupIds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_id: Option<JobId>,
+}
+
+impl TryFrom<CleanupIds> for CleanupOf {
+    type Error = &'static str;
+    fn try_from(ids: CleanupIds) -> Result<Self, Self::Error> {
+        match (ids.task_id, ids.job_id) {
+            (Some(task_id), None) => Ok(Self::Task(task_id)),
+            (None, Some(job_id)) => Ok(Self::Job(job_id)),
+            (Some(_), Some(_)) | (None, None) => {
+                Err("a cleanup has a task_id or a job_id, and not both")
+            }
+        }
+    }
+}
+
+impl From<CleanupOf> for CleanupIds {
+    fn from(of: CleanupOf) -> Self {
+        let (task_id, job_id) = match of {
+            CleanupOf::Task(task_id) => (Some(task_id), None),
+            CleanupOf::Job(job_id) => (None, Some(job_id)),
+        };
+        Self { task_id, job_id }
+    }
+}
+
+/// The id alone, as a daemon knows it: it names the directory under the
+/// daemon's work root.
+impl fmt::Display for CleanupOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Task(task_id) => task_id.fmt(f),
+            Self::Job(job_id) => job_id.fmt(f),
+        }
+    }
+}
+
+impl FromStr for CleanupOf {
+    type Err = ParseIdError;
+    fn from_str(id: &str) -> Result<Self, ParseIdError> {
+        let job = id.parse().map(Self::Job);
+        job.or_else(|_| id.parse().map(Self::Task))
+    }
+}
+
+impl From<CleanupOf> for Subject {
+    fn from(of: CleanupOf) -> Self {
+        match of {
+            CleanupOf::Task(task_id) => Self::Task { task_id },
+            CleanupOf::Job(job_id) => Self::Job { job_id },
         }
     }
 }
@@ -952,8 +1023,8 @@ impl Effect {
     }
 }
 
-impl std::fmt::Display for Effect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RepoSettings { .. } => f.write_str("apply the repo settings"),
             Self::MintToken { at } => write!(f, "mint the token of {at}"),

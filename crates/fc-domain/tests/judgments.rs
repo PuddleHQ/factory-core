@@ -95,6 +95,7 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
             "judgment.recorded",
             "reservation.released",
             "job.finished",
+            "cleanup.requested",
             "token.revoke_ordered"
         ]
     );
@@ -262,6 +263,7 @@ fn a_block_on_the_current_head_changes_nothing_of_a_pull_request_that_lands() {
             "judgment.recorded",
             "reservation.released",
             "job.finished",
+            "cleanup.requested",
             "token.revoke_ordered"
         ]
     );

@@ -516,7 +516,87 @@ async fn pump(
     }
 }
 
+/// How often a cleanup looks again whether what it waits for is over.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+/// How long the cleanup of a judged run waits for an attempt that still runs
+/// (F6-J38). A host that was away gets the kill of such an attempt and the
+/// cleanup of its job together: this is the kill's grace and the 10 s of the
+/// sweep after it.
+const RUN_ENDS: Duration = Duration::from_secs(40);
+/// How long it waits for a process that was killed and still holds its
+/// working directory.
+const PROCESS_ENDS: Duration = Duration::from_secs(5);
+
+/// Looks at `done` until it holds, for `limit` at most. Says whether it did.
+async fn holds_within(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let until = tokio::time::Instant::now() + limit;
+    while !done() {
+        if tokio::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+    true
+}
+
+/// Flow 6 §8, F6-J31: removes the directory of every attempt of a job that
+/// judged a head. `attempts` are those the ledger holds, whatever became of
+/// them: an attempt whose placement was cut off names no path.
+async fn cleanup_judged(ctx: Arc<Ctx>, job_id: String, attempts: Vec<AttemptKey>) {
+    // The core asks again on each new stream. One removal at a time, so the
+    // second finds the directory gone and does not walk it beside the first.
+    static REMOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let ended = |key: &AttemptKey| {
+        let record = ctx.ledger.get(key);
+        record.is_ok_and(|r| r.is_none_or(|r| !r.phase.is_live()))
+    };
+    let all_ended = holds_within(RUN_ENDS, || attempts.iter().all(ended)).await;
+    let _removing = REMOVING.lock().await;
+    let until = tokio::time::Instant::now() + PROCESS_ENDS;
+    let (mut removed, mut kept) = (Vec::new(), Vec::new());
+    for key in attempts {
+        let path = git::worktree_path(&ctx.cfg, &key.job_id, key.attempt);
+        let path = path.display().to_string();
+        let reason = if all_ended {
+            remove_judged(&ctx, key, until).await
+        } else {
+            Some("running attempt".to_owned())
+        };
+        match reason {
+            Some(reason) => kept.push(KeptPath { path, reason }),
+            None => removed.push(path),
+        }
+    }
+    ctx.send(Body::CleanupDone(CleanupDone {
+        task_id: job_id,
+        removed,
+        kept,
+    }));
+}
+
+/// Removes one attempt's directory, or says why it is still there.
+async fn remove_judged(
+    ctx: &Arc<Ctx>,
+    key: AttemptKey,
+    until: tokio::time::Instant,
+) -> Option<String> {
+    loop {
+        let (ctx, key) = (ctx.clone(), key.clone());
+        let removal = tokio::task::spawn_blocking(move || git::remove_judged(&ctx.cfg, &key));
+        match removal.await.map_err(anyhow::Error::from).flatten() {
+            Ok(None) => return None,
+            Ok(Some(reason)) if tokio::time::Instant::now() >= until => {
+                return Some(reason.to_owned());
+            }
+            Ok(Some(_)) => tokio::time::sleep(LOOK_AGAIN).await,
+            Err(e) => return Some(format!("remove failed: {e:#}")),
+        }
+    }
+}
+
 /// Flow 6 §8: remove each worktree of the task that passes the keep rules.
+/// The daemon knows by its ledger that `task_id` is a job without a task,
+/// and then reads no path from the command.
 async fn cleanup(ctx: Arc<Ctx>, task_id: String, paths: Vec<String>) {
     let records = match ctx.task_records(&task_id) {
         Ok(records) => records,
@@ -525,6 +605,10 @@ async fn cleanup(ctx: Arc<Ctx>, task_id: String, paths: Vec<String>) {
             return;
         }
     };
+    if !records.is_empty() && records.iter().all(AttemptRecord::is_judged) {
+        let attempts = records.into_iter().map(|r| r.key).collect();
+        return cleanup_judged(ctx, task_id, attempts).await;
+    }
     let paths: Vec<PathBuf> = if paths.is_empty() {
         records
             .iter()
@@ -573,6 +657,7 @@ async fn cleanup(ctx: Arc<Ctx>, task_id: String, paths: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::Desk;
 
     #[test]
     fn the_reconnect_wait_doubles_up_to_thirty_seconds() {
@@ -583,5 +668,79 @@ mod tests {
             seen.push(wait.as_secs());
         }
         assert_eq!(seen, [2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    /// The seconds until `holds_within(40 s)` answers for a condition that
+    /// holds from `from_s` on, and its answer.
+    async fn waited(from_s: u64) -> (u64, bool) {
+        let start = tokio::time::Instant::now();
+        let from = Duration::from_secs(from_s);
+        let held = holds_within(Duration::from_secs(40), || start.elapsed() >= from).await;
+        (start.elapsed().as_secs(), held)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_ends_when_its_condition_holds_and_at_its_limit() {
+        assert_eq!(waited(0).await, (0, true));
+        assert_eq!(waited(39).await, (39, true));
+        assert_eq!(waited(40).await, (40, true));
+        assert_eq!(waited(41).await, (40, false));
+    }
+
+    /// No kill arrives for the attempt. A test of the real daemon would wait
+    /// the 40 s.
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_that_outlasts_the_wait_keeps_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("daemon.toml");
+        let text = format!(
+            "core_url = \"https://localhost:1\"\nca_cert = \"/ca\"\nhost_id = \"h\"\n\
+             host_token_file = \"/t\"\nstate_dir = \"{d}/state\"\nwork_root = \"{d}/work\"\n\
+             mirror_root = \"{d}/mirrors\"\n",
+            d = dir.path().display()
+        );
+        std::fs::write(&config, text).unwrap();
+        let cfg = Config::load(&config).unwrap();
+        let outbox = Outbox::new(Spool::open(&cfg.state_dir.join("spool"), "boot-t").unwrap());
+        let ctx = Arc::new(Ctx {
+            exe: "/unused".into(),
+            outbox: outbox.clone(),
+            ledger: Ledger::open(&cfg.state_dir).unwrap(),
+            creds: Creds::new(outbox.clone()),
+            briefs: Arc::new(Desk::new(outbox.clone(), "boot-t")),
+            runtimes: BTreeMap::new(),
+            live: Mutex::default(),
+            ending: Mutex::default(),
+            cfg,
+        });
+        let key = AttemptKey {
+            job_id: "J-1".into(),
+            attempt: 1,
+        };
+        let running = AttemptRecord {
+            key,
+            task_id: "J-1".into(),
+            repo: String::new(),
+            phase: Phase::Assigned,
+        };
+        ctx.ledger.put(&running).unwrap();
+        let of_attempt = dir.path().join("work/J-1/a1");
+        std::fs::create_dir_all(&of_attempt).unwrap();
+
+        cleanup(ctx, "J-1".into(), Vec::new()).await;
+
+        let sent = outbox.spool().after(&|_| 0);
+        let bodies: Vec<Option<Body>> = sent.into_iter().map(|m| m.body).collect();
+        let kept = KeptPath {
+            path: of_attempt.display().to_string(),
+            reason: "running attempt".into(),
+        };
+        let answer = CleanupDone {
+            task_id: "J-1".into(),
+            removed: Vec::new(),
+            kept: vec![kept],
+        };
+        assert_eq!(bodies, [Some(Body::CleanupDone(answer))]);
+        assert!(of_attempt.exists());
     }
 }

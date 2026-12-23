@@ -57,7 +57,7 @@ const ENV_ALLOW: &[&str] = &[
 
 /// The variable that marks every process of an attempt, so a restarted
 /// daemon finds a runtime it spawned but never recorded.
-const MARKER_VAR: &str = "FC_ATTEMPT";
+pub const MARKER_VAR: &str = "FC_ATTEMPT";
 
 pub enum Control {
     Kill { cause: Cause, grace: Duration },
@@ -156,10 +156,10 @@ pub fn mcp_config(ctx: &Ctx, key: &AttemptKey) -> serde_json::Value {
 /// work root names the daemon, so a daemon's sweep never reaches the
 /// processes of another daemon's attempt with the same key.
 #[must_use]
-pub fn marker(ctx: &Ctx, key: &AttemptKey) -> String {
+pub fn marker(cfg: &Config, key: &AttemptKey) -> String {
     format!(
         "{}:{}/a{}",
-        ctx.cfg.work_root.display(),
+        cfg.work_root.display(),
         key.job_id,
         key.attempt
     )
@@ -544,7 +544,7 @@ impl Run<'_> {
         // the group and dropped the marker does.
         signal_group(group, Signal::SIGKILL);
         stdout.get_mut().end();
-        kill_marked(marker(self.ctx, self.key)).await;
+        kill_marked(marker(&self.ctx.cfg, self.key)).await;
         while let Some(l) = next_line(&mut stdout, &mut partial).await {
             self.feed(&mut parser, &l);
         }
@@ -583,7 +583,7 @@ impl Run<'_> {
                     .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
             )
             .envs(self.rt.env())
-            .env(MARKER_VAR, marker(self.ctx, self.key))
+            .env(MARKER_VAR, marker(&self.ctx.cfg, self.key))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr);
@@ -794,7 +794,7 @@ pub fn user_line(content: &str) -> String {
 /// user's that has nothing to do with the attempt. So the group is signalled
 /// only while one of its members carries the attempt's marker.
 pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace: Duration) {
-    let marker = marker(ctx, &rec.key);
+    let marker = marker(&ctx.cfg, &rec.key);
     if let Phase::Started { pgid, .. } = rec.phase {
         let pg = Pid::from_raw(pgid);
         let is_the_attempts = || marked(&marker).any(|pid| getpgid(Some(pid)) == Ok(pg));

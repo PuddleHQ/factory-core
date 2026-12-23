@@ -17,13 +17,13 @@ mod common;
 use common::daemon::StubDaemon;
 use common::*;
 use fc_domain::brief::Claim;
-use fc_domain::model::TaskState;
+use fc_domain::model::{CleanupOf, TaskState};
 use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
 use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
 use fc_github::{FakeQueue, FakeStatus};
 use fc_proto::hostlink::v1::ToolProfile;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 const TASK_ADD: &[&str] = &[
@@ -461,7 +461,21 @@ fn posted(events: &[fc_domain::Event]) -> Vec<String> {
         .collect()
 }
 
-/// Runs one task to `done` on a repo that requires `review`. No rule asks for
+/// Whose directories were cleaned up.
+fn cleaned(events: &[fc_domain::Event]) -> HashSet<CleanupOf> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let EventBody::CleanupDone(done) = &event.body else {
+                return None;
+            };
+            Some(done.of)
+        })
+        .collect()
+}
+
+/// Runs one task to `done` on a repo that requires `review`: the verdict, its
+/// statuses, the merge and both cleanups. No rule asks for
 /// a review yet, so the test does, while the core is down. The core that
 /// comes up then is armed to die at `kill_at`. Whatever it posted before it
 /// died, each commit gets one status and one read-back. `at_death` is how many
@@ -508,9 +522,11 @@ async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
     .await;
     let queue_commit = pr(&h).queue_commit.unwrap();
     set_queue(&h, FakeQueue::Runs);
-    wait_for("the task's cleanup", &mut h, async |h| {
-        types(&h.events().await).contains(&"cleanup.done")
-    })
+    wait_for(
+        "the cleanup of the review and of the task",
+        &mut h,
+        async |h| cleaned(&h.events().await).len() == 2,
+    )
     .await;
     h.stop().await;
 
@@ -530,6 +546,10 @@ async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
             judgment.job_id
         )),
     };
+    assert_eq!(
+        cleaned(&events),
+        HashSet::from([CleanupOf::Job(judgment.job_id), CleanupOf::Task(TaskId(1))])
+    );
     let world = h.fake.world().unwrap();
     let repo = &world.repos[&RepoName::from(REPO)];
     assert_eq!(

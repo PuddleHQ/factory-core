@@ -9,8 +9,9 @@ use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    Applied, AttemptReason, Cause, Effect, HostProperties, HostState, JobOutcome, JobState,
-    KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work, WorkerOutcome,
+    Applied, AttemptReason, Cause, CleanupOf, Effect, HostProperties, HostState, JobOutcome,
+    JobState, KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work,
+    WorkerOutcome,
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
@@ -695,22 +696,31 @@ impl State {
                 }
             }
             EventBody::CleanupRequested(e) => {
-                if let Some(task) = self.tasks.get_mut(&e.task_id) {
-                    task.cleanups.push(Cleanup {
+                if let Some(cleanups) = self.cleanups_mut(e.of) {
+                    let asked = Cleanup {
                         host_id: e.host_id.clone(),
                         paths: e.paths.clone(),
-                        kept: None,
-                    });
+                        owed: true,
+                        kept: Vec::new(),
+                        answered_by: None,
+                    };
+                    match cleanups.iter_mut().find(|c| c.host_id == e.host_id) {
+                        // What the last answer kept stands until the next.
+                        Some(again) => again.owed = true,
+                        None => cleanups.push(asked),
+                    }
                 }
             }
             EventBody::CleanupDone(e) => {
                 self.touch(&e.host_id);
+                let boot = self.daemon_boot(&e.host_id).map(str::to_owned);
                 if let Some(cleanup) = self
-                    .tasks
-                    .get_mut(&e.task_id)
-                    .and_then(|t| t.cleanups.iter_mut().find(|c| c.host_id == e.host_id))
+                    .cleanups_mut(e.of)
+                    .and_then(|all| all.iter_mut().find(|c| c.host_id == e.host_id))
                 {
-                    cleanup.kept = Some(e.kept.clone());
+                    cleanup.owed = false;
+                    cleanup.kept.clone_from(&e.kept);
+                    cleanup.answered_by = boot;
                 }
             }
 
@@ -760,6 +770,17 @@ impl State {
         }
     }
 
+    /// The cleanups of a task, or of a job without one.
+    fn cleanups_mut(&mut self, of: CleanupOf) -> Option<&mut Vec<Cleanup>> {
+        match of {
+            CleanupOf::Task(task_id) => Some(&mut self.tasks.get_mut(&task_id)?.cleanups),
+            CleanupOf::Job(job_id) => match &mut self.jobs.get_mut(&job_id)?.owner {
+                Owner::Own { cleanups, .. } => Some(cleanups),
+                Owner::Task { .. } => None,
+            },
+        }
+    }
+
     fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Hold>> {
         match waiter {
             Waiter::Task { task_id } => self.tasks.get_mut(&task_id).map(|task| &mut task.held),
@@ -802,7 +823,8 @@ impl State {
                 }
                 Owner::Own {
                     job: job.clone(),
-                    wait: Wait::default(),
+                    wait: Box::default(),
+                    cleanups: Vec::new(),
                 }
             }
         };

@@ -9,10 +9,10 @@ use crate::config::token_hash;
 use crate::convert;
 use crate::kill;
 use crate::writer::{WriteError, Writer};
-use fc_domain::model::KillReason;
+use fc_domain::model::{CleanupOf, KillReason};
 use fc_domain::payload::{HostSessionOpened, InputRefused};
 use fc_domain::state::{AttemptState, Host, State};
-use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, TaskId, knobs};
+use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, knobs};
 use fc_github::GitHub;
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_server::HostLink;
@@ -225,7 +225,7 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
 enum Sent {
     Assign(AttemptRef),
     Kill(AttemptRef, KillReason),
-    Cleanup(TaskId),
+    Cleanup(CleanupOf),
     Grant(AttemptRef, usize),
 }
 
@@ -422,16 +422,12 @@ impl<G: GitHub> Session<G> {
                     }
                     self.send(Cmd::Kill(convert::kill(at, reason))).await
                 }
-                Intent::Cleanup {
-                    task_id,
-                    host_id,
-                    paths,
-                } if host_id == self.host => {
-                    if !self.sent.insert(Sent::Cleanup(task_id)) {
+                Intent::Cleanup { of, host_id, paths } if host_id == self.host => {
+                    if !self.sent.insert(Sent::Cleanup(of)) {
                         continue;
                     }
                     let cleanup = pb::Cleanup {
-                        task_id: task_id.to_string(),
+                        task_id: of.to_string(),
                         paths,
                     };
                     self.send(Cmd::Cleanup(cleanup)).await

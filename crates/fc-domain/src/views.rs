@@ -5,7 +5,8 @@ use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState, TaskState,
+    CleanupOf, DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState,
+    TaskState,
 };
 use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
@@ -62,7 +63,7 @@ pub enum Intent {
     },
     /// Send `Cleanup`. Closed by `cleanup.done`.
     Cleanup {
-        task_id: TaskId,
+        of: CleanupOf,
         host_id: HostId,
         paths: Vec<String>,
     },
@@ -198,19 +199,9 @@ impl State {
                     head_sha: intent.head_sha.clone(),
                 });
             }
-            for cleanup in task
-                .cleanups
-                .iter()
-                .filter(|cleanup| cleanup.kept.is_none())
-            {
-                out.push(Intent::Cleanup {
-                    task_id: task.task_id,
-                    host_id: cleanup.host_id.clone(),
-                    paths: cleanup.paths.clone(),
-                });
-            }
         }
-        self.owed_to_landings(&mut out);
+        // Before the cleanups: the daemon gives a run it is told to kill a
+        // limited time to end before it removes the directory (F6-J38).
         for stray in &self.strays {
             out.push(Intent::Kill {
                 at: stray.at,
@@ -218,6 +209,14 @@ impl State {
                 reason: KillReason::Superseded,
             });
         }
+        for (of, cleanup) in self.cleanups().filter(|(_, cleanup)| cleanup.owed) {
+            out.push(Intent::Cleanup {
+                of,
+                host_id: cleanup.host_id.clone(),
+                paths: cleanup.paths.clone(),
+            });
+        }
+        self.owed_to_landings(&mut out);
         out
     }
 

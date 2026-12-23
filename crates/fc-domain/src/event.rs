@@ -187,6 +187,18 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| with_field(old, "rules_version", Value::from(1)),
     },
+    // F6-J31: a v1 cleanup was always a task's; in v2 it is a task's or a
+    // job's. Every v1 payload is a v2 payload.
+    Upcaster {
+        event_type: "cleanup.requested",
+        from_version: 1,
+        apply: |old| old,
+    },
+    Upcaster {
+        event_type: "cleanup.done",
+        from_version: 1,
+        apply: |old| old,
+    },
 ];
 
 fn with_field(mut payload: Value, name: &str, value: Value) -> Value {
@@ -326,8 +338,8 @@ catalogue! {
     Input    "lander.disarmed"         v 1 => LanderDisarmed(LanderDisarm),
     Decision "review.status_requested" v 1 => ReviewStatusRequested(ReviewStatus),
     Input    "review.status_posted"    v 1 => ReviewStatusPosted(ReviewStatus),
-    Decision "cleanup.requested"       v 1 => CleanupRequested(CleanupRequested),
-    Input    "cleanup.done"            v 1 => CleanupDone(CleanupDone),
+    Decision "cleanup.requested"       v 2 => CleanupRequested(CleanupRequested),
+    Input    "cleanup.done"            v 2 => CleanupDone(CleanupDone),
 
     Input    "effect.failed"           v 1 => EffectFailed(EffectFailed),
     Decision "effect.given_up"         v 1 => EffectGivenUp(EffectGivenUp),

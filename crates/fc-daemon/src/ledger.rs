@@ -81,6 +81,18 @@ pub struct AttemptRecord {
     pub phase: Phase,
 }
 
+impl AttemptRecord {
+    /// Whether the attempt judges a head, so that its directory is no
+    /// worktree (flow 5 §3.10). Only a job without a task names its directory
+    /// after itself, which a placement that was cut off shows too. Its run
+    /// writes no branch.
+    #[must_use]
+    pub fn is_judged(&self) -> bool {
+        let on_a_branch = self.phase.placed().is_some_and(|p| !p.branch.is_empty());
+        self.task_id == self.key.job_id && !on_a_branch
+    }
+}
+
 pub struct Ledger {
     dir: PathBuf,
 }

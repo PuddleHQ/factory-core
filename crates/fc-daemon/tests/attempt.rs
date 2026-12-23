@@ -1512,7 +1512,10 @@ async fn a_runtime_carries_its_attempts_marker_and_only_the_allowed_environment(
     let rig = Rig::new(vec![("sh", sh(&script))]);
     rig.run(rig.assign("A16-1", "sh", &json!({}))).await;
     let env = std::fs::read_to_string(&seen).unwrap();
-    let marker = format!("FC_ATTEMPT={}", attempt::marker(&rig.ctx, &key("A16-1")));
+    let marker = format!(
+        "FC_ATTEMPT={}",
+        attempt::marker(&rig.ctx.cfg, &key("A16-1"))
+    );
     assert!(env.lines().any(|l| l == marker), "{env}");
     // The test runner's own variables stay behind.
     assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
@@ -1748,7 +1751,7 @@ fn pid_of(child: &tokio::process::Child) -> i32 {
 
 /// The marker `rig`'s daemon gives attempt 1 of `job`.
 fn marker_of(rig: &Rig, job: &str) -> String {
-    attempt::marker(&rig.ctx, &key(job))
+    attempt::marker(&rig.ctx.cfg, &key(job))
 }
 
 #[tokio::test]
@@ -1818,7 +1821,7 @@ async fn the_marker_sweep_kills_the_attempts_processes_and_not_another_attempts_
     let mut other_attempt = orphan(
         "echo ready; while :; do sleep 0.05; done",
         &attempt::marker(
-            &rig.ctx,
+            &rig.ctx.cfg,
             &AttemptKey {
                 job_id: job.into(),
                 attempt: 11,
@@ -1939,7 +1942,7 @@ fn an_attempts_marker_and_mcp_config_name_it() {
     let rig = Rig::new(vec![]);
     let k = key("J-1");
     assert_eq!(
-        attempt::marker(&rig.ctx, &k),
+        attempt::marker(&rig.ctx.cfg, &k),
         format!("{}:J-1/a1", rig.dir.path().join("work").display())
     );
     assert_eq!(

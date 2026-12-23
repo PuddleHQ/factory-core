@@ -68,6 +68,7 @@ pub(crate) const RULES: &[Rule] = &[
     reviews::statuses,
     landing::done,
     landing::cleanup,
+    landing::job_cleanup,
     attempts::token_revokes,
     dispatch::requests,
     dispatch::unstick,

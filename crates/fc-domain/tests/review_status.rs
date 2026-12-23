@@ -161,6 +161,7 @@ fn notes_on_the_current_head_are_a_success_on_it_in_the_pass_of_the_verdict() {
             "reservation.released",
             "job.finished",
             "review.status_requested",
+            "cleanup.requested",
             "token.revoke_ordered"
         ]
     );
