@@ -33,6 +33,12 @@ pub const KILL_GRACE: Span = Span::secs(30);
 /// or after its dispatch before that, ends uncounted (J111).
 pub const START_DEADLINE: Span = Span::mins(10);
 
+/// How long an online host has to report the end of a run that the core told
+/// it to kill. The daemon needs about a minute: the grace, then its looks for
+/// what is left (§7.6). After this the core classifies the death itself
+/// (F5-J55).
+pub const KILL_DEADLINE: Span = Span::mins(5);
+
 /// `USAGE_FRESH_MIN`: 2 × `USAGE_PROBE_MIN`.
 pub const USAGE_FRESH: Span = Span::mins(20);
 pub const USAGE_STOP: Bp = Bp::pct(90);

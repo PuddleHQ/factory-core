@@ -1075,3 +1075,152 @@ async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again()
         ]
     );
 }
+
+/// A run of `TASK_ADD` on `HOST`, killed for a usage limit. The daemon acks
+/// the `Kill`, reports no `Death` and goes on with its heartbeats. Returns
+/// the session too, which stays open.
+async fn a_kill_taken_and_never_answered() -> (Harness, Session) {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let registered = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "token.minted").await;
+    let mut session = open(&mut client, &token, registered.session_epoch).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign")
+    };
+    let job = assign.job_id.as_str();
+    let accept = Body::Accept(pb::Accept {
+        job_id: job.into(),
+        attempt: 1,
+    });
+    let started = Body::Started(pb::Started {
+        job_id: job.into(),
+        attempt: 1,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: "/work/T-1/a1".into(),
+        branch: "task/T-1".into(),
+        base_sha: BASE.into(),
+    });
+    let limit = Body::RuntimeEvent(pb::RuntimeEvent {
+        job_id: job.into(),
+        attempt: 1,
+        job_seq: 0,
+        kind: Some(pb::runtime_event::Kind::LimitError(pb::LimitError {
+            window: "five_hour".into(),
+            reset_at: Some((std::time::SystemTime::now() + Duration::from_secs(3600)).into()),
+        })),
+    });
+    session.send(1, Some(accept)).await;
+    assert_eq!(session.take(1).await, [ack(1)]);
+    session.send(2, Some(started)).await;
+    assert_eq!(session.take(1).await, [ack(2)]);
+    session.send(3, Some(limit)).await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(3), cmd(2, kill(job, "usage-limit"))])
+    );
+    let applied = Body::CmdAck(pb::CmdAck { cmd_seq: 2 });
+    session.send(4, Some(applied)).await;
+    assert_eq!(session.take(1).await, [ack(4)]);
+    // The Kill is not sent a second time in the session.
+    for seq in 5..8 {
+        session.send(seq, Some(heartbeat())).await;
+        assert_eq!(session.take(1).await, [ack(seq)]);
+    }
+    (h, session)
+}
+
+/// Issue 64: the daemon takes the `Kill`, acks it and never reports a
+/// `Death`. The core sends the `Kill` once and keeps the run.
+///
+/// The core reads the system's clock and has none for tests, so the five
+/// minutes of the deadline do not pass in this process. The test folds the
+/// log that the core recorded and lets the clock of the rules pass over it,
+/// with the heartbeats of the host (F5-J55).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_that_the_daemon_takes_and_never_answers_ends_the_run_at_the_deadline() {
+    use fc_domain::model::{Alert, AlertKind, AttestedBy, Cause, HostLoad, KillReason, Subject};
+    use fc_domain::payload::{DeathClassified, HostHeartbeat, TickClock, TickTrigger};
+    use fc_domain::state::AttemptState;
+    use fc_domain::{AttemptRef, EventBody, HostId, Intent, Span, State, knobs, step};
+
+    let (h, _session) = a_kill_taken_and_never_answered().await;
+    let mut state: State = fc_domain::replay::fold(&h.events().await);
+    let host: HostId = HOST.into();
+    let (job, attempt) = state.live_attempts().next().expect("the run is still live");
+    let at = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+    let order = attempt.kill_ordered.clone().expect("the kill is on record");
+    let reserved = state.reserved_on(&host);
+    let owed_kill = Intent::Kill {
+        at,
+        host_id: host.clone(),
+        reason: KillReason::UsageLimit,
+    };
+    assert_eq!(
+        (attempt.state.clone(), order.reason, state.alerts.clone()),
+        (AttemptState::Running, KillReason::UsageLimit, vec![])
+    );
+    assert!(state.outbox().contains(&owed_kill));
+    let runtimes = state.hosts[&host]
+        .registration
+        .as_ref()
+        .expect("the host registered")
+        .runtimes
+        .clone();
+    let pass_at = |state: &mut State, now| {
+        let tick = EventBody::TickClock(TickClock {
+            tick_no: state.tick_no + 1,
+            now,
+            trigger: TickTrigger::Periodic,
+        });
+        let beat = EventBody::HostHeartbeat(HostHeartbeat {
+            host_id: host.clone(),
+            load: HostLoad::default(),
+            runtimes: runtimes.clone(),
+        });
+        let mut decisions = step(state, &tick).expect("the tick settles");
+        decisions.extend(step(state, &beat).expect("the heartbeat settles"));
+        decisions
+    };
+    let deadline = order.at + knobs::KILL_DEADLINE;
+    let mut before = Vec::new();
+    while state.now + Span::secs(20) < deadline {
+        let now = state.now + Span::secs(20);
+        before.extend(pass_at(&mut state, now));
+    }
+    let at_the_deadline = pass_at(&mut state, deadline);
+
+    assert_eq!(before, vec![]);
+    assert_eq!(
+        at_the_deadline.first(),
+        Some(&EventBody::DeathClassified(DeathClassified {
+            at,
+            cause: Cause::Usage,
+            attested_by: AttestedBy::Runtime,
+            counted: false,
+            next_attempt_at: None,
+        }))
+    );
+    let alert = Alert {
+        kind: AlertKind::KillUnanswered,
+        subject: Subject::Host {
+            host_id: host.clone(),
+        },
+        detail: format!(
+            "{at}: no end reported 300 s after its kill (usage-limit); the run may still \
+             live, and its reservation is kept"
+        ),
+    };
+    assert_eq!(state.alerts, [alert]);
+    assert_eq!(state.reserved_on(&host), reserved);
+    assert!(!state.outbox().contains(&owed_kill));
+}

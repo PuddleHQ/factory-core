@@ -168,11 +168,11 @@ impl State {
                         host_id: attempt.host_id.clone(),
                     });
                 }
-                if let Some(reason) = attempt.kill_ordered.filter(|_| live) {
+                if let Some(order) = attempt.kill_ordered.as_ref().filter(|_| live) {
                     out.push(Intent::Kill {
                         at,
                         host_id: attempt.host_id.clone(),
-                        reason,
+                        reason: order.reason,
                     });
                 }
                 for token in &attempt.tokens {
@@ -290,6 +290,7 @@ impl State {
         }
         for (_, attempt) in self.live_attempts() {
             due.extend(self.start_deadline(attempt));
+            due.extend(self.kill_deadline(attempt));
             if let Some(report) = &attempt.death_report {
                 due.push(report.at + knobs::USAGE_FRESH);
             }

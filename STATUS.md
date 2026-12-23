@@ -1292,6 +1292,7 @@ of that list removes the row.
 | 21 | `landing-gaps` | issues 29 and 30, before unit 8: what the core believes about auto-merge, and GitHub answers of the wrong shape | 4 |
 | 22 | `run-end` | issues 25 and 35: a run ends when its runtime exits, also when another process holds its stdout | 3 |
 | 23 | `gate-leftovers` | issue 33 | 1 |
+| 24 | `kill-deadline` | issue 64: a kill that an online host never answers ends at KILL_DEADLINE, with the reservation kept and the alert `kill-unanswered` until the daemon says that the run is over (flow 5 §7.7). Open for the user: whether the core gives the room up without that word | 3, 6 |
 | 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying | 3 |
 
 #### Unit 8, in order

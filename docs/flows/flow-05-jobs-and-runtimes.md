@@ -1619,6 +1619,11 @@ judgment):
   the alert `start-deadline` on the host. It sends no `Kill`: a `Started` that
   comes later is a stray and is killed (refusal 2). A silent host is left to
   host loss (§3.6) (**judgment**, J111).
+- **Kill deadline:** a `running` attempt whose kill the core ordered, on a host that
+  is `online` in a session of this core boot, ends KILL_DEADLINE (default 5 min)
+  after the order when the daemon has reported no `Result` and no `Death`
+  (**judgment**, F5-J55; issue 64). The daemon needs about a minute for a kill
+  (§7.6). The rules are below, in [§7.7](#77-a-kill-that-no-host-answers).
 
 ### 7.6 The end of a run's stream
 
@@ -1683,6 +1688,85 @@ issue 25).
   the looks at the group answered, and only by its marker when they did not.
 - stderr goes to a file that the daemon never reads, so no process holds a run
   open through it.
+
+### 7.7 A kill that no host answers
+
+The core orders a kill once (§7.5) and the daemon answers with a `Death`. A daemon
+that stays online and reports nothing left the attempt `running` for ever, with its
+reservation, and no alert said so (issue 64). A review in that state also held up
+the review of every later head of its pull request.
+
+- **The deadline** (**judgment**, F5-J55). KILL_DEADLINE (5 min) after
+  `attempt.kill_ordered` the core records the `death.classified` itself, for a
+  `running` attempt that has no `Result` and no `Death` on record. The job goes on
+  as after any death: the row relaunches or blocks, a cancelled review ends, and
+  the tokens are revoked. An attempt that has not started is left to the start
+  deadline (§7.5).
+- **The cause is the one the daemon would have reported** (**judgment**, F5-J59). A
+  daemon reports the cause that the kill's reason names (§3.8), so the core
+  classifies that same report, with `attested_by: core` where the daemon would
+  have been named. The report counts as made at the order. A `usage-limit` kill
+  with no reset time therefore stops the pool for the default span from the
+  order (J132), and a hung kill of a subscription job waits for the first usage
+  sample after the order, at most USAGE_FRESH_MIN from the order (§7.2). So such
+  a run can end up to 20 min after its order, and every other one after 5 min.
+- **The reservation stays charged** (**judgment**, F5-J55). No `reservation.released`
+  follows the death. The run may still live on the host, and the ledger is the only
+  thing that keeps the core from placing more work there than the host has room
+  for. The dead attempt also still counts against the slots of its runtime and
+  against `max_jobs`. The relaunch may start on the same host beside it when the
+  host has room for both.
+- **What keeps a run that still lives from doing harm** (**judgment**, F5-J56):
+  - It works in the worktree of its own attempt (§3.10). The relaunch gets
+    another one.
+  - Its token is revoked at the death, and the core mints no new one for an
+    attempt that is not current (refusal 13). Revocation is best effort, and in
+    the `dev` mode there is none (§3.9).
+  - It can therefore still push the task's branch for a while. Nothing it pushes
+    lands: the lander lands only a head that the current attempt attested (§3.7).
+    A push of the old run after the new run's result gives the pull request a
+    head that no current attempt attested. This is what holds for the zombie of
+    a lost host too (§3.6).
+  - A run that judges a head pushes nothing, and its `Result` is not applied.
+- **The alert** `kill-unanswered`, on the host: "J-13/1: no end reported 300 s
+  after its kill (hung-idle); the run may still live, and its reservation is
+  kept". It is raised once, at the death, and stays while the reservation is
+  charged.
+- **What ends it** (**judgment**, F5-J58). The core releases the reservation, with
+  cause `dead`, and clears the alert, on the daemon's word that the run is over:
+  - a `Death` or a `Result` for the attempt from that host. Neither is classified,
+    counted or applied: the attempt is dead already;
+  - a `Register` of the host that does not report the attempt `running`. One that
+    does report it is answered with KILL (§3.5), and the reservation waits for
+    the `Death`.
+
+  The loss of the host ends neither. A lost host takes no placement, and its
+  next `Register` decides. A daemon that never says either keeps the reservation
+  charged until an operator restarts it. The restarted daemon registers. Either it does not report
+  the run, or it reports it, is answered with KILL and reports the `Death` after
+  its kill (§3.5, §7.6).
+- **The core sends no second `Kill`** (**judgment**, F5-J58). The outbox owes the
+  `Kill` while the attempt is live, and each new session of the host is sent it
+  again (§3.2). Within a session the stream delivers it once. A daemon ignores a
+  second `Kill` for a run that it supervises, and does nothing with a `Kill` for an
+  attempt that it does not know. After the deadline the `Kill` is not owed any more.
+- **The clock** (**judgment**, F5-J57) runs from the order, and from no earlier
+  than the core's boot and the time since when the host is `online` without a
+  break.
+  - A host that is `suspect` has no deadline. It gets the whole time again when it
+    speaks, so a `Death` or a `Result` that waits in its spool arrives first. A
+    host that stays silent is lost (§3.6), and the death is `host-lost` with its
+    release.
+  - A new session of a host that stayed online does not move the clock. Every
+    `Register` ends the attempts that it reports running and those that it does
+    not report (§3.5). Only an attempt that the daemon reports finished waits on,
+    and a daemon that registers again and again without delivering its spool
+    (issue 59) does not move that deadline.
+  - After a restart of the core the clock starts at the boot, and only for a host
+    that has registered since.
+  - A STOP does not hold the clock. It holds the relaunch, as it holds every launch.
+- **Nothing changes for a kill that is answered in time.** The `Death` is
+  classified as before, with its release, and no alert is raised.
 
 ## 8. Budgets
 
@@ -1831,10 +1915,10 @@ after which a recorded input gives other decisions raises the version.
 | `attempt.kill_ordered` | decision | core | `job_id`, `attempt`, `reason` (`core-restart`, `cancelled`, `budget-exceeded`, `hung-idle`, `hung-wall`, `superseded`, `usage-limit`, `surgery` [MWE]) | `Kill` sent; `usage-limit` ends a run that waits on a limit (§4.1, J103) |
 | `death.classified` | decision | core | `job_id`, `attempt`, `cause`, `attested_by`, `counted`, `next_attempt_at?` | attempt `dead`; count; backoff. The one event that ends an attempt as dead, whatever reported it (a daemon `Death`, a host loss, a core restart) |
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
-| `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
+| `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples. It follows the end of its attempt at once, except after a death at the kill deadline: then it waits for the daemon's word that the run is over (§7.7, F5-J55) |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
-| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
-| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109) | UI alert removed |
+| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109) | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -2239,6 +2323,43 @@ The next eight are of 2026-12-23, for the `review` job.
   a reject that does not count ends it too, because a host that is full between two failed
   placements would then keep a job alive that no host can run. Rejected: a death ends it,
   because an attempt that dies before its accept has shown nothing about the placement.
+- **F5-J55** (2026-12-23, issue 64): KILL_DEADLINE (5 min) after the order of a kill, the core
+  classifies the death of a `running` attempt on an online host itself, and keeps the
+  reservation charged until the daemon says that the run is over (§7.7). The alert
+  `kill-unanswered` names the host for as long. 5 min is five times what a daemon needs
+  (§7.6) and half of HOST_LOST_MIN. Rejected: the death with its release at the deadline,
+  which issue 64 proposed. The run may still live, and the reservation is all that keeps the
+  core from placing more on the host than it has room for. Whether to give the room up after
+  some longer time is the operator's call and is open. Rejected: the alert alone, with the
+  attempt left `running`. The row, and every later head of a review's pull request, would
+  wait for a person, while what protects the branch holds without the daemon's answer
+  (F5-J56). Rejected: ending the host's session at the deadline so that its `Register`
+  decides. A `Register` that reports the run releases its reservation at once (§3.5), which
+  is the first rejected design by another road.
+- **F5-J56** (2026-12-23): after a death at the kill deadline the job goes on, also on the same
+  host. What a run that still lives can do is bounded by its own worktree, by the revoked
+  token with no refresh, and by the head-sha fence (F5-J13), which is the guarantee. No lease
+  guards the push itself: the old run can move the branch until its token ends. This is the
+  position of the zombie of a lost host (§3.6), and the design accepted it there.
+- **F5-J57** (2026-12-23): the kill deadline counts from the order, from no earlier than the
+  core's boot and the time since when the host is online without a break
+  (`Host.online_since`). Rejected: from the opening of the session, as START_DEADLINE
+  counts. A host that registers every second moves that for ever (issue 59), and a `Register`
+  already ends every attempt but one that the daemon reports finished. Rejected: no new
+  time for a host that was `suspect`. A `Result` in its spool would then arrive after the
+  death and be lost.
+- **F5-J58** (2026-12-23): the core sends no second `Kill` before it gives up, because the
+  outbox and the session already send the one that is owed to every new session (§3.2,
+  F5-J10), and a second one in the same session changes nothing at the daemon. The
+  reservation of a death at the kill deadline is released on a `Death` or `Result` from the
+  host, or on a `Register` that does not report the run. Rejected: a release on any
+  `Register`. One that still reports the run says that it lives.
+- **F5-J59** (2026-12-23): the core classifies a death at the kill deadline as the report that
+  the daemon makes for the kill's reason, timed at the order, through the same rule as a
+  reported death. Rejected: `unknown` for every such death, because the reason is the core's
+  own and a `cancelled` or a `usage-limit` kill would then count against its job. Rejected:
+  `runtime-dropped`, as the start deadline has it. That run never started. This one ran, and
+  a hung or over-budget run counts (§7.3).
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

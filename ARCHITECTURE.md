@@ -96,10 +96,12 @@ the first difference and exits 0.
 - Every command of the host stream comes from the outbox, the `Kill` of a stray
   (flow 5 refusal 2) included. That one is owed until the daemon answers it
   (F5-J47).
-- A `Kill` of a started run that a live host never answers has no deadline. The
-  attempt stays live and keeps its reservation until the daemon reports its end,
-  the host is lost or the core restarts. No alert names it. This is a gap, and it
-  becomes an issue.
+- A `Kill` of a started run that an online host never answers ends at
+  `KILL_DEADLINE`: the core classifies the death itself, and the job goes on. The
+  reservation stays charged, and the alert `kill-unanswered` names the host, until
+  the daemon says that the run is over
+  ([flow 5 §7.7](docs/flows/flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers),
+  F5-J55). Whether the core gives the room up without that word is open.
 - `Assign` sending is not an event (flow 5 §2.2): the link handler sends every
   `assigned`, not `accepted` attempt of its host when the stream opens and
   when one appears.

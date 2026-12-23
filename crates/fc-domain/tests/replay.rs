@@ -387,6 +387,43 @@ fn deadlines() -> Vec<Sim> {
     vec![silent, not_started, idle, endless, stale]
 }
 
+/// Kills that `h1` never answers (F5-J55). A worker whose `Death` comes
+/// late, after its relaunch. One whose host registers again, first with the
+/// run and then without it. And a review of a head that moved.
+fn unanswered_kills() -> Vec<Sim> {
+    // The clock of the deadline starts anew when the host misses its lease,
+    // so these runs take the heartbeats of `wait` and not the steps of `up_to`.
+    let (mut late, first) = Sim::running();
+    late.wait(knobs::RUN_IDLE);
+    late.wait(knobs::KILL_DEADLINE);
+    late.wait(Span::mins(6));
+    late.input(death(first, Cause::Unknown));
+
+    let (mut registered, at) = Sim::running();
+    registered.wait(knobs::RUN_IDLE);
+    miss_the_lease(&mut registered);
+    registered.wait(knobs::KILL_DEADLINE);
+    registered.input(register("h1", 16, &[at]));
+    registered.input(register("h1", 16, &[]));
+
+    let mut review = Sim::ready_with(config_with_complex(None));
+    open_pr(&mut review, 1, 7, HEAD);
+    review.input(observed(observation(HEAD, None)));
+    let judged = start_review(&mut review, head(7, HEAD));
+    review.input(observed(observation(HEAD2, None)));
+    review.wait(knobs::KILL_DEADLINE);
+    review.input(death(judged, Cause::Cancelled));
+
+    let runs = vec![late, registered, review];
+    for sim in &runs {
+        let raised = sim.log.iter().filter(|event| {
+            matches!(&event.body, EventBody::AlertRaised(a) if a.kind == AlertKind::KillUnanswered)
+        });
+        assert_eq!((raised.count(), sim.state.unanswered().count()), (1, 0));
+    }
+    runs
+}
+
 /// `h1` stays silent past its lease and comes back.
 fn miss_the_lease(sim: &mut Sim) {
     sim.advance(Span::secs(40)).tick();
@@ -887,6 +924,7 @@ fn every_run() -> Vec<Sim> {
         posted_verdicts(),
     ]);
     runs.extend(deadlines());
+    runs.extend(unanswered_kills());
     runs.extend(standstills());
     runs.push(lifecycle());
     runs
