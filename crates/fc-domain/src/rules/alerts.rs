@@ -6,7 +6,7 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
-use crate::placement::{candidates, could_ever_fit};
+use crate::placement::Board;
 use crate::state::State;
 
 pub(crate) fn raise(state: &State) -> Batch {
@@ -107,8 +107,9 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(unreadable_prs(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
-    for candidate in candidates(state) {
-        if any_registered && !could_ever_fit(state, &candidate) {
+    let board = Board::of(state);
+    for candidate in board.candidates() {
+        if any_registered && !board.could_ever_fit(&candidate) {
             out.push(Alert {
                 kind: AlertKind::Unfittable,
                 subject: candidate.subject(),
