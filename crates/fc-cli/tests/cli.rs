@@ -28,6 +28,7 @@ struct Scripted {
     duplicate: bool,
     fail: bool,
     status: pb::StatusReply,
+    judgment: pb::JudgmentShowReply,
 }
 
 impl Scripted {
@@ -122,6 +123,19 @@ impl Operator for Scripted {
         self.take(request)?;
         Ok(Response::new(self.status.clone()))
     }
+
+    async fn judgment_show(
+        &self,
+        request: Request<pb::JudgmentShowRequest>,
+    ) -> Result<Response<pb::JudgmentShowReply>, Status> {
+        let id = request.get_ref().judgment_id.clone();
+        self.take(request)?;
+        if id == self.judgment.judgment_id {
+            Ok(Response::new(self.judgment.clone()))
+        } else {
+            Err(Status::not_found(format!("no judgment {id}")))
+        }
+    }
 }
 
 struct Core {
@@ -193,19 +207,24 @@ fn identity(dir: &Path) -> Identity {
 }
 
 async fn serve_with(duplicate: bool, fail: bool, status: pb::StatusReply, host: &str) -> Core {
+    let scripted = Scripted {
+        received: Received::default(),
+        duplicate,
+        fail,
+        status,
+        judgment: judgment(),
+    };
+    serve_scripted(scripted, host).await
+}
+
+async fn serve_scripted(scripted: Scripted, host: &str) -> Core {
     fc_github::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("operator.token"), format!("{TOKEN}\n")).unwrap();
     let identity = identity(dir.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let received = Received::default();
-    let scripted = Scripted {
-        received: received.clone(),
-        duplicate,
-        fail,
-        status,
-    };
+    let received = scripted.received.clone();
     let server = Server::builder()
         .tls_config(ServerTlsConfig::new().identity(identity))
         .unwrap()
@@ -552,6 +571,20 @@ async fn a_retried_command_says_it_was_recorded_before() {
     );
 }
 
+fn failed_job() -> pb::JobStatus {
+    pb::JobStatus {
+        job_id: "J-9".into(),
+        kind: "review".into(),
+        subject: "acme/widgets#11 at 0ff".into(),
+        priority: "P1".into(),
+        attempt: 3,
+        attempt_state: "dead".into(),
+        host_id: "work-1".into(),
+        counted_deaths: 3,
+        ..pb::JobStatus::default()
+    }
+}
+
 fn status_reply() -> pb::StatusReply {
     pb::StatusReply {
         last_event_seq: 104,
@@ -588,12 +621,15 @@ fn status_reply() -> pb::StatusReply {
                         number: 12,
                         landing_state: "armed".into(),
                         head_sha: "abc".into(),
+                        review: "V-3 pass".into(),
                     },
                     pb::PrStatus {
                         repo: "acme/gadgets".into(),
                         number: 3,
                         landing_state: "open".into(),
                         head_sha: "def".into(),
+                        // A core from before the field.
+                        review: String::new(),
                     },
                 ],
             },
@@ -617,6 +653,7 @@ fn status_reply() -> pb::StatusReply {
                 attempt_state: "dead".into(),
                 host_id: "work-1".into(),
                 counted_deaths: 1,
+                rejects: 2,
             },
             pb::JobStatus {
                 job_id: "J-21".into(),
@@ -626,6 +663,7 @@ fn status_reply() -> pb::StatusReply {
                 ..pb::JobStatus::default()
             },
         ],
+        failed_jobs: vec![failed_job()],
         hosts: vec![pb::HostStatus {
             host_id: "work-1".into(),
             name: "work-1".into(),
@@ -653,10 +691,11 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
         core.cli(&["status"]).await.unwrap(),
         "last event 104\n\
          task T-1 [P2] blocked blocked one blocked: relaunch-cap | J-14/3 dead on work-1 (3 counted deaths)\n\
-         task T-2 [P0] running landing | acme/widgets#12 armed at abc | acme/gadgets#3 open at def\n\
+         task T-2 [P0] running landing | acme/widgets#12 armed at abc, review: V-3 pass | acme/gadgets#3 open at def\n\
          task T-3 [P1] queued waiting held: waits for T-2\n\
-         job J-20 [P1] review acme/widgets#12 at abc held: backoff until 7 ms | J-20/1 dead on work-1 (1 counted deaths)\n\
+         job J-20 [P1] review acme/widgets#12 at abc held: backoff until 7 ms | J-20/1 dead on work-1 (1 counted deaths, 2 counted rejects)\n\
          job J-21 [P0] review acme/gadgets#3 at def\n\
+         job J-9 [P1] review acme/widgets#11 at 0ff failed | J-9/3 dead on work-1 (3 counted deaths)\n\
          host work-1 online (1 live attempts)\n\
          pool sub ok 5h 12.5% 7d 75%\n\
          alert relaunch-cap {\"kind\":\"task\",\"task_id\":\"T-1\"} J-14: 3 counted deaths\n"
@@ -666,7 +705,7 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
 
 #[tokio::test]
 async fn status_escapes_the_control_characters_of_every_text() {
-    let x = |name: &str| format!("{name}\n\u{1b}é");
+    let x = |name: &str| format!("{name}{FORGED}");
     let reply = pb::StatusReply {
         last_event_seq: 1,
         tasks: vec![pb::TaskStatus {
@@ -686,6 +725,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
                 number: 1,
                 landing_state: x("open"),
                 head_sha: x("sha"),
+                review: x("review"),
             }],
         }],
         jobs: vec![pb::JobStatus {
@@ -698,6 +738,14 @@ async fn status_escapes_the_control_characters_of_every_text() {
             attempt_state: x("dead"),
             host_id: x("host"),
             counted_deaths: 0,
+            rejects: 0,
+        }],
+        failed_jobs: vec![pb::JobStatus {
+            job_id: x("id"),
+            kind: x("kind"),
+            subject: x("subject"),
+            priority: x("prio"),
+            ..pb::JobStatus::default()
         }],
         hosts: vec![pb::HostStatus {
             host_id: x("id"),
@@ -719,15 +767,116 @@ async fn status_escapes_the_control_characters_of_every_text() {
     };
     let core = serve_with(false, false, reply, "localhost").await;
 
-    // `~` stands for the escaped newline and escape character, and the `é`.
+    // `~` stands for `FORGED` as it is shown.
     let expected = "last event 1\n\
-         task id~ [prio~] state~ title~ blocked: reason~ held: wait~ | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~\n\
+         task id~ [prio~] state~ title~ blocked: reason~ held: wait~ | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~\n\
          job id~ [prio~] kind~ subject~ held: wait~ | id~/1 dead~ on host~ (0 counted deaths)\n\
+         job id~ [prio~] kind~ subject~ failed\n\
          host id~ state~ (0 live attempts)\n\
          pool id~ state~ 5h 1% 7d 2%\n\
          alert kind~ subject~ detail~\n"
-        .replace('~', r"\n\u{1b}é");
+        .replace('~', FORGED_SHOWN);
     assert_eq!(core.cli(&["status"]).await.unwrap(), expected);
+}
+
+/// A text that would forge a line, move the cursor and show its end in
+/// another order: a newline, an escape, each end of the ranges that are
+/// escaped, and characters beside them that are not.
+const FORGED: &str = "\n\u{1b}é\u{61c}\u{200d}\u{200e}\u{200f}\u{2010}\u{2027}\u{2028}\u{202e}\u{202f}\u{2065}\u{2066}\u{2069}\u{206a}";
+const FORGED_SHOWN: &str = "\\n\\u{1b}é\\u{61c}\u{200d}\\u{200e}\\u{200f}\u{2010}\u{2027}\\u{2028}\\u{202e}\u{202f}\u{2065}\\u{2066}\\u{2069}\u{206a}";
+
+fn judgment() -> pb::JudgmentShowReply {
+    pb::JudgmentShowReply {
+        judgment_id: "V-3".into(),
+        kind: "review".into(),
+        job_id: "J-41".into(),
+        subject: "acme/widgets#12 at abc".into(),
+        verdict: "block".into(),
+        reason: "one panic".into(),
+        findings: vec![
+            pb::JudgmentFinding {
+                id: "V-3.1".into(),
+                file: "src/lib.rs".into(),
+                line: Some(7),
+                what: "unchecked index".into(),
+                why: "panics on an empty list".into(),
+                way_out: "use get".into(),
+                blocking: true,
+            },
+            pb::JudgmentFinding {
+                id: "V-3.2".into(),
+                file: "README.md".into(),
+                line: None,
+                what: "stale command".into(),
+                why: "the flag was renamed".into(),
+                way_out: "write --all".into(),
+                blocking: false,
+            },
+        ],
+    }
+}
+
+#[tokio::test]
+async fn judgment_show_prints_the_verdict_and_each_finding() {
+    let core = serve().await;
+    assert_eq!(
+        core.cli(&["judgment", "show", "V-3"]).await.unwrap(),
+        "V-3 review block acme/widgets#12 at abc from J-41\n\
+         reason: one panic\n\
+         V-3.1 blocking src/lib.rs:7\n  \
+           what: unchecked index\n  \
+           why: panics on an empty list\n  \
+           way out: use get\n\
+         V-3.2 note README.md\n  \
+           what: stale command\n  \
+           why: the flag was renamed\n  \
+           way out: write --all\n"
+    );
+    assert_eq!(
+        core.requests(),
+        [r#"JudgmentShowRequest { judgment_id: "V-3" }"#]
+    );
+}
+
+#[tokio::test]
+async fn judgment_show_escapes_every_text() {
+    let x = |name: &str| format!("{name}{FORGED}");
+    let scripted = Scripted {
+        received: Received::default(),
+        duplicate: false,
+        fail: false,
+        status: pb::StatusReply::default(),
+        judgment: pb::JudgmentShowReply {
+            judgment_id: "V-3".into(),
+            kind: x("kind"),
+            job_id: x("job"),
+            subject: x("subject"),
+            verdict: x("verdict"),
+            reason: x("reason"),
+            findings: vec![pb::JudgmentFinding {
+                id: x("id"),
+                file: x("file"),
+                line: Some(7),
+                what: x("what"),
+                why: x("why"),
+                way_out: x("way"),
+                blocking: true,
+            }],
+        },
+    };
+    let core = serve_scripted(scripted, "localhost").await;
+
+    let expected = "V-3 kind~ verdict~ subject~ from job~\n\
+         reason: reason~\n\
+         id~ blocking file~:7\n  \
+           what: what~\n  \
+           why: why~\n  \
+           way out: way~\n"
+        .replace('~', FORGED_SHOWN);
+    assert_eq!(
+        core.cli(&["judgment", "show", "V-3"]).await.unwrap(),
+        expected
+    );
 }
 
 #[tokio::test]
@@ -846,6 +995,41 @@ async fn the_binary_prints_no_key_for_status_and_reads_the_token_file_from_the_e
         (Some(0), "last event 0\n".into(), String::new())
     );
     assert_eq!(core.requests(), ["StatusRequest".to_owned()]);
+}
+
+/// The key of the command line comes back on stderr, as a failure does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_binary_escapes_what_it_prints_on_stderr() {
+    let core = serve().await;
+    let run = |args: &[&str]| {
+        let out =
+            tokio::task::block_in_place(|| binary(&core, args, &[("FC_OPERATOR_TOKEN", TOKEN)]));
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+
+    let key = run(&[
+        "--idem-key",
+        "k\u{202e}1",
+        "task",
+        "unstick",
+        "T-3\u{202e}",
+        "--reason",
+        "r",
+    ]);
+    let unknown = run(&["judgment", "show", "V-9"]);
+
+    let shown = r"k\u{202e}1";
+    assert_eq!(
+        key,
+        (
+            Some(0),
+            "unstuck T-3\\u{202e} as event 10\n".into(),
+            format!("idempotency key: {shown} (retry with --idem-key {shown})\n"),
+        )
+    );
+    assert_eq!((unknown.0, unknown.1.as_str()), (Some(1), ""));
+    assert!(unknown.2.contains("no judgment V-9"), "{}", unknown.2);
+    assert_eq!(unknown.2.lines().count(), 1, "{}", unknown.2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1453,6 +1453,10 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
 | Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge; for `pr-unjudged`, `unstick` or drop the task |
 
+The `review` of a PR is that of its current head. A job for another head is not shown there,
+and has its own line under Jobs. `running J-41` names an active job, also while it waits, and
+the line of the job says what holds it.
+
 ## Open questions
 
 Four are the user's. The default is what the code does until the user answers. It is not a

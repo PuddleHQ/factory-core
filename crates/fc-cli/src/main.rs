@@ -10,7 +10,7 @@ async fn main() -> std::process::ExitCode {
         }
         #[expect(clippy::print_stderr, reason = "a CLI reports its failure on stderr")]
         Err(e) => {
-            eprintln!("core: {e}");
+            eprint!("{}", fc_cli::one_line(&format!("core: {e}")));
             std::process::ExitCode::FAILURE
         }
     }

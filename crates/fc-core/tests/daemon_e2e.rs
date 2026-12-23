@@ -590,6 +590,16 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         events.iter().any(|e| e.body.type_name() == "job.finished")
     })
     .await;
+    // The log is ahead of the state that the core answers from.
+    let show = ["judgment", "show", "V-1"];
+    rig.until(
+        "the verdict is shown",
+        Duration::from_secs(60),
+        async |rig| rig.h.cli(&show).await.is_ok(),
+    )
+    .await;
+    let shown = rig.h.cli(&show).await.unwrap();
+    let unknown = rig.h.cli(&["judgment", "show", "V-9"]).await.unwrap_err();
     rig.daemon.kill().await.unwrap();
     rig.h.stop().await;
 
@@ -628,6 +638,19 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         })
     );
     assert_one_judgment(&bodies, job.job_id, &head);
+    assert_eq!(
+        shown,
+        format!(
+            "V-1 review notes {REPO}#7 at {head} from {}\n\
+             reason: one note\n\
+             V-1.1 note README\n  \
+               what: one word\n  \
+               why: it says little\n  \
+               way out: say what the repo is\n",
+            job.job_id
+        )
+    );
+    assert!(unknown.contains("no judgment V-9"), "{unknown}");
     let dir = rig.work.path().join(&worktree);
     assert_eq!(
         git(&dir.join("head"), &["rev-parse", "HEAD"]),

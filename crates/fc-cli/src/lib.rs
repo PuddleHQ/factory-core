@@ -49,6 +49,8 @@ pub enum Command {
     Task(TaskCommand),
     #[command(subcommand)]
     Effect(EffectCommand),
+    #[command(subcommand)]
+    Judgment(JudgmentCommand),
     /// Tasks, hosts, pools and alerts as the core sees them.
     Status,
 }
@@ -93,6 +95,15 @@ pub enum EffectCommand {
     Retry {
         #[arg(long)]
         reason: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JudgmentCommand {
+    /// Print a verdict of the factory, its reason and each finding.
+    Show {
+        /// Its id, such as V-3.
+        judgment: String,
     },
 }
 
@@ -195,10 +206,15 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         clippy::print_stderr,
         reason = "the key goes to stderr so stdout stays the command's output"
     )]
-    if !matches!(cli.command, Command::Status) {
-        eprintln!("idempotency key: {key} (retry with --idem-key {key})");
+    if !matches!(cli.command, Command::Status | Command::Judgment(_)) {
+        eprint!(
+            "{}",
+            one_line(&format!(
+                "idempotency key: {key} (retry with --idem-key {key})"
+            ))
+        );
     }
-    let out = match cli.command {
+    let lines = match cli.command {
         Command::Repo(RepoCommand::Add {
             repo,
             integration_branch,
@@ -215,11 +231,11 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 })
                 .await?
                 .into_inner();
-            format!(
-                "enrolled {repo} as event {}{}\n",
+            vec![format!(
+                "enrolled {repo} as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
         Command::Host(HostCommand::Add {
             name,
@@ -228,28 +244,15 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
             max_jobs,
             usage_probe,
         }) => {
-            let reply = client
-                .host_add(pb::HostAddRequest {
-                    idempotency_key: key,
-                    name,
-                    tags,
-                    load_ceiling_pct,
-                    max_jobs,
-                    usage_probe_pool: usage_probe.unwrap_or_default(),
-                })
-                .await?
-                .into_inner();
-            if reply.duplicate {
-                format!(
-                    "host {} was enrolled by this key before; its token was shown then\n",
-                    reply.host_id
-                )
-            } else {
-                format!(
-                    "enrolled host {} as event {}\ntoken (shown once): {}\n",
-                    reply.host_id, reply.event_seq, reply.enrolment_token
-                )
-            }
+            let request = pb::HostAddRequest {
+                idempotency_key: key,
+                name,
+                tags,
+                load_ceiling_pct,
+                max_jobs,
+                usage_probe_pool: usage_probe.unwrap_or_default(),
+            };
+            host_added(&client.host_add(request).await?.into_inner())
         }
         Command::Task(TaskCommand::Add(add)) => task_add(&mut client, key, add).await?,
         Command::Task(TaskCommand::Unstick { task, reason }) => {
@@ -261,11 +264,11 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 })
                 .await?
                 .into_inner();
-            format!(
-                "unstuck {task} as event {}{}\n",
+            vec![format!(
+                "unstuck {task} as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
         Command::Effect(EffectCommand::Retry { reason }) => {
             let reply = client
@@ -275,18 +278,40 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 })
                 .await?
                 .into_inner();
-            format!(
-                "every given-up effect is tried again as event {}{}\n",
+            vec![format!(
+                "every given-up effect is tried again as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
+        Command::Judgment(JudgmentCommand::Show { judgment }) => {
+            let request = pb::JudgmentShowRequest {
+                judgment_id: judgment,
+            };
+            shown(&client.judgment_show(request).await?.into_inner())
+        }
     };
-    Ok(out)
+    Ok(lines.iter().map(|line| one_line(line)).collect())
 }
 
-async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<String, Error> {
+fn host_added(reply: &pb::HostAddReply) -> Vec<String> {
+    if reply.duplicate {
+        return vec![format!(
+            "host {} was enrolled by this key before; its token was shown then",
+            reply.host_id
+        )];
+    }
+    vec![
+        format!(
+            "enrolled host {} as event {}",
+            reply.host_id, reply.event_seq
+        ),
+        format!("token (shown once): {}", reply.enrolment_token),
+    ]
+}
+
+async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<Vec<String>, Error> {
     let text = match &add.text_file {
         Some(path) => std::fs::read_to_string(path)?,
         None => String::new(),
@@ -311,12 +336,12 @@ async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<Stri
         })
         .await?
         .into_inner();
-    Ok(format!(
-        "created {} as event {}{}\n",
+    Ok(vec![format!(
+        "created {} as event {}{}",
         reply.task_id,
         reply.event_seq,
         duplicate_note(reply.duplicate)
-    ))
+    )])
 }
 
 /// Why something waits, or nothing when it does not.
@@ -328,7 +353,7 @@ fn held(wait: &str) -> String {
     }
 }
 
-fn status(reply: &pb::StatusReply) -> String {
+fn status(reply: &pb::StatusReply) -> Vec<String> {
     let mut lines = vec![format!("last event {}", reply.last_event_seq)];
     for t in &reply.tasks {
         let blocked = if t.blocked_reason.is_empty() {
@@ -349,8 +374,13 @@ fn status(reply: &pb::StatusReply) -> String {
             .prs
             .iter()
             .map(|pr| {
+                let review = if pr.review.is_empty() {
+                    String::new()
+                } else {
+                    format!(", review: {}", pr.review)
+                };
                 format!(
-                    " | {}#{} {} at {}",
+                    " | {}#{} {} at {}{review}",
                     pr.repo, pr.number, pr.landing_state, pr.head_sha
                 )
             })
@@ -364,24 +394,8 @@ fn status(reply: &pb::StatusReply) -> String {
             prs.concat()
         ));
     }
-    lines.extend(reply.jobs.iter().map(|j| {
-        let attempt = if j.attempt == 0 {
-            String::new()
-        } else {
-            format!(
-                " | {}/{} {} on {} ({} counted deaths)",
-                j.job_id, j.attempt, j.attempt_state, j.host_id, j.counted_deaths
-            )
-        };
-        format!(
-            "job {} [{}] {} {}{}{attempt}",
-            j.job_id,
-            j.priority,
-            j.kind,
-            j.subject,
-            held(&j.wait)
-        )
-    }));
+    lines.extend(reply.jobs.iter().map(|j| job(j, &held(&j.wait))));
+    lines.extend(reply.failed_jobs.iter().map(|j| job(j, " failed")));
     lines.extend(reply.hosts.iter().map(|h| {
         format!(
             "host {} {} ({} live attempts)",
@@ -400,15 +414,74 @@ fn status(reply: &pb::StatusReply) -> String {
             .iter()
             .map(|a| format!("alert {} {} {}", a.kind, a.subject, a.detail)),
     );
-    lines.iter().map(|line| one_line(line)).collect()
+    lines
 }
 
-/// A line of the status with its control characters escaped, and its end.
-/// Titles, tags and texts come from outside, and a newline in one would forge a line.
-fn one_line(line: &str) -> String {
+fn job(j: &pb::JobStatus, state: &str) -> String {
+    let rejects = if j.rejects == 0 {
+        String::new()
+    } else {
+        format!(", {} counted rejects", j.rejects)
+    };
+    let attempt = if j.attempt == 0 {
+        String::new()
+    } else {
+        format!(
+            " | {}/{} {} on {} ({} counted deaths{rejects})",
+            j.job_id, j.attempt, j.attempt_state, j.host_id, j.counted_deaths
+        )
+    };
+    format!(
+        "job {} [{}] {} {}{state}{attempt}",
+        j.job_id, j.priority, j.kind, j.subject
+    )
+}
+
+fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "{} {} {} {} from {}",
+            judgment.judgment_id,
+            judgment.kind,
+            judgment.verdict,
+            judgment.subject,
+            judgment.job_id
+        ),
+        format!("reason: {}", judgment.reason),
+    ];
+    for f in &judgment.findings {
+        let weight = if f.blocking { "blocking" } else { "note" };
+        let line = f.line.map_or_else(String::new, |line| format!(":{line}"));
+        lines.extend([
+            format!("{} {weight} {}{line}", f.id, f.file),
+            format!("  what: {}", f.what),
+            format!("  why: {}", f.why),
+            format!("  way out: {}", f.way_out),
+        ]);
+    }
+    lines
+}
+
+/// Whether a terminal obeys `c` and does not show it: a control character,
+/// a line or paragraph separator, or one that changes the direction of text
+/// (Unicode's `Bidi_Control`), which can show a line in another order than
+/// it has.
+fn is_obeyed(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// A line of output with what a terminal would obey escaped, and its end.
+/// Every line but clap's own goes through here: titles, findings and paths
+/// come from outside, and a newline in one would forge a line.
+#[must_use]
+pub fn one_line(line: &str) -> String {
     let mut out = String::new();
     for c in line.chars() {
-        if c.is_control() {
+        if is_obeyed(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);

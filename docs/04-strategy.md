@@ -159,9 +159,9 @@ server ([D-f1](decisions/D-f1-state-store.md#recommendation); confirmed, G16).
 **Core CLI** (**judgment**, J86; the CLI itself confirmed 2026-12-19,
 walking-skeleton design points). The `core` binary talks to the core's API
 over TLS with an **operator token** (the user's or the driver's; the token
-decides the event's `actor`). Every command carries an idempotency key and is
-recorded as an event before it takes effect; a retried command with the same
-key returns the first result. The skeleton needs:
+decides the event's `actor`). Every command that changes something
+carries an idempotency key and is recorded as an event before it takes effect; a
+retried command with the same key returns the first result. The skeleton needs:
 
 | command | records | notes |
 |---|---|---|
@@ -170,6 +170,12 @@ key returns the first result. The skeleton needs:
 | `core task add --repo <owner/repo> --title <text> --kind worker (--goal <id> \| --maintenance) --priority <P0–P3> --footprint-files <glob,…> --footprint-area <area> [--tags <t,…>] [--deps <id,…>] [--text-file <path>]` | `task.created {task_id, repo, title, text, kind, goal \| maintenance: true, priority, footprint {files[], area}, required_tags[], deps[], source: cli, actor}` | flow 1's creation checks and refusals apply; the skeleton has no goals, so its tasks are `--maintenance` |
 | `core task unstick <task> --reason <text>` | `task.unstuck {task_id, reason, actor: driver, class: unstick}`, then `job.created` and `attempt.created {reason: unstick}` | the skeleton's way to clear a red, conflicting or queue-failed PR, a `running` task whose PR cannot be opened, once the alert `effect-failing` stands for it (F6-J36), or a `blocked: relaunch-cap` row (the skeleton has no investigator: at the cap the task blocks and alerts). It creates a **new worker job** on the task's branch (its PR branch when it has one), placed outside the launch-queue check (the gates of [flow 4 §4](flows/flow-04-scheduling.md#4-the-gates) that hold it still apply, F4-J33), not counted toward any relaunch cap. In the MWE the fixer ladder and the investigator come first, and the command needs an open surgery ([flow 8 §7.2](flows/flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) (J80, J98; [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red), [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine)) |
 | `core effect retry --reason <text>` | `effect.retried {reason}` | the core tries again every effect on GitHub that it gave up, for example after the token got a missing permission. Refused when no effect is given up. A restart of the core does the same ([flow 6 §6.1](flows/flow-06-landing.md#61-effects-that-keep-failing-s), F6-J36) |
+| `core status` | nothing | a read, with no idempotency key: the tasks with their PRs and each PR's review, the jobs without a task, hosts, pools and alerts ([flow 5 §11](flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](flows/flow-06-landing.md#14-ui-view)) |
+| `core judgment show V-<n>` | nothing | a read, with no idempotency key: a verdict of the factory, its reason and each finding with its id ([flow 2 §1.4](flows/flow-02-decisions.md#14-judgment-record)) |
+
+The CLI escapes what a terminal would obey and not show: control characters, line and
+paragraph separators, and the characters that change the direction of text. A title or a
+finding comes from outside, so it can forge no line and move no cursor.
 
 **Tick** (**judgment**, J87). The core reconciles **on every recorded input
 event** (a daemon message, a CLI command, a GitHub observation) and on a
