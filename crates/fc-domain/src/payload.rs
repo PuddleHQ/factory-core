@@ -6,18 +6,19 @@
 
 use crate::binding::{Binding, Waiter};
 use crate::ids::{
-    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
-    Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
+    RuntimeName, Size, Tags, TaskId, Timestamp,
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion,
     CoreConfig, DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad,
     HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState,
     PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
-    Resources, ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
-    SpoolCursor, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals,
-    TransitionCause, UnlinkReason, UsageWindow, Work,
+    Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RunningAttempt,
+    RuntimeInfo, SampleSource, SpoolCursor, StopScope, TaskClass, TaskKind, TaskSource, TaskState,
+    Taskless, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow, Work,
 };
+use crate::result::Finding;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -519,6 +520,31 @@ pub struct ResultRefused {
     pub at: AttemptRef,
     pub refusal: ResultRefusal,
     pub reason: String,
+}
+
+/// A judgment of the factory (flow 2 §1.4), recorded in the transaction of
+/// the `result.applied` it comes from. Nothing changes or clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgmentRecorded {
+    pub judgment_id: JudgmentId,
+    pub job_id: JobId,
+    #[serde(flatten)]
+    pub judged: Judged,
+    pub reason: String,
+}
+
+/// What was judged and how, per kind of judgment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Judged {
+    Review {
+        /// The subject of the job, never a word of its result (F6-J24).
+        subject: ReviewSubject,
+        verdict: ReviewVerdict,
+        /// The findings in the order of the result. The id of one is its
+        /// place in this list (F2-J23), so the order never changes.
+        evidence: Vec<Finding>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

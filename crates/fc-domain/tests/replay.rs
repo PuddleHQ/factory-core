@@ -391,36 +391,56 @@ fn usage_limits() -> Sim {
     sim
 }
 
-/// A review job that dies once, waits for its backoff and gives a verdict.
+/// A review job that dies once, waits for its backoff, gives one finding too
+/// many and then a verdict. A review of the next head
+/// has a text that is too long, and then blocks it.
 fn review() -> Sim {
     let mut config = config(None);
     let choices = config.tiers.values().next().cloned().unwrap();
     config.tiers.insert(Tier::Complex, choices);
     let mut sim = Sim::ready_with(config);
-    sim.input(EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: HEAD.into(),
+    let request = |head_sha: &str| {
+        EventBody::JobRequested(JobRequested {
+            job: Taskless {
+                work: TasklessWork::Review {
+                    subject: ReviewSubject {
+                        repo: REPO.into(),
+                        pr: 7,
+                        head_sha: head_sha.into(),
+                    },
                 },
+                priority: None,
             },
-            priority: None,
-        },
-    }));
+        })
+    };
+    sim.input(request(HEAD));
     sim.start(at(13, 1));
     sim.input(death(at(13, 1), Cause::Unknown));
     up_to(&mut sim, Span::mins(6));
     sim.start(at(13, 2));
-    let verdict = json!({
-        "schema": "review/1",
-        "kind": "review",
-        "payload": {"verdict": "pass", "summary": "nothing to change"},
-        "brief_final": brief_final(),
-    });
-    sim.input(result(at(13, 2), verdict, None));
+    let verdict = |verdict: &str, findings: usize| {
+        let finding = json!({"file": "a", "what": "b", "why": "c", "way_out": "d",
+            "blocking": verdict == "block"});
+        json!({
+            "schema": "review/1",
+            "kind": "review",
+            "payload": {"verdict": verdict, "findings": vec![finding; findings], "summary": "s"},
+            "brief_final": brief_final(),
+        })
+    };
+    sim.input(result(at(13, 2), verdict("notes", 51), None));
+    sim.start(at(13, 3));
+    sim.input(result(at(13, 3), verdict("notes", 50), None));
     assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Succeeded);
+    sim.input(request(HEAD2));
+    let second = sim.state.jobs.keys().next_back().unwrap().0;
+    sim.start(at(second, 1));
+    let mut too_long = verdict("block", 1);
+    too_long["payload"]["summary"] = json!("s".repeat(2_001));
+    sim.input(result(at(second, 1), too_long, None));
+    sim.start(at(second, 2));
+    sim.input(result(at(second, 2), verdict("block", 1), None));
+    assert_eq!(sim.state.judgments.len(), 2);
     sim
 }
 

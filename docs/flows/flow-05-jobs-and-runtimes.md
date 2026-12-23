@@ -1314,6 +1314,11 @@ blocking, repeats?}], previous: [{finding, fixed, why}], summary}`
   list goes into the log and into the `Assign` of the next review. The schema that the run gets
   says `maxItems: 50`, so the runtime can hold the run to it. The core's refusal is the
   backstop.
+- **Every text has a limit** (**judgment**, F5-J50): REVIEW_NAME_MAX (500) characters for `file`
+  and for `finding` in `previous`, and REVIEW_TEXT_MAX (2,000) for `what`, `why`, `way_out` and
+  `summary`. The schema that the run gets says the same as `maxLength`. A character is a Unicode
+  code point in both, which is how JSON Schema counts. `brief_final` has no limit here: the
+  record of the review does not hold it.
 - **`previous`** answers the last verdict of the PR, which the run reads in
   `previous-verdict.txt` (§3.10). `finding` is the id of a finding of that verdict, such as
   `V-1.1` ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)). Each *blocking* finding of
@@ -1337,13 +1342,18 @@ stored, so they never change under one version of the rules (F5-J35, F5-J38):
 
 | the result | the text |
 |---|---|
-| has more than 50 findings | `51 findings, at most 50` |
+| has more than 50 findings (built) | `51 findings, at most 50` |
+| has a text over its limit (built) | `finding 3: why has 2001 characters, at most 2000` |
 | is a `block` without a blocking finding (built) | `verdict block requires a blocking finding` |
 | is a `pass` or `notes` with one (built) | `a blocking finding requires the verdict block` |
 | has no entry for a blocking finding of the last verdict | `previous names no answer to V-1.1` |
 | has a blocking old finding that is not fixed and not repeated | `V-1.1 is not fixed, and no blocking finding repeats it` |
 
-The third line and the last together give the rule that an open finding forces the verdict
+In the second line, the texts are read in the order of the payload above, with `summary` last. The
+first one over its limit is named: `finding 3: <field>` for the third finding, `previous 2: <field>`
+for the second answer, or `summary`. The text itself is not repeated.
+
+The fourth line and the last together give the rule that an open finding forces the verdict
 `block`. The ids in the last two lines are the core's own, so no line above quotes the result.
 
 **A quoted string** (**judgment**, F5-J46). Where the core puts a string of a `review` result into
@@ -1354,8 +1364,8 @@ backslashes as Rust's `{:?}` does, without the outer quotes. The built texts
 cut. Those two stay as they are.
 
 **The schema id stays `review/1`** (**judgment**, F5-J46). `repeats` is optional, so every result
-that was valid stays readable, and no log holds the result of a real review yet. `maxItems` only
-says to the run what the core refuses. A later change that makes an old result unreadable takes
+that was valid stays readable, and no log holds the result of a real review yet. `maxItems`
+and `maxLength` only say to the run what the core refuses. A later change that makes an old result unreadable takes
 `review/2`.
 
 A refused result is an `invalid-result` death (§7.1), and `last-failure.txt` gives the
@@ -1785,7 +1795,8 @@ verified or confirmed; one that only follows from a definition is judgment.
    re-registers (judgment, F5-J10).
 5. **A result or death for a non-current attempt** — recorded, never applied
    (judgment, F5-J3). An attempt of a job that `task.current_job` has left is
-   not current (judgment, J101).
+   not current (judgment, J101). A result that comes after the `Death` of its own
+   attempt is recorded and not applied either (judgment, F5-J49).
 6. **A `brief_update` from a non-current attempt, or for another task's
    brief** — refused (confirmed: the job writes only its own brief, §1.15).
 7. **A result that fails its schema** — refused; the run goes to §7.4
@@ -1829,7 +1840,7 @@ verified or confirmed; one that only follows from a definition is judgment.
 23. **A sixth attempt after five counted rejects in a row, for a job without a task**: no code
     path (judgment, F5-J42).
 24. **A `review` result that §5.6 lists**: refused with the text of its row (judgment, F5-J43,
-    F5-J46). An entry or an id that §5.6 ignores is no refusal.
+    F5-J46, F5-J50). An entry or an id that §5.6 ignores is no refusal.
 25. **A `review` placed on a daemon that reads the mirror, or that would not write its files**:
     refused as `runtime` (judgment, F5-J44).
 
@@ -2090,6 +2101,15 @@ The next eight are of 2026-12-23, for the `review` job.
 - **F5-J43** (the refusal text is hard to reverse once a log holds it): at most 50 findings.
   Rejected: no limit, because the list goes into every later `Assign`. Rejected: the refusal
   alone, without `maxItems` in the schema, because the run would learn the limit by a death.
+- **F5-J50** (2026-12-23; the refusal text is hard to reverse once a log holds it): each text of a
+  review payload has a limit, 500 characters for a path or an id and 2,000 for the rest. The last
+  verdict goes into the `Assign` of the next review, and a gRPC message may have 4 MiB. 50
+  findings at the limit are 325,000 characters. That is 1.3 MB if each takes 4 bytes, 2 MB if each
+  is a control character that JSON escapes, and 3.3 MB in the worst escaping of a quoted string
+  (§5.6). The limit is set while no log holds the result of a review, because a lower one later
+  would make an old result unreadable. Rejected: to cut a long text, because the record would then
+  hold something that the reviewer did not write. Rejected: a limit on the whole result, because
+  the run could not learn it from the schema.
 - **F5-J44** (corrects §5.6 and flow 6 §3.1, which put the verdict in the prompt): the last
   verdict reaches the reviewer as a file. Only a daemon whose `protocol_minor` says that it
   fetches from GitHub and writes the files gets the job.
@@ -2125,6 +2145,14 @@ The next eight are of 2026-12-23, for the `review` job.
   ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7), so the alert comes
   again about every 9 h. A new head ends that. Until F5-J42 is built nothing counts these
   rejects, and nothing creates `review` jobs either.
+- **F5-J49** (2026-12-23): the first end that a daemon reports for an attempt counts. A `Death`
+  can wait up to 20 min for the usage feed (§7.2), and the attempt is live until then. A
+  `Result` in that time is recorded and changes nothing. It does not end the job, and a
+  `review` leaves no verdict. A `Result` that comes before the `Death` is applied, also when
+  the core has ordered the kill ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)). This
+  holds for every kind of job: a `finish` that comes too late opens no PR, and the task relaunches.
+  Rejected: to apply the later result, because a run that was reported dead would then give a
+  verdict.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

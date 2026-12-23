@@ -438,6 +438,9 @@ impl State {
                 }
             }
             EventBody::ResultApplied(e) => self.result_applied(e),
+            EventBody::JudgmentRecorded(e) => {
+                self.judgments.insert(e.judgment_id, e.clone());
+            }
             EventBody::ResultRefused(e) => {
                 let failure = crate::brief::LastFailure {
                     kind: "invalid-result".into(),
@@ -964,6 +967,8 @@ impl State {
             // A review ends its job and leaves no brief behind.
             Applied::Review { .. } => {
                 attempt.state = AttemptState::Ended;
+                // The judgment holds what the core keeps of it.
+                attempt.result = None;
                 return;
             }
         };
@@ -1005,6 +1010,10 @@ impl State {
             cause: e.cause,
             counted: e.counted,
         };
+        // Nothing applies it now. It is not dropped when it comes after a
+        // reported death: version 1 of the rules applied such a result, and
+        // the fold of `result.applied` reads it.
+        attempt.result = None;
         let schema_errors = attempt
             .death_report
             .as_ref()

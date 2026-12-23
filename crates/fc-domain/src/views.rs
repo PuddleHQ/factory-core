@@ -320,6 +320,7 @@ impl State {
             | EventBody::ResultReceived(_)
             | EventBody::ResultApplied(_)
             | EventBody::ResultRefused(_)
+            | EventBody::JudgmentRecorded(_)
             | EventBody::DeathReported(_)
             | EventBody::AttemptKillOrdered(_)
             | EventBody::DeathClassified(_)
