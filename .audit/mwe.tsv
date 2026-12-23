@@ -31,5 +31,5 @@ time	decision	why	evidence	result
 2026-12-23T11:05:00Z	two pull requests that land together are built and tested as one first	git saw no conflict, but a test of #68 called a helper that #67 had changed	queue run on ff4a641	#67 merged master and went back to CI
 2026-12-23T11:05:00Z	a relink replaces the old landing record (F6-J53)	the rules read the closed record and launched a second worker	probe of the reviewer on 604735c	on mwe/review-rejects
 2026-12-23T11:05:00Z	row 10 of unit 8 was started late and still lands before row 9	row 9 was started first against the order in STATUS.md	this file and STATUS.md, "Unit 8, in order"	row 9 waits for row 10
-2026-12-23T11:05:00Z	the nightly jobs get the job's token	7 of 80 mutants shards got a 403 from GitHub's API while building the test Postgres	nightly run 51303630590	PR 72 open
+2026-12-23T11:05:00Z	the nightly jobs get the job's token	8 of 80 mutants shards got a 403 from GitHub's API while building the test Postgres	nightly run 51303630590	PR 72 open
 2026-12-23T11:05:00Z	issues 47, 49, 51, 55 to 59, 62, 64, 66 and 69 filed	found by reviews and builders, none blocks its pull request	the issues	56 closed by #68; the rest open
