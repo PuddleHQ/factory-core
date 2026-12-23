@@ -719,17 +719,19 @@ async fn a_start_waits_for_the_last_pass_of_a_killed_core_and_then_records_its_b
     let tx = killed.transaction().await.unwrap();
     append(&tx, T0, &input, &decisions, &next).await.unwrap();
 
+    let (waits, mut waited) = tokio::sync::mpsc::unbounded_channel();
     let mut store = db.store().await;
+    store.on_wait(Box::new(move || waits.send(()).unwrap()));
     let start = tokio::spawn(async move {
         let state = store.load_state().await;
         (store, state)
     });
     let watcher = raw(&db).await;
-    let waits = "select count(*) from pg_locks where not granted
+    let blocked = "select count(*) from pg_locks where not granted
                  and database = (select oid from pg_database where datname = current_database())";
     while !start.is_finished()
         && watcher
-            .query_one(waits, &[])
+            .query_one(blocked, &[])
             .await
             .unwrap()
             .get::<_, i64>(0)
@@ -742,6 +744,26 @@ async fn a_start_waits_for_the_last_pass_of_a_killed_core_and_then_records_its_b
     let mut state = state.unwrap();
 
     assert_eq!(state, next);
+    assert_eq!(waited.try_recv(), Ok(()));
     store.submit(&mut state, T0, boot()).await.unwrap();
     assert_eq!(state.last_seq, 5);
+    assert_eq!(store.load_state().await.unwrap(), state);
+    drop(store);
+    assert_eq!(waited.recv().await, None, "it says so once per wait");
+}
+
+#[tokio::test]
+async fn a_start_on_a_store_without_the_log_fails_and_waits_for_nothing() {
+    let db = test_db().await;
+    let mut store = db.store().await;
+    store.on_wait(Box::new(|| panic!("nothing to wait for")));
+    raw(&db)
+        .await
+        .batch_execute("drop table events")
+        .await
+        .unwrap();
+
+    let error = store.load_state().await.unwrap_err();
+
+    assert!(matches!(error, StoreError::Postgres(_)), "{error:?}");
 }

@@ -129,7 +129,8 @@ impl fmt::Display for Unchecked {
             } => write!(
                 f,
                 "input {input_seq} lacks decisions, and either the cut or the log lost them. \
-                 A cut at {}, before the input, or at {pass_end}, the end of its pass, decides it",
+                 A cut at {}, before the input, or at {pass_end}, the end of its pass, decides it, \
+                 or the check without --to",
                 input_seq - 1
             ),
         }
@@ -622,6 +623,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_cut_at_any_event_of_a_log_with_several_versions_follows_the_part_it_falls_in() {
+        let log = four_parts();
+        // Version, input and last decision of every pass that decides.
+        let passes = [
+            (1, 5, 6),
+            (1, 7, 13),
+            (2, 15, 16),
+            (2, 17, 23),
+            (1, 25, 26),
+            (1, 27, 33),
+            (2, 35, 36),
+            (2, 37, 43),
+        ];
+        for rules_version in [1, 2] {
+            for end in 1..=43 {
+                let cut_pass = passes.iter().find(|(version, input_seq, pass_end)| {
+                    *version == rules_version && (*input_seq..*pass_end).contains(&end)
+                });
+                let expected = match cut_pass {
+                    Some((_, input_seq, pass_end)) => lacks_decisions(*input_seq, *pass_end),
+                    None if rules_version == 2 && end < 14 => {
+                        Outcome::NotChecked(Unchecked::NoInput)
+                    }
+                    None => Outcome::Passed,
+                };
+                assert_eq!(
+                    replay_until(rules_version, &log, usize::try_from(end).unwrap()),
+                    expected,
+                    "version {rules_version}, cut at {end}"
+                );
+            }
+        }
+    }
+
     /// The decision that the log lost, and not the cut, shows once the cut
     /// leaves the next input in.
     #[test]
@@ -677,7 +713,8 @@ mod tests {
             }
             .to_string(),
             "input 7 lacks decisions, and either the cut or the log lost them. \
-             A cut at 6, before the input, or at 13, the end of its pass, decides it"
+             A cut at 6, before the input, or at 13, the end of its pass, decides it, \
+             or the check without --to"
         );
     }
 

@@ -13,6 +13,7 @@ use fc_domain::state::STATE_VERSION;
 use fc_domain::{
     Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, Unsettled,
 };
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, NoTls, Row, Transaction};
 
 #[derive(Debug, thiserror::Error)]
@@ -250,6 +251,9 @@ pub async fn append(
 /// Called with a pass's events inside its transaction, before the commit.
 pub type BeforeCommit = Box<dyn Fn(&[Event]) + Send + Sync>;
 
+/// Called when [`Store::load_state`] has to wait for a pass, before it waits.
+pub type OnWait = Box<dyn Fn() + Send + Sync>;
+
 /// One pass of the rules: `fc_domain::step`.
 pub type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
 
@@ -277,6 +281,7 @@ impl Snapshot<'_> {
 pub struct Store {
     client: Client,
     before_commit: Option<BeforeCommit>,
+    on_wait: Option<OnWait>,
     step: Step,
 }
 
@@ -287,6 +292,7 @@ impl Store {
         Self {
             client,
             before_commit: None,
+            on_wait: None,
             step: fc_domain::step,
         }
     }
@@ -304,6 +310,12 @@ impl Store {
     /// there to prove that a pass commits whole or not at all.
     pub fn on_before_commit(&mut self, hook: BeforeCommit) {
         self.before_commit = Some(hook);
+    }
+
+    /// Runs `hook` when [`Store::load_state`] has to wait. The wait has no
+    /// limit, so the core says that it waits.
+    pub fn on_wait(&mut self, hook: OnWait) {
+        self.on_wait = Some(hook);
     }
 
     /// The input recorded under `key` with the decisions that followed it,
@@ -372,9 +384,24 @@ impl Store {
     ///
     /// Postgres can still be committing the last pass of a core that was
     /// killed. That pass holds the table lock, so the reads wait for its end.
+    /// `row share` conflicts with that lock and not with a vacuum.
     pub async fn load_state(&mut self) -> Result<State, StoreError> {
-        let tx = self.client.transaction().await?;
-        tx.batch_execute("lock table events in share mode").await?;
+        let mut tx = self.client.transaction().await?;
+        let free = tx
+            .batch_execute("lock table events in row share mode nowait")
+            .await;
+        if let Err(error) = free {
+            if error.code() != Some(&SqlState::LOCK_NOT_AVAILABLE) {
+                return Err(error.into());
+            }
+            tx.rollback().await?;
+            if let Some(on_wait) = &self.on_wait {
+                on_wait();
+            }
+            tx = self.client.transaction().await?;
+            tx.batch_execute("lock table events in row share mode")
+                .await?;
+        }
         let log_seq = tx
             .query_one("select coalesce(max(seq), 0) from events", &[])
             .await?;

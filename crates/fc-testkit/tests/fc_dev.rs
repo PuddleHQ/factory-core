@@ -297,7 +297,7 @@ async fn a_cut_between_an_input_and_its_decision_is_not_checked_and_exits_2() {
                  replay: the stored projection is not compared, because of --to\n\
                  replay: NOT CHECKED: input 1 lacks decisions, and either the cut or the log \
                  lost them. A cut at 0, before the input, or at 2, the end of its pass, \
-                 decides it\n"
+                 decides it, or the check without --to\n"
             ),
             String::new()
         )
@@ -328,7 +328,8 @@ async fn no_cut_passes_an_input_whose_decision_the_log_lost() {
     assert_eq!(
         stdout.lines().last().unwrap(),
         "replay: NOT CHECKED: input 2 lacks decisions, and either the cut or the log lost them. \
-         A cut at 1, before the input, or at 3, the end of its pass, decides it"
+         A cut at 1, before the input, or at 3, the end of its pass, decides it, \
+         or the check without --to"
     );
     assert_eq!(log.check(&["--to", "1"]).0, Some(0));
     for flags in [&["--to", "3"][..], &[]] {
