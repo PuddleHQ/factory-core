@@ -338,19 +338,14 @@ impl Store {
         Ok(fc_domain::replay::fold(&self.load_events().await?))
     }
 
-    /// The sequence number of the last event, 0 for an empty log.
-    pub async fn log_seq(&self) -> Result<u64, StoreError> {
-        let row = self
-            .client
-            .query_one("select coalesce(max(seq), 0) from events", &[])
-            .await?;
-        Ok(u64::try_from(row.get::<_, i64>(0))?)
-    }
-
     /// The state to start from: the projection when it stands at the end of
     /// the log, else a rebuild from the events (J88 step 1).
     pub async fn load_state(&self) -> Result<State, StoreError> {
-        let log_seq = self.log_seq().await?;
+        let log_seq = self
+            .client
+            .query_one("select coalesce(max(seq), 0) from events", &[])
+            .await?;
+        let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
         match self.load_projection().await? {
             Some((seq, state)) if seq == log_seq => Ok(state),
             _ => self.rebuild().await,

@@ -34,9 +34,9 @@ pub(crate) type Rule = fn(&State) -> Batch;
 ///
 /// No test proves that a raise is not needed. There is a tripwire:
 /// `tests/replay.rs` replays a log that this version recorded, and fails on
-/// a change that decides otherwise somewhere in that log. On 2026-12-23 it
-/// caught 39 of 49 mutants, a sample of one in five over the rules and the
-/// placement. A change of the second backoff is one that it misses.
+/// a change that decides otherwise somewhere in that log. It does not cover
+/// every knob or the whole order of `RULES`: the second backoff is one that
+/// it misses.
 ///
 /// After a raise the same test asks for a new recording. While the version
 /// is 1, the logs of `tests/stored_v1.rs` replay in full too.

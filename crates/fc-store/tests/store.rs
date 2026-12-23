@@ -633,7 +633,6 @@ async fn a_refusal_whose_own_pass_does_not_settle_fails_the_submit_and_records_n
 #[tokio::test]
 async fn a_log_loads_up_to_an_event_whatever_follows_it() {
     let db = test_db().await;
-    assert_eq!(db.store().await.log_seq().await.unwrap(), 0);
     let (store, _) = started(&db).await;
     let events = store.load_events().await.unwrap();
     raw(&db)
@@ -651,5 +650,4 @@ async fn a_log_loads_up_to_an_event_whatever_follows_it() {
     );
     assert_eq!(store.load_events_to(3).await.unwrap(), events);
     assert_eq!(store.load_events_to(2).await.unwrap(), events[..2]);
-    assert_eq!(store.log_seq().await.unwrap(), 4);
 }

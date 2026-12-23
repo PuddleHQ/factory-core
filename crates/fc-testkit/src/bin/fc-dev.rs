@@ -13,13 +13,15 @@
 //!
 //! `--to <seq>` leaves out the events after `seq`. An old release needs it
 //! when a newer one recorded an event type it does not know. The projection
-//! stands at the end of the log, so it is then not compared.
+//! stands at the end of the log, so it is then not compared. When the last
+//! input that is left lacks decisions, the check has no verdict: either the
+//! cut or the log lost them.
 //!
 //! `--diff` recomputes the whole log with the current rules instead,
 //! whatever version decided it, and reports the first difference.
 //!
 //! The exit status is 0 for a pass and for every result of `--diff`, 1 for a
-//! failed check or an error, and 2 when nothing was checked.
+//! failed check or an error, and 2 when the check has no verdict.
 
 use fc_domain::replay::{Diff, Outcome, Part, ReplayError, Replayed, diff, replay, replay_cut};
 use fc_domain::{Event, RULES_VERSION};
@@ -33,7 +35,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// The exit status when nothing was checked.
+/// The exit status when a check has no verdict.
 const NOT_CHECKED: u8 = 2;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -187,20 +189,13 @@ fn print_walk(replayed: &Replayed) {
             part.first_seq, part.last_seq, part.rules_version
         );
     }
-    if let Some(seq) = replayed.cut_input {
-        println!("replay: input {seq} lost decisions to the cut and is not checked");
-    }
 }
 
 #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
 async fn replay_check(store: &Store, to: Option<u64>) -> Result<ExitCode, Error> {
     let events = load(store, to.unwrap_or(u64::MAX)).await?;
     print_counts(&events);
-    let is_cut = match to {
-        Some(to) => to < store.log_seq().await?,
-        None => false,
-    };
-    let replayed = if is_cut {
+    let replayed = if to.is_some() {
         replay_cut(&events)
     } else {
         replay(&events)
@@ -219,10 +214,8 @@ async fn replay_check(store: &Store, to: Option<u64>) -> Result<ExitCode, Error>
             println!("replay: the stored projection is reproduced");
         }
     }
-    if replayed.outcome == Outcome::NotChecked {
-        println!(
-            "replay: NOT CHECKED: version {RULES_VERSION} of the rules decided none of these events"
-        );
+    if let Outcome::NotChecked(reason) = replayed.outcome {
+        println!("replay: NOT CHECKED: {reason}");
         return Ok(ExitCode::from(NOT_CHECKED));
     }
     println!("replay: PASSED");

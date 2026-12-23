@@ -24,7 +24,8 @@ other part, older or newer, as recorded
 `fc-dev replay-check` prints how many inputs it recomputed and which parts it
 folded. It exits 0 for a pass, 1 for a failure, and 2 with `NOT CHECKED` when it
 recomputed nothing. `--to <seq>` leaves out later events and the comparison with
-the projection. `--diff` recomputes the whole log with the current rules, reports
+the projection. It also exits 2 when the last input that is left lacks decisions.
+`--diff` recomputes the whole log with the current rules, reports
 the first difference and exits 0.
 
 ```

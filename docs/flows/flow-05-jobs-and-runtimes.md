@@ -1547,14 +1547,19 @@ after which a recorded input gives other decisions raises the version.
   So a release can check what it decided for as long as it can read the log, also after a boot
   with newer rules, and one start of a stale binary takes no other part out of the check.
 - The check has one of three outcomes: `passed`, `failed`, or `not checked` when it recomputed
-  no input. The exit status of `not checked` is not that of a pass. With each outcome it
+  no input, or when a cut leaves its last input without a verdict (below). The exit status of `not checked` is not that of a pass. With each outcome it
   reports how many inputs it recomputed and how many events it folded, and it names the folded
   parts. To check a folded part, run a release that has its version.
 - **An older release cannot read an event type that came later.** The error names the
   sequence number of the first such event. `--to <seq>` checks the log up to an event and
   leaves out what follows. The stored projection stands at the end of the log, so the check
-  does not compare it then, and says so. When the cut falls between an input and its
-  decisions, the check names that input and does not count it as recomputed.
+  does not compare it then, and says so. A part that an older core wrote after events that it
+  cannot decode may be checked by no release.
+- **A cut excuses nothing.** When the last input before the cut has only the first of its
+  decisions, or none, either the cut or the log lost the others. The outcome is then
+  `not checked`, never `passed`. The check names the input. It also names the two cuts that
+  decide it: before the input, and at the end of its pass. When the log ends before that, the
+  check without `--to` decides it. Any other difference is a failure.
 - **The diff** is a separate mode. It recomputes the whole log with the current rules and
   reports the first decision that differs. A difference is its result and not a failure. It
   stops there, because the later ids no longer match. So the replay of a new version over a
@@ -1666,8 +1671,9 @@ verified or confirmed; one that only follows from a definition is judgment.
     (judgment, F5-J11).
 19. **Kill on STOP** — no code path: a STOP blocks launches only (confirmed,
     2026-12-13).
-20. **A pass from a replay check that recomputed nothing**: the outcome is `not checked`, with
-    an exit status of its own (judgment, F5-J38).
+20. **A pass from a replay check that recomputed nothing, or whose last input lacks decisions**:
+    the outcome is `not checked`, with an exit status of its own, or a failure (judgment,
+    F5-J38).
 
 ## 11. UI view
 
@@ -1884,7 +1890,7 @@ Reversible defaults, for the register in
 - **F5-J38** (2026-12-22, revised 2026-12-23): `core.booted` records the version of the rules.
   The replay check recomputes every part of the log that its own version decided, and folds
   every other part, older or newer (§9). A check that recomputed nothing is `not checked` and
-  no pass. A separate diff recomputes the log up to the first difference. The other choices
+  no pass. So is a check with `--to` whose last input lacks decisions. A separate diff recomputes the log up to the first difference. The other choices
   were to keep every old rule in the code for ever, or to drop the old logs. The first form of
   this judgment recomputed only what followed the last older boot, and refused a log with a
   newer one. Then one start of a stale binary took everything before it out of the check for

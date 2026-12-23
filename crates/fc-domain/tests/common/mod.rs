@@ -708,7 +708,6 @@ pub fn in_full(log: &[Event], state: &State) -> Replayed {
         state: state.clone(),
         recomputed: inputs as u64,
         folded: vec![],
-        cut_input: None,
     }
 }
 

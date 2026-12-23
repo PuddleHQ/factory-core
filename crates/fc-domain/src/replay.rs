@@ -86,15 +86,13 @@ const FIRST_RULES: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replayed {
     pub outcome: Outcome,
-    /// The state after the last event that was walked.
+    /// The state after the last event that was walked. After an input whose
+    /// decisions differ, it holds the recomputed ones.
     pub state: State,
     /// The inputs whose recomputed decisions are the recorded ones.
     pub recomputed: u64,
     /// The parts that were folded as recorded and not checked, in log order.
     pub folded: Vec<Part>,
-    /// The input whose decisions a cut log holds only in part. They were
-    /// folded and not checked.
-    pub cut_input: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,8 +101,39 @@ pub enum Outcome {
     /// version, for at least one input.
     Passed,
     Failed(ReplayError),
-    /// No input was recomputed. This is no pass.
-    NotChecked,
+    /// This is no pass, and no failure either.
+    NotChecked(Unchecked),
+}
+
+/// Why a replay has no verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unchecked {
+    /// No input was recomputed.
+    NoInput,
+    /// The last input of a cut log has only the first of its decisions, or
+    /// none. The events up to the cut do not tell whether the cut or the log
+    /// lost the others. With all of them its pass ends at `pass_end`.
+    LacksDecisions { input_seq: u64, pass_end: u64 },
+}
+
+impl fmt::Display for Unchecked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoInput => write!(
+                f,
+                "version {RULES_VERSION} of the rules decided none of these events"
+            ),
+            Self::LacksDecisions {
+                input_seq,
+                pass_end,
+            } => write!(
+                f,
+                "input {input_seq} lacks decisions, and either the cut or the log lost them. \
+                 A cut at {}, before the input, or at {pass_end}, the end of its pass, decides it",
+                input_seq - 1
+            ),
+        }
+    }
 }
 
 /// A part of the log: a boot up to the next boot, or what precedes the
@@ -139,21 +168,14 @@ pub struct Diff {
 /// recorded by the current version of the rules is the one they make. To
 /// check the parts of another version, run a release that has it.
 pub fn replay(events: &[Event]) -> Replayed {
-    replay_at(RULES_VERSION, events, End::Log)
+    replay_at(RULES_VERSION, events)
 }
 
 /// As [`replay`], for a log whose later events were left out. The cut can
-/// fall between an input and its decisions, so the last input may lack some
-/// of them ([`Replayed::cut_input`]).
+/// fall between an input and its decisions. So a last input that lacks some
+/// is no failure, and no pass either ([`Unchecked::LacksDecisions`]).
 pub fn replay_cut(events: &[Event]) -> Replayed {
-    replay_at(RULES_VERSION, events, End::Cut)
-}
-
-/// Whether the last event is the last of its log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    Log,
-    Cut,
+    judge_cut(replay(events), events)
 }
 
 /// Recomputes the whole log with the current rules, up to the first input
@@ -161,7 +183,7 @@ enum End {
 /// error: this is how a new version is tried on the events of a factory.
 pub fn diff(events: &[Event]) -> Result<Diff, ReplayError> {
     let mut walk = Walk::default();
-    let first = match walk.recompute(step, events, End::Log) {
+    let first = match walk.recompute(step, events) {
         Ok(()) => None,
         Err(difference @ (ReplayError::Diverged { .. } | ReplayError::Unsettled { .. })) => {
             Some(difference)
@@ -174,11 +196,11 @@ pub fn diff(events: &[Event]) -> Result<Diff, ReplayError> {
     })
 }
 
-fn replay_at(rules_version: u32, events: &[Event], end: End) -> Replayed {
+fn replay_at(rules_version: u32, events: &[Event]) -> Replayed {
     let mut walk = Walk::default();
-    let outcome = match walk.parts(rules_version, events, end) {
+    let outcome = match walk.parts(rules_version, events) {
         Err(error) => Outcome::Failed(error),
-        Ok(()) if walk.recomputed == 0 => Outcome::NotChecked,
+        Ok(()) if walk.recomputed == 0 => Outcome::NotChecked(Unchecked::NoInput),
         Ok(()) => Outcome::Passed,
     };
     Replayed {
@@ -186,8 +208,25 @@ fn replay_at(rules_version: u32, events: &[Event], end: End) -> Replayed {
         state: walk.state,
         recomputed: walk.recomputed,
         folded: walk.folded,
-        cut_input: walk.cut_input,
     }
+}
+
+fn judge_cut(mut replayed: Replayed, events: &[Event]) -> Replayed {
+    if let Outcome::Failed(ReplayError::Diverged {
+        input_seq,
+        recorded,
+        recomputed,
+    }) = &replayed.outcome
+        && let Some(last) = events.last()
+        && last.seq == input_seq + recorded.len() as u64
+        && recomputed.starts_with(recorded)
+    {
+        replayed.outcome = Outcome::NotChecked(Unchecked::LacksDecisions {
+            input_seq: *input_seq,
+            pass_end: input_seq + recomputed.len() as u64,
+        });
+    }
+    replayed
 }
 
 /// The version of the rules that decided a part.
@@ -207,24 +246,14 @@ struct Walk {
     state: State,
     recomputed: u64,
     folded: Vec<Part>,
-    cut_input: Option<u64>,
 }
 
 impl Walk {
-    fn parts(&mut self, rules_version: u32, events: &[Event], end: End) -> Result<(), ReplayError> {
-        let mut parts = events
-            .chunk_by(|_, next| !matches!(next.body, EventBody::CoreBooted(_)))
-            .peekable();
-        while let Some(part) = parts.next() {
+    fn parts(&mut self, rules_version: u32, events: &[Event]) -> Result<(), ReplayError> {
+        for part in events.chunk_by(|_, next| !matches!(next.body, EventBody::CoreBooted(_))) {
             let decided_by = decided_by(part);
             if decided_by == rules_version {
-                // Only the last part can be cut: a boot follows any other.
-                let end = if parts.peek().is_some() {
-                    End::Log
-                } else {
-                    end
-                };
-                self.recompute(step, part, end)?;
+                self.recompute(step, part)?;
             } else {
                 self.fold(part, decided_by)?;
             }
@@ -257,7 +286,7 @@ impl Walk {
         Ok(())
     }
 
-    fn recompute(&mut self, step: Step, events: &[Event], end: End) -> Result<(), ReplayError> {
+    fn recompute(&mut self, step: Step, events: &[Event]) -> Result<(), ReplayError> {
         let mut rest = events;
         while let Some((input, after)) = rest.split_first() {
             self.expect_next(input)?;
@@ -270,23 +299,11 @@ impl Walk {
                 .count();
             let (recorded, next) = after.split_at(decided);
             let recorded: Vec<EventBody> = recorded.iter().map(|e| e.body.clone()).collect();
-            let before = (end == End::Cut && next.is_empty()).then(|| self.state.clone());
             let recomputed =
                 step(&mut self.state, &input.body).map_err(|unsettled| ReplayError::Unsettled {
                     input_seq: input.seq,
                     unsettled,
                 })?;
-            if let Some(before) = before
-                && recorded.len() < recomputed.len()
-                && recomputed.starts_with(&recorded)
-            {
-                self.state = before;
-                for event in rest {
-                    self.state.apply(event);
-                }
-                self.cut_input = Some(input.seq);
-                return Ok(());
-            }
             if recomputed != recorded {
                 return Err(ReplayError::Diverged {
                     input_seq: input.seq,
@@ -409,7 +426,18 @@ mod tests {
     }
 
     fn replay_whole(rules_version: u32, log: &[Event]) -> Replayed {
-        replay_at(rules_version, log, End::Log)
+        replay_at(rules_version, log)
+    }
+
+    fn replay_until(rules_version: u32, log: &[Event], end: usize) -> Outcome {
+        judge_cut(replay_at(rules_version, &log[..end]), &log[..end]).outcome
+    }
+
+    fn lacks_decisions(input_seq: u64, pass_end: u64) -> Outcome {
+        Outcome::NotChecked(Unchecked::LacksDecisions {
+            input_seq,
+            pass_end,
+        })
     }
 
     /// The input at which the replay diverged, if it did.
@@ -432,7 +460,6 @@ mod tests {
                 state: fold(&log),
                 recomputed: 6,
                 folded: vec![],
-                cut_input: None,
             }
         );
     }
@@ -453,11 +480,10 @@ mod tests {
         assert_eq!(
             replay_whole(2, &log),
             Replayed {
-                outcome: Outcome::NotChecked,
+                outcome: Outcome::NotChecked(Unchecked::NoInput),
                 state: fold(&log),
                 recomputed: 0,
                 folded: vec![part(1, 12, 1)],
-                cut_input: None,
             }
         );
     }
@@ -504,7 +530,6 @@ mod tests {
                 state: fold(&log),
                 recomputed: 9,
                 folded: vec![part(14, 23, 2), part(34, 43, 2)],
-                cut_input: None,
             }
         );
         assert_eq!(
@@ -514,7 +539,6 @@ mod tests {
                 state: fold(&log),
                 recomputed: 6,
                 folded: vec![part(1, 13, 1), part(24, 33, 1)],
-                cut_input: None,
             }
         );
         assert_eq!(part(14, 23, 2).events(), 10);
@@ -561,68 +585,68 @@ mod tests {
     }
 
     #[test]
-    fn a_log_cut_at_any_event_passes_and_names_an_input_that_lost_decisions() {
+    fn a_cut_inside_a_pass_is_not_checked_and_any_other_cut_passes() {
         let log = one_boot();
-        let cuts: Vec<(u64, Option<u64>)> = (1..=log.len())
-            .map(|end| {
-                let replayed = replay_at(1, &log[..end], End::Cut);
-                assert_eq!(replayed.outcome, Outcome::Passed);
-                assert_eq!(replayed.state, fold(&log[..end]));
-                (replayed.recomputed, replayed.cut_input)
-            })
-            .collect();
+
+        let cuts: Vec<Outcome> = (1..=13).map(|end| replay_until(1, &log, end)).collect();
 
         assert_eq!(
             cuts,
             [
-                (1, None),
-                (2, None),
-                (3, None),
-                (4, None),
-                (4, Some(5)),
-                (5, None),
-                (5, Some(7)),
-                (5, Some(7)),
-                (5, Some(7)),
-                (5, Some(7)),
-                (5, Some(7)),
-                (5, Some(7)),
-                (6, None),
+                Outcome::Passed,
+                Outcome::Passed,
+                Outcome::Passed,
+                Outcome::Passed,
+                lacks_decisions(5, 6),
+                Outcome::Passed,
+                lacks_decisions(7, 13),
+                lacks_decisions(7, 13),
+                lacks_decisions(7, 13),
+                lacks_decisions(7, 13),
+                lacks_decisions(7, 13),
+                lacks_decisions(7, 13),
+                Outcome::Passed,
             ]
         );
     }
 
     #[test]
-    fn a_cut_at_any_event_of_a_log_with_several_versions_fails_neither_check() {
+    fn a_cut_inside_a_part_of_another_version_leaves_the_parts_before_it_checked() {
         let log = four_parts();
-        for rules_version in [1, 2] {
-            for end in 1..=log.len() {
-                let replayed = replay_at(rules_version, &log[..end], End::Cut);
 
-                let expected = if rules_version == 2 && end < 14 {
-                    Outcome::NotChecked
-                } else {
-                    Outcome::Passed
-                };
-                assert_eq!(replayed.outcome, expected, "version {rules_version}, {end}");
-                assert_eq!(replayed.state, fold(&log[..end]));
-            }
-        }
+        assert_eq!(replay_until(1, &log, 20), Outcome::Passed);
+        assert_eq!(replay_until(2, &log, 20), lacks_decisions(17, 23));
+        assert_eq!(
+            replay_until(2, &log, 12),
+            Outcome::NotChecked(Unchecked::NoInput)
+        );
+    }
+
+    /// The decision that the log lost, and not the cut, shows once the cut
+    /// leaves the next input in.
+    #[test]
+    fn a_decision_that_the_log_lost_never_passes_with_a_cut() {
+        let mut log = older_decisions();
+        boot(&mut log, 2);
+
+        assert_eq!(replay_until(1, &log, 6), Outcome::Passed);
+        assert_eq!(replay_until(1, &log, 12), lacks_decisions(7, 13));
+        assert_eq!(
+            replay_until(1, &log, 13),
+            replay_whole(1, &log).outcome,
+            "a cut changes no other outcome"
+        );
+        assert_eq!(diverged_at(&replay_whole(1, &log)), Some(7));
     }
 
     #[test]
-    fn a_cut_excuses_missing_decisions_at_the_end_only() {
-        let whole_log = older_decisions();
-        let mut boot_follows = older_decisions();
-        boot(&mut boot_follows, 1);
-        let mut wrong = older_decisions();
-        wrong.truncate(8);
-        wrong[7].body = wrong[5].body.clone();
+    fn a_cut_at_a_wrong_decision_fails() {
+        let mut log = one_boot();
+        log[7].body = log[5].body.clone();
 
-        assert_eq!(diverged_at(&replay_whole(1, &whole_log)), Some(7));
-        for log in [boot_follows, wrong] {
-            assert_eq!(diverged_at(&replay_at(1, &log, End::Cut)), Some(7));
-        }
+        let cut = judge_cut(replay_whole(1, &log[..8]), &log[..8]);
+
+        assert_eq!(diverged_at(&cut), Some(7));
     }
 
     #[test]
@@ -637,9 +661,23 @@ mod tests {
 
         assert_eq!(diverged_at(&replay(&log)), Some(5));
         let cut = replay_cut(&log);
+        assert_eq!((cut.outcome, cut.recomputed), (lacks_decisions(5, 6), 4));
+    }
+
+    #[test]
+    fn a_replay_without_a_verdict_says_why() {
         assert_eq!(
-            (cut.outcome, cut.recomputed, cut.cut_input),
-            (Outcome::Passed, 4, Some(5))
+            Unchecked::NoInput.to_string(),
+            format!("version {RULES_VERSION} of the rules decided none of these events")
+        );
+        assert_eq!(
+            Unchecked::LacksDecisions {
+                input_seq: 7,
+                pass_end: 13
+            }
+            .to_string(),
+            "input 7 lacks decisions, and either the cut or the log lost them. \
+             A cut at 6, before the input, or at 13, the end of its pass, decides it"
         );
     }
 
@@ -724,7 +762,7 @@ mod tests {
         };
 
         let error = Walk::default()
-            .recompute(never_settles, &[tick], End::Log)
+            .recompute(never_settles, &[tick])
             .unwrap_err();
 
         assert_eq!(

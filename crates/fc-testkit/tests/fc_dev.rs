@@ -10,6 +10,7 @@ use fc_domain::payload::*;
 use fc_domain::*;
 use fc_store::NewEvent;
 use fc_testkit::{TestDb, test_db};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 use tokio_postgres::NoTls;
@@ -39,22 +40,31 @@ impl Log {
     /// One boot for each version of the rules. The first one also decides
     /// `alert.raised`, because its pool has no sample.
     async fn with_boots(name: &str, versions: &[u32]) -> Self {
+        let boots: Vec<(u32, bool)> = versions.iter().map(|version| (*version, true)).collect();
+        Self::with_pools(name, &boots).await
+    }
+
+    /// As `with_boots`. Each boot also says whether its config has the pool.
+    async fn with_pools(name: &str, boots: &[(u32, bool)]) -> Self {
         let db = test_db().await;
         let mut store = db.store().await;
         let mut state = State::default();
-        for rules_version in versions {
+        for (rules_version, has_pool) in boots {
             let choice = RuntimeChoice {
                 runtime: "claude-cli".into(),
                 model: "sonnet".into(),
                 pool: Some("subscription:acct".into()),
             };
+            let tiers = if *has_pool {
+                [(Tier::Standard, vec![choice])].into()
+            } else {
+                BTreeMap::new()
+            };
             let booted = EventBody::CoreBooted(CoreBooted {
                 core_version: "0.1.0".into(),
                 boot_id: "boot".into(),
                 at: T0,
-                config: CoreConfig {
-                    tiers: [(Tier::Standard, vec![choice])].into(),
-                },
+                config: CoreConfig { tiers },
                 rules_version: *rules_version,
             });
             store
@@ -273,26 +283,67 @@ async fn an_unknown_event_names_the_flag_that_checks_the_log_before_it() {
 }
 
 #[tokio::test]
-async fn a_cut_after_an_input_leaves_that_input_unchecked() {
+async fn a_cut_between_an_input_and_its_decision_is_not_checked_and_exits_2() {
     let log = Log::with_boots("cut", &[NOW]).await;
 
-    let (code, stdout, stderr) = log.check(&["--to", "1"]);
-
-    assert_eq!((code, stderr.as_str()), (Some(2), ""));
-    assert!(
-        stdout.contains("replay: input 1 lost decisions to the cut and is not checked\n"),
-        "{stdout}"
+    assert_eq!(
+        log.check(&["--to", "1"]),
+        (
+            Some(2),
+            format!(
+                "     1  core.booted\n     1  events in all\n\
+                 replay: recomputed 0 inputs with version {NOW} of the rules\n\
+                 replay: folded 0 events that other versions decided\n\
+                 replay: the stored projection is not compared, because of --to\n\
+                 replay: NOT CHECKED: input 1 lacks decisions, and either the cut or the log \
+                 lost them. A cut at 0, before the input, or at 2, the end of its pass, \
+                 decides it\n"
+            ),
+            String::new()
+        )
     );
+    assert_eq!(log.check(&["--to", "2"]).0, Some(0));
 }
 
-/// `--to` at or after the end cuts nothing, so it excuses nothing.
+/// Event 2 decided `alert.raised`, the log lost it, and a boot of newer
+/// rules follows.
 #[tokio::test]
-async fn a_missing_decision_at_the_end_of_the_log_fails_the_check_with_to() {
+async fn no_cut_passes_an_input_whose_decision_the_log_lost() {
+    let log = Log::with_pools(
+        "lost-decision",
+        &[(NOW, false), (NOW, true), (NOW + 1, true)],
+    )
+    .await;
+    log.admin(
+        "alter table events disable trigger user; \
+         delete from events where seq = 3 and type = 'alert.raised'; \
+         update events set seq = 3 where seq = 4 and type = 'core.booted'",
+    )
+    .await;
+    let failed = "fc-dev: replay: FAILED: the decisions after input 2 diverge: \
+                  recorded [], recomputed [alert.raised]\n";
+
+    let (code, stdout, stderr) = log.check(&["--to", "2"]);
+    assert_eq!((code, stderr.as_str()), (Some(2), ""));
+    assert_eq!(
+        stdout.lines().last().unwrap(),
+        "replay: NOT CHECKED: input 2 lacks decisions, and either the cut or the log lost them. \
+         A cut at 1, before the input, or at 3, the end of its pass, decides it"
+    );
+    assert_eq!(log.check(&["--to", "1"]).0, Some(0));
+    for flags in [&["--to", "3"][..], &[]] {
+        let (code, _, stderr) = log.check(flags);
+        assert_eq!((code, stderr.as_str()), (Some(1), failed), "{flags:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_missing_decision_at_the_end_of_the_log_fails_the_check_without_to() {
     let log = Log::with_boots("missing-decision", &[NOW]).await;
     log.admin("alter table events disable trigger user; delete from events where seq = 2")
         .await;
 
-    let (code, _, stderr) = log.check(&["--to", "1"]);
+    let (code, _, stderr) = log.check(&[]);
 
     assert_eq!(
         (code, stderr.as_str()),
@@ -302,6 +353,7 @@ async fn a_missing_decision_at_the_end_of_the_log_fails_the_check_with_to() {
              recorded [], recomputed [alert.raised]\n"
         )
     );
+    assert_eq!(log.check(&["--to", "1"]).0, Some(2));
 }
 
 #[test]
