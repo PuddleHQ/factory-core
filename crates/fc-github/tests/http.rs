@@ -612,11 +612,14 @@ fn request_lines(seen: &[String]) -> Vec<String> {
 
 #[tokio::test]
 async fn a_server_that_refuses_the_connection_is_a_transport_error() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    // A socket that is bound and never listens: its port refuses every
+    // connection, and no other test can bind it while this one runs.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
 
     let error = read(&client(&base)).await.unwrap_err();
+    drop(socket);
 
     assert_eq!(
         error,
@@ -715,7 +718,6 @@ async fn the_open_pr_of_a_head_is_looked_up_by_owner_and_branch() {
     let (base, seen) = serve(vec![
         ok(&json!([{"number": 7, "head": {"sha": "h1"}}, {"number": 8, "head": {"sha": "h2"}}])),
         ok(&json!([])),
-        ok(&json!([{"number": 7}])),
     ])
     .await;
     let gh = client(&base);
@@ -728,7 +730,6 @@ async fn the_open_pr_of_a_head_is_looked_up_by_owner_and_branch() {
         })
     );
     assert_eq!(gh.find_open_pr(&repo(), "task/T-2").await.unwrap(), None);
-    assert_eq!(gh.find_open_pr(&repo(), "task/T-3").await.unwrap(), None);
 
     assert_eq!(
         request_lines(&seen.lock().unwrap())[0],
@@ -743,7 +744,7 @@ async fn every_name_in_a_url_is_escaped() {
     let odd: RepoName = "Puddle#HQ/factory?core".into();
     let (base, seen) = serve(vec![
         ok(&json!([])),
-        ok(&json!({"data": {"repository": {}}})),
+        ok(&json!({"data": {"repository": {"open": {"nodes": []}}}})),
         ok(&json!([])),
     ])
     .await;
@@ -1140,10 +1141,6 @@ fn every_conclusion() -> (serde_json::Value, Vec<Check>) {
             status("ext/pending", "PENDING"),
             Some(check("ext/pending", false, None, None)),
         ),
-        (
-            json!({"__typename": "StatusContext", "state": "SUCCESS"}),
-            None,
-        ),
     ]
     .into_iter()
     .unzip();
@@ -1170,7 +1167,8 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
         "open": {"nodes": [conflicting, {"number": 9, "headRefName": "task/T-9"}]},
         "t7": conflicting,
         "t4": {"number": 4, "headRefName": "task/T-4", "headRefOid": "h4", "baseRefName": "master",
-               "state": "CLOSED", "commits": {"nodes": []}},
+               "state": "CLOSED", "isDraft": false, "autoMergeRequest": null,
+               "mergeQueueEntry": null, "mergeCommit": null, "commits": {"nodes": []}},
         "ref": {"target": {"oid": "m1", "checkSuites": {"nodes": [
             {"status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": {"databaseId": 54, "workflow": {"name": "ci"}}},
             {"status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": {"databaseId": 55, "workflow": {"name": "ci"}}},
@@ -1273,31 +1271,32 @@ async fn a_poll_of_a_repo_with_no_branch_or_no_answer() {
     );
 }
 
+/// A status-checks rule with no list is kept as it is, so the ruleset does
+/// not gain the check. The read-back then lacks it: recorded as applied,
+/// such a repo had no required check and no PR of it ever turned green.
 #[tokio::test]
-async fn a_status_checks_rule_with_no_list_is_kept_as_it_is() {
+async fn a_read_back_that_lacks_a_check_asked_for_fails_the_settings() {
     let mut rules = factory_rules(&[]);
     rules[4] = json!({"type": "required_status_checks", "parameters": {}});
     let (base, seen) = serve(vec![
         ok(&json!([{"name": "factory", "id": 7}])),
         ok(&json!({"id": 7, "rules": rules})),
         ok(&json!({})),
-        ok(&json!([])),
-        ok(&json!({})),
+        ok(&json!([{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "gates"}]}}])),
     ])
     .await;
 
-    let applied = client(&base)
-        .apply_settings(&repo(), "master", &["gates".into()])
+    let error = client(&base)
+        .apply_settings(&repo(), "master", &["gates".into(), "review".into()])
         .await
-        .unwrap();
+        .unwrap_err();
 
     assert_eq!(
-        applied,
-        AppliedSettings {
-            ruleset: "factory".into(),
-            required_checks: vec![],
-            auto_delete_branches: false,
-            merge_queue: false,
+        error,
+        GitHubError::Api {
+            status: 200,
+            message: "the rules in force on master do not require \"review\"".into()
         }
     );
     assert_eq!(
@@ -1307,7 +1306,6 @@ async fn a_status_checks_rule_with_no_list_is_kept_as_it_is() {
             "GET /repos/PuddleHQ/factory-core/rulesets/7 HTTP/1.1",
             "PATCH /repos/PuddleHQ/factory-core HTTP/1.1",
             "GET /repos/PuddleHQ/factory-core/rules/branches/master HTTP/1.1",
-            "GET /repos/PuddleHQ/factory-core HTTP/1.1",
         ]
     );
 }
@@ -1343,7 +1341,8 @@ async fn the_app_mode_makes_no_call_and_knows_no_token() {
 fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved) {
     let head = format!("h{number}");
     let node = json!({"number": number, "headRefName": "task/T-1", "headRefOid": head,
-        "baseRefName": "master", "state": "CLOSED", "commits": {"nodes": []}});
+        "baseRefName": "master", "state": "CLOSED", "isDraft": false, "autoMergeRequest": null,
+        "mergeQueueEntry": null, "mergeCommit": null, "commits": {"nodes": []}});
     let observed = fc_domain::payload::PrObserved {
         repo: repo(),
         pr: number,
@@ -1473,4 +1472,351 @@ async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
             "{other}"
         );
     }
+}
+
+fn no(what: &str) -> GitHubError {
+    GitHubError::Api {
+        status: 200,
+        message: format!("the answer has no {what}"),
+    }
+}
+
+/// Read as an empty list, such an answer said that the ruleset requires no
+/// check, and a head with no check at all was green.
+#[tokio::test]
+async fn branch_rules_of_another_shape_fail_the_poll() {
+    let checks = |list: serde_json::Value| json!([{"type": "required_status_checks", "parameters": {"required_status_checks": list}}]);
+    for (rules, what) in [
+        (json!({"message": "Moved"}), "list of branch rules"),
+        (json!([{"parameters": {}}]), "rule type"),
+        (
+            json!([{"type": "required_status_checks", "parameters": {}}]),
+            "list of required status checks",
+        ),
+        (
+            checks(json!({"context": "ci"})),
+            "list of required status checks",
+        ),
+        (
+            checks(json!([{"integration_id": 1}])),
+            "status check context",
+        ),
+    ] {
+        let (base, seen) = serve(vec![ok(&rules)]).await;
+
+        let error = client(&base)
+            .observe(&repo(), "master", &[])
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, no(what), "{rules}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no query follows: {rules}");
+    }
+}
+
+/// Read as "no open PR", such an answer had the core create a second one.
+#[tokio::test]
+async fn an_open_pr_lookup_of_another_shape_is_an_error() {
+    for (prs, what) in [
+        (json!({"message": "Moved"}), "list of pull requests"),
+        (json!([{"number": 7}]), "head sha"),
+        (json!([{"head": {"sha": "h1"}}]), "number"),
+    ] {
+        let (base, _) = serve(vec![ok(&prs)]).await;
+
+        assert_eq!(read(&client(&base)).await.unwrap_err(), no(what), "{prs}");
+    }
+}
+
+/// `errors` that was no array once read as no error at all, so a disarm
+/// that GitHub refused was recorded as done.
+#[tokio::test]
+async fn graphql_errors_of_another_shape_fail_the_call() {
+    for (errors, message) in [
+        (
+            json!({"message": "Something went wrong"}),
+            r#"{"message":"Something went wrong"}"#,
+        ),
+        (json!("Something went wrong"), r#""Something went wrong""#),
+        (json!(false), "false"),
+    ] {
+        let payload = json!({"disablePullRequestAutoMerge": {"clientMutationId": null}});
+        let (base, _) = serve(vec![
+            node_id("PR_7"),
+            ok(&json!({"data": payload, "errors": errors})),
+        ])
+        .await;
+
+        assert_eq!(
+            client(&base)
+                .disable_auto_merge(&pr_ref(7))
+                .await
+                .unwrap_err(),
+            GitHubError::Api {
+                status: 200,
+                message: message.into()
+            }
+        );
+    }
+}
+
+/// A call that GitHub answers without the mutation's payload did not
+/// happen, whether `data` is null, empty or holds a null payload.
+#[tokio::test]
+async fn a_mutation_whose_answer_lacks_its_payload_is_an_error() {
+    for (data, error) in [
+        (json!(null), no("data")),
+        (json!({}), no("disablePullRequestAutoMerge")),
+        (
+            json!({"disablePullRequestAutoMerge": null}),
+            no("disablePullRequestAutoMerge"),
+        ),
+    ] {
+        let (base, _) = serve(vec![node_id("PR_7"), ok(&json!({"data": data}))]).await;
+
+        assert_eq!(
+            client(&base)
+                .disable_auto_merge(&pr_ref(7))
+                .await
+                .unwrap_err(),
+            error,
+            "{data}"
+        );
+    }
+    let (base, _) = serve(vec![
+        node_id("PR_7"),
+        ok(&json!({"data": {}})),
+        node_id("PR_7"),
+        ok(&json!({"data": {}})),
+    ])
+    .await;
+    let gh = client(&base);
+
+    assert_eq!(
+        gh.enable_auto_merge(&pr_ref(7), "h1").await.unwrap_err(),
+        no("enablePullRequestAutoMerge")
+    );
+    assert_eq!(
+        gh.dequeue(&pr_ref(7)).await.unwrap_err(),
+        no("dequeuePullRequest")
+    );
+}
+
+/// An open tracked PR with every field a poll reads, and what it reads.
+fn open_pr() -> (serde_json::Value, fc_domain::payload::PrObserved) {
+    let (mut node, mut observed) = closed_pr(7);
+    node["state"] = json!("OPEN");
+    node["autoMergeRequest"] = json!({"enabledAt": "2026-12-20T00:00:00Z"});
+    node["mergeQueueEntry"] = json!({"state": "QUEUED"});
+    node["mergeCommit"] = json!({"oid": "m7"});
+    observed.state = PrState::Open;
+    observed.auto_merge = true;
+    observed.queue_entry = Some(QueueEntry {
+        state: "QUEUED".into(),
+    });
+    observed.merge_commit_sha = Some("m7".into());
+    (node, observed)
+}
+
+/// What one poll that tracks PR 7 reads when GitHub answers `node` for it.
+async fn poll_of(node: &serde_json::Value) -> RepoSnapshot {
+    let graphql = json!({"data": {"repository": {"open": {"nodes": []}, "t7": node, "ref": null}}});
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+    client(&base)
+        .observe(&repo(), "master", &[7])
+        .await
+        .unwrap()
+}
+
+/// The `commits` of a PR whose head commit is `commit`.
+fn commit(commit: &serde_json::Value) -> serde_json::Value {
+    json!({"nodes": [{"commit": commit}]})
+}
+
+/// The `commits` of a PR whose head commit has the status rollup `rollup`.
+fn rollup(rollup: &serde_json::Value) -> serde_json::Value {
+    commit(&json!({"statusCheckRollup": rollup}))
+}
+
+/// The `commits` of a PR whose head commit reports `contexts`.
+fn contexts(contexts: &serde_json::Value) -> serde_json::Value {
+    rollup(&json!({"contexts": {"nodes": contexts}}))
+}
+
+/// GitHub documents a null rollup for a commit no check reported on. It is
+/// the one shape without contexts that reads, as a PR with no check.
+#[tokio::test]
+async fn a_head_commit_with_a_null_status_rollup_has_no_check() {
+    let (mut node, observed) = open_pr();
+    node["commits"] = rollup(&json!(null));
+
+    let snapshot = poll_of(&node).await;
+
+    assert_eq!(
+        (snapshot.prs, snapshot.unreadable),
+        (vec![observed], vec![])
+    );
+}
+
+/// A missing field once read as its default: no `autoMergeRequest` was
+/// auto-merge off, no `isDraft` was no draft, and an unknown state was open.
+/// A status rollup of another shape read as no check, and a context with no
+/// name was left out.
+#[tokio::test]
+async fn a_tracked_pr_of_another_shape_is_unreadable_and_takes_no_default() {
+    let (whole, observed) = open_pr();
+    let without = |field: &str| {
+        let mut node = whole.clone();
+        node.as_object_mut().unwrap().remove(field);
+        node
+    };
+    let with = |field: &str, value: serde_json::Value| {
+        let mut node = whole.clone();
+        node[field] = value;
+        node
+    };
+
+    assert_eq!(poll_of(&whole).await.prs, vec![observed]);
+    for node in [
+        without("state"),
+        with("state", json!("LOCKED")),
+        without("isDraft"),
+        with("isDraft", json!("no")),
+        without("autoMergeRequest"),
+        without("mergeQueueEntry"),
+        with("mergeQueueEntry", json!({})),
+        without("mergeCommit"),
+        with("mergeCommit", json!({})),
+        without("commits"),
+        with("commits", json!({"nodes": null})),
+        with("commits", commit(&json!({}))),
+        with("commits", rollup(&json!({}))),
+        with("commits", rollup(&json!({"contexts": {"nodes": null}}))),
+        with(
+            "commits",
+            contexts(&json!([{"name": "ci", "status": "COMPLETED"}])),
+        ),
+        with("commits", contexts(&json!([{"__typename": "CheckRun"}]))),
+        with(
+            "commits",
+            contexts(&json!([{"__typename": "StatusContext", "state": "SUCCESS"}])),
+        ),
+    ] {
+        let snapshot = poll_of(&node).await;
+
+        assert_eq!(
+            (snapshot.prs, snapshot.unreadable),
+            (
+                vec![],
+                vec![unreadable(
+                    7,
+                    "the answer's pull request is not of the shape the core reads"
+                )]
+            ),
+            "{node}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_poll_with_no_repository_or_no_list_of_open_prs_fails() {
+    for (data, what) in [
+        (json!({"repository": null}), "repository"),
+        (json!({"repository": []}), "repository"),
+        (json!({"repository": {"ref": null}}), "list of open PRs"),
+        (
+            json!({"repository": {"open": {"nodes": null}, "ref": null}}),
+            "list of open PRs",
+        ),
+    ] {
+        let (base, _) = serve(vec![ok(&json!([])), ok(&json!({"data": data}))]).await;
+
+        let error = client(&base)
+            .observe(&repo(), "master", &[7])
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, no(what), "{data}");
+    }
+}
+
+/// Read as "no ruleset yet" the list had the factory create a second one,
+/// and a ruleset read as "no rules" was written back without the rules the
+/// factory does not own.
+#[tokio::test]
+async fn settings_answers_of_another_shape_fail_before_any_write() {
+    let listed = ok(&json!([{"name": "factory", "id": 7}]));
+    for (answers, what) in [
+        (vec![ok(&json!({"message": "Moved"}))], "list of rulesets"),
+        (vec![ok(&json!([{"name": "factory"}]))], "ruleset id"),
+        (vec![listed, ok(&json!({"id": 7}))], "ruleset rules"),
+    ] {
+        let (base, seen) = serve(answers).await;
+
+        let error = client(&base)
+            .apply_settings(&repo(), "master", &["gates".into()])
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, no(what));
+        let seen = seen.lock().unwrap();
+        assert!(
+            request_lines(&seen)
+                .iter()
+                .all(|line| line.starts_with("GET ")),
+            "{seen:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_settings_read_back_without_the_branch_deletion_flag_is_an_error() {
+    let mut answers = vec![
+        ok(&json!([{"name": "factory", "id": 7}])),
+        ok(&json!({"id": 7, "rules": factory_rules(&["gates"])})),
+    ];
+    answers.extend(read_back(&["gates"]));
+    answers.pop();
+    answers.push(ok(&json!({"name": "factory-core"})));
+    let (base, _) = serve(answers).await;
+
+    let error = client(&base)
+        .apply_settings(&repo(), "master", &["gates".into()])
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, no("delete_branch_on_merge"));
+}
+
+/// The client had no timeout. One call that GitHub accepted and never
+/// answered held the effect runner for good, and every disarm behind it.
+#[tokio::test]
+async fn a_call_that_github_never_answers_fails_after_thirty_seconds() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (got_request, request) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_u8().await.unwrap();
+        got_request.send(()).unwrap();
+        // The socket stays open, and nothing is written to it.
+        std::future::pending::<()>().await;
+    });
+    let gh = client(&base);
+    let started = tokio::time::Instant::now();
+    let call = tokio::spawn(async move { read(&gh).await });
+    request.await.unwrap();
+    // From here only the client's own timer can end the call. The paused
+    // clock jumps to it, and to the limit below if there is none.
+    tokio::time::pause();
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(600), call).await;
+
+    // The real time before the pause counts too, so it is not 30 s exactly.
+    let waited = started.elapsed().as_secs();
+    assert!(
+        matches!(ended, Ok(Ok(Err(GitHubError::Transport(_))))),
+        "{ended:?}"
+    );
+    assert!((30..=32).contains(&waited), "{waited}");
 }

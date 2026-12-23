@@ -217,7 +217,7 @@ ever-blocked rows, round-4 board count), never dropped them.
 | blocked → dropped | `duplicate` | the named original exists; reason `duplicate of T-N` (confirmed 2026-12-19, round 4) |
 | running → done | worker's typed result | brief exists and validates ([§1.15](#115-brief)); or computed: every PR in `prs` merged and no land process |
 | running → done | typed result: the finish needs an undecided question | the core creates the follow-up carrying the context, with `needs` on the decision, and closes the original `done` with `finished_by` (confirmed 2026-12-13, Q1; verified precedent, above) |
-| queued/paused/blocked → dropped | user event | via the UI only; always available (confirmed 2026-12-19, round 4) |
+| queued/paused/blocked → dropped | user event | via the UI only; always available (confirmed 2026-12-19, round 4). The MWE's command narrows both ([flow 4 §2](flows/flow-04-scheduling.md#2-waiting-filters), **judgment**, F4-J24), and also takes a `running` row whose PR no review can judge (**judgment**, F6-J34) |
 | queued/paused/blocked → dropped [MWE] | computed | the row belongs to a replaced ruling, which created it or which it ran with (F2-J16, F2-J17), or a withdrawn goal (F11-J15, F11-J28). A `fix_of` row whose PR was closed is dropped from any state (F6-J14). When a row ends with an open PR, the core closes that PR (F6-J14). All **judgment**; [flow 1 §2](flows/flow-01-task-lifecycle.md#2-the-state-machine) |
 | queued/paused/blocked → done [MWE] | computed, once after a restore | a PR of the row's branch merged after the dump (**judgment**, F8-J14; [flow 8 §9](flows/flow-08-recovery.md#9-backup-and-restore-mwe)) |
 | done/dropped → archived | archive step | automatic, same tick; `done` needs its brief (validating, or existing for a `finished_by` close), `dropped` archives without one (verified: `board-set` refused only `done` with no brief, T-3029) |
@@ -380,9 +380,10 @@ STOP, a pool's usage stop line (naming the pool, [§1.14](#114-usage_state)), a 
 a named shortage of useful work after the generators
 were consulted ([§1.17](#117-generator)) — as an `idle_reason`. The core computes it
 on every pass, so it cannot go stale. The same reason for IDLE_REASON_STALE_H (2 h;
-verified, `health.sh:1446`, T-3316) with nothing running raises the alert `idle`
-([flow 4 §6](flows/flow-04-scheduling.md#6-the-pass-the-fill-mandate-and-dry-queues)). The `idle_reason`
-belongs to the pass. What holds one row is its **`binding`**
+verified, `health.sh:1446`, T-3316), with no live attempt for as long, raises the alert
+`idle` (its conditions are in
+[flow 4 §6](flows/flow-04-scheduling.md#6-the-pass-the-fill-mandate-and-dry-queues)).
+The `idle_reason` belongs to the pass. What holds one row is its **`binding`**
 ([flow 4 §1](flows/flow-04-scheduling.md#1-objects); **judgment**, F4-J15). A **measured
 limit** is explicitly one of: a host/runner limit or a reservation wait (no
 registered host can reserve the row's measured p90 size, [§1.3](#13-host_tags)); usage pacing
@@ -553,7 +554,8 @@ per wave, in `launch_queue` order):
   lanes for over 4 h).
 - Fixer rows and read-only rows are exempt from both. A row that overlaps
   nothing costs nothing; independent rows launch in any number.
-- [Flow 4 §4](flows/flow-04-scheduling.md#4-the-gates) fixes the details (**judgment**, F4-J13, F4-J14):
+- [Flow 4 §4](flows/flow-04-scheduling.md#4-the-gates) fixes the details (**judgment**, F4-J13,
+  F4-J14, F4-J28): both rules compare rows of one repo, a row without an area has no cap,
   only literal paths hold, a glob holds nothing until the PR shows its files, and
   the area cap also counts rows that wait on their PR.
 
@@ -657,7 +659,7 @@ STALE_BRIEF_H, …) are config with defaults, labelled where they are defined.
 
 | knob | was | semantics |
 |---|---|---|
-| `stop` | order 0 | `off` \| `on(reason, end)`. `end` is `checkable(<command or file condition>)` — the core lifts it on the first tick the condition holds — or `user(<why it cannot be checked>)`. A STOP with no end is refused. It blocks launching only: a row may launch only if no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue; queueing continues too (confirmed: 2026-12-13 "blocks launching only … fixers continue"; scoped STOP 2026-12-19, round 3). **Two forms** (confirmed 2026-12-19): a **hard STOP** and a **scoped STOP** — one host tag, area or task class (e.g. the Windows host when the user wants to use it), or the scope **`landing`**, the landing hold: it pauses arming and merging while jobs keep running and launching (confirmed 2026-12-20, decision C; no new knob; [flow 6 §5](flows/flow-06-landing.md#5-arming-and-the-merge-queue)). It holds all arming and merging, P0 fixer PRs included: fixer jobs keep running, their PRs wait (**judgment**, J96, reversible default). Time-boxed wind-downs are dropped: they existed because the factory ran on the user's desktop; on a server with the web UI behind the user's internal traefik that need disappears. |
+| `stop` | order 0 | `off` \| `on(reason, end)`. `end` is `checkable(<command or file condition>)` — the core lifts it on the first tick the condition holds — or `user(<why it cannot be checked>)`. Whether the MWE needs both is [open question 3 of flow 4](flows/flow-04-scheduling.md#open-questions). A STOP with no end is refused. It blocks launching only: a row may launch only if no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue; queueing continues too (confirmed: 2026-12-13 "blocks launching only … fixers continue"; scoped STOP 2026-12-19, round 3). **Two forms** (confirmed 2026-12-19): a **hard STOP** and a **scoped STOP** — one host tag, area or task class (e.g. the Windows host when the user wants to use it), or the scope **`landing`**, the landing hold: it pauses arming and merging while jobs keep running and launching (confirmed 2026-12-20, decision C; no new knob; [flow 6 §5](flows/flow-06-landing.md#5-arming-and-the-merge-queue)). It holds all arming and merging, P0 fixer PRs included: fixer jobs keep running, their PRs wait (**judgment**, J96, reversible default). Time-boxed wind-downs are dropped: they existed because the factory ran on the user's desktop; on a server with the web UI behind the user's internal traefik that need disappears. |
 | `usage` | order 1 | thresholds of [§1.14](#114-usage_state) and the reserve share — a **fixed % per window**, usable only by P0 fixers and the user's own use (confirmed 2026-12-19); the value is **10 % below the stop, on both windows** (confirmed 2026-12-19, gap closing batch 1, G1): non-P0 work paces to 80 %, P0 to 90 %. User-only: the driver may not change it (confirmed, batch 6, G36). It also holds the two `burst` values of the pacing line (**judgment**, F4-J9). No `weekly_ignore`: dropped (confirmed 2026-12-19); it inherited a stale default — weekly pacing has been on in the experiment since D-418 (verified, `fill-to-cap.py` `FILL_USAGE_7D` default `enforce`, `fe3ea9421`, 2026-12-17) |
 | `focus` | order 13 | list of focused-away areas — an **eligibility filter** only ([§1.2](#12-launch_queue)): a row in a focused-away area stays `queued`, is not eligible, and shows `focus` as its binding reason; new rows in such an area are **accepted**, not refused, so ideas are not lost. Confirmed 2026-12-19 (defaults review; J3 keeps the knob, J18 fixes its meaning). The experiment's order 13 refused new rows in a paused area; the core does not |
 | `goal_wip` | — (new, round 7b) | the maximum number of goals in progress at once ([§1.19](#119-goal)); a row of a goal not yet started is not eligible while the cap is reached, binding reason `goal_wip` ([§1.2](#12-launch_queue)). Default **unlimited** until measured (confirmed 2026-12-19, round 7b); the eligibility-filter mechanism is confirmed 2026-12-19 (defaults review; J38) |

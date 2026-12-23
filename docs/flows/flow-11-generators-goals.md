@@ -194,10 +194,12 @@ included.
 STOP, pacing and the reservation ledger apply to all of them. See
 [open question 1](#open-questions) for the quality review.
 
-**When the job fails.** A taskless job at its relaunch cap raises an alert and
-fails (F5-J1). The core starts a new job for the same subject after
-TASKLESS_RETRY_H (6 h) while the need for it still holds. A failed `judge` job
-is not retried ([§4](#4-duplicates)) (**judgment**, F11-J9).
+**When the job fails.** A taskless job at its relaunch cap, or at the cap on its
+rejects (F5-J42), raises an alert and fails (F5-J1). The core starts a new job for the
+same subject after TASKLESS_RETRY_H (6 h) while the need for it still holds. A failed
+`judge` job is not retried ([§4](#4-duplicates)) (**judgment**, F11-J9). A `review` that
+failed at its relaunch cap is retried once per head
+([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34).
 
 ## 3. Results that make tasks
 
@@ -732,11 +734,13 @@ list is the only statement of them:
 | a release row of the milestone, or one of its follow-ups or named duplicates ([§8.2](#82-the-release-run), step 5) | that row is unfinished and waits for the decision |
 
 "Waits for the decision" is the test of
-[flow 2 §2](flow-02-decisions.md#2-states-and-transitions). Two rules read this list. A
+[flow 2 §2](flow-02-decisions.md#2-states-and-transitions). Three rules read this list. A
 hold on a row of a later milestone is refused while its decision holds an earlier one
 (flow 2 §2), because the row could never launch. And the list "Most blocking" puts first
 the decisions that hold the current milestone
-([flow 2 §9](flow-02-decisions.md#9-blocked-on-you-two-views)). A new guard on a milestone
+([flow 2 §9](flow-02-decisions.md#9-blocked-on-you-two-views)). The third reads its first
+column: a row that keeps a milestone never waits in silence for a row of a later one
+([flow 4 §2](flow-04-scheduling.md#2-waiting-filters), F4-J22). A new guard on a milestone
 state needs a line here.
 
 ### 8.2 The release run
@@ -947,7 +951,8 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   without new commits, one live run.
 - **F11-J8** — when several generators are due on a dry queue, the planner goes
   first.
-- **F11-J9** — a failed taskless job is started again after 6 h.
+- **F11-J9** — a failed taskless job is started again after 6 h. F6-J34 limits it for a
+  `review`.
 - **F11-J10** — payload shapes, tiers and limits; the coverage check in
   `decompose`.
 - **F11-J11** — the exact key's fields, the near-match sets, one judge job per

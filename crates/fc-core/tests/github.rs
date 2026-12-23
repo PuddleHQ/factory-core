@@ -101,6 +101,12 @@ impl Scripted {
         }
     }
 
+    /// The names of the calls made so far, in their order.
+    fn calls(&self) -> Vec<&'static str> {
+        let calls = self.calls.lock().unwrap();
+        calls.iter().map(|(call, _)| *call).collect()
+    }
+
     fn count(&self, call: &str) -> usize {
         self.calls
             .lock()
@@ -247,11 +253,15 @@ async fn start_with(db: &TestDb, config: CoreConfig) -> Writer {
 }
 
 async fn enrol(writer: &Writer) {
+    enrol_repo(writer, repo()).await;
+}
+
+async fn enrol_repo(writer: &Writer, repo: RepoName) {
     writer
         .submit(NewEvent::new(
             Actor::User,
             EventBody::RepoEnrolled(RepoEnrolled {
-                repo: repo(),
+                repo,
                 integration_branch: "main".into(),
                 installation_id: None,
                 spec_paths: Vec::new(),
@@ -1128,7 +1138,16 @@ const PUSHED_HEAD: &str = "3333333333333333333333333333333333333333";
 /// nobody attested. GitHub keeps auto-merge on across it. CI takes
 /// `ci_polls` observations to report on a head.
 async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Writer {
-    let (writer, _runner) = finish(db, gh, serde_json::json!([]), None).await;
+    armed_then_pushed_with_runner(db, gh, ci_polls).await.0
+}
+
+/// `armed_then_pushed`, with the handle of its effect runner.
+async fn armed_then_pushed_with_runner(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    ci_polls: u32,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let (writer, runner) = finish(db, gh, serde_json::json!([]), None).await;
     recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
     writer
         .submit(NewEvent::new(Actor::Core, observed_green(gh).await))
@@ -1140,7 +1159,7 @@ async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Wr
         .unwrap();
     gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
     assert!(the_pr(gh).auto_merge, "the push kept auto-merge on");
-    writer
+    (writer, runner)
 }
 
 /// One step of the fake's CI and queue, recorded as the poller would.
@@ -1294,10 +1313,13 @@ async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not
     make_unreadable(&gh, None);
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
     let reads_to_disarm = gh.count("observe") - reads;
-    // CI reports on the pushed head at its tenth observation.
+    // CI reports on the pushed head at its tenth observation, and GitHub
+    // would merge it then if auto-merge were still on. The core records none
+    // of these steps, so no second disarm can turn it off in time.
     for _ in 0..12 {
-        observe_and_record(&gh, &writer).await;
+        gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
     }
+    observe_and_record(&gh, &writer).await;
 
     assert_eq!(
         (waiting.auto_merge, waiting.disarm_requested),
@@ -1346,6 +1368,227 @@ async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not
             LandingState::Refused,
             Some(PrecheckRule::P1)
         )
+    );
+}
+
+const HOUR: Duration = Duration::from_secs(3_600);
+
+/// One poll of the repo: a poller polls at once when it starts, and at this
+/// cadence not again within a test. Returns the kind of what the poll
+/// recorded first: `gh.pr_observed` for news of the PR, `gh.poll` for none.
+async fn poll_once(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer) -> &'static str {
+    let of_a_poll = |b: &EventBody| matches!(b, EventBody::GhPoll(_) | EventBody::GhPrObserved(_));
+    let before = recorded(db, of_a_poll).await.len();
+    spawn_poller_with(gh, writer, HOUR, HOUR);
+    let mut wait = Wait::start();
+    let mut watch = writer.watch();
+    loop {
+        if let Some(first) = recorded(db, of_a_poll).await.get(before) {
+            return first.body.type_name();
+        }
+        wait.next_state(&mut watch).await;
+    }
+}
+
+/// The last two observations of PR 1 that the core recorded, without their times.
+async fn last_two_observations(db: &TestDb) -> (PrObserved, PrObserved) {
+    let seen = observations_of(db, 1).await;
+    (seen[seen.len() - 2].clone(), seen[seen.len() - 1].clone())
+}
+
+/// The core's disarm moved its belief to "off" with no observation, and
+/// the last recorded observation still said "on". A poll that found
+/// auto-merge on again was equal to that one and was skipped, so the core
+/// held it off while GitHub could merge the pushed head.
+#[tokio::test]
+async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    let pushed = poll_once(&db, &gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    let disarmed = (the_pr(&gh).auto_merge, landing_of(&writer).auto_merge);
+
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().prs[0].auto_merge = true)
+        .unwrap();
+    let on_again = poll_once(&db, &gh, &writer).await;
+    assert_eq!((pushed, on_again), ("gh.pr_observed", "gh.pr_observed"));
+    until(&writer, |_| !the_pr(&gh).auto_merge).await;
+
+    assert_eq!(disarmed, (false, fc_domain::state::AutoMerge::Off));
+    let (before, after) = last_two_observations(&db).await;
+    assert_eq!((before.auto_merge, &before), (true, &after));
+    let reasons: Vec<DisarmReason> = recorded(&db, |b| matches!(b, EventBody::LanderDisarmed(_)))
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let EventBody::LanderDisarmed(disarm) = e.body else {
+                return None;
+            };
+            Some(disarm.reason)
+        })
+        .collect();
+    assert_eq!(reasons, [DisarmReason::HeadMoved, DisarmReason::NotArmed]);
+    assert_eq!(the_pr(&gh).state, PrState::Open);
+}
+
+/// The other way round: the core's arm moved its belief to "on", and the
+/// last recorded observation still said "off". GitHub dropped the auto-merge
+/// before the next poll, whose answer was equal to that one and was skipped,
+/// so the PR stayed `armed` for good and never merged.
+#[tokio::test]
+async fn auto_merge_that_github_dropped_before_the_next_poll_is_seen_and_armed_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    // Without a merge queue the armed PR stays open, as in the test of the
+    // lost arm above.
+    gh.fake
+        .with_world(|world| {
+            if let Some(ruleset) = &mut world.repos.get_mut(&repo()).unwrap().ruleset {
+                ruleset.merge_queue = false;
+            }
+        })
+        .unwrap();
+    writer
+        .submit(NewEvent::new(Actor::Core, observed_green(&gh).await))
+        .await
+        .unwrap();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    let armed = (the_pr(&gh).auto_merge, landing_of(&writer).state);
+
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().prs[0].auto_merge = false)
+        .unwrap();
+    let dropped = poll_once(&db, &gh, &writer).await;
+    assert_eq!(dropped, "gh.pr_observed");
+    until(&writer, |_| gh.count("enable_auto_merge") == 2).await;
+
+    assert_eq!(armed, (true, LandingState::Armed));
+    let (before, after) = last_two_observations(&db).await;
+    assert_eq!((before.auto_merge, &before), (false, &after));
+    assert!(the_pr(&gh).auto_merge, "armed again");
+}
+
+/// The runner makes one call at a time, and it took the due effects in the
+/// order of the outbox, where a disarm comes last. Every effect that was due
+/// with the disarm was tried before it, while auto-merge stayed on.
+#[tokio::test]
+async fn a_due_disarm_is_tried_before_every_other_due_effect() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    // A runner that starts anew finds everything below due at once.
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    for other in ["acme/gears", "acme/sprockets"] {
+        enrol_repo(&writer, RepoName(other.into())).await;
+        gh.fail("apply_settings", api_error());
+    }
+    observe_and_record(&gh, &writer).await;
+    let before = gh.calls().len();
+
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    poll_until(|| gh.calls().len() >= before + 4).await;
+
+    assert_eq!(
+        gh.calls()[before..before + 4],
+        [
+            "observe",
+            "disable_auto_merge",
+            "apply_settings",
+            "apply_settings"
+        ]
+    );
+    assert!(!the_pr(&gh).auto_merge);
+}
+
+/// The waits between the runner's reads of the PR for its disarm, in whole
+/// seconds. The read before them was for the arm.
+fn disarm_read_gaps(gh: &Scripted) -> Vec<u128> {
+    gh.gap_secs("observe")[1..].to_vec()
+}
+
+/// A disarm waited like any failed effect, doubling to five minutes. When
+/// GitHub answered again after an outage, the disarm was up to five minutes
+/// away, auto-merge was still on, and the pushed head merged. No poll
+/// brought it back: the first good poll had nothing new to record.
+#[tokio::test]
+async fn a_disarm_is_never_more_than_thirty_seconds_away_while_github_fails() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    for _ in 0..7 {
+        gh.fail("observe", api_error());
+    }
+    // A rate limit is the one wait that outlasts the cap. Its end is a time
+    // on the real clock, which runs on while the paused one jumps.
+    gh.fail("observe", rate_limited(Timestamp(now().0 + 120_000)));
+    tokio::time::pause();
+    let pushed = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    input(&writer, EventBody::GhPrObserved(pushed)).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    let gaps = disarm_read_gaps(&gh);
+    assert_eq!(gaps[..7], [1, 2, 4, 8, 16, 30, 30], "{gaps:?}");
+    assert!(
+        gaps.len() == 8 && (100..=120).contains(&gaps[7]),
+        "{gaps:?}"
+    );
+    let after = the_pr(&gh);
+    assert_eq!(
+        (
+            gh.count("disable_auto_merge"),
+            after.state,
+            after.auto_merge
+        ),
+        (1, PrState::Open, false)
+    );
+}
+
+/// The same cap while the PR alone cannot be read: after minutes of it, the
+/// disarm follows the first read within thirty seconds.
+#[tokio::test]
+async fn a_disarm_is_never_more_than_thirty_seconds_away_while_its_pr_is_unreadable() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    make_unreadable(
+        &gh,
+        Some("Could not resolve to a PullRequest with the number of 1."),
+    );
+    let reads = gh.count("observe");
+    tokio::time::pause();
+    let pushed = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    input(&writer, EventBody::GhPrObserved(pushed)).await;
+    // Ten failed reads are more than six minutes at the cap.
+    poll_until(|| gh.count("observe") >= reads + 10).await;
+    let while_unreadable = (gh.count("disable_auto_merge"), the_pr(&gh).auto_merge);
+    make_unreadable(&gh, None);
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    let gaps = disarm_read_gaps(&gh);
+    assert_eq!(gaps[..7], [1, 2, 4, 8, 16, 30, 30], "{gaps:?}");
+    assert_eq!(gaps.iter().max(), Some(&30), "{gaps:?}");
+    assert_eq!(while_unreadable, (0, true));
+    let after = the_pr(&gh);
+    assert_eq!(
+        (
+            gh.count("disable_auto_merge"),
+            after.state,
+            after.auto_merge
+        ),
+        (1, PrState::Open, false)
     );
 }
 
