@@ -2608,23 +2608,30 @@ async fn the_rate_left_is_that_of_graphql() {
 }
 
 /// A call that the backoff refuses is no failure of the list: the first poll
-/// after the reset asks for it, however many polls came before.
+/// after the hold asks for it, however many polls came before. The client
+/// itself says when the hold is over, so no clock of the test has to agree
+/// with it.
 #[tokio::test]
 async fn a_list_is_asked_for_as_soon_as_the_rest_budget_is_back() {
-    let reset = wall_clock().0 / 1_000 + 2;
-    let (base, _) = slow_github(vec![(7, 1, Page::UsedUpUntil(reset))]).await;
+    let (base, _) = slow_github(vec![(7, 1, Page::UsedUpOnce)]).await;
     let gh = client(&base);
-
-    let known = loop {
-        let is_back = wall_clock().0 >= reset * 1_000;
+    let known = async || {
         let snapshot = gh.observe(&repo(), "master", &[7]).await.unwrap();
-        if is_back {
-            break snapshot.prs[0].changed_files.clone();
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        snapshot.prs[0].changed_files.clone()
     };
 
-    assert_eq!(known, Some(vec!["f0000".to_owned()]));
+    let refused = known().await;
+    while let Err(error) = read(&gh).await {
+        assert!(
+            matches!(error, GitHubError::RateLimited { .. }),
+            "{error:?}"
+        );
+        known().await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let after = known().await;
+
+    assert_eq!((refused, after), (None, Some(vec!["f0000".to_owned()])));
 }
 
 /// The core stops tracking a PR that it saw closed or merged, so the reader
@@ -2654,8 +2661,9 @@ enum Page {
     After(u64),
     /// With a failure, after so many milliseconds.
     FailsAfter(u64),
-    /// With the REST budget used up until this second, and then at once.
-    UsedUpUntil(i64),
+    /// The first call with a used-up REST budget whose reset has passed, which
+    /// the client waits a second for. The others at once.
+    UsedUpOnce,
     Never,
 }
 
@@ -2678,21 +2686,20 @@ async fn slow_github(prs: Vec<SlowPr>) -> (String, Arc<Mutex<Vec<u64>>>) {
                 let request = read_request(&mut socket).await;
                 let line = request.lines().next().unwrap();
                 let (status, headers, answer) = if let Some((number, at)) = asked_page(line) {
+                    let first = log.lock().unwrap().is_empty();
                     log.lock().unwrap().push(number);
                     let (_, count, answers) = *prs.iter().find(|pr| pr.0 == number).unwrap();
                     let ms = match answers {
                         Page::After(ms) | Page::FailsAfter(ms) => ms,
-                        Page::UsedUpUntil(_) => 0,
+                        Page::UsedUpOnce => 0,
                         Page::Never => return std::future::pending().await,
                     };
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                     if matches!(answers, Page::FailsAfter(_)) {
                         (502, vec![], "Bad Gateway".to_owned())
-                    } else if let Page::UsedUpUntil(reset) = answers
-                        && wall_clock().0 < reset * 1_000
-                    {
+                    } else if first && matches!(answers, Page::UsedUpOnce) {
                         let mut headers = used_up("core");
-                        headers[1].1 = reset.to_string();
+                        headers[1].1 = "1".into();
                         (403, headers, USED_UP.to_owned())
                     } else {
                         let paths: Vec<_> = ((at - 1) * 100..count.min(at * 100))
