@@ -403,6 +403,9 @@ impl State {
                     Some(attempt) => !attempt.state.is_live(),
                     None => true,
                 };
+                if !stray && let Some(wait) = self.wait_of_mut(e.at.job_id) {
+                    wait.rejects = 0;
+                }
                 self.note_stray(stray, e.at, &e.host_id);
             }
             EventBody::AttemptRejected(e) => self.attempt_rejected(e),
@@ -763,7 +766,7 @@ impl State {
                 }
                 Owner::Own {
                     job: job.clone(),
-                    wait: Wait::default(),
+                    wait: Box::default(),
                 }
             }
         };
@@ -1017,10 +1020,17 @@ impl State {
         attempt.state = AttemptState::Rejected { reason: e.reason };
         let runtime = attempt.runtime.clone();
         // A row is requeued by the rule that handles the reject. A job that
-        // waits itself is a candidate again on the next tick (§7.1).
-        let next_tick = self.now + knobs::TICK;
+        // waits itself is a candidate again on the next tick, or after the
+        // backoff of a reject that counts (§7.1).
+        let now = self.now;
         if let Some(wait) = self.wait_of_mut(e.at.job_id) {
-            wait.not_before = Some(next_tick);
+            let pause = if e.reason.counts() {
+                wait.rejects += 1;
+                knobs::backoff(wait.rejects - 1, e.at.job_id.0)
+            } else {
+                knobs::TICK
+            };
+            wait.not_before = Some(now + pause);
         }
         // Until the next heartbeat reports it available again, so placement
         // does not pick the same host at once.

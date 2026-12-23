@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 22;
+pub const STATE_VERSION: u32 = 26;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -424,7 +424,7 @@ pub enum Owner {
     /// A task. Its row is the queue's candidate and carries the backoff.
     Task { kind: TaskKind, task_id: TaskId },
     /// No task. The job is the candidate and carries its own backoff.
-    Own { job: Taskless, wait: Wait },
+    Own { job: Taskless, wait: Box<Wait> },
 }
 
 /// The backoff of a job that waits in the launch queue itself. A task's row
@@ -437,6 +437,8 @@ pub struct Wait {
     pub backoff_step: u32,
     /// Infrastructure requeues in a row (G12).
     pub infra_streak: u32,
+    /// Counted rejects since the last accept (F5-J42).
+    pub rejects: u32,
     /// Why the last attempt left no valid result, for the next attempt's
     /// prompt (flow 5 §7.1, J58). A task's brief keeps the same.
     pub last_failure: Option<LastFailure>,

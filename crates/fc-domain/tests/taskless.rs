@@ -718,7 +718,7 @@ fn a_run_of_a_job_without_a_task_replays() {
 /// The backoff and the hint of J-13, which waits in the queue itself.
 fn wait_of(sim: &Sim) -> state::Wait {
     let own = |job: &state::Job| match &job.owner {
-        state::Owner::Own { wait, .. } => Some(wait.clone()),
+        state::Owner::Own { wait, .. } => Some(state::Wait::clone(wait)),
         state::Owner::Task { .. } => None,
     };
     sim.state

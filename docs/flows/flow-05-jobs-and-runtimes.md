@@ -1481,13 +1481,22 @@ attempt gets it. Without a limit such a job would be placed every 15 s for ever.
   jitter of the job. **The fifth in a row** ends the job: `job.finished {failed}` and
   the alert `subject-job-failed`. So an outage of GitHub that is shorter than about 3 h
   fails no review.
-- An `attempt.accepted` sets the count back to 0. The count is not a count of deaths, and
-  it does not touch the backoff of those.
+- An `attempt.accepted` sets the count back to 0. Nothing else does: a reject that does not
+  count, or a death before the accept, leaves it as it is (F5-J54). The count is not a count
+  of deaths, and it does not touch the backoff of those.
 - `CAPACITY`, `DISK_FULL` and `RUNTIME_UNAVAILABLE` say something about the host and not
   about the job. They count nothing and wait one tick, as above.
 - The rule does not look for another host. A broken host can therefore fail a job that
   another host would run.
 - A task's row keeps the rule above it: no count and one tick.
+- **What the operator sees.** Each reject raises `host-rejected` with the attempt and the
+  reason, and the job is held by `backoff` until its next attempt. That wait has an end, so
+  it raises no `idle`. The fifth raises `subject-job-failed`, "5 rejects in a row that count,
+  the last worktree-failed". Neither alert clears (J109). The daemon's own words are in
+  `attempt.rejected`.
+- **How the work is asked for again.** No command does it. For a review the core creates a
+  new job 6 h after the failure, if the head still needs one, or at once for a new head
+  ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7).
 
 After 5 infrastructure requeues in a row for one task, the core raises an alert,
 never a stop (confirmed, G12). Jitter comes from the task id, so replay gives
@@ -2168,8 +2177,7 @@ The next eight are of 2026-12-23, for the `review` job.
   `subject-job-failed` names it (§7.1, F5-J42). No run is started or paid for. While the head
   stays and still needs a review, a new job follows 6 h later
   ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7), so the alert comes
-  again about every 9 h. A new head ends that. Until F5-J42 is built nothing counts these
-  rejects, and nothing creates `review` jobs either.
+  again about every 9 h. A new head ends that.
 - **F5-J49** (2026-12-23): the first end that a daemon reports for an attempt counts. A `Death`
   can wait up to 20 min for the usage feed (§7.2), and the attempt is live until then. A
   `Result` in that time is recorded and changes nothing. It does not end the job, and a
@@ -2178,6 +2186,11 @@ The next eight are of 2026-12-23, for the `review` job.
   holds for every kind of job: a `finish` that comes too late opens no PR, and the task relaunches.
   Rejected: to apply the later result, because a run that was reported dead would then give a
   verdict.
+
+- **F5-J54** (2026-12-23): only an `attempt.accepted` ends a row of counted rejects. Rejected:
+  a reject that does not count ends it too, because a host that is full between two failed
+  placements would then keep a job alive that no host can run. Rejected: a death ends it,
+  because an attempt that dies before its accept has shown nothing about the placement.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

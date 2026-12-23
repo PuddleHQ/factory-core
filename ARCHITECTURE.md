@@ -157,12 +157,11 @@ removes it here.
 The job of [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe) runs
 through the mechanism of F5-J31 to F5-J36. The list says where the code of that
 mechanism differs from the flows. The numbers are the pull requests of
-[unit 8](STATUS.md#unit-8-in-order), and 2 to 4 and 10 come before the first review. The
+[unit 8](STATUS.md#unit-8-in-order), and 3, 4 and 10 come before the first review. The
 pull request that builds a row removes it.
 
 | PR | the code today | the rule |
 |---|---|---|
-| 2 | no reject counts, so a job whose every attempt is rejected is placed every 15 s for ever. A head without a common commit, a git older than 2.41 (no `--attr-source`) and a daemon from before `Worktree.judged_head` do that | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 |
 | 3 | a job without a task has no cancel path | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 |
 | 4 | no rule removes the directory of such a job, and the keep rules read it as unreadable. When the daemon dies during a placement, its ledger names no path for what is left, and the git processes run on: they carry no `FC_ATTEMPT`, so no sweep finds them, and a fetch from a remote that never answers has no limit of its own. When an error ends the daemon, it kills them and removes the directory at once, and a git process that is still ending can leave a file there | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 |
 | 5 | `core status` lists rows only | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view) |

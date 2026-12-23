@@ -485,29 +485,66 @@ fn usage_limits() -> Sim {
     sim
 }
 
+/// The standard tier's runtime serves the tier of a review too.
+fn ready_for_reviews() -> Sim {
+    let mut config = config(None);
+    let choices = config.tiers.values().next().cloned().unwrap();
+    config.tiers.insert(Tier::Complex, choices);
+    Sim::ready_with(config)
+}
+
+fn review_of(head_sha: &str) -> EventBody {
+    EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: head_sha.into(),
+                },
+            },
+            priority: None,
+        },
+    })
+}
+
+/// A review that its host rejects: once for its own reason, four times for
+/// one that counts, and then five in a row after an accept.
+fn rejects() -> Sim {
+    let mut sim = ready_for_reviews();
+    sim.input(review_of(HEAD));
+    let reject = |sim: &mut Sim, attempt, reason, wait| {
+        sim.input(EventBody::AttemptRejected(AttemptRejected {
+            host_id: "h1".into(),
+            at: at(13, attempt),
+            reason,
+            detail: "no".into(),
+        }));
+        up_to(sim, wait);
+    };
+    // The id of J-13 adds 13 s to each wait of the schedule.
+    let waits = [5, 15, 45, 120].map(|mins| Span::mins(mins) + Span::secs(13));
+    reject(&mut sim, 1, RejectReason::Capacity, Span::secs(15));
+    for (attempt, wait) in (2..).zip(waits) {
+        reject(&mut sim, attempt, RejectReason::WorktreeFailed, wait);
+    }
+    sim.start(at(13, 6));
+    sim.input(death(at(13, 6), Cause::Unknown));
+    up_to(&mut sim, waits[0]);
+    for (attempt, wait) in (7..).zip(waits) {
+        reject(&mut sim, attempt, RejectReason::Other, wait);
+    }
+    reject(&mut sim, 11, RejectReason::Other, Span::secs(15));
+    assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Failed);
+    sim
+}
+
 /// A review job that dies once, waits for its backoff, gives one finding too
 /// many and then a verdict. A review of the next head
 /// has a text that is too long, and then blocks it.
 fn review() -> Sim {
-    let mut config = config(None);
-    let choices = config.tiers.values().next().cloned().unwrap();
-    config.tiers.insert(Tier::Complex, choices);
-    let mut sim = Sim::ready_with(config);
-    let request = |head_sha: &str| {
-        EventBody::JobRequested(JobRequested {
-            job: Taskless {
-                work: TasklessWork::Review {
-                    subject: ReviewSubject {
-                        repo: REPO.into(),
-                        pr: 7,
-                        head_sha: head_sha.into(),
-                    },
-                },
-                priority: None,
-            },
-        })
-    };
-    sim.input(request(HEAD));
+    let mut sim = ready_for_reviews();
+    sim.input(review_of(HEAD));
     sim.start(at(13, 1));
     sim.input(death(at(13, 1), Cause::Unknown));
     up_to(&mut sim, Span::mins(6));
@@ -526,7 +563,7 @@ fn review() -> Sim {
     sim.start(at(13, 3));
     sim.input(result(at(13, 3), verdict("notes", 50), None));
     assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Succeeded);
-    sim.input(request(HEAD2));
+    sim.input(review_of(HEAD2));
     let second = sim.state.jobs.keys().next_back().unwrap().0;
     sim.start(at(second, 1));
     let mut too_long = verdict("block", 1);
@@ -637,7 +674,14 @@ fn refusals() -> Sim {
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
-    runs.extend([one_slot(), usage_limits(), review(), holds(), refusals()]);
+    runs.extend([
+        one_slot(),
+        usage_limits(),
+        rejects(),
+        review(),
+        holds(),
+        refusals(),
+    ]);
     runs.extend(deadlines());
     runs.extend(standstills());
     runs.push(lifecycle());

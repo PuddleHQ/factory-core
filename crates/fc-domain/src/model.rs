@@ -424,6 +424,15 @@ pub enum RejectReason {
     Other,
 }
 
+impl RejectReason {
+    /// F5-J42: what the job asks for can cause these, so every host may give
+    /// them. The others say something about the host alone.
+    #[must_use]
+    pub fn counts(self) -> bool {
+        matches!(self, Self::WorktreeFailed | Self::Other)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReleaseCause {
