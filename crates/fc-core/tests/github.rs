@@ -2146,6 +2146,55 @@ async fn an_outage_that_lasts_raises_one_alert_and_the_retries_go_on() {
     assert_eq!(kinds, ["alert.raised", "alert.cleared"]);
 }
 
+/// The failures of an effect, as their count of refusals, with the give-up
+/// and the alerts between them, in the order of the log.
+async fn failure_log(db: &TestDb) -> Vec<String> {
+    let told = recorded(db, |b| {
+        let name = b.type_name();
+        name.starts_with("effect.") || name.starts_with("alert.")
+    });
+    let step = |event: Event| {
+        if let EventBody::EffectFailed(e) = event.body {
+            e.refusals.to_string()
+        } else {
+            event.body.type_name().to_owned()
+        }
+    };
+    told.await.into_iter().map(step).collect()
+}
+
+/// The alert of an outage stands when GitHub starts to refuse. Only recorded
+/// refusals give the effect up, so each of them is recorded all the same.
+/// After the last scripted failure the call succeeds, so a runner that does
+/// not give up ends the test too.
+#[tokio::test]
+async fn refusals_after_the_alert_of_an_outage_are_recorded_and_give_the_effect_up() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    for error in [vec![api_error(); 12], vec![not_found(); 10]].concat() {
+        gh.fail("apply_settings", error);
+    }
+    enrol(&writer).await;
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, |state| {
+        settings_applied(state) || state.failing_effects.iter().any(FailingEffect::is_given_up)
+    })
+    .await;
+
+    let outage = ["0"; 12];
+    let first_refusal = ["alert.raised", "1", "alert.cleared", "alert.raised"];
+    let refusals = ["2", "3", "4", "5", "6", "7", "8", "9", "10"];
+    let end = ["effect.given_up", "alert.cleared", "alert.raised"];
+    assert_eq!(
+        failure_log(&db).await,
+        [&outage[..], &first_refusal, &refusals, &end].concat()
+    );
+    assert_eq!(gh.count("apply_settings"), 22);
+}
+
 /// A task whose pull request GitHub refuses waited for ever, with nothing in
 /// the log. The operator's command has it opened.
 #[tokio::test]
