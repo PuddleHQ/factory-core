@@ -486,9 +486,10 @@ same pass changes nothing, because the core records after the walk.
   too little room for them, each row gets `queue.held` and the alert `unfittable`, so about
   5,000 rows reach the limit. An input over the limit is refused (J124), and a tick over it
   stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
-  its place, and the core runs on without the config of that boot. The first boot of this
-  version can meet that, because it records the reason of every waiting row. Unit 18 of the
-  build plan has the limit in its scope.
+  its place, and the core runs on without the config of that boot (read from the code, not
+  run). The first boot of this version with more than 10,000 waiting rows does not start at
+  all: the pass of the refusal has to record the same reasons, so it is over the limit too.
+  Unit 18 of the build plan has the limit in its scope.
 
 **The idle reason** is one of the four facts of
 [§1.2](../05-glossary.md#12-launch_queue) (verified, T-3316):
