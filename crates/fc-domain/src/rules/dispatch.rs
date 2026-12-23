@@ -11,7 +11,7 @@ use crate::payload::{
     AttemptCreated, JobAssignPending, JobCreated, ReservationCharged, TaskStateChanged,
     TaskUnstickCancelled, TokenMintOrdered,
 };
-use crate::placement::{Candidate, Placement, launch_queue, place};
+use crate::placement::{Board, Candidate, Placement};
 use crate::state::{AttemptState, Job, Owner, Refused, State, Task};
 
 /// Decision D: `contents:write`, plus `workflows` only when the declared
@@ -201,12 +201,13 @@ pub(crate) fn unstick(state: &State) -> Batch {
             reason,
         })];
     }
-    if state.stop_is_on(StopScope::Hard) {
+    if state.stop_is_on(StopScope::Hard) || waiting().next().is_none() {
         return Vec::new();
     }
+    let board = Board::of(state);
     waiting()
         .map(Candidate::Row)
-        .find_map(|row| Some(dispatch(state, row, place(state, &row).ok()?, true)))
+        .find_map(|row| Some(dispatch(state, row, board.place(&row).ok()?, true)))
         .unwrap_or_default()
 }
 
@@ -216,8 +217,10 @@ pub(crate) fn launch(state: &State) -> Batch {
     if state.stop_is_on(StopScope::Hard) {
         return Vec::new();
     }
-    launch_queue(state)
+    let board = Board::of(state);
+    board
+        .queue()
         .into_iter()
-        .find_map(|c| Some(dispatch(state, c, place(state, &c).ok()?, false)))
+        .find_map(|c| Some(dispatch(state, c, board.place(&c).ok()?, false)))
         .unwrap_or_default()
 }

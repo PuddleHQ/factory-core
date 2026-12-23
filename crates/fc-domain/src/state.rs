@@ -651,7 +651,7 @@ impl State {
 
     /// The current attempt of every task and of every job without a task:
     /// the tasks' in task order, then the others' in job order.
-    fn current_attempts(&self) -> impl Iterator<Item = (&Job, &Attempt)> {
+    pub(crate) fn current_attempts(&self) -> impl Iterator<Item = (&Job, &Attempt)> {
         let of_tasks = self
             .tasks
             .values()
