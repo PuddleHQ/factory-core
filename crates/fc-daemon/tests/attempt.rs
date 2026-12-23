@@ -1792,6 +1792,44 @@ async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
     );
 }
 
+/// The grace belongs to the orphan: while it runs, the daemon looks again
+/// and again whether the group is gone, and sends no SIGKILL. The orphan
+/// here ends on SIGTERM only when the test lets it, after the fourth look.
+/// A daemon that gave no grace would have killed it after the third.
+#[tokio::test]
+async fn an_orphan_that_takes_its_time_to_end_on_sigterm_is_not_sigkilled_within_the_grace() {
+    let passes = Arc::new(AtomicUsize::new(0));
+    let procs = Procs {
+        environ: counted_reads(&passes),
+        ..Procs::default()
+    };
+    let rig = Rig::with_procs(vec![], procs);
+    let job = "O8";
+    let go = rig.dir.path().join("go");
+    let script = format!(
+        "trap 'until [ -e {go} ]; do sleep 0.05; done; exit 7' TERM; echo ready; \
+         while :; do sleep 0.05; done",
+        go = go.display()
+    );
+    let mut child = orphan(&script, &marker_of(&rig, job), true).await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
+    let let_go = async {
+        let deadline = Instant::now() + common::WAIT;
+        while passes.load(Ordering::SeqCst) < 4 {
+            assert!(Instant::now() < deadline, "the daemon does not look again");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::write(&go, "").unwrap();
+    };
+    let (status, (), ()) = tokio::join!(
+        child.wait(),
+        attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)),
+        let_go
+    );
+    assert_eq!(status.unwrap().code(), Some(7));
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
+}
+
 #[tokio::test]
 async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
     let rig = Rig::new(vec![]);
@@ -1946,10 +1984,22 @@ async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
 
 // ---------- a walk that a read holds up ----------
 
-/// A process table whose first read hangs until `release` is dropped, as a
-/// read of `/proc` does on a process that is stuck in the kernel. A kill
-/// waits 100 ms for its walks. Every pass of a walk reads this test's own
-/// process once, and `passes` counts those reads.
+/// The reads of `/proc`, with the passes over it counted in `passes`: every
+/// pass begins with process 1.
+fn counted_reads(passes: &Arc<AtomicUsize>) -> Environ {
+    let passes = passes.clone();
+    Arc::new(move |pid| {
+        if pid == 1 {
+            passes.fetch_add(1, Ordering::SeqCst);
+        }
+        std::fs::read(format!("/proc/{pid}/environ"))
+    })
+}
+
+/// A process table whose reads hang until `release` is dropped, as the reads
+/// of `/proc` do on a process that is stuck in the kernel. A kill waits
+/// 100 ms for its walks. `passes` counts the passes that began and got
+/// their first read.
 struct StuckRead {
     procs: Procs,
     release: std::sync::mpsc::Sender<()>,
@@ -1958,19 +2008,13 @@ struct StuckRead {
 
 fn stuck_read() -> StuckRead {
     let (release, stuck) = std::sync::mpsc::channel::<()>();
-    let stuck = std::sync::Mutex::new(Some(stuck));
+    let stuck = std::sync::Mutex::new(stuck);
     let passes = Arc::new(AtomicUsize::new(0));
-    let (own, counted) = (i32::try_from(std::process::id()).unwrap(), passes.clone());
+    let reads = counted_reads(&passes);
     let environ: Environ = Arc::new(move |pid| {
-        let first = stuck.lock().unwrap().take();
-        if let Some(stuck) = first {
-            // The drop of `release` ends it, with an error.
-            stuck.recv().ok();
-        }
-        if pid == own {
-            counted.fetch_add(1, Ordering::SeqCst);
-        }
-        std::fs::read(format!("/proc/{pid}/environ"))
+        // The drop of `release` ends it, with an error.
+        stuck.lock().unwrap().recv().ok();
+        reads(pid)
     });
     StuckRead {
         procs: Procs {
@@ -2006,7 +2050,7 @@ async fn a_walk_that_was_held_up_does_not_kill_the_result_resume() {
     appears(&rig.worktree(job).join("resumed")).await;
     drop(release);
     // The walk makes three passes. Its second began after the resume did,
-    // and is over once the third reads this process.
+    // and is over once the third begins.
     let deadline = Instant::now() + common::WAIT;
     while passes.load(Ordering::SeqCst) < 3 {
         assert!(Instant::now() < deadline, "the walk does not go on");
@@ -2051,6 +2095,63 @@ async fn a_walk_that_was_held_up_does_not_kill_the_result_resume() {
             raw_tail_ref: String::new(),
         }
     );
+}
+
+/// Nothing has to live after the last run of an attempt, so its walks go on
+/// when the read comes free, and kill a marked process outside the group.
+#[tokio::test]
+async fn a_walk_that_was_held_up_at_the_last_run_kills_once_its_read_comes_free() {
+    let StuckRead { procs, release, .. } = stuck_read();
+    let script = format!(
+        "{}; echo {}; echo {}",
+        sh_background("setsid"),
+        init_line(),
+        finish_line()
+    );
+    let rig = Rig::with_procs(vec![("sh", sh(&script))], procs);
+    let job = "W4";
+    let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the runtime's exit ends the run")
+        .unwrap();
+    let bodies = rig.bodies();
+    assert!(
+        matches!(bodies.last(), Some(Body::Result(_))),
+        "{bodies:#?}"
+    );
+    let pid = background_pid(&rig, job);
+    assert!(common::alive(pid), "the walk is held up");
+    drop(release);
+    gone(pid).await;
+    assert!(rig.worktree(job).exists());
+}
+
+/// The look whether the group in the record is still the attempt's reads
+/// `/proc` as a walk does. Held up, it says no after its limit: the group
+/// gets no signal, the death is reported, and the walks kill when the read
+/// comes free.
+#[tokio::test]
+async fn an_orphan_whose_group_cannot_be_looked_up_gets_no_signal_and_is_reported_dead() {
+    let StuckRead { procs, release, .. } = stuck_read();
+    let rig = Rig::with_procs(vec![], procs);
+    let job = "W3";
+    let mut marked = orphan(
+        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+        &marker_of(&rig, job),
+        true,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&marked)));
+    attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
+    assert_eq!(marked.try_wait().unwrap(), None, "the walk is held up");
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
+    drop(release);
+    let swept = tokio::time::timeout(common::WAIT, marked.wait())
+        .await
+        .expect("the marked process is gone");
+    // A SIGTERM to the group would have ended it with code 7.
+    assert_eq!(swept.unwrap().signal(), Some(9));
 }
 
 /// No resume follows the kill of an attempt from before a restart, so its

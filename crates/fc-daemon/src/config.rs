@@ -89,7 +89,7 @@ pub struct ProbeConfig {
     #[serde(default = "default_probe_prompt")]
     pub prompt: String,
     /// How long one prompt may take to refresh the status line, in seconds.
-    /// Without it: half the interval, and 120 s at most.
+    /// Without it: half the interval, and 120 s at most. From 1 to 3600.
     pub refresh_wait_s: Option<u64>,
 }
 
@@ -112,6 +112,10 @@ pub const START_DEADLINE_S: u64 = 600;
 /// the 10 s that the daemon waits for the git processes it killed, for the
 /// removal of the directory and for the way to the core.
 const JUDGED_PLACEMENT_MAX_S: u64 = START_DEADLINE_S - 60;
+
+/// The highest `probe.refresh_wait_s`: an hour, six of the default
+/// intervals. A wait without a limit can lie past the end of the clock.
+const REFRESH_WAIT_MAX_S: u64 = 3600;
 
 fn default_repo_url() -> String {
     "https://github.com/{repo}.git".to_owned()
@@ -159,6 +163,14 @@ impl Config {
                 "judged_placement_s is {}, and must be from 1 to {JUDGED_PLACEMENT_MAX_S}: the \
                  core ends an attempt that has not started after {START_DEADLINE_S} s",
                 cfg.judged_placement_s
+            );
+        }
+        if let Some(wait) = cfg.probe.refresh_wait_s
+            && !(1..=REFRESH_WAIT_MAX_S).contains(&wait)
+        {
+            bail!(
+                "probe.refresh_wait_s is {wait}, and must be from 1 to {REFRESH_WAIT_MAX_S}: \
+                 with 0 no answer is in time, and the probe restarts for ever"
             );
         }
         for (name, rt) in &cfg.runtimes {

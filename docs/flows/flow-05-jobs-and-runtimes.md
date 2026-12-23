@@ -273,7 +273,9 @@ subscription pool runs the probe:
 - **Ship.** When `usage.json` is rewritten after that prompt's response, the
   daemon sends `UsageSample` with `sampled_at` = the time the status line wrote
   it. A file not rewritten since the prompt is not a sample: the daemon ships
-  nothing and reports `UsageProbe{state: NO_REFRESH}` (**judgment**, J97).
+  nothing and reports `UsageProbe{state: NO_REFRESH}` (**judgment**, J97). It
+  waits half the interval for the rewrite, and 2 min at most, or the time
+  that the daemon's setting `probe.refresh_wait_s` names (1 s to 1 h).
 - **Restart.** If the tmux session or the `claude` process is gone, or two
   prompts in a row bring no refresh, the daemon reports
   `UsageProbe{state: DOWN}`, kills what is left of the probe and starts a new
@@ -1602,14 +1604,26 @@ issue 25).
   the marker. The daemon kills it at the exit. It looks three times, because one
   look misses a child that is forked during it. It waits 10 s for the looks, because
   a process that is stuck in the kernel can block one.
-- A look that is still going on after the 10 s kills nothing more (**judgment**, F5-J52;
-  issue 35). The result resume (§7.4) carries the marker of the run before it, and a kill
-  that lands after the resume began would end the attempt as a death that counts. A marked
-  process that the looks did not reach lives on, unless the looks at the end of the resume
-  reach it. The daemon's log names the attempt.
-- The looks for an attempt from before a restart of the daemon go on after the 10 s, and
-  kill what they find. Nothing of that attempt starts again. Only these looks reach the git
+- Looks that are still going on after the 10 s go on beside the daemon's other work, and
+  kill what they find when the read comes free (**judgment**, F5-J52; issue 35). So do the
+  looks for an attempt from before a restart of the daemon. Only those reach the git
   processes of a judged head that outlived their daemon (§3.10).
+- The daemon stops such looks in one case: before it starts the result resume (§7.4). The
+  resume carries the marker of the run before it, and a kill that lands after the resume
+  began would end the attempt as a death that counts. The looks at the end of the resume
+  find what the stopped looks had not reached.
+- While the read hangs, a marked process outside the group lives on, and for good when the
+  daemon ends before the read comes free. Nothing looks for it again: the attempt's record
+  is ended, so no later `Kill` and no new start of the daemon finds the attempt. The
+  daemon's log has one line for it, with `FC_ATTEMPT=<marker>` and the pid whose read
+  hangs. The core learns of the process only when it sits in the attempt's worktree: the
+  cleanup then keeps the worktree, and the alert `cleanup-kept` follows
+  ([flow 6 §8](flow-06-landing.md#8-cleanup)). An operator finds it with
+  `grep -l 'FC_ATTEMPT=<marker>' /proc/[0-9]*/environ`.
+- For an attempt from before a restart the daemon first asks whether the group in its
+  record still holds a marked process, and signals the group only then. That look has the
+  same 10 s. Held up, it counts as a no: the group gets no signal, and the looks for the
+  marker follow.
 - A shared server that an attempt starts, such as a build cache for the whole
   user, carries that attempt's marker and dies with it, also when another attempt
   uses it by then.
@@ -2144,12 +2158,14 @@ The next eight are of 2026-12-23, for the `review` job.
   after a restart of the machine, and each git command would write the ledger. The placement of
   a worktree keeps its git processes unmarked: they write the mirror, which all attempts share.
 - **F5-J52** (2026-12-23, issue 35): the 10 s end the daemon's wait for the looks, not the
-  looks: a read of `/proc` that hangs cannot be stopped. At the end of a run the looks that
-  are still going on kill nothing more. For an attempt from before a restart they go on.
-  The daemon holds one lock over each kill and over the end of its wait, so no kill lands
-  after the wait is over. Rejected: a flag that a look reads before each kill, because the
-  resume can start between the read and the kill. Rejected: a marker of its own for each
-  run, because the kill of an attempt from before a restart has to find them all.
+  looks: a read of `/proc` that hangs cannot be stopped. The looks go on and kill what they
+  find, except that the daemon stops those of a run before it starts the run's result
+  resume. The looks hold one lock over each kill, and the stop takes the same lock, so no
+  kill lands after it. Rejected: a stop at the end of every wait, because after the last run
+  and for an attempt from before a restart nothing has to live, and a marked process would
+  live on that the looks can still end. Rejected: a flag that a look reads before each kill,
+  because the resume can start between the read and the kill. Rejected: a marker of its own
+  for each run, because the kill of an attempt from before a restart has to find them all.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

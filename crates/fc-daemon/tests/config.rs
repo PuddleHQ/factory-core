@@ -183,6 +183,24 @@ fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
 }
 
 #[test]
+fn the_probes_wait_for_an_answer_is_from_a_second_to_an_hour() {
+    let with = |seconds: u64| format!("{REQUIRED}[probe]\nrefresh_wait_s = {seconds}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let taken = |seconds| {
+        let cfg = load(dir.path(), &with(seconds)).unwrap();
+        cfg.probe.refresh_wait_s
+    };
+    assert_eq!([taken(1), taken(3600)], [Some(1), Some(3600)]);
+    assert_eq!(
+        [error(&with(0)), error(&with(3601))],
+        [0, 3601].map(|seconds| format!(
+            "probe.refresh_wait_s is {seconds}, and must be from 1 to 3600: with 0 no answer is \
+             in time, and the probe restarts for ever"
+        ))
+    );
+}
+
+#[test]
 fn the_limit_on_a_judged_placement_ends_a_minute_before_the_start_deadline_of_the_core() {
     let with = |seconds: u64| format!("{REQUIRED}judged_placement_s = {seconds}\n");
     let dir = tempfile::tempdir().unwrap();
