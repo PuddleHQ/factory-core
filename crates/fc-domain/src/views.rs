@@ -289,6 +289,7 @@ impl State {
             | EventBody::UsageProbeDown(_)
             | EventBody::UsageProbeRestarted(_)
             | EventBody::UsageLimitHit(_)
+            | EventBody::QueueHeld(_)
             | EventBody::JobRequested(_)
             | EventBody::JobCreated(_)
             | EventBody::AttemptCreated(_)

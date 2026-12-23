@@ -13,11 +13,13 @@ use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     Cause, CoreConfig, Exit, Footprint, HostProperties, Priority, Protocol, Resources,
-    RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Tier, UsageWindow,
+    ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless,
+    TasklessWork, Tier, UsageWindow,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, HostEnrolled, HostRegistered,
-    RepoEnrolled, RepoSettingsApplied, TaskCreated, TaskUnstuck, TokenMinted, UsageSampled,
+    JobRequested, RepoEnrolled, RepoSettingsApplied, TaskCreated, TaskUnstuck, TokenMinted,
+    UsageSampled,
 };
 use fc_domain::{
     Actor, AttemptRef, Bp, Event, EventBody, HostId, PoolId, RepoName, RuntimeName, TaskId,
@@ -813,18 +815,16 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
     let network = core.start(2).await;
     core.die(network, Cause::Network).await;
     let running = core.start(3).await;
+    let window = |used| UsageWindow {
+        used: Bp(used),
+        resets_at: None,
+    };
     core.submit(EventBody::UsageSampled(UsageSampled {
         host_id: host(),
         pool: PoolId("sub".into()),
         source: SampleSource::Probe,
-        five_h: UsageWindow {
-            used: Bp(1_250),
-            resets_at: None,
-        },
-        seven_d: UsageWindow {
-            used: Bp(7_550),
-            resets_at: None,
-        },
+        five_h: window(1_250),
+        seven_d: window(7_550),
         sampled_at: now(),
     }))
     .await;
@@ -898,12 +898,60 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
                 subject: r#"{"kind":"task","task_id":"T-1"}"#.into(),
                 detail: format!("{}: 3 counted deaths", blocked.job_id),
             }],
+            jobs: Vec::new(),
         }
     );
 }
 
 #[tokio::test]
-async fn a_backoff_that_has_passed_shows_no_wait() {
+async fn the_status_shows_an_active_job_without_a_task_and_what_holds_it() {
+    let core = core().await;
+    core.ready().await;
+    let request = |pr| {
+        EventBody::JobRequested(JobRequested {
+            job: Taskless {
+                work: TasklessWork::Review {
+                    subject: ReviewSubject {
+                        repo: RepoName("acme/widgets".into()),
+                        pr,
+                        head_sha: "abc".into(),
+                    },
+                },
+                priority: (pr == 8).then_some(Priority::P0),
+            },
+        })
+    };
+
+    core.submit(request(7)).await;
+    core.submit(request(8)).await;
+
+    let state = core.writer.state();
+    let ids: Vec<String> = state.jobs.keys().map(ToString::to_string).collect();
+    let [first, second] = ids.as_slice() else {
+        panic!("two jobs: {ids:?}");
+    };
+    let job = |job_id: &String, subject: &str, priority: &str| pb::JobStatus {
+        job_id: job_id.clone(),
+        kind: "review".into(),
+        subject: subject.into(),
+        priority: priority.into(),
+        wait: "the config names no runtime for its tier".into(),
+        attempt: 0,
+        attempt_state: String::new(),
+        host_id: String::new(),
+        counted_deaths: 0,
+    };
+    assert_eq!(
+        core.status().await.jobs,
+        [
+            job(first, "acme/widgets#7 at abc", "P1"),
+            job(second, "acme/widgets#8 at abc", "P0"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_row_whose_backoff_has_passed_shows_the_gate_that_holds_it() {
     let core = core().await;
     core.ready_with(Some(1)).await;
     core.task_add(task("t1", "limited")).await.unwrap();
@@ -926,6 +974,9 @@ async fn a_backoff_that_has_passed_shows_no_wait() {
     let limited = &core.status().await.tasks[0];
     assert_eq!(
         (limited.state.as_str(), limited.wait.as_str()),
-        ("queued", "")
+        (
+            "queued",
+            "no online host with linux has a free slot for claude-cli"
+        )
     );
 }

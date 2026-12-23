@@ -1,6 +1,7 @@
 //! The folded state: what every event so far adds up to. It is plain data.
 //! `apply` (in `apply.rs`) is the only writer, and the rules read it.
 
+use crate::binding::{Binding, UsageHold};
 use crate::brief::{Brief, LastFailure};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
@@ -23,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 13;
+pub const STATE_VERSION: u32 = 18;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -236,22 +237,45 @@ impl Pool {
     /// §1.14, in its order: `stop`, then `stale`, then `judge`, then `ok`.
     #[must_use]
     pub fn state(&self, now: Timestamp) -> PoolState {
-        let over = |w: UsageWindow| {
-            w.used >= knobs::USAGE_STOP && w.resets_at.is_none_or(|resets| now < resets)
-        };
-        if self
-            .limit
-            .as_ref()
-            .is_some_and(|limit| now < limit.reset_at)
-        {
+        if self.stops(now).next().is_some() {
             return PoolState::Stop;
         }
         match &self.last_sample {
-            Some(sample) if over(sample.five_h) || over(sample.seven_d) => PoolState::Stop,
             Some(sample) if now - sample.sampled_at >= knobs::USAGE_FRESH => PoolState::Stale,
             Some(sample) if sample.five_h.used >= knobs::USAGE_JUDGE => PoolState::Judge,
             Some(_) => PoolState::Ok,
             None => PoolState::Stale,
+        }
+    }
+
+    /// The reset time of everything that stops the pool now: a limit hit, and
+    /// each window at `USAGE_STOP`. An item is `None` when no reset is known.
+    fn stops(&self, now: Timestamp) -> impl Iterator<Item = Option<Timestamp>> {
+        let limit = self.limit.iter().map(|limit| Some(limit.reset_at));
+        let windows = self
+            .last_sample
+            .iter()
+            .flat_map(|sample| [sample.five_h, sample.seven_d])
+            .filter(|window| window.used >= knobs::USAGE_STOP)
+            .map(|window| window.resets_at);
+        limit
+            .chain(windows)
+            .filter(move |reset| reset.is_none_or(|at| now < at))
+    }
+
+    /// Why the pool admits no job of any priority, P0 included. It is stopped
+    /// until the last of its resets.
+    #[must_use]
+    pub fn hold(&self, now: Timestamp) -> Option<UsageHold> {
+        match self.state(now) {
+            PoolState::Stop => {
+                let resets: Option<Vec<Timestamp>> = self.stops(now).collect();
+                Some(UsageHold::Stop {
+                    reset_at: resets.and_then(|resets| resets.into_iter().max()),
+                })
+            }
+            PoolState::Stale => Some(UsageHold::Stale),
+            PoolState::Judge | PoolState::Ok => None,
         }
     }
 }
@@ -290,6 +314,10 @@ pub struct Task {
     /// The sequence number of the row's `task.created`: its age in the
     /// launch queue (flow 4 §3).
     pub created_seq: u64,
+    /// What the last `queue.held` recorded for the wait that still lasts: of
+    /// the row in the launch queue, or of its `unstick`. Never of both, since
+    /// a `queued` row has its `unstick` cancelled.
+    pub held: Option<Binding>,
 }
 
 impl Task {
@@ -364,6 +392,8 @@ pub struct Wait {
     /// Why the last attempt left no valid result, for the next attempt's
     /// prompt (flow 5 §7.1, J58). A task's brief keeps the same.
     pub last_failure: Option<LastFailure>,
+    /// As `Task::held`.
+    pub held: Option<Binding>,
 }
 
 impl Job {
@@ -687,13 +717,28 @@ impl State {
             .map_or(&[], |c| c.peaks.as_slice())
     }
 
-    /// The ledger of one host: the sum of its unreleased reservations.
+    /// The ledger of each host that has one: the sum of its unreleased
+    /// reservations.
+    #[must_use]
+    pub fn ledgers(&self) -> BTreeMap<&HostId, Size> {
+        let mut ledgers: BTreeMap<&HostId, Size> = BTreeMap::new();
+        for (_, attempt) in self.current_attempts() {
+            if let Some(r) = attempt
+                .reservation
+                .as_ref()
+                .filter(|r| r.released.is_none())
+            {
+                let sum = ledgers.entry(&r.host_id).or_default();
+                *sum = sum.plus(r.size);
+            }
+        }
+        ledgers
+    }
+
+    /// The ledger of one host.
     #[must_use]
     pub fn reserved_on(&self, host_id: &HostId) -> Size {
-        self.current_attempts()
-            .filter_map(|(_, attempt)| attempt.reservation.as_ref())
-            .filter(|r| r.released.is_none() && r.host_id == *host_id)
-            .fold(Size::default(), |sum, r| sum.plus(r.size))
+        self.ledgers().remove(host_id).unwrap_or_default()
     }
 
     #[must_use]
@@ -702,10 +747,15 @@ impl State {
     }
 
     #[must_use]
-    pub fn stop_is_on(&self, scope: StopScope) -> bool {
+    pub fn stop(&self, scope: StopScope) -> Option<&Stop> {
         self.stops
             .iter()
-            .any(|stop| stop.scope == scope && self.now < stop.until)
+            .find(|stop| stop.scope == scope && self.now < stop.until)
+    }
+
+    #[must_use]
+    pub fn stop_is_on(&self, scope: StopScope) -> bool {
+        self.stop(scope).is_some()
     }
 
     /// Silence counts only the core's uptime since its current boot: it runs
@@ -751,6 +801,12 @@ impl State {
         })?;
         let since = attempt.accepted_at.unwrap_or(attempt.created_at);
         Some(since.max(host.session_opened_at?) + knobs::START_DEADLINE)
+    }
+
+    /// The rows with an `unstick` that waits (J98). They wait outside the
+    /// launch queue.
+    pub(crate) fn unsticks(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.values().filter(|task| task.unstick.is_some())
     }
 
     /// The checks of an `unstick` command (J86): a known task with no

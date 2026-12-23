@@ -7,6 +7,7 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::UsageHold;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::*;
@@ -44,8 +45,8 @@ fn a_stale_pool_launches_nothing_p0_included_until_a_fresh_sample() {
     let stale = sim.input(add_task(1, Priority::P0));
     let fresh = sim.input(sample(10, 10, T0));
 
-    assert_eq!(stale, vec![]);
-    assert_eq!(fresh[0], job_created(16, 1));
+    assert_eq!(stale, vec![row_held(1, usage(UsageHold::Stale))]);
+    assert_eq!(fresh[0], job_created(17, 1));
     assert_eq!(fresh.len(), 7);
     assert_eq!(
         fresh[6],
@@ -73,7 +74,7 @@ fn a_sample_older_than_the_freshness_window_makes_the_pool_stale() {
         at_the_window,
         vec![stale_alert("last sample at 1797000000000")]
     );
-    assert_eq!(placed, vec![]);
+    assert_eq!(placed, vec![row_held(1, usage(UsageHold::Stale))]);
 }
 
 #[test]
@@ -93,7 +94,7 @@ fn a_sample_dated_in_the_future_is_fresh_only_from_its_receipt() {
         at_the_window,
         vec![stale_alert("last sample at 1797000000000")]
     );
-    assert_eq!(placed, vec![]);
+    assert_eq!(placed, vec![row_held(1, usage(UsageHold::Stale))]);
     assert_eq!(pool_state(&sim), PoolState::Stale);
 }
 
@@ -151,7 +152,15 @@ fn a_window_at_the_stop_line_stops_launches_on_the_pool() {
 
     let decisions = sim.input(add_task(1, Priority::P0));
 
-    assert_eq!(decisions, vec![]);
+    assert_eq!(
+        decisions,
+        vec![row_held(
+            1,
+            usage(UsageHold::Stop {
+                reset_at: Some(T0 + Span::hours(100))
+            })
+        )]
+    );
     assert_eq!(pool_state(&sim), PoolState::Stop);
 }
 

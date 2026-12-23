@@ -647,15 +647,6 @@ pub enum PoolState {
     Ok,
 }
 
-impl PoolState {
-    /// Whether the pool admits a new standard-tier job. `stale` is a hard
-    /// fail for every priority, P0 included.
-    #[must_use]
-    pub fn admits(self) -> bool {
-        matches!(self, Self::Ok | Self::Judge)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RevokeOutcome {

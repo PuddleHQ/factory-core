@@ -13,7 +13,7 @@ use crate::payload::{
     GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
     HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
     JobFinished, JobRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved,
-    PrOpenRequested, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
+    PrOpenRequested, PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied,
     ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied, ResultReceived,
     ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
     RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
@@ -250,6 +250,8 @@ catalogue! {
     Input    "usage.probe_down"        v 1 => UsageProbeDown(UsageProbeDown),
     Input    "usage.probe_restarted"   v 1 => UsageProbeRestarted(UsageProbeRestarted),
     Decision "usage.limit_hit"         v 1 => UsageLimitHit(UsageLimitHit),
+
+    Decision "queue.held"              v 1 => QueueHeld(QueueHeld),
 
     Input    "job.requested"           v 1 => JobRequested(JobRequested),
     Decision "job.created"             v 2 => JobCreated(JobCreated),

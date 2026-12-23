@@ -555,6 +555,34 @@ fn status_reply() -> pb::StatusReply {
                     },
                 ],
             },
+            pb::TaskStatus {
+                task_id: "T-3".into(),
+                title: "waiting".into(),
+                priority: "P1".into(),
+                state: "queued".into(),
+                wait: "waits for T-2".into(),
+                ..pb::TaskStatus::default()
+            },
+        ],
+        jobs: vec![
+            pb::JobStatus {
+                job_id: "J-20".into(),
+                kind: "review".into(),
+                subject: "acme/widgets#12 at abc".into(),
+                priority: "P1".into(),
+                wait: "backoff until 7 ms".into(),
+                attempt: 1,
+                attempt_state: "dead".into(),
+                host_id: "work-1".into(),
+                counted_deaths: 1,
+            },
+            pb::JobStatus {
+                job_id: "J-21".into(),
+                kind: "review".into(),
+                subject: "acme/gadgets#3 at def".into(),
+                priority: "P0".into(),
+                ..pb::JobStatus::default()
+            },
         ],
         hosts: vec![pb::HostStatus {
             host_id: "work-1".into(),
@@ -577,13 +605,16 @@ fn status_reply() -> pb::StatusReply {
 }
 
 #[tokio::test]
-async fn status_prints_one_line_per_task_host_pool_and_alert() {
+async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
     let core = serve_with(false, false, status_reply(), "localhost").await;
     assert_eq!(
         core.cli(&["status"]).await.unwrap(),
         "last event 104\n\
          task T-1 [P2] blocked blocked one blocked: relaunch-cap | J-14/3 dead on work-1 (3 counted deaths)\n\
          task T-2 [P0] running landing | acme/widgets#12 armed at abc | acme/gadgets#3 open at def\n\
+         task T-3 [P1] queued waiting held: waits for T-2\n\
+         job J-20 [P1] review acme/widgets#12 at abc held: backoff until 7 ms | J-20/1 dead on work-1 (1 counted deaths)\n\
+         job J-21 [P0] review acme/gadgets#3 at def\n\
          host work-1 online (1 live attempts)\n\
          pool sub ok 5h 12.5% 7d 75%\n\
          alert relaunch-cap {\"kind\":\"task\",\"task_id\":\"T-1\"} J-14: 3 counted deaths\n"

@@ -424,9 +424,51 @@ fn review() -> Sim {
     sim
 }
 
+/// Rows that wait for a dep, for a decision, for the end of a STOP and for
+/// room on the host.
+fn holds() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(register("h1", 6, &[]));
+    let first = sim.start_task(1);
+    let mut dependent = task(2, Priority::P0);
+    dependent.deps = vec![TaskId(1)];
+    sim.input(EventBody::TaskCreated(dependent));
+    let mut undecided = task(3, Priority::P0);
+    undecided.needs = vec!["D-1".into()];
+    sim.input(EventBody::TaskCreated(undecided));
+    sim.input(add_task(4, Priority::P1));
+    let end = sim.clock + Span::mins(8);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: end,
+        reason: "maintenance".into(),
+    }));
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+    sim.input(result(first, finish, None));
+    up_to(&mut sim, Span::mins(8));
+    let kinds: BTreeSet<String> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::QueueHeld(held) = &event.body else {
+                return None;
+            };
+            let binding = serde_json::to_value(&held.binding).unwrap();
+            Some(binding["kind"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["deps", "needs", "reservation", "stop"]
+            .map(String::from)
+            .into()
+    );
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
-    runs.extend([one_slot(), usage_limits(), review()]);
+    runs.extend([one_slot(), usage_limits(), review(), holds()]);
     runs.extend(deadlines());
     runs.push(lifecycle());
     runs

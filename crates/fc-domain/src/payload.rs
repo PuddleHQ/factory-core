@@ -4,6 +4,7 @@
 //! Every event a daemon message causes carries `host_id`, so the fold never
 //! reads the event envelope: any such event is a sign of life (F5-J6).
 
+use crate::binding::{Binding, Waiter};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
     Tags, TaskId, Timestamp,
@@ -116,6 +117,16 @@ pub struct StopSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopCleared {
     pub scope: StopScope,
+}
+
+// ---------- the launch queue ----------
+
+/// What holds a waiting row, job or `unstick` changed (flow 4 §6). A launch, a
+/// terminal state or `task.unstick_cancelled` ends the wait in the fold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueHeld {
+    pub subject: Waiter,
+    pub binding: Binding,
 }
 
 // ---------- hosts ----------

@@ -24,7 +24,7 @@ fn a_host_silent_for_the_lease_is_suspect_and_nothing_new_is_placed_on_it() {
 
     assert_eq!(early, vec![]);
     assert_eq!(at_the_lease, vec![silence(EventBody::HostSuspect, 30)]);
-    assert_eq!(placed, vec![]);
+    assert_eq!(placed, vec![row_held(1, no_slot(&["linux"]))]);
 }
 
 #[test]
@@ -65,6 +65,7 @@ fn a_suspect_host_keeps_its_reservations_until_it_is_lost() {
                 TransitionCause::Relaunch
             ),
             revoke_ordered(at),
+            row_held(1, no_slot(&["linux"])),
         ]
     );
     assert_eq!(sim.state.reserved_on(&"h1".into()), Size::default());
