@@ -623,6 +623,72 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
 }
 
 #[tokio::test]
+async fn status_escapes_the_control_characters_of_every_text() {
+    let x = |name: &str| format!("{name}\n\u{1b}é");
+    let reply = pb::StatusReply {
+        last_event_seq: 1,
+        tasks: vec![pb::TaskStatus {
+            task_id: x("id"),
+            title: x("title"),
+            priority: x("prio"),
+            state: x("state"),
+            blocked_reason: x("reason"),
+            wait: x("wait"),
+            current_job: x("job"),
+            attempt: 1,
+            attempt_state: x("dead"),
+            host_id: x("host"),
+            counted_deaths: 0,
+            prs: vec![pb::PrStatus {
+                repo: x("repo"),
+                number: 1,
+                landing_state: x("open"),
+                head_sha: x("sha"),
+            }],
+        }],
+        jobs: vec![pb::JobStatus {
+            job_id: x("id"),
+            kind: x("kind"),
+            subject: x("subject"),
+            priority: x("prio"),
+            wait: x("wait"),
+            attempt: 1,
+            attempt_state: x("dead"),
+            host_id: x("host"),
+            counted_deaths: 0,
+        }],
+        hosts: vec![pb::HostStatus {
+            host_id: x("id"),
+            name: x("name"),
+            state: x("state"),
+            live_attempts: 0,
+        }],
+        pools: vec![pb::PoolStatus {
+            pool: x("id"),
+            state: x("state"),
+            five_h_pct: 1.0,
+            seven_d_pct: 2.0,
+        }],
+        alerts: vec![pb::AlertStatus {
+            kind: x("kind"),
+            subject: x("subject"),
+            detail: x("detail"),
+        }],
+    };
+    let core = serve_with(false, false, reply, "localhost").await;
+
+    // `~` stands for the escaped newline and escape character, and the `é`.
+    let expected = "last event 1\n\
+         task id~ [prio~] state~ title~ blocked: reason~ held: wait~ | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~\n\
+         job id~ [prio~] kind~ subject~ held: wait~ | id~/1 dead~ on host~ (0 counted deaths)\n\
+         host id~ state~ (0 live attempts)\n\
+         pool id~ state~ 5h 1% 7d 2%\n\
+         alert kind~ subject~ detail~\n"
+        .replace('~', r"\n\u{1b}é");
+    assert_eq!(core.cli(&["status"]).await.unwrap(), expected);
+}
+
+#[tokio::test]
 async fn a_refused_command_and_an_unreadable_ca_are_errors() {
     let refusing = serve_with(false, true, pb::StatusReply::default(), "127.0.0.1").await;
     let refused = refusing

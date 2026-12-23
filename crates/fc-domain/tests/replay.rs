@@ -466,9 +466,63 @@ fn holds() -> Sim {
     sim
 }
 
+/// A checkpoint, and the refused results whose texts replay recomputes
+/// (F5-J35): of another kind, and of a branch without its `head_sha`.
+fn refusals() -> Sim {
+    let mut sim = Sim::ready();
+    let of_kind = |kind: &str| {
+        let mut payload = worker_payload(&json!({"outcome": "finish"}));
+        payload["kind"] = json!(kind);
+        payload
+    };
+    let no_sha = json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-1"},
+        "pr": {"title": "do the thing", "body_md": "done"}
+    });
+    let scenes = [
+        (1, of_kind("fixer")),
+        (1, worker_payload(&json!({"outcome": "checkpoint"}))),
+        (1, worker_payload(&no_sha)),
+        (1, worker_payload(&json!({"outcome": "finish"}))),
+        (2, of_kind("review")),
+        (2, worker_payload(&json!({"outcome": "finish"}))),
+    ];
+    for id in [1, 2] {
+        sim.input(add_task(id, Priority::P2));
+    }
+    for (id, payload) in scenes {
+        let at = sim.current(id);
+        sim.start(at);
+        sim.input(result(at, payload, None));
+    }
+    let reasons: Vec<&str> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::ResultRefused(refused) = &event.body else {
+                return None;
+            };
+            Some(refused.reason.as_str())
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "unknown variant `fixer`, expected `worker`",
+            "missing field `head_sha`",
+            "unknown variant `review`, expected `worker`",
+        ]
+    );
+    for id in [1, 2] {
+        assert_eq!(sim.task_state(id), TaskState::Done { finished_by: None });
+    }
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
-    runs.extend([one_slot(), usage_limits(), review(), holds()]);
+    runs.extend([one_slot(), usage_limits(), review(), holds(), refusals()]);
     runs.extend(deadlines());
     runs.push(lifecycle());
     runs

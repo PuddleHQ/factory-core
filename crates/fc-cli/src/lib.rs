@@ -374,7 +374,20 @@ fn status(reply: &pb::StatusReply) -> String {
             .iter()
             .map(|a| format!("alert {} {} {}", a.kind, a.subject, a.detail)),
     );
-    let mut out = lines.join("\n");
+    lines.iter().map(|line| one_line(line)).collect()
+}
+
+/// A line of the status with its control characters escaped, and its end.
+/// Titles, tags and texts come from outside, and a newline in one would forge a line.
+fn one_line(line: &str) -> String {
+    let mut out = String::new();
+    for c in line.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
     out.push('\n');
     out
 }

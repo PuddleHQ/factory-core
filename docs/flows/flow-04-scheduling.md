@@ -472,9 +472,18 @@ same pass changes nothing, because the core records after the walk.
   recorded.
 - **The first pass of a core that records bindings** records one event for each row that
   waits.
-- **The limit.** A pass may make 10,000 decisions. With more rows than that at one gate, an
-  input that flips the gate is refused (J124), and a tick that flips it stops the core
-  (J131). Unit 18 of the build plan has that limit in its scope.
+- **Two cases that unit 18 has to weigh.** With 1,000 rows that wait for room, a host that
+  goes silent gives 1,000 events, and its return gives 1,000 more. With large rows that wait
+  for room (`reservation`), a small job that takes the last slot changes them all to
+  `runtime`, and the end of that job changes them all back.
+- **The limit.** A pass may make 10,000 decisions, and every decision of the pass counts, not
+  only `queue.held`. An alert per row halves the number of rows: when a host registers with
+  too little room for them, each row gets `queue.held` and the alert `unfittable`, so about
+  5,000 rows reach the limit. An input over the limit is refused (J124), and a tick over it
+  stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
+  its place, and the core runs on without the config of that boot. The first boot of this
+  version can meet that, because it records the reason of every waiting row. Unit 18 of the
+  build plan has the limit in its scope.
 
 **The idle reason** is one of the four facts of
 [§1.2](../05-glossary.md#12-launch_queue) (verified, T-3316):
