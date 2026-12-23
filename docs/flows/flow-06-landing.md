@@ -2091,7 +2091,7 @@ the line of the job says what holds it.
 
 ## Open questions
 
-Questions 3 and 4 are open. Their default is what the code does until the user answers, and it is
+Questions 3, 4 and 5 are open. Their default is what the code does until the user answers, and it is
 not a decision. **Questions 1 and 2 were answered on 2026-12-23.** The driver asked for the live run
 in a public scratch repository and named the default of question 1 as still open. The whole
 answer was: "Ok for the trail once things are in place, the things you ask for were explicitly
@@ -2151,6 +2151,11 @@ after the MWE.
    review can call the old finding fixed and say why (F5-J46). An overrule command is shorter.
    It would also let the driver put its own judgment in place of the review.
    **Default:** nobody can.
+5. **How does the user tell the core that a repo no longer requires `review`?** Once a poll has
+   shown `review` as required, the core asks for its own verdict there for good (F6-J65), so that
+   nobody can take the review away by editing the ruleset. After a removal on purpose, the core
+   still pays for a review of every head, and `ruleset-mismatch` stands.
+   **Default:** no command takes it back.
 
 The user confirmed two others on 2026-12-22: the core runs the
 `review` job ([§3.1](#31-the-review-job-mwe)), and the risk of the unpinned check is

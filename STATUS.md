@@ -1173,12 +1173,14 @@ above and in that file's history.
   reserve. They are the
   [open questions of flow 4](docs/flows/flow-04-scheduling.md#open-questions), and none blocks
   the build.
-- **The live run is allowed** (user, 2026-12-23), in a public scratch repo, usage included. It
-  waits until the edges with `core task drop` and the fixes of issues 80 and 82 are on `master`. The
-  plan is `~/.claude/orchestrate/factory-core-mwe/plan-live-trial.md`. The same answer covers
-  workers that run as the OS user of the core, on the user's own repositories only.
-- **Two questions on the review job wait for the user** (2026-12-23): which model reviews, and
-  whether anybody may overrule a wrong `block`. They are questions 3 and 4 of
+- **The live run is done** (2026-12-23, allowed by the user that day). The core reviewed and landed
+  three tasks in the public scratch repo `PuddleHQ/factory-trial`. Two needed a hand, for the gaps
+  of issue 96. The record is `docs/trial-run-2026-12-23.md`. The instance is stopped, and its data is
+  in `.local/live` of the worktree `live-trial`. The same answer of the user covers workers that
+  run as the OS user of the core, on the user's own repositories only.
+- **Three questions on the review job wait for the user** (2026-12-23): which model reviews,
+  whether anybody may overrule a wrong `block`, and how the user tells the core that a repo no longer
+  requires `review`. They are questions 3 to 5 of
   [flow 6](docs/flows/flow-06-landing.md#open-questions), and their defaults hold until then.
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
@@ -1251,15 +1253,16 @@ change reviews it. The driver posts the verdict and puts the pull request in the
 queue. The state of a unit is the state of its pull request, so this table names no states.
 A unit is done when its pull requests have merged and none of its issues is open. Merged on
 2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24), 5 (#31), 6 (#54), 21 (#39), 22 (#28,
-#65), 24 (#78), and parts of 7 (#37, #38, #46, #50, #52, #60) and 8 (#44, #45, #53, #61, #63,
-#67, #73, #76, #81, #84). #68 is
+#65), 24 (#78), and parts of 7 (#37, #38, #46, #50, #52, #60, #87) and 8 (#44, #45, #53, #61, #63,
+#67, #73, #76, #81, #84, #95). After #84 came the gaps in landing and reviewing that the live run
+needed closed: #90, #91, #93 and #94. #68 is
 outside the units: no message of a daemon is too large to pass (issue 56). When two pull
 requests are to land together, build and test their merge first. On 2026-12-23 the queue threw
 one out, because a new test of the other called a helper with its old arguments.
 
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
-`changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges (built),
-`core task remove-dep` and `core task drop` (built), scoped STOPs, pacing, overlap and the area cap,
+`changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
+`core task remove-dep` and `core task drop` (#87), scoped STOPs, pacing, overlap and the area cap,
 the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
 (F4-J33). From `fill.stopped` on, the parts are separate modules.
 
@@ -1326,9 +1329,9 @@ the other.
 | 8 | the posted status. Merged as #67 | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§6.1](docs/flows/flow-06-landing.md#61-effects-that-keep-failing-s), F6-J28, F6-J29, F6-J42 to J45 | 6, 7 |
 | 10 | green, red and P8 from the core's own verdict, and `review-mismatch` (issue 13). Merged as #81 | [flow 6 §1](docs/flows/flow-06-landing.md#1-objects), [§3.2](docs/flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), F6-J16, F6-J27, F6-J32, F6-J60 to J63 | 6, 8 |
 | 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head. The subject comes from the observation, 40 lower-case hex digits. Merged as #84 | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F6-J54 to J58, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
-| 11 | the last verdict and the task as files, the checks of `previous`, `maxItems` on `previous`, a limit on the task text that the `Assign` carries, and `protocol_minor` 2 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
+| 11 | the last verdict and the task as files, the checks of `previous`, `maxItems` on `previous`, a limit on the task text that the `Assign` carries, and `protocol_minor` 2. Merged as #95 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
 | 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7, 9; `core task drop` of unit 7, for test 12.7 |
-| 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11 for the fault suite; the live run needs 9, the edges with `core task drop`, and issues 80 and 82, and not 11 (allowed by the user on 2026-12-23) |
+| 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11 for the fault suite. The live run is done ([record](docs/trial-run-2026-12-23.md)); issues 96 and 97 came out of it |
 
 A pull request that adds an event, changes the stored state or changes a rule raises the
 version that belongs to it, and takes the next free number when it is rebased. The findings of a
