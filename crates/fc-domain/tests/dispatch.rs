@@ -104,7 +104,7 @@ fn the_queue_orders_by_priority_then_creation() {
                 TransitionCause::Finish
             ),
             EventBody::CleanupRequested(CleanupRequested {
-                task_id: TaskId(1),
+                of: CleanupOf::Task(TaskId(1)),
                 host_id: "h1".into(),
                 paths: vec![format!("/work/{}/a1", first.job_id)],
             }),

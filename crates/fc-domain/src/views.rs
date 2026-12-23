@@ -2,14 +2,17 @@
 //! operator command, which effects are still owed, and when to tick next.
 
 use crate::event::EventBody;
-use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
+use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState, TaskState,
+    CleanupOf, DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState,
+    TaskState,
 };
-use crate::payload::{HostSpoolAcked, TaskCreated};
+use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
+use crate::rules::reviews;
 use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
+use std::collections::BTreeMap;
 
 /// An effect the core decided and has no read-back for yet. The effect
 /// runner executes each idempotently (read first, then write) and records
@@ -53,9 +56,15 @@ pub enum Intent {
         head_sha: String,
         reason: DisarmReason,
     },
+    /// Post the status `review`. Closed by `review.status_posted`. It is owed
+    /// only while `rules::reviews::allowed` holds it.
+    PostStatus {
+        status: ReviewStatus,
+        description: String,
+    },
     /// Send `Cleanup`. Closed by `cleanup.done`.
     Cleanup {
-        task_id: TaskId,
+        of: CleanupOf,
         host_id: HostId,
         paths: Vec<String>,
     },
@@ -82,6 +91,11 @@ impl Intent {
                 head_sha: head_sha.clone(),
             },
             Self::Disarm { pr, .. } => Effect::Disarm { pr: pr.clone() },
+            Self::PostStatus { status, .. } => Effect::PostStatus {
+                pr: status.pr_ref(),
+                sha: status.sha.clone(),
+                judgment_id: status.judgment_id,
+            },
             Self::Assign { .. } | Self::Kill { .. } | Self::Cleanup { .. } => return None,
         })
     }
@@ -186,19 +200,42 @@ impl State {
                     head_sha: intent.head_sha.clone(),
                 });
             }
-            for cleanup in task
-                .cleanups
-                .iter()
-                .filter(|cleanup| cleanup.kept.is_none())
-            {
-                out.push(Intent::Cleanup {
-                    task_id: task.task_id,
-                    host_id: cleanup.host_id.clone(),
-                    paths: cleanup.paths.clone(),
-                });
-            }
         }
+        // Before the cleanups: the daemon gives a run it is told to kill a
+        // limited time to end before it removes the directory (F6-J38).
+        for stray in &self.strays {
+            out.push(Intent::Kill {
+                at: stray.at,
+                host_id: stray.host_id.clone(),
+                reason: KillReason::Superseded,
+            });
+        }
+        for (of, cleanup) in self.cleanups().filter(|(_, cleanup)| cleanup.owed) {
+            out.push(Intent::Cleanup {
+                of,
+                host_id: cleanup.host_id.clone(),
+                paths: cleanup.paths.clone(),
+            });
+        }
+        self.owed_to_landings(&mut out);
+        out
+    }
+
+    fn owed_to_landings(&self, out: &mut Vec<Intent>) {
         for record in &self.landings {
+            // Before the arm: a `failure` is to stand when GitHub sees that.
+            for status in reviews::allowed(self, record) {
+                let asked = record
+                    .review_post(&status)
+                    .is_some_and(|post| post.posted_at.is_none());
+                if let Some(judgment) = self.judgments.get(&status.judgment_id).filter(|_| asked) {
+                    let description = reviews::description(judgment);
+                    out.push(Intent::PostStatus {
+                        status,
+                        description,
+                    });
+                }
+            }
             if record.arm_requested && record.state == LandingState::Green {
                 out.push(Intent::Arm {
                     pr: record.pr.clone(),
@@ -213,14 +250,13 @@ impl State {
                 });
             }
         }
-        for stray in &self.strays {
-            out.push(Intent::Kill {
-                at: stray.at,
-                host_id: stray.host_id.clone(),
-                reason: KillReason::Superseded,
-            });
-        }
-        out
+    }
+
+    /// Each PR whose `success` is held back, with the PR whose `block` does it
+    /// and that verdict: both have the same head (F6-J43).
+    #[must_use]
+    pub fn reviews_held(&self) -> BTreeMap<&PrRef, (&PrRef, JudgmentId)> {
+        reviews::held(self)
     }
 
     /// The earliest time after `now` at which a rule may fire with no new
@@ -408,6 +444,8 @@ impl State {
             | EventBody::LanderArmed(_)
             | EventBody::LanderDisarmRequested(_)
             | EventBody::LanderDisarmed(_)
+            | EventBody::ReviewStatusRequested(_)
+            | EventBody::ReviewStatusPosted(_)
             | EventBody::CleanupRequested(_)
             | EventBody::CleanupDone(_)
             | EventBody::EffectFailed(_)

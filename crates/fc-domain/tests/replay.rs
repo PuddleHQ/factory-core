@@ -162,7 +162,7 @@ fn lifecycle() -> Sim {
     merged.merge_commit_sha = Some(HEAD2.into());
     sim.input(observed(merged));
     sim.input(EventBody::CleanupDone(CleanupDone {
-        task_id: TaskId(1),
+        of: CleanupOf::Task(TaskId(1)),
         host_id: "h1".into(),
         removed: vec![format!("/work/{}/a1", first.job_id)],
         kept: vec![],
@@ -485,29 +485,58 @@ fn usage_limits() -> Sim {
     sim
 }
 
+fn review_of(head_sha: &str) -> EventBody {
+    EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: head_sha.into(),
+                },
+            },
+            priority: None,
+        },
+    })
+}
+
+/// A review that its host rejects: once for its own reason, four times for
+/// one that counts, and then five in a row after an accept.
+fn rejects() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(review_of(HEAD));
+    let reject = |sim: &mut Sim, attempt, reason, wait| {
+        sim.input(EventBody::AttemptRejected(AttemptRejected {
+            host_id: "h1".into(),
+            at: at(13, attempt),
+            reason,
+            detail: "no".into(),
+        }));
+        up_to(sim, wait);
+    };
+    // The id of J-13 adds 13 s to each wait of the schedule.
+    let waits = [5, 15, 45, 120].map(|mins| Span::mins(mins) + Span::secs(13));
+    reject(&mut sim, 1, RejectReason::Capacity, Span::secs(15));
+    for (attempt, wait) in (2..).zip(waits) {
+        reject(&mut sim, attempt, RejectReason::WorktreeFailed, wait);
+    }
+    sim.start(at(13, 6));
+    sim.input(death(at(13, 6), Cause::Unknown));
+    up_to(&mut sim, waits[0]);
+    for (attempt, wait) in (7..).zip(waits) {
+        reject(&mut sim, attempt, RejectReason::Other, wait);
+    }
+    reject(&mut sim, 11, RejectReason::Other, Span::secs(15));
+    assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Failed);
+    sim
+}
+
 /// A review job that dies once, waits for its backoff, gives one finding too
 /// many and then a verdict. A review of the next head
 /// has a text that is too long, and then blocks it.
 fn review() -> Sim {
-    let mut config = config(None);
-    let choices = config.tiers.values().next().cloned().unwrap();
-    config.tiers.insert(Tier::Complex, choices);
-    let mut sim = Sim::ready_with(config);
-    let request = |head_sha: &str| {
-        EventBody::JobRequested(JobRequested {
-            job: Taskless {
-                work: TasklessWork::Review {
-                    subject: ReviewSubject {
-                        repo: REPO.into(),
-                        pr: 7,
-                        head_sha: head_sha.into(),
-                    },
-                },
-                priority: None,
-            },
-        })
-    };
-    sim.input(request(HEAD));
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(review_of(HEAD));
     sim.start(at(13, 1));
     sim.input(death(at(13, 1), Cause::Unknown));
     up_to(&mut sim, Span::mins(6));
@@ -526,7 +555,7 @@ fn review() -> Sim {
     sim.start(at(13, 3));
     sim.input(result(at(13, 3), verdict("notes", 50), None));
     assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Succeeded);
-    sim.input(request(HEAD2));
+    sim.input(review_of(HEAD2));
     let second = sim.state.jobs.keys().next_back().unwrap().0;
     sim.start(at(second, 1));
     let mut too_long = verdict("block", 1);
@@ -535,6 +564,177 @@ fn review() -> Sim {
     sim.start(at(second, 2));
     sim.input(result(at(second, 2), verdict("block", 1), None));
     assert_eq!(sim.state.judgments.len(), 2);
+    sim
+}
+
+/// Reviews that end with their head or their pull request: in the queue,
+/// before the token, in a backoff, by a kill, with a lost host, and by a
+/// reject after the order. The last one is of a head that no poll has shown.
+fn obsolete_reviews() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    let worker = sim.start_task(1);
+    sim.input(finish_with_branch(worker, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, None)));
+    let review = |sim: &mut Sim, head: &str| {
+        sim.input(review_of(head));
+        at(sim.state.jobs.keys().next_back().unwrap().0, 1)
+    };
+    let show = |sim: &mut Sim, head: &str| sim.input(observed(observation(head, None)));
+    let reject = |at| {
+        EventBody::AttemptRejected(AttemptRejected {
+            host_id: "h1".into(),
+            at,
+            reason: RejectReason::WorktreeFailed,
+            detail: "no".into(),
+        })
+    };
+
+    let no_token = review(&mut sim, HEAD);
+    show(&mut sim, HEAD2);
+
+    let in_backoff = review(&mut sim, HEAD2);
+    sim.input(reject(in_backoff));
+    show(&mut sim, HEAD);
+
+    let killed = review(&mut sim, HEAD);
+    sim.start(killed);
+    show(&mut sim, HEAD2);
+    sim.input(death(killed, Cause::Cancelled));
+
+    let rejected = review(&mut sim, HEAD2);
+    sim.input(minted(rejected));
+    show(&mut sim, HEAD);
+    sim.input(reject(rejected));
+
+    let lost = review(&mut sim, HEAD);
+    sim.start(lost);
+    show(&mut sim, HEAD2);
+    miss_the_lease(&mut sim);
+    up_to(&mut sim, Span::mins(10));
+    sim.input(register("h1", 16, &[]));
+
+    let unseen = review(&mut sim, HEAD);
+    sim.start(unseen);
+    sim.input(observed(observation(HEAD2, Some(Conclusion::Failure))));
+    assert_eq!(sim.state.jobs[&unseen.job_id].state, JobState::Active);
+
+    let end = sim.clock + Span::hours(1);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: end,
+        reason: "maintenance".into(),
+    }));
+    let queued = review(&mut sim, HEAD2);
+    let mut closed = observation(HEAD2, None);
+    closed.state = PrState::Closed;
+    sim.input(observed(closed));
+    sim.input(death(unseen, Cause::Cancelled));
+
+    for at in [no_token, in_backoff, killed, rejected, lost, unseen, queued] {
+        assert_eq!(sim.state.jobs[&at.job_id].state, JobState::Cancelled);
+    }
+    sim
+}
+
+/// A pull request that is closed, opened again, linked again and armed.
+fn relinked() -> Sim {
+    let mut sim = Sim::ready();
+    for state in [PrState::Closed, PrState::Open] {
+        let worker = if sim.state.tasks.is_empty() {
+            sim.start_task(1)
+        } else {
+            let worker = sim.current(1);
+            sim.start(worker);
+            worker
+        };
+        sim.input(finish_with_branch(worker, HEAD));
+        sim.input(pr_opened(7, HEAD));
+        let mut seen = observation(HEAD, Some(Conclusion::Success));
+        seen.state = state;
+        sim.input(observed(seen));
+    }
+    assert_eq!(sim.state.landings.len(), 1);
+    sim
+}
+
+/// A verdict that goes on its head and on two commits of the merge queue, the
+/// second one after a landing STOP. Its first post fails for good and is tried
+/// again. A pull request with the same head is blocked before that, so the
+/// pass waits until that one has another head. At the end it is back.
+fn posted_verdicts() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(requiring(&["ci", "review"]));
+    open_pr(&mut sim, 1, 7, HEAD);
+    open_pr(&mut sim, 2, 8, HEAD);
+    let seen = |number: u64, sha: &str, commit: Option<&str>| {
+        let mut seen = observation(sha, Some(Conclusion::Success));
+        seen.pr = number;
+        seen.checks.push(Check {
+            name: "review".into(),
+            ..check(Some(Conclusion::Success))
+        });
+        seen.queue_entry = commit.map(|commit| QueueEntry {
+            state: "AWAITING_CHECKS".into(),
+            commit_sha: Some(commit.into()),
+        });
+        observed(seen)
+    };
+    judge(&mut sim, head(8, HEAD), "block", &[true]);
+    judge(&mut sim, head(7, HEAD), "notes", &[false]);
+    sim.input(seen(8, HEAD2, None));
+    let (q1, q2) = ("a".repeat(40), "b".repeat(40));
+    let status = |sha: &str| ReviewStatus {
+        repo: REPO.into(),
+        pr: 7,
+        sha: sha.into(),
+        head_sha: HEAD.into(),
+        state: StatusState::Success,
+        judgment_id: JudgmentId(2),
+    };
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::PostStatus {
+            pr: pr(7),
+            sha: HEAD.into(),
+            judgment_id: JudgmentId(2),
+        },
+        refusals: 12,
+        failing_s: 1_111,
+        reason: "GitHub answered 403: Forbidden".into(),
+    }));
+    sim.input(EventBody::EffectRetried(EffectRetried {
+        reason: "the token has the scope now".into(),
+    }));
+    sim.input(EventBody::ReviewStatusPosted(status(HEAD)));
+    sim.input(seen(7, HEAD, None));
+    sim.input(EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    }));
+    sim.input(seen(7, HEAD, Some(&q1)));
+    sim.input(EventBody::ReviewStatusPosted(status(&q1)));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: sim.clock + Span::mins(8),
+        reason: "freeze".into(),
+    }));
+    sim.input(seen(7, HEAD, Some(&q2)));
+    up_to(&mut sim, Span::mins(8));
+    sim.input(seen(8, HEAD, None));
+    let requested: Vec<(u64, &str)> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::ReviewStatusRequested(status) = &event.body else {
+                return None;
+            };
+            Some((status.pr, status.sha.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        requested,
+        [(8, HEAD), (7, HEAD), (7, &q1), (7, &q2), (8, HEAD)]
+    );
     sim
 }
 
@@ -634,10 +834,58 @@ fn refusals() -> Sim {
     sim
 }
 
+/// The host keeps the directory of a finished review. Its next daemon is
+/// asked again and removes it.
+fn kept_directory() -> Sim {
+    let mut sim = review();
+    let of = CleanupOf::Job(JobId(13));
+    let answer = |kept: Vec<KeptPath>| {
+        EventBody::CleanupDone(CleanupDone {
+            of,
+            host_id: "h1".into(),
+            removed: vec![],
+            kept,
+        })
+    };
+    sim.input(answer(vec![KeptPath {
+        path: "/work/J-13/a2".into(),
+        reason: "live process".into(),
+    }]));
+    let mut next_daemon = registration("h1", 16, &[]);
+    next_daemon.boot_id = "h1-boot-2".into();
+    sim.input(EventBody::HostRegistered(next_daemon));
+    sim.input(answer(vec![]));
+    let requested: Vec<CleanupOf> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::CleanupRequested(request) = &event.body else {
+                return None;
+            };
+            Some(request.of)
+        })
+        .collect();
+    // One for each of the two reviews, and the first again.
+    assert_eq!(requested.iter().filter(|asked| **asked == of).count(), 2);
+    assert_eq!((requested.len(), sim.state.alerts.len()), (3, 0));
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
-    runs.extend([one_slot(), usage_limits(), review(), holds(), refusals()]);
+    runs.extend([
+        one_slot(),
+        usage_limits(),
+        rejects(),
+        review(),
+        obsolete_reviews(),
+        relinked(),
+        kept_directory(),
+        holds(),
+        refusals(),
+        posted_verdicts(),
+    ]);
     runs.extend(deadlines());
     runs.extend(standstills());
     runs.push(lifecycle());

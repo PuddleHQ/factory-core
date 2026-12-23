@@ -115,7 +115,7 @@ fn a_kill_and_a_cleanup_stay_owed_until_the_daemon_answers() {
                 fingerprint: "fp-J-13/1".into()
             },
             Intent::Cleanup {
-                task_id: TaskId(1),
+                of: CleanupOf::Task(TaskId(1)),
                 host_id: "h1".into(),
                 paths: vec!["/work/J-13/a1".into()],
             },

@@ -8,14 +8,14 @@ use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, Footprint, JobState, Priority, RejectReason, ReviewSubject, TaskKind,
-    TaskSource, TaskState, TasklessWork,
+    Alert, AlertKind, Footprint, JobState, Priority, ReviewSubject, TaskKind, TaskSource,
+    TaskState, TasklessWork,
 };
 use fc_domain::payload::{
     EffectRetried, HostEnrolled, Judged, JudgmentRecorded, RepoEnrolled, TaskCreated, TaskUnstuck,
 };
 use fc_domain::placement::Board;
-use fc_domain::state::{AttemptState, Job, LandingRecord, Owner, State};
+use fc_domain::state::{Job, LandingRecord, Owner, State};
 use fc_domain::{
     Actor, Bp, Event, EventBody, GoalId, HostId, JobId, JudgmentId, ParseIdError, PoolId, PrRef,
     RepoName, Span, TaskId, Timestamp,
@@ -402,7 +402,12 @@ const FAILED_SHOWN: Span = Span::hours(24);
 /// The jobs without a task that `pick` takes.
 fn job_statuses(state: &State, waits: &Waits, pick: impl Fn(&Job) -> bool) -> Vec<pb::JobStatus> {
     let own = |job: &Job| {
-        let Owner::Own { job: taskless, .. } = &job.owner else {
+        let Owner::Own {
+            job: taskless,
+            wait,
+            ..
+        } = &job.owner
+        else {
             return None;
         };
         let attempt = job.attempts.last();
@@ -418,7 +423,7 @@ fn job_statuses(state: &State, waits: &Waits, pick: impl Fn(&Job) -> bool) -> Ve
             attempt_state: attempt.map_or_else(String::new, |a| wire_tag(&a.state)),
             host_id: attempt.map_or_else(String::new, |a| a.host_id.0.clone()),
             counted_deaths: job.counted_deaths,
-            rejects: counted_rejects(job),
+            rejects: wait.rejects,
         })
     };
     let picked = state.jobs.values().filter(|job| pick(job));
@@ -432,22 +437,6 @@ fn failed_at(job: &Job) -> Option<Timestamp> {
         .last()
         .filter(|_| job.state == JobState::Failed)?;
     Some(last.reservation.as_ref()?.released.as_ref()?.at)
-}
-
-/// The rejects since the last accept whose reason can be the job's own fault
-/// (F5-J42).
-fn counted_rejects(job: &Job) -> u32 {
-    let accepted = job.attempts.iter().rposition(|a| a.accepted_at.is_some());
-    let since = job.attempts.iter().skip(accepted.unwrap_or(0));
-    let counted = since.filter(|a| {
-        matches!(
-            a.state,
-            AttemptState::Rejected {
-                reason: RejectReason::WorktreeFailed | RejectReason::Other
-            }
-        )
-    });
-    u32::try_from(counted.count()).unwrap_or(u32::MAX)
 }
 
 /// What holds each waiting row and job now, in words.
@@ -474,6 +463,8 @@ impl Waits {
 /// What the core has on each PR, found without a walk per row.
 struct Prs<'a> {
     landings: BTreeMap<&'a PrRef, &'a LandingRecord>,
+    /// The PR and the verdict that hold back the review of the first PR.
+    held: BTreeMap<&'a PrRef, (&'a PrRef, JudgmentId)>,
     /// By repo, PR and head: the verdict, or the active job that will give one.
     reviews: BTreeMap<(&'a RepoName, u64, &'a str), String>,
 }
@@ -496,6 +487,7 @@ impl<'a> Prs<'a> {
             (head(subject), verdict)
         });
         Self {
+            held: state.reviews_held(),
             landings: state.landings.iter().map(|l| (&l.pr, l)).collect(),
             // The later entry of a head stands, so a verdict goes before a job.
             reviews: active.chain(verdicts).collect(),
@@ -510,6 +502,10 @@ impl<'a> Prs<'a> {
             number: pr.number,
             landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
             head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
+            review_held_by: self
+                .held
+                .get(pr)
+                .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
             review: review.map_or_else(|| "none".to_owned(), String::clone),
         }
     }

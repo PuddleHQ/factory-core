@@ -1,7 +1,8 @@
 //! One task from `core task add` to `done` through a real `factory-core`
 //! process, the `core` CLI, a scripted daemon on `HostLink` and the file
 //! GitHub; then the same run with the core killed at each kill point of
-//! flow 5 §2.3 and around the PR and arm intents, and restarted.
+//! flow 5 §2.3 and around the PR, arm and `review` status intents, and
+//! restarted.
 
 #![expect(
     clippy::unwrap_used,
@@ -16,12 +17,13 @@ mod common;
 use common::daemon::StubDaemon;
 use common::*;
 use fc_domain::brief::Claim;
-use fc_domain::model::TaskState;
+use fc_domain::model::{CleanupOf, TaskState};
 use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
 use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
+use fc_github::{FakeQueue, FakeStatus};
 use fc_proto::hostlink::v1::ToolProfile;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 const TASK_ADD: &[&str] = &[
@@ -446,3 +448,154 @@ kill_point!(
     attempts: 1
 );
 kill_point!(killed_after_arming_before_its_read_back, "arm-after-enable", attempts: 1);
+
+fn posted(events: &[fc_domain::Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let EventBody::ReviewStatusPosted(status) = &event.body else {
+                return None;
+            };
+            Some(status.sha.clone())
+        })
+        .collect()
+}
+
+/// Whose directories were cleaned up.
+fn cleaned(events: &[fc_domain::Event]) -> HashSet<CleanupOf> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let EventBody::CleanupDone(done) = &event.body else {
+                return None;
+            };
+            Some(done.of)
+        })
+        .collect()
+}
+
+/// Runs one task to `done` on a repo that requires `review`: the verdict, its
+/// statuses, the merge and both cleanups. No rule asks for
+/// a review yet, so the test does, while the core is down. The core that
+/// comes up then is armed to die at `kill_at`. Whatever it posted before it
+/// died, each commit gets one status and one read-back. `at_death` is how many
+/// statuses GitHub and how many read-backs the log had when it died.
+async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
+    let mut h = Harness::with_review().await;
+    h.start(None).await;
+    let daemon = enrol(&mut h).await;
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for("the PR", &mut h, async |h| {
+        types(&h.events().await).contains(&"task.pr_linked")
+    })
+    .await;
+    // The daemon is away while the core starts, so the core answers before it
+    // can die.
+    daemon.stay_offline(true);
+    h.stop().await;
+    let set_queue = |h: &Harness, queue| {
+        h.fake
+            .with_world(|world| world.repos.get_mut(&RepoName::from(REPO)).unwrap().queue = queue)
+            .unwrap();
+    };
+    let pr = |h: &Harness| h.fake.world().unwrap().repos[&RepoName::from(REPO)].prs[0].clone();
+    // The queue would merge between the post and the restart, and a merged PR
+    // is owed no read-back.
+    set_queue(&h, FakeQueue::Holds);
+    let head = pr(&h).head_sha;
+    drop(h.request_review(1, &head).await);
+    h.start(Some(kill_at)).await;
+    daemon.stay_offline(false);
+    let mut seen_at_death = Vec::new();
+    wait_for("both read-backs", &mut h, async |h| {
+        if h.exited() {
+            let world = h.fake.world().unwrap();
+            let statuses = &world.repos[&RepoName::from(REPO)].statuses;
+            seen_at_death.push((
+                statuses.values().map(Vec::len).sum::<usize>(),
+                posted(&h.events().await).len(),
+            ));
+            h.start(None).await;
+        }
+        posted(&h.events().await).len() == 2
+    })
+    .await;
+    let queue_commit = pr(&h).queue_commit.unwrap();
+    set_queue(&h, FakeQueue::Runs);
+    wait_for(
+        "the cleanup of the review and of the task",
+        &mut h,
+        async |h| cleaned(&h.events().await).len() == 2,
+    )
+    .await;
+    h.stop().await;
+
+    let events = h.events().await;
+    let commits = [head, queue_commit];
+    assert_eq!(posted(&events), commits);
+    let requested = |body: &EventBody| matches!(body, EventBody::ReviewStatusRequested(_));
+    assert_eq!(count(&events, requested), 2);
+    let mut store = h.db.store().await;
+    let state = store.rebuild().await.unwrap();
+    let judgment = state.judgments.values().next().unwrap();
+    let status = FakeStatus {
+        context: "review".into(),
+        state: "success".into(),
+        description: Some(format!(
+            "V-1 notes by {}: 1 finding, 0 blocking",
+            judgment.job_id
+        )),
+    };
+    assert_eq!(
+        cleaned(&events),
+        HashSet::from([CleanupOf::Job(judgment.job_id), CleanupOf::Task(TaskId(1))])
+    );
+    let world = h.fake.world().unwrap();
+    let repo = &world.repos[&RepoName::from(REPO)];
+    assert_eq!(
+        repo.statuses,
+        commits.map(|sha| (sha, vec![status.clone()])).into()
+    );
+    assert_eq!(repo.merged, [1]);
+    assert_eq!(
+        state.tasks[&TaskId(1)].state,
+        TaskState::Done { finished_by: None }
+    );
+    assert_eq!(seen_at_death, [at_death], "the core died once, and there");
+    assert!(h.log().contains(&format!("kill point {kill_at}")));
+    fc_testkit::assert_replays(&mut store).await;
+}
+
+macro_rules! status_kill_point {
+    ($name:ident, $point:literal, statuses: $statuses:literal, read_backs: $read_backs:literal) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn $name() {
+            assert_one_status_per_commit($point, ($statuses, $read_backs)).await;
+        }
+    };
+}
+
+status_kill_point!(
+    killed_before_posting_the_status_of_a_head,
+    "status-before-post",
+    statuses: 0,
+    read_backs: 0
+);
+status_kill_point!(
+    killed_after_posting_the_status_of_a_head,
+    "status-after-post",
+    statuses: 1,
+    read_backs: 0
+);
+status_kill_point!(
+    killed_before_posting_the_status_of_a_queue_commit,
+    "queue-status-before-post",
+    statuses: 1,
+    read_backs: 1
+);
+status_kill_point!(
+    killed_after_posting_the_status_of_a_queue_commit,
+    "queue-status-after-post",
+    statuses: 2,
+    read_backs: 1
+);

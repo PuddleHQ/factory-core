@@ -9,8 +9,9 @@ use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    Applied, AttemptReason, Cause, Effect, HostProperties, HostState, JobOutcome, JobState,
-    KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work, WorkerOutcome,
+    Applied, AttemptReason, Cause, CleanupOf, Effect, HostProperties, HostState, JobOutcome,
+    JobState, KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work,
+    WorkerOutcome,
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
@@ -21,8 +22,8 @@ use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, LandingRecord, LimitHit,
     LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration,
-    Release, Repo, RepoSettings, Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token,
-    Wait,
+    Release, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray,
+    Task, Token, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -403,6 +404,9 @@ impl State {
                     Some(attempt) => !attempt.state.is_live(),
                     None => true,
                 };
+                if !stray && let Some(wait) = self.wait_of_mut(e.at.job_id) {
+                    wait.rejects = 0;
+                }
                 self.note_stray(stray, e.at, &e.host_id);
             }
             EventBody::AttemptRejected(e) => self.attempt_rejected(e),
@@ -572,7 +576,7 @@ impl State {
                     .map(|settings| settings.required_checks.clone());
                 let pr = e.pr_ref();
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
-                    landing::observe(record, e, required.as_deref());
+                    landing::observe(record, seq, e, required.as_deref());
                 }
             }
             EventBody::GhPrUnreadable(e) => {
@@ -632,8 +636,15 @@ impl State {
                     record.auto_merge = AutoMerge::Armed {
                         head: e.head_sha.clone(),
                     };
-                    if record.is_armed() && record.state == LandingState::Green {
-                        record.state = LandingState::Armed;
+                    // `was_armed` lets the queue's commit get a `success`, so
+                    // a late read-back for a head the PR left must not set it.
+                    // The disarm that such a read-back brings is no substitute:
+                    // it is over once `lander.disarmed` is there.
+                    if record.is_armed() {
+                        record.was_armed = true;
+                        if record.state == LandingState::Green {
+                            record.state = LandingState::Armed;
+                        }
                     }
                 }
             }
@@ -650,28 +661,69 @@ impl State {
                     record.disarm_requested = None;
                     record.arm_requested = false;
                     record.was_queued = false;
+                    record.was_armed = false;
                     if record.state == LandingState::Armed {
                         record.state = LandingState::Green;
                     }
                 }
             }
+            EventBody::ReviewStatusRequested(e) => {
+                // GitHub shows the newest status of a commit on every PR with
+                // that head. So this one covers the opposite one of another PR,
+                // which is due again once it is allowed again (F6-J43).
+                for record in self.landings.iter_mut().filter(|l| l.pr.repo == e.repo) {
+                    record
+                        .review_posts
+                        .retain(|post| post.sha != e.sha || post.state == e.state);
+                }
+                let pr = e.pr_ref();
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
+                    record.review_posts.push(ReviewPost {
+                        sha: e.sha.clone(),
+                        state: e.state,
+                        judgment_id: e.judgment_id,
+                        posted_at: None,
+                    });
+                }
+            }
+            EventBody::ReviewStatusPosted(e) => {
+                let (pr, now) = (e.pr_ref(), self.now);
+                if let Some(post) = self
+                    .landings
+                    .iter_mut()
+                    .filter(|l| l.pr == pr)
+                    .flat_map(|l| &mut l.review_posts)
+                    .find(|post| post.sha == e.sha && post.judgment_id == e.judgment_id)
+                {
+                    post.posted_at = Some(now);
+                }
+            }
             EventBody::CleanupRequested(e) => {
-                if let Some(task) = self.tasks.get_mut(&e.task_id) {
-                    task.cleanups.push(Cleanup {
+                if let Some(cleanups) = self.cleanups_mut(e.of) {
+                    let asked = Cleanup {
                         host_id: e.host_id.clone(),
                         paths: e.paths.clone(),
-                        kept: None,
-                    });
+                        owed: true,
+                        kept: Vec::new(),
+                        answered_by: None,
+                    };
+                    match cleanups.iter_mut().find(|c| c.host_id == e.host_id) {
+                        // What the last answer kept stands until the next.
+                        Some(again) => again.owed = true,
+                        None => cleanups.push(asked),
+                    }
                 }
             }
             EventBody::CleanupDone(e) => {
                 self.touch(&e.host_id);
+                let boot = self.daemon_boot(&e.host_id).map(str::to_owned);
                 if let Some(cleanup) = self
-                    .tasks
-                    .get_mut(&e.task_id)
-                    .and_then(|t| t.cleanups.iter_mut().find(|c| c.host_id == e.host_id))
+                    .cleanups_mut(e.of)
+                    .and_then(|all| all.iter_mut().find(|c| c.host_id == e.host_id))
                 {
-                    cleanup.kept = Some(e.kept.clone());
+                    cleanup.owed = false;
+                    cleanup.kept.clone_from(&e.kept);
+                    cleanup.answered_by = boot;
                 }
             }
 
@@ -721,6 +773,17 @@ impl State {
         }
     }
 
+    /// The cleanups of a task, or of a job without one.
+    fn cleanups_mut(&mut self, of: CleanupOf) -> Option<&mut Vec<Cleanup>> {
+        match of {
+            CleanupOf::Task(task_id) => Some(&mut self.tasks.get_mut(&task_id)?.cleanups),
+            CleanupOf::Job(job_id) => match &mut self.jobs.get_mut(&job_id)?.owner {
+                Owner::Own { cleanups, .. } => Some(cleanups),
+                Owner::Task { .. } => None,
+            },
+        }
+    }
+
     fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Hold>> {
         match waiter {
             Waiter::Task { task_id } => self.tasks.get_mut(&task_id).map(|task| &mut task.held),
@@ -763,7 +826,8 @@ impl State {
                 }
                 Owner::Own {
                     job: job.clone(),
-                    wait: Wait::default(),
+                    wait: Box::default(),
+                    cleanups: Vec::new(),
                 }
             }
         };
@@ -1017,10 +1081,17 @@ impl State {
         attempt.state = AttemptState::Rejected { reason: e.reason };
         let runtime = attempt.runtime.clone();
         // A row is requeued by the rule that handles the reject. A job that
-        // waits itself is a candidate again on the next tick (§7.1).
-        let next_tick = self.now + knobs::TICK;
+        // waits itself is a candidate again on the next tick, or after the
+        // backoff of a reject that counts (§7.1).
+        let now = self.now;
         if let Some(wait) = self.wait_of_mut(e.at.job_id) {
-            wait.not_before = Some(next_tick);
+            let pause = if e.reason.counts() {
+                wait.rejects += 1;
+                knobs::backoff(wait.rejects - 1, e.at.job_id.0)
+            } else {
+                knobs::TICK
+            };
+            wait.not_before = Some(now + pause);
         }
         // Until the next heartbeat reports it available again, so placement
         // does not pick the same host at once.
@@ -1208,10 +1279,13 @@ impl State {
             .unwrap_or_default();
         task.prs.push(pr.clone());
         task.brief.state.pr = Some(pr.clone());
+        // A PR that was closed and opened again starts afresh (F6-J53).
+        self.landings.retain(|landing| landing.pr != pr);
         self.landings.push(LandingRecord {
             pr,
             task_id: e.task_id,
             head_sha,
+            head_seq: None,
             state: LandingState::Open,
             observation: None,
             unreadable: None,
@@ -1219,7 +1293,9 @@ impl State {
             auto_merge: AutoMerge::Off,
             disarm_requested: None,
             was_queued: false,
+            was_armed: false,
             refusal: None,
+            review_posts: Vec::new(),
         });
     }
 }

@@ -217,7 +217,7 @@ fn merged_by_githubs_word_closes_the_task_and_requests_cleanup() {
                 TransitionCause::PrsMerged
             ),
             EventBody::CleanupRequested(CleanupRequested {
-                task_id: TaskId(1),
+                of: CleanupOf::Task(TaskId(1)),
                 host_id: "h1".into(),
                 paths: vec![format!("/work/{}/a1", at.job_id)],
             }),
@@ -553,6 +553,70 @@ fn a_pr_closed_unmerged_is_unlinked_and_the_task_starts_a_fresh_job() {
     assert_eq!(sim.state.jobs[&next.job_id].counted_deaths, 0);
 }
 
+fn linked_again() -> EventBody {
+    EventBody::TaskPrLinked(TaskPrLinked {
+        task_id: TaskId(1),
+        repo: REPO.into(),
+        number: 7,
+    })
+}
+
+/// The states of the landing records of PR 7.
+fn landings(sim: &Sim) -> Vec<LandingState> {
+    sim.state.landings.iter().map(|l| l.state).collect()
+}
+
+#[test]
+fn a_pr_that_was_closed_and_opened_again_is_linked_once_with_a_fresh_record() {
+    let (mut sim, _) = linked();
+    let mut closed = observation(HEAD, None);
+    closed.state = PrState::Closed;
+    sim.input(observed(closed));
+    let worker = sim.current(1);
+    sim.start(worker);
+    sim.input(finish_with_branch(worker, HEAD));
+
+    let on_link = sim.input(pr_opened(7, HEAD));
+    let on_green = sim.input(green(HEAD));
+
+    assert_eq!(on_link, vec![linked_again()]);
+    assert_eq!(landings(&sim), [LandingState::Green]);
+    assert_eq!(sim.current(1), worker, "no other worker");
+    assert_eq!(on_green, vec![arm_requested(HEAD)]);
+    sim.assert_replays();
+}
+
+/// A merged PR stays with its row, so nothing links it a second time.
+#[test]
+fn a_pr_that_merged_while_a_worker_ran_is_not_linked_again() {
+    let (mut sim, _) = linked();
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    let worker = sim.current(1);
+    sim.start(worker);
+    let mut merged = observation(HEAD, Some(Conclusion::Success));
+    merged.state = PrState::Merged;
+    sim.input(observed(merged));
+    sim.input(finish_with_branch(worker, HEAD2));
+
+    let decisions = sim.input(pr_opened(7, HEAD2));
+
+    assert!(!decisions.contains(&linked_again()), "{decisions:?}");
+    assert_eq!(landings(&sim), [LandingState::Merged]);
+    assert_eq!(
+        decisions[0],
+        changed(
+            1,
+            TaskState::Running,
+            TaskState::Done { finished_by: None },
+            TransitionCause::PrsMerged
+        )
+    );
+}
+
 #[test]
 fn a_kept_worktree_raises_an_alert_and_is_never_forced() {
     let (mut sim, at) = Sim::running();
@@ -563,7 +627,7 @@ fn a_kept_worktree_raises_an_alert_and_is_never_forced() {
     ));
 
     let decisions = sim.input(EventBody::CleanupDone(CleanupDone {
-        task_id: TaskId(1),
+        of: CleanupOf::Task(TaskId(1)),
         host_id: "h1".into(),
         removed: vec![],
         kept: vec![KeptPath {

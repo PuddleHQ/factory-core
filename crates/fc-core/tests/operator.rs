@@ -12,16 +12,16 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    BranchAttestation, Cause, CoreConfig, Effect, Exit, Footprint, HostProperties, Mergeable,
-    PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice,
+    BranchAttestation, Cause, CoreConfig, Effect, Exit, Footprint, HostLoad, HostProperties,
+    Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice,
     RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
     UsageWindow,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, CoreBooted, DeathReported, EffectFailed,
-    EffectRetried, HostEnrolled, HostRegistered, JobRequested, PrObserved, PrReadBack,
-    RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TaskUnstuck, TickClock,
-    TickTrigger, TokenMinted, UsageSampled,
+    EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered, JobRequested, PrObserved,
+    PrReadBack, RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TaskUnstuck,
+    TickClock, TickTrigger, TokenMinted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -346,6 +346,23 @@ impl Core {
             trigger: TickTrigger::Periodic,
         }))
         .await;
+    }
+
+    /// Moves the clock to the end of `job`'s backoff. The host sends
+    /// heartbeats meanwhile, since a silent one gets no attempt.
+    async fn wait_out_backoff(&self, job: JobId) {
+        let end = self.backoff_of(job);
+        while self.writer.state().now < end {
+            let state = self.writer.state();
+            let registration = state.hosts[&host()].registration.as_ref().unwrap();
+            self.clock(end.min(state.now + Span::mins(5))).await;
+            self.submit(EventBody::HostHeartbeat(HostHeartbeat {
+                host_id: host(),
+                load: HostLoad::default(),
+                runtimes: registration.runtimes.clone(),
+            }))
+            .await;
+        }
     }
 
     /// When the backoff of `job` ends.
@@ -1338,6 +1355,7 @@ async fn the_status_of_a_pr_shows_the_review_of_its_head() {
             landing_state: "open".into(),
             head_sha: "abc".into(),
             review: format!("running {job}"),
+            review_held_by: String::new(),
         }]
     );
     assert_eq!((judged.jobs, judged.failed_jobs), (vec![], vec![]));
@@ -1361,7 +1379,7 @@ async fn the_status_shows_the_backoff_and_the_counted_rejects_of_a_review() {
     ] {
         core.reject(core.newest(job), reason).await;
         seen.push(core.status().await.jobs);
-        core.clock(core.backoff_of(job)).await;
+        core.wait_out_backoff(job).await;
     }
     let third = core.backoff_of(job);
     let at = core.start_review(job).await;

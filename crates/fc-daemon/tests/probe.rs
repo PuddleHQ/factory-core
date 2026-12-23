@@ -17,8 +17,8 @@ use fc_proto::hostlink::v1::{
 /// Each prompt line (not `/clear`) feeds the status-line script one JSON
 /// with a new API duration. The script fixes what each session does, so the
 /// test never has to act between two of the probe's timers: the first
-/// session ends after its second answer, and the second one answers only
-/// its first prompt.
+/// session ends after its second answer, and the second one answers 1.5 s
+/// late, which is later than half the 2 s interval.
 const FAKE_CLAUDE: &str = r#"#!/bin/bash
 dir=$(dirname "$2"); n=0
 session=$(( $(cat "$dir/sessions" 2>/dev/null || echo 0) + 1 ))
@@ -28,7 +28,7 @@ while IFS= read -r line; do
   case "$line" in
     /clear) ;;
     *) n=$((n+1))
-       [ "$session" = 2 ] && [ "$n" -gt 1 ] && continue
+       [ "$session" = 2 ] && sleep 1.5
        printf '{"cost":{"total_api_duration_ms":%d},"rate_limits":{"five_hour":{"used_percentage":%d,"resets_at":1797790800},"seven_day":{"used_percentage":60,"resets_at":1797955200}}}' $((n*100)) $((10+n)) | "$dir/statusline.sh" >/dev/null
        [ "$session" = 1 ] && [ "$n" = 2 ] && exit ;;
   esac
@@ -128,8 +128,15 @@ fn probe_msg(b: &Body) -> Option<String> {
     }
 }
 
+/// An answer is five processes after the prompt: 5 ms on an idle machine and
+/// 20 ms beside 64 busy loops (measured, 2026-12-23). With the wait of half
+/// the 2 s interval, an answer that load held up for over 1 s was no refresh,
+/// as the late answer of the second session would be. So the probe waits
+/// 30 s here. It samples as soon as an answer is there, and every prompt of
+/// this test is answered: the wait is a limit that no run of the test sits
+/// out.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
+async fn the_probe_samples_and_restarts_a_dead_session() {
     let mut core = Core::start().await;
     let scripts = tempfile::tempdir().unwrap();
     let fake = scripts.path().join("fake-claude");
@@ -138,7 +145,7 @@ async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
     let host = Host::with_config(
         &core,
         &format!(
-            "[probe]\ninterval_s = 2\nrestart_unit_s = 1\nrestart_max_s = 2\ntmux_session = \"probe\"\ncommand = \"{}\"\n",
+            "[probe]\ninterval_s = 2\nrefresh_wait_s = 30\nrestart_unit_s = 1\nrestart_max_s = 2\ntmux_session = \"probe\"\ncommand = \"{}\"\n",
             fake.display()
         ),
     );
@@ -154,7 +161,7 @@ async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
     let mut link = core.reply(reply).await;
 
     let mut seen = Vec::new();
-    for _ in 0..9 {
+    for _ in 0..5 {
         let m = link.until(|b| probe_msg(b).is_some()).await;
         seen.push(probe_msg(m.last().unwrap().body.as_ref().unwrap()).unwrap());
     }
@@ -166,12 +173,9 @@ async fn the_probe_samples_restarts_a_dead_session_and_reports_no_refresh() {
             // The first session is gone.
             "probe subscription:t Down",
             "probe subscription:t Restarted",
-            // A new session starts its count again.
+            // A new session starts its count again, and its late answer
+            // is in time.
             "sample subscription:t 11 Probe",
-            "probe subscription:t NoRefresh",
-            "probe subscription:t NoRefresh",
-            "probe subscription:t Down",
-            "probe subscription:t Restarted",
         ]
     );
 }
@@ -200,12 +204,18 @@ fn fake_claude(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
     fake
 }
 
-/// The `UsageProbe` reports up to `n` of them, as (state, detail).
+/// The next `n` messages of the probe as (state, detail). All of them are
+/// reports: a sample among them fails the test, and does not keep it waiting.
 async fn reports(link: &mut Link, n: usize) -> Vec<(State, String)> {
     let mut got = Vec::new();
     while got.len() < n {
-        let m = link.until(|b| matches!(b, Body::UsageProbe(_))).await;
-        if let Some(Body::UsageProbe(p)) = m.last().and_then(|m| m.body.clone()) {
+        let m = link.until(|b| probe_msg(b).is_some()).await;
+        let body = m.last().and_then(|m| m.body.clone());
+        assert!(
+            matches!(body, Some(Body::UsageProbe(_))),
+            "a report was due after {got:?}, and this came: {body:?}"
+        );
+        if let Some(Body::UsageProbe(p)) = body {
             assert_eq!(p.pool, "subscription:t");
             got.push((p.state(), p.detail));
         }
@@ -288,6 +298,41 @@ async fn a_refresh_later_than_half_the_interval_is_no_refresh() {
                 State::Down,
                 "two prompts in a row brought no refresh".to_owned()
             ),
+        ]
+    );
+}
+
+/// Reads every line and answers none.
+const SILENT: &str = "#!/bin/bash\necho ready\nwhile IFS= read -r line; do :; done\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_answers_no_prompt_is_reported_twice_and_restarted() {
+    let mut core = Core::start().await;
+    let scripts = tempfile::tempdir().unwrap();
+    let fake = fake_claude(scripts.path(), SILENT);
+    let host = Host::with_config(
+        &core,
+        &format!(
+            "[probe]\ninterval_s = 2\nrestart_unit_s = 1\nrestart_max_s = 1\ncommand = \"{}\"\n",
+            fake.display()
+        ),
+    );
+    let _tmux = host.probe_tmux();
+    let (_daemon, mut link) = probing(&mut core, &host).await;
+    let silent = (
+        State::NoRefresh,
+        "usage.json was not rewritten after the prompt".to_owned(),
+    );
+    assert_eq!(
+        reports(&mut link, 4).await,
+        [
+            silent.clone(),
+            silent,
+            (
+                State::Down,
+                "two prompts in a row brought no refresh".to_owned()
+            ),
+            (State::Restarted, "after 1 s".to_owned()),
         ]
     );
 }

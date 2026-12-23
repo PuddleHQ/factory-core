@@ -3,7 +3,8 @@
 //! reconnect, applies each command once by `cmd_seq`, and runs each
 //! `(job, attempt)` at most once (flow 5 §2.3). A run sends Accept, Started
 //! and one turn; once the core has acked all three it pushes the task branch
-//! to the file GitHub and reports a finish with the attested head.
+//! to the file GitHub and reports a finish with the attested head. A run on
+//! a head to judge gives `notes` on it.
 
 #![expect(
     clippy::unwrap_used,
@@ -38,6 +39,7 @@ enum Phase {
 struct Run {
     repo: String,
     branch: String,
+    judges: bool,
     phase: Phase,
 }
 
@@ -55,6 +57,8 @@ pub struct Shared {
     pub last_assign: Option<pb::Assign>,
     pub cleanups: Vec<String>,
     pub sessions: u32,
+    /// While set, the daemon opens no new session.
+    offline: bool,
 }
 
 pub struct StubDaemon {
@@ -99,6 +103,11 @@ impl StubDaemon {
         self.shared.lock().unwrap().last_assign.clone().unwrap()
     }
 
+    /// Whether the daemon stays away once its session ends.
+    pub fn stay_offline(&self, offline: bool) {
+        self.shared.lock().unwrap().offline = offline;
+    }
+
     pub fn cleanups(&self) -> Vec<String> {
         self.shared.lock().unwrap().cleanups.clone()
     }
@@ -107,8 +116,11 @@ impl StubDaemon {
 /// Reconnects for as long as the test runs, as the daemon does (§3.4).
 async fn sessions(config: Config, shared: Arc<Mutex<Shared>>) {
     loop {
-        // Every session ends in a reconnect, whatever its outcome.
-        session(&config, &shared).await.ok();
+        let offline = shared.lock().unwrap().offline;
+        if !offline {
+            // Every session ends in a reconnect, whatever its outcome.
+            session(&config, &shared).await.ok();
+        }
         shared.lock().unwrap().out = None;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -302,6 +314,7 @@ fn handle(config: &Config, shared: &Arc<Mutex<Shared>>, msg: pb::CoreMsg) {
                     Run {
                         repo: worktree.repo.clone(),
                         branch: worktree.branch.clone(),
+                        judges: worktree.judged_head,
                         phase: Phase::Running,
                     },
                 );
@@ -392,28 +405,12 @@ fn finish_acked_runs(config: &Config, shared: &mut Shared) {
         let run = shared.runs.get_mut(&key).unwrap();
         run.phase = Phase::Done;
         let run = run.clone();
-        let digest = fc_github::fingerprint(&format!("{}/{}", key.0, key.1));
-        let head = format!("{:0<40}", &digest["sha256:".len()..]);
-        let fake = FileFake::open(&config.fake);
-        fake.push(&run.repo.as_str().into(), &run.branch, &head)
-            .unwrap();
-        let payload = serde_json::json!({
-            "schema": "worker/1",
-            "kind": "worker",
-            "payload": {
-                "outcome": "finish",
-                "branch": {"name": run.branch, "head_sha": head},
-                "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
-            },
-            "brief_final": {
-                "finished": "the endpoint answers 200",
-                "done": ["added the route"],
-                "verified": [{"claim": "the test passes", "command": "cargo test healthz"}],
-                "decisions": [],
-                "dead_ends": [],
-                "next_step": "none"
-            }
-        });
+        let (payload, branch) = if run.judges {
+            (notes(), None)
+        } else {
+            let (payload, branch) = pushed(config, &key, &run);
+            (payload, Some(branch))
+        };
         emit(
             shared,
             Body::Result(pb::Result {
@@ -431,15 +428,58 @@ fn finish_acked_runs(config: &Config, shared: &mut Shared) {
                     output_tokens: 20,
                     ..Default::default()
                 }),
-                branch: Some(pb::BranchAttestation {
-                    repo: run.repo.clone(),
-                    branch: run.branch.clone(),
-                    remote_head_sha: head.clone(),
-                    read_at: Some(now()),
-                }),
+                branch,
                 result_resumed: false,
                 raw_tail_ref: String::new(),
             }),
         );
     }
+}
+
+/// Pushes the run's branch, and gives its result with the attested head.
+fn pushed(config: &Config, key: &Key, run: &Run) -> (serde_json::Value, pb::BranchAttestation) {
+    let digest = fc_github::fingerprint(&format!("{}/{}", key.0, key.1));
+    let head = format!("{:0<40}", &digest["sha256:".len()..]);
+    let fake = FileFake::open(&config.fake);
+    fake.push(&run.repo.as_str().into(), &run.branch, &head)
+        .unwrap();
+    let payload = serde_json::json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": {
+            "outcome": "finish",
+            "branch": {"name": run.branch, "head_sha": head},
+            "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
+        },
+        "brief_final": {
+            "finished": "the endpoint answers 200",
+            "done": ["added the route"],
+            "verified": [{"claim": "the test passes", "command": "cargo test healthz"}],
+            "decisions": [],
+            "dead_ends": [],
+            "next_step": "none"
+        }
+    });
+    let branch = pb::BranchAttestation {
+        repo: run.repo.clone(),
+        branch: run.branch.clone(),
+        remote_head_sha: head,
+        read_at: Some(now()),
+    };
+    (payload, branch)
+}
+
+fn notes() -> serde_json::Value {
+    serde_json::json!({
+        "schema": "review/1",
+        "kind": "review",
+        "payload": {
+            "verdict": "notes",
+            "findings": [{"file": "src/main.rs", "what": "one word", "why": "it says little",
+                "way_out": "say what it serves", "blocking": false}],
+            "summary": "one note"
+        },
+        "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
+            "decisions": [], "dead_ends": [], "next_step": "none"}
+    })
 }

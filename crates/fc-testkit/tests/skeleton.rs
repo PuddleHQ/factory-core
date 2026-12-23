@@ -432,7 +432,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
     assert_eq!(on_merge, ["task.state_changed", "cleanup.requested"]);
     script
         .daemon(EventBody::CleanupDone(CleanupDone {
-            task_id,
+            of: CleanupOf::Task(task_id),
             host_id: host,
             removed: vec!["/work/T-1/a1".into()],
             kept: vec![],
