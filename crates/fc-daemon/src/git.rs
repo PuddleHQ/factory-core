@@ -409,7 +409,11 @@ async fn place_judged(
         &["checkout", "--quiet", "--detach", head],
     )
     .await?;
-    // A checkout that could not write all of a file still exits 0.
+    // A checkout that could not write all of a file still exits 0, so its
+    // files are compared with the index. The refresh reads a file again whose
+    // times changed. With `-q` it leaves a file with other content to
+    // `diff-files`, and fails only when it cannot do its work.
+    git_judged(&checkout, &limit, &["update-index", "-q", "--refresh"]).await?;
     let changed = ["diff-files", "--quiet", "--ignore-submodules"];
     git_judged(&checkout, &limit, &changed)
         .await

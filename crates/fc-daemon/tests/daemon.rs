@@ -422,6 +422,97 @@ async fn the_fetch_of_a_judged_head_logs_in_with_the_attempts_token_only() {
     assert_eq!(logins, [None, Some(token.to_owned())]);
 }
 
+/// A directory for the daemon's `PATH` whose `git` is `script`, with the real
+/// one as `$GIT`. Returns the whole `PATH`.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+fn git_in_front(host: &Host, script: &str) -> String {
+    let bin = host.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    std::fs::write(
+        bin.join("git"),
+        format!("#!/bin/sh\nGIT={}\n{script}", real.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bin.join("git"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    format!("{}:{path}", bin.display())
+}
+
+/// Sends the attempt of `J-<seq>` that judges `head`. Returns why the daemon
+/// rejected it, or `None` once a placed one has ended.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+async fn judge(host: &Host, link: &mut Link, seq: u64, head: &str) -> Option<String> {
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"verdict": "pass"}))]});
+    let job = format!("J-{seq}");
+    let core_msg::Body::Assign(mut judged) = host.assign(&job, &job, &steps) else {
+        unreachable!()
+    };
+    let worktree = judged.worktree.as_mut().unwrap();
+    worktree.branch = String::new();
+    head.clone_into(&mut worktree.start_from_sha);
+    worktree.judged_head = true;
+    link.send(seq, core_msg::Body::Assign(judged)).await;
+    let msgs = link
+        .until(|b| matches!(b, Body::Reject(_)) || is_terminal(b))
+        .await;
+    let Body::Reject(reject) = msgs.last().unwrap().body.as_ref().unwrap() else {
+        return None;
+    };
+    Some(reject.detail.clone())
+}
+
+/// Another process of the user touches a file between the checkout and the
+/// check of it, and then cuts one short. The first is still the file of the
+/// head, whatever its times are. The second is not, however new they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_touched_file_of_a_judged_head_is_taken_and_a_cut_one_is_not() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (then, seed) = (d.join("then"), d.join("seed"));
+    let path = git_in_front(
+        &host,
+        &format!(
+            "\"$GIT\" \"$@\" || exit\n\
+             case \" $* \" in *' checkout '*) cd \"$2\" && . {};; esac\n",
+            then.display()
+        ),
+    );
+    std::fs::write(seed.join("NEWS"), "news of the change\n").unwrap();
+    git(&seed, &["add", "NEWS"]);
+    git(&seed, &["commit", "-q", "-m", "change"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&path))]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    std::fs::write(&then, "touch -d 2020-01-01 NEWS\n").unwrap();
+    let touched = judge(&host, &mut link, 1, &head).await;
+    std::fs::write(&then, "truncate -s 5 NEWS\ntouch NEWS\n").unwrap();
+    let cut = judge(&host, &mut link, 2, &head).await.unwrap();
+
+    assert_eq!(touched, None);
+    assert!(
+        cut.starts_with("the checkout does not hold the files of the head: "),
+        "{cut}"
+    );
+}
+
 /// No write that fails gives the reviewer a part of the change. The daemon's
 /// `git` here is the real one with a limit on the size of a file, so a write
 /// past the limit fails with EFBIG and what came before it stays. It stands
@@ -432,28 +523,15 @@ async fn a_judged_head_whose_files_or_diff_are_cut_short_is_rejected() {
     let mut core = Core::start().await;
     let host = Host::new(&core);
     let d = host.dir.path();
-    let (bin, limit, seed) = (d.join("bin"), d.join("limit"), d.join("seed"));
-    std::fs::create_dir_all(&bin).unwrap();
-    let path = std::env::var("PATH").unwrap();
-    let git_itself = std::env::split_paths(&path)
-        .map(|dir| dir.join("git"))
-        .find(|git| git.is_file())
-        .unwrap();
+    let (limit, seed) = (d.join("limit"), d.join("seed"));
     // An ignored SIGXFSZ turns the kill at the limit into a failed write.
-    std::fs::write(
-        bin.join("git"),
-        format!(
-            "#!/bin/sh\ntrap '' XFSZ\nexec prlimit --fsize=\"$(cat {})\" {} \"$@\"\n",
-            limit.display(),
-            git_itself.display()
+    let path = git_in_front(
+        &host,
+        &format!(
+            "trap '' XFSZ\nexec prlimit --fsize=\"$(cat {})\" \"$GIT\" \"$@\"\n",
+            limit.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        bin.join("git"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    );
     let news = "one line of the change\n".repeat(20_000);
     std::fs::write(seed.join("NEWS"), &news).unwrap();
     git(&seed, &["add", "NEWS"]);
@@ -461,46 +539,27 @@ async fn a_judged_head_whose_files_or_diff_are_cut_short_is_rejected() {
     git(&seed, &["push", "-q", "origin", "HEAD:change"]);
     let head = git(&seed, &["rev-parse", "HEAD"]);
     let diff = format!("{}\n", git(&seed, &["diff", "HEAD~1", "HEAD"]));
-    let with_the_shim = format!("{}:{path}", bin.display());
-    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&with_the_shim))]));
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&path))]));
     core.register().await;
     let mut link = core.reply(register_reply(1)).await;
-    let steps = json!({"steps": [init("sess-1"), result(&json!({"verdict": "pass"}))]});
 
     let mut ends = Vec::new();
     for (seq, bytes) in [(1, news.len() - 1), (2, diff.len() - 1), (3, diff.len())] {
         std::fs::write(&limit, bytes.to_string()).unwrap();
-        let job = format!("J-{seq}");
-        let core_msg::Body::Assign(mut judged) = host.assign(&job, &job, &steps) else {
-            unreachable!()
-        };
-        let worktree = judged.worktree.as_mut().unwrap();
-        worktree.branch = String::new();
-        worktree.start_from_sha.clone_from(&head);
-        worktree.judged_head = true;
-        link.send(seq, core_msg::Body::Assign(judged)).await;
-        let msgs = link
-            .until(|b| matches!(b, Body::Reject(_)) || is_terminal(b))
-            .await;
-        let end = msgs.last().unwrap().body.as_ref().unwrap();
-        ends.push(if let Body::Reject(reject) = end {
-            reject.detail.clone()
-        } else {
-            "placed".to_owned()
-        });
+        ends.push(judge(&host, &mut link, seq, &head).await);
     }
 
+    let [Some(files), Some(cut_diff), None] = &ends[..] else {
+        panic!("{ends:#?}");
+    };
     assert!(
-        ends[0].starts_with("the checkout does not hold the files of the head: "),
-        "{}",
-        ends[0]
+        files.starts_with("the checkout does not hold the files of the head: "),
+        "{files}"
     );
     assert!(
-        ends[1].ends_with("write failure on standard output"),
-        "{}",
-        ends[1]
+        cut_diff.ends_with("write failure on standard output"),
+        "{cut_diff}"
     );
-    assert_eq!(ends[2], "placed");
     assert!(!d.join("work/J-1/a1").exists());
     assert!(!d.join("work/J-2/a1").exists());
     assert_eq!(

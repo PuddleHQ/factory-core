@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fc_daemon::config::Config;
+use fc_daemon::config::{Config, START_DEADLINE_S};
 
 const REQUIRED: &str = r#"core_url = "https://core.example:8443/hostlink"
 ca_cert = "/etc/fc/ca.pem"
@@ -181,16 +181,20 @@ fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
 }
 
 #[test]
-fn the_limit_on_a_judged_placement_is_under_the_start_deadline_and_not_zero() {
+fn the_limit_on_a_judged_placement_ends_a_minute_before_the_start_deadline_of_the_core() {
     let with = |seconds: u64| format!("{REQUIRED}judged_placement_s = {seconds}\n");
     let dir = tempfile::tempdir().unwrap();
     let taken = |seconds| load(dir.path(), &with(seconds)).unwrap().judged_placement_s;
-    assert_eq!([taken(1), taken(599)], [1, 599]);
+    assert_eq!([taken(1), taken(540)], [1, 540]);
     assert_eq!(
-        [error(&with(0)), error(&with(600))],
-        [0, 600].map(|seconds| format!(
-            "judged_placement_s is {seconds}, and must be at least 1 and under the core's start \
-             deadline of 600 s"
+        [error(&with(0)), error(&with(541))],
+        [0, 541].map(|seconds| format!(
+            "judged_placement_s is {seconds}, and must be from 1 to 540: the core ends an attempt \
+             that has not started after 600 s"
         ))
+    );
+    assert_eq!(
+        i64::try_from(START_DEADLINE_S).unwrap(),
+        fc_domain::knobs::START_DEADLINE.as_secs()
     );
 }

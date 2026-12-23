@@ -843,11 +843,12 @@ learns its path.
   was full. Git exits 0 for a file that a checkout cuts short, and for a diff that
   `--output=<file>` cuts short (both verified 2026-12-23 with git 2.47.3). So the daemon
   compares the checkout with git's index, and makes `base.diff` the standard output of
-  git, whose writes git checks.
+  git, whose writes git checks. The comparison is of the content: a file that something
+  only touched is accepted.
 - The placement takes longer than the daemon's setting `judged_placement_s` (300 s), from
   the first git command to the diff (**judgment**, F5-J41). The daemon kills its git processes and
-  the text names the limit. The limit is under START_DEADLINE (10 min), so the
-  daemon's own reason arrives first. The size of the diff has no limit.
+  the text names the limit. The setting is at most 540 s, a minute under
+  START_DEADLINE (10 min), so the daemon's own reason arrives first. The size of the diff has no limit.
 
 A `Kill` does not stop a placement. It waits for the end of it (§3.8).
 
@@ -2055,9 +2056,10 @@ The next eight are of 2026-12-23, for the `review` job.
   nothing looks like a review.
 - **F5-J41**: a placement of a judged head may take 5 min. Rejected: START_DEADLINE alone,
   because it ends the attempt as `runtime-dropped`, which is not counted, and leaves the git
-  processes running. For the same reason the daemon does not start with a
-  `judged_placement_s` of START_DEADLINE (600 s) or more, or of 0. Rejected: a limit on the
-  size, because a large diff can be right.
+  processes running. `judged_placement_s` is from 1 to 540, and the daemon does not start with
+  another value. The 60 s up to START_DEADLINE (600 s) are for the 10 s that the daemon waits
+  for the git processes it killed, for the removal of the directory and for the way to the
+  core. Rejected: a limit on the size, because a large diff can be right.
 - **F5-J42** (narrows J81; [07-open-questions.md](../07-open-questions.md#the-review-job-before-the-code-2026-12-23)
   names the confirmed rule it touches): the rejects of a job without a task that count, and the
   end at the fifth. Rejected: a reject reason that ends the job at once, because the daemon
