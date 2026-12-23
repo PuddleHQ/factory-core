@@ -522,3 +522,57 @@ fn an_attempt_takes_the_pool_of_its_runtime_and_model() {
         Some(PoolId::from("pool:sonnet"))
     );
 }
+
+#[test]
+fn a_terminal_state_ends_the_wait_of_a_row_and_of_a_job() {
+    let mut sim = Sim::ready();
+    let row = add_task(1, Priority::P2);
+    let review = EventBody::JobCreated(JobCreated {
+        job_id: JobId(50),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: HEAD.into(),
+                },
+            },
+            priority: None,
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: "review/1".into(),
+    });
+    sim.state = fold(&fold(&sim.state, row), review);
+    let waiting = fold(&sim.state, row_held(1, backoff(T0)));
+    let waiting = fold(&waiting, job_held(50, backoff(T0)));
+    let dropped = TaskState::Dropped {
+        reason: DropReason::User,
+    };
+
+    let row_ended = fold(
+        &waiting,
+        changed(1, queued(None), dropped, TransitionCause::Hold),
+    );
+    let job_ended = fold(&waiting, job_finished(50, JobOutcome::Cancelled));
+
+    assert_eq!(sim.state.tasks[&TaskId(1)].held, None);
+    assert_eq!(waiting.tasks[&TaskId(1)].held, Some(backoff(T0)));
+    assert_eq!(row_ended.tasks[&TaskId(1)].held, None);
+    let wait = |state: &State| match &state.jobs[&JobId(50)].owner {
+        state::Owner::Own { wait, .. } => wait.held.clone(),
+        state::Owner::Task { .. } => None,
+    };
+    assert_eq!(wait(&waiting), Some(backoff(T0)));
+    assert_eq!(wait(&job_ended), None);
+}
+
+#[test]
+fn a_hold_of_something_unknown_changes_nothing() {
+    let (sim, at) = Sim::running();
+
+    assert_ignored(&sim.state, row_held(9, backoff(T0)));
+    assert_ignored(&sim.state, job_held(99, backoff(T0)));
+    // A task's job does not wait itself: its row does.
+    assert_ignored(&sim.state, job_held(at.job_id.0, backoff(T0)));
+}

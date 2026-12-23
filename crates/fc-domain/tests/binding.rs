@@ -1,0 +1,236 @@
+//! A binding on its own: its stored form, its words, and when two are one
+//! reason.
+
+mod common;
+use common::*;
+use fc_domain::binding::{Binding, UsageHold};
+use fc_domain::model::StopScope;
+use fc_domain::*;
+use serde_json::{Value, json};
+
+fn tags(tags: &[&str]) -> Tags {
+    tags.iter().map(|tag| (*tag).to_owned()).collect()
+}
+
+fn deps(tasks: &[u64]) -> Binding {
+    Binding::Deps {
+        tasks: tasks.iter().map(|n| TaskId(*n)).collect(),
+    }
+}
+
+fn needs(decisions: &[&str]) -> Binding {
+    Binding::Needs {
+        decisions: decisions.iter().map(|d| DecisionId::from(*d)).collect(),
+    }
+}
+
+fn stop(scope: StopScope, until: i64) -> Binding {
+    Binding::Stop {
+        scope,
+        until: Timestamp(until),
+    }
+}
+
+fn held_pool(pool: &str, hold: UsageHold) -> Binding {
+    Binding::Usage {
+        pool: pool.into(),
+        hold,
+    }
+}
+
+fn until(reset_at: Option<i64>) -> UsageHold {
+    UsageHold::Stop {
+        reset_at: reset_at.map(Timestamp),
+    }
+}
+
+fn runtime(name: Option<&str>, required: &[&str]) -> Binding {
+    Binding::Runtime {
+        runtime: name.map(RuntimeName::from),
+        tags: tags(required),
+    }
+}
+
+fn reservation(cores_milli: u32, required: &[&str]) -> Binding {
+    Binding::Reservation {
+        size: Size {
+            cores_milli,
+            ram_mb: 8_192,
+            disk_mb: 20_480,
+        },
+        tags: tags(required),
+    }
+}
+
+/// Every reason of this table differs from every other one.
+fn reasons() -> Vec<Binding> {
+    vec![
+        backoff(Timestamp(1)),
+        deps(&[1]),
+        deps(&[1, 2]),
+        needs(&["D-1"]),
+        needs(&["D-2"]),
+        stop(StopScope::Hard, 1),
+        stop(StopScope::Landing, 1),
+        held_pool("a", until(Some(1))),
+        held_pool("a", UsageHold::Stale),
+        held_pool("b", until(Some(1))),
+        held_pool("b", UsageHold::Stale),
+        runtime(Some("claude-cli"), &["linux"]),
+        runtime(Some("codex-cli"), &["linux"]),
+        runtime(Some("claude-cli"), &["windows"]),
+        runtime(None, &["linux"]),
+        reservation(4_000, &["linux"]),
+        reservation(4_000, &["windows"]),
+    ]
+}
+
+#[test]
+fn a_reason_is_the_same_as_itself_alone() {
+    for (i, one) in reasons().iter().enumerate() {
+        for (j, other) in reasons().iter().enumerate() {
+            assert_eq!(one.same_subject(other), i == j, "{one:?} and {other:?}");
+        }
+    }
+}
+
+#[test]
+fn another_number_is_the_same_reason() {
+    let pairs = [
+        (backoff(Timestamp(1)), backoff(Timestamp(2))),
+        (stop(StopScope::Hard, 1), stop(StopScope::Hard, 2)),
+        (
+            held_pool("a", until(Some(1))),
+            held_pool("a", until(Some(2))),
+        ),
+        (held_pool("a", until(Some(1))), held_pool("a", until(None))),
+        (
+            reservation(4_000, &["linux"]),
+            reservation(7_000, &["linux"]),
+        ),
+    ];
+
+    for (one, other) in pairs {
+        assert_ne!(one, other);
+        assert!(one.same_subject(&other), "{one:?} and {other:?}");
+        assert!(other.same_subject(&one), "{other:?} and {one:?}");
+    }
+}
+
+#[test]
+fn each_binding_has_one_stored_form() {
+    let forms: Vec<(Binding, Value)> = vec![
+        (
+            backoff(Timestamp(7)),
+            json!({"kind": "backoff", "until": 7}),
+        ),
+        (
+            deps(&[12, 3]),
+            json!({"kind": "deps", "tasks": ["T-3", "T-12"]}),
+        ),
+        (
+            needs(&["D-1"]),
+            json!({"kind": "needs", "decisions": ["D-1"]}),
+        ),
+        (
+            stop(StopScope::Hard, 7),
+            json!({"kind": "stop", "scope": "hard", "until": 7}),
+        ),
+        (
+            held_pool("sub", until(Some(7))),
+            json!({"kind": "usage", "pool": "sub", "state": "stop", "reset_at": 7}),
+        ),
+        (
+            held_pool("sub", until(None)),
+            json!({"kind": "usage", "pool": "sub", "state": "stop", "reset_at": null}),
+        ),
+        (
+            held_pool("sub", UsageHold::Stale),
+            json!({"kind": "usage", "pool": "sub", "state": "stale"}),
+        ),
+        (
+            runtime(Some("claude-cli"), &["linux"]),
+            json!({"kind": "runtime", "runtime": "claude-cli", "tags": ["linux"]}),
+        ),
+        (
+            runtime(None, &[]),
+            json!({"kind": "runtime", "runtime": null, "tags": []}),
+        ),
+        (
+            reservation(4_000, &["linux"]),
+            json!({
+                "kind": "reservation",
+                "size": {"cores_milli": 4_000, "ram_mb": 8_192, "disk_mb": 20_480},
+                "tags": ["linux"]
+            }),
+        ),
+    ];
+
+    for (binding, form) in forms {
+        assert_eq!(serde_json::to_value(&binding).unwrap(), form);
+        assert_eq!(serde_json::from_value::<Binding>(form).unwrap(), binding);
+    }
+}
+
+#[test]
+fn a_hold_is_stored_with_the_row_or_the_job_it_is_about() {
+    let stored = |body: EventBody| serde_json::to_value(body).unwrap();
+
+    assert_eq!(
+        stored(row_held(2, backoff(Timestamp(7)))),
+        json!({
+            "type": "queue.held", "version": 1,
+            "payload": {
+                "subject": {"kind": "task", "task_id": "T-2"},
+                "binding": {"kind": "backoff", "until": 7}
+            }
+        })
+    );
+    assert_eq!(
+        stored(job_held(13, deps(&[])))["payload"]["subject"],
+        json!({"kind": "job", "job_id": "J-13"})
+    );
+}
+
+#[test]
+fn a_binding_says_its_reason_in_words() {
+    let words = [
+        (backoff(Timestamp(7)), "backoff until 7 ms"),
+        (deps(&[3, 12]), "waits for T-3, T-12"),
+        (needs(&["D-1", "D-2"]), "waits for decision D-1, D-2"),
+        (stop(StopScope::Hard, 7), "hard STOP until 7 ms"),
+        (stop(StopScope::Landing, 7), "landing STOP until 7 ms"),
+        (
+            held_pool("sub", until(Some(7))),
+            "usage limit of sub until 7 ms",
+        ),
+        (
+            held_pool("sub", until(None)),
+            "usage limit of sub, with no known reset time",
+        ),
+        (
+            held_pool("sub", UsageHold::Stale),
+            "no fresh usage sample of sub",
+        ),
+        (
+            runtime(Some("claude-cli"), &["gpu", "linux"]),
+            "no online host with gpu, linux has a free slot for claude-cli",
+        ),
+        (
+            runtime(Some("claude-cli"), &[]),
+            "no online host has a free slot for claude-cli",
+        ),
+        (
+            runtime(None, &["linux"]),
+            "the config names no runtime for its tier",
+        ),
+        (
+            reservation(4_000, &["linux"]),
+            "no host with linux has 4000 mcores, 8192 MB RAM and 20480 MB disk free",
+        ),
+    ];
+
+    for (binding, expected) in words {
+        assert_eq!(binding.to_string(), expected);
+    }
+}

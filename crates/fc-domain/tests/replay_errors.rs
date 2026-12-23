@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use fc_domain::replay::ReplayError;
+use fc_domain::replay::{ReplayError, diff};
 use fc_domain::*;
 
 #[test]
@@ -34,7 +34,8 @@ fn a_log_that_opens_with_a_decision_is_refused() {
         body: job_created(1, 1),
     }];
 
-    let error = replay_error(&log).unwrap();
+    // No boot of these rules opens this log, so only the diff recomputes it.
+    let error = diff(&log).unwrap_err();
 
     assert_eq!(error, ReplayError::DecisionBeforeInput { seq: 1 });
     assert_eq!(

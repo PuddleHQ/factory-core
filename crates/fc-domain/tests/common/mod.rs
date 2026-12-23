@@ -8,6 +8,7 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+use fc_domain::binding::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::replay::{Outcome, ReplayError, Replayed, replay};
@@ -679,6 +680,49 @@ pub fn alert(kind: AlertKind, subject: Subject, detail: &str) -> EventBody {
         subject,
         detail: detail.into(),
     })
+}
+
+/// `queue.held` for the row of task `n`.
+pub fn row_held(n: u64, binding: Binding) -> EventBody {
+    EventBody::QueueHeld(QueueHeld {
+        subject: Waiter::Task { task_id: TaskId(n) },
+        binding,
+    })
+}
+
+/// `queue.held` for the job `n`, which has no task.
+pub fn job_held(n: u64, binding: Binding) -> EventBody {
+    EventBody::QueueHeld(QueueHeld {
+        subject: Waiter::Job { job_id: JobId(n) },
+        binding,
+    })
+}
+
+/// No online host with the `tags` has a free slot for the test runtime.
+pub fn no_slot(tags: &[&str]) -> Binding {
+    Binding::Runtime {
+        runtime: Some("claude-cli".into()),
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+    }
+}
+
+pub fn backoff(until: Timestamp) -> Binding {
+    Binding::Backoff { until }
+}
+
+/// The worker class's default size does not fit on any host.
+pub fn no_room() -> Binding {
+    Binding::Reservation {
+        size: WORKER_SIZE,
+        tags: ["linux".to_owned()].into(),
+    }
+}
+
+pub fn usage(hold: UsageHold) -> Binding {
+    Binding::Usage {
+        pool: POOL.into(),
+        hold,
+    }
 }
 
 pub fn queued(not_before: Option<Timestamp>) -> TaskState {

@@ -1,4 +1,4 @@
-//! The events the walking skeleton stored still decode and replay, and the
+//! The events the walking skeleton stored still decode and fold, and the
 //! current wire shape of a job with and without a task.
 #![expect(
     clippy::unwrap_used,
@@ -9,7 +9,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{Outcome, fold, replay};
+use fc_domain::replay::{Outcome, Part, Unchecked, fold, replay};
 use fc_domain::state::Owner;
 use fc_domain::*;
 use serde_json::{Value, json};
@@ -37,18 +37,19 @@ fn events(log: &str) -> Vec<Event> {
         .collect()
 }
 
-/// The state the log rebuilds. Version 1 of the rules decided it, so all of
-/// its `inputs` are recomputed while `RULES_VERSION` is 1.
-///
-/// The first raise of `RULES_VERSION` changes this function and nothing else
-/// in this file: the log is then one folded `Part` of version 1, with the
-/// outcome `NotChecked` and 0 inputs recomputed. Every assertion on the
-/// state stays, since it then is what still tests the upcasters and the fold.
-fn replayed_in_full(log: &[Event], inputs: u64) -> State {
+/// The state the log rebuilds. Version 1 of the rules decided it, so the
+/// replay folds it as one part and checks no decision of it. The assertions
+/// on the state test the upcasters and the fold.
+fn folded(log: &[Event]) -> State {
     let replayed = replay(log);
+    let whole = Part {
+        first_seq: 1,
+        last_seq: log.len() as u64,
+        rules_version: 1,
+    };
     assert_eq!(
         (replayed.outcome, replayed.recomputed, replayed.folded),
-        (Outcome::Passed, inputs, vec![])
+        (Outcome::NotChecked(Unchecked::NoInput), 0, vec![whole])
     );
     replayed.state
 }
@@ -106,7 +107,7 @@ fn review_job() -> Value {
 }
 
 #[test]
-fn the_log_the_skeleton_stored_decodes_and_replays() {
+fn the_log_the_skeleton_stored_decodes_and_folds() {
     let v1_of = |event_type: &str| {
         let marker = format!("\"type\":\"{event_type}\",\"version\":1");
         SKELETON_LOG.lines().filter(|l| l.contains(&marker)).count()
@@ -122,7 +123,7 @@ fn the_log_the_skeleton_stored_decodes_and_replays() {
     );
 
     let log = events(SKELETON_LOG);
-    let state = replayed_in_full(&log, 89);
+    let state = folded(&log);
 
     assert_eq!(fold(&log), state);
     assert_eq!(state.last_seq, 130);
@@ -143,10 +144,10 @@ fn the_log_the_skeleton_stored_decodes_and_replays() {
 }
 
 #[test]
-fn a_refusal_of_a_kind_that_exists_now_replays_with_the_text_it_was_stored_with() {
+fn a_refusal_of_a_kind_that_exists_now_folds_with_the_text_it_was_stored_with() {
     let log = events(REFUSED_REVIEW_LOG);
 
-    let state = replayed_in_full(&log, 19);
+    let state = folded(&log);
 
     assert_eq!(fold(&log), state);
     assert_eq!(
@@ -156,10 +157,10 @@ fn a_refusal_of_a_kind_that_exists_now_replays_with_the_text_it_was_stored_with(
 }
 
 #[test]
-fn a_refusal_of_a_kind_that_never_existed_replays_with_the_text_it_was_stored_with() {
+fn a_refusal_of_a_kind_that_never_existed_folds_with_the_text_it_was_stored_with() {
     let log = events(REFUSED_FIXER_LOG);
 
-    let state = replayed_in_full(&log, 19);
+    let state = folded(&log);
 
     assert_eq!(fold(&log), state);
     assert_eq!(
@@ -169,7 +170,7 @@ fn a_refusal_of_a_kind_that_never_existed_replays_with_the_text_it_was_stored_wi
 }
 
 #[test]
-fn the_scenes_the_skeleton_stored_replay() {
+fn the_scenes_the_skeleton_stored_fold() {
     let log = events(SCENES_LOG);
     let count = |event_type: &str| {
         log.iter()
@@ -186,7 +187,7 @@ fn the_scenes_the_skeleton_stored_replay() {
         })
         .collect();
 
-    let state = replayed_in_full(&log, 349);
+    let state = folded(&log);
 
     assert_eq!(fold(&log), state);
     assert_eq!(state.last_seq, 488);

@@ -3,9 +3,10 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::placement::{Candidate, launch_queue};
+use fc_domain::placement::{Board, Candidate};
 use fc_domain::result::{Finding, PreviousFinding, ReviewResult, parse_review_result};
 use fc_domain::*;
 use serde_json::{Value, json};
@@ -163,10 +164,11 @@ fn one_slot(sim: &mut Sim) {
     sim.input(EventBody::HostRegistered(one));
 }
 
-fn queue(sim: &Sim) -> Vec<Subject> {
-    launch_queue(&sim.state)
+fn queue(sim: &Sim) -> Vec<Waiter> {
+    Board::of(&sim.state)
+        .queue()
         .iter()
-        .map(Candidate::subject)
+        .map(Candidate::waiter)
         .collect()
 }
 
@@ -205,28 +207,31 @@ fn the_queue_orders_jobs_and_rows_by_priority_then_creation() {
     sim.input(add_task(2, Priority::P2));
 
     // A job with no priority of its own sorts as P1.
-    assert_eq!(sim.input(requested(None)), vec![created(32, None)]);
+    assert_eq!(
+        sim.input(requested(None)),
+        vec![created(33, None), job_held(33, no_slot(&[]))]
+    );
     assert_eq!(
         sim.input(requested(Some(Priority::P2))),
-        vec![created(35, Some(Priority::P2))]
+        vec![created(37, Some(Priority::P2)), job_held(37, no_slot(&[])),]
     );
     sim.input(add_task(3, Priority::P0));
 
-    let task = |n| Subject::Task { task_id: TaskId(n) };
-    let job = |n| Subject::Job { job_id: JobId(n) };
-    assert_eq!(queue(&sim), vec![task(3), job(32), task(2), job(35)]);
+    let task = |n| Waiter::Task { task_id: TaskId(n) };
+    let job = |n| Waiter::Job { job_id: JobId(n) };
+    assert_eq!(queue(&sim), vec![task(3), job(33), task(2), job(37)]);
 
     // The slot frees up. The P0 row takes it, then the P1 job.
     let finish = worker_payload(&json!({"outcome": "finish"}));
     sim.input(result(first, finish.clone(), None));
-    assert_eq!(queue(&sim), vec![job(32), task(2), job(35)]);
+    assert_eq!(queue(&sim), vec![job(33), task(2), job(37)]);
     let third = sim.current(3);
     sim.start(third);
     let freed = sim.input(result(third, finish, None));
 
-    let at = at(32, 1);
+    let at = at(33, 1);
     assert_eq!(freed[6..], dispatched(at, AttemptReason::First));
-    assert_eq!(queue(&sim), vec![task(2), job(35)]);
+    assert_eq!(queue(&sim), vec![task(2), job(37)]);
     assert_eq!(sim.task_state(2), queued(None));
 }
 
@@ -408,6 +413,7 @@ fn an_uncounted_death_backs_off_and_the_job_itself_is_relaunched() {
             died(J, Cause::Network, AttestedBy::Daemon, Some(T0 + BACKOFF_1)),
             released(J, ReleaseCause::Dead),
             revoke_ordered(J),
+            job_held(13, backoff(T0 + BACKOFF_1)),
         ]
     );
     assert_eq!(during, vec![]);
@@ -578,6 +584,7 @@ fn a_reject_releases_the_reservation_and_the_job_is_placed_again_on_the_next_tic
                 },
                 "J-13/1: disk-full"
             ),
+            job_held(13, backoff(T0 + Span::secs(15))),
         ]
     );
     assert_eq!(same_tick, vec![]);
@@ -600,6 +607,13 @@ fn a_job_no_host_could_hold_raises_an_alert_and_waits() {
         decisions,
         vec![
             created(11, None),
+            job_held(
+                11,
+                Binding::Reservation {
+                    size: WORKER_SIZE,
+                    tags: Tags::new(),
+                }
+            ),
             alert(
                 AlertKind::Unfittable,
                 Subject::Job { job_id: JobId(11) },
@@ -607,7 +621,7 @@ fn a_job_no_host_could_hold_raises_an_alert_and_waits() {
             ),
         ]
     );
-    assert_eq!(queue(&sim), vec![Subject::Job { job_id: JobId(11) }]);
+    assert_eq!(queue(&sim), vec![Waiter::Job { job_id: JobId(11) }]);
 }
 
 #[test]
@@ -621,8 +635,20 @@ fn a_hard_stop_holds_a_requested_job_in_the_queue() {
 
     let decisions = sim.input(requested(None));
 
-    assert_eq!(decisions, vec![created(15, None)]);
-    assert_eq!(queue(&sim), vec![Subject::Job { job_id: JobId(15) }]);
+    assert_eq!(
+        decisions,
+        vec![
+            created(15, None),
+            job_held(
+                15,
+                Binding::Stop {
+                    scope: StopScope::Hard,
+                    until: T0 + Span::hours(1),
+                }
+            ),
+        ]
+    );
+    assert_eq!(queue(&sim), vec![Waiter::Job { job_id: JobId(15) }]);
 }
 
 #[test]
@@ -817,9 +843,10 @@ fn a_lost_host_kills_the_attempt_uncounted_and_the_job_waits_for_a_host() {
             died(J, Cause::HostLost, AttestedBy::Core, None),
             released(J, ReleaseCause::Dead),
             revoke_ordered(J),
+            job_held(13, no_slot(&[])),
         ]
     );
-    assert_eq!(waiting, vec![job_subject()]);
+    assert_eq!(waiting, vec![Waiter::Job { job_id: JobId(13) }]);
     assert_eq!(back[1..], dispatched(at(13, 2), AttemptReason::Infra));
     assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 0);
     assert_eq!(wait_of(&sim).infra_streak, 1);

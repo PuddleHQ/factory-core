@@ -424,9 +424,105 @@ fn review() -> Sim {
     sim
 }
 
+/// Rows that wait for a dep, for a decision, for the end of a STOP and for
+/// room on the host.
+fn holds() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(register("h1", 6, &[]));
+    let first = sim.start_task(1);
+    let mut dependent = task(2, Priority::P0);
+    dependent.deps = vec![TaskId(1)];
+    sim.input(EventBody::TaskCreated(dependent));
+    let mut undecided = task(3, Priority::P0);
+    undecided.needs = vec!["D-1".into()];
+    sim.input(EventBody::TaskCreated(undecided));
+    sim.input(add_task(4, Priority::P1));
+    let end = sim.clock + Span::mins(8);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: end,
+        reason: "maintenance".into(),
+    }));
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+    sim.input(result(first, finish, None));
+    up_to(&mut sim, Span::mins(8));
+    let kinds: BTreeSet<String> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::QueueHeld(held) = &event.body else {
+                return None;
+            };
+            let binding = serde_json::to_value(&held.binding).unwrap();
+            Some(binding["kind"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["deps", "needs", "reservation", "stop"]
+            .map(String::from)
+            .into()
+    );
+    sim
+}
+
+/// A checkpoint, and the refused results whose texts replay recomputes
+/// (F5-J35): of another kind, and of a branch without its `head_sha`.
+fn refusals() -> Sim {
+    let mut sim = Sim::ready();
+    let of_kind = |kind: &str| {
+        let mut payload = worker_payload(&json!({"outcome": "finish"}));
+        payload["kind"] = json!(kind);
+        payload
+    };
+    let no_sha = json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-1"},
+        "pr": {"title": "do the thing", "body_md": "done"}
+    });
+    let scenes = [
+        (1, of_kind("fixer")),
+        (1, worker_payload(&json!({"outcome": "checkpoint"}))),
+        (1, worker_payload(&no_sha)),
+        (1, worker_payload(&json!({"outcome": "finish"}))),
+        (2, of_kind("review")),
+        (2, worker_payload(&json!({"outcome": "finish"}))),
+    ];
+    for id in [1, 2] {
+        sim.input(add_task(id, Priority::P2));
+    }
+    for (id, payload) in scenes {
+        let at = sim.current(id);
+        sim.start(at);
+        sim.input(result(at, payload, None));
+    }
+    let reasons: Vec<&str> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::ResultRefused(refused) = &event.body else {
+                return None;
+            };
+            Some(refused.reason.as_str())
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "unknown variant `fixer`, expected `worker`",
+            "missing field `head_sha`",
+            "unknown variant `review`, expected `worker`",
+        ]
+    );
+    for id in [1, 2] {
+        assert_eq!(sim.task_state(id), TaskState::Done { finished_by: None });
+    }
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
-    runs.extend([one_slot(), usage_limits(), review()]);
+    runs.extend([one_slot(), usage_limits(), review(), holds(), refusals()]);
     runs.extend(deadlines());
     runs.push(lifecycle());
     runs

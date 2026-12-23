@@ -2032,7 +2032,7 @@ Reversible defaults, for the register in
   `<kind>`, expected `worker` ``, whatever kinds exist. A result of a later kind is
   refused as `kind "<got>", expected "<kind>"`, then for its schema, then for its
   payload. `tests/refusal_texts.rs` holds the texts, and `tests/stored_v1.rs`
-  replays logs that the code of 044e0be recorded. Other stored texts still come
+  folds logs that the code of 044e0be recorded (version 1 of the rules, F5-J38). Other stored texts still come
   from serde or from `Debug`: the other fields of a result (`outcome`,
   `hold.reason`, `check.kind`, `verdict`, and the type names `RawEnvelope`,
   `RawPayload`, `RawReview` and `BriefFinal`), `brief.update_refused.errors`, and
