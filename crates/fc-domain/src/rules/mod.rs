@@ -20,6 +20,7 @@ pub(crate) mod effects;
 pub(crate) mod fill;
 pub(crate) mod hosts;
 pub(crate) mod landing;
+pub(crate) mod reviews;
 
 pub(crate) type Batch = Vec<EventBody>;
 
@@ -41,7 +42,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 6;
+pub const RULES_VERSION: u32 = 7;
 
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.
@@ -64,6 +65,7 @@ pub(crate) const RULES: &[Rule] = &[
     landing::closed_prs,
     landing::disarm,
     landing::lander,
+    reviews::statuses,
     landing::done,
     landing::cleanup,
     landing::job_cleanup,

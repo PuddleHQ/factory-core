@@ -22,8 +22,8 @@ use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, LandingRecord, LimitHit,
     LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration,
-    Release, Repo, RepoSettings, Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token,
-    Wait,
+    Release, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray,
+    Task, Token, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -633,8 +633,15 @@ impl State {
                     record.auto_merge = AutoMerge::Armed {
                         head: e.head_sha.clone(),
                     };
-                    if record.is_armed() && record.state == LandingState::Green {
-                        record.state = LandingState::Armed;
+                    // `was_armed` lets the queue's commit get a `success`, so
+                    // a late read-back for a head the PR left must not set it.
+                    // The disarm that such a read-back brings is no substitute:
+                    // it is over once `lander.disarmed` is there.
+                    if record.is_armed() {
+                        record.was_armed = true;
+                        if record.state == LandingState::Green {
+                            record.state = LandingState::Armed;
+                        }
                     }
                 }
             }
@@ -651,9 +658,41 @@ impl State {
                     record.disarm_requested = None;
                     record.arm_requested = false;
                     record.was_queued = false;
+                    record.was_armed = false;
                     if record.state == LandingState::Armed {
                         record.state = LandingState::Green;
                     }
+                }
+            }
+            EventBody::ReviewStatusRequested(e) => {
+                // GitHub shows the newest status of a commit on every PR with
+                // that head. So this one covers the opposite one of another PR,
+                // which is due again once it is allowed again (F6-J43).
+                for record in self.landings.iter_mut().filter(|l| l.pr.repo == e.repo) {
+                    record
+                        .review_posts
+                        .retain(|post| post.sha != e.sha || post.state == e.state);
+                }
+                let pr = e.pr_ref();
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
+                    record.review_posts.push(ReviewPost {
+                        sha: e.sha.clone(),
+                        state: e.state,
+                        judgment_id: e.judgment_id,
+                        posted_at: None,
+                    });
+                }
+            }
+            EventBody::ReviewStatusPosted(e) => {
+                let (pr, now) = (e.pr_ref(), self.now);
+                if let Some(post) = self
+                    .landings
+                    .iter_mut()
+                    .filter(|l| l.pr == pr)
+                    .flat_map(|l| &mut l.review_posts)
+                    .find(|post| post.sha == e.sha && post.judgment_id == e.judgment_id)
+                {
+                    post.posted_at = Some(now);
                 }
             }
             EventBody::CleanupRequested(e) => {
@@ -1241,7 +1280,9 @@ impl State {
             auto_merge: AutoMerge::Off,
             disarm_requested: None,
             was_queued: false,
+            was_armed: false,
             refusal: None,
+            review_posts: Vec::new(),
         });
     }
 }

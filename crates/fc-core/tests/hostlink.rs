@@ -1324,7 +1324,7 @@ async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again()
     )
     .await;
     h.stop().await;
-    h.request_review(BASE).await;
+    h.request_review(7, BASE).await;
     h.start(None).await;
     let mut first = client(&h).await;
     let (_, mut session) = link(&mut first, &token, register_request()).await;

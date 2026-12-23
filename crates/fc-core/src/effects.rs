@@ -1,15 +1,15 @@
 //! The effect runner: drives every GitHub intent in the outbox (repo
-//! settings, token mint and revoke, PR open, arm) and records each outcome
-//! as a read-back input. Every effect reads first and writes only when the
-//! read shows the write did not happen (flow 6 §2 step 5), so re-driving
-//! the outbox after a restart is safe (J88 step 3).
+//! settings, token mint and revoke, PR open, arm, disarm, `review` status)
+//! and records each outcome as a read-back input. Every effect reads first
+//! and writes only when the read shows the write did not happen (flow 6 §2
+//! step 5), so re-driving the outbox after a restart is safe (J88 step 3).
 
 use crate::kill;
 use crate::writer::Writer;
 use fc_domain::model::Effect;
 use fc_domain::payload::{
-    EffectFailed, LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied, TokenMinted,
-    TokenRevoked,
+    EffectFailed, LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied, ReviewStatus,
+    TokenMinted, TokenRevoked,
 };
 use fc_domain::result::parse_worker_result;
 use fc_domain::state::{FailingEffect, State};
@@ -27,6 +27,10 @@ const MAX_RETRY: Duration = Duration::from_secs(300);
 /// never waits as long as another effect: once GitHub answers again, the
 /// disarm is at most this far away (F6-J20).
 const MAX_DISARM_RETRY: Duration = Duration::from_secs(30);
+
+/// The read of a commit's statuses can take ten calls. A disarm that comes up
+/// waits for them, so they end in the time that one call may take (F6-J45).
+const MAX_STATUS_READ: Duration = Duration::from_secs(30);
 
 /// What the runner remembers of an effect whose last try failed.
 struct Failing {
@@ -246,25 +250,64 @@ async fn execute<G: GitHub>(
             head_sha,
             reason,
         } => {
-            // The queue may hold the head already: auto-merge puts a green
-            // head there with no further call.
-            let seen = gh.arm_state(&pr).await?;
-            if seen.queued {
-                gh.dequeue(&pr).await?;
-            }
-            if seen.auto_merge {
-                gh.disable_auto_merge(&pr).await?;
-            }
+            disarm(gh, &pr).await?;
             Ok(EventBody::LanderDisarmed(LanderDisarm {
                 pr,
                 head_sha,
                 reason,
             }))
         }
+        Intent::PostStatus {
+            status,
+            description,
+        } => {
+            post_status(gh, &status, &description).await?;
+            Ok(EventBody::ReviewStatusPosted(status))
+        }
         Intent::Assign { .. } | Intent::Kill { .. } | Intent::Cleanup { .. } => {
             unreachable!("an intent with no effect on GitHub")
         }
     }
+}
+
+async fn disarm<G: GitHub>(gh: &G, pr: &PrRef) -> Result<(), GitHubError> {
+    // The queue may hold the head already: auto-merge puts a green head there
+    // with no further call.
+    let seen = gh.arm_state(pr).await?;
+    if seen.queued {
+        gh.dequeue(pr).await?;
+    }
+    if seen.auto_merge {
+        gh.disable_auto_merge(pr).await?;
+    }
+    Ok(())
+}
+
+/// Posts the status unless the newest `review` status on the commit is
+/// exactly it. The success of the post is the read-back: GitHub may keep an
+/// earlier spelling of the context, and a new read would then never find
+/// `review` (F6-J40).
+async fn post_status<G: GitHub>(
+    gh: &G,
+    status: &ReviewStatus,
+    description: &str,
+) -> Result<(), GitHubError> {
+    let seen = tokio::time::timeout(MAX_STATUS_READ, gh.review_status(&status.repo, &status.sha))
+        .await
+        .map_err(|_| GitHubError::Transport("the read of the statuses timed out".into()))??;
+    if seen.is_some_and(|seen| seen.says(status.state, description)) {
+        return Ok(());
+    }
+    let (before, after) = if status.sha == status.head_sha {
+        ("status-before-post", "status-after-post")
+    } else {
+        ("queue-status-before-post", "queue-status-after-post")
+    };
+    kill::at(before);
+    gh.post_status(&status.repo, &status.sha, status.state, description)
+        .await?;
+    kill::at(after);
+    Ok(())
 }
 
 /// Whether GitHub already has auto-merge on for this head, or is past it. A

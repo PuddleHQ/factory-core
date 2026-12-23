@@ -44,16 +44,22 @@ impl Harness {
 
     /// A harness whose core config ends with `extra`.
     pub async fn with_config(extra: &str) -> Self {
-        Self::build(100, extra).await
+        Self::build(100, r#"["ci"]"#, extra).await
     }
 
     /// A harness whose core polls a repo with nothing landing every
     /// `poll_slow_ms`.
     pub async fn with_slow_poll(poll_slow_ms: u64) -> Self {
-        Self::build(poll_slow_ms, "").await
+        Self::build(poll_slow_ms, r#"["ci"]"#, "").await
     }
 
-    async fn build(poll_slow_ms: u64, extra: &str) -> Self {
+    /// A harness whose core also requires `review`, and has a tier for it.
+    pub async fn with_review() -> Self {
+        let complex = "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"";
+        Self::build(100, r#"["ci", "review"]"#, complex).await
+    }
+
+    async fn build(poll_slow_ms: u64, required_checks: &str, extra: &str) -> Self {
         let db = fc_testkit::test_db().await;
         let dir = tempfile::tempdir().unwrap();
         let fake = FileFake::open(dir.path().join("github.json"));
@@ -67,7 +73,7 @@ database_url = "{url}"
 tls_dir = "{dir}/tls"
 poll_fast_ms = 100
 poll_slow_ms = {poll_slow_ms}
-required_checks = ["ci"]
+required_checks = {required_checks}
 
 [github]
 backend = "fake"
@@ -220,26 +226,29 @@ model = "scripted"
         fc_cli::run(cli).await.map_err(|e| e.to_string())
     }
 
-    /// Records the request for a review of `head` in the store of a stopped
-    /// core.
-    pub async fn request_review(&self, head: &str) -> Store {
+    /// Records the request for a review of the PR at `head` in the store of
+    /// the stopped core.
+    pub async fn request_review(&self, pr: u64, head: &str) -> Store {
+        assert!(self.core.is_none(), "a running core has the store");
+        let subject = ReviewSubject {
+            repo: REPO.into(),
+            pr,
+            head_sha: head.to_owned(),
+        };
         let request = EventBody::JobRequested(JobRequested {
             job: Taskless {
-                work: TasklessWork::Review {
-                    subject: ReviewSubject {
-                        repo: REPO.into(),
-                        pr: 7,
-                        head_sha: head.to_owned(),
-                    },
-                },
+                work: TasklessWork::Review { subject },
                 priority: None,
             },
         });
         let mut store = self.db.store().await;
         let mut state = store.load_state().await.unwrap();
-        let request = NewEvent::new(Actor::Driver, request);
         store
-            .submit(&mut state, fc_core::writer::now(), request)
+            .submit(
+                &mut state,
+                fc_core::writer::now(),
+                NewEvent::new(Actor::Driver, request),
+            )
             .await
             .unwrap();
         store

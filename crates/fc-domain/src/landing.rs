@@ -5,6 +5,9 @@ use crate::model::{Check, Conclusion, LandingState, Mergeable, PrState, Precheck
 use crate::payload::PrObserved;
 use crate::state::{AutoMerge, LandingRecord, Repo, State, Task};
 
+/// The required check that no workflow reports: it is the core's verdict.
+pub(crate) const REVIEW: &str = "review";
+
 /// Folds one observation into the record.
 ///
 /// `required` is the repo's required checks as read from its ruleset, or
@@ -17,6 +20,7 @@ pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: O
         record.head_sha.clone_from(&seen.head_sha);
         record.arm_requested = false;
         record.was_queued = false;
+        record.was_armed = false;
         record.refusal = None;
     }
     match (seen.auto_merge, &record.auto_merge) {
@@ -47,6 +51,16 @@ pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: O
         PrState::Open if is_green(seen, required) => LandingState::Green,
         PrState::Open => LandingState::Open,
     };
+    // Whoever opens the PR or queues the head again is not the core. Nothing
+    // resets `was_queued` at a new arm, since no rule arms a head that the
+    // queue took out. A rule that does so must reset `was_queued` as well, or
+    // the first observation outside the queue forgets that arm here.
+    if matches!(
+        record.state,
+        LandingState::Merged | LandingState::Closed | LandingState::QueueFailed
+    ) {
+        record.was_armed = false;
+    }
     record.observation = Some(seen.clone());
     record.unreadable = None;
 }

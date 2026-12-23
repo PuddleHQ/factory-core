@@ -765,6 +765,36 @@ async fn a_followed_git_repo_moves_the_branches_and_prs() {
     );
 }
 
+/// A commit was forgotten when its branch moved in git after a call that only
+/// read, or after the call that pushed it.
+#[tokio::test]
+async fn a_commit_stays_known_when_its_branch_moves_in_the_followed_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote");
+    git(dir.path(), &["init", "-q", "-b", "task/T-1", "remote"]);
+    commit(&remote, "base");
+    let fake = FileFake::open(dir.path().join("github.json"));
+    fake.follow_git(&repo(), &remote).unwrap();
+    let only_read = commit(&remote, "first");
+    assert_eq!(
+        fake.review_status(&repo(), &only_read).await,
+        Ok(None),
+        "a call that changes nothing"
+    );
+    commit(&remote, "second");
+    fake.push(&repo(), "task/T-1", MOVED).unwrap();
+    commit(&remote, "third");
+
+    for sha in [&only_read, MOVED] {
+        assert_eq!(
+            fake.post_status(&repo(), sha, StatusState::Success, "V-1")
+                .await,
+            Ok(()),
+            "{sha}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
     let dir = tempfile::tempdir().unwrap();
@@ -1062,9 +1092,10 @@ async fn the_fake_takes_only_a_full_commit_id() {
         Err(refused.clone())
     );
     assert_eq!(
-        fake.post_status(&repo(), "master", StatusState::Success, "V-1")
+        fake.post_status(&repo(), "master", StatusState::Success, "")
             .await,
-        Err(refused)
+        Err(refused),
+        "the commit comes first, as in the client"
     );
 }
 
@@ -1219,4 +1250,27 @@ async fn closing_a_pr_closes_an_open_one_and_leaves_a_merged_one() {
     let repo_now = fake.world().unwrap().repos[&repo()].clone();
     assert_eq!(repo_now.prs[1].state, PrState::Closed);
     assert_eq!(repo_now.branches["task/T-1"], HEAD, "the branch stays");
+}
+
+/// The core posts again unless the status it finds is exactly the one it
+/// wants. The ruleset takes no other spelling of the context.
+#[test]
+fn a_seen_status_says_only_its_own_state_and_text_in_the_exact_context() {
+    let seen = |context: &str, state, description: Option<&str>| SeenStatus {
+        context: context.into(),
+        state,
+        description: description.map(Into::into),
+    };
+    let (success, failure) = (Some(StatusState::Success), Some(StatusState::Failure));
+
+    for (seen, says) in [
+        (seen("review", success, Some("V-1")), true),
+        (seen("Review", success, Some("V-1")), false),
+        (seen("review", failure, Some("V-1")), false),
+        (seen("review", None, Some("V-1")), false),
+        (seen("review", success, Some("V-2")), false),
+        (seen("review", success, None), false),
+    ] {
+        assert_eq!(seen.says(StatusState::Success, "V-1"), says, "{seen:?}");
+    }
 }

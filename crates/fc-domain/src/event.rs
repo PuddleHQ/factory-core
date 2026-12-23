@@ -16,11 +16,11 @@ use crate::payload::{
     LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
     PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
     ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
-    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
-    RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
-    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
-    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
-    UsageSampled,
+    ReviewStatus, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
+    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
+    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
+    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
+    UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -336,6 +336,8 @@ catalogue! {
     Input    "lander.armed"            v 1 => LanderArmed(LanderArm),
     Decision "lander.disarm_requested" v 1 => LanderDisarmRequested(LanderDisarm),
     Input    "lander.disarmed"         v 1 => LanderDisarmed(LanderDisarm),
+    Decision "review.status_requested" v 1 => ReviewStatusRequested(ReviewStatus),
+    Input    "review.status_posted"    v 1 => ReviewStatusPosted(ReviewStatus),
     Decision "cleanup.requested"       v 2 => CleanupRequested(CleanupRequested),
     Input    "cleanup.done"            v 2 => CleanupDone(CleanupDone),
 
