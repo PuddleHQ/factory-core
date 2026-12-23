@@ -86,6 +86,10 @@ pub const READER_LIMITS: Limits = Limits {
 
 pub const REVIEW_SCHEMA: &str = "review/1";
 
+/// The most findings one review may have. The list is stored in the log and
+/// goes into the `Assign` of the PR's next review (F5-J43).
+pub const REVIEW_FINDINGS_MAX: usize = 50;
+
 /// What a job that writes no branch may do with its GitHub token (§3.9).
 pub const READ_PERMISSION: &str = "contents:read";
 

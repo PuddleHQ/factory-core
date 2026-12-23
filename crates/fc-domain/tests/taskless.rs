@@ -245,6 +245,20 @@ fn a_pass_ends_the_job_and_touches_no_task() {
         decisions,
         vec![
             applied(at, ReviewVerdict::Pass),
+            EventBody::JudgmentRecorded(JudgmentRecorded {
+                judgment_id: JudgmentId(1),
+                job_id: JobId(27),
+                judged: Judged::Review {
+                    subject: ReviewSubject {
+                        repo: REPO.into(),
+                        pr: 7,
+                        head_sha: HEAD.into(),
+                    },
+                    verdict: ReviewVerdict::Pass,
+                    evidence: vec![],
+                },
+                reason: "nothing to change".into(),
+            }),
             released(at, ReleaseCause::Ended),
             job_finished(27, JobOutcome::Succeeded),
             revoke_ordered(at),
@@ -271,7 +285,7 @@ fn a_block_is_applied_with_its_verdict() {
     let decisions = sim.input(result(J, block, None));
 
     assert_eq!(decisions[0], applied(J, ReviewVerdict::Block));
-    assert_eq!(decisions[2], job_finished(13, JobOutcome::Succeeded));
+    assert_eq!(decisions[3], job_finished(13, JobOutcome::Succeeded));
 }
 
 #[test]

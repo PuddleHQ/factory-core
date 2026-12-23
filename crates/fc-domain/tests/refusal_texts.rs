@@ -111,6 +111,36 @@ fn a_review_result_of_any_other_kind_is_refused_with_one_text() {
     );
 }
 
+/// The findings are counted before they are held against the verdict: the
+/// last two payloads break two rules (flow 5 §5.6).
+#[test]
+fn a_review_result_with_too_many_findings_is_refused_with_their_number() {
+    let findings = |count: usize, blocking: bool| {
+        let finding =
+            json!({"file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": blocking});
+        json!(vec![finding; count])
+    };
+    let of = |verdict: &str, findings: Value| {
+        review(
+            &["payload"],
+            json!({"verdict": verdict, "summary": "s", "findings": findings}),
+        )
+    };
+
+    assert_eq!(
+        [
+            of("notes", findings(51, false)),
+            of("block", findings(1_000, false)),
+            of("pass", findings(51, true)),
+        ],
+        [
+            "51 findings, at most 50",
+            "1000 findings, at most 50",
+            "51 findings, at most 50",
+        ]
+    );
+}
+
 #[test]
 fn a_review_result_is_refused_for_its_kind_then_its_schema_then_its_payload() {
     let worker_result = worker_payload(&json!({"outcome": "finish"}));

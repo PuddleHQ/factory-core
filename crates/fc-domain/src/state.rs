@@ -3,19 +3,19 @@
 
 use crate::brief::{Brief, LastFailure};
 use crate::ids::{
-    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
-    Span, Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
+    RuntimeName, Size, Span, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig,
     FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState, KeptPath,
     KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
-    ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, RevokeOutcome,
+    ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
     RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind, TaskSource,
     TaskState, Taskless, Tier, Totals, UsageWindow,
 };
-use crate::payload::{InputRefused, LanderDisarm, PrObserved};
+use crate::payload::{InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 15;
+pub const STATE_VERSION: u32 = 19;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -44,6 +44,8 @@ pub struct State {
     pub jobs: BTreeMap<JobId, Job>,
     /// Each `job.requested` with no `job.created` yet.
     pub job_requests: Vec<Taskless>,
+    /// Every judgment of the factory, for ever (flow 2 §1.4).
+    pub judgments: BTreeMap<JudgmentId, JudgmentRecorded>,
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
     pub alerts: Vec<Alert>,
@@ -607,6 +609,23 @@ impl State {
     #[must_use]
     pub fn next_task_id(&self) -> TaskId {
         TaskId(self.next_task_no.max(1))
+    }
+
+    #[must_use]
+    pub(crate) fn next_judgment_id(&self) -> JudgmentId {
+        let highest = self.judgments.keys().next_back();
+        JudgmentId(highest.map_or(1, |id| id.0 + 1))
+    }
+
+    /// The core's verdict on exactly this head of this PR, if it has one. A
+    /// verdict belongs to the repo, the PR and the head for ever (F6-J24):
+    /// the same commit in another PR is another subject.
+    #[must_use]
+    pub fn verdict_on(&self, head: &ReviewSubject) -> Option<&JudgmentRecorded> {
+        self.judgments.values().find(|judgment| {
+            let Judged::Review { subject, .. } = &judgment.judged;
+            subject == head
+        })
     }
 
     #[must_use]

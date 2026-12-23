@@ -1337,7 +1337,7 @@ stored, so they never change under one version of the rules (F5-J35, F5-J38):
 
 | the result | the text |
 |---|---|
-| has more than 50 findings | `51 findings, at most 50` |
+| has more than 50 findings (built) | `51 findings, at most 50` |
 | is a `block` without a blocking finding (built) | `verdict block requires a blocking finding` |
 | is a `pass` or `notes` with one (built) | `a blocking finding requires the verdict block` |
 | has no entry for a blocking finding of the last verdict | `previous names no answer to V-1.1` |
@@ -1785,7 +1785,8 @@ verified or confirmed; one that only follows from a definition is judgment.
    re-registers (judgment, F5-J10).
 5. **A result or death for a non-current attempt** — recorded, never applied
    (judgment, F5-J3). An attempt of a job that `task.current_job` has left is
-   not current (judgment, J101).
+   not current (judgment, J101). A result that comes after the `Death` of its own
+   attempt is recorded and not applied either (judgment, F5-J49).
 6. **A `brief_update` from a non-current attempt, or for another task's
    brief** — refused (confirmed: the job writes only its own brief, §1.15).
 7. **A result that fails its schema** — refused; the run goes to §7.4
@@ -2117,6 +2118,13 @@ The next eight are of 2026-12-23, for the `review` job.
   to work out which part of which diff lands. Rejected: a diff against the tip of the
   integration branch, because it shows as reverted all that landed since the head began.
   Rejected: the merge that git makes of the two, because it can have conflicts.
+- **F5-J49** (2026-12-23): the first end that a daemon reports for an attempt counts. A `Death`
+  can wait up to 20 min for the usage feed (§7.2), and the attempt is live until then. A
+  `Result` in that time is recorded and changes nothing. It does not end the job, and a
+  `review` leaves no verdict. A `Result` that comes before the `Death` is applied, also when
+  the core has ordered the kill ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)).
+  Rejected: to apply the later result, because a run that was reported dead would then give a
+  verdict.
   **What happens to the job:** each refusal is a counted reject with its own `host-rejected`
   alert. The alert names the job and `worktree-failed`; the daemon's text is in
   `attempt.rejected`. After the fifth, about 3 h after the first, the job is `failed` and

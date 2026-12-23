@@ -12,7 +12,7 @@
 
 use crate::brief::BriefFinal;
 use crate::ids::{DecisionId, Tags, TaskId};
-use crate::knobs::MAX_FOLLOW_UPS;
+use crate::knobs::{MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX};
 use crate::model::{Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,8 @@ pub struct WorkerResult {
     pub brief_final: BriefFinal,
 }
 
-/// One finding of a review (§5.6).
+/// One finding of a review (§5.6). `judgment.recorded` stores it as it is
+/// here, so a changed field is a changed event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     pub file: String,
@@ -216,6 +217,12 @@ struct RawReview {
 pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
     let (review, brief_final): (RawReview, BriefFinal) =
         envelope_of("review", JobKind::Review.schema(), payload)?;
+    let findings = review.findings.len();
+    if findings > REVIEW_FINDINGS_MAX {
+        return Err(format!(
+            "{findings} findings, at most {REVIEW_FINDINGS_MAX}"
+        ));
+    }
     let blocking = review.findings.iter().any(|f| f.blocking);
     match review.verdict {
         ReviewVerdict::Block if !blocking => {

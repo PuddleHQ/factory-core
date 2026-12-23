@@ -18,8 +18,9 @@ use common::*;
 use fc_domain::model::{
     Applied, JobState, ReviewSubject, ReviewVerdict, TaskState, Taskless, TasklessWork,
 };
-use fc_domain::payload::JobRequested;
-use fc_domain::{Actor, EventBody, RepoName, Size, TaskId};
+use fc_domain::payload::{JobRequested, Judged};
+use fc_domain::result::Finding;
+use fc_domain::{Actor, EventBody, JudgmentId, RepoName, Size, TaskId};
 use fc_store::{NewEvent, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -489,8 +490,10 @@ async fn request_review(rig: &Rig, head: &str) -> Store {
 /// down. The restarted core places the job on the daemon, and the scripted
 /// runtime reads its script from the checkout of the reviewed head, which is
 /// the only place that holds it. The run starts beside that checkout.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict() {
+///
+/// With `kill_at`, the core that places the job is armed to die there, and
+/// another takes over.
+async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
     let mut rig = Rig::start(
         "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
         "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
@@ -518,7 +521,20 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
 
     rig.h.stop().await;
     let mut store = request_review(&rig, &head).await;
-    rig.h.start(None).await;
+    rig.h.start(kill_at).await;
+    if let Some(point) = kill_at {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !rig.h.exited() {
+            assert!(Instant::now() < deadline, "no death:\n{}", rig.h.log());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            rig.h.log().contains(&format!("kill point {point}")),
+            "{}",
+            rig.h.log()
+        );
+        rig.h.start(None).await;
+    }
     rig.until("job.finished", Duration::from_secs(60), async |rig| {
         let events = rig.h.events().await;
         events.iter().any(|e| e.body.type_name() == "job.finished")
@@ -561,6 +577,43 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
             verdict: ReviewVerdict::Notes
         })
     );
+    let recorded: Vec<_> = bodies
+        .iter()
+        .filter_map(|body| {
+            let EventBody::JudgmentRecorded(judgment) = body else {
+                return None;
+            };
+            Some(judgment)
+        })
+        .collect();
+    assert_eq!(recorded.len(), 1, "one judgment: {recorded:?}");
+    assert_eq!(
+        (
+            recorded[0].judgment_id,
+            recorded[0].job_id,
+            recorded[0].reason.as_str()
+        ),
+        (JudgmentId(1), job.job_id, "one note")
+    );
+    assert_eq!(
+        recorded[0].judged,
+        Judged::Review {
+            subject: ReviewSubject {
+                repo: REPO.into(),
+                pr: 7,
+                head_sha: head.clone(),
+            },
+            verdict: ReviewVerdict::Notes,
+            evidence: vec![Finding {
+                file: "README".into(),
+                line: None,
+                what: "one word".into(),
+                why: "it says little".into(),
+                way_out: "say what the repo is".into(),
+                blocking: false,
+            }],
+        }
+    );
     let dir = rig.work.path().join(&worktree);
     assert_eq!(
         git(&dir.join("head"), &["rev-parse", "HEAD"]),
@@ -579,4 +632,19 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
         "the review pushed nothing"
     );
     fc_testkit::assert_replays(&mut store).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict() {
+    a_review_ends_with_one_verdict(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_killed_before_the_result_of_a_review_commits_records_one_verdict() {
+    a_review_ends_with_one_verdict(Some("result-before-commit")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_killed_before_the_ack_of_a_reviews_result_records_one_verdict() {
+    a_review_ends_with_one_verdict(Some("result-before-ack")).await;
 }

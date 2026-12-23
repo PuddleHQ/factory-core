@@ -1468,6 +1468,7 @@ fn the_result_schema_of_a_review_job_is_the_review_payload() {
             &schema["properties"]["payload"]["required"],
             &schema["properties"]["payload"]["properties"]["verdict"]["enum"],
             &schema["properties"]["payload"]["properties"]["findings"]["items"]["required"],
+            &schema["properties"]["payload"]["properties"]["findings"]["maxItems"],
         ),
         (
             &json!({"enum": ["review/1"]}),
@@ -1475,6 +1476,7 @@ fn the_result_schema_of_a_review_job_is_the_review_payload() {
             &json!(["verdict", "summary"]),
             &json!(["pass", "notes", "block"]),
             &json!(["file", "what", "why", "way_out", "blocking"]),
+            &json!(50),
         )
     );
 }

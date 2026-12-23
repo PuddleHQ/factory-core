@@ -429,6 +429,9 @@ impl State {
                 }
             }
             EventBody::ResultApplied(e) => self.result_applied(e),
+            EventBody::JudgmentRecorded(e) => {
+                self.judgments.insert(e.judgment_id, e.clone());
+            }
             EventBody::ResultRefused(e) => {
                 let failure = crate::brief::LastFailure {
                     kind: "invalid-result".into(),

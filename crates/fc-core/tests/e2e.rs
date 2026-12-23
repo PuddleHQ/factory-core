@@ -434,6 +434,7 @@ kill_point!(killed_after_the_commit_before_assign, "assign-before-send", attempt
 kill_point!(killed_after_assign_before_accept, "assign-after-send", attempts: 2);
 kill_point!(killed_after_accept_before_started, "accept-after-commit", attempts: 2);
 kill_point!(killed_mid_run, "turn-after-commit", attempts: 2);
+kill_point!(killed_before_the_result_commits, "result-before-commit", attempts: 1);
 kill_point!(killed_after_the_result_before_its_ack, "result-before-ack", attempts: 1);
 kill_point!(
     killed_after_the_pr_intent_before_the_call,

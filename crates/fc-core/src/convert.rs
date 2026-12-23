@@ -623,7 +623,8 @@ fn review_payload_schema() -> Value {
             "verdict": {"enum": ["pass", "notes", "block"],
                 "description": "block: at least one finding is blocking. notes: findings, none \
                     blocking. pass: nothing to change."},
-            "findings": list(finding),
+            "findings": {"type": "array", "items": finding, "maxItems": knobs::REVIEW_FINDINGS_MAX,
+                "description": "A result with more entries is refused."},
             "previous": list(object(
                 &["finding", "fixed", "why"],
                 json!({"finding": text(), "fixed": {"type": "boolean"}, "why": text()}),
@@ -698,8 +699,8 @@ pub const FAKE_RUNTIME: &str = "fake";
 /// CLI reads the file that an `@path` in a prompt names, without a tool call
 /// and past the run's read boundary, so such text reaches the run as a file
 /// that the daemon writes and the prompt names: `relaunch` names
-/// [`last_failure_file`]. Flow 6 §3.1 adds the previous verdict of the PR
-/// the same way once the core keeps verdicts.
+/// [`last_failure_file`]. The previous verdict of the PR is to come the
+/// same way (F5-J44).
 #[must_use]
 fn render_review_prompt(subject: &ReviewSubject, relaunch: bool) -> String {
     let checkout = fc_proto::judged::CHECKOUT;
