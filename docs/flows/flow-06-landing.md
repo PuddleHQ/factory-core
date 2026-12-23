@@ -1000,16 +1000,20 @@ progress.)
 - **[MWE] The path to delete** is built by the daemon: its work root, the job id and the
   attempt number of its ledger. It reads no path from the command. The core's id must be one
   path segment. The daemon follows no link: not one in the place of the job's directory, not
-  one in the place of the attempt's, and not one inside it. A directory that is not there
-  counts as removed, so a cleanup can run twice.
+  one in the place of the attempt's, and not one inside it. A placement deletes what is left of
+  its own attempt in the same way, and a link in the place of the job's directory is a
+  `worktree-failed`. The work root itself may be a link. A directory that is not there
+  counts as removed, so a cleanup can run twice. A file system that is mounted inside the
+  directory is emptied, and only root can make a mount that the daemon sees.
 - **[MWE] It waits before it keeps** (**judgment**, F6-J38). A host that was away can get the
   `Kill` of an attempt and the cleanup of its job together. The daemon waits up to 40 s for the
   attempts of the job to end, and then up to 5 s for a process in a directory.
 - **[MWE] It asks again** (**judgment**, F6-J38). When a host kept a directory of such a job,
   the core appends a new `cleanup.requested` once the daemon of that host has started anew, and
   not before. The alert `cleanup-kept` stands until the answer. A daemon from before the
-  cleanup of jobs finds no git repository in the directory and keeps it as "unreadable". The
-  daemon that replaces it is asked again and removes it.
+  cleanup of jobs keeps the directory. It finds no git repository there and answers
+  "unreadable". With its work root inside a repository it can also answer "dirty tree" or
+  "remove failed". The daemon that replaces it is asked again and removes it.
   One case is lost: for a placement that was cut off, such an old daemon knows no path and
   answers that it removed and kept nothing. The core reads that as done, and the directory
   stays.

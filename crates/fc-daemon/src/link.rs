@@ -543,8 +543,8 @@ async fn holds_within(limit: Duration, done: impl Fn() -> bool) -> bool {
 /// judged a head. `attempts` are those the ledger holds, whatever became of
 /// them: an attempt whose placement was cut off names no path.
 async fn cleanup_judged(ctx: Arc<Ctx>, job_id: String, attempts: Vec<AttemptKey>) {
-    // The core asks again on each new stream, and two removals of one
-    // directory would fail each other.
+    // The core asks again on each new stream. One removal at a time, so the
+    // second finds the directory gone and does not walk it beside the first.
     static REMOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let ended = |key: &AttemptKey| {
         let record = ctx.ledger.get(key);
