@@ -15,13 +15,10 @@
 mod common;
 
 use common::*;
-use fc_domain::model::{
-    Applied, JobState, ReviewSubject, ReviewVerdict, TaskState, Taskless, TasklessWork,
-};
-use fc_domain::payload::{JobRequested, Judged};
+use fc_domain::model::{Applied, CleanupOf, JobState, ReviewSubject, ReviewVerdict, TaskState};
+use fc_domain::payload::{CleanupDone, Judged};
 use fc_domain::result::Finding;
-use fc_domain::{Actor, EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
-use fc_store::{NewEvent, Store};
+use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -270,6 +267,33 @@ disk_gb_total = 1000
         std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
     }
 
+    /// A new named pipe beside the daemon's directories.
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.work.path().join(name);
+        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(made.success());
+        path
+    }
+
+    /// Waits for the start of the one review, and returns its directory.
+    async fn placed_review(&self) -> PathBuf {
+        let started = async |rig: &Self| {
+            let events = rig.h.events().await;
+            events.into_iter().find_map(|e| {
+                let EventBody::AttemptStarted(started) = e.body else {
+                    return None;
+                };
+                Some(PathBuf::from(started.worktree_path))
+            })
+        };
+        let within = Duration::from_secs(60);
+        self.until("attempt.started", within, async |rig| {
+            started(rig).await.is_some()
+        })
+        .await;
+        started(self).await.unwrap()
+    }
+
     /// The core armed to die at `point` dies there, and another starts.
     async fn take_over_after(&mut self, point: &str) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -473,35 +497,23 @@ fn push_script(rig: &Rig, script: &Value) -> String {
     git(&seed, &["rev-parse", "HEAD"])
 }
 
-/// Records the request for a review of `head` in the store of a stopped core.
-async fn request_review(rig: &Rig, head: &str) -> Store {
-    let request = EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: head.to_owned(),
-                },
-            },
-            priority: None,
-        },
-    });
-    let mut store = rig.h.db.store().await;
-    let mut state = store.load_state().await.unwrap();
-    store
-        .submit(
-            &mut state,
-            fc_core::writer::now(),
-            NewEvent::new(Actor::Driver, request),
-        )
-        .await
-        .unwrap();
-    store
+/// The directory of a judged `head`, whose one change is its script.
+fn assert_holds_the_head(dir: &Path, head: &str) {
+    assert_eq!(
+        git(&dir.join("head"), &["rev-parse", "HEAD"]),
+        head,
+        "the checkout is the reviewed head"
+    );
+    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
+    assert_eq!(
+        diff.lines().find(|line| line.starts_with("+++ ")),
+        Some("+++ b/fake-script.json"),
+        "the daemon wrote the diff of the head against its base"
+    );
 }
 
-/// A run that gives one note on the head it reviews.
-fn review_script() -> Value {
+/// The last line of a run that gives one note on the head it reviews.
+fn review_result() -> Value {
     let envelope = json!({
         "schema": "review/1",
         "kind": "review",
@@ -514,15 +526,12 @@ fn review_script() -> Value {
         "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
             "decisions": [], "dead_ends": [], "next_step": "none"}
     });
-    json!({"steps": [
-        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
-        {"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
-            "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
-            "total_cost_usd": 0.01}}
-    ]})
+    json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+        "total_cost_usd": 0.01})
 }
 
-/// The log holds one judgment, the verdict of `review_script` on `head`.
+/// The log holds one judgment, the verdict of `review_result` on `head`.
 fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
     let recorded: Vec<_> = bodies
         .iter()
@@ -577,17 +586,27 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
     )
     .await;
-    let head = push_script(&rig, &review_script());
+    // The run blocks on the FIFO until the test has looked at its directory,
+    // which is removed when the job has finished.
+    let fifo = rig.fifo("verdict.fifo");
+    let script = json!({"steps": [
+        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
+        {"replay": fifo.display().to_string()}
+    ]});
+    let head = push_script(&rig, &script);
 
     rig.h.stop().await;
-    let mut store = request_review(&rig, &head).await;
+    let mut store = rig.h.request_review(&head).await;
     rig.h.start(kill_at).await;
+    let dir = rig.placed_review().await;
+    assert_holds_the_head(&dir, &head);
+    std::fs::write(&fifo, format!("{}\n", review_result())).unwrap();
     if let Some(point) = kill_at {
         rig.take_over_after(point).await;
     }
-    rig.until("job.finished", Duration::from_secs(60), async |rig| {
+    rig.until("cleanup.done", Duration::from_secs(60), async |rig| {
         let events = rig.h.events().await;
-        events.iter().any(|e| e.body.type_name() == "job.finished")
+        events.iter().any(|e| e.body.type_name() == "cleanup.done")
     })
     .await;
     rig.daemon.kill().await.unwrap();
@@ -628,18 +647,21 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         })
     );
     assert_one_judgment(&bodies, job.job_id, &head);
-    let dir = rig.work.path().join(&worktree);
     assert_eq!(
-        git(&dir.join("head"), &["rev-parse", "HEAD"]),
-        head,
-        "the checkout is the reviewed head"
+        bodies.iter().find_map(|body| {
+            let EventBody::CleanupDone(done) = body else {
+                return None;
+            };
+            Some(done.clone())
+        }),
+        Some(CleanupDone {
+            of: CleanupOf::Job(job.job_id),
+            host_id: "work-1".into(),
+            removed: vec![dir.display().to_string()],
+            kept: vec![],
+        })
     );
-    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
-    assert_eq!(
-        diff.lines().find(|line| line.starts_with("+++ ")),
-        Some("+++ b/fake-script.json"),
-        "the daemon wrote the diff of the head against its base"
-    );
+    assert!(dir.ends_with(&worktree) && !dir.exists());
     assert_eq!(
         git(&rig.remote, &["for-each-ref", "--format=%(refname)"]),
         "refs/heads/change\nrefs/heads/master",

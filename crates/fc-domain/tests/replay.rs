@@ -162,7 +162,7 @@ fn lifecycle() -> Sim {
     merged.merge_commit_sha = Some(HEAD2.into());
     sim.input(observed(merged));
     sim.input(EventBody::CleanupDone(CleanupDone {
-        task_id: TaskId(1),
+        of: CleanupOf::Task(TaskId(1)),
         host_id: "h1".into(),
         removed: vec![format!("/work/{}/a1", first.job_id)],
         kept: vec![],
@@ -634,10 +634,54 @@ fn refusals() -> Sim {
     sim
 }
 
+/// The host keeps the directory of a finished review. Its next daemon is
+/// asked again and removes it.
+fn kept_directory() -> Sim {
+    let mut sim = review();
+    let of = CleanupOf::Job(JobId(13));
+    let answer = |kept: Vec<KeptPath>| {
+        EventBody::CleanupDone(CleanupDone {
+            of,
+            host_id: "h1".into(),
+            removed: vec![],
+            kept,
+        })
+    };
+    sim.input(answer(vec![KeptPath {
+        path: "/work/J-13/a2".into(),
+        reason: "live process".into(),
+    }]));
+    let mut next_daemon = registration("h1", 16, &[]);
+    next_daemon.boot_id = "h1-boot-2".into();
+    sim.input(EventBody::HostRegistered(next_daemon));
+    sim.input(answer(vec![]));
+    let requested: Vec<CleanupOf> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::CleanupRequested(request) = &event.body else {
+                return None;
+            };
+            Some(request.of)
+        })
+        .collect();
+    // One for each of the two reviews, and the first again.
+    assert_eq!(requested.iter().filter(|asked| **asked == of).count(), 2);
+    assert_eq!((requested.len(), sim.state.alerts.len()), (3, 0));
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
-    runs.extend([one_slot(), usage_limits(), review(), holds(), refusals()]);
+    runs.extend([
+        one_slot(),
+        usage_limits(),
+        review(),
+        kept_directory(),
+        holds(),
+        refusals(),
+    ]);
     runs.extend(deadlines());
     runs.extend(standstills());
     runs.push(lifecycle());

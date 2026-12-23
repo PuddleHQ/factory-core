@@ -584,7 +584,8 @@ against a local bare repository:
 2. The daemon removes `<job_id>/a1` and `<job_id>/a2`. The mirror's worktree list does not
    change.
 3. A process with its working directory in `head`: kept with "live process", and
-   `cleanup-kept` names the job. The alert clears when a later cleanup succeeds.
+   `cleanup-kept` names the job. The alert clears when a later cleanup succeeds, which the
+   next start of the daemon brings (F6-J38).
 4. A directory with changed files in `head` is removed.
 5. A stored `cleanup.requested` v1 decodes as a task's, and writes back the same bytes.
 6. A daemon from before this change answers "unreadable": kept, one alert, no loop.
@@ -1179,11 +1180,37 @@ progress.)
   of an attempt that died before its `Started` goes too. A rejected attempt leaves none: the
   daemon removes it with the `Reject`.
 - **[MWE] The directory of a judged head** ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees))
-  has other keep rules (F6-J31). The daemon knows it in its ledger by its empty branch. It
-  keeps the directory only for a live process in it or a running attempt of the job. A dirty
-  tree or an unpushed commit does not keep it, because the run writes no branch and there is
-  nothing to save. The directory is no worktree, so the daemon deletes it and leaves the
-  mirror alone. The path must be under the work root, as for every cleanup.
+  has other keep rules (F6-J31). The daemon knows it in its ledger: the attempt's directory is
+  named after its own job, and its branch is empty. An attempt whose placement was cut off
+  names no path and no branch, and counts too. The daemon keeps the directory only for a live
+  process in it or a running attempt of the job. A dirty tree or an unpushed commit does not
+  keep it, because the run writes no branch and there is nothing to save. The directory is no
+  worktree, so the daemon deletes it and leaves the mirror alone. The job's own directory goes
+  with the last attempt in it.
+- **[MWE] The path to delete** is built by the daemon: its work root, the job id and the
+  attempt number of its ledger. It reads no path from the command. The core's id must be one
+  path segment. The daemon follows no link: not one in the place of the job's directory, not
+  one in the place of the attempt's, and not one inside it. A placement deletes what is left of
+  its own attempt in the same way, and a link in the place of the job's directory is a
+  `worktree-failed`. The work root itself may be a link. A directory that is not there
+  counts as removed, so a cleanup can run twice. A file system that is mounted inside the
+  directory is emptied. Root can make such a mount, and so can the daemon's own user through
+  FUSE. The rule about links covers deletions only. During a placement git and the diff are
+  written by path. When another process of the same user puts a link there meanwhile, they can
+  be written elsewhere, and nothing is deleted there.
+- **[MWE] It waits before it keeps** (**judgment**, F6-J38). A host that was away can get the
+  `Kill` of an attempt and the cleanup of its job together. The core sends the kill first when it
+  owes both at the start of a stream. The daemon waits up to 40 s for the attempts of the job to
+  end, and then up to 5 s for a process in a directory.
+- **[MWE] It asks again** (**judgment**, F6-J38). When a host kept a directory of such a job,
+  the core appends a new `cleanup.requested` once the daemon of that host has started anew, and
+  not before. The alert `cleanup-kept` stands until the answer. A daemon from before the
+  cleanup of jobs keeps the directory. It finds no git repository there and answers
+  "unreadable". With its work root inside a repository it can also answer "dirty tree" or
+  "remove failed". The daemon that replaces it is asked again and removes it.
+  One case is lost: for a placement that was cut off, such an old daemon knows no path and
+  answers that it removed and kept nothing. The core reads that as done, and the directory
+  stays.
 - A host that is offline gets the request when it re-registers (commands are
   re-sent from `last_cmd_seq_applied`, flow 5 §3.2).
 - The remote branch is deleted by the repo's automatic head-branch deletion
@@ -1466,6 +1493,13 @@ Two more of 2026-12-23, for the effects that fail (§6.1).
   choice was to give up at the first refusal; it would drop the work of every passing 404.
 - **F6-J37** (2026-12-23): a disarm is never given up, and after 2 min of failures it raises
   `disarm-failing`, the most serious alert (§6.1).
+- **F6-J38** (2026-12-23): the cleanup of a judged directory waits for a run or a process that
+  is ending, and a kept directory is asked for again at each new start of its daemon. F6-J31
+  says that the alert clears when a later cleanup succeeds, and names nothing that asks for
+  one. Rejected: asking again on a timer, because a process that stays would put two events in
+  the log each time without end. Rejected: a higher `protocol_minor` for the cleanup, because
+  an old daemon already answers safely: it deletes nothing. Rejected: the same for a task's
+  worktrees, which are kept for work that a restart does not save.
 
 Three of 2026-12-23, for the calls of the `review` status and the close.
 

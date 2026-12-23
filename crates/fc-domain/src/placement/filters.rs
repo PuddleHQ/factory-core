@@ -62,6 +62,7 @@ fn waiting_job<'a>(state: &State, job: &'a Job) -> Option<Waiting<'a>> {
     let Owner::Own {
         job: taskless,
         wait,
+        ..
     } = &job.owner
     else {
         return None;
