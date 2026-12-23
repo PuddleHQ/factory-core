@@ -50,6 +50,21 @@ pub const BACKOFF: [Span; 5] = [
     Span::hours(6),
 ];
 
+/// The wait at `step` of the network schedule, from 0. The jitter is the
+/// number of the task's or the job's id, so a replay gives the same time (G12).
+pub(crate) fn backoff(step: u32, id_no: u64) -> Span {
+    let [.., longest] = BACKOFF;
+    let wait = usize::try_from(step)
+        .ok()
+        .and_then(|step| BACKOFF.get(step).copied())
+        .unwrap_or(longest);
+    wait + Span::secs((id_no % 60).cast_signed())
+}
+
+/// Rejects in a row that count, and end a job without a task (F5-J42). The
+/// waits before the fifth are 3 h 5 min, so a shorter outage fails no job.
+pub const REJECTS_MAX: u32 = 5;
+
 /// `IDLE_REASON_STALE_H`: nothing has run, and one idle reason has stood, for
 /// this long (flow 4 §6).
 pub const IDLE_REASON_STALE: Span = Span::hours(2);

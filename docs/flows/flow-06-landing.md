@@ -291,7 +291,7 @@ verdict of a PR cannot change while a review of it runs.
 
 | situation | what happens |
 |---|---|
-| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. Then the seven conditions are read for the new head |
+| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. Then the seven conditions are read for the new head |
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
 | a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
@@ -319,17 +319,30 @@ ladder would send a sound PR to a redesign.
 
 **The cancel** (F6-J30). A review is *obsolete* when the landing record of its PR shows
 another head, or shows the PR merged or closed, or when the PR's row is terminal or no longer
-holds the PR. The rule runs after the results of the pass are applied, so a verdict that is
-already here is kept.
+holds the PR. The other head must have been observed after the job was created (F6-J50). A PR
+without a landing record makes no review obsolete. The rule runs after the results of the
+pass are applied, so a verdict that is already here is kept.
 
 - An obsolete job with a live attempt and no kill order gets `attempt.kill_ordered
-  {cancelled}`.
+  {cancelled}`. An attempt that has a kill order for another reason gets no second one.
 - An obsolete job with no live attempt gets `job.finished {cancelled}`, at once and not at
   the end of its backoff.
+- An attempt that has no token yet was never sent to its host. It is classified `cancelled`
+  and its job ends in the same pass, without a kill order (F6-J52).
+- An attempt whose death is reported and not yet classified gets no order, because nothing is
+  left to kill. Its job ends when the death is classified, which can wait for the usage feed
+  ([flow 5 §7.2](flow-05-jobs-and-runtimes.md#72-an-unrecognised-exit-before-g33-is-captured)).
 
 The core reads this on every pass. So a cancelled run whose host is lost, or that ends on a
-usage limit, also ends its job and does not go back to the queue. No command cancels a job
-by hand.
+usage limit, also ends its job and does not go back to the queue. The order is final
+(F6-J51): whatever ends the run then ends the job as `cancelled`, also a third counted death,
+a fifth counted reject, or a head that has come back. Only a verdict that arrives before the
+death makes it `succeeded`. No command cancels a job by hand.
+
+The cancel comes after the rule that ends a row (§7), because the end of a row cancels its
+reviews. It comes before the cleanup of finished jobs (§8), because it finishes them. Its
+place beside the posted status (§3.3) does not matter: a status rests on the verdict and
+never on the job.
 
 **A PR that no review can judge** (F6-J34) has a head that kills each run, or that every host
 rejects, such as one that changes nothing against its base. The PR stays `open`.
@@ -492,7 +505,7 @@ post and the read-back therefore gives at most one status more, equal to the fir
 The read-back of a post is the success of the post itself, and no new read, because GitHub may
 keep the spelling of an earlier context (not verified). After a read-back the core does not post
 that verdict on that commit again, except when the opposite status of another PR covered it (the
-first point above). So it posts nothing when somebody else changes the status
+first point above), or when the PR was closed and linked again (F6-J53). So it posts nothing when somebody else changes the status
 ([§3.2](#32-who-can-post-the-review-status-mwe)). A post that fails is tried again as every
 effect is, after every due disarm, and can be given up
 ([§6.1](#61-effects-that-keep-failing-s)). GitHub has no call that deletes a status
@@ -613,8 +626,23 @@ against a local bare repository:
 3. As 1, and the host is lost instead: `job.finished {cancelled}`, no second attempt.
 4. As 1, and the result comes before the death: `job.finished {succeeded}`.
 5. A review in backoff whose head moved is finished at once.
-6. The core is killed after the order and restarted: the `Kill` goes out again, with one order
-   in the log.
+6. The core is killed after the order and restarted, with one order in the log. A running
+   attempt ends by the answer to the `Register`, as `core-restart`, and its job is
+   `cancelled`. Only an `assigned` attempt gets its `Kill` again, after its `Assign`.
+7. A head that was on record before the job, a PR that the core does not track, and a second
+   review of the PR whose head is current: no order (F6-J50).
+8. As 1, and the old head comes back, or the run ends on a third counted death or a fifth
+   counted reject: `job.finished {cancelled}` and no `subject-job-failed` (F6-J51).
+9. An attempt without a token: it ends without a kill order, and no `Assign` goes out
+   (F6-J52).
+10. A verdict that comes after the order and before the death: no status, until its head is
+    the current one again. One that comes after the job has ended: no record and no status.
+11. A second review of a head with a verdict is cancelled: the status of that verdict is
+    neither lost nor requested twice.
+12. A cancelled job: one cleanup per host on which an attempt was placed, unless the host
+    rejected it (§8), and none for a job that never left the queue.
+13. A PR that closes while it owes a status, and is linked again: one landing record, and the
+    status is requested once more (F6-J53).
 
 **4. The cleanup of a judged directory** (§8):
 
@@ -1200,7 +1228,8 @@ F6-J37 for the disarm.
   the rule **judgment**, J80): `task.pr_unlinked` removes it from `prs`, and the
   task requeues fresh from its brief, so its next attempt opens a new PR. The
   requeue does not count toward RELAUNCH_MAX and has no backoff. A close is this
-  case unless the core requested it (next item).
+  case unless the core requested it (next item). If somebody opens the PR again and
+  the row links it again, a fresh landing record replaces the closed one (F6-J53).
 - **[MWE] The core closes the PRs of a row that ends without merging them**
   (**judgment**, F6-J14). A row can end with an open PR in two ways: it closes
   `done` with `finished_by`, for example after a redesign, or it is dropped. Its
@@ -1609,6 +1638,29 @@ Four of 2026-12-23, for the posted status.
 - **F6-J45**: the read of the statuses has 30 s in all. The client reads up to ten pages of up to
   30 s each, and a disarm must not wait five minutes. Rejected: a limit of fewer pages, because
   the pages of other contexts are no fault of the PR.
+
+Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is linked again (§7).
+
+- **F6-J50** (2026-12-23): another head makes a review obsolete only if GitHub first showed it
+  after the job was created. The landing record keeps the event that first showed its head.
+  The first observation of a PR counts as a first showing, also of the head that the link
+  named, because a link is the worker's word and not GitHub's.
+  Rejected: any other head, because a poll that is older than the push would then cancel the
+  review of the newest head, and the next poll would show that the review was right. For a
+  job that the core creates itself nothing changes, because its subject is the head on record.
+- **F6-J51** (2026-12-23): an order to cancel is final. The job ends as `cancelled`, whatever
+  ends its run, and raises no `subject-job-failed`. Rejected: taking the order back when the
+  old head returns, because the `Kill` may already be with the host. The returned head gets a
+  new job, since a cancelled job is not a failed one.
+- **F6-J52** (2026-12-23): an attempt without a token ends without a kill order. Its `Assign`
+  waits for the token, so a `Kill` would reach the host first. The host would ignore it, and
+  the later `Assign` would start a run that nobody needs.
+- **F6-J53** (2026-12-23): a PR has one landing record. A link of a PR that was closed and
+  opened again replaces the old record, and the next observation fills the new one. Nothing
+  of the old one is needed: GitHub's word brings back an auto-merge that is still on, and a
+  `review` status is requested again. A disarm that was owed, and its alert, are gone until that
+  observation. Rejected: a second record, because the rules then read
+  the closed one, unlink the PR in the same pass and start another worker.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

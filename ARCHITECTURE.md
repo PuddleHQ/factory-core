@@ -96,6 +96,10 @@ the first difference and exits 0.
 - Every command of the host stream comes from the outbox, the `Kill` of a stray
   (flow 5 refusal 2) included. That one is owed until the daemon answers it
   (F5-J47).
+- A `Kill` of a started run that a live host never answers has no deadline. The
+  attempt stays live and keeps its reservation until the daemon reports its end,
+  the host is lost or the core restarts. No alert names it. This is a gap, and it
+  becomes an issue.
 - `Assign` sending is not an event (flow 5 §2.2): the link handler sends every
   `assigned`, not `accepted` attempt of its host when the stream opens and
   when one appears.
@@ -157,13 +161,11 @@ removes it here.
 The job of [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe) runs
 through the mechanism of F5-J31 to F5-J36. The list says where the code of that
 mechanism differs from the flows. The numbers are the pull requests of
-[unit 8](STATUS.md#unit-8-in-order), and 2, 3 and 10 come before the first review. The
+[unit 8](STATUS.md#unit-8-in-order), and 10 comes before the first review. The
 pull request that builds a row removes it.
 
 | PR | the code today | the rule |
 |---|---|---|
-| 2 | no reject counts, so a job whose every attempt is rejected is placed every 15 s for ever. A head without a common commit, a git older than 2.41 (no `--attr-source`) and a daemon from before `Worktree.judged_head` do that | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 |
-| 3 | a job without a task has no cancel path | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 |
 | 5 | `core status` lists rows only | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view) |
 | 9 | `job.requested`, its rule and `State.job_requests` are the test path (F5-J31). The unit deletes them. A job whose tier has no runtime waits with no alert, and the core places a judged head on a daemon of any `protocol_minor` | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J26, F6-J34, F6-J35, and [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J44 |
 

@@ -404,6 +404,9 @@ impl State {
                     Some(attempt) => !attempt.state.is_live(),
                     None => true,
                 };
+                if !stray && let Some(wait) = self.wait_of_mut(e.at.job_id) {
+                    wait.rejects = 0;
+                }
                 self.note_stray(stray, e.at, &e.host_id);
             }
             EventBody::AttemptRejected(e) => self.attempt_rejected(e),
@@ -573,7 +576,7 @@ impl State {
                     .map(|settings| settings.required_checks.clone());
                 let pr = e.pr_ref();
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
-                    landing::observe(record, e, required.as_deref());
+                    landing::observe(record, seq, e, required.as_deref());
                 }
             }
             EventBody::GhPrUnreadable(e) => {
@@ -1078,10 +1081,17 @@ impl State {
         attempt.state = AttemptState::Rejected { reason: e.reason };
         let runtime = attempt.runtime.clone();
         // A row is requeued by the rule that handles the reject. A job that
-        // waits itself is a candidate again on the next tick (§7.1).
-        let next_tick = self.now + knobs::TICK;
+        // waits itself is a candidate again on the next tick, or after the
+        // backoff of a reject that counts (§7.1).
+        let now = self.now;
         if let Some(wait) = self.wait_of_mut(e.at.job_id) {
-            wait.not_before = Some(next_tick);
+            let pause = if e.reason.counts() {
+                wait.rejects += 1;
+                knobs::backoff(wait.rejects - 1, e.at.job_id.0)
+            } else {
+                knobs::TICK
+            };
+            wait.not_before = Some(now + pause);
         }
         // Until the next heartbeat reports it available again, so placement
         // does not pick the same host at once.
@@ -1269,10 +1279,13 @@ impl State {
             .unwrap_or_default();
         task.prs.push(pr.clone());
         task.brief.state.pr = Some(pr.clone());
+        // A PR that was closed and opened again starts afresh (F6-J53).
+        self.landings.retain(|landing| landing.pr != pr);
         self.landings.push(LandingRecord {
             pr,
             task_id: e.task_id,
             head_sha,
+            head_seq: None,
             state: LandingState::Open,
             observation: None,
             unreadable: None,

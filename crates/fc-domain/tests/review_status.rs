@@ -28,6 +28,12 @@ fn pass(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
     judge(sim, subject, "pass", &[])
 }
 
+/// The result of a review that is running.
+fn passes(review: AttemptRef) -> EventBody {
+    let payload = json!({"verdict": "pass", "findings": [], "summary": "reviewer's word"});
+    result(review, review_result(&payload), None)
+}
+
 fn block(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
     judge(sim, subject, "block", &[true, false])
 }
@@ -733,16 +739,137 @@ fn a_second_verdict_on_a_head_posts_nothing_over_the_first() {
 fn a_pull_request_that_merged_or_closed_gets_no_status_until_it_is_open_again() {
     for over in [PrState::Merged, PrState::Closed] {
         let mut sim = landing();
+        // The review ran when the pull request ended, and its verdict comes
+        // before the death that the cancel ordered.
+        let review = start_review(&mut sim, head(7, HEAD));
         let mut ended = seen(7, HEAD);
         ended.state = over;
         sim.input(observed(ended));
 
-        let on_verdict = pass(&mut sim, head(7, HEAD));
+        let on_verdict = sim.input(passes(review));
         let reopened = sim.input(observed(seen(7, HEAD)));
 
         assert_eq!(requested(&on_verdict), [], "{over:?}");
         assert_eq!(requested(&reopened), [success(1, HEAD)], "{over:?}");
     }
+}
+
+// ---------- a review that is cancelled (§3.1) ----------
+
+fn job_state(sim: &Sim, review: AttemptRef) -> Option<JobState> {
+    sim.state.jobs.get(&review.job_id).map(|job| job.state)
+}
+
+#[test]
+fn a_verdict_that_overtakes_the_kill_is_posted_once_its_head_is_back() {
+    let mut sim = landing();
+    let review = start_review(&mut sim, head(7, HEAD));
+    let moved = sim.input(observed(seen(7, HEAD2)));
+
+    let on_verdict = sim.input(passes(review));
+    let back = sim.input(observed(seen(7, HEAD)));
+
+    assert_eq!(
+        names(&moved),
+        ["lander.precheck_refused", "attempt.kill_ordered"]
+    );
+    assert_eq!(sim.state.judgments.len(), 1);
+    assert_eq!(requested(&on_verdict), []);
+    assert_eq!(requested(&back), [success(1, HEAD)]);
+    assert_eq!(job_state(&sim, review), Some(JobState::Succeeded));
+    sim.assert_replays();
+}
+
+#[test]
+fn a_verdict_after_the_end_of_a_cancelled_review_is_neither_recorded_nor_posted() {
+    let mut sim = landing();
+    let review = start_review(&mut sim, head(7, HEAD));
+    sim.input(observed(seen(7, HEAD2)));
+    sim.advance(Span::secs(30)).tick();
+    sim.advance(Span::secs(570)).tick();
+    assert_eq!(job_state(&sim, review), Some(JobState::Cancelled));
+    sim.input(register("h1", 16, &[]));
+
+    let on_verdict = sim.input(passes(review));
+    let back = sim.input(observed(seen(7, HEAD)));
+
+    assert_eq!(names(&on_verdict), Vec::<&str>::new());
+    assert_eq!(sim.state.judgments.len(), 0);
+    assert_eq!(requested(&back), []);
+    assert_eq!(job_state(&sim, review), Some(JobState::Cancelled));
+}
+
+/// The status rests on the verdict and not on the job (F6-J42). A second
+/// review of a head is asked for only by a test.
+#[test]
+fn a_cancel_neither_drops_nor_repeats_the_status_of_an_earlier_verdict() {
+    let mut sim = landing();
+    pass(&mut sim, head(7, HEAD));
+    let second = start_review(&mut sim, head(7, HEAD));
+
+    let moved = sim.input(observed(seen(7, HEAD2)));
+    let while_away = owed(&sim);
+    let back = sim.input(observed(seen(7, HEAD)));
+    let on_death = sim.input(death(second, Cause::Cancelled));
+
+    assert_eq!(
+        names(&moved),
+        ["lander.precheck_refused", "attempt.kill_ordered"]
+    );
+    assert_eq!(while_away, []);
+    assert_eq!(requested(&back), []);
+    assert_eq!(owed(&sim), [success(1, HEAD)]);
+    assert_eq!(
+        names(&on_death),
+        [
+            "death.classified",
+            "reservation.released",
+            "job.finished",
+            "cleanup.requested",
+            "token.revoke_ordered"
+        ]
+    );
+    assert_eq!(job_state(&sim, second), Some(JobState::Cancelled));
+}
+
+/// The new record of the pull request holds no request (F6-J53), so the
+/// status is asked for once more. The read-back of the first post counts for
+/// it: the commit and the verdict are the same.
+#[test]
+fn a_status_owed_when_the_pull_request_closed_is_asked_for_again_after_the_new_link() {
+    let mut sim = landing();
+    pass(&mut sim, head(7, HEAD));
+    sim.input(failed(HEAD, 12, 1_111));
+    let mut closed = seen(7, HEAD);
+    closed.state = PrState::Closed;
+    sim.input(observed(closed));
+    let while_closed = (owed(&sim), sim.state.failing_effects.clone());
+    let worker = sim.current(1);
+    sim.start(worker);
+    sim.input(finish_with_branch(worker, HEAD));
+
+    let on_link = sim.input(pr_opened(7, HEAD));
+    let owed_again = owed(&sim);
+    sim.input(posted(success(1, HEAD)));
+    let on_poll = sim.input(observed(seen(7, HEAD)));
+
+    assert_eq!(while_closed, (vec![], vec![]));
+    assert_eq!(
+        on_link,
+        [
+            EventBody::TaskPrLinked(TaskPrLinked {
+                task_id: TaskId(1),
+                repo: REPO.into(),
+                number: 7,
+            }),
+            EventBody::ReviewStatusRequested(success(1, HEAD)),
+        ]
+    );
+    assert_eq!(owed_again, [success(1, HEAD)]);
+    assert_eq!(requested(&on_poll), []);
+    assert_eq!(owed(&sim), []);
+    assert_eq!(sim.state.landings.len(), 1);
+    sim.assert_replays();
 }
 
 // ---------- a post that fails ----------

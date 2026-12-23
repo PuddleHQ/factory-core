@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 25;
+pub const STATE_VERSION: u32 = 26;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -448,6 +448,8 @@ pub struct Wait {
     pub backoff_step: u32,
     /// Infrastructure requeues in a row (G12).
     pub infra_streak: u32,
+    /// Counted rejects since the last accept (F5-J42).
+    pub rejects: u32,
     /// Why the last attempt left no valid result, for the next attempt's
     /// prompt (flow 5 §7.1, J58). A task's brief keeps the same.
     pub last_failure: Option<LastFailure>,
@@ -632,6 +634,9 @@ pub struct LandingRecord {
     pub pr: PrRef,
     pub task_id: TaskId,
     pub head_sha: String,
+    /// The event that first showed the head, of the observations in a row
+    /// that show it. `None` before the first observation.
+    pub head_seq: Option<u64>,
     pub state: LandingState,
     pub observation: Option<PrObserved>,
     /// Why the last poll could not read the PR, until one reads it again.

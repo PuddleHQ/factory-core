@@ -1249,7 +1249,7 @@ change reviews it. The driver posts the verdict and puts the pull request in the
 queue. The state of a unit is the state of its pull request, so this table names no states.
 A unit is done when its pull requests have merged and none of its issues is open. Merged on
 2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24), 5 (#31), 6 (#54), 21 (#39), 22 (#28,
-#65), and parts of 7 (#37, #38, #46, #50, #52, #60) and 8 (#44, #45, #53, #61, #63, #67). #68 is
+#65), and parts of 7 (#37, #38, #46, #50, #52, #60) and 8 (#44, #45, #53, #61, #63, #67, #73). #68 is
 outside the units: no message of a daemon is too large to pass (issue 56). When two pull
 requests are to land together, build and test their merge first. On 2026-12-23 the queue threw
 one out, because a new test of the other called a helper with its old arguments.
@@ -1313,8 +1313,8 @@ do not land as one pull request, because each is large and can be tested without
 | PR | builds | rules | needs |
 |---|---|---|---|
 | 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1. Merged as #45 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
-| 2 | the rejects that count | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
-| 3 | the cancel | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
+| 2 | the rejects that count. Merged as #73 | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
+| 3 | the cancel. Merged as #73 | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
 | 4 | the cleanup of a judged directory, with `cleanup.requested` and `cleanup.done` v2. Merged as #63 | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 | 1 |
 | 5 | jobs without a task in `core status`, and `core judgment show` | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](docs/flows/flow-06-landing.md#14-ui-view), [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record) | 6 for the verdicts |
 | 6 | `judgment.recorded`, the cap on findings and the limit of each text. Merged as #53 | [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record), [flow 5 §5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F2-J22 to J26, F5-J43, F5-J49, F5-J50 | the rules version |
