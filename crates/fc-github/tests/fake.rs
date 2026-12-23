@@ -765,6 +765,36 @@ async fn a_followed_git_repo_moves_the_branches_and_prs() {
     );
 }
 
+/// A commit was forgotten when its branch moved in git after a call that only
+/// read, or after the call that pushed it.
+#[tokio::test]
+async fn a_commit_stays_known_when_its_branch_moves_in_the_followed_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote");
+    git(dir.path(), &["init", "-q", "-b", "task/T-1", "remote"]);
+    commit(&remote, "base");
+    let fake = FileFake::open(dir.path().join("github.json"));
+    fake.follow_git(&repo(), &remote).unwrap();
+    let only_read = commit(&remote, "first");
+    assert_eq!(
+        fake.review_status(&repo(), &only_read).await,
+        Ok(None),
+        "a call that changes nothing"
+    );
+    commit(&remote, "second");
+    fake.push(&repo(), "task/T-1", MOVED).unwrap();
+    commit(&remote, "third");
+
+    for sha in [&only_read, MOVED] {
+        assert_eq!(
+            fake.post_status(&repo(), sha, StatusState::Success, "V-1")
+                .await,
+            Ok(()),
+            "{sha}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
     let dir = tempfile::tempdir().unwrap();
@@ -1062,9 +1092,10 @@ async fn the_fake_takes_only_a_full_commit_id() {
         Err(refused.clone())
     );
     assert_eq!(
-        fake.post_status(&repo(), "master", StatusState::Success, "V-1")
+        fake.post_status(&repo(), "master", StatusState::Success, "")
             .await,
-        Err(refused)
+        Err(refused),
+        "the commit comes first, as in the client"
     );
 }
 

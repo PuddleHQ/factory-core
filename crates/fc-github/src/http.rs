@@ -14,7 +14,7 @@ use crate::{
     AppliedSettings, ArmState, BranchRunObserved, ClosedPr, Credentials, GitHub, GitHubError,
     MintedToken, NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, REVIEW, RULESET,
     RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Span, StatusState,
-    Timestamp, WRONG_SHAPE, check_commit, check_description, is_factory_branch, is_review,
+    Timestamp, WRONG_SHAPE, check_commit, check_status, is_factory_branch, is_review,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -1256,7 +1256,7 @@ impl GitHub for HttpGitHub {
         state: StatusState,
         description: &str,
     ) -> Result<()> {
-        check_description(description)?;
+        check_status(sha, description)?;
         let path = Path::repo(repo)?.then("/statuses/").commit(sha)?;
         let body = json!({"state": state, "context": REVIEW, "description": description});
         let posted = self.call(Method::POST, &path, Some(&body)).await?;

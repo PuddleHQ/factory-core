@@ -479,7 +479,7 @@ as long as the head stays, also when the status then changes
   refuses a post on a commit it does not know is expected and not verified.
 - The documentation gives no limit for the description. Other clients found 140 characters. The
   client refuses a longer one before the call, and does not cut it. It also refuses an empty
-  text, a control character and a GitHub token (**judgment**, F6-J39).
+  text, space at an end, a control character and a GitHub token (**judgment**, F6-J39).
 - The client reads 10 pages of 100 statuses at most. If all are full and none is `review`, the
   read fails and does not say "no status" (F6-J40). The statuses of other contexts have no limit
   together, and every other effect waits for this read.
@@ -1469,8 +1469,8 @@ Two more of 2026-12-23, for the effects that fail (§6.1).
 
 Three of 2026-12-23, for the calls of the `review` status and the close.
 
-- **F6-J39**: the client refuses a status description that is over 140 characters or empty, or
-  that holds a control character or a token. Rejected: cutting or cleaning it,
+- **F6-J39**: the client refuses a status description that is over 140 characters or empty, has
+  space at an end, or holds a control character or a token. Rejected: cutting or cleaning it,
   because the read before the next post would then never find the text that the core wants, and
   each try would post again. An empty text may read back as null, with the same end.
 - **F6-J40**: the read of the `review` status finds it in any case and gives the context as it was

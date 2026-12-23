@@ -170,8 +170,9 @@ pub(crate) const MAX_DESCRIPTION: usize = 140;
 /// Refuses a description that must not go out, before any call: one that
 /// GitHub would refuse, one that may read back as no description, and one with
 /// a control character or a token in it. The text is public. It is not
-/// changed, or the next read would not find what the caller posted.
-pub(crate) fn check_description(description: &str) -> Result<()> {
+/// changed, or the next read would not find what the caller posted. GitHub
+/// may drop space at an end, and the same happens then.
+fn check_description(description: &str) -> Result<()> {
     let length = description.chars().count();
     let refused = if length > MAX_DESCRIPTION {
         format!("a status description of {length} characters, at most {MAX_DESCRIPTION}")
@@ -179,6 +180,8 @@ pub(crate) fn check_description(description: &str) -> Result<()> {
         "an empty status description".into()
     } else if description.contains(is_control) {
         "a status description with a control character".into()
+    } else if description.trim() != description {
+        "a status description with space at an end".into()
     } else if TOKEN_PREFIXES.iter().any(|p| description.contains(p)) {
         "a status description with a token".into()
     } else {
@@ -198,6 +201,13 @@ pub(crate) fn check_commit(sha: &str) -> Result<()> {
             "{sha:?} is not a full commit id"
         )))
     }
+}
+
+/// Refuses a status that must not go out. The client and the fake both ask
+/// this, so they refuse the same call with the same words.
+pub(crate) fn check_status(sha: &str, description: &str) -> Result<()> {
+    check_commit(sha)?;
+    check_description(description)
 }
 
 /// A PR that is closed, as GitHub answers the call that closes it.
@@ -385,8 +395,8 @@ pub trait GitHub: Send + Sync + 'static {
     /// arguments is safe: GitHub keeps both statuses, and the newest one
     /// counts. It takes 1,000 per commit and context and refuses the next, so
     /// the caller reads [`review_status`](Self::review_status) first. A
-    /// `description` that is empty, is over 140 characters, or holds a control
-    /// character or a token is refused before any call.
+    /// `description` that is empty, is over 140 characters, has space at an end,
+    /// or holds a control character or a token is refused before any call.
     fn post_status(
         &self,
         repo: &RepoName,

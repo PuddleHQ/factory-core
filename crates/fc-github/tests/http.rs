@@ -3432,6 +3432,7 @@ async fn a_description_that_must_not_go_out_is_refused_before_any_call() {
     let gh = client("http://127.0.0.1:9");
     let control = "a status description with a control character";
     let token = "a status description with a token";
+    let space = "a status description with space at an end";
 
     for (description, reason) in [
         ("", "an empty status description"),
@@ -3440,6 +3441,8 @@ async fn a_description_that_must_not_go_out_is_refused_before_any_call() {
         ("V-1 pass\n", control),
         ("V-1 \u{202e}pass", control),
         ("V-1 \u{2028}pass", control),
+        (" V-1 pass", space),
+        ("V-1 pass\u{a0}", space),
         ("V-1 ghp_abc", token),
         ("V-1 github_pat_abc", token),
     ] {
@@ -3468,9 +3471,9 @@ async fn a_name_that_is_no_full_commit_id_is_refused_before_any_call() {
             Err(refused.clone()),
             "{sha}"
         );
+        // The description is refused too. The commit comes first.
         assert_eq!(
-            gh.post_status(&repo(), sha, StatusState::Success, "V-1")
-                .await,
+            gh.post_status(&repo(), sha, StatusState::Success, "").await,
             Err(refused),
             "{sha}"
         );
