@@ -277,3 +277,9 @@ fn only_ok_and_judge_admit_a_job() {
     assert!(!PoolState::Stale.admits());
     assert!(!PoolState::Stop.admits());
 }
+
+#[test]
+fn a_review_judges_a_head_and_a_worker_does_not() {
+    assert!(JobKind::Review.judges_a_head());
+    assert!(!JobKind::Worker.judges_a_head());
+}
