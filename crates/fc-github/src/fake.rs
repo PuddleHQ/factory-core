@@ -12,7 +12,8 @@
 //! status counts only on the commit it was posted on. If a required name fails
 //! there, the PR leaves the queue. Auto-merge follows the PR, not a head: it
 //! stays on across a push, as on GitHub, unless
-//! `FakeRepo::drop_auto_merge_on_push` is set.
+//! `FakeRepo::drop_auto_merge_on_push` is set. It also stays on after a direct
+//! merge, and goes off with a merge of the queue.
 
 use crate::http::conclusion;
 use crate::{
@@ -448,8 +449,12 @@ impl FakeRepo {
         let pr = self.prs.get_mut(index)?;
         let merge = derived_sha(&format!("merge {} {}", pr.number, pr.head_sha));
         pr.state = PrState::Merged;
+        // GitHub can show auto-merge on for good after a merge past the queue
+        // (seen on rust-lang/cargo #17925).
+        if pr.queued {
+            pr.auto_merge = false;
+        }
         pr.leave_queue();
-        pr.auto_merge = false;
         pr.merge_commit = Some(merge.clone());
         let (base, head, number) = (pr.base.clone(), pr.head.clone(), pr.number);
         self.branches.insert(base.clone(), merge.clone());
@@ -684,9 +689,17 @@ impl GitHub for FileFake {
         })
     }
 
+    /// A merged PR is refused. What GitHub does there is not tested, and this
+    /// is the harder case for the caller.
     async fn disable_auto_merge(&self, pr: &PrRef) -> Result<()> {
         self.call(|world| {
             let fake = pr_mut(repo_mut(world, &pr.repo)?, pr.number)?;
+            if fake.state == PrState::Merged {
+                return Err(GitHubError::Api {
+                    status: 422,
+                    message: format!("PR #{} is merged", pr.number),
+                });
+            }
             if !fake.auto_merge {
                 return Err(GitHubError::Api {
                     status: 422,
@@ -698,9 +711,18 @@ impl GitHub for FileFake {
         })
     }
 
+    /// A PR that is not in the queue is refused. GitHub's documentation does
+    /// not say what it does, and this is the harder case for the caller.
     async fn dequeue(&self, pr: &PrRef) -> Result<()> {
         self.call(|world| {
-            pr_mut(repo_mut(world, &pr.repo)?, pr.number)?.leave_queue();
+            let fake = pr_mut(repo_mut(world, &pr.repo)?, pr.number)?;
+            if !fake.queued {
+                return Err(GitHubError::Api {
+                    status: 422,
+                    message: format!("PR #{} is not in the merge queue", pr.number),
+                });
+            }
+            fake.leave_queue();
             Ok(())
         })
     }

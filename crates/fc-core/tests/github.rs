@@ -53,11 +53,18 @@ fn repo() -> RepoName {
     RepoName("acme/widgets".into())
 }
 
+/// What GitHub does by itself between two calls of the core.
+type Between = Box<dyn FnOnce(&Scripted) + Send>;
+
 /// The file GitHub, with failures scripted per call and the time of every call.
 struct Scripted {
     fake: FileFake,
     _dir: tempfile::TempDir,
     failures: Mutex<VecDeque<(&'static str, GitHubError)>>,
+    /// What happens right before the next call of each name.
+    between: Mutex<Vec<(&'static str, Between)>>,
+    /// What the next `arm_state` answers, whatever GitHub holds by then.
+    stale: Mutex<Option<ArmState>>,
     /// Calls whose next answer is lost after GitHub did the write.
     lost: Mutex<Vec<&'static str>>,
     calls: Mutex<Vec<(&'static str, Instant)>>,
@@ -85,6 +92,8 @@ impl Scripted {
             fake,
             _dir: dir,
             failures: Mutex::new(VecDeque::new()),
+            between: Mutex::new(Vec::new()),
+            stale: Mutex::new(None),
             lost: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             observed: Mutex::new(Vec::new()),
@@ -122,7 +131,21 @@ impl Scripted {
         self.failures.lock().unwrap().push_back((call, error));
     }
 
+    /// Has GitHub do `what` right before the next `call`. To reach a later
+    /// call of the same name, ask for it in the `what` of a call in between.
+    fn before(&self, call: &'static str, what: impl FnOnce(&Self) + Send + 'static) {
+        self.between.lock().unwrap().push((call, Box::new(what)));
+    }
+
     fn enter(&self, call: &'static str) -> Result<(), GitHubError> {
+        let due = {
+            let mut between = self.between.lock().unwrap();
+            let at = between.iter().position(|(next, _)| *next == call);
+            at.map(|at| between.remove(at).1)
+        };
+        if let Some(what) = due {
+            what(self);
+        }
         self.calls.lock().unwrap().push((call, Instant::now()));
         let mut failures = self.failures.lock().unwrap();
         match failures.front() {
@@ -288,6 +311,10 @@ impl GitHub for Scripted {
         self.enter("arm_state")?;
         self.arm_reads.lock().unwrap().push(pr.number);
         self.hung().await?;
+        let stale = self.stale.lock().unwrap().take();
+        if let Some(stale) = stale {
+            return Ok(stale);
+        }
         let seen = self.fake.arm_state(pr).await;
         if seen.is_err() {
             self.hold_clock();
@@ -1419,9 +1446,11 @@ async fn a_pushed_head_the_queue_already_holds_is_taken_out_of_it() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     let writer = armed_then_pushed(&db, &gh, 0).await;
+    set_queue(&gh, FakeQueue::Holds);
 
     observe_and_record(&gh, &writer).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    set_queue(&gh, FakeQueue::Runs);
     for _ in 0..3 {
         observe_and_record(&gh, &writer).await;
     }
@@ -1437,6 +1466,396 @@ async fn a_pushed_head_the_queue_already_holds_is_taken_out_of_it() {
     );
     // The core's own removal is not a queue failure.
     assert_eq!(landing_of(&writer).state, LandingState::Refused);
+}
+
+fn change_the_pr(gh: &Scripted, change: impl FnOnce(&mut fc_github::FakePr)) {
+    gh.fake
+        .with_world(|world| change(&mut world.repos.get_mut(&repo()).unwrap().prs[0]))
+        .unwrap();
+}
+
+/// GitHub puts the head in the merge queue, as it does when auto-merge is on
+/// and the last required check passes. Twelve queued PRs of `ClickHouse` and
+/// Kibana all showed auto-merge off, and seven of them had it on before. That
+/// is observed there and not documented, so each test says what it takes.
+fn queue_the_head(gh: &Scripted, auto_merge: bool) {
+    change_the_pr(gh, |pr| {
+        pr.queued = true;
+        pr.auto_merge = auto_merge;
+    });
+}
+
+const MERGE_COMMIT: &str = "4444444444444444444444444444444444444444";
+
+/// Somebody merges the PR past the queue. Auto-merge stays as it is.
+fn merge_the_head(gh: &Scripted) {
+    change_the_pr(gh, |pr| {
+        pr.state = PrState::Merged;
+        pr.queued = false;
+        pr.merge_commit = Some(MERGE_COMMIT.into());
+    });
+}
+
+/// Each read is a step of the fake's queue, so a test holds the queue while
+/// the core acts.
+fn set_queue(gh: &Scripted, queue: FakeQueue) {
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().queue = queue)
+        .unwrap();
+}
+
+/// What a disarm did, and what became of the PR.
+#[derive(Debug, PartialEq)]
+struct TakenBack {
+    calls: Vec<&'static str>,
+    failures: Vec<String>,
+    pr: PrState,
+    record: LandingState,
+}
+
+/// Somebody pushes to the armed PR, and the core takes its arm back while
+/// GitHub does what `meanwhile` asks for. Then the queue runs on.
+async fn taken_back_while(meanwhile: impl FnOnce(&Scripted)) -> TakenBack {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    set_queue(&gh, FakeQueue::Holds);
+    let before = gh.calls().len();
+    meanwhile(&gh);
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    let calls = gh.calls().split_off(before);
+    set_queue(&gh, FakeQueue::Runs);
+    for _ in 0..3 {
+        observe_and_record(&gh, &writer).await;
+    }
+    let failures = recorded(&db, |b| matches!(b, EventBody::EffectFailed(_))).await;
+    TakenBack {
+        calls,
+        failures: failures
+            .into_iter()
+            .filter_map(|e| {
+                let EventBody::EffectFailed(failed) = e.body else {
+                    return None;
+                };
+                Some(failed.reason)
+            })
+            .collect(),
+        pr: the_pr(&gh).state,
+        record: landing_of(&writer).state,
+    }
+}
+
+/// Issue 89. GitHub queues the head after the core read the PR and before
+/// auto-merge is off. The core acted on that read alone, so the entry stayed
+/// and the pushed head merged.
+#[tokio::test]
+async fn a_head_that_github_queues_before_auto_merge_goes_off_is_taken_out_of_the_queue() {
+    for auto_merge_stays_on in [true, false] {
+        let after = taken_back_while(|gh| {
+            gh.before("disable_auto_merge", move |gh| {
+                queue_the_head(gh, auto_merge_stays_on);
+            });
+        })
+        .await;
+
+        // If the queue turned auto-merge off, GitHub refuses the call that
+        // turns it off. That is no failure of the disarm.
+        assert_eq!(
+            after,
+            TakenBack {
+                calls: vec!["arm_state", "disable_auto_merge", "arm_state", "dequeue"],
+                failures: vec![],
+                pr: PrState::Open,
+                record: LandingState::Open,
+            },
+            "auto-merge stays on in the queue: {auto_merge_stays_on}"
+        );
+    }
+}
+
+/// GitHub had begun to queue the head when auto-merge went off.
+#[tokio::test]
+async fn an_entry_that_comes_just_after_auto_merge_went_off_is_taken_out_of_the_queue() {
+    let after = taken_back_while(|gh| {
+        gh.before("disable_auto_merge", |gh| {
+            gh.before("arm_state", |gh| queue_the_head(gh, false));
+        });
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        TakenBack {
+            calls: vec!["arm_state", "disable_auto_merge", "arm_state", "dequeue"],
+            failures: vec![],
+            pr: PrState::Open,
+            record: LandingState::Open,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_head_queued_before_the_first_read_with_auto_merge_off_needs_the_dequeue_alone() {
+    let after = taken_back_while(|gh| {
+        gh.before("arm_state", |gh| queue_the_head(gh, false));
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        TakenBack {
+            calls: vec!["arm_state", "dequeue"],
+            failures: vec![],
+            pr: PrState::Open,
+            record: LandingState::Open,
+        }
+    );
+}
+
+/// What the disarm cannot close (F6-J81): an entry that GitHub shows only
+/// after the last read of the disarm looks like one that somebody else made,
+/// and the core leaves those.
+#[tokio::test]
+async fn an_entry_that_shows_after_the_disarm_stays_in_the_queue() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    set_queue(&gh, FakeQueue::Holds);
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    queue_the_head(&gh, false);
+    observe_and_record(&gh, &writer).await;
+    let seen = landing_of(&writer);
+    set_queue(&gh, FakeQueue::Runs);
+    observe_and_record(&gh, &writer).await;
+
+    assert_eq!(
+        (seen.state, seen.disarm_requested),
+        (LandingState::Queued, None)
+    );
+    assert_eq!(gh.count("dequeue"), 0);
+    assert_eq!(landing_of(&writer).state, LandingState::Merged);
+}
+
+/// A read that still shows auto-merge on is older than the call that turned
+/// it off. So it may miss the queue entry as well.
+#[tokio::test]
+async fn a_read_from_before_auto_merge_went_off_does_not_end_the_disarm() {
+    let after = taken_back_while(|gh| {
+        gh.before("disable_auto_merge", |gh| {
+            queue_the_head(gh, true);
+            *gh.stale.lock().unwrap() = Some(ArmState {
+                head_sha: PUSHED_HEAD.into(),
+                auto_merge: true,
+                queued: false,
+                merged: false,
+            });
+        });
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        TakenBack {
+            calls: vec![
+                "arm_state",
+                "disable_auto_merge",
+                "arm_state",
+                "arm_state",
+                "dequeue"
+            ],
+            failures: vec![
+                "GitHub answered 200: auto-merge is still on after the call that turns it off"
+                    .into()
+            ],
+            pr: PrState::Open,
+            record: LandingState::Open,
+        }
+    );
+}
+
+/// Auto-merge that does not go off is no reason to leave the entry: out of the
+/// queue, the head has to pass its checks there again.
+#[tokio::test]
+async fn an_entry_is_taken_out_also_when_auto_merge_does_not_go_off() {
+    let after = taken_back_while(|gh| {
+        gh.fail("disable_auto_merge", not_found());
+        gh.before("disable_auto_merge", |gh| queue_the_head(gh, true));
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        TakenBack {
+            calls: vec![
+                "arm_state",
+                "disable_auto_merge",
+                "arm_state",
+                "dequeue",
+                "arm_state",
+                "disable_auto_merge",
+                "arm_state"
+            ],
+            failures: vec![r#"GitHub answered 404: {"message":"Not Found"}"#.into()],
+            pr: PrState::Open,
+            record: LandingState::Open,
+        }
+    );
+}
+
+/// The merge comes before the disarm is over. No call fails for good, and the
+/// next poll records the merge.
+#[tokio::test]
+async fn a_pr_that_merges_during_the_disarm_ends_it_and_is_recorded_as_merged() {
+    let before_the_off = taken_back_while(|gh| {
+        gh.before("disable_auto_merge", merge_the_head);
+    })
+    .await;
+    let before_the_dequeue = taken_back_while(|gh| {
+        gh.before("disable_auto_merge", |gh| queue_the_head(gh, true));
+        gh.before("dequeue", merge_the_head);
+    })
+    .await;
+
+    assert_eq!(
+        before_the_off,
+        TakenBack {
+            calls: vec!["arm_state", "disable_auto_merge", "arm_state"],
+            failures: vec![],
+            pr: PrState::Merged,
+            record: LandingState::Merged,
+        }
+    );
+    // GitHub refuses to take out what is not in the queue. The next try reads
+    // that there is nothing left to do.
+    assert_eq!(
+        before_the_dequeue,
+        TakenBack {
+            calls: vec![
+                "arm_state",
+                "disable_auto_merge",
+                "arm_state",
+                "dequeue",
+                "arm_state"
+            ],
+            failures: vec!["GitHub answered 422: PR #1 is not in the merge queue".into()],
+            pr: PrState::Merged,
+            record: LandingState::Merged,
+        }
+    );
+}
+
+/// The disarm fails until its alert stands. Then somebody merges the PR past
+/// the queue, and GitHub shows auto-merge on for good.
+#[tokio::test]
+async fn a_merge_past_the_queue_ends_an_owed_disarm_and_its_alert_with_auto_merge_still_on() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 1_000).await;
+    for _ in 0..60 {
+        gh.fail("disable_auto_merge", not_found());
+    }
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    input(&writer, EventBody::GhPrObserved(snapshot.prs[0].clone())).await;
+    until(&writer, |state| !effect_alerts(state).is_empty()).await;
+    let alerts: Vec<AlertKind> = effect_alerts(&writer.state())
+        .iter()
+        .map(|alert| alert.kind)
+        .collect();
+
+    gh.fake.merge(&pr(), PUSHED_HEAD).await.unwrap();
+    let (reads, calls) = (gh.count("arm_state"), gh.count("disable_auto_merge"));
+    poll_until(|| {
+        landing_of(&writer).disarm_requested.is_none() || gh.count("arm_state") >= reads + 6
+    })
+    .await;
+    let on_github = the_pr(&gh);
+    observe_and_record(&gh, &writer).await;
+
+    assert_eq!(alerts, [AlertKind::DisarmFailing]);
+    assert_eq!(
+        (on_github.state, on_github.auto_merge),
+        (PrState::Merged, true)
+    );
+    let record = landing_of(&writer);
+    assert_eq!(
+        (record.disarm_requested, record.state),
+        (None, LandingState::Merged)
+    );
+    assert_eq!(effect_alerts(&writer.state()), []);
+    // A try that was running at the merge may still make its call.
+    assert!(gh.count("disable_auto_merge") <= calls + 1);
+}
+
+/// The core stops after auto-merge went off, and GitHub shows the entry before
+/// it starts again.
+#[tokio::test]
+async fn a_disarm_that_a_restart_cut_in_two_is_finished_by_the_next_core() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    set_queue(&gh, FakeQueue::Holds);
+    let before = gh.calls().len();
+    gh.before("disable_auto_merge", |gh| gh.hang(HOUR));
+    observe_and_record(&gh, &writer).await;
+    poll_until(|| gh.calls().len() == before + 3 || landing_of(&writer).disarm_requested.is_none())
+        .await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    let at_the_stop = (
+        the_pr(&gh).auto_merge,
+        landing_of(&writer).disarm_requested.is_some(),
+    );
+
+    gh.answer_again();
+    queue_the_head(&gh, false);
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    assert_eq!(at_the_stop, (false, true));
+    assert_eq!(
+        gh.calls()[before..],
+        [
+            "arm_state",
+            "disable_auto_merge",
+            "arm_state",
+            "arm_state",
+            "dequeue"
+        ]
+    );
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.queued, after.auto_merge),
+        (PrState::Open, false, false)
+    );
+    assert_eq!(failures(&db).await, []);
+}
+
+/// The arm reads first as well, and here GitHub merges the head before the
+/// call. The refusal is no lasting failure: the next read shows the merge.
+#[tokio::test]
+async fn a_pr_that_merges_between_the_read_and_the_arm_is_recorded_as_merged() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    let green = observed_green(&gh).await;
+    let before = gh.calls().len();
+    gh.before("enable_auto_merge", merge_the_head);
+
+    input(&writer, green).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    observe_and_record(&gh, &writer).await;
+
+    assert_eq!(
+        gh.calls()[before..],
+        ["arm_state", "enable_auto_merge", "arm_state"]
+    );
+    assert_eq!(landing_of(&writer).state, LandingState::Merged);
 }
 
 #[tokio::test]
@@ -1516,14 +1935,15 @@ async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not
         (on_github.state, on_github.auto_merge),
         (PrState::Open, true)
     );
-    // Two reads found the PR unreadable; the third read it and disarmed.
+    // Two reads found the PR unreadable. The third read it, and the fourth
+    // showed auto-merge off.
     assert_eq!(
         (
             reads_to_disarm,
             gh.count("disable_auto_merge"),
             gh.count("dequeue")
         ),
-        (3, 1, 0)
+        (4, 1, 0)
     );
     let after = the_pr(&gh);
     assert_eq!(
@@ -1761,13 +2181,14 @@ async fn a_due_disarm_is_tried_before_every_other_due_effect() {
     let before = gh.calls().len();
 
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
-    poll_until(|| gh.calls().len() >= before + 4).await;
+    poll_until(|| gh.calls().len() >= before + 5).await;
 
     assert_eq!(
-        gh.calls()[before..before + 4],
+        gh.calls()[before..before + 5],
         [
             "arm_state",
             "disable_auto_merge",
+            "arm_state",
             "apply_settings",
             "apply_settings"
         ]
@@ -1908,8 +2329,9 @@ async fn a_disarm_is_never_more_than_thirty_seconds_away_while_github_fails() {
 
     let gaps = disarm_read_gaps(&gh);
     assert_eq!(gaps[..7], [1, 2, 4, 8, 16, 30, 30], "{gaps:?}");
+    // The last read is the one after auto-merge went off.
     assert!(
-        gaps.len() == 8 && (100..=120).contains(&gaps[7]),
+        gaps.len() == 9 && (100..=120).contains(&gaps[7]) && gaps[8] == 0,
         "{gaps:?}"
     );
     let after = the_pr(&gh);
@@ -1930,6 +2352,7 @@ async fn a_disarm_is_never_more_than_thirty_seconds_away_while_its_pr_is_unreada
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     let writer = armed_then_pushed(&db, &gh, 10).await;
+    set_queue(&gh, FakeQueue::Holds);
     let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
     make_unreadable(
         &gh,
@@ -1953,6 +2376,8 @@ async fn a_disarm_is_never_more_than_thirty_seconds_away_while_its_pr_is_unreada
     assert_eq!(gaps[..7], [1, 2, 4, 8, 16, 30, 30], "{gaps:?}");
     assert_eq!(gaps.iter().max(), Some(&30), "{gaps:?}");
     assert_eq!(while_unreadable, (0, true));
+    set_queue(&gh, FakeQueue::Runs);
+    observe_and_record(&gh, &writer).await;
     let after = the_pr(&gh);
     assert_eq!(
         (
@@ -2461,7 +2886,7 @@ async fn status_of_core(writer: &Writer) -> StatusReply {
 async fn a_disarm_github_refuses_is_never_given_up_and_raises_the_gravest_alert() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
-    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 1_000).await;
     let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
     for _ in 0..60 {
         gh.fail("disable_auto_merge", not_found());
@@ -2594,7 +3019,7 @@ async fn the_time_to_the_alert_goes_on_across_restarts() {
 async fn the_time_to_the_alert_of_a_disarm_goes_on_across_restarts() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
-    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 1_000).await;
     runner.abort();
     assert!(runner.await.unwrap_err().is_cancelled());
     for _ in 0..40 {
@@ -3143,13 +3568,14 @@ async fn a_due_disarm_is_tried_before_a_due_status() {
     let before = gh.calls().len();
 
     tokio::spawn(effects::run(gh.clone(), writer.clone(), with_review()));
-    poll_until(|| gh.calls().len() >= before + 5).await;
+    poll_until(|| gh.calls().len() >= before + 6).await;
 
     assert_eq!(
-        gh.calls()[before..before + 5],
+        gh.calls()[before..before + 6],
         [
             "arm_state",
             "disable_auto_merge",
+            "arm_state",
             "revoke_token",
             "review_status",
             "post_status"
@@ -3795,4 +4221,89 @@ async fn an_arm_is_taken_back_once_the_ruleset_requires_review() {
         ),
         (1, 1)
     );
+}
+
+/// The core armed the head by the old ruleset. The ruleset gains `review`, and
+/// the core takes that arm back while GitHub does what `meanwhile` asks for.
+async fn own_arm_taken_back_while(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    meanwhile: impl FnOnce(&Scripted),
+) -> Writer {
+    let mut config = standard_tier();
+    let choices = config.tiers[&Tier::Standard].clone();
+    config.tiers.insert(Tier::Complex, choices);
+    let writer = start_with(db, config).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    finish_first(&writer, gh, serde_json::json!([])).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    input(&writer, observed_green(gh).await).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    set_queue(gh, FakeQueue::Holds);
+    require(gh, &repo(), &["ci", "review"]);
+    meanwhile(gh);
+    input(&writer, rules_of(&repo(), &["ci", "review"])).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    set_queue(gh, FakeQueue::Runs);
+    writer
+}
+
+/// A poll comes before the core passes the head, as a review takes minutes.
+/// Six more follow, each after the core did what it owes GitHub.
+async fn pass_and_poll(gh: &Scripted, writer: &Writer) {
+    observe_and_record(gh, writer).await;
+    let at = start_review(writer, 1).await;
+    give_notes(writer, at).await;
+    for _ in 0..6 {
+        until(writer, |state| {
+            state
+                .outbox()
+                .iter()
+                .all(|intent| intent.effect().is_none())
+        })
+        .await;
+        observe_and_record(gh, writer).await;
+    }
+}
+
+/// An entry that outlived the disarm hurt an honest head too. Once a poll
+/// showed it, the core did not arm the head after the pass. It posted `review`
+/// on the head alone, and the queue waited for one on its own commit.
+#[tokio::test]
+async fn a_head_that_was_queued_during_the_disarm_is_armed_again_after_its_pass_and_merges() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = own_arm_taken_back_while(&db, &gh, |gh| {
+        gh.before("disable_auto_merge", |gh| queue_the_head(gh, true));
+    })
+    .await;
+
+    pass_and_poll(&gh, &writer).await;
+
+    assert_eq!(
+        (the_pr(&gh).state, landing_of(&writer).state),
+        (PrState::Merged, LandingState::Merged)
+    );
+    let posted = posted_on(&db).await;
+    assert_eq!((posted.len(), posted[0].as_str()), (2, TASK_HEAD));
+    assert_eq!((gh.count("dequeue"), gh.count("enable_auto_merge")), (1, 2));
+}
+
+/// The same head in the hole that is left (F6-J81): GitHub shows the entry
+/// after the disarm, and drops it when `review` does not come.
+#[tokio::test]
+async fn a_head_whose_entry_shows_after_the_disarm_gets_no_status_in_the_queue() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = own_arm_taken_back_while(&db, &gh, |_| {}).await;
+    queue_the_head(&gh, false);
+
+    pass_and_poll(&gh, &writer).await;
+    let waiting = (the_pr(&gh).state, landing_of(&writer).state);
+    change_the_pr(&gh, |pr| pr.queued = false);
+    observe_and_record(&gh, &writer).await;
+
+    assert_eq!(waiting, (PrState::Open, LandingState::Queued));
+    assert_eq!(landing_of(&writer).state, LandingState::QueueFailed);
+    assert_eq!(posted_on(&db).await, [TASK_HEAD]);
 }
