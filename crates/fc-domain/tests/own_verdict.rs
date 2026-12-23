@@ -690,6 +690,28 @@ fn a_check_that_the_ruleset_gains_or_drops_is_required_or_not_at_once() {
     assert_eq!(sim.state.alerts, []);
 }
 
+/// The poller records such a read alone, because the core takes its arms back
+/// on it (F6-J64). It is the first one that shows `review`, and no later one.
+#[test]
+fn only_the_first_read_that_shows_review_gains_it() {
+    let mut sim = landing_on(&["ci"]);
+    let gains = |sim: &Sim, seen: &[&str]| {
+        let repo = &sim.state.repos[&RepoName::from(REPO)];
+        let seen: Vec<String> = seen.iter().map(ToString::to_string).collect();
+        repo.settings.as_ref().unwrap().gains_review(&seen)
+    };
+    let reads: [&[&str]; 4] = [&["ci"], &["ci", "lint"], &["ci", "review"], &[]];
+
+    let before = reads.map(|seen| gains(&sim, seen));
+    sim.input(requiring(&["ci", "review"]));
+    let required = reads.map(|seen| gains(&sim, seen));
+    sim.input(requiring(&["ci"]));
+    let lapsed = reads.map(|seen| gains(&sim, seen));
+
+    assert_eq!(before, [false, false, true, false]);
+    assert_eq!((required, lapsed), ([false; 4], [false; 4]));
+}
+
 /// The observation holds the required flag that the check had at its poll.
 #[test]
 fn a_dropped_check_that_failed_on_the_head_counts_until_the_next_observation() {
