@@ -466,6 +466,18 @@ pub fn alive(pid: i32) -> bool {
         .is_ok_and(|s| s.split_whitespace().nth(2).is_none_or(|st| st != "Z"))
 }
 
+/// Waits until process `pid` has gone; within 30 s.
+pub async fn gone(pid: i32) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while alive(pid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "process {pid} runs on"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 pub fn init(session: &str) -> Value {
     json!({"emit": {"type": "system", "subtype": "init", "session_id": session, "model": "fake-model", "tools": ["Bash"]}})
 }

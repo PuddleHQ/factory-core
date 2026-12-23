@@ -262,10 +262,11 @@ async fn a_daemon_killed_mid_run_restarts_without_a_second_spawn_and_replays_its
         (after[5].boot_id.as_str(), after[5].seq),
         (reg2.boot_id.as_str(), 1)
     );
-    assert!(
-        !alive(started.pid),
-        "the disposition KILL ended the orphaned runtime"
-    );
+    // The daemon is not the parent of the orphan and does not wait for its
+    // end. It reports the death when no process carries the marker, and a
+    // process that is ending has no environment to read while the kernel
+    // still frees its memory.
+    gone(started.pid).await;
 
     // The core re-sends the Assign: once from its command log (cmd 1) and
     // once as a new command (cmd 2). Neither spawns again.

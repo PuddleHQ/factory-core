@@ -7,6 +7,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -64,9 +65,31 @@ pub enum Control {
     Directive(String),
 }
 
+/// Reads the environment of process `pid`.
+pub type Environ = Arc<dyn Fn(i32) -> std::io::Result<Vec<u8>> + Send + Sync>;
+
+/// How the daemon reads the host's processes when it looks for a marker. A
+/// test puts a read that hangs in its place.
+pub struct Procs {
+    /// `/proc/<pid>/environ`.
+    pub environ: Environ,
+    /// How long a kill waits for its walks.
+    pub walk_limit: Duration,
+}
+
+impl Default for Procs {
+    fn default() -> Self {
+        Self {
+            environ: Arc::new(|pid| std::fs::read(format!("/proc/{pid}/environ"))),
+            walk_limit: MARKED_LIMIT,
+        }
+    }
+}
+
 /// What the attempt tasks share with the link.
 pub struct Ctx {
     pub cfg: Config,
+    pub procs: Procs,
     /// This binary, for the credential helper command.
     pub exe: PathBuf,
     pub outbox: Outbox,
@@ -338,6 +361,9 @@ async fn drive(
             })),
         }));
         let prompt = resume_prompt(wt.judged_head.then_some(placed.worktree.as_path()), errors);
+        if let Some(walks) = &last.late {
+            walks.stop();
+        }
         let session = last.parser.session_ref.clone().unwrap_or_default();
         let parser = StreamParser::continuing(&last.parser);
         match run
@@ -351,6 +377,9 @@ async fn drive(
                 resumed = true;
             }
             Err(e) => {
+                // Walks that were stopped for this resume have no walks of
+                // its end after them. These take their place.
+                kill_marked(&ctx.procs, marker(&ctx.cfg, &key)).await;
                 v = Verdict::Death {
                     cause: Cause::InvalidResult,
                     limit_reset_at: None,
@@ -413,6 +442,8 @@ struct RunEnd {
     parser: StreamParser,
     exit: Exit,
     ordered: Option<Cause>,
+    /// The walks for the run's marker, if they outlived the wait for them.
+    late: Option<LateWalks>,
 }
 
 impl RunEnd {
@@ -544,7 +575,7 @@ impl Run<'_> {
         // the group and dropped the marker does.
         signal_group(group, Signal::SIGKILL);
         stdout.get_mut().end();
-        kill_marked(marker(&self.ctx.cfg, self.key)).await;
+        let late = kill_marked(&self.ctx.procs, marker(&self.ctx.cfg, self.key)).await;
         while let Some(l) = next_line(&mut stdout, &mut partial).await {
             self.feed(&mut parser, &l);
         }
@@ -561,6 +592,7 @@ impl Run<'_> {
             parser,
             exit,
             ordered,
+            late,
         })
     }
 
@@ -792,24 +824,33 @@ pub fn user_line(content: &str) -> String {
 /// The record's pgid is from before the restart, and maybe from before a
 /// reboot. The kernel may have given the number to a process group of the
 /// user's that has nothing to do with the attempt. So the group is signalled
-/// only while one of its members carries the attempt's marker.
+/// only while one of its members carries the attempt's marker. A look that is
+/// held up is no answer, and the group gets no signal on it. During the
+/// grace the group counts as still there, so the grace runs to its end.
+///
+/// Nothing of the attempt starts again, so the walks after the group go on
+/// when they outlive the wait for them, and kill what they find. Only they
+/// reach the git processes of a judged head that outlived their daemon.
 pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace: Duration) {
     let marker = marker(&ctx.cfg, &rec.key);
     if let Phase::Started { pgid, .. } = rec.phase {
         let pg = Pid::from_raw(pgid);
-        let is_the_attempts = || marked(&marker).any(|pid| getpgid(Some(pid)) == Ok(pg));
-        if is_the_attempts() {
+        if matches!(look_at_group(&ctx.procs, &marker, pg).await, Group::Marked) {
             signal_group(pg, Signal::SIGTERM);
             let deadline = tokio::time::Instant::now() + grace;
-            while is_the_attempts() && tokio::time::Instant::now() < deadline {
+            while !matches!(
+                look_at_group(&ctx.procs, &marker, pg).await,
+                Group::Unmarked
+            ) && tokio::time::Instant::now() < deadline
+            {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            if is_the_attempts() {
+            if matches!(look_at_group(&ctx.procs, &marker, pg).await, Group::Marked) {
                 signal_group(pg, Signal::SIGKILL);
             }
         }
     }
-    kill_marked(marker).await;
+    kill_marked(&ctx.procs, marker).await;
     let death = Body::Death(Death {
         job_id: rec.key.job_id.clone(),
         attempt: rec.key.attempt,
@@ -819,6 +860,39 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     ctx.end(&mut rec, death);
 }
 
+/// What a look at a process group found.
+enum Group {
+    /// A process in it carries the marker.
+    Marked,
+    /// None does, or the group is gone.
+    Unmarked,
+    /// The look outlived its limit.
+    HeldUp,
+}
+
+/// Whether a process that carries `marker` is in group `pg`. The look reads
+/// `/proc` as a walk does, so it is off the async threads and has the walk's
+/// limit.
+async fn look_at_group(procs: &Procs, marker: &str, pg: Pid) -> Group {
+    let look = tokio::task::spawn_blocking({
+        let (environ, marker) = (procs.environ.clone(), marker.to_owned());
+        move || marked(&environ, &marker).any(|pid| getpgid(Some(pid)) == Ok(pg))
+    });
+    match tokio::time::timeout(procs.walk_limit, look).await {
+        Ok(Ok(true)) => Group::Marked,
+        // A look that died read nothing, and names no group the attempt's.
+        Ok(Ok(false) | Err(_)) => Group::Unmarked,
+        Err(_) => {
+            crate::log(&format!(
+                "the look for a process with {MARKER_VAR}={marker} in group {pg} is held up \
+                 after {:?}: the daemon signals the group only on an answer",
+                procs.walk_limit
+            ));
+            Group::HeldUp
+        }
+    }
+}
+
 /// SIGKILLs every process that carries `marker`. The kernel lists `/proc`
 /// before the first kill lands, so a walk misses a child forked during it.
 /// The walks after it find that child, whose parent is dead by then.
@@ -826,17 +900,70 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
 /// A walk reads the environment of every process of the host: 4 ms with 130
 /// processes and 125 ms with 2,100 (measured, 2026-12-22). So it runs off the
 /// async threads. Such a read can block on a process that is stuck in the
-/// kernel, and the end of a run must not wait for that.
-async fn kill_marked(marker: String) {
-    let walks = tokio::task::spawn_blocking(move || {
-        for _ in 0..MARKED_WALKS {
-            for pid in marked(&marker) {
-                // The process may have exited since /proc was read.
-                nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+/// kernel, and the end of a run must not wait for that. The walks then go on
+/// in their thread, and kill what they find when the read comes free. The
+/// caller gets them, to stop them before a process starts that carries the
+/// marker and has to live.
+async fn kill_marked(procs: &Procs, marker: String) -> Option<LateWalks> {
+    let may_kill = Arc::new(Mutex::new(true));
+    let reading = Arc::new(AtomicI32::new(0));
+    let walks = tokio::task::spawn_blocking({
+        let (may_kill, marker) = (may_kill.clone(), marker.clone());
+        let (environ, reading) = (procs.environ.clone(), reading.clone());
+        let environ: Environ = Arc::new(move |pid| {
+            reading.store(pid, Ordering::Relaxed);
+            environ(pid)
+        });
+        move || {
+            for _ in 0..MARKED_WALKS {
+                for pid in marked(&environ, &marker) {
+                    let may_kill = may_kill.lock().unwrap_or_else(PoisonError::into_inner);
+                    if *may_kill {
+                        // The process may have exited since /proc was read.
+                        // Its pid may name another process by now, and the
+                        // kill then hits that one: nothing ties the read to
+                        // the kill.
+                        nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+                    }
+                }
             }
         }
     });
-    tokio::time::timeout(MARKED_LIMIT, walks).await.ok();
+    if tokio::time::timeout(procs.walk_limit, walks).await.is_ok() {
+        return None;
+    }
+    crate::log(&format!(
+        "the look for the processes with {MARKER_VAR}={marker} is held up after {:?}, in the \
+         read of process {}. It goes on and kills what it finds. Until then such a process \
+         lives on, and for good when this daemon ends first: the attempt's record is ended, \
+         so nothing looks for it again",
+        procs.walk_limit,
+        reading.load(Ordering::Relaxed)
+    ));
+    Some(LateWalks { marker, may_kill })
+}
+
+/// Walks that were still going on when their kill stopped waiting for them.
+struct LateWalks {
+    marker: String,
+    /// The walks hold this over each kill. So once it says no, no kill of
+    /// theirs lands any more, not even one they had already decided on.
+    may_kill: Arc<Mutex<bool>>,
+}
+
+impl LateWalks {
+    /// The walks kill nothing more. The result resume of a run carries the
+    /// marker of the run, and a kill that lands after the resume began would
+    /// end the attempt as a death that counts (issue 35). The walks at the
+    /// end of the resume find what these had not reached.
+    fn stop(&self) {
+        *self.may_kill.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        crate::log(&format!(
+            "the look for the processes with {MARKER_VAR}={} kills nothing more: the result \
+             resume starts, and the look at its end follows",
+            self.marker
+        ));
+    }
 }
 
 const MARKED_WALKS: usize = 3;
@@ -844,11 +971,11 @@ const MARKED_LIMIT: Duration = Duration::from_secs(10);
 
 /// Every process whose environment carries `FC_ATTEMPT=<marker>`, by rising
 /// pid, each read when the iterator comes to it.
-fn marked(marker: &str) -> impl Iterator<Item = Pid> {
+fn marked(environ: &Environ, marker: &str) -> impl Iterator<Item = Pid> {
     let needle = format!("{MARKER_VAR}={marker}");
+    let environ = environ.clone();
     let carries = move |pid: &i32| {
-        std::fs::read(format!("/proc/{pid}/environ"))
-            .is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
+        environ(*pid).is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
     };
     std::fs::read_dir("/proc")
         .into_iter()
