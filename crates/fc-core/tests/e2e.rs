@@ -464,8 +464,9 @@ fn posted(events: &[fc_domain::Event]) -> Vec<String> {
 /// Runs one task to `done` on a repo that requires `review`. No rule asks for
 /// a review yet, so the test does, while the core is down. The core that
 /// comes up then is armed to die at `kill_at`. Whatever it posted before it
-/// died, each commit gets one status and one read-back.
-async fn assert_one_status_per_commit(kill_at: &str) {
+/// died, each commit gets one status and one read-back. `at_death` is how many
+/// statuses GitHub and how many read-backs the log had when it died.
+async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
     let mut h = Harness::with_review().await;
     h.start(None).await;
     let daemon = enrol(&mut h).await;
@@ -491,8 +492,15 @@ async fn assert_one_status_per_commit(kill_at: &str) {
     drop(h.request_review(1, &head).await);
     h.start(Some(kill_at)).await;
     daemon.stay_offline(false);
+    let mut seen_at_death = Vec::new();
     wait_for("both read-backs", &mut h, async |h| {
         if h.exited() {
+            let world = h.fake.world().unwrap();
+            let statuses = &world.repos[&RepoName::from(REPO)].statuses;
+            seen_at_death.push((
+                statuses.values().map(Vec::len).sum::<usize>(),
+                posted(&h.events().await).len(),
+            ));
             h.start(None).await;
         }
         posted(&h.events().await).len() == 2
@@ -533,33 +541,41 @@ async fn assert_one_status_per_commit(kill_at: &str) {
         state.tasks[&TaskId(1)].state,
         TaskState::Done { finished_by: None }
     );
-    assert_eq!(h.deaths, 1, "the core died once");
+    assert_eq!(seen_at_death, [at_death], "the core died once, and there");
     assert!(h.log().contains(&format!("kill point {kill_at}")));
     fc_testkit::assert_replays(&mut store).await;
 }
 
 macro_rules! status_kill_point {
-    ($name:ident, $point:literal) => {
+    ($name:ident, $point:literal, statuses: $statuses:literal, read_backs: $read_backs:literal) => {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn $name() {
-            assert_one_status_per_commit($point).await;
+            assert_one_status_per_commit($point, ($statuses, $read_backs)).await;
         }
     };
 }
 
 status_kill_point!(
     killed_before_posting_the_status_of_a_head,
-    "status-before-post"
+    "status-before-post",
+    statuses: 0,
+    read_backs: 0
 );
 status_kill_point!(
     killed_after_posting_the_status_of_a_head,
-    "status-after-post"
+    "status-after-post",
+    statuses: 1,
+    read_backs: 0
 );
 status_kill_point!(
     killed_before_posting_the_status_of_a_queue_commit,
-    "queue-status-before-post"
+    "queue-status-before-post",
+    statuses: 1,
+    read_backs: 1
 );
 status_kill_point!(
     killed_after_posting_the_status_of_a_queue_commit,
-    "queue-status-after-post"
+    "queue-status-after-post",
+    statuses: 2,
+    read_backs: 1
 );
