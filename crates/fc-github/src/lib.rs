@@ -106,16 +106,18 @@ pub struct NewPr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoSnapshot {
     pub prs: Vec<PrObserved>,
-    /// The tracked PRs GitHub could not read while it read the rest (F6-J17),
-    /// a PR whose list of changed files is not complete included (F6-J22).
+    /// The tracked PRs GitHub could not read while it read the rest (F6-J17).
     pub unreadable: Vec<PrUnreadable>,
+    /// The PRs of `prs` whose changed files this poll asked for in vain, and
+    /// why (F6-J22). For the core's log only: no fact is missing but the list.
+    pub unlisted: Vec<(u64, String)>,
     pub branch_runs: Vec<BranchRunObserved>,
     pub rate_remaining: u32,
 }
 
 /// What an arm or a disarm reads of its PR right before it acts. It holds no
-/// changed files: no rule of an arm reads them, so a list that GitHub cannot
-/// give stops no arm and no disarm (F6-J23).
+/// changed files: no rule of an arm reads them, so an arm and a disarm do not
+/// wait for them (F6-J23).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArmState {
     pub head_sha: String,

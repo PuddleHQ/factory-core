@@ -33,9 +33,11 @@ const MAX_BACKOFF_S: i64 = 15 * 60;
 
 /// The most entries GitHub gives in one page of a list.
 const PAGE: u64 = 100;
-/// The longest reason recorded for a list of changed files that did not
-/// read, in characters: GitHub answers some failures with a whole web page.
-const MAX_REASON: usize = 300;
+/// The most changed files GitHub lists of one PR.
+const MAX_LISTED: u64 = 3_000;
+/// The longest one poll reads lists of changed files. The rest of the poll
+/// waits for them, and it may hold the push that a disarm answers.
+const LISTS_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default)]
 struct Budget {
@@ -47,19 +49,21 @@ struct Budget {
     etags: HashMap<String, (HeaderValue, Value)>,
 }
 
-/// The complete list of one PR's changed files, and what it is the list of.
-#[derive(Debug)]
+/// What GitHub listed of one PR's changed files, and for which PR it was.
 struct FileList {
     head_sha: String,
     base: String,
-    paths: Vec<String>,
+    count: u64,
+    /// The complete list, sorted. `None` for a PR that changes more files than
+    /// GitHub lists: to ask again for the same head cannot help.
+    paths: Option<Vec<String>>,
 }
 
 /// One page of a PR's changed files.
 struct FilePage {
     head_sha: String,
-    /// How many files GitHub lists over all pages: at most 3,000, also for a
-    /// PR that changes more.
+    /// How many files GitHub lists over all pages: at most [`MAX_LISTED`],
+    /// also for a PR that changes more.
     listed: u64,
     paths: Vec<String>,
     end: String,
@@ -70,7 +74,7 @@ pub struct HttpGitHub {
     api: String,
     credentials: Credentials,
     budget: Mutex<Budget>,
-    /// The last complete list read for each PR.
+    /// The last answer for each PR that holds until the PR changes.
     files: Mutex<HashMap<PrRef, FileList>>,
 }
 
@@ -426,37 +430,49 @@ impl HttpGitHub {
         Ok((repository, failed))
     }
 
-    /// The paths that `seen` changes, sorted, or why they are not all known.
-    /// `count` is how many files GitHub says the PR changes. A list is whole
-    /// only when it holds that many paths: a partial one would let an
-    /// overlapping row launch (F6-J22).
+    /// The paths that `seen` changes, sorted, or an error that says why they
+    /// are not all known. `None` when an earlier call said so and to ask again
+    /// cannot help. `count` is how many files GitHub says the PR changes. A
+    /// list is whole only when it holds that many paths: a partial one would
+    /// let an overlapping row launch (F6-J22).
     async fn changed_files(
         &self,
         seen: &PrObserved,
         count: u64,
-    ) -> std::result::Result<Vec<String>, String> {
-        let key = seen.pr_ref();
-        let known = self.files().get(&key).and_then(|list| {
-            let same = list.head_sha == seen.head_sha
-                && list.base == seen.base
-                && list.paths.len() as u64 == count;
+    ) -> std::result::Result<Option<Vec<String>>, String> {
+        let pr = seen.pr_ref();
+        let known = self.files().get(&pr).and_then(|list| {
+            let same =
+                list.head_sha == seen.head_sha && list.base == seen.base && list.count == count;
             same.then(|| list.paths.clone())
         });
         if let Some(paths) = known {
             return Ok(paths);
         }
-        let differs = |listed: u64| format!("GitHub lists {listed} of its {count} changed files");
+        let keep = |paths: Option<Vec<String>>| {
+            let list = FileList {
+                head_sha: seen.head_sha.clone(),
+                base: seen.base.clone(),
+                count,
+                paths,
+            };
+            self.files().insert(pr.clone(), list);
+        };
+        let differs = |listed: u64| format!("GitHub lists {listed} of {count}");
         let mut paths: Vec<String> = Vec::new();
         let mut after = None;
         for _ in 0..count.div_ceil(PAGE) {
-            let page = self.file_page(&key, after.as_deref()).await.map_err(|e| {
-                let reason = format!("its changed files: {e}");
-                reason.chars().take(MAX_REASON).collect::<String>()
-            })?;
+            let page = self
+                .file_page(&pr, after.as_deref())
+                .await
+                .map_err(|error| error.to_string())?;
             if page.head_sha != seen.head_sha {
-                return Err("its head moved while its changed files were read".into());
+                return Err("the head moved while they were read".into());
             }
             if page.listed != count {
+                if count > MAX_LISTED {
+                    keep(None);
+                }
                 return Err(differs(page.listed));
             }
             paths.extend(page.paths);
@@ -467,13 +483,8 @@ impl HttpGitHub {
         }
         // In GitHub's order, two reads of one list could differ.
         paths.sort();
-        let list = FileList {
-            head_sha: seen.head_sha.clone(),
-            base: seen.base.clone(),
-            paths: paths.clone(),
-        };
-        self.files().insert(key, list);
-        Ok(paths)
+        keep(Some(paths.clone()));
+        Ok(Some(paths))
     }
 
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<PrRef, FileList>> {
@@ -712,8 +723,8 @@ fn rollup_contexts(node: &Value) -> Option<&[Value]> {
         .map(Vec::as_slice)
 }
 
-/// A GraphQL pull request node as the domain's observation, still without
-/// its changed files, and the number of files the PR changes. `required`
+/// A GraphQL pull request node as the domain's observation, with its changed
+/// files still unknown, and the number of files the PR changes. `required`
 /// comes from the branch rules: `isRequired` needs the PR number as an
 /// argument, which one query over every open PR cannot give it.
 ///
@@ -796,7 +807,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
             Some(str_at(merge_commit, "/oid")?.to_owned())
         },
         head_sha,
-        changed_files: Vec::new(),
+        changed_files: None,
         observed_at: Timestamp(0),
     };
     Some((seen, changed_files))
@@ -877,13 +888,6 @@ impl GitHub for HttpGitHub {
                 .filter_map(|node| parse_pr(repo, node, &required))
                 .collect();
         let mut unreadable = Vec::new();
-        let mut report = |pr: u64, reason: String| {
-            unreadable.push(PrUnreadable {
-                repo: repo.clone(),
-                pr,
-                reason,
-            });
-        };
         for n in tracked {
             if read.iter().any(|(seen, _)| seen.pr == *n) {
                 continue;
@@ -892,20 +896,24 @@ impl GitHub for HttpGitHub {
                 parse_pr(repo, node, &required)
             }) {
                 Ok(pr) => read.push(pr),
-                Err(reason) => report(*n, reason),
+                Err(reason) => unreadable.push(PrUnreadable {
+                    repo: repo.clone(),
+                    pr: *n,
+                    reason,
+                }),
             }
         }
         let mut prs = Vec::new();
+        let mut unlisted = Vec::new();
+        let lists_end = tokio::time::Instant::now() + LISTS_TIMEOUT;
         for (mut seen, count) in read {
-            match self.changed_files(&seen, count).await {
-                Ok(paths) => {
-                    seen.changed_files = paths;
-                    prs.push(seen);
-                }
-                Err(reason) if tracked.contains(&seen.pr) => report(seen.pr, reason),
-                // Nobody waits for a PR that is not tracked.
-                Err(_) => {}
+            let files = self.changed_files(&seen, count);
+            match tokio::time::timeout_at(lists_end, files).await {
+                Ok(Ok(paths)) => seen.changed_files = paths,
+                Ok(Err(reason)) => unlisted.push((seen.pr, reason)),
+                Err(_) => unlisted.push((seen.pr, "the poll had no more time for them".into())),
             }
+            prs.push(seen);
         }
         let head = str_at(&repository, "/ref/target/oid").map(str::to_owned);
         // A head the merge queue merged has two runs of each workflow, the
@@ -939,6 +947,7 @@ impl GitHub for HttpGitHub {
         Ok(RepoSnapshot {
             prs,
             unreadable,
+            unlisted,
             branch_runs,
             rate_remaining: self.budget().remaining.unwrap_or(u32::MAX),
         })

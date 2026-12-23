@@ -139,12 +139,13 @@ const UPCASTERS: &[Upcaster] = &[
             old
         },
     },
-    // F6-J22: v2 did not record the paths that the PR changes. It did not
-    // record the commit of a queue entry either, which reads as null.
+    // F6-J22: v2 recorded neither the paths that the PR changes nor the
+    // commit of its queue entry. In v3 both may be unknown. Every v2 payload
+    // is a v3 payload.
     Upcaster {
         event_type: "gh.pr_observed",
         from_version: 2,
-        apply: |old| with_field(old, "changed_files", Value::Array(Vec::new())),
+        apply: |old| old,
     },
     // A v1 job always linked a task and was a worker; in v2 a job has a
     // task or a subject. Every v1 payload is a v2 payload.
@@ -443,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn a_v2_observation_decodes_with_no_changed_files_and_no_queue_commit() {
+    fn a_v2_observation_decodes_with_unknown_files_and_no_queue_commit() {
         let mut stored = observed_v1(&json!(true));
         stored.version = 2;
         stored.payload["queue_entry"] = json!({"state": "QUEUED"});
@@ -467,7 +468,7 @@ mod tests {
                     commit_sha: None,
                 }),
                 merge_commit_sha: None,
-                changed_files: vec![],
+                changed_files: None,
                 observed_at: Timestamp(0),
             })
         );

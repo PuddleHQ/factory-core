@@ -12,11 +12,11 @@ messages), [06-building-blocks.md — Lander](../06-building-blocks.md#lander) a
 [Spec status](../06-building-blocks.md#spec-status), and the experiment's machinery
 inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the user
 2026-12-20** (flow 6 is drawn with the user, round 10; the code gate passed). **Extended
-2026-12-22** for the MWE flows, and not yet reviewed in these places: `changed_files[]`
+2026-12-22** for the MWE flows, and not yet reviewed in these places: `changed_files`
 (§1), the driver's own PRs (§4), the release gate (§3), the review job (§3.1), whose
 verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in the reader
 (§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
-(§9). Of this, only `changed_files[]` and the commit of the queue entry (§1) are built, and
+(§9). Of this, only `changed_files` and the commit of the queue entry (§1) are built, and
 no rule reads them yet.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -64,7 +64,7 @@ core's own arm events (**judgment**, F6-J1):
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable, checks[{name,
 required, conclusion, run_id}], auto_merge (on or off; GitHub names no head for it),
-queue_entry{state, commit_sha? [MWE]}, merge_commit_sha?, changed_files[] [MWE],
+queue_entry{state, commit_sha? [MWE]}, merge_commit_sha?, changed_files? [MWE],
 observed_at}`, recorded as an event before any rule reads it (confirmed: merges
 reconciled from GitHub as recorded events, G9; J47).
 
@@ -75,20 +75,28 @@ review job is to post its status there (§3.1). It is the commit of the queue's 
 `gh-readonly-queue/master/pr-34-<base sha>`, and `baseCommit` was the sha in that name).
 A new commit is news, also when nothing else about the PR changed.
 
-`changed_files[]` holds the paths in the PR's diff, sorted. The overlap gate of
-[flow 4 §4](flow-04-scheduling.md#4-the-gates) reads it (**judgment**, F4-J13). The reader
-fetches every page of the list and compares the number of paths with the changed-file count
-that GitHub gives for the PR. If a page fails or the numbers differ, the PR counts as
-unreadable for that poll (F6-J17), because a partial list would let an overlapping row launch
-(**judgment**, F6-J22).
+`changed_files` is the complete list of the paths in the PR's diff, sorted, or **unknown**
+(null) (**judgment**, F6-J22):
 
-GitHub lists at most 3,000 files of a PR
+- The list is complete when the reader read every page and the number of paths equals the
+  changed-file count that GitHub gives for the PR.
+- It is unknown for any other reason: a page failed, the numbers differ, the head moved between
+  two pages, the poll had no more time, or GitHub lists fewer files than the PR changes. An
+  event stored as v1 or v2 did not record the files, so it reads as unknown too.
+- An unknown list never makes the PR unreadable. The poll records every other fact of the PR,
+  so the core sees a push, and the disarm follows (J125).
+- **For a rule that reads it:** unknown means that the PR may change any file of its repo. It
+  never means that the PR changes no file. The overlap gate of
+  [flow 4 §4](flow-04-scheduling.md#4-the-gates) is to read it so (F4-J13, F4-J28).
+- The next poll asks for an unknown list again, except where that cannot help. GitHub lists at
+  most 3,000 files of a PR, so for a PR that changes more the reader asks once per head.
+- A list that becomes known is news and is recorded. A list that is unknown again is not.
+
+The limit is in GitHub's documentation of the REST list
 ([List pull requests files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files):
-"Responses include a maximum of 3000 files"). That page is about REST. The GraphQL list, which
-the reader uses, stops there too: for a PR that changes 3,017 files it gave 3,000 paths and the
-right count (verified, 2026-12-23). So a PR with more than 3,000 files stays unreadable, with
-the alert `pr-unreadable`, and never lands. The core also does not see a push to such a PR, so
-it does not turn off an auto-merge that was on before the push (J125).
+"Responses include a maximum of 3000 files"). The GraphQL list, which the reader uses, stops
+there too: for a PR that changes 3,017 files it gave 3,000 paths and the right count (verified,
+2026-12-23).
 
 **Integration-branch run observation** — the newest completed run of each
 required workflow on the head of the repo's integration branch, the branch
@@ -451,16 +459,16 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     record keeps the state of its last observation.
 - **The changed files are read apart** (**judgment**, F6-J23). The poll's query asks only
   for the number of changed files. The list has calls of its own, one per 100 files.
-  - A call that fails makes only its own PR unreadable for that poll. In the poll's query, an
+  - A call that fails leaves only the list of its own PR unknown. In the poll's query, an
     error below the list of open PRs would fail the whole poll. So would a list that takes
     GitHub longer than the [10 s it gives a request](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#timeouts).
   - The reader keeps the complete list per PR, in memory. It reads the list again when the head,
-    the base branch or the number of files changed, and after a restart of the core. A list that
-    failed is read again by the next poll.
-  - If the head moves between the poll's query and a page, the PR is unreadable for that poll.
+    the base branch or the number of files changed, and after a restart of the core.
+  - All lists of one poll together take 30 s at most, because the poll's other facts wait for
+    them, and one of those can be a push that needs a disarm. A list that did not fit is
+    unknown, and the next poll reads it.
   - The read before an arm or a disarm (§2 step 5) does not ask for the files, because no
-    rule of an arm reads them. A list that cannot be read stops no arm and no disarm that the
-    core already asked for.
+    rule of an arm reads them. So an arm and a disarm do not wait for a list.
   - The cost (measured 2026-12-23, `rateLimit { cost }`, public repos with 5 and with 20
     tracked PRs): the poll's query costs 2 points with and without the number of files. Each
     page of files costs 1 point.
@@ -620,7 +628,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (the head or the queue commit), `head_sha`, `state`, `judgment_id` (F6-J15) [MWE] |
-| `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files[]` and the queue entry's `commit_sha`. A stored v1 or v2 reads with an empty list and no commit, which says that they were not recorded |
+| `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit |
 | `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (at the first poll that failed: GitHub's message, or the core's own words when the answer held no such PR or one of a shape the core does not read, F6-J19): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
@@ -734,8 +742,9 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   up to 5 min, and every call to GitHub ends after 30 s.
 - **F6-J21** — `core repo add` refuses a repo name that GitHub does not allow;
   the rule is not applied to a replayed log.
-- **F6-J22** (2026-12-22): `changed_files[]` has as many paths as GitHub's changed-file count, or the
-  PR is unreadable for that poll.
+- **F6-J22** (2026-12-22, revised 2026-12-23): `changed_files` is complete, with as many paths as
+  GitHub's changed-file count, or unknown. Unknown never makes the PR unreadable. A rule reads
+  unknown as "the PR may change any file of its repo".
 - **F6-J23** (2026-12-23): the changed files are read by calls of their own, once per head, base
   branch and number of files, and the read before an arm or a disarm does not ask for them.
 

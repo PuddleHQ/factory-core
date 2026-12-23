@@ -847,10 +847,10 @@ async fn a_pr_made_unreadable_is_reported_when_tracked_and_never_observed() {
     );
 }
 
-/// As with the real GitHub: a list of changed files that does not read makes
-/// the PR unreadable for a poll, and the read before an arm does not need it.
+/// As with the real GitHub: a list of changed files that is not whole is
+/// unknown, and the PR reads. A PR that does not read is no arm state.
 #[tokio::test]
-async fn a_pr_whose_files_do_not_read_is_unreadable_for_a_poll_and_not_for_an_arm() {
+async fn a_pr_with_no_whole_list_of_files_reads_with_unknown_files() {
     let dir = tempfile::tempdir().unwrap();
     let fake = fake_with_branches(&dir);
     fake.create_pr(&new_pr()).await.unwrap();
@@ -862,28 +862,34 @@ async fn a_pr_whose_files_do_not_read_is_unreadable_for_a_poll_and_not_for_an_ar
         fake.with_world(|world| f(&mut world.repos.get_mut(&repo()).unwrap().prs[0]))
             .unwrap();
     };
+    let files_of = |snapshot: RepoSnapshot| {
+        let files: Vec<_> = snapshot
+            .prs
+            .into_iter()
+            .map(|seen| seen.changed_files)
+            .collect();
+        (files, snapshot.unlisted, snapshot.unreadable)
+    };
 
-    change(&|pr| pr.files_unreadable = Some("no list".into()));
-    let polled = fake.observe(&repo(), "master", &[1]).await.unwrap();
-    let armed_on = fake.arm_state(&pr(1)).await;
-    change(&|pr| {
-        pr.files_unreadable = None;
-        pr.unreadable = Some("gone".into());
-    });
+    let created = fake.observe(&repo(), "master", &[1]).await.unwrap();
+    change(&|pr| pr.changed_files = None);
+    let unknown = fake.observe(&repo(), "master", &[1]).await.unwrap();
+    let state = fake.arm_state(&pr(1)).await;
+    change(&|pr| pr.unreadable = Some("gone".into()));
     let gone = fake.arm_state(&pr(1)).await;
     let absent = fake.arm_state(&pr(2)).await;
 
-    let not_read = |pr: u64, reason: &str| fc_domain::payload::PrUnreadable {
-        repo: repo(),
-        pr,
-        reason: reason.into(),
-    };
+    assert_eq!(files_of(created), (vec![Some(vec![])], vec![], vec![]));
     assert_eq!(
-        (polled.prs, polled.unreadable),
-        (vec![], vec![not_read(1, "no list")])
+        files_of(unknown),
+        (
+            vec![None],
+            vec![(1, "the fake has no list".to_owned())],
+            vec![]
+        )
     );
     assert_eq!(
-        armed_on,
+        state,
         Ok(ArmState {
             head_sha: HEAD.into(),
             auto_merge: false,
@@ -891,18 +897,18 @@ async fn a_pr_whose_files_do_not_read_is_unreadable_for_a_poll_and_not_for_an_ar
             merged: false,
         })
     );
-    assert_eq!(
-        gone,
+    let not_read = |pr: u64, reason: &str| {
         Err(GitHubError::PrUnreadable {
-            pr: 1,
-            reason: "gone".into()
+            pr,
+            reason: reason.into(),
         })
-    );
+    };
+    assert_eq!(gone, not_read(1, "gone"));
     assert_eq!(
         absent,
-        Err(GitHubError::PrUnreadable {
-            pr: 2,
-            reason: "Could not resolve to a PullRequest with the number of 2.".into()
-        })
+        not_read(
+            2,
+            "Could not resolve to a PullRequest with the number of 2."
+        )
     );
 }

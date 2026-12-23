@@ -104,13 +104,10 @@ pub struct FakePr {
     /// it when it is tracked, as GitHub does for a PR it cannot resolve.
     #[serde(default)]
     pub unreadable: Option<String>,
-    /// The paths the PR changes, in GitHub's order.
+    /// The paths the PR changes, in GitHub's order, or `None` while GitHub
+    /// gives no complete list of them.
     #[serde(default)]
-    pub changed_files: Vec<String>,
-    /// While set, only the list of changed files cannot be read: `observe`
-    /// reports the PR with this reason, and `arm_state` still reads it.
-    #[serde(default)]
-    pub files_unreadable: Option<String>,
+    pub changed_files: Option<Vec<String>>,
     /// The commit that the PR's queue entry names while it is queued.
     #[serde(default)]
     pub queue_commit: Option<String>,
@@ -385,7 +382,9 @@ impl FakeRepo {
     fn observed(&self, repo: &RepoName, pr: &FakePr) -> PrObserved {
         let checks = self.checks(pr);
         let mut changed_files = pr.changed_files.clone();
-        changed_files.sort();
+        if let Some(paths) = &mut changed_files {
+            paths.sort();
+        }
         PrObserved {
             repo: repo.clone(),
             pr: pr.number,
@@ -459,8 +458,7 @@ impl GitHub for FileFake {
                 polls_on_head: 0,
                 run_ids: Vec::new(),
                 unreadable: None,
-                changed_files: Vec::new(),
-                files_unreadable: None,
+                changed_files: Some(Vec::new()),
                 queue_commit: None,
             });
             Ok(PrHandle { number, head_sha })
@@ -498,25 +496,21 @@ impl GitHub for FileFake {
                 (pr.state == PrState::Open && is_factory_branch(&pr.head))
                     || tracked.contains(&pr.number)
             };
-            let prs = fake
+            let prs: Vec<PrObserved> = fake
                 .prs
                 .iter()
                 .filter(seen)
-                .filter(|pr| pr.unreadable.is_none() && pr.files_unreadable.is_none())
+                .filter(|pr| pr.unreadable.is_none())
                 .map(|pr| fake.observed(repo, pr))
                 .collect();
             // A tracked PR is read or reported, a number with no PR too.
             let unreadable = tracked
                 .iter()
                 .filter_map(|number| {
-                    let reason = match fake.read(*number) {
-                        Ok(pr) => pr.files_unreadable.clone()?,
-                        Err(reason) => reason,
-                    };
                     Some(PrUnreadable {
                         repo: repo.clone(),
                         pr: *number,
-                        reason,
+                        reason: fake.read(*number).err()?,
                     })
                 })
                 .collect();
@@ -536,9 +530,15 @@ impl GitHub for FileFake {
                     ..run.clone()
                 })
                 .collect();
+            let unlisted = prs
+                .iter()
+                .filter(|seen| seen.changed_files.is_none())
+                .map(|seen| (seen.pr, "the fake has no list".to_owned()))
+                .collect();
             Ok(RepoSnapshot {
                 prs,
                 unreadable,
+                unlisted,
                 branch_runs,
                 rate_remaining: 5_000,
             })

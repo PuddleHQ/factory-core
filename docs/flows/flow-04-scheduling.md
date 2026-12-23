@@ -337,7 +337,9 @@ and its binding are built with it (**judgment**, F4-J29).
 
 - A holder is a row that is not terminal, and that is `running` or has an open PR.
   It holds the literal file paths of its footprint and the files its open PR
-  changes. A `done` or `dropped` row holds nothing. Without that limit, the PR of a
+  changes. When the PR's files are unknown
+  ([flow 6 §1](flow-06-landing.md#1-objects), F6-J22), it holds every file of its repo,
+  because the PR may change any of them. A `done` or `dropped` row holds nothing. Without that limit, the PR of a
   redesigned task would hold the follow-ups that replace it. The core closes such a
   PR ([flow 6 §7](flow-06-landing.md#7-done-semantics)).
 - A glob such as `src/**` holds nothing and is held by nothing. Matching globs
@@ -351,7 +353,9 @@ and its binding are built with it (**judgment**, F4-J29).
 - Files are compared within one repo, since one path in two repos is two files
   (**judgment**, F4-J28). A path is literal when it has none of `*`, `?`, `[` and `{`. With
   several shared files the binding names the first path in sort order, and of its holders
-  the lowest task id.
+  the lowest task id. A holder with unknown files shares every literal path of the waiting
+  row, so the same rule names the path. A row with globs only is held by nothing, and by such
+  a holder neither.
 
 **Area cap** (**judgment** for the count, F4-J14). The count takes every
 `running` row of the area, including one that waits on its PR, because the cap
@@ -524,7 +528,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
   an optional `subject` and `priority`
   ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). Built: `Work` in
   `fc-domain`.
-- Flow 6: `changed_files[]` in `gh.pr_observed`, for the overlap gate
+- Flow 6: `changed_files` in `gh.pr_observed`, a complete list or unknown, for the overlap gate
   ([flow 6 §1](flow-06-landing.md#1-objects)). Built: the core records it. No rule
   reads it yet.
 - Flow 11: the milestone states
@@ -602,8 +606,8 @@ time ([open question 3](#open-questions)).
 - **F4-J11**: a relaunch passes the same gates as a first launch.
 - **F4-J12**: `judge` holds only `frontier` jobs. "Long work" (§1.14) has no
   structured definition and is not applied.
-- **F4-J13**: overlap on literal paths and PR files; globs hold nothing; a terminal
-  row holds nothing.
+- **F4-J13**: overlap on literal paths and PR files; a PR whose files are unknown holds every
+  file of its repo; globs hold nothing; a terminal row holds nothing.
 - **F4-J14**: the area cap counts rows that wait on a PR, not fixers.
 - **F4-J15**: `queue.held` and `fill.stopped` on change; binding and idle reason
   are two names; overlap, the area cap and `judge` count as limits, and `stale`
@@ -631,7 +635,7 @@ time ([open question 3](#open-questions)).
 - **F4-J26** (2026-12-22): `id` orders a row before the jobs that take its position.
 - **F4-J27** (2026-12-22): a STOP on a host tag that leaves no host binds as `stop`.
 - **F4-J28** (2026-12-22): overlap and the area cap are per repo; a row without an area has no
-  cap; which file and holder the binding names.
+  cap; which file and holder the binding names, also when a PR's files are unknown (F6-J22).
 - **F4-J29** (2026-12-22): `judge` ends at the reset of its window, and its gate is built with
   the first `frontier` kind.
 - **F4-J30** (2026-12-22): when every choice of a tier is refused, the first choice's binding

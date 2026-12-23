@@ -389,7 +389,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
             commit_sha: None,
         }),
         merge_commit_sha: None,
-        changed_files: vec![],
+        changed_files: Some(vec![]),
         observed_at: Timestamp(0),
     };
     let merged = fc_domain::payload::PrObserved {
@@ -407,6 +407,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         RepoSnapshot {
             prs: vec![open(7), merged],
             unreadable: vec![],
+            unlisted: vec![],
             branch_runs: vec![fc_domain::payload::BranchRunObserved {
                 repo: repo(),
                 branch: "master".into(),
@@ -1194,7 +1195,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     auto_merge: false,
                     queue_entry: None,
                     merge_commit_sha: None,
-                    changed_files: vec![],
+                    changed_files: Some(vec![]),
                     observed_at: Timestamp(0),
                 },
                 fc_domain::payload::PrObserved {
@@ -1209,11 +1210,12 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     auto_merge: false,
                     queue_entry: None,
                     merge_commit_sha: None,
-                    changed_files: vec![],
+                    changed_files: Some(vec![]),
                     observed_at: Timestamp(0),
                 },
             ],
             unreadable: vec![],
+            unlisted: vec![],
             branch_runs: vec![fc_domain::payload::BranchRunObserved {
                 repo: repo(),
                 branch: "master".into(),
@@ -1255,6 +1257,7 @@ async fn a_poll_of_a_repo_with_no_branch_or_no_answer() {
         RepoSnapshot {
             prs: vec![],
             unreadable: vec![unreadable(3, "the answer has no such pull request")],
+            unlisted: vec![],
             branch_runs: vec![],
             rate_remaining: u32::MAX,
         }
@@ -1352,7 +1355,7 @@ fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved)
         auto_merge: false,
         queue_entry: None,
         merge_commit_sha: None,
-        changed_files: vec![],
+        changed_files: Some(vec![]),
         observed_at: Timestamp(0),
     };
     (node, observed)
@@ -1409,6 +1412,7 @@ async fn a_pr_that_cannot_be_read_is_reported_alone_and_the_others_are_read() {
                 unreadable(6, r#"{"path":["repository","t6"]}"#),
                 unreadable(3, "the answer has no such pull request"),
             ],
+            unlisted: vec![],
             branch_runs: vec![],
             rate_remaining: u32::MAX,
         }
@@ -1803,12 +1807,13 @@ fn changing(number: u64, count: u64) -> serde_json::Value {
     node
 }
 
-/// What a poll reads of the PR of [`changing`] when its files are `paths`.
-fn changed(number: u64, paths: &[&str]) -> fc_domain::payload::PrObserved {
+/// What a poll reads of the PR of [`changing`] when its files are `paths`,
+/// or are unknown.
+fn changed(number: u64, paths: Option<&[&str]>) -> fc_domain::payload::PrObserved {
     let (_, observed) = closed_pr(number);
     fc_domain::payload::PrObserved {
         state: PrState::Open,
-        changed_files: paths.iter().map(|path| (*path).to_owned()).collect(),
+        changed_files: paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect()),
         ..observed
     }
 }
@@ -1840,14 +1845,15 @@ fn numbered(count: usize) -> Vec<String> {
     (0..count).map(|n| format!("f{n:03}")).collect()
 }
 
-/// One poll that tracks `tracked`, of a GitHub that gives `answers`. Returns
-/// the PRs it read, those it could not, and the number of calls it made.
+/// One poll that tracks `tracked`, of a GitHub that gives `answers`. Every
+/// PR reads. Returns the PRs, those whose changed files were asked for in
+/// vain, and the number of calls the poll made.
 async fn poll_with(
     answers: Vec<Answer>,
     tracked: &[u64],
 ) -> (
     Vec<fc_domain::payload::PrObserved>,
-    Vec<fc_domain::payload::PrUnreadable>,
+    Vec<(u64, String)>,
     usize,
 ) {
     let (base, seen) = serve(answers).await;
@@ -1855,8 +1861,9 @@ async fn poll_with(
         .observe(&repo(), "master", tracked)
         .await
         .unwrap();
+    assert_eq!(snapshot.unreadable, vec![]);
     let calls = seen.lock().unwrap().len();
-    (snapshot.prs, snapshot.unreadable, calls)
+    (snapshot.prs, snapshot.unlisted, calls)
 }
 
 #[tokio::test]
@@ -1867,7 +1874,7 @@ async fn the_changed_files_are_the_same_sorted_list_whatever_githubs_order() {
 
         assert_eq!(
             poll_with(answers, &[7]).await,
-            (vec![changed(7, &["a.rs", "b.rs"])], vec![], 3),
+            (vec![changed(7, Some(&["a.rs", "b.rs"]))], vec![], 3),
             "{order:?}"
         );
     }
@@ -1886,8 +1893,7 @@ async fn every_page_of_the_changed_files_is_read() {
         .await
         .unwrap();
 
-    assert_eq!(snapshot.unreadable, vec![]);
-    assert_eq!(snapshot.prs[0].changed_files, paths);
+    assert_eq!(snapshot.prs[0].changed_files, Some(paths));
     let seen = seen.lock().unwrap();
     let variables: Vec<_> = seen[2..]
         .iter()
@@ -1903,53 +1909,51 @@ async fn a_full_page_that_is_the_whole_list_is_the_only_one_read() {
     let mut answers = poll_answers(&[changing(7, 100)]);
     answers.push(page("h7", 100, &paths, "MTAw"));
 
-    let (prs, unreadable, calls) = poll_with(answers, &[7]).await;
+    let (prs, unlisted, calls) = poll_with(answers, &[7]).await;
 
-    assert_eq!((unreadable, calls), (vec![], 3));
-    assert_eq!(prs[0].changed_files, paths);
+    assert_eq!((unlisted, calls), (vec![], 3));
+    assert_eq!(prs[0].changed_files, Some(paths));
 }
 
-/// A partial list would let an overlapping row launch (F6-J22). The PR after
-/// it in the same poll is read as usual.
+/// A partial list would let an overlapping row launch, so it is an unknown
+/// one. Every other fact of the PR is read (F6-J22).
 #[tokio::test]
-async fn a_pr_whose_list_of_changed_files_is_not_whole_is_unreadable_alone() {
+async fn a_list_of_changed_files_that_is_not_whole_is_unknown_and_the_pr_reads() {
     let first = || page("h7", 101, &numbered(100), "MTAw");
     let shape =
         |node: serde_json::Value| ok(&json!({"data": {"repository": {"pullRequest": node}}}));
-    let web_page = format!("<html>{}", "x".repeat(5_000));
-    let cut = format!(
-        "its changed files: GitHub answered 502: <html>{}",
-        "x".repeat(300 - "its changed files: GitHub answered 502: <html>".len())
-    );
-    let no =
-        |what: &str| format!("its changed files: GitHub answered 200: the answer has no {what}");
+    let no = |what: &str| format!("GitHub answered 200: the answer has no {what}");
     for (count, pages, reason) in [
-        (101, vec![first(), (502, vec![], web_page)], cut),
+        (
+            101,
+            vec![first(), (502, vec![], "Bad Gateway".into())],
+            "GitHub answered 502: Bad Gateway".to_owned(),
+        ),
         (
             101,
             vec![
                 first(),
                 ok(&json!({"data": null, "errors": [{"message": "timeout"}]})),
             ],
-            r#"its changed files: GitHub answered 200: [{"message":"timeout"}]"#.to_owned(),
+            r#"GitHub answered 200: [{"message":"timeout"}]"#.to_owned(),
         ),
         // A push between two reads: the pages are not of one list.
         (
             101,
             vec![first(), page("h8", 101, &["z"], "MTAx")],
-            "its head moved while its changed files were read".to_owned(),
+            "the head moved while they were read".to_owned(),
         ),
         // GitHub lists 3,000 files at most: the other pages are not read.
         (
             3_017,
             vec![page("h7", 3_000, &numbered(100), "MTAw")],
-            "GitHub lists 3000 of its 3017 changed files".to_owned(),
+            "GitHub lists 3000 of 3017".to_owned(),
         ),
         // The count GitHub gives for the list is right, and a path is missing.
         (
             2,
             vec![page("h7", 2, &["a.rs"], "MQ")],
-            "GitHub lists 1 of its 2 changed files".to_owned(),
+            "GitHub lists 1 of 2".to_owned(),
         ),
         (1, vec![ok(&json!({"data": {}}))], no("pull request")),
         (1, vec![shape(json!({}))], no("head sha")),
@@ -1988,8 +1992,8 @@ async fn a_pr_whose_list_of_changed_files_is_not_whole_is_unreadable_alone() {
         assert_eq!(
             poll_with(answers, &[7, 9]).await,
             (
-                vec![changed(9, &["c.rs"])],
-                vec![unreadable(7, &reason)],
+                vec![changed(7, None), changed(9, Some(&["c.rs"]))],
+                vec![(7, reason.clone())],
                 calls
             ),
             "{reason}"
@@ -1997,21 +2001,137 @@ async fn a_pr_whose_list_of_changed_files_is_not_whole_is_unreadable_alone() {
     }
 }
 
+/// The push that takes an armed PR over the number of files GitHub lists is
+/// read with all that the disarm needs to know.
 #[tokio::test]
-async fn a_pr_that_nobody_tracks_is_left_out_when_its_changed_files_do_not_read() {
-    let graphql = json!({"data": {"repository": {
-        "open": {"nodes": [changing(7, 1), changing(9, 1)]}, "ref": null}}});
-    let answers = vec![
-        ok(&json!([])),
-        ok(&graphql),
-        page("h7", 1, &["a.rs"], "MQ"),
-        (502, vec![], String::new()),
-    ];
+async fn an_armed_pr_with_more_files_than_github_lists_reads_with_its_other_facts() {
+    let (mut node, observed) = open_pr();
+    node["changedFiles"] = json!(3_001);
+    let mut answers = poll_answers(&[node]);
+    answers.push(page("h7", 3_000, &numbered(100), "MTAw"));
 
+    let (prs, unlisted, _) = poll_with(answers, &[7]).await;
+
+    assert!(observed.auto_merge);
     assert_eq!(
-        poll_with(answers, &[]).await,
-        (vec![changed(7, &["a.rs"])], vec![], 4)
+        prs,
+        [fc_domain::payload::PrObserved {
+            changed_files: None,
+            ..observed
+        }]
     );
+    assert_eq!(unlisted, [(7, "GitHub lists 3000 of 3001".to_owned())]);
+}
+
+/// The other facts of a poll wait for the lists, and one of them may be a
+/// push that the core has to answer. Two lists that never come cost the
+/// poll thirty seconds together.
+#[tokio::test]
+async fn a_poll_waits_thirty_seconds_at_most_for_all_lists_of_changed_files() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (got_request, request) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        for (_, _, body) in poll_answers(&[changing(7, 1), changing(9, 1)]) {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            // The client sends a request of this size in one write or two:
+            // the answer needs no more than its first bytes.
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            let head = format!(
+                "HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(body.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+            // Reads what is left, so that the close resets nothing.
+            while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+        }
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_u8().await.unwrap();
+        got_request.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    let gh = client(&base);
+    let poll = tokio::spawn(async move { gh.observe(&repo(), "master", &[7, 9]).await });
+    request.await.unwrap();
+    let started = tokio::time::Instant::now();
+    // From here only a timer of the client can end the poll.
+    tokio::time::pause();
+
+    let snapshot = poll.await.unwrap().unwrap();
+
+    let waited = started.elapsed();
+    assert!(waited <= std::time::Duration::from_secs(30), "{waited:?}");
+    assert_eq!(snapshot.prs, [changed(7, None), changed(9, None)]);
+    let unlisted: Vec<u64> = snapshot.unlisted.iter().map(|(pr, _)| *pr).collect();
+    assert_eq!(unlisted, [7, 9]);
+}
+
+/// A PR that changes more files than GitHub lists has no whole list, however
+/// often the core asks. A list that could still become whole is asked for by
+/// every poll.
+#[tokio::test]
+async fn a_list_that_github_cannot_give_is_asked_for_once_per_head() {
+    let at = |head: &str, count: u64| {
+        let mut node = changing(7, count);
+        node["headRefOid"] = json!(head);
+        node
+    };
+    let cut_at = |head: &str, listed: u64| Some(page(head, listed, &numbered(100), "MTAw"));
+    let unknown = |reason: &str| vec![(7, reason.to_owned())];
+    let polls = [
+        // GitHub counts 3,000 and lists fewer: a later answer may be whole.
+        (
+            at("h7", 3_000),
+            cut_at("h7", 2_999),
+            unknown("GitHub lists 2999 of 3000"),
+        ),
+        (
+            at("h7", 3_000),
+            cut_at("h7", 2_999),
+            unknown("GitHub lists 2999 of 3000"),
+        ),
+        // The call failed, so GitHub has not said yet what it lists.
+        (
+            at("h7", 3_001),
+            Some((502, vec![], "Bad Gateway".into())),
+            unknown("GitHub answered 502: Bad Gateway"),
+        ),
+        (
+            at("h7", 3_001),
+            cut_at("h7", 3_000),
+            unknown("GitHub lists 3000 of 3001"),
+        ),
+        (at("h7", 3_001), None, vec![]),
+        (at("h7", 3_001), None, vec![]),
+        (
+            at("h8", 3_001),
+            cut_at("h8", 3_000),
+            unknown("GitHub lists 3000 of 3001"),
+        ),
+        (at("h8", 3_001), None, vec![]),
+    ];
+    let mut answers = Vec::new();
+    let mut expected = Vec::new();
+    for (node, page, unlisted) in polls {
+        answers.extend(poll_answers(&[node]));
+        answers.extend(page);
+        expected.push((None, unlisted));
+    }
+    let calls = answers.len();
+    let (base, seen) = serve(answers).await;
+    let gh = client(&base);
+
+    let mut read = Vec::new();
+    for _ in 0..expected.len() {
+        let snapshot = gh.observe(&repo(), "master", &[7]).await.unwrap();
+        read.push((snapshot.prs[0].changed_files.clone(), snapshot.unlisted));
+    }
+
+    assert_eq!(read, expected);
+    assert_eq!(seen.lock().unwrap().len(), calls);
 }
 
 /// The list is one of a head against a base: while neither changes, nor the
@@ -2050,7 +2170,8 @@ async fn the_changed_files_are_read_once_per_head_base_and_count() {
     let mut read = Vec::new();
     for _ in 0..7 {
         let snapshot = gh.observe(&repo(), "master", &[7]).await.unwrap();
-        read.push(snapshot.prs.first().map(|pr| pr.changed_files.join(" ")));
+        let files = snapshot.prs[0].changed_files.as_ref();
+        read.push(files.map(|paths| paths.join(" ")));
     }
 
     let files = |paths: &str| Some(paths.to_owned());

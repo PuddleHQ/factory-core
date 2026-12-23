@@ -1127,43 +1127,6 @@ async fn an_arm_waits_while_its_pr_cannot_be_read() {
     );
 }
 
-/// GitHub cannot list the changed files of PR 1, for `reason`, or can again.
-fn make_files_unreadable(gh: &Scripted, reason: Option<&str>) {
-    gh.fake
-        .with_world(|world| {
-            world.repos.get_mut(&repo()).unwrap().prs[0].files_unreadable =
-                reason.map(str::to_owned);
-        })
-        .unwrap();
-}
-
-/// No rule of an arm reads the changed files, so a list that GitHub cannot
-/// give does not hold the arm (F6-J23).
-#[tokio::test]
-async fn an_arm_does_not_wait_for_a_list_of_changed_files_that_cannot_be_read() {
-    let db = fc_testkit::test_db().await;
-    let gh = Scripted::new();
-    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
-    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
-    let green = observed_green(&gh).await;
-    make_files_unreadable(&gh, Some("GitHub lists 3000 of its 3017 changed files"));
-
-    writer
-        .submit(NewEvent::new(Actor::Core, green))
-        .await
-        .unwrap();
-    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
-
-    assert_eq!(
-        (
-            gh.count("arm_state"),
-            gh.count("enable_auto_merge"),
-            the_pr(&gh).auto_merge
-        ),
-        (1, 1, true)
-    );
-}
-
 const PUSHED_HEAD: &str = "3333333333333333333333333333333333333333";
 
 /// T-1's PR armed at `TASK_HEAD` with no poller, then a push of a head
@@ -1763,13 +1726,33 @@ async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_land
     );
 }
 
-fn set_changed_files(gh: &Scripted, paths: &[&str]) {
+/// What GitHub lists as the changed files of PR 1, or `None` while it gives
+/// no complete list.
+fn set_changed_files(gh: &Scripted, paths: Option<&[&str]>) {
     gh.fake
         .with_world(|world| {
             world.repos.get_mut(&repo()).unwrap().prs[0].changed_files =
-                paths.iter().map(|path| (*path).to_owned()).collect();
+                paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect());
         })
         .unwrap();
+}
+
+/// The changed files of each observation of PR 1, after a check that
+/// nothing else about the PR differs between them.
+async fn files_observed(db: &TestDb) -> Vec<Option<String>> {
+    let seen = observations_of(db, 1).await;
+    for one in &seen {
+        assert_eq!(
+            *one,
+            PrObserved {
+                changed_files: one.changed_files.clone(),
+                ..seen[0].clone()
+            }
+        );
+    }
+    seen.into_iter()
+        .map(|one| one.changed_files.map(|paths| paths.join(" ")))
+        .collect()
 }
 
 /// The order of GitHub's list is no news, and other paths are: with CI that
@@ -1784,62 +1767,117 @@ async fn changed_files_in_another_order_are_no_news_and_other_files_are() {
     let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
 
-    set_changed_files(&gh, &["src/b.rs", "src/a.rs"]);
+    set_changed_files(&gh, Some(&["src/b.rs", "src/a.rs"]));
     let first = poll_once(&db, &gh, &writer).await;
-    set_changed_files(&gh, &["src/a.rs", "src/b.rs"]);
+    set_changed_files(&gh, Some(&["src/a.rs", "src/b.rs"]));
     let reordered = poll_once(&db, &gh, &writer).await;
-    set_changed_files(&gh, &["src/a.rs", "src/c.rs"]);
+    set_changed_files(&gh, Some(&["src/a.rs", "src/c.rs"]));
     let others = poll_once(&db, &gh, &writer).await;
 
     assert_eq!(
         (first, reordered, others),
         ("gh.pr_observed", "gh.poll", "gh.pr_observed")
     );
-    let seen = observations_of(&db, 1).await;
     assert_eq!(
-        seen,
+        files_observed(&db).await,
         [
-            PrObserved {
-                changed_files: vec!["src/a.rs".into(), "src/b.rs".into()],
-                ..seen[0].clone()
-            },
-            PrObserved {
-                changed_files: vec!["src/a.rs".into(), "src/c.rs".into()],
-                ..seen[0].clone()
-            }
+            Some("src/a.rs src/b.rs".to_owned()),
+            Some("src/a.rs src/c.rs".to_owned())
         ]
     );
 }
 
-/// The PR's other facts wait for one poll only: the next one that reads the
-/// list records them all.
+/// A list GitHub did not give whole is an unknown one: the PR is observed
+/// all the same, with no alert. It is news when the list becomes known.
 #[tokio::test]
-async fn a_pr_whose_changed_files_did_not_read_is_observed_by_the_next_poll() {
+async fn unknown_changed_files_are_recorded_once_and_again_when_they_become_known() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().ci.polls = 1_000)
+        .unwrap();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+
+    set_changed_files(&gh, None);
+    let unknown = poll_once(&db, &gh, &writer).await;
+    let still_unknown = poll_once(&db, &gh, &writer).await;
+    let alerts = writer.state().alerts.clone();
+    set_changed_files(&gh, Some(&["src/a.rs"]));
+    let known = poll_once(&db, &gh, &writer).await;
+
+    assert_eq!(
+        (unknown, still_unknown, known),
+        ("gh.pr_observed", "gh.poll", "gh.pr_observed")
+    );
+    assert_eq!(alerts, vec![]);
+    assert_eq!(
+        files_observed(&db).await,
+        [None, Some("src/a.rs".to_owned())]
+    );
+}
+
+/// The P1 fence does not depend on the changed files. If unknown files made
+/// the PR unreadable, a push of more files than GitHub lists would hide its
+/// head from the core, and GitHub would merge it.
+#[tokio::test]
+async fn a_push_whose_changed_files_are_unknown_is_seen_and_disarmed() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 3).await;
+    set_changed_files(&gh, None);
+
+    let pushed = poll_once(&db, &gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    // Enough steps for CI to pass the pushed head and the queue to merge it.
+    for _ in 0..6 {
+        observe_and_record(&gh, &writer).await;
+    }
+
+    assert_eq!(pushed, "gh.pr_observed");
+    let disarms: Vec<EventBody> = recorded(&db, |b| matches!(b, EventBody::LanderDisarmed(_)))
+        .await
+        .into_iter()
+        .map(|e| e.body)
+        .collect();
+    assert_eq!(
+        disarms,
+        [EventBody::LanderDisarmed(LanderDisarm {
+            pr: pr(),
+            head_sha: PUSHED_HEAD.into(),
+            reason: DisarmReason::HeadMoved,
+        })]
+    );
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.auto_merge, after.head_sha.as_str()),
+        (PrState::Open, false, PUSHED_HEAD)
+    );
+    let record = landing_of(&writer);
+    let seen = record.observation.unwrap();
+    assert_eq!(
+        (
+            seen.head_sha.as_str(),
+            seen.changed_files,
+            record.unreadable
+        ),
+        (PUSHED_HEAD, None, None)
+    );
+}
+
+/// A PR with more files than GitHub lists lands like any other.
+#[tokio::test]
+async fn a_pr_whose_changed_files_stay_unknown_is_armed_and_merges() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
-    set_changed_files(&gh, &["src/a.rs"]);
-    make_files_unreadable(&gh, Some("GitHub lists 1 of its 2 changed files"));
+    set_changed_files(&gh, None);
 
-    spawn_poller_with(&gh, &writer, HOUR, HOUR);
-    until(&writer, |state| !state.alerts.is_empty()).await;
-    let alerts = writer.state().alerts.clone();
-    let unread = observations_of(&db, 1).await;
-    make_files_unreadable(&gh, None);
-    let next = poll_once(&db, &gh, &writer).await;
-    until(&writer, |state| state.alerts.is_empty()).await;
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_FAST);
+    until(&writer, |state| is_done(state, 1)).await;
 
-    assert_eq!(
-        alerts,
-        vec![Alert {
-            kind: AlertKind::PrUnreadable,
-            subject: Subject::Pr { pr: pr() },
-            detail: "GitHub lists 1 of its 2 changed files".into(),
-        }]
-    );
-    assert_eq!((unread, next), (vec![], "gh.pr_observed"));
-    assert_eq!(observations_of(&db, 1).await[0].changed_files, ["src/a.rs"]);
+    assert_eq!(gh.fake.world().unwrap().repos[&repo()].merged, [1]);
 }
 
 /// The commit of a queue entry changes when GitHub builds the entry anew,
