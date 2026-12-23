@@ -20,6 +20,7 @@ use fc_proto::hostlink::v1::host_link_server::HostLinkServer;
 use fc_proto::operator::v1::operator_server::OperatorServer;
 use fc_store::Store;
 use std::sync::Arc;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Identity, Server, ServerTlsConfig};
 use writer::Writer;
 
@@ -121,6 +122,7 @@ async fn serve<G: GitHub>(
 ) -> Result<(), Error> {
     let gh = Arc::new(gh);
     // 2. Accept daemon re-registrations, and operator commands.
+    let enrolment = writer.clone();
     let hostlink = hostlink::HostLinkService::new(
         writer.clone(),
         gh.clone(),
@@ -142,9 +144,12 @@ async fn serve<G: GitHub>(
     }
     let server = Server::builder()
         .tls_config(ServerTlsConfig::new().identity(identity))?
-        .add_service(
+        .add_service(InterceptedService::new(
             HostLinkServer::new(hostlink).max_decoding_message_size(fc_proto::link::MESSAGE_MAX),
-        )
+            move |call: tonic::Request<()>| {
+                hostlink::enrolled(&enrolment.state(), call.metadata()).map(|()| call)
+            },
+        ))
         .add_service(OperatorServer::new(operator))
         .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
     // 3. Resume open intents; 4. the writer ticks, and GitHub is read.

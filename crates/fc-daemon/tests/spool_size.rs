@@ -223,25 +223,44 @@ async fn an_update_over_the_limit_is_refused_to_the_run_with_both_sizes_and_take
         attempt: 1,
         ops: json!([{"op": "set", "field": "next_step", "value": "x".repeat(1_999_998)}]),
     };
-    let bytes = Body::BriefUpdate(BriefUpdate {
-        request_id: "boot-a-1".into(),
-        ..update(2_000_000)
-    })
-    .encoded_len();
-
     let answer = desk.call(call, true).await;
 
-    assert_eq!(bytes, 2_000_040);
+    // The message holds the time of the call, whose length varies. Its
+    // update alone is 2 000 040 bytes.
+    let Answer::Refused { errors } = &answer else {
+        panic!("not refused: {answer:?}");
+    };
+    let bytes: usize = errors[0]
+        .split(' ')
+        .find_map(|word| word.parse().ok())
+        .unwrap();
+    assert!((2_000_055..2_000_070).contains(&bytes), "{bytes}");
     assert_eq!(
-        answer,
-        Answer::Refused {
-            errors: vec![
-                "the daemon could not spool the update: its 2000040 bytes do not fit in one \
-                 message of at most 1048576: send less in one update"
-                    .into()
-            ]
-        }
+        *errors,
+        [format!(
+            "the daemon could not spool the update: its message is {bytes} bytes, and one \
+             message carries at most 1048576: send less in one update"
+        )]
     );
     assert_eq!(outbox.spool().after(&|_| 0), []);
     assert_eq!(outbox.send(accept(1)).unwrap(), 1);
+}
+
+/// One such byte made the read of the file fail, and with it the start of
+/// the daemon.
+#[test]
+fn a_line_that_is_no_text_is_skipped_like_one_that_is_no_json() {
+    let dir = tempfile::tempdir().unwrap();
+    spooled_before_the_check(dir.path(), "boot-a", vec![accept(1), accept(2)]);
+    let file = dir.path().join("00000000000000000001-boot-a.jsonl");
+    let lines = std::fs::read(&file).unwrap();
+    let first_end = lines.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let mut torn = lines[..first_end].to_vec();
+    torn.extend_from_slice(b"{\"seq\":9,\"pb\":\"\xff\xfe\"}\n");
+    torn.extend_from_slice(&lines[first_end..]);
+    std::fs::write(&file, torn).unwrap();
+
+    let spool = Spool::open(dir.path(), "boot-b").unwrap();
+
+    assert_eq!(bodies(&spool), [accept(1), accept(2)]);
 }

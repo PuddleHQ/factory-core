@@ -2,12 +2,14 @@
 
 use fc_proto::hostlink::v1::{
     Accept, ApiError, Attachment, BranchAttestation, BriefOp, BriefUpdate, Cause, CleanupDone,
-    CmdAck, DaemonMsg, Death, DirectiveDelivered, Exit, Heartbeat, KeptPath, LimitError, Reject,
-    ResourceSample, Result as RunResult, ResultResume, RuntimeEvent, RuntimeInfo, SessionInit,
-    Started, TokenRequest, ToolResult, ToolUse, Turn, UsageProbe, UsageSample, daemon_msg::Body,
-    runtime_event::Kind,
+    CmdAck, CoreMsg, DaemonMsg, Death, Directive, DirectiveDelivered, Exit, Heartbeat, KeptPath,
+    LimitError, Reject, ResourceSample, Result as RunResult, ResultResume, RuntimeEvent,
+    RuntimeInfo, SessionInit, Started, TokenRequest, ToolResult, ToolUse, Turn, UsageProbe,
+    UsageSample, core_msg, daemon_msg::Body, runtime_event::Kind,
 };
-use fc_proto::link::{DAEMON_MSG_MAX, Fitted, MESSAGE_MAX, Oversize, RESULT_PAYLOAD_MAX, fit};
+use fc_proto::link::{
+    DAEMON_MSG_MAX, Fitted, MESSAGE_MAX, Oversize, RESULT_PAYLOAD_MAX, fit, unreadable,
+};
 use prost::Message;
 
 fn msg(body: Body) -> DaemonMsg {
@@ -460,4 +462,22 @@ fn an_oversize_reads_as_a_sentence() {
             "5400000 bytes, and one message carries at most 1048576: its body is left out",
         ]
     );
+}
+
+fn directive(text_bytes: usize) -> CoreMsg {
+    CoreMsg {
+        cmd_seq: 1,
+        body: Some(core_msg::Body::Directive(Directive {
+            text: "x".repeat(text_bytes),
+            ..Directive::default()
+        })),
+    }
+}
+
+#[test]
+fn a_message_is_unreadable_from_one_byte_over_what_its_reader_takes() {
+    let at_limit = directive(16_777_204);
+    assert_eq!(at_limit.encoded_len(), MESSAGE_MAX);
+    assert_eq!(unreadable(&at_limit), None);
+    assert_eq!(unreadable(&directive(16_777_205)), Some(16_777_217));
 }

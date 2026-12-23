@@ -26,6 +26,13 @@ pub const DAEMON_MSG_MAX: usize = 1024 * 1024;
 /// is for what travels with it: the exit, the totals and the attestation.
 pub const RESULT_PAYLOAD_MAX: usize = DAEMON_MSG_MAX - 64 * 1024;
 
+/// The bytes of `msg` as it is sent, when its reader would end the stream
+/// on it: more than [`MESSAGE_MAX`].
+pub fn unreadable(msg: &impl Message) -> Option<usize> {
+    let bytes = msg.encoded_len();
+    (bytes > MESSAGE_MAX).then_some(bytes)
+}
+
 /// The longest note that [`fit`] ends a cut text with.
 const NOTE_MAX: usize = 64;
 

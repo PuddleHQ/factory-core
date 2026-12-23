@@ -132,7 +132,7 @@ impl Spool {
     /// that part would not parse on a reload, and its message would be lost,
     /// so the file is first cut back to its last whole line.
     pub fn append(&mut self, body: Body) -> io::Result<u64> {
-        let update_bytes = matches!(body, Body::BriefUpdate(_)).then(|| body.encoded_len());
+        let update = matches!(body, Body::BriefUpdate(_));
         let log = &mut self.current;
         let mut msg = DaemonMsg {
             boot_id: log.boot_id.clone(),
@@ -141,11 +141,12 @@ impl Spool {
             body: Some(body),
         };
         if let Some(oversize) = link::fit(&mut msg) {
-            if let Some(bytes) = update_bytes {
+            if update {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
-                        "its {bytes} bytes do not fit in one message of at most {}: send less in one update",
+                        "its message is {} bytes, and one message carries at most {}: send less in one update",
+                        oversize.bytes,
                         link::DAEMON_MSG_MAX
                     ),
                 ));
@@ -296,10 +297,12 @@ impl Spool {
 
 fn read_entries(path: &Path) -> io::Result<VecDeque<DaemonMsg>> {
     let mut out = VecDeque::new();
-    for line in BufReader::new(File::open(path)?).lines() {
+    for line in BufReader::new(File::open(path)?).split(b'\n') {
         // A torn last line (a crash mid-write) does not parse and is dropped:
-        // its message was never sent, since sending follows the write.
-        let Ok(l) = serde_json::from_str::<Line>(&line?) else {
+        // its message was never sent, since sending follows the write. So is
+        // a line that is no text: one such byte must not keep the daemon
+        // from starting.
+        let Ok(l) = serde_json::from_slice::<Line>(&line?) else {
             continue;
         };
         let Some(bytes) = unhex(&l.pb) else { continue };

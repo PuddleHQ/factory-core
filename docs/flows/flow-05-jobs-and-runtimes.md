@@ -591,7 +591,7 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
     before that (§7.4), so only a `Result` of a daemon without the rule ends
     this way.
   - A `BriefUpdate` that a run sends now is refused to the run by the daemon,
-    with the bytes of the update and the limit (§3.11). It gets no `seq`.
+    with the bytes of its message and the limit (§3.11). It gets no `seq`.
   - In every other message, and in a `BriefUpdate` from a spool, the texts
     share equally what the rest of the message leaves of DAEMON_MSG_MAX. A
     text over its share is cut at a character boundary and ends with
@@ -605,14 +605,31 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
     core records it as `input.refused`, with the bytes it had when the core
     made it fit, and acks it.
 
-  What stays: a daemon without the rule that holds a message over MESSAGE_MAX.
-  The core ends that session with the status of gRPC, which names both sizes,
-  and writes the same line to its own log. A daemon with the rule makes the
-  message fit when it opens its spool.
+  A `boot_id` is no text of a body and is not cut. It is a segment of the key
+  `<host_id>/<boot_id>/<seq>`, and a segment has at most 128 bytes: the store
+  indexes the key, and Postgres takes no index entry over 2,704 bytes. A longer
+  one is refused like one with a `/`, without a key, and neither the refusal
+  nor the log quotes it. Before this limit the insert failed, and a failed
+  store ends the core (J88). The key is the only text of a daemon that the
+  store indexes.
 
-  The other direction has no rule yet. The daemon reads a command of up to
-  MESSAGE_MAX. An `Assign` over it ends every session of its host, because the
-  core sends it again while no `Accept` is recorded.
+  A call of `HostLink` is refused before the core reads its body, on its
+  headers, unless its bearer token is that of an enrolled host. So only an
+  enrolled host makes the core read a message of up to MESSAGE_MAX.
+
+  Two ends are open, and neither raises an alert:
+  - A daemon without the rule that holds a message over MESSAGE_MAX. The core
+    ends that session with the status of gRPC, which names both sizes, and
+    writes the same line to its own log. A daemon with the rule makes the
+    message fit when it opens its spool.
+  - A command over MESSAGE_MAX. The daemon reads a command of up to
+    MESSAGE_MAX and ends its session on a longer one. The core sends an
+    `Assign` again in every session while no `Accept` is recorded, and writes
+    a line to its log that names the attempt and both sizes.
+
+  In both the host registers again every second and stays `online`.
+  START_DEADLINE does not end the attempt, because it counts from the opening
+  of the host's session at the earliest, and every new session moves it.
 - **Core → daemon.** Every command carries the next per-host `cmd_seq`; the
   daemon applies commands in order, records the last applied `cmd_seq` on disk,
   and returns `CmdAck`. On `Register` it reports `last_cmd_seq_applied`, and
@@ -954,7 +971,8 @@ value checks of §6 stay in the core, whose `BriefUpdateReply` the call waits
 for up to 10 s and returns (`accepted`, with any directives, or `refused:`
 and the errors). With no reply by then the call answers `accepted, pending`.
 An update whose message would be over DAEMON_MSG_MAX is answered `refused:`
-with its bytes and the limit, and is not spooled (**judgment**, F5-J53; §3.2).
+with the bytes of that message and the limit, and is not spooled
+(**judgment**, F5-J53; §3.2).
 `submit_result` is not built: `claude -p`, the only runtime, returns its
 result as `structured_output`.
 
@@ -2247,8 +2265,9 @@ The next eight are of 2026-12-23, for the `review` job.
   record would hold something that the run did not write (as F5-J50). Rejected: a new message
   kind for what was left out, because a core without it reads a message without a body in
   the same way. Rejected: no limit on what the core reads, because gRPC reserves the bytes a
-  frame announces before they arrive. Open: a command over MESSAGE_MAX, and a daemon without
-  the rule that holds a message over MESSAGE_MAX.
+  frame announces before they arrive. A `boot_id` has at most 128 bytes, because the store
+  indexes the key that holds it. Open, and without an alert: a command over MESSAGE_MAX, and a
+  daemon without the rule that holds a message over MESSAGE_MAX.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

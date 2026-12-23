@@ -513,6 +513,56 @@ async fn a_message_over_the_daemons_limit_is_made_to_fit_recorded_and_acked() {
     );
 }
 
+/// A boot id is part of the key that the store indexes, and Postgres takes
+/// no index entry over a third of a page. The insert failed, and a failed
+/// store ends the core (J88): one message of one daemon stopped everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boot_id_too_long_for_a_key_is_refused_without_its_text_and_the_core_goes_on() {
+    let (mut h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let (long, longest) = ("b".repeat(129), "b".repeat(1_500_000));
+
+    session.send_as(&long, 1, Some(heartbeat())).await;
+    session.send_as(&longest, 2, Some(heartbeat())).await;
+    session.send(3, Some(heartbeat())).await;
+
+    assert_eq!(
+        session.take(3).await,
+        sorted(vec![ack(3), ack_as(&long, 1), ack_as(&longest, 2)])
+    );
+    assert!(!h.exited(), "{}", h.log());
+    let refused: Vec<(Option<String>, String)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let fc_domain::EventBody::InputRefused(refused) = e.body else {
+                return None;
+            };
+            Some((e.idem_key, refused.reason))
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (
+                None,
+                "boot_id of 129 bytes: a key segment has at most 128".to_owned()
+            ),
+            (
+                None,
+                "boot_id of 1500000 bytes: a key segment has at most 128".to_owned()
+            ),
+        ]
+    );
+    assert!(
+        !h.log().contains("bbbbbbbb"),
+        "the log quotes the boot id: {} bytes",
+        h.log().len()
+    );
+}
+
 /// What stays of issue 56: gRPC ends the stream on a message over the limit
 /// of the reader, and names no message, so the core cannot ack it. Only a
 /// daemon without the size check sends one. It is told why.
@@ -544,6 +594,112 @@ async fn a_message_over_what_the_core_reads_ends_the_session_with_both_sizes() {
         ),
         "{}",
         h.log()
+    );
+}
+
+/// A connection that breaks also ends the stream on a status. Only the
+/// status of a message over the limit is about what the daemon sent.
+#[test]
+fn only_a_message_over_the_read_limit_is_laid_to_what_the_daemon_sent() {
+    let host = fc_domain::HostId::from(HOST);
+    let said = |status| fc_core::hostlink::over_the_read_limit(&host, &status);
+    assert_eq!(
+        said(tonic::Status::out_of_range(
+            "found 17 bytes, the limit is: 16 bytes"
+        )),
+        Some(
+            "the session of work-1 ends on what it sent: found 17 bytes, the limit is: 16 bytes"
+                .to_owned()
+        )
+    );
+    assert_eq!(said(tonic::Status::unknown("h2 protocol error")), None);
+    assert_eq!(said(tonic::Status::cancelled("the daemon hung up")), None);
+}
+
+/// The server read a body of up to 16 MiB and then looked at the token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_without_an_enrolled_token_is_refused_before_its_body_is_read() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let too_large = || pb::RegisterRequest {
+        daemon_version: "x".repeat(17_000_000),
+        ..register_request()
+    };
+
+    assert_eq!(
+        refusal(
+            client
+                .register(bearer(too_large(), "fch_not_enrolled"))
+                .await
+        ),
+        (
+            Code::Unauthenticated,
+            "unknown or revoked host token".into()
+        )
+    );
+    assert_eq!(
+        refusal(client.register(Request::new(too_large())).await),
+        (
+            Code::Unauthenticated,
+            "authorization: Bearer <token> is required".into()
+        )
+    );
+    // The body of an enrolled host is read, and this one is over the limit.
+    assert_eq!(
+        refusal(client.register(bearer(too_large(), &token)).await).0,
+        Code::OutOfRange
+    );
+}
+
+/// F5-J53, an open end. The remote of a repo is the one text of an `Assign`
+/// that the core takes from its config and not from the state.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assign_over_what_a_daemon_reads_is_named_in_the_cores_log() {
+    let remote = format!("[remotes]\n\"{REPO}\" = \"/{}\"\n", "r".repeat(17_000_000));
+    let (h, token) = enrolled_with(&remote, &[]).await;
+    h.cli(TASK_ADD).await.unwrap();
+    let mut client = client(&h).await;
+    let (_, _session) = link(&mut client, &token, register_request()).await;
+
+    let named = |log: &str| -> Vec<String> {
+        log.lines()
+            .filter(|line| line.contains("the Assign of "))
+            .map(str::to_owned)
+            .collect()
+    };
+    for _ in 0..600 {
+        if !named(&h.log()).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let lines = named(&h.log());
+    let [line] = lines.as_slice() else {
+        panic!("not one line names the Assign: {lines:?}");
+    };
+    let job_id = h
+        .events()
+        .await
+        .into_iter()
+        .find_map(|e| {
+            let fc_domain::EventBody::JobCreated(job) = e.body else {
+                return None;
+            };
+            Some(job.job_id)
+        })
+        .unwrap();
+    // The prompt and the token come on top of the 17 MB of the remote.
+    let bytes: usize = line
+        .split(' ')
+        .find_map(|word| word.parse().ok())
+        .unwrap_or_default();
+    assert!((17_000_000..17_100_000).contains(&bytes), "{line}");
+    assert_eq!(
+        *line,
+        format!(
+            "factory-core: the Assign of {job_id}/1 is {bytes} bytes, and a daemon reads at most \
+             16777216: every session of work-1 ends on it"
+        )
     );
 }
 

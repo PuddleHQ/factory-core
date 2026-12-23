@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataMap;
-use tonic::{Request, Response, Status, Streaming};
+use tonic::{Code, Request, Response, Status, Streaming};
 
 pub const PROTOCOL_MAJOR: u32 = 1;
 
@@ -79,6 +79,28 @@ fn repo_names(body: &mut EventBody, remotes: &Remotes) {
     {
         a.repo = repo.clone();
     }
+}
+
+/// The core's log line for a session whose stream ended on `status`, when
+/// the status is that of a message over `link::MESSAGE_MAX` (F5-J53). Only
+/// a daemon from before the size check sends one. gRPC names no message, so
+/// the core cannot ack it. Any other status is a connection that broke, and
+/// is no fault of what the daemon sent.
+#[must_use]
+pub fn over_the_read_limit(host: &HostId, status: &Status) -> Option<String> {
+    (status.code() == Code::OutOfRange).then(|| {
+        format!(
+            "the session of {host} ends on what it sent: {}",
+            status.message()
+        )
+    })
+}
+
+/// The bearer token of a call is that of an enrolled host. As an
+/// interceptor this runs on the headers, before the server reads a body of
+/// up to `link::MESSAGE_MAX`.
+pub fn enrolled(state: &State, metadata: &MetadataMap) -> Result<(), Status> {
+    host_of_token(state, bearer(metadata)?).map(|_| ())
 }
 
 pub fn bearer(metadata: &MetadataMap) -> Result<&str, Status> {
@@ -259,17 +281,12 @@ impl<G: GitHub> Session<G> {
                             return; // receive ended the session
                         }
                     }
-                    // F5-J53: a message over `link::MESSAGE_MAX`, which only
-                    // a daemon from before the size check sends. Nothing
-                    // names it, so it cannot be acked. The daemon is told
-                    // why its session ends. It may be gone already.
                     Some(Err(status)) => {
-                        crate::diag(format_args!(
-                            "the session of {} ends on what it sent: {}",
-                            self.host,
-                            status.message()
-                        ));
-                        self.out.send(Err(status)).await.ok();
+                        if let Some(note) = over_the_read_limit(&self.host, &status) {
+                            crate::diag(format_args!("{note}"));
+                            // The daemon is told why. It may be gone already.
+                            self.out.send(Err(status)).await.ok();
+                        }
                         return;
                     }
                     None => return,
@@ -286,12 +303,18 @@ impl<G: GitHub> Session<G> {
         }
     }
 
-    async fn send(&mut self, body: Cmd) -> bool {
+    /// `body` as this session's next command.
+    fn command(&mut self, body: Cmd) -> pb::CoreMsg {
         let msg = pb::CoreMsg {
             cmd_seq: self.next_cmd,
             body: Some(body),
         };
         self.next_cmd += 1;
+        msg
+    }
+
+    async fn send(&mut self, body: Cmd) -> bool {
+        let msg = self.command(body);
         self.out.send(Ok(msg)).await.is_ok()
     }
 
@@ -316,14 +339,19 @@ impl<G: GitHub> Session<G> {
     /// rule, so the record does not depend on the daemon's version.
     async fn receive(&mut self, mut msg: pb::DaemonMsg) -> bool {
         let (boot_id, seq) = (msg.boot_id.clone(), msg.seq);
-        let oversize = link::fit(&mut msg);
-        if let Some(oversize) = oversize {
-            crate::diag(format_args!("{}/{boot_id}/{seq} was {oversize}", self.host));
-        }
         // A boot id that cannot be a key segment makes no key: its refusal
         // is recorded without one.
         let key = convert::key_segment("boot_id", &boot_id)
             .map(|()| format!("{}/{boot_id}/{seq}", self.host));
+        let oversize = link::fit(&mut msg);
+        if let Some(oversize) = oversize {
+            // The key, or why there is none: never a boot id of any length.
+            let (Ok(named) | Err(named)) = &key;
+            crate::diag(format_args!(
+                "a message of {} ({named}) was {oversize}",
+                self.host
+            ));
+        }
         let kill_point = match &msg.body {
             Some(pb::daemon_msg::Body::Accept(_)) => Some("accept-after-commit"),
             Some(pb::daemon_msg::Body::RuntimeEvent(pb::RuntimeEvent {
@@ -546,8 +574,19 @@ impl<G: GitHub> Session<G> {
             })
             .unwrap_or_default();
         let assign = convert::assign(work, at, attempt, remote, base_branch, token);
+        let msg = self.command(Cmd::Assign(assign));
+        // F5-J53: the daemon ends its session on a command it cannot read,
+        // and this one is owed until an `Accept`. Nothing but this line
+        // tells an operator why the host reconnects.
+        if let Some(bytes) = link::unreadable(&msg) {
+            crate::diag(format_args!(
+                "the Assign of {at} is {bytes} bytes, and a daemon reads at most {}: every session of {} ends on it",
+                link::MESSAGE_MAX,
+                self.host
+            ));
+        }
         kill::at("assign-before-send");
-        let sent = self.send(Cmd::Assign(assign)).await;
+        let sent = self.out.send(Ok(msg)).await.is_ok();
         if kill::armed("assign-after-send") {
             // Let the frame reach the daemon, and read nothing from it, so
             // the core dies with the Assign out and no Accept recorded.
