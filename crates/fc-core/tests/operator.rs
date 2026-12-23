@@ -1395,8 +1395,9 @@ async fn the_status_shows_the_backoff_and_the_counted_rejects_of_a_review() {
 }
 
 #[tokio::test]
-async fn a_failed_review_stays_in_the_status_for_a_day() {
+async fn a_failed_review_stays_in_the_status_for_a_day_and_leaves_its_pr_with_none() {
     let core = reviewing_core().await;
+    core.open_pr("abc").await;
     let job = core.request_review("abc").await;
     for _ in 0..3 {
         let at = core.start_review(job).await;
@@ -1419,6 +1420,7 @@ async fn a_failed_review_stays_in_the_status_for_a_day() {
     }];
     assert_eq!(failed.jobs, []);
     assert_eq!(failed.failed_jobs, line);
+    assert_eq!(failed.tasks[0].prs[0].review, "none");
     assert_eq!(within_the_day, line);
     assert_eq!(after_it, []);
 }
