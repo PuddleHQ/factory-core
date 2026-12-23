@@ -1725,6 +1725,9 @@ issue 25).
   compares the whole entry, so `a1` does not find `a10`, and it gives each process 1 s, so
   the process whose read hangs does not stop it.
   `for p in /proc/[0-9]*; do timeout -s KILL 1 grep -qzxF 'FC_ATTEMPT=<marker>' $p/environ && echo $p; done`
+- A process whose environment cannot be read counts as unmarked. That is right for one that is
+  ending. A living one outside the group is missed when it hides its environment, or when each
+  look finds it in the middle of an `exec`. Nothing logs it.
 - For an attempt from before a restart the daemon first asks whether the group in its
   record still holds a marked process, and signals the group only then. Each such look has
   the same 10 s. A look that is held up is no answer, and the group gets no signal on it:
