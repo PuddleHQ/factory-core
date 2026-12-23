@@ -11,6 +11,7 @@ use fc_proto::hostlink::v1::{
     ApiError, Cause, LimitError, SessionInit, ToolResult, ToolUse, Totals, Turn, UsageSample,
     runtime_event::Kind, usage_sample::Source,
 };
+use fc_proto::link::RESULT_PAYLOAD_MAX;
 use serde_json::Value;
 
 /// One normalised output of a stream line.
@@ -275,8 +276,28 @@ pub fn verdict(
     if let Some(cause) = ordered {
         return death(cause, Vec::new());
     }
-    if let Some(payload) = p.result.as_ref().and_then(|r| r.structured_output.clone()) {
-        return Verdict::Valid { payload };
+    // F5-J53: a result that one message cannot carry is not valid. The run
+    // is asked once more, as for a result that breaks its schema.
+    let invalid = |errors| {
+        if resume_of.is_none() && p.session_ref.is_some() && p.context_tokens < resume_max_tokens {
+            Verdict::Resume {
+                errors,
+                context_tokens: p.context_tokens,
+            }
+        } else {
+            death(Cause::InvalidResult, errors)
+        }
+    };
+    if let Some(payload) = p.result.as_ref().and_then(|r| r.structured_output.as_ref()) {
+        let bytes = payload.to_string().len();
+        if bytes <= RESULT_PAYLOAD_MAX {
+            return Verdict::Valid {
+                payload: payload.clone(),
+            };
+        }
+        return invalid(vec![format!(
+            "the result is {bytes} bytes, and one of at most {RESULT_PAYLOAD_MAX} bytes is carried: submit a shorter one"
+        )]);
     }
     if p.limit.is_some() {
         return death(Cause::Usage, Vec::new());
@@ -293,21 +314,14 @@ pub fn verdict(
             None => death(Cause::BudgetExceeded, Vec::new()),
         };
     }
-    let errors = if result.errors.is_empty() {
+    invalid(if result.errors.is_empty() {
         vec![format!(
             "the run ended `{}` without structured_output",
             result.subtype
         )]
     } else {
         result.errors.clone()
-    };
-    if resume_of.is_none() && p.session_ref.is_some() && p.context_tokens < resume_max_tokens {
-        return Verdict::Resume {
-            errors,
-            context_tokens: p.context_tokens,
-        };
-    }
-    death(Cause::InvalidResult, errors)
+    })
 }
 
 /// Maps a `Kill.reason` (fc-domain `KillReason`, kebab-case) to the death

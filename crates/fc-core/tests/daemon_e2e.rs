@@ -20,6 +20,7 @@ use fc_domain::payload::{CleanupDone, Judged};
 use fc_domain::result::Finding;
 use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
 use serde_json::{Value, json};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -611,6 +612,13 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
     .await;
     rig.daemon.kill().await.unwrap();
     rig.h.stop().await;
+    // The kill breaks the connection. The core lays that to nothing the
+    // daemon sent.
+    assert!(
+        !rig.h.log().contains("ends on what it sent"),
+        "{}",
+        rig.h.log()
+    );
 
     let state = store.rebuild().await.unwrap();
     let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
@@ -683,4 +691,92 @@ async fn a_core_killed_before_the_result_of_a_review_commits_records_one_verdict
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_killed_before_the_ack_of_a_reviews_result_records_one_verdict() {
     a_review_ends_with_one_verdict(Some("result-before-ack")).await;
+}
+
+/// A run whose first result is too large for one message of the link.
+/// Asked again, it reads its last line from `fifo`. Returns the script and
+/// the bytes of the first result.
+fn oversized_first_script(fifo: &Path) -> (Value, usize) {
+    let mut large = review_result();
+    large["structured_output"]["payload"]["summary"] = "x".repeat(5_000_000).into();
+    let size = large["structured_output"].to_string().len();
+    let script = json!({
+        "steps": [
+            {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
+            {"emit": large}
+        ],
+        "resume_steps": [{"replay": fifo.display().to_string()}]
+    });
+    (script, size)
+}
+
+/// Issue 56. A `Result` over the core's limit for one message ended the
+/// session unacked, was sent first in the next one, and nothing behind it
+/// in the spool arrived: the job never finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_too_large_for_one_message_is_refused_to_the_run_and_blocks_nothing() {
+    let mut rig = Rig::start(
+        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
+        "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
+    )
+    .await;
+    let fifo = rig.fifo("result.fifo");
+    let (script, size) = oversized_first_script(&fifo);
+    let head = push_script(&rig, &script);
+    let refusal = format!(
+        "the result is {size} bytes, and one of at most 983040 bytes is carried: submit a shorter one"
+    );
+
+    rig.h.stop().await;
+    let mut store = rig.h.request_review(7, &head).await;
+    rig.h.start(None).await;
+    let dir = rig.placed_review().await;
+    rig.until(
+        "attempt.result_resumed",
+        Duration::from_secs(60),
+        async |rig| {
+            let events = rig.h.events().await;
+            events
+                .iter()
+                .any(|e| e.body.type_name() == "attempt.result_resumed")
+        },
+    )
+    .await;
+    // The resumed run opens the pipe, so the daemon has written what the run
+    // reads. The directory is removed when the job has finished.
+    let mut pipe = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("last-failure.txt")).unwrap(),
+        format!("{refusal}\n"),
+        "the run read the size and the limit"
+    );
+    writeln!(pipe, "{}", review_result()).unwrap();
+    drop(pipe);
+    rig.until("job.finished", Duration::from_secs(60), async |rig| {
+        let events = rig.h.events().await;
+        events.iter().any(|e| e.body.type_name() == "job.finished")
+    })
+    .await;
+    rig.daemon.kill().await.unwrap();
+    rig.h.stop().await;
+
+    let state = store.rebuild().await.unwrap();
+    let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
+    let resumed: Vec<&[String]> = bodies
+        .iter()
+        .filter_map(|body| {
+            let EventBody::AttemptResultResumed(e) = body else {
+                return None;
+            };
+            Some(e.errors.as_slice())
+        })
+        .collect();
+    assert_eq!(resumed, [[refusal.clone()]], "the run was asked once more");
+    let job = state.jobs.values().next().unwrap();
+    assert_eq!(
+        (state.jobs.len(), job.state, job.attempts.len()),
+        (1, JobState::Succeeded, 1)
+    );
+    assert_one_judgment(&bodies, job.job_id, &head);
+    fc_testkit::assert_replays(&mut store).await;
 }
