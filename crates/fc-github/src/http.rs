@@ -55,10 +55,10 @@ struct FileList {
     head_sha: String,
     base: String,
     count: u64,
-    /// The last complete list, sorted.
+    /// The last complete list of the paths, sorted.
     paths: Option<Vec<String>>,
-    /// To ask again cannot help: the list was read twice, or GitHub does not
-    /// list all of it.
+    /// There is nothing to ask for: the list was read twice, the PR changes
+    /// no file, or it changes more than GitHub lists.
     settled: bool,
     /// The read that is under way or due, unless `settled`.
     reading: Reading,
@@ -66,21 +66,12 @@ struct FileList {
     tried: Option<Instant>,
 }
 
-/// How far a read of a list came: the next page starts at `after`.
+/// The files of the pages read so far, in GitHub's order.
 #[derive(Default)]
 struct Reading {
-    paths: Vec<String>,
-    after: Option<String>,
-}
-
-/// One page of a PR's changed files.
-struct FilePage {
-    head_sha: String,
-    /// How many files GitHub lists over all pages: at most [`MAX_LISTED`],
-    /// also for a PR that changes more.
-    listed: u64,
-    paths: Vec<String>,
-    end: String,
+    files: Vec<String>,
+    /// The old paths of those that the PR renames.
+    old_paths: Vec<String>,
 }
 
 pub struct HttpGitHub {
@@ -456,8 +447,8 @@ impl HttpGitHub {
             head_sha: seen.head_sha.clone(),
             base: seen.base.clone(),
             count,
-            paths: None,
-            settled: false,
+            paths: (count == 0).then(Vec::new),
+            settled: count == 0,
             reading: Reading::default(),
             tried,
         })
@@ -485,9 +476,12 @@ impl HttpGitHub {
         due.sort_by_key(|(_, list)| list.tried);
         let mut unlisted = Vec::new();
         let end = Instant::now() + LISTS_TIMEOUT;
-        for (seen, list) in due {
+        for (place, (seen, list)) in due.into_iter().enumerate() {
             let no_time = || "the poll had no more time for them".to_owned();
-            // A PR the poll does not come to keeps its place in the order.
+            // A PR the poll does not come to keeps its place in the order. So
+            // does one that the end of the poll cuts off, unless it had all
+            // of the poll: what was left could be too short for any list.
+            let before = list.tried;
             let now = Instant::now();
             let left = end.saturating_duration_since(now);
             let result = if left.is_zero() {
@@ -496,7 +490,12 @@ impl HttpGitHub {
                 list.tried = Some(now);
                 tokio::time::timeout(left, self.read_files(&seen.pr_ref(), list))
                     .await
-                    .unwrap_or_else(|_| Err(no_time()))
+                    .unwrap_or_else(|_| {
+                        if place > 0 {
+                            list.tried = before;
+                        }
+                        Err(no_time())
+                    })
             };
             if let Err(reason) = result {
                 unlisted.push((seen.pr, reason));
@@ -506,7 +505,9 @@ impl HttpGitHub {
             .into_iter()
             .map(|(mut seen, list)| {
                 seen.changed_files.clone_from(&list.paths);
-                self.files().insert(seen.pr_ref(), list);
+                if seen.state == PrState::Open {
+                    self.files().insert(seen.pr_ref(), list);
+                }
                 seen
             })
             .collect();
@@ -516,58 +517,63 @@ impl HttpGitHub {
     /// Reads on in `list` until it is complete, or says why it is not. Each
     /// page is kept in `list` as it comes, so a read that ends early goes on
     /// from there in the next poll. A list is complete only with as many
-    /// paths as GitHub says the PR changes: a partial one would let an
-    /// overlapping row launch (F6-J22).
+    /// files as GitHub says the PR changes, and with the old path of each
+    /// renamed one: without them an overlapping row could launch (F6-J22).
     async fn read_files(&self, pr: &PrRef, list: &mut FileList) -> std::result::Result<(), String> {
         let count = list.count;
-        let differs = |listed: u64| Err(format!("GitHub lists {listed} of {count}"));
-        let mut resumed = true;
-        loop {
-            let reading = &mut list.reading;
-            let have = reading.paths.len() as u64;
-            if have == count {
-                let mut paths = std::mem::take(reading).paths;
-                // In GitHub's order, two reads of one list could differ.
-                paths.sort();
-                // GitHub answers a cursor it does not know with the first
-                // page, so a path can come twice in place of another one.
-                paths.dedup();
-                if paths.len() as u64 != count {
-                    return differs(paths.len() as u64);
-                }
-                // The first list at a head is read once more by the next
-                // poll, in case GitHub moved the head before the list.
-                list.settled = list.paths.replace(paths).is_some();
-                return Ok(());
-            }
-            let page = match self.file_page(pr, reading.after.as_deref()).await {
-                Ok(page) => page,
-                Err(error) => {
-                    // Status 200 is GitHub's refusal of the query, and the
-                    // cursor of an earlier poll may be what it refuses.
-                    if resumed && matches!(error, GitHubError::Api { status: 200, .. }) {
-                        *reading = Reading::default();
-                    }
-                    return Err(error.to_string());
-                }
-            };
-            resumed = false;
-            if page.head_sha != list.head_sha {
-                return Err("the head moved while they were read".into());
-            }
-            if page.listed != count {
-                *reading = Reading::default();
-                list.settled = count > MAX_LISTED;
-                return differs(page.listed);
-            }
-            let got = page.paths.len() as u64;
-            if got != PAGE.min(count - have) {
-                *reading = Reading::default();
-                return differs(have + got);
-            }
-            reading.paths.extend(page.paths);
-            reading.after = Some(page.end);
+        if count > MAX_LISTED {
+            list.settled = true;
+            return Err(format!(
+                "GitHub lists {MAX_LISTED} files at most, and the PR changes {count}"
+            ));
         }
+        let differs = |listed: usize| Err(format!("GitHub lists {listed} of {count}"));
+        let reading = &mut list.reading;
+        loop {
+            let have = reading.files.len() as u64;
+            if have == count {
+                break;
+            }
+            let page = self
+                .file_page(pr, have / PAGE + 1)
+                .await
+                .map_err(|error| error.to_string())?;
+            let got = page.len();
+            for (path, old_path) in page {
+                reading.files.push(path);
+                reading.old_paths.extend(old_path);
+            }
+            if got as u64 != PAGE.min(count - have) {
+                return differs(std::mem::take(reading).files.len());
+            }
+        }
+        // The pages do not say which head they are of.
+        let head_sha = self
+            .arm_state(pr)
+            .await
+            .map_err(|error| error.to_string())?
+            .head_sha;
+        let Reading {
+            files: mut paths,
+            old_paths,
+        } = std::mem::take(reading);
+        if head_sha != list.head_sha {
+            return Err("the head moved while they were read".into());
+        }
+        // Pages of two states of one diff can hold a file twice, in place of
+        // another one.
+        paths.sort();
+        paths.dedup();
+        if paths.len() as u64 != count {
+            return differs(paths.len());
+        }
+        paths.extend(old_paths);
+        paths.sort();
+        paths.dedup();
+        // The first list at a head is read once more by the next poll, in
+        // case GitHub moved the head before the list.
+        list.settled = list.paths.replace(paths).is_some();
+        Ok(())
     }
 
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<PrRef, FileList>> {
@@ -576,35 +582,32 @@ impl HttpGitHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    async fn file_page(&self, pr: &PrRef, after: Option<&str>) -> Result<FilePage> {
-        let (owner, name) = owner_name(&pr.repo)?;
-        let data = self
-            .graphql(
-                "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid files(first:100,after:$after){totalCount nodes{path} pageInfo{endCursor}}}}}",
-                json!({"owner": owner, "name": name, "number": pr.number, "after": after}),
-            )
-            .await?;
-        let node = data
-            .pointer("/repository/pullRequest")
-            .ok_or_else(|| missing("pull request"))?;
-        let text = |pointer: &str, what: &str| {
-            str_at(node, pointer)
-                .map(str::to_owned)
-                .ok_or_else(|| missing(what))
-        };
-        Ok(FilePage {
-            head_sha: text("/headRefOid", "head sha")?,
-            listed: node
-                .pointer("/files/totalCount")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| missing("number of listed files"))?,
-            paths: array_at(node, "/files/nodes", "list of changed files")?
-                .iter()
-                .map(|file| str_at(file, "/path").map(str::to_owned))
-                .collect::<Option<_>>()
-                .ok_or_else(|| missing("path of a changed file"))?,
-            end: text("/files/pageInfo/endCursor", "end of the page")?,
-        })
+    /// Page `page` of the files that `pr` changes, each with its old path if
+    /// the PR renames it. Over REST, because GraphQL gives no old path.
+    async fn file_page(&self, pr: &PrRef, page: u64) -> Result<Vec<(String, Option<String>)>> {
+        let path = Path::repo(&pr.repo)?
+            .then("/pulls/")
+            .number(pr.number)
+            .then("/files?per_page=100&page=")
+            .number(page);
+        let files = self.call(Method::GET, &path, None).await?;
+        // A page holds the text of the diff, up to megabytes, and no poll
+        // reads a settled list again: it is not worth its place in the cache.
+        self.budget()
+            .etags
+            .remove(&format!("{}{}", self.api, path.0));
+        array_at(&files, "", "list of changed files")?
+            .iter()
+            .map(|file| {
+                let path =
+                    str_at(file, "/filename").ok_or_else(|| missing("path of a changed file"))?;
+                let old_path = str_at(file, "/previous_filename");
+                if old_path.is_none() && str_at(file, "/status") == Some("renamed") {
+                    return Err(missing("old path of a renamed file"));
+                }
+                Ok((path.to_owned(), old_path.map(str::to_owned)))
+            })
+            .collect()
     }
 
     async fn pr_node_id(&self, pr: &PrRef) -> Result<String> {

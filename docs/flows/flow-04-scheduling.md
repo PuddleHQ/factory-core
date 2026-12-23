@@ -337,10 +337,11 @@ and its binding are built with it (**judgment**, F4-J29).
 
 - A holder is a row that is not terminal, and that is `running` or has an open PR.
   It holds the literal file paths of its footprint and the files its open PR
-  changes. When the PR's files are unknown
+  touches, the old path of a renamed file included. When the PR's files are unknown
   ([flow 6 §1](flow-06-landing.md#1-objects), F6-J22), it holds every file of its repo,
-  because the PR may change any of them. A `done` or `dropped` row holds nothing. Without that limit, the PR of a
-  redesigned task would hold the follow-ups that replace it. The core closes such a
+  because the PR may change any of them. A `done` or `dropped` row holds nothing.
+  Without that limit, the PR of a redesigned task would hold the follow-ups
+  that replace it. The core closes such a
   PR ([flow 6 §7](flow-06-landing.md#7-done-semantics)).
 - A glob such as `src/**` holds nothing and is held by nothing. Matching globs
   would bring back the coarse groups that the user rejected on 2026-12-01, when
@@ -528,8 +529,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
   an optional `subject` and `priority`
   ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). Built: `Work` in
   `fc-domain`.
-- Flow 6: `changed_files` in `gh.pr_observed`, a complete list or unknown, for the overlap gate
-  ([flow 6 §1](flow-06-landing.md#1-objects)). Built: the core records it. No rule
+- Flow 6: `changed_files` in `gh.pr_observed`, every path the PR touches or unknown, for the
+  overlap gate ([flow 6 §1](flow-06-landing.md#1-objects)). Built: the core records it. No rule
   reads it yet.
 - Flow 11: the milestone states
   ([§8.1](flow-11-generators-goals.md#81-states)), a row's source

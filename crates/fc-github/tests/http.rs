@@ -1874,13 +1874,20 @@ fn poll_answers(nodes: &[serde_json::Value]) -> Vec<Answer> {
     ]
 }
 
-/// One page of the files of a PR at `head`: GitHub lists `listed` in all.
-fn page<S: serde::Serialize>(head: &str, listed: u64, paths: &[S], end: &str) -> Answer {
-    let nodes: Vec<_> = paths.iter().map(|path| json!({"path": path})).collect();
-    ok(&json!({"data": {"repository": {"pullRequest": {
-        "headRefOid": head,
-        "files": {"totalCount": listed, "nodes": nodes, "pageInfo": {"endCursor": end}}
-    }}}}))
+/// One page of the files of a PR, each of them modified.
+fn page<S: serde::Serialize>(paths: &[S]) -> Answer {
+    let files: Vec<_> = paths
+        .iter()
+        .map(|path| json!({"filename": path, "status": "modified"}))
+        .collect();
+    ok(&json!(files))
+}
+
+/// The answer to the check after the last page: PR `number` is at `head`.
+fn head_of(number: u64, head: &str) -> Answer {
+    let node = json!({"headRefOid": head, "autoMergeRequest": null,
+        "mergeQueueEntry": null, "mergeCommit": null});
+    ok(&json!({"data": {"repository": {format!("t{number}"): node}}}))
 }
 
 /// `f000`, `f001` and so on.
@@ -1913,11 +1920,12 @@ async fn poll_with(
 async fn the_changed_files_are_the_same_sorted_list_whatever_githubs_order() {
     for order in [["b.rs", "a.rs"], ["a.rs", "b.rs"]] {
         let mut answers = poll_answers(&[changing(7, 2)]);
-        answers.push(page("h7", 2, &order, "Mg"));
+        answers.push(page(&order));
+        answers.push(head_of(7, "h7"));
 
         assert_eq!(
             poll_with(answers, &[7]).await,
-            (vec![changed(7, Some(&["a.rs", "b.rs"]))], vec![], 3),
+            (vec![changed(7, Some(&["a.rs", "b.rs"]))], vec![], 4),
             "{order:?}"
         );
     }
@@ -1927,8 +1935,9 @@ async fn the_changed_files_are_the_same_sorted_list_whatever_githubs_order() {
 async fn every_page_of_the_changed_files_is_read() {
     let paths = numbered(101);
     let mut answers = poll_answers(&[changing(7, 101)]);
-    answers.push(page("h7", 101, &paths[..100], "MTAw"));
-    answers.push(page("h7", 101, &paths[100..], "MTAx"));
+    answers.push(page(&paths[..100]));
+    answers.push(page(&paths[100..]));
+    answers.push(head_of(7, "h7"));
     let (base, seen) = serve(answers).await;
 
     let snapshot = client(&base)
@@ -1938,23 +1947,78 @@ async fn every_page_of_the_changed_files_is_read() {
 
     assert_eq!(snapshot.prs[0].changed_files, Some(paths));
     let seen = seen.lock().unwrap();
-    let variables: Vec<_> = seen[2..]
-        .iter()
-        .map(|request| body(request)["variables"].clone())
-        .collect();
-    let of_page = |after: serde_json::Value| json!({"owner": "PuddleHQ", "name": "factory-core", "number": 7, "after": after});
-    assert_eq!(variables, [of_page(json!(null)), of_page(json!("MTAw"))]);
+    assert_eq!(
+        request_lines(&seen[2..]),
+        [
+            "GET /repos/PuddleHQ/factory-core/pulls/7/files?per_page=100&page=1 HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/pulls/7/files?per_page=100&page=2 HTTP/1.1",
+            "POST /graphql HTTP/1.1",
+        ]
+    );
+}
+
+/// A row that edits the old path of a renamed file overlaps with the PR.
+/// GitHub counts a renamed file once. Two files that change places give each
+/// path twice.
+#[tokio::test]
+async fn the_old_path_of_a_renamed_file_is_one_of_the_changed_files() {
+    let renamed = |from: &str, to: &str| json!({"filename": to, "previous_filename": from, "status": "renamed"});
+    let mut answers = poll_answers(&[changing(7, 4)]);
+    answers.push(ok(&json!([
+        renamed("old/z.rs", "new/z.rs"),
+        renamed("a.rs", "b.rs"),
+        renamed("b.rs", "a.rs"),
+        {"filename": "gone.rs", "status": "removed"},
+    ])));
+    answers.push(head_of(7, "h7"));
+
+    assert_eq!(
+        poll_with(answers, &[7]).await,
+        (
+            vec![changed(
+                7,
+                Some(&["a.rs", "b.rs", "gone.rs", "new/z.rs", "old/z.rs"])
+            )],
+            vec![],
+            4
+        )
+    );
+}
+
+/// A page holds the text of the diff, so the client does not keep it for a
+/// conditional read.
+#[tokio::test]
+async fn a_page_of_changed_files_is_not_kept_after_it_was_read() {
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        answers.extend(poll_answers(&[changing(7, 1)]));
+        let (status, _, body) = page(&["a.rs"]);
+        answers.push((status, vec![("etag", "\"v1\"".into())], body));
+        answers.push(head_of(7, "h7"));
+    }
+    let (base, seen) = serve(answers).await;
+    let gh = client(&base);
+
+    for _ in 0..2 {
+        gh.observe(&repo(), "master", &[7]).await.unwrap();
+    }
+
+    let seen = seen.lock().unwrap();
+    let second = &seen[6];
+    assert!(second.contains("/files?"), "{second}");
+    assert!(!second.contains("if-none-match"), "{second}");
 }
 
 #[tokio::test]
 async fn a_full_page_that_is_the_whole_list_is_the_only_one_read() {
     let paths = numbered(100);
     let mut answers = poll_answers(&[changing(7, 100)]);
-    answers.push(page("h7", 100, &paths, "MTAw"));
+    answers.push(page(&paths));
+    answers.push(head_of(7, "h7"));
 
     let (prs, unlisted, calls) = poll_with(answers, &[7]).await;
 
-    assert_eq!((unlisted, calls), (vec![], 3));
+    assert_eq!((unlisted, calls), (vec![], 4));
     assert_eq!(prs[0].changed_files, Some(paths));
 }
 
@@ -1962,74 +2026,48 @@ async fn a_full_page_that_is_the_whole_list_is_the_only_one_read() {
 /// one. Every other fact of the PR is read (F6-J22).
 #[tokio::test]
 async fn a_list_of_changed_files_that_is_not_whole_is_unknown_and_the_pr_reads() {
-    let first = || page("h7", 101, &numbered(100), "MTAw");
-    let shape =
-        |node: serde_json::Value| ok(&json!({"data": {"repository": {"pullRequest": node}}}));
+    let first = || page(&numbered(100));
     let no = |what: &str| format!("GitHub answered 200: the answer has no {what}");
-    for (count, pages, reason) in [
+    for (count, answers_for_7, reason) in [
         (
             101,
             vec![first(), (502, vec![], "Bad Gateway".into())],
             "GitHub answered 502: Bad Gateway".to_owned(),
         ),
+        // The head check fails, or finds a push between two reads.
         (
-            101,
-            vec![
-                first(),
-                ok(&json!({"data": null, "errors": [{"message": "timeout"}]})),
-            ],
-            r#"GitHub answered 200: [{"message":"timeout"}]"#.to_owned(),
+            1,
+            vec![page(&["a.rs"]), (502, vec![], "Bad Gateway".into())],
+            "GitHub answered 502: Bad Gateway".to_owned(),
         ),
-        // A push between two reads: the pages are not of one list.
         (
-            101,
-            vec![first(), page("h8", 101, &["z"], "MTAx")],
+            1,
+            vec![page(&["a.rs"]), head_of(7, "h8")],
             "the head moved while they were read".to_owned(),
         ),
-        // GitHub lists 3,000 files at most: the other pages are not read.
-        (
-            3_017,
-            vec![page("h7", 3_000, &numbered(100), "MTAw")],
-            "GitHub lists 3000 of 3017".to_owned(),
-        ),
-        // The count GitHub gives for the list is right, and a path is missing.
-        (
-            2,
-            vec![page("h7", 2, &["a.rs"], "MQ")],
-            "GitHub lists 1 of 2".to_owned(),
-        ),
-        (1, vec![ok(&json!({"data": {}}))], no("pull request")),
-        (1, vec![shape(json!({}))], no("head sha")),
+        // The number of files is not the one GitHub gives for the PR.
+        (2, vec![page(&["a.rs"])], "GitHub lists 1 of 2".to_owned()),
         (
             1,
-            vec![shape(json!({"headRefOid": "h7", "files": null}))],
-            no("number of listed files"),
+            vec![page(&["a.rs", "b.rs"])],
+            "GitHub lists 2 of 1".to_owned(),
         ),
         (
             1,
-            vec![shape(
-                json!({"headRefOid": "h7", "files": {"totalCount": 1}}),
-            )],
+            vec![ok(&json!({"message": "Moved"}))],
             no("list of changed files"),
         ),
+        (1, vec![ok(&json!([null]))], no("path of a changed file")),
         (
             1,
-            vec![shape(
-                json!({"headRefOid": "h7", "files": {"totalCount": 1, "nodes": [null]}}),
-            )],
-            no("path of a changed file"),
-        ),
-        (
-            1,
-            vec![shape(
-                json!({"headRefOid": "h7", "files": {"totalCount": 1, "nodes": [{"path": "a"}]}}),
-            )],
-            no("end of the page"),
+            vec![ok(&json!([{"filename": "a.rs", "status": "renamed"}]))],
+            no("old path of a renamed file"),
         ),
     ] {
         let mut answers = poll_answers(&[changing(7, count), changing(9, 1)]);
-        answers.extend(pages);
-        answers.push(page("h9", 1, &["c.rs"], "MQ"));
+        answers.extend(answers_for_7);
+        answers.push(page(&["c.rs"]));
+        answers.push(head_of(9, "h9"));
         let calls = answers.len();
 
         assert_eq!(
@@ -2050,10 +2088,8 @@ async fn a_list_of_changed_files_that_is_not_whole_is_unknown_and_the_pr_reads()
 async fn an_armed_pr_with_more_files_than_github_lists_reads_with_its_other_facts() {
     let (mut node, observed) = open_pr();
     node["changedFiles"] = json!(3_001);
-    let mut answers = poll_answers(&[node]);
-    answers.push(page("h7", 3_000, &numbered(100), "MTAw"));
 
-    let (prs, unlisted, _) = poll_with(answers, &[7]).await;
+    let (prs, unlisted, _) = poll_with(poll_answers(&[node]), &[7]).await;
 
     assert!(observed.auto_merge);
     assert_eq!(
@@ -2063,7 +2099,13 @@ async fn an_armed_pr_with_more_files_than_github_lists_reads_with_its_other_fact
             ..observed
         }]
     );
-    assert_eq!(unlisted, [(7, "GitHub lists 3000 of 3001".to_owned())]);
+    assert_eq!(
+        unlisted,
+        [(
+            7,
+            "GitHub lists 3000 files at most, and the PR changes 3001".to_owned()
+        )]
+    );
 }
 
 /// The other facts of a poll wait for the lists, and one of them may be a
@@ -2114,68 +2156,24 @@ async fn a_poll_waits_thirty_seconds_at_most_for_all_lists_of_changed_files() {
 }
 
 /// A PR that changes more files than GitHub lists has no whole list, however
-/// often the core asks. A list that could still become whole is asked for by
-/// every poll.
+/// often the core asks: it asks for none, and says so once per head.
 #[tokio::test]
-async fn a_list_that_github_cannot_give_is_asked_for_once_per_head() {
-    let at = |head: &str, count: u64| {
-        let mut node = changing(7, count);
-        node["headRefOid"] = json!(head);
-        node
-    };
-    let cut_at = |head: &str, listed: u64| Some(page(head, listed, &numbered(100), "MTAw"));
-    let unknown = |reason: &str| vec![(7, reason.to_owned())];
+async fn a_list_that_github_cannot_give_is_not_asked_for() {
+    let mut pushed = changing(7, 3_001);
+    pushed["headRefOid"] = json!("h8");
     let polls = [
-        // GitHub counts 3,000 and lists fewer: a later answer may be whole.
-        (
-            at("h7", 3_000),
-            cut_at("h7", 2_999),
-            unknown("GitHub lists 2999 of 3000"),
-        ),
-        (
-            at("h7", 3_000),
-            cut_at("h7", 2_999),
-            unknown("GitHub lists 2999 of 3000"),
-        ),
-        // The call failed, so GitHub has not said yet what it lists.
-        (
-            at("h7", 3_001),
-            Some((502, vec![], "Bad Gateway".into())),
-            unknown("GitHub answered 502: Bad Gateway"),
-        ),
-        (
-            at("h7", 3_001),
-            cut_at("h7", 3_000),
-            unknown("GitHub lists 3000 of 3001"),
-        ),
-        (at("h7", 3_001), None, vec![]),
-        (at("h7", 3_001), None, vec![]),
-        (
-            at("h8", 3_001),
-            cut_at("h8", 3_000),
-            unknown("GitHub lists 3000 of 3001"),
-        ),
-        (at("h8", 3_001), None, vec![]),
+        changing(7, 3_001),
+        changing(7, 3_001),
+        pushed.clone(),
+        pushed,
     ];
-    let mut answers = Vec::new();
-    let mut expected = Vec::new();
-    for (node, page, unlisted) in polls {
-        answers.extend(poll_answers(&[node]));
-        answers.extend(page);
-        expected.push((None, unlisted));
-    }
-    let calls = answers.len();
-    let (base, seen) = serve(answers).await;
-    let gh = client(&base);
 
-    let mut read = Vec::new();
-    for _ in 0..expected.len() {
-        let snapshot = gh.observe(&repo(), "master", &[7]).await.unwrap();
-        read.push((snapshot.prs[0].changed_files.clone(), snapshot.unlisted));
-    }
+    let (read, reasons, asked) = polls_of_pr_7(polls.map(|node| (node, vec![]))).await;
 
-    assert_eq!(read, expected);
-    assert_eq!(seen.lock().unwrap().len(), calls);
+    let too_many = || vec!["GitHub lists 3000 files at most, and the PR changes 3001".to_owned()];
+    assert_eq!(read, [None, None, None, None]);
+    assert_eq!(reasons, [too_many(), vec![], too_many(), vec![]]);
+    assert_eq!(asked, [NOTHING; 4]);
 }
 
 /// The list is one of a head against a base: while neither changes, nor the
@@ -2188,25 +2186,25 @@ async fn the_changed_files_are_read_twice_per_head_base_and_count() {
         node[field] = value;
         node
     };
-    let list = |head: &str, path: &str| Some(page(head, 1, &[path], "MQ"));
+    let list = |head: &str, paths: &[&str]| vec![page(paths), head_of(7, head)];
     let polls = [
-        (changing(7, 1), Some((502, vec![], String::new()))),
-        (changing(7, 1), list("h7", "a")),
-        (changing(7, 1), list("h7", "a")),
-        (changing(7, 1), None),
+        (changing(7, 1), vec![(502, vec![], String::new())]),
+        (changing(7, 1), list("h7", &["a"])),
+        (changing(7, 1), list("h7", &["a"])),
+        (changing(7, 1), vec![]),
         // The head moved, and its list only by the next poll.
-        (with("headRefOid", json!("h8")), list("h8", "a")),
-        (with("headRefOid", json!("h8")), list("h8", "b")),
-        (with("headRefOid", json!("h8")), None),
-        (with("baseRefName", json!("next")), list("h7", "c")),
-        (with("baseRefName", json!("next")), list("h7", "c")),
-        (with("baseRefName", json!("next")), None),
-        (changing(7, 2), Some(page("h7", 2, &["d", "e"], "Mg"))),
-        (changing(7, 2), Some(page("h7", 2, &["d", "e"], "Mg"))),
-        (changing(7, 2), None),
+        (with("headRefOid", json!("h8")), list("h8", &["a"])),
+        (with("headRefOid", json!("h8")), list("h8", &["b"])),
+        (with("headRefOid", json!("h8")), vec![]),
+        (with("baseRefName", json!("next")), list("h7", &["c"])),
+        (with("baseRefName", json!("next")), list("h7", &["c"])),
+        (with("baseRefName", json!("next")), vec![]),
+        (changing(7, 2), list("h7", &["d", "e"])),
+        (changing(7, 2), list("h7", &["d", "e"])),
+        (changing(7, 2), vec![]),
     ];
 
-    let (read, _, _) = polls_of_pr_7(polls.map(|(node, page)| (node, Vec::from_iter(page)))).await;
+    let (read, _, _) = polls_of_pr_7(polls).await;
 
     let expected = [
         None,
@@ -2226,27 +2224,26 @@ async fn the_changed_files_are_read_twice_per_head_base_and_count() {
     assert_eq!(read, expected.map(|paths| paths.map(str::to_owned)));
 }
 
+/// What a poll asks for when it asks for nothing of the changed files.
+const NOTHING: &[&str] = &[];
+
 /// Polls that track PR 7 of one client, each of a GitHub that gives the poll
-/// `node` for the PR and then `pages`. Every answer is asked for. Returns
+/// `node` for the PR and then `answers`. Every answer is asked for. Returns
 /// what each poll reads of the changed files, why it did not read them all,
-/// and the cursors it asked for.
+/// and what it asked for: the number of a page, or the head.
 async fn polls_of_pr_7(
     polls: impl IntoIterator<Item = (serde_json::Value, Vec<Answer>)>,
-) -> (
-    Vec<Option<String>>,
-    Vec<Vec<String>>,
-    Vec<Vec<Option<String>>>,
-) {
+) -> (Vec<Option<String>>, Vec<Vec<String>>, Vec<Vec<String>>) {
     let mut answers = Vec::new();
     let mut calls = Vec::new();
-    for (node, pages) in polls {
+    for (node, of_files) in polls {
         answers.extend(poll_answers(&[node]));
-        answers.extend(pages);
+        answers.extend(of_files);
         calls.push(answers.len());
     }
     let (base, seen) = serve(answers).await;
     let gh = client(&base);
-    let (mut read, mut reasons, mut cursors) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut read, mut reasons, mut asked) = (Vec::new(), Vec::new(), Vec::new());
     for calls in calls {
         let before = seen.lock().unwrap().len();
         let snapshot = gh.observe(&repo(), "master", &[7]).await.unwrap();
@@ -2255,23 +2252,25 @@ async fn polls_of_pr_7(
         reasons.push(snapshot.unlisted.into_iter().map(|(_, why)| why).collect());
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), calls, "the calls up to this poll");
-        cursors.push(
-            seen[before + 2..]
+        asked.push(
+            request_lines(&seen[before + 2..])
                 .iter()
-                .map(|request| {
-                    let after = &body(request)["variables"]["after"];
-                    after.as_str().map(str::to_owned)
+                .map(|line| {
+                    asked_page(line).map_or("head".to_owned(), |(_, page)| page.to_string())
                 })
                 .collect(),
         );
     }
-    (read, reasons, cursors)
+    (read, reasons, asked)
 }
 
-/// The two cursors of a list of 101 to 200 files: its first page, and the
-/// page after `MTAw`.
-fn both_pages() -> Vec<Option<String>> {
-    vec![None, Some("MTAw".into())]
+/// The PR and the page that a request line asks the changed files of.
+fn asked_page(line: &str) -> Option<(u64, u64)> {
+    let (pull, page) = line
+        .strip_prefix("GET /repos/PuddleHQ/factory-core/pulls/")?
+        .strip_suffix(" HTTP/1.1")?
+        .split_once("/files?per_page=100&page=")?;
+    Some((pull.parse().unwrap(), page.parse().unwrap()))
 }
 
 /// A read that a poll did not end goes on at the page it came to, in the
@@ -2280,30 +2279,27 @@ fn both_pages() -> Vec<Option<String>> {
 #[tokio::test]
 async fn a_read_that_did_not_end_goes_on_where_it_stopped() {
     let paths = numbered(101);
-    let first = || page("h7", 101, &paths[..100], "MTAw");
-    let last = || page("h7", 101, &paths[100..], "MTAx");
+    let first = || page(&paths[..100]);
+    let last = || page(&paths[100..]);
+    let head = || head_of(7, "h7");
     let failed = || (502, vec![], "Bad Gateway".to_owned());
-    let refused = || ok(&json!({"data": null, "errors": [{"message": "no"}]}));
     let polls = [
-        vec![first(), refused()],
+        vec![first(), failed()],
         vec![failed()],
-        // GitHub refuses the query that starts at the kept cursor.
-        vec![refused()],
+        vec![last(), failed()],
+        vec![head()],
         vec![first(), failed()],
-        vec![last()],
-        vec![first(), failed()],
-        vec![last()],
+        vec![last(), head()],
         vec![],
     ];
 
-    let (read, reasons, cursors) =
-        polls_of_pr_7(polls.map(|pages| (changing(7, 101), pages))).await;
+    let (read, reasons, asked) =
+        polls_of_pr_7(polls.map(|answers| (changing(7, 101), answers))).await;
 
     let whole = Some(paths.join(" "));
     assert_eq!(
         read,
         [
-            None,
             None,
             None,
             None,
@@ -2314,13 +2310,11 @@ async fn a_read_that_did_not_end_goes_on_where_it_stopped() {
         ]
     );
     let bad_gateway = || vec!["GitHub answered 502: Bad Gateway".to_owned()];
-    let no = || vec![r#"GitHub answered 200: [{"message":"no"}]"#.to_owned()];
     assert_eq!(
         reasons,
         [
-            no(),
             bad_gateway(),
-            no(),
+            bad_gateway(),
             bad_gateway(),
             vec![],
             bad_gateway(),
@@ -2328,20 +2322,16 @@ async fn a_read_that_did_not_end_goes_on_where_it_stopped() {
             vec![]
         ]
     );
-    let second_page = || vec![Some("MTAw".to_owned())];
-    assert_eq!(
-        cursors,
-        [
-            both_pages(),
-            second_page(),
-            second_page(),
-            both_pages(),
-            second_page(),
-            both_pages(),
-            second_page(),
-            vec![]
-        ]
-    );
+    let expected: [&[&str]; 7] = [
+        &["1", "2"],
+        &["2"],
+        &["2", "head"],
+        &["head"],
+        &["1", "2"],
+        &["2", "head"],
+        NOTHING,
+    ];
+    assert_eq!(asked, expected);
 }
 
 /// The pages of one read are of one head, base and number of files.
@@ -2358,63 +2348,93 @@ async fn a_read_starts_again_when_the_head_the_base_or_the_count_changed() {
         (changing(7, 102), "h7", 102),
     ] {
         let paths = numbered(count);
-        let listed = count as u64;
         let polls = [
-            (
-                changing(7, 101),
-                vec![page("h7", 101, &numbered(100), "MTAw"), failed()],
-            ),
+            (changing(7, 101), vec![page(&numbered(100)), failed()]),
             (
                 node.clone(),
-                vec![
-                    page(sha, listed, &paths[..100], "MTAw"),
-                    page(sha, listed, &paths[100..], "MTAx"),
-                ],
+                vec![page(&paths[..100]), page(&paths[100..]), head_of(7, sha)],
             ),
         ];
 
-        let (read, _, cursors) = polls_of_pr_7(polls).await;
+        let (read, _, asked) = polls_of_pr_7(polls).await;
 
         assert_eq!(read, [None, Some(paths.join(" "))], "{node}");
-        assert_eq!(cursors, [both_pages(), both_pages()], "{node}");
+        let expected: [&[&str]; 2] = [&["1", "2"], &["1", "2", "head"]];
+        assert_eq!(asked, expected, "{node}");
     }
 }
 
-/// Pages that do not make one list are dropped. GitHub answers a cursor it
-/// does not know with the first page (seen on 2026-12-23): the number of
-/// paths is then right, and the list is not.
+/// Pages that do not make one list are dropped. When the diff changes
+/// between two pages, a file can come twice in place of another one: the
+/// number of files is then right, and the list is not.
 #[tokio::test]
 async fn pages_that_do_not_fit_together_are_read_again_from_the_first() {
     let paths = numbered(200);
-    let first = || page("h7", 200, &paths[..100], "MTAw");
-    for (second, reason) in [
-        (first(), "GitHub lists 100 of 200"),
+    let first = || page(&paths[..100]);
+    let second = || page(&paths[100..]);
+    let head = |head: &str| head_of(7, head);
+    let whole: &[&str] = &["1", "2", "head"];
+    for (answers, reason, asked_first) in [
         (
-            page("h7", 200, &paths[100..199], "MTk5"),
-            "GitHub lists 199 of 200",
+            vec![first(), first(), head("h7")],
+            "GitHub lists 100 of 200",
+            whole,
         ),
         (
-            page("h7", 199, &paths[100..199], "MTk5"),
+            vec![first(), page(&paths[100..199])],
             "GitHub lists 199 of 200",
+            &["1", "2"],
+        ),
+        (
+            vec![first(), second(), head("h8")],
+            "the head moved while they were read",
+            whole,
         ),
     ] {
-        let polls = [
-            vec![first(), second],
-            vec![first(), page("h7", 200, &paths[100..], "MjAw")],
-        ];
+        let polls = [answers, vec![first(), second(), head("h7")]];
 
-        let (read, reasons, cursors) =
-            polls_of_pr_7(polls.map(|pages| (changing(7, 200), pages))).await;
+        let (read, reasons, asked) =
+            polls_of_pr_7(polls.map(|answers| (changing(7, 200), answers))).await;
 
         assert_eq!(read, [None, Some(paths.join(" "))], "{reason}");
         assert_eq!(reasons, [vec![reason.to_owned()], vec![]]);
-        assert_eq!(cursors, [both_pages(), both_pages()], "{reason}");
+        assert_eq!(asked, [asked_first, whole], "{reason}");
     }
 }
 
+/// The core stops tracking a PR that it saw closed or merged, so the reader
+/// keeps nothing of it. A PR that is open again is read as a new one.
+#[tokio::test]
+async fn the_files_of_a_pr_that_is_not_open_are_not_kept() {
+    let mut merged = changing(7, 1);
+    merged["state"] = json!("MERGED");
+    let list = || vec![page(&["a"]), head_of(7, "h7")];
+    let polls = [
+        (changing(7, 1), list()),
+        (merged, list()),
+        (changing(7, 1), list()),
+        (changing(7, 1), list()),
+        (changing(7, 1), vec![]),
+    ];
+
+    let (read, _, _) = polls_of_pr_7(polls).await;
+
+    assert_eq!(read, [(); 5].map(|()| Some("a".to_owned())));
+}
+
+/// How GitHub answers a call for a page of files.
+#[derive(Clone, Copy)]
+enum Page {
+    /// With the page, after so many milliseconds.
+    After(u64),
+    /// With a failure, after so many milliseconds.
+    FailsAfter(u64),
+    Never,
+}
+
 /// An open PR of [`slow_github`]: its number, how many files it changes, and
-/// how long GitHub takes for a page of them. `None` never answers.
-type SlowPr = (u64, u64, Option<std::time::Duration>);
+/// how GitHub answers for them.
+type SlowPr = (u64, u64, Page);
 
 /// A GitHub that serves `prs` for as long as the test runs. Returns its
 /// address and the number of the PR of each page it was asked for.
@@ -2429,27 +2449,39 @@ async fn slow_github(prs: Vec<SlowPr>) -> (String, Arc<Mutex<Vec<u64>>>) {
             let (prs, log) = (prs.clone(), log.clone());
             tokio::spawn(async move {
                 let request = read_request(&mut socket).await;
-                let (_, _, answer) = if request.starts_with("GET ") {
-                    ok(&json!([]))
-                } else if let Some(number) = body(&request)["variables"]["number"].as_u64() {
+                let line = request.lines().next().unwrap();
+                let (status, _, answer) = if let Some((number, at)) = asked_page(line) {
                     log.lock().unwrap().push(number);
-                    let (_, count, pace) = *prs.iter().find(|pr| pr.0 == number).unwrap();
-                    let Some(pace) = pace else {
+                    let (_, count, answers) = *prs.iter().find(|pr| pr.0 == number).unwrap();
+                    let (Page::After(ms) | Page::FailsAfter(ms)) = answers else {
                         return std::future::pending().await;
                     };
-                    tokio::time::sleep(pace).await;
-                    let from: u64 = body(&request)["variables"]["after"]
-                        .as_str()
-                        .map_or(0, |after| after.parse().unwrap());
-                    let to = count.min(from + 100);
-                    let paths: Vec<_> = (from..to).map(|n| format!("f{n:04}")).collect();
-                    page(&format!("h{number}"), count, &paths, &to.to_string())
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    if matches!(answers, Page::FailsAfter(_)) {
+                        (502, vec![], "Bad Gateway".to_owned())
+                    } else {
+                        let paths: Vec<_> = ((at - 1) * 100..count.min(at * 100))
+                            .map(|n| format!("f{n:04}"))
+                            .collect();
+                        page(&paths)
+                    }
+                } else if line.starts_with("GET ") {
+                    ok(&json!([]))
                 } else {
-                    let nodes: Vec<_> = prs.iter().map(|pr| changing(pr.0, pr.1)).collect();
-                    poll_answers(&nodes).remove(1)
+                    let query = body(&request)["query"].as_str().unwrap().to_owned();
+                    if query.contains("open:") {
+                        let nodes: Vec<_> = prs.iter().map(|pr| changing(pr.0, pr.1)).collect();
+                        poll_answers(&nodes).remove(1)
+                    } else {
+                        let (number, _, _) = *prs
+                            .iter()
+                            .find(|pr| query.contains(&format!("t{}:", pr.0)))
+                            .unwrap();
+                        head_of(number, &format!("h{number}"))
+                    }
                 };
                 let head = format!(
-                    "HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     answer.len()
                 );
                 socket.write_all(head.as_bytes()).await.unwrap();
@@ -2497,14 +2529,15 @@ async fn polls_of_slow_github(prs: &[SlowPr], polls: usize) -> (Vec<Vec<Option<u
     (known, asked)
 }
 
-const AT_ONCE: Option<std::time::Duration> = Some(std::time::Duration::ZERO);
-const SLOW: Option<std::time::Duration> = Some(std::time::Duration::from_millis(1_100));
-
 /// Each poll once started with the list that hangs, and no other list was
 /// ever read.
 #[tokio::test]
 async fn a_list_that_hangs_holds_back_the_lists_behind_it_for_one_poll() {
-    let prs = [(7, 1, None), (9, 1, AT_ONCE), (11, 1, AT_ONCE)];
+    let prs = [
+        (7, 1, Page::Never),
+        (9, 1, Page::After(0)),
+        (11, 1, Page::After(0)),
+    ];
 
     let (known, asked) = polls_of_slow_github(&prs, 4).await;
 
@@ -2517,14 +2550,14 @@ async fn a_list_that_hangs_holds_back_the_lists_behind_it_for_one_poll() {
             [None, Some(1), Some(1)],
         ]
     );
-    assert_eq!(asked, [7, 9, 11, 7, 9, 11, 7, 7]);
+    assert_eq!(asked, [7, 9, 11, 7, 7, 9, 11, 7]);
 }
 
 /// The 30 pages take 33 s, which is more than one poll has. The read once
 /// started again in every poll and never ended.
 #[tokio::test]
 async fn a_list_that_takes_longer_than_a_poll_is_whole_after_the_next() {
-    let prs = [(7, 3_000, SLOW), (9, 1, AT_ONCE)];
+    let prs = [(7, 3_000, Page::After(1_100)), (9, 1, Page::After(0))];
 
     let (known, asked) = polls_of_slow_github(&prs, 2).await;
 
@@ -2537,7 +2570,7 @@ async fn a_list_that_takes_longer_than_a_poll_is_whole_after_the_next() {
 /// Of two lists that did not end, the one that waited longest goes first.
 #[tokio::test]
 async fn a_list_that_hangs_does_not_stop_a_slow_one_from_ending() {
-    let prs = [(7, 1, None), (9, 3_000, SLOW)];
+    let prs = [(7, 1, Page::Never), (9, 3_000, Page::After(1_100))];
 
     let (known, _) = polls_of_slow_github(&prs, 4).await;
 
@@ -2550,6 +2583,19 @@ async fn a_list_that_hangs_does_not_stop_a_slow_one_from_ending() {
             [None, Some(3_000)]
         ]
     );
+}
+
+/// What is left of a poll can be too short for any list. A PR that got only
+/// that once lost its place for it, and the list that fails late went first
+/// in every poll.
+#[tokio::test]
+async fn a_list_that_fails_late_does_not_starve_the_one_behind_it() {
+    let prs = [(7, 1, Page::FailsAfter(29_600)), (9, 1, Page::After(800))];
+
+    let (known, asked) = polls_of_slow_github(&prs, 2).await;
+
+    assert_eq!(known, [[None, None], [None, Some(1)]]);
+    assert_eq!(asked, [7, 9, 9, 7]);
 }
 
 /// The answer to the read before an arm: `node` for PR 7.
