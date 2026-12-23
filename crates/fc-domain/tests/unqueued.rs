@@ -140,12 +140,17 @@ fn not_queued(detail: &str) -> Alert {
 }
 
 const AFTER_ARMS: &str = "1111111111111111111111111111111111111111: GitHub could merge it and did \
-     not queue it after 3 arms. The core arms it again every 30 min. Add it to the merge queue \
-     on GitHub, or get a new head with `core task unstick T-1`";
+     not queue it after 3 arms. The core arms it again each time GitHub could merge it for 30 \
+     min. Add it to the merge queue on GitHub, or get a new head with `core task unstick T-1`";
 
 const HELD: &str = "1111111111111111111111111111111111111111: it is armed, its required checks \
-     pass, and GitHub still says `blocked` after 15 min. Look on GitHub for the rule that holds \
-     it, such as a missing code scanning result, or get a new head with `core task unstick T-1`";
+     pass, and after 15 min GitHub said `blocked`. Look on GitHub for the rule that holds it, \
+     such as a missing code scanning result, or get a new head with `core task unstick T-1`";
+
+const SCANNING: &str = "1111111111111111111111111111111111111111: it is armed, its required \
+     checks pass, and after 15 min GitHub said `unstable`, while these checks still ran: Analyze, \
+     CodeQL. Look on GitHub for the rule that holds it, such as a missing code scanning result, \
+     or get a new head with `core task unstick T-1`";
 
 const NOT_STUCK: &str = "T-1 is Running: unstick needs blocked relaunch-cap, or running with a \
      red, conflicting, queue-failed, refused or unqueued PR";
@@ -155,6 +160,12 @@ fn landing_stop() -> EventBody {
         scope: StopScope::Landing,
         until: T0 + Span::hours(9),
         reason: "release freeze".into(),
+    })
+}
+
+fn landing_stop_ends() -> EventBody {
+    EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
     })
 }
 
@@ -234,20 +245,16 @@ fn a_repo_without_a_merge_queue_keeps_its_arm() {
 }
 
 #[test]
-fn an_entry_a_block_and_a_new_head_start_the_count_and_the_wait_again() {
-    let blocked = waiting(HEAD, MergeState::Blocked);
+fn an_entry_starts_the_count_again_and_a_block_only_the_wait() {
     let mut entered = queued();
     entered.merge_state = MergeState::Unknown;
-    for seen in [entered, blocked] {
-        let (mut sim, _) = given_up_after(1);
-        arm_again(&mut sim);
-        assert_eq!(record(&sim).unqueued_arms, 1);
-        let unqueued_for = poll(&mut sim, clean());
-        poll(&mut sim, seen);
+    let (mut sim, _) = given_up_after(1);
+    arm_again(&mut sim);
+    poll(&mut sim, held());
+    let blocked = record(&sim).unqueued_arms;
+    poll(&mut sim, entered);
 
-        assert_eq!(record(&sim).unqueued_arms, 0);
-        assert_eq!(unqueued_for, []);
-    }
+    assert_eq!((blocked, record(&sim).unqueued_arms), (1, 0));
 
     let mut sim = passed_over();
     sim.wait(Span::secs(110));
@@ -294,9 +301,7 @@ fn a_landing_stop_between_off_and_on_holds_the_arm_until_it_ends() {
 
     let stopped = sim.input(landing_stop());
     let off = sim.input(disarmed(DisarmReason::NotQueued));
-    let released = sim.input(EventBody::StopCleared(StopCleared {
-        scope: StopScope::Landing,
-    }));
+    let released = sim.input(landing_stop_ends());
 
     assert_eq!((stopped, off), (vec![], vec![]));
     assert_eq!(released, [arm_requested(HEAD)]);
@@ -350,6 +355,127 @@ fn three_arms_in_vain_raise_an_alert_and_the_core_goes_on_every_half_hour() {
     sim.assert_replays();
 }
 
+/// GitHub says yes for 130 s and no for 20 s, in turn. That is one alert, and
+/// no arm every few minutes for ever.
+#[test]
+fn a_block_between_the_arms_ends_neither_the_count_nor_the_alert() {
+    let mut sim = armed_pr();
+    let mut decisions = Vec::new();
+    for _ in 0..24 {
+        poll(&mut sim, clean());
+        let after = poll_after(&mut sim, Span::secs(130), clean());
+        if after.contains(&disarm_requested(DisarmReason::NotQueued)) {
+            arm_again(&mut sim);
+        }
+        decisions.extend(after);
+        decisions.extend(poll(&mut sim, held()));
+        sim.wait(Span::secs(20));
+    }
+
+    assert_eq!(
+        decisions,
+        [
+            disarm_requested(DisarmReason::NotQueued),
+            disarm_requested(DisarmReason::NotQueued),
+            disarm_requested(DisarmReason::NotQueued),
+            EventBody::AlertRaised(not_queued(AFTER_ARMS)),
+        ]
+    );
+}
+
+// ---------- the alert after three arms ends when its text is not true ----------
+
+/// `given_up_after(3)`, and the core armed the head once more.
+fn three_arms() -> Sim {
+    let (mut sim, _) = given_up_after(3);
+    arm_again(&mut sim);
+    assert_eq!(sim.state.alerts, [not_queued(AFTER_ARMS)]);
+    sim
+}
+
+/// The core does not arm beside a worker. A person who puts the old head in
+/// the queue then would merge it while the worker makes a new one.
+#[test]
+fn unstick_ends_the_alert_after_three_arms() {
+    let mut sim = three_arms();
+
+    let decisions = sim.input(unstick());
+    let worker = sim.current(1);
+    sim.input(disarmed(DisarmReason::LiveAttempt));
+    sim.start(worker);
+    let mut off = clean();
+    off.auto_merge = false;
+    let meanwhile = poll_after(&mut sim, Span::mins(5), off);
+
+    assert!(decisions.contains(&attempt_created(worker, "h1", AttemptReason::Unstick)));
+    assert!(decisions.contains(&EventBody::AlertCleared(not_queued(AFTER_ARMS))));
+    assert_eq!(meanwhile, []);
+    assert_eq!(sim.state.alerts, []);
+}
+
+/// The pre-check would refuse the head (P2).
+#[test]
+fn another_base_ends_the_alert_after_three_arms() {
+    let mut sim = three_arms();
+    let mut moved = clean();
+    moved.base = "other".into();
+
+    let decisions = poll(&mut sim, moved);
+
+    assert_eq!(decisions, [EventBody::AlertCleared(not_queued(AFTER_ARMS))]);
+}
+
+#[test]
+fn a_newly_required_review_ends_the_alert_after_three_arms() {
+    let mut sim = three_arms();
+
+    let decisions = sim.input(requiring(&["ci", "review"]));
+
+    assert!(decisions.contains(&disarm_requested(DisarmReason::Unreviewed)));
+    assert!(decisions.contains(&EventBody::AlertCleared(not_queued(AFTER_ARMS))));
+    assert_eq!(record(&sim).unqueued_arms, 3);
+}
+
+#[test]
+fn a_conflict_ends_the_alert_after_three_arms() {
+    let mut sim = three_arms();
+    let mut conflicting = waiting(HEAD, MergeState::Unknown);
+    conflicting.mergeable = Mergeable::Conflicting;
+
+    let decisions = poll(&mut sim, conflicting);
+
+    assert!(decisions.contains(&EventBody::AlertCleared(not_queued(AFTER_ARMS))));
+    assert_eq!(record(&sim).state, LandingState::Conflict);
+}
+
+/// The core arms nothing during the STOP, and the STOP says that nothing is to
+/// land. A new head is still the driver's to ask for.
+#[test]
+fn a_landing_stop_ends_the_alert_after_three_arms_until_it_is_over() {
+    let mut sim = three_arms();
+
+    let stopped = sim.input(landing_stop());
+    let can_unstick = sim.state.can_unstick(TaskId(1));
+    let released = sim.input(landing_stop_ends());
+
+    assert_eq!(stopped, [EventBody::AlertCleared(not_queued(AFTER_ARMS))]);
+    assert_eq!(can_unstick, Ok(()));
+    assert_eq!(released, [EventBody::AlertRaised(not_queued(AFTER_ARMS))]);
+}
+
+/// Off without on would leave the head unarmed for the whole STOP.
+#[test]
+fn a_landing_stop_holds_the_disarm_for_another_arm() {
+    let mut sim = passed_over();
+    sim.input(landing_stop());
+
+    let stopped = poll_after(&mut sim, Span::mins(2), clean());
+    let released = sim.input(landing_stop_ends());
+
+    assert_eq!(stopped, []);
+    assert_eq!(released, left_out());
+}
+
 /// The disarm is no failure of the queue and no fault of the task.
 #[test]
 fn the_disarms_leave_no_other_trace() {
@@ -393,21 +519,53 @@ fn an_armed_head_that_github_blocks_for_a_quarter_raises_an_alert_and_keeps_its_
     sim.assert_replays();
 }
 
+/// Before the end of the wait GitHub said no, and after it nothing yet.
+#[test]
+fn a_block_that_github_does_not_repeat_after_the_wait_raises_no_alert() {
+    let unknown = || waiting(HEAD, MergeState::Unknown);
+    let mut sim = armed_pr();
+    poll(&mut sim, held());
+    poll_after(&mut sim, Span::mins(2), held());
+
+    let after = poll_after(&mut sim, Span::mins(14), unknown());
+    let later = poll_after(&mut sim, Span::mins(1), unknown());
+    let blocked = poll_after(&mut sim, Span::mins(1), held());
+
+    assert_eq!((after, later), (vec![], vec![]));
+    assert_eq!(blocked, [EventBody::AlertRaised(not_queued(HELD))]);
+}
+
+/// What GitHub shows of a head whose code scanning still runs.
+fn scanning() -> PrObserved {
+    let running = |name: &str| Check {
+        name: name.into(),
+        required: false,
+        conclusion: None,
+        run_id: None,
+    };
+    let mut seen = waiting(HEAD, MergeState::Unstable);
+    seen.checks.extend([running("CodeQL"), running("Analyze")]);
+    seen
+}
+
+#[test]
+fn the_alert_names_the_checks_that_still_run() {
+    let mut sim = armed_pr();
+    poll(&mut sim, scanning());
+
+    let after = poll_after(&mut sim, Span::mins(15), scanning());
+
+    assert_eq!(after, [EventBody::AlertRaised(not_queued(SCANNING))]);
+}
+
 /// `UNSTABLE` with a scan that still runs is what the live trial showed. The
 /// scan is no reason to arm again, and none for an alert within the wait.
 #[test]
 fn a_slow_check_that_is_not_required_is_waited_for() {
-    let mut scanning = waiting(HEAD, MergeState::Unstable);
-    scanning.checks.push(Check {
-        name: "CodeQL".into(),
-        required: false,
-        conclusion: None,
-        run_id: None,
-    });
     let mut sim = armed_pr();
-    poll(&mut sim, scanning.clone());
+    poll(&mut sim, scanning());
 
-    let running = poll_after(&mut sim, Span::mins(14), scanning);
+    let running = poll_after(&mut sim, Span::mins(14), scanning());
     let ended = poll(&mut sim, clean());
     let after = poll_after(&mut sim, Span::mins(2), clean());
 

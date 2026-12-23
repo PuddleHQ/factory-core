@@ -106,14 +106,21 @@ now?**
   once in the same first three states.
 - `UNSTABLE` with a check that still runs is a no, because the trial of 2026-12-23 showed it on a
   head whose code scanning rule still waited for the scan (§5).
-- An answer that says nothing never makes the PR unreadable, and no rule acts on it.
-- **What it costs.** No request: it is one more field of the poll. The query costs 2 points of the
-  rate limit with it and without it (measured 2026-12-23 on three repositories with 77 to 100 open
-  PRs). It does cost GitHub time. In the list of open PRs it failed each of seven queries of
+- An answer that says nothing never makes the PR unreadable, and no rule acts on it. The poll asks
+  for the field under an alias of its own, because the schema has it as never null: an error on it
+  takes the whole alias, and with it whatever else was asked for there.
+- **What it costs.** As a rule no request: it is one more field of the poll. The query costs 2 points
+  of the rate limit with it and without it (measured 2026-12-23 on three repositories with 77 to 100
+  open PRs). It does cost GitHub time. In the list of open PRs it failed each of seven queries of
   rust-lang/cargo, which has 100 of them, with `RESOURCE_LIMITS_EXCEEDED` or a 502. Two of
   seven failed without it. So the poll asks for it only for the PRs that the core tracks. For three
   tracked PRs of that repository it made no difference: 2 of 15 queries failed with it, and 2 of 15
-  without it. If GitHub fails the field alone, the PR reads with "not said".
+  without it. With 20 tracked PRs on two very large repositories 2 of 4 queries failed with it, each
+  with a 502, and 0 of 4 without it.
+- **It never costs the poll.** If GitHub fails the field alone, the PR reads with "not said". If
+  GitHub fails the whole query, a poll with tracked PRs asks once more without the field, and each
+  PR reads with "not said". Open: on a repository where every query with the field fails, no head is
+  armed again and no alert says so.
 
 `queue_entry.commit_sha` is the head commit that GitHub names for the PR's entry in the
 merge queue (GraphQL `mergeQueueEntry.headCommit`), or null while GitHub names none. The
@@ -1035,7 +1042,8 @@ that has a landing record but no running task.
 - **An arm that GitHub does not act on is made again** (**judgment**, F6-J90 to F6-J92). The core
   armed the head, GitHub could merge it now (§1), and no queue holds it. After 2 min of that the
   core disarms the head for `not-queued`. Once `lander.disarmed` is read back, the head is `green`
-  and the lander arms it like any other, with a new pre-check.
+  and the lander arms it like any other, with a new pre-check. During a landing STOP the arm
+  stays, because the lander would not make the next one.
   - **The clock** starts at the first event after which all of this holds, and it is part of the
     landing record. A queue entry, a disarm, a new head, or an answer that GitHub could not merge
     the head ends it. "Not said" does not: GitHub answers `UNKNOWN` for a moment whenever the base
@@ -1044,8 +1052,11 @@ that has a landing record but no running task.
     is not recorded otherwise, so the poller records the first one that it asked for after the
     wait, once. The new arm comes 2 to 3 min after the core saw that GitHub could merge.
   - **After three arms of one head without an entry** the alert `pr-not-queued` names the PR. The
-    core goes on, with a wait of 30 min. The count starts again at an entry, at a new head, and when
-    GitHub could not merge the head.
+    core goes on, with a wait of 30 min. The count starts again at an entry and at a new head. An
+    answer that GitHub could not merge the head starts only the clock again.
+  - **That alert stands only while the core would arm the head again.** It tells a person to put the
+    head in the queue, so it ends while a live attempt holds the PR, during a landing STOP, and when
+    the pre-check would refuse the head, `review` is missing or the PR has a conflict.
   - **It is no failure of the queue** and counts as none. It touches no job. A review of the head
     is over by then, because only a judged head is armed.
   - **A landing STOP between off and on** holds the arm, not the disarm. When it ends, the head is
@@ -1054,14 +1065,16 @@ that has a landing record but no running task.
   - **A repo without a merge queue** keeps its arm for good. GitHub merges such a head itself, and
     it refuses auto-merge on a head that it could merge now (reported by users, not tested), so off
     and on could leave the head with none.
-  - One round takes about 8 requests: 4 for the disarm and 4 for the arm.
+  - One round takes 7 requests: 4 for the disarm and 3 for the arm.
 - **An armed head that GitHub says it could not merge** (**judgment**, F6-J94). Every required
-  check passes, the verdict too, and GitHub still says `BLOCKED` or another no. After 15 min the
-  same alert, `pr-not-queued`, names the PR and GitHub's word. The arm stays, because another arm
-  frees nothing. A slow check that is not required fits in the 15 min. A required check that does
-  not pass explains the block, so the clock then does not run.
+  check passes, the verdict too, and GitHub says `BLOCKED` or another no. After 15 min the
+  same alert, `pr-not-queued`, names the PR, GitHub's word and each check that still runs. It needs
+  such an answer from after the 15 min: "not said" raises nothing. The arm stays, because another arm
+  frees nothing. A slow check that is not required mostly fits in the 15 min. A required check that
+  does not pass explains the block, so the clock then does not run.
 - **While `pr-not-queued` stands, `core task unstick` takes the row** (**judgment**, F6-J95), and
-  its worker brings a new head. The disarm for `live-attempt` ends the arm first.
+  its worker brings a new head. The disarm for `live-attempt` ends the arm first. A landing STOP
+  ends the alert after three arms and not this way out.
 - **What the live trial showed** (observed 2026-12-23, issue 96;
   [the record](../trial-run-2026-12-23.md)).
   - *PR 1.* The core armed the head at 18:54:14Z, 1 s after its `review` status, the last required
@@ -1160,7 +1173,8 @@ that has a landing record but no running task.
   requests the arm anew. Auto-merge that turns on during the STOP has then no
   request of the core behind it, and is turned off as `not-armed`. So is an arm
   that the effect runner was carrying out when the STOP started: its read-back
-  finds no request (F6-J70). A disarm is never held. **Not built:** the disarm
+  finds no request (F6-J70). No disarm is held but the one for another arm
+  (`not-queued`). **Not built:** the disarm
   of the PRs that are armed or queued when the STOP starts.
 - **Queue depth is no throttle** (verified, flow 1 refusal 5).
 - **[MWE] Queue removal.** A `queue-failed` PR whose head is still green is
@@ -2173,22 +2187,30 @@ Six more of 2026-12-23, for an armed head that GitHub does not queue (§5, issue
   because the task idles.
 - **F6-J92**: three arms in vain raise `pr-not-queued`, 6 to 9 min after GitHub could first merge
   the head. The core goes on every 30 min and does not stop, because a cause such as an outage of
-  GitHub ends by itself, and then no person has to come back. That costs 16 requests an hour. A
-  person can put the PR in the queue on GitHub, or get a new head with `unstick`.
+  GitHub ends by itself, and then no person has to come back. That costs 14 requests an hour. A
+  person can put the PR in the queue on GitHub, or get a new head with `unstick`. The count is per
+  head. Rejected: a new count each time GitHub could not merge the head. An answer that changes every
+  two minutes then gave 24 rounds in an hour and no alert. Rejected: an alert that stands while the
+  core arms nothing, because who follows it queues the old head beside the worker of `unstick`.
 - **F6-J93**: the order of F6-J80 also covers this disarm: an entry that comes in between is taken
   out, and the arm that follows makes a new one. A merge in between is seen by the read-back or by
   the next poll. The head was judged before its arm, so none merges unjudged. Two more things keep
   the head from getting stuck. An arm that was requested is still owed when a poll already shows
   the entry, so that the read-back is recorded and the queue commit gets its `review` (§3.3).
   And an answer that the core asked for before the last disarm does not say that the queue held the
-  head. Open: a landing STOP that starts between off and on, together with an entry that GitHub
-  shows only then. No request stands during a STOP, so that entry is the first way of F6-J81.
+  head. If the next poll shows the same entry, it is recorded for that reason alone, or the core would
+  miss that the queue then fails the head. Open: a landing STOP that starts between off and on,
+  together with an entry that GitHub shows only then. No request stands during a STOP, so that entry
+  is the first way of F6-J81. Open: an answer that the core asked for after the disarm and that is old
+  at GitHub. It can still show the entry that the disarm took out, and that entry counts. The head
+  then reads as `queue-failed`, and a person has to look. Not observed.
 - **F6-J94**: an armed head that GitHub says it could not merge, with every required check green,
   raises the same alert after 15 min. It is one alert, because the question for the person is one:
   why is this head not in the queue? The two texts differ. Rejected: arming it again, which frees
   nothing. Rejected: a disarm, because GitHub queues the head itself when the cause ends. On this
   repository a scan kept a head with green required checks out of the queue for up to 158 s, so
-  15 min is more than five times the longest one.
+  15 min is more than five times the longest one. A check that runs longer is named in the text.
+  Rejected: a longer wait while one runs, because a check that never ends then hides the head.
 - **F6-J95**: `unstick` takes the row while that alert stands, as F6-J71 does for `pr-refused`.
   GitHub refused to run the scan of the trial's head again, and a new head freed the PR. In the
   trial that took a detour: the PR was made a draft, so that the core refused it and `unstick` took

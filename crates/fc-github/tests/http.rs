@@ -1167,7 +1167,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
     });
     let graphql = json!({"data": {"repository": {
         "open": {"nodes": [conflicting, {"number": 9, "headRefName": "task/T-9"}]},
-        "t7": {"mergeStateStatus": "DIRTY"},
+        "m7": {"mergeStateStatus": "DIRTY"},
         "t4": {"number": 4, "headRefName": "task/T-4", "headRefOid": "h4", "baseRefName": "master",
                "state": "CLOSED", "isDraft": false, "autoMergeRequest": null,
                "mergeQueueEntry": null, "changedFiles": 0, "mergeCommit": null, "commits": {"nodes": []}},
@@ -1398,12 +1398,12 @@ async fn the_merge_state_is_read_for_each_tracked_pr_and_not_for_the_list() {
         json!({"ref": null, "open": {"nodes": [closed_pr(20).0, closed_pr(21).0]}});
     let mut expected = vec![closed_pr(20).1, closed_pr(21).1];
     expected[0].merge_state = MergeState::Clean;
-    repository["t20"] = json!({"mergeStateStatus": "CLEAN"});
+    repository["m20"] = json!({"mergeStateStatus": "CLEAN"});
     for (number, (word, state)) in (1..).zip(words) {
-        let (mut node, mut seen) = closed_pr(number);
-        node["mergeStateStatus"] = json!(word);
+        let (node, mut seen) = closed_pr(number);
         seen.merge_state = state;
         repository[format!("t{number}")] = node;
+        repository[format!("m{number}")] = json!({"mergeStateStatus": word});
         expected.push(seen);
     }
     let (base, seen) = serve(vec![
@@ -1421,7 +1421,76 @@ async fn the_merge_state_is_read_for_each_tracked_pr_and_not_for_the_list() {
     assert_eq!((snapshot.prs, snapshot.unreadable), (expected, vec![]));
     let query = seen.lock().unwrap()[1].clone();
     assert_eq!(query.matches("mergeStateStatus").count(), tracked.len());
-    assert!(query.contains("t20: pullRequest(number: 20) { mergeStateStatus number"));
+    assert!(query.contains("m20: pullRequest(number: 20) { mergeStateStatus }"));
+}
+
+/// GitHub's schema has the field as never null, so an error on it takes the
+/// whole alias. The PR has another one, and reads.
+#[tokio::test]
+async fn a_merge_state_that_fails_alone_takes_no_pr_away() {
+    let (seven, observed) = closed_pr(7);
+    let graphql = json!({
+        "data": {"repository": {"open": {"nodes": []}, "t7": seven, "m7": null, "ref": null}},
+        "errors": [{"path": ["repository", "m7", "mergeStateStatus"], "message": "a timeout"}]
+    });
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (snapshot.prs, snapshot.unreadable),
+        (vec![observed], vec![])
+    );
+}
+
+/// GitHub answers a query that takes it too long with a 502, or with an error
+/// that names no field. The poll then reads everything but the merge states.
+#[tokio::test]
+async fn a_poll_that_fails_is_asked_once_more_without_the_merge_states() {
+    let limits = json!({"errors": [{"type": "RESOURCE_LIMITS_EXCEEDED", "message": "exceeded"}]});
+    for failure in [(502, vec![], "Bad Gateway".to_owned()), ok(&limits)] {
+        let (seven, observed) = closed_pr(7);
+        let graphql =
+            json!({"data": {"repository": {"open": {"nodes": []}, "t7": seven, "ref": null}}});
+        let (base, requests) = serve(vec![ok(&json!([])), failure, ok(&graphql)]).await;
+
+        let snapshot = client(&base)
+            .observe(&repo(), "master", &[7])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            (snapshot.prs, snapshot.unreadable),
+            (vec![observed], vec![])
+        );
+        let asks = |request: &String| request.contains("mergeStateStatus");
+        let asked: Vec<bool> = requests.lock().unwrap().iter().map(asks).collect();
+        assert_eq!(asked, [false, true, false]);
+    }
+}
+
+/// Nothing was asked for that could have failed the poll.
+#[tokio::test]
+async fn a_poll_with_no_tracked_pr_that_fails_is_asked_once() {
+    let bad_gateway = (502, vec![], "Bad Gateway".to_owned());
+    let (base, seen) = serve(vec![ok(&json!([])), bad_gateway]).await;
+
+    let error = client(&base)
+        .observe(&repo(), "master", &[])
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::Api {
+            status: 502,
+            message: "Bad Gateway".into()
+        }
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 /// GitHub's answer for a PR it cannot resolve, as read from the real API.
@@ -1585,7 +1654,7 @@ async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
     ] {
         let errors = json!([not_found(9), other]);
         let graphql = json!({"data": {"repository": repository}, "errors": errors});
-        let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+        let (base, _) = serve(vec![ok(&json!([])), ok(&graphql), ok(&graphql)]).await;
 
         let error = client(&base)
             .observe(&repo(), "master", &[7, 9])
@@ -1920,7 +1989,8 @@ async fn a_poll_with_no_repository_or_no_list_of_open_prs_fails() {
             "list of open PRs",
         ),
     ] {
-        let (base, _) = serve(vec![ok(&json!([])), ok(&json!({"data": data}))]).await;
+        let answer = ok(&json!({"data": data}));
+        let (base, _) = serve(vec![ok(&json!([])), answer.clone(), answer]).await;
 
         let error = client(&base)
             .observe(&repo(), "master", &[7])

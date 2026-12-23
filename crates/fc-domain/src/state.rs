@@ -814,8 +814,7 @@ pub struct LandingRecord {
     /// nothing that the core knows of holds it back.
     pub unqueued: Option<Unqueued>,
     /// How many arms of the head the core took back because GitHub could merge
-    /// it and did not queue it. It starts again when GitHub queues the head or
-    /// could not merge it.
+    /// it and did not queue it. It starts again when GitHub queues the head.
     pub unqueued_arms: u32,
     /// The merged head, if the observation that showed the merge found no
     /// passing verdict of the core on it, on a repo that required `review`
@@ -832,6 +831,9 @@ pub struct LandingRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unqueued {
     pub since: Timestamp,
+    /// When the core asked for the last answer that said whether GitHub could
+    /// merge the head.
+    pub said_at: Timestamp,
     /// What GitHub said last while it could not merge the head. `None` while
     /// it could. A change between the two starts the wait again.
     pub held: Option<MergeState>,
@@ -883,29 +885,33 @@ impl LandingRecord {
         Some(unqueued.since + wait)
     }
 
-    /// Whether GitHub answered a question from after the wait. A poll that
-    /// failed, or one without news, leaves an older answer on record.
+    /// Whether GitHub said after the wait what it said before. A poll that
+    /// failed, one without news and `Unknown` leave an older answer.
     fn waited(&self) -> bool {
         self.queue_deadline()
-            .zip(self.observation.as_ref())
-            .is_some_and(|(deadline, last)| last.observed_at >= deadline)
+            .zip(self.unqueued)
+            .is_some_and(|(deadline, unqueued)| unqueued.said_at >= deadline)
     }
 
     /// Whether GitHub says that it could merge the armed head, and left it out
     /// of its queue for the whole wait.
     pub(crate) fn is_passed_over(&self) -> bool {
-        let last = self.observation.as_ref();
-        self.waited() && last.and_then(PrObserved::could_merge) == Some(true)
+        self.waited()
+            && self
+                .unqueued
+                .is_some_and(|unqueued| unqueued.held.is_none())
     }
 
-    /// Why the head does not get into the queue, once that needs a person: the
-    /// alert stands and `unstick` takes the row (F6-J92, F6-J94, F6-J95).
+    /// Why the head does not get into the queue, once that needs a person:
+    /// `unstick` then takes the row (F6-J92, F6-J94, F6-J95). A head that is
+    /// neither armed nor green waits for something else.
     pub(crate) fn stall(&self) -> Option<Stall> {
-        if self.unqueued_arms >= knobs::UNQUEUED_ARMS_ALERT {
-            return Some(Stall::PassedOver);
+        let held = self.unqueued.and_then(|unqueued| unqueued.held);
+        if let Some(says) = held.filter(|_| self.waited()) {
+            return Some(Stall::Held(says));
         }
-        let says = self.unqueued?.held?;
-        self.waited().then_some(Stall::Held(says))
+        let waits = matches!(self.state, LandingState::Green | LandingState::Armed);
+        (waits && self.unqueued_arms >= knobs::UNQUEUED_ARMS_ALERT).then_some(Stall::PassedOver)
     }
 
     /// Whether what GitHub answers to a question of `asked_at` is news even

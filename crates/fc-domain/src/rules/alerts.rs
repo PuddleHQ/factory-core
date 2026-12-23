@@ -10,7 +10,7 @@ use super::{Batch, edges, fill, name};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
-use crate::landing::{owns, requires_review};
+use crate::landing::{may_arm, owns, requires_review};
 use crate::model::{
     Alert, AlertKind, JobState, LandingState, PoolState, RejectReason, Subject, TasklessWork, Tier,
 };
@@ -231,7 +231,8 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
 
 /// An armed head that does not get into the merge queue, though each required
 /// check passes: GitHub leaves it out arm after arm (F6-J92), or says that
-/// something else holds it (F6-J94). The alert ends once GitHub queues it.
+/// something else holds it (F6-J94). The alert ends once GitHub queues it. The
+/// first of the two also ends while the core would not arm the head again.
 fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let owned = |record: &&LandingRecord| {
         let task = state.tasks.get(&record.task_id);
@@ -239,17 +240,22 @@ fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     };
     state.landings.iter().filter(owned).filter_map(|record| {
         let why = match record.stall()? {
-            Stall::PassedOver => format!(
-                "GitHub could merge it and did not queue it after {} arms. The core arms it \
-                 again every {} min. Add it to the merge queue on GitHub",
-                knobs::UNQUEUED_ARMS_ALERT,
-                knobs::QUEUE_WAIT_SLOW.as_secs() / 60
-            ),
+            Stall::PassedOver => {
+                may_arm(state, record)?.ok()?;
+                format!(
+                    "GitHub could merge it and did not queue it after {} arms. The core arms it \
+                     again each time GitHub could merge it for {} min. Add it to the merge queue \
+                     on GitHub",
+                    knobs::UNQUEUED_ARMS_ALERT,
+                    knobs::QUEUE_WAIT_SLOW.as_secs() / 60
+                )
+            }
             Stall::Held(says) => format!(
-                "it is armed, its required checks pass, and GitHub still says `{}` after {} min. \
+                "it is armed, its required checks pass, and after {} min GitHub said `{}`{}. \
                  Look on GitHub for the rule that holds it, such as a missing code scanning result",
+                knobs::BLOCKED_WAIT.as_secs() / 60,
                 name(says),
-                knobs::BLOCKED_WAIT.as_secs() / 60
+                still_running(record)
             ),
         };
         Some(Alert {
@@ -263,6 +269,20 @@ fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             ),
         })
     })
+}
+
+/// Names the checks of the head that have not ended.
+fn still_running(record: &LandingRecord) -> String {
+    let checks = record.observation.iter().flat_map(|seen| &seen.checks);
+    let running: BTreeSet<&str> = checks
+        .filter(|check| check.conclusion.is_none())
+        .map(|check| check.name.as_str())
+        .collect();
+    if running.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = running.into_iter().collect();
+    format!(", while these checks still ran: {}", names.join(", "))
 }
 
 /// A PR where GitHub and the core's own verdict disagree (F6-J32). The core

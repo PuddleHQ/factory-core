@@ -5,8 +5,8 @@ use crate::event::EventBody;
 use crate::ids::{HostId, PrRef};
 use crate::landing::{may_arm, own_verdict, owns};
 use crate::model::{
-    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, TaskState,
-    TransitionCause, UnlinkReason,
+    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, StopScope,
+    TaskState, TransitionCause, UnlinkReason,
 };
 use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
@@ -115,7 +115,8 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// also once the queue holds the head (F6-J70).
 ///
 /// An arm that GitHub does not act on is made again: the lander arms the head
-/// afresh once this disarm is read back (F6-J90).
+/// afresh once this disarm is read back (F6-J90). During a landing STOP it
+/// would not, so the arm stays.
 pub(crate) fn disarm(state: &State) -> Batch {
     for record in state
         .landings
@@ -136,7 +137,9 @@ pub(crate) fn disarm(state: &State) -> Batch {
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
             _ if by_the_core && !owned => DisarmReason::NotArmed,
-            _ if record.is_passed_over() => DisarmReason::NotQueued,
+            _ if record.is_passed_over() && !state.stop_is_on(StopScope::Landing) => {
+                DisarmReason::NotQueued
+            }
             AutoMerge::Off | AutoMerge::Unarmed | AutoMerge::Armed { .. } => continue,
         };
         return vec![EventBody::LanderDisarmRequested(LanderDisarm {

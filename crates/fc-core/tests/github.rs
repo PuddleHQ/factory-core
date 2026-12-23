@@ -3190,6 +3190,38 @@ async fn a_pr_whose_changed_files_stay_unknown_is_armed_and_merges() {
     assert_eq!(gh.fake.world().unwrap().repos[&repo()].merged, [1]);
 }
 
+/// An answer to a question from before a disarm does not say that the queue
+/// holds the head (F6-J93). When the next poll shows the same entry it does,
+/// and without that the core would miss that the queue then fails the head.
+#[tokio::test]
+async fn an_entry_that_only_an_answer_from_before_a_disarm_showed_is_news_once() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+    gh.fake
+        .with_world(|world| {
+            let fake = world.repos.get_mut(&repo()).unwrap();
+            fake.queue = FakeQueue::Holds;
+            fake.prs[0].queued = true;
+        })
+        .unwrap();
+    poll_once(&db, &gh, &writer).await;
+    let disarmed = EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(),
+        head_sha: TASK_HEAD.into(),
+        reason: DisarmReason::NotQueued,
+    });
+    input(&writer, disarmed).await;
+    let before = landing_of(&writer).was_queued;
+
+    let first = poll_once(&db, &gh, &writer).await;
+    let second = poll_once(&db, &gh, &writer).await;
+
+    assert_eq!((first, second), ("gh.pr_observed", "gh.poll"));
+    assert_eq!((before, landing_of(&writer).was_queued), (false, true));
+}
+
 /// The commit of a queue entry changes when GitHub builds the entry anew,
 /// with the PR's head and state as they were.
 #[tokio::test]

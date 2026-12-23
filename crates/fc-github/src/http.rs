@@ -501,7 +501,8 @@ impl HttpGitHub {
     /// One query of a repo's PRs: the answer's `repository`, and the reason for
     /// each PR of `tracked` that GitHub could not resolve. GitHub answers such
     /// a PR with the data of the others and an error for its alias: one such
-    /// PR is not the repo's failure.
+    /// PR is not the repo's failure. A merge state that failed is left out: the
+    /// answer then does not say it.
     async fn query_prs(
         &self,
         query: &str,
@@ -510,7 +511,9 @@ impl HttpGitHub {
     ) -> Result<(Value, BTreeMap<u64, String>)> {
         let (data, errors) = self.graphql_parts(query, variables).await?;
         let mut failed: BTreeMap<u64, String> = BTreeMap::new();
-        for error in &errors {
+        let of_a_merge_state =
+            |error: &&Value| str_at(error, "/path/1").is_some_and(|alias| alias.starts_with('m'));
+        for error in errors.iter().filter(|error| !of_a_merge_state(error)) {
             let Some(number) = alias_of(error, tracked) else {
                 return Err(graphql_failed(&errors));
             };
@@ -524,6 +527,45 @@ impl HttpGitHub {
             .cloned()
             .ok_or_else(|| missing("repository"))?;
         Ok((repository, failed))
+    }
+
+    /// The query of one poll, as `query_prs` returns it.
+    async fn read_repo(
+        &self,
+        repo: &RepoName,
+        integration_branch: &str,
+        tracked: &[u64],
+    ) -> Result<(Value, BTreeMap<u64, String>)> {
+        let (owner, name) = owner_name(repo)?;
+        // Writing to a String cannot fail.
+        let (mut aliases, mut merge_states) = (String::new(), String::new());
+        for n in tracked {
+            write!(aliases, "t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} ").ok();
+            write!(
+                merge_states,
+                "m{n}: pullRequest(number: {n}) {{ mergeStateStatus }} "
+            )
+            .ok();
+        }
+        let query = |merge_states: &str| {
+            format!(
+                "query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,name:$name){{ \
+                   open: pullRequests(states: OPEN, first: 100) {{ nodes {{ {PR_FIELDS} }} }} \
+                   {aliases} {merge_states} \
+                   ref(qualifiedName: $branch) {{ target {{ ... on Commit {{ oid \
+                     checkSuites(first: 50) {{ nodes {{ status conclusion \
+                       workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
+            )
+        };
+        let variables = json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")});
+        let mut answer = self
+            .query_prs(&query(&merge_states), variables.clone(), tracked)
+            .await;
+        // The merge states take GitHub long, and can fail the whole query.
+        if !tracked.is_empty() && matches!(answer, Err(GitHubError::Api { .. })) {
+            answer = self.query_prs(&query(""), variables, tracked).await;
+        }
+        answer
     }
 
     /// Takes what is known of the files that `seen` changes. Another head,
@@ -1054,7 +1096,8 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
             Some("CONFLICTING") => Mergeable::Conflicting,
             _ => Mergeable::Unknown,
         },
-        merge_state: merge_state(node),
+        // `observe` reads it under an alias of its own.
+        merge_state: MergeState::Unknown,
         checks,
         // An enabled request names no head: GitHub keeps it when someone
         // with write access pushes, and merges the head that turns green.
@@ -1130,32 +1173,8 @@ impl GitHub for HttpGitHub {
         integration_branch: &str,
         tracked: &[u64],
     ) -> Result<RepoSnapshot> {
-        let (owner, name) = owner_name(repo)?;
         let required = self.required_checks(repo, integration_branch).await?;
-        let aliases = tracked.iter().fold(String::new(), |mut out, n| {
-            // Writing to a String cannot fail.
-            write!(
-                out,
-                "t{n}: pullRequest(number: {n}) {{ mergeStateStatus {PR_FIELDS} }} "
-            )
-            .ok();
-            out
-        });
-        let query = format!(
-            "query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,name:$name){{ \
-               open: pullRequests(states: OPEN, first: 100) {{ nodes {{ {PR_FIELDS} }} }} \
-               {aliases} \
-               ref(qualifiedName: $branch) {{ target {{ ... on Commit {{ oid \
-                 checkSuites(first: 50) {{ nodes {{ status conclusion \
-                   workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
-        );
-        let (repository, failed) = self
-            .query_prs(
-                &query,
-                json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")}),
-                tracked,
-            )
-            .await?;
+        let (repository, failed) = self.read_repo(repo, integration_branch, tracked).await?;
         let mut read: Vec<(PrObserved, u64)> =
             array_at(&repository, "/open/nodes", "list of open PRs")?
                 .iter()
@@ -1164,9 +1183,7 @@ impl GitHub for HttpGitHub {
                 .collect();
         let mut unreadable = Vec::new();
         for n in tracked {
-            if let Some((seen, _)) = read.iter_mut().find(|(seen, _)| seen.pr == *n) {
-                let alias = repository.get(format!("t{n}"));
-                seen.merge_state = alias.map_or(MergeState::Unknown, merge_state);
+            if read.iter().any(|(seen, _)| seen.pr == *n) {
                 continue;
             }
             match read_alias(&repository, &failed, *n, |node| {
@@ -1179,6 +1196,10 @@ impl GitHub for HttpGitHub {
                     reason,
                 }),
             }
+        }
+        for (seen, _) in &mut read {
+            let node = repository.get(format!("m{}", seen.pr));
+            seen.merge_state = node.map_or(MergeState::Unknown, merge_state);
         }
         let (prs, unlisted) = self.with_changed_files(read).await;
         let head = str_at(&repository, "/ref/target/oid").map(str::to_owned);

@@ -180,7 +180,7 @@ pub(crate) fn watch_queue(state: &State, record: &mut LandingRecord) {
         return;
     };
     let could_merge = seen.could_merge();
-    if could_merge == Some(false) || seen.queue_entry.is_some() || !record.is_open() {
+    if seen.queue_entry.is_some() || !record.is_open() {
         record.unqueued_arms = 0;
     }
     let is_armed = record.state == LandingState::Armed && record.disarm_requested.is_none();
@@ -198,6 +198,7 @@ pub(crate) fn watch_queue(state: &State, record: &mut LandingRecord) {
             let same = last.filter(|last| last.held.is_none() == could_merge);
             waits.then(|| Unqueued {
                 since: same.map_or(state.now, |same| same.since),
+                said_at: seen.observed_at,
                 held: (!could_merge).then_some(seen.merge_state),
             })
         }

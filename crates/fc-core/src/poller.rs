@@ -189,11 +189,14 @@ fn changes(
         // auto-merge on again before the next poll.
         let believed_on = record.auto_merge != AutoMerge::Off;
         // A PR that reads again is recorded even when nothing else changed:
-        // the observation is what ends its `pr-unreadable` alert (F6-J17).
+        // the observation is what ends its `pr-unreadable` alert (F6-J17). So
+        // is an entry that only an answer from before the last disarm showed:
+        // that answer does not count for the queue (F6-J93).
         let news = !same
             || seen.auto_merge != believed_on
             || record.unreadable.is_some()
             || record.awaits_answer(asked_at)
+            || (seen.queue_entry.is_some() && !record.was_queued)
             || state.review_unconfirmed(&record.pr);
         if news {
             out.push(EventBody::GhPrObserved(PrObserved {
