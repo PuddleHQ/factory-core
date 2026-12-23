@@ -441,6 +441,7 @@ that neither table names has not been looked at.
 | another commit in place of the reviewed one | the run gets a commit id, and git checks the id of what it fetches (F5-J39) |
 | an emptied or changed diff through the repo's mirror | nothing of a judged run comes from the mirror (F5-J39), and an empty diff is refused (F5-J40) |
 | a disk that a worker fills while the head is placed | a checkout or a diff that was not written whole is refused ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)) |
+| a history of the head with two merge bases, so that the diff leaves out code that the head reverts | the head is refused until the integration branch is merged into it (F5-J48) |
 | hooks, filters, attributes, instruction files or settings in the head | the daemon's git and the runtime do not read them (F5-J33) |
 | the reviewed text makes the reviewer run something | the run has `Read`, `Glob` and `Grep` only (F5-J33) |
 | a verdict for another PR or head | the subject comes from the job, never from the result |
@@ -491,6 +492,10 @@ against a local bare repository:
    of that placement is left.
 8. The protections of F5-J33 keep their tests, and `url.<x>.insteadOf` in the user's git
    config changes nothing.
+9. A write of git that fails part-way, in the checkout and in the last bytes of the diff:
+   `worktree-failed`, and the directory is gone.
+10. A head with two merge bases: `worktree-failed` with the way out in the text. After a merge
+    of the integration branch into the head it is placed, and the diff shows what it reverts.
 
 **2. Counted rejects** ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes)):
 

@@ -412,23 +412,32 @@ async fn place_judged(
     git_judged(&checkout, &limit, &changed)
         .await
         .context("the checkout does not hold the files of the head")?;
-    let base = git_judged(&checkout, &limit, &["merge-base", JUDGED_BASE, head])
-        .await
-        .with_context(|| {
-            format!(
-                "the head has no base on the integration branch {:?}",
-                wt.base_branch
-            )
-        })?;
+    let main = &wt.base_branch;
+    let bases = git_judged(
+        &checkout,
+        &limit,
+        &["merge-base", "--all", JUDGED_BASE, head],
+    )
+    .await
+    .with_context(|| format!("the head has no base on the integration branch {main:?}"))?;
+    // The diff from one base of several shows only a part of what the merge
+    // of the head changes. The author of the head can choose which part.
+    if bases.contains('\n') {
+        bail!(
+            "the head has {} merge bases with {main}, and a diff from one of them can hide a \
+             change; merge {main} into the head, which makes the base unique",
+            bases.lines().count()
+        );
+    }
     let diff = dir.join(judged::DIFF);
     // Git checks every write to its standard output, up to the last flush, and
     // exits 128 when one fails. With `--output=<file>` it exits 0 all the same.
     let file = std::fs::File::create(&diff)?;
     // `.gitmodules` of the head can say that a submodule's change is ignored.
-    let args = ["diff", "--ignore-submodules=none", &base, head];
+    let args = ["diff", "--ignore-submodules=none", &bases, head];
     git_judged_to(&checkout, &limit, &args, file.into()).await?;
     if std::fs::metadata(&diff)?.len() == 0 {
-        bail!("the head changes nothing against {}", wt.base_branch);
+        bail!("the head changes nothing against {main}");
     }
     if !wt.last_failure.is_empty() {
         std::fs::write(dir.join(judged::LAST_FAILURE), &wt.last_failure)?;

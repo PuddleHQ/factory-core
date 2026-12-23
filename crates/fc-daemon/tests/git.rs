@@ -725,6 +725,85 @@ async fn a_judged_head_with_no_commit_of_the_integration_branch_is_refused() {
     );
 }
 
+/// The integration branch holds a merge of `feature` and of `guard`. The head
+/// is its author's own merge of the same two commits, without the guard. A
+/// diff from `feature`, the base that git names first, does not show that
+/// landing the head removes the guard.
+#[tokio::test]
+async fn a_judged_head_with_two_bases_is_refused_until_the_integration_branch_is_merged_into_it() {
+    let rig = Rig::new();
+    let seed = &rig.seed;
+    let at = |date: &str, args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(seed)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .env("GIT_COMMITTER_DATE", date)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+        git(seed, &["rev-parse", "HEAD"])
+    };
+    let commit = |file: &str, date: &str| {
+        git(seed, &["checkout", "-q", "-B", file, &rig.base_sha]);
+        std::fs::write(seed.join(file), "x\n").unwrap();
+        git(seed, &["add", file]);
+        at(date, &["commit", "-q", "-m", file])
+    };
+    let guard = commit("guard", "2026-02-01T00:00:00Z");
+    let feature = commit("feature", "2026-03-01T00:00:00Z");
+    git(seed, &["checkout", "-q", "-B", "main", &guard]);
+    git(seed, &["merge", "-q", "--no-ff", "-m", "main", &feature]);
+    git(seed, &["push", "-q", "origin", "HEAD:main"]);
+    git(seed, &["checkout", "-q", "-B", "change", &feature]);
+    git(seed, &["merge", "-q", "--no-ff", "--no-commit", &guard]);
+    git(seed, &["rm", "-q", "-f", "guard"]);
+    std::fs::write(seed.join("NEWS"), "news of the change\n").unwrap();
+    git(seed, &["add", "NEWS"]);
+    git(seed, &["commit", "-q", "-m", "change"]);
+    git(seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(seed, &["rev-parse", "HEAD"]);
+    assert_eq!(git(seed, &["merge-base", "main", &head]), feature);
+    assert_eq!(git(seed, &["diff", "--name-only", &feature, &head]), "NEWS");
+
+    let error = refused(&rig, "J-1", &judged(&rig, "J-1", &head)).await;
+    git(seed, &["merge", "-q", "-m", "main into change", "main"]);
+    git(seed, &["rm", "-q", "-f", "--ignore-unmatch", "guard"]);
+    git(
+        seed,
+        &["commit", "-q", "--allow-empty", "-m", "change again"],
+    );
+    git(seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(seed, &["rev-parse", "HEAD"]);
+    let placed = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-2"),
+        &judged(&rig, "J-2", &head),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        error,
+        "the head has 2 merge bases with main, and a diff from one of them can hide a change; \
+         merge main into the head, which makes the base unique"
+    );
+    let diff = std::fs::read_to_string(placed.worktree.join("base.diff")).unwrap();
+    assert_eq!(
+        diff.lines()
+            .filter(|line| line.starts_with("--- ") || line.starts_with("+++ "))
+            .collect::<Vec<_>>(),
+        [
+            "--- /dev/null",
+            "+++ b/NEWS",
+            "--- a/guard",
+            "+++ /dev/null"
+        ]
+    );
+}
+
 /// A worker's placement hangs in its fetch and holds the lock of the mirror.
 /// The placement of a judged head in the same repo ends all the same.
 #[tokio::test]

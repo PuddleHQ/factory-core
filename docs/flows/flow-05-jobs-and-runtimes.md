@@ -832,6 +832,9 @@ learns its path.
 
 - GitHub does not have the commit, or it has no common commit with the integration
   branch.
+- The commit has more than one merge base with the integration branch (**judgment**,
+  F5-J48). The text says what to do: merge the integration branch into the head, which
+  makes the base unique (verified by a test).
 - The diff is empty: "the head changes nothing against <base_branch>"
   (**judgment**, F5-J40). A review of nothing would pass.
 - A file of the commit or the diff was not written whole, for example because the disk
@@ -1801,8 +1804,8 @@ verified or confirmed; one that only follows from a definition is judgment.
 20. **A replay check of a log with a boot of newer rules**: refused (judgment, F5-J38).
 21. **A judged head, its base or its diff taken from the mirror**: no code path (judgment,
     F5-J39).
-22. **A judged head whose diff is empty, or whose placement takes over 5 min**: rejected
-    (judgment, F5-J40, F5-J41).
+22. **A judged head whose diff is empty, that has more than one merge base, or whose placement
+    takes over 5 min**: rejected (judgment, F5-J40, F5-J41, F5-J48).
 23. **A sixth attempt after five counted rejects in a row, for a job without a task**: no code
     path (judgment, F5-J42).
 24. **A `review` result that §5.6 lists**: refused with the text of its row (judgment, F5-J43,
@@ -2075,6 +2078,24 @@ The next eight are of 2026-12-23, for the `review` job.
   verdict `block` when an old finding is open. A review that blocks on something new and
   forgets the old finding would pass that check, and the review after it would never hear of
   the old one.
+
+- **F5-J48** (2026-12-23, after the review of the pull request that built F5-J39): a head with
+  more than one merge base with the integration branch is not reviewed. Two merges of the same
+  two commits give two bases. `git merge-base` then names one of them, and the diff from it
+  can leave out that landing the head reverts code of the integration branch. The author picks
+  the history, so the author picks what is left out. It needs a merge commit with two parents
+  on the integration branch. Rejected: a diff from each base, because the reviewer would have
+  to work out which part of which diff lands. Rejected: a diff against the tip of the
+  integration branch, because it shows as reverted all that landed since the head began.
+  Rejected: the merge that git makes of the two, because it can have conflicts.
+  **What happens to the job:** each refusal is a counted reject with its own `host-rejected`
+  alert. The alert names the job and `worktree-failed`; the daemon's text is in
+  `attempt.rejected`. After the fifth, about 3 h after the first, the job is `failed` and
+  `subject-job-failed` names it (§7.1, F5-J42). No run is started or paid for. While the head
+  stays and still needs a review, a new job follows 6 h later
+  ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7), so the alert comes
+  again about every 9 h. A new head ends that. Until F5-J42 is built nothing counts these
+  rejects, and nothing creates `review` jobs either.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
