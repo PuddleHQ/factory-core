@@ -16,11 +16,12 @@ inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the use
 (§1), the driver's own PRs (§4), the release gate (§3), the review job (§3.1), whose
 verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in the reader
 (§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
-(§9). Of this, the posted status (§3.3) is built, with the commit of the queue entry (§1) that
+(§9). Of this, the review job (§3.1), the core's own verdict as the only one that counts (§3.2,
+P8 in §4) and the posted status (§3.3) are built, with the commit of the queue entry (§1) that
 it needs. `changed_files` (§1) and the client's call for a close (§7) are built too, and no rule
 uses them yet.*
 
-*Extended 2026-12-23, before the `review` job is built, and not reviewed by the user: §3.1 to
+*Extended 2026-12-23, before the `review` job was built, and not reviewed by the user: §3.1 to
 §3.5, the landing state on a repo that requires `review` (§1), the cleanup of a job without a
 task (§8), and four open questions.*
 
@@ -448,7 +449,7 @@ and that includes the fix for a broken core
 
 A worker on the core's machine can do more than forge a status.
 [§3.4](#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe) lists it, and
-[open question 1](#open-questions) asks the user about it.
+the answer to [question 1](#open-questions) allows it for the MWE.
 
 ### 3.3 The posted status [MWE]
 
@@ -562,7 +563,7 @@ effect is, after every due disarm, and can be given up
 ### 3.4 What stops an attack on a review, and what does not [MWE]
 
 "A worker" is an agent with a shell, on the daemon's host, as the daemon's OS user. The two
-tables describe the factory once §3.1 to §3.3 are built. They are the whole claim: an attack
+tables describe the factory with §3.1 to §3.3. They are the whole claim: an attack
 that neither table names has not been looked at.
 
 **What stops it**
@@ -601,8 +602,8 @@ that neither table names has not been looked at.
 
 **In short:** the core does not arm a head without a passing verdict in its log. That does not
 stop a hostile worker on the same machine, which can write that log or go around the core.
-The first five holes are wider than the risk that the user accepted on 2026-12-22
-([open question 1](#open-questions)).
+The first five holes are wider than the risk that the user accepted on 2026-12-22. The user
+allowed them for the MWE on 2026-12-23 ([question 1](#open-questions)).
 
 ### 3.5 Tests that the code must have [MWE]
 
@@ -1921,8 +1922,15 @@ the line of the job says what holds it.
 
 ## Open questions
 
-Four are the user's. The default is what the code does until the user answers. It is not a
-decision.
+Questions 3 and 4 are open. Their default is what the code does until the user answers, and it is
+not a decision. **Questions 1 and 2 were answered on 2026-12-23.** The driver asked for the live run
+in a public scratch repository and named the default of question 1 as still open. The whole
+answer was: "Ok for the trail once things are in place, the things you ask for were explicitly
+allowed for this driver session". It is read as a yes to both, within the limits below. The
+driver told the user so, and named workers in it; the user did not object. The question of that
+morning on workers had named what they can reach ("your GitHub login, the tokens and the
+database"), the limit to the user's own repositories, and a separate account as the first work
+after the MWE.
 
 1. **May the factory run its workers as the same OS user as the daemon and the core?** On one
    machine with one user, a worker can reach everything that the user can reach.
@@ -1948,8 +1956,8 @@ decision.
      `dev` mode ("gh token stand-in, App later", 2026-12-20) and this machine for the database
      ("This machine is good", 2026-12-22). Neither question said what a worker can reach.
 
-   **Default:** yes for the MWE, on the user's own repositories only. A separate OS user for
-   the workers is then the first work after it.
+   **Answer:** yes for the MWE, on the user's own repositories only (confirmed 2026-12-23).
+   A separate OS user for the workers is the first work after it.
 2. **May the factory do one live run with a real review?** It runs a worker on this machine, so it
    needs the answer to question 1, or it runs under the default of question 1. It also needs four
    things from the user:
@@ -1962,7 +1970,10 @@ decision.
      review blocks. No run goes up to a usage limit;
    - the model of question 3.
 
-   **Default:** none. The live run waits, and everything before it does not.
+   **Answer:** yes (confirmed 2026-12-23), once what it needs is on `master`. The driver told
+   the user the plan: a new public repository in the organization of factory-core, three tasks
+   with their reviews, and one forged status. The reviews use the default of question 3. The
+   run up to a usage limit (J90) is not part of it.
 3. **Which model reviews?** The tier `complex` has no model in the local setup. A review of
    every head that passes its other checks costs one run of that model.
    **Default:** `opus`, on the subscription.
