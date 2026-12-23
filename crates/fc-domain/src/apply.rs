@@ -575,7 +575,7 @@ impl State {
                     .map(|settings| settings.required_checks.clone());
                 let pr = e.pr_ref();
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
-                    landing::observe(record, e, required.as_deref());
+                    landing::observe(record, seq, e, required.as_deref());
                 }
             }
             EventBody::GhPrUnreadable(e) => {
@@ -1222,6 +1222,7 @@ impl State {
             pr,
             task_id: e.task_id,
             head_sha,
+            head_seq: None,
             state: LandingState::Open,
             observation: None,
             unreadable: None,

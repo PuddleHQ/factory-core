@@ -623,6 +623,9 @@ pub struct LandingRecord {
     pub pr: PrRef,
     pub task_id: TaskId,
     pub head_sha: String,
+    /// The event that first showed the head, of the observations in a row
+    /// that show it. `None` before the first observation.
+    pub head_seq: Option<u64>,
     pub state: LandingState,
     pub observation: Option<PrObserved>,
     /// Why the last poll could not read the PR, until one reads it again.

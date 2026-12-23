@@ -5,11 +5,19 @@ use crate::model::{Check, Conclusion, LandingState, Mergeable, PrState, Precheck
 use crate::payload::PrObserved;
 use crate::state::{AutoMerge, LandingRecord, Repo, State, Task};
 
-/// Folds one observation into the record.
+/// Folds one observation, the event `seq`, into the record.
 ///
 /// `required` is the repo's required checks as read from its ruleset, or
 /// `None` while the repo settings are not applied yet.
-pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: Option<&[String]>) {
+pub(crate) fn observe(
+    record: &mut LandingRecord,
+    seq: u64,
+    seen: &PrObserved,
+    required: Option<&[String]>,
+) {
+    if seen.head_sha != record.head_sha || record.observation.is_none() {
+        record.head_seq = Some(seq);
+    }
     if seen.head_sha != record.head_sha {
         // A new head is checked and pre-checked afresh (F6-J7). The head the
         // core armed stays on the record: auto-merge may still be on, and

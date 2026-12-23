@@ -575,6 +575,76 @@ fn review() -> Sim {
     sim
 }
 
+/// Reviews that end with their head or their pull request: in the queue,
+/// before the token, in a backoff, by a kill, with a lost host, and by a
+/// reject after the order. The last one is of a head that no poll has shown.
+fn obsolete_reviews() -> Sim {
+    let mut sim = ready_for_reviews();
+    let worker = sim.start_task(1);
+    sim.input(finish_with_branch(worker, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, None)));
+    let review = |sim: &mut Sim, head: &str| {
+        sim.input(review_of(head));
+        at(sim.state.jobs.keys().next_back().unwrap().0, 1)
+    };
+    let show = |sim: &mut Sim, head: &str| sim.input(observed(observation(head, None)));
+    let reject = |at| {
+        EventBody::AttemptRejected(AttemptRejected {
+            host_id: "h1".into(),
+            at,
+            reason: RejectReason::WorktreeFailed,
+            detail: "no".into(),
+        })
+    };
+
+    let no_token = review(&mut sim, HEAD);
+    show(&mut sim, HEAD2);
+
+    let in_backoff = review(&mut sim, HEAD2);
+    sim.input(reject(in_backoff));
+    show(&mut sim, HEAD);
+
+    let killed = review(&mut sim, HEAD);
+    sim.start(killed);
+    show(&mut sim, HEAD2);
+    sim.input(death(killed, Cause::Cancelled));
+
+    let rejected = review(&mut sim, HEAD2);
+    sim.input(minted(rejected));
+    show(&mut sim, HEAD);
+    sim.input(reject(rejected));
+
+    let lost = review(&mut sim, HEAD);
+    sim.start(lost);
+    show(&mut sim, HEAD2);
+    miss_the_lease(&mut sim);
+    up_to(&mut sim, Span::mins(10));
+    sim.input(register("h1", 16, &[]));
+
+    let unseen = review(&mut sim, HEAD);
+    sim.start(unseen);
+    sim.input(observed(observation(HEAD2, Some(Conclusion::Failure))));
+    assert_eq!(sim.state.jobs[&unseen.job_id].state, JobState::Active);
+
+    let end = sim.clock + Span::hours(1);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: end,
+        reason: "maintenance".into(),
+    }));
+    let queued = review(&mut sim, HEAD2);
+    let mut closed = observation(HEAD2, None);
+    closed.state = PrState::Closed;
+    sim.input(observed(closed));
+    sim.input(death(unseen, Cause::Cancelled));
+
+    for at in [no_token, in_backoff, killed, rejected, lost, unseen, queued] {
+        assert_eq!(sim.state.jobs[&at.job_id].state, JobState::Cancelled);
+    }
+    sim
+}
+
 /// Rows that wait for a dep, for a decision, for the end of a STOP and for
 /// room on the host.
 fn holds() -> Sim {
@@ -679,6 +749,7 @@ fn every_run() -> Vec<Sim> {
         usage_limits(),
         rejects(),
         review(),
+        obsolete_reviews(),
         holds(),
         refusals(),
     ]);

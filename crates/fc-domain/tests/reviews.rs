@@ -5,7 +5,9 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
+use fc_domain::state::AttemptState;
 use fc_domain::*;
+use serde_json::{Value, json};
 
 /// The review of a `ready` core: its `job.created` is event 13.
 const J: AttemptRef = AttemptRef {
@@ -15,12 +17,19 @@ const J: AttemptRef = AttemptRef {
 /// What the id of J-13 adds to each wait of the schedule.
 const JITTER: Span = Span::secs(13);
 
+/// A head that is neither `HEAD` nor `HEAD2`.
+const HEAD3: &str = "3333333333333333333333333333333333333333";
+
 /// A review runs in the tier `complex` (F6-J15).
-fn ready() -> Sim {
-    let mut config = config(None);
+fn complex(pool: Option<&str>) -> CoreConfig {
+    let mut config = config(pool);
     let standard = config.tiers.get(&Tier::Standard).cloned();
     config.tiers.extend(standard.map(|t| (Tier::Complex, t)));
-    Sim::ready_with(config)
+    config
+}
+
+fn ready() -> Sim {
+    Sim::ready_with(complex(None))
 }
 
 fn requested(pr: u64, sha: &str) -> EventBody {
@@ -251,4 +260,518 @@ fn the_row_of_a_task_is_placed_again_after_each_reject_whatever_its_reason() {
         );
         sim.wait(Span::secs(15));
     }
+}
+
+// ---------- the cancel (flow 6 §3.5, group 3) ----------
+
+/// Requests a review and returns its job's first attempt.
+fn request(sim: &mut Sim, pr: u64, sha: &str) -> AttemptRef {
+    sim.input(requested(pr, sha));
+    let newest = sim.state.jobs.keys().next_back();
+    at(newest.map_or(0, |job| job.0), 1)
+}
+
+/// The row T-1 waits on its pull request 7, which GitHub shows at `HEAD`.
+fn with_pull_request_on(config: CoreConfig) -> Sim {
+    let mut sim = Sim::ready_with(config);
+    sim.input(sample(10, 10, T0));
+    let worker = sim.start_task(1);
+    sim.input(finish_with_branch(worker, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, None)));
+    sim
+}
+
+fn with_pull_request() -> Sim {
+    with_pull_request_on(complex(None))
+}
+
+/// A review of the head of pull request 7, running.
+fn reviewing() -> (Sim, AttemptRef) {
+    let mut sim = with_pull_request();
+    let review = request(&mut sim, 7, HEAD);
+    sim.start(review);
+    (sim, review)
+}
+
+fn new_head() -> EventBody {
+    observed(observation(HEAD2, None))
+}
+
+fn in_state(state: PrState) -> EventBody {
+    let mut seen = observation(HEAD, None);
+    seen.state = state;
+    observed(seen)
+}
+
+fn kill_order(at: AttemptRef) -> EventBody {
+    EventBody::AttemptKillOrdered(AttemptKillOrdered {
+        at,
+        host_id: "h1".into(),
+        reason: KillReason::Cancelled,
+    })
+}
+
+fn cancelled(at: AttemptRef) -> EventBody {
+    job_finished(at.job_id.0, JobOutcome::Cancelled)
+}
+
+fn job_state(sim: &Sim, at: AttemptRef) -> Option<JobState> {
+    sim.state.jobs.get(&at.job_id).map(|job| job.state)
+}
+
+/// How many times the log has `body`.
+fn times(sim: &Sim, body: &EventBody) -> usize {
+    sim.log.iter().filter(|event| event.body == *body).count()
+}
+
+fn pass() -> Value {
+    json!({
+        "schema": "review/1",
+        "kind": "review",
+        "payload": {"verdict": "pass", "summary": "nothing to change"},
+        "brief_final": brief_final()
+    })
+}
+
+#[test]
+fn a_new_head_cancels_the_running_review_of_the_old_one_with_one_order() {
+    let (mut sim, review) = reviewing();
+
+    let on_new_head = sim.input(new_head());
+    let again = sim.input(observed(observation(HEAD2, Some(Conclusion::Success))));
+    let on_death = sim.input(death(review, Cause::Cancelled));
+
+    assert_eq!(on_new_head, vec![kill_order(review)]);
+    assert!(!again.contains(&kill_order(review)), "{again:?}");
+    assert_eq!(
+        on_death,
+        vec![
+            classified(review, Cause::Cancelled, AttestedBy::Core, false),
+            released(review, ReleaseCause::Dead),
+            cancelled(review),
+            revoke_ordered(review),
+        ]
+    );
+    assert_eq!(job_state(&sim, review), Some(JobState::Cancelled));
+    assert_eq!(sim.state.alerts, vec![]);
+    sim.assert_replays();
+}
+
+#[test]
+fn a_review_that_waits_ends_with_its_pull_request_and_is_never_launched() {
+    for ended in [PrState::Closed, PrState::Merged] {
+        let mut sim = with_pull_request();
+        sim.input(EventBody::StopSet(StopSet {
+            scope: StopScope::Hard,
+            until: T0 + Span::mins(5),
+            reason: "maintenance".into(),
+        }));
+        let review = request(&mut sim, 7, HEAD);
+
+        let decisions = sim.input(in_state(ended));
+        sim.wait(Span::mins(6));
+
+        assert!(decisions.contains(&cancelled(review)), "{decisions:?}");
+        assert_eq!(sim.state.attempt(review), None);
+    }
+}
+
+#[test]
+fn a_cancelled_review_whose_host_is_lost_ends_without_a_second_attempt() {
+    let (mut sim, review) = reviewing();
+    sim.input(new_head());
+
+    sim.advance(Span::secs(30)).tick();
+    let lost = sim.advance(Span::secs(570)).tick();
+    sim.input(register("h1", 16, &[]));
+
+    assert_eq!(
+        lost[1..4],
+        [
+            classified(review, Cause::HostLost, AttestedBy::Core, false),
+            released(review, ReleaseCause::Dead),
+            cancelled(review),
+        ]
+    );
+    assert_eq!(sim.state.attempt(at(review.job_id.0, 2)), None);
+}
+
+#[test]
+fn a_verdict_that_comes_before_the_death_of_a_cancelled_review_is_kept() {
+    let (mut sim, review) = reviewing();
+    sim.input(new_head());
+
+    let on_result = sim.input(result(review, pass(), None));
+    let on_death = sim.input(death(review, Cause::Cancelled));
+
+    let names: Vec<&str> = on_result.iter().map(EventBody::type_name).collect();
+    assert_eq!(
+        names,
+        [
+            "result.applied",
+            "judgment.recorded",
+            "reservation.released",
+            "job.finished",
+            "token.revoke_ordered"
+        ]
+    );
+    assert_eq!(job_state(&sim, review), Some(JobState::Succeeded));
+    assert_eq!(on_death, vec![]);
+}
+
+#[test]
+fn a_review_in_backoff_whose_head_moved_ends_at_once() {
+    let mut after_a_death = reviewing();
+    after_a_death
+        .0
+        .input(death(after_a_death.1, Cause::Network));
+    let mut sim = with_pull_request();
+    let review = request(&mut sim, 7, HEAD);
+    sim.input(rejected(review, RejectReason::WorktreeFailed));
+
+    for (mut sim, review) in [after_a_death, (sim, review)] {
+        assert_eq!(job_state(&sim, review), Some(JobState::Active));
+
+        let decisions = sim.input(new_head());
+
+        assert_eq!(decisions, vec![cancelled(review)]);
+        sim.wait(Span::mins(10));
+        assert_eq!(sim.state.attempt(at(review.job_id.0, 2)), None);
+    }
+}
+
+#[test]
+fn a_restart_of_the_core_between_the_order_and_the_death_owes_the_same_kill() {
+    let (mut sim, review) = reviewing();
+    sim.input(new_head());
+    let owed = Intent::Kill {
+        at: review,
+        host_id: "h1".into(),
+        reason: KillReason::Cancelled,
+    };
+
+    let on_boot = sim.boot(complex(None));
+    let outbox = sim.state.outbox();
+    let on_register = sim.input(register("h1", 16, &[review]));
+
+    assert!(!on_boot.contains(&kill_order(review)), "{on_boot:?}");
+    assert!(outbox.contains(&owed), "{outbox:?}");
+    // The daemon kills what it reports running, and the job ends with it.
+    assert_eq!(
+        on_register[1..4],
+        [
+            classified(review, Cause::CoreRestart, AttestedBy::Core, false),
+            released(review, ReleaseCause::Dead),
+            cancelled(review),
+        ]
+    );
+    assert_eq!(times(&sim, &kill_order(review)), 1);
+    assert_eq!(sim.state.attempt(at(review.job_id.0, 2)), None);
+    sim.assert_replays();
+}
+
+#[test]
+fn every_end_of_a_cancelled_run_ends_the_job_and_raises_nothing() {
+    let causes = [
+        (Cause::Network, Cause::Network),
+        (Cause::InvalidResult, Cause::InvalidResult),
+        (Cause::BudgetExceeded, Cause::BudgetExceeded),
+        // One the core did not order: `unknown`, which counts.
+        (Cause::CoreRestart, Cause::Unknown),
+    ];
+    for (reported, cause) in causes {
+        let (mut sim, first) = reviewing();
+        // Two counted deaths first, so that a third would fail the job.
+        sim.input(death(first, Cause::InvalidResult));
+        let second = at(first.job_id.0, 2);
+        sim.start(second);
+        sim.input(death(second, Cause::InvalidResult));
+        let third = at(first.job_id.0, 3);
+        sim.start(third);
+        assert_eq!(sim.input(new_head()), vec![kill_order(third)]);
+
+        let decisions = sim.input(death(third, reported));
+
+        assert_eq!(
+            decisions,
+            vec![
+                classified(third, cause, AttestedBy::Daemon, cause.counts()),
+                released(third, ReleaseCause::Dead),
+                cancelled(third),
+                revoke_ordered(third),
+            ]
+        );
+        assert_eq!(sim.state.alerts, vec![]);
+    }
+}
+
+#[test]
+fn a_cancelled_review_whose_placement_fails_the_fifth_time_is_cancelled_and_not_failed() {
+    let mut sim = with_pull_request();
+    let review = request(&mut sim, 7, HEAD);
+    let job = review.job_id.0;
+    for attempt in 1..=4 {
+        while sim.state.attempt(at(job, attempt)).is_none() {
+            sim.wait(Span::secs(20));
+        }
+        sim.input(rejected(at(job, attempt), RejectReason::WorktreeFailed));
+    }
+    sim.wait(Span::mins(121));
+    let fifth = at(job, 5);
+    sim.input(minted(fifth));
+    assert_eq!(sim.input(new_head()), vec![kill_order(fifth)]);
+
+    let decisions = sim.input(rejected(fifth, RejectReason::WorktreeFailed));
+
+    assert_eq!(
+        decisions[..3],
+        [
+            released(fifth, ReleaseCause::Rejected),
+            host_rejected(&format!("{fifth}: worktree-failed")),
+            cancelled(fifth),
+        ]
+    );
+    assert_eq!(
+        decisions[3..],
+        [revoke_ordered(fifth)],
+        "no `subject-job-failed`"
+    );
+}
+
+/// Without a token no `Assign` went out. A `Kill` would reach a host that
+/// does not know the attempt, and the `Assign` after it would start the run.
+#[test]
+fn a_review_with_no_token_yet_ends_without_a_kill_and_is_never_assigned() {
+    let mut sim = with_pull_request();
+    let review = request(&mut sim, 7, HEAD);
+
+    let decisions = sim.input(new_head());
+    let owed = sim.state.outbox();
+    let late_token = sim.input(minted(review));
+
+    assert_eq!(
+        decisions,
+        vec![
+            classified(review, Cause::Cancelled, AttestedBy::Core, false),
+            released(review, ReleaseCause::Dead),
+            cancelled(review),
+        ]
+    );
+    let of_the_review =
+        |intent: &Intent| matches!(intent, Intent::Assign { .. } | Intent::Kill { .. });
+    assert!(!owed.iter().any(of_the_review), "{owed:?}");
+    assert_eq!(late_token, vec![revoke_ordered(review)]);
+}
+
+#[test]
+fn an_assigned_review_gets_its_assign_before_its_kill() {
+    let mut sim = with_pull_request();
+    let review = request(&mut sim, 7, HEAD);
+    sim.input(minted(review));
+
+    let decisions = sim.input(new_head());
+
+    assert_eq!(decisions, vec![kill_order(review)]);
+    assert_eq!(sim.attempt_state(review), AttemptState::Assigned);
+    let host_id: HostId = "h1".into();
+    let sent: Vec<Intent> = sim
+        .state
+        .outbox()
+        .into_iter()
+        .filter(|intent| intent.effect().is_none())
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            Intent::Assign {
+                at: review,
+                host_id: host_id.clone(),
+            },
+            Intent::Kill {
+                at: review,
+                host_id,
+                reason: KillReason::Cancelled,
+            },
+        ]
+    );
+}
+
+/// Flow 5 §7.2: the cause of the death waits for the usage feed. Nothing is
+/// left to kill.
+#[test]
+fn a_review_that_is_dead_already_gets_no_order_and_ends_when_its_death_is_classified() {
+    let mut sim = with_pull_request_on(complex(Some(POOL)));
+    let review = request(&mut sim, 7, HEAD);
+    sim.start(review);
+    assert_eq!(sim.input(death(review, Cause::Unknown)), vec![]);
+
+    let on_new_head = sim.input(new_head());
+    sim.advance(Span::secs(10));
+    let on_sample = sim.input(sample(10, 10, sim.clock));
+
+    assert_eq!(on_new_head, vec![]);
+    assert_eq!(
+        on_sample[..3],
+        [
+            classified(review, Cause::Unknown, AttestedBy::FeedCheck, true),
+            released(review, ReleaseCause::Dead),
+            cancelled(review),
+        ]
+    );
+}
+
+#[test]
+fn a_run_that_is_being_killed_for_another_reason_gets_no_second_order() {
+    let (mut sim, review) = reviewing();
+    let hung = sim.wait(Span::mins(20));
+    assert_eq!(
+        hung[0],
+        EventBody::AttemptKillOrdered(AttemptKillOrdered {
+            at: review,
+            host_id: "h1".into(),
+            reason: KillReason::HungIdle,
+        })
+    );
+
+    let on_new_head = sim.input(new_head());
+    let on_death = sim.input(death(review, Cause::Unknown));
+
+    assert_eq!(on_new_head, vec![]);
+    assert_eq!(on_death[2], cancelled(review));
+}
+
+/// The pull request of a `running` row that a worker takes up again.
+#[test]
+fn a_review_ends_with_the_row_and_with_a_merge_that_leaves_the_row_running() {
+    let decided = worker_payload(&json!({
+        "outcome": "finish-needs-decision",
+        "needs_decision": "D-1"
+    }));
+    let by_the_merge = |_: AttemptRef| in_state(PrState::Merged);
+    let by_the_row = |worker: AttemptRef| result(worker, decided.clone(), None);
+    let ends: [&dyn Fn(AttemptRef) -> EventBody; 2] = [&by_the_merge, &by_the_row];
+    for end in ends {
+        let (mut sim, review) = reviewing();
+        sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+        sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+            task_id: TaskId(1),
+            reason: "red PR".into(),
+        }));
+        let worker = sim.current(1);
+        sim.start(worker);
+        assert_eq!(times(&sim, &kill_order(review)), 0);
+
+        let decisions = sim.input(end(worker));
+
+        assert!(decisions.contains(&kill_order(review)), "{decisions:?}");
+    }
+}
+
+#[test]
+fn a_head_that_was_on_record_before_the_review_does_not_cancel_it() {
+    let mut sim = with_pull_request();
+    // The worker pushed `HEAD2`, and no poll has shown it yet.
+    let review = request(&mut sim, 7, HEAD2);
+    sim.start(review);
+
+    let same_head = sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    let its_own = sim.input(new_head());
+    let next = sim.input(observed(observation(HEAD, None)));
+
+    for decisions in [&same_head, &its_own] {
+        assert!(!decisions.contains(&kill_order(review)), "{decisions:?}");
+    }
+    assert!(next.contains(&kill_order(review)), "{next:?}");
+}
+
+#[test]
+fn a_head_that_comes_back_does_not_take_the_order_back_and_gets_a_new_review() {
+    let (mut sim, review) = reviewing();
+    sim.input(new_head());
+
+    let back = sim.input(observed(observation(HEAD, None)));
+    let lost = {
+        sim.advance(Span::secs(30)).tick();
+        sim.advance(Span::secs(570)).tick()
+    };
+    sim.input(register("h1", 16, &[]));
+    let second = request(&mut sim, 7, HEAD);
+    sim.start(second);
+    let same_head = sim.input(observed(observation(HEAD, Some(Conclusion::Success))));
+
+    assert_eq!(back, vec![]);
+    assert!(lost.contains(&cancelled(review)), "{lost:?}");
+    assert!(!same_head.contains(&kill_order(second)), "{same_head:?}");
+    assert_eq!(job_state(&sim, second), Some(JobState::Active));
+}
+
+#[test]
+fn of_two_reviews_of_one_pull_request_only_that_of_the_old_head_is_cancelled() {
+    let (mut sim, old) = reviewing();
+    let new = request(&mut sim, 7, HEAD2);
+    sim.start(new);
+
+    let decisions = sim.input(new_head());
+    let both_old = sim.input(observed(observation(HEAD3, None)));
+
+    assert_eq!(decisions, vec![kill_order(old)]);
+    assert_eq!(both_old, vec![kill_order(new)]);
+}
+
+#[test]
+fn a_review_of_a_pull_request_that_the_core_does_not_track_runs_on() {
+    let mut sim = with_pull_request();
+    let of_another = request(&mut sim, 8, HEAD);
+    sim.start(of_another);
+    let mut elsewhere = observation(HEAD2, None);
+    elsewhere.pr = 8;
+
+    let decisions = [
+        sim.input(observed(elsewhere)),
+        sim.input(new_head()),
+        sim.input(in_state(PrState::Closed)),
+    ]
+    .concat();
+
+    assert!(
+        !decisions.contains(&kill_order(of_another)),
+        "{decisions:?}"
+    );
+    assert_eq!(job_state(&sim, of_another), Some(JobState::Active));
+}
+
+/// The link names the head that the worker pushed. Only GitHub's own word
+/// shows that a review from before it is of another head.
+#[test]
+fn a_review_from_before_the_link_is_judged_by_the_first_observation() {
+    for (reviewed, is_cancelled) in [(HEAD, false), (HEAD2, true)] {
+        let mut sim = Sim::ready_with(complex(None));
+        let worker = sim.start_task(1);
+        let review = request(&mut sim, 7, reviewed);
+        sim.start(review);
+        sim.input(finish_with_branch(worker, HEAD));
+
+        let on_link = sim.input(pr_opened(7, HEAD));
+        let on_poll = sim.input(observed(observation(HEAD, None)));
+
+        assert!(!on_link.contains(&kill_order(review)), "{on_link:?}");
+        assert_eq!(on_poll.contains(&kill_order(review)), is_cancelled);
+    }
+}
+
+/// Only a review ends with an order that something else overtook. The job of
+/// a row would leave the row `running` with no job.
+#[test]
+fn the_row_of_a_task_whose_killed_run_dies_of_another_cause_is_relaunched() {
+    let mut sim = ready();
+    let worker = sim.start_task(1);
+    sim.input(kill_order(worker));
+
+    let decisions = sim.input(death(worker, Cause::Network));
+
+    let ended = |body: &EventBody| matches!(body, EventBody::JobFinished(_));
+    assert!(!decisions.iter().any(ended), "{decisions:?}");
+    assert_eq!(job_state(&sim, worker), Some(JobState::Active));
+    assert_ne!(sim.task_state(1), TaskState::Running);
 }

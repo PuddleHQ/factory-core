@@ -2,7 +2,7 @@
 //! deaths, hung runs, limits and tokens (flow 5 §5, §7, §3.9).
 
 use super::dispatch::token_scope;
-use super::{Batch, at, death, name, release, subject_job_failed};
+use super::{Batch, at, death, finished, name, release, reviews, subject_job_failed};
 use crate::event::EventBody;
 use crate::ids::{TaskId, Timestamp};
 use crate::knobs;
@@ -128,7 +128,9 @@ pub(crate) fn rejects(state: &State) -> Batch {
             };
             let released = release(job, attempt, ReleaseCause::Rejected)?;
             let mut out = vec![released, host_rejected(job, attempt, reason)];
-            if wait.rejects >= knobs::REJECTS_MAX {
+            if reviews::is_cancelled(state, job) {
+                out.push(finished(job, JobOutcome::Cancelled));
+            } else if wait.rejects >= knobs::REJECTS_MAX {
                 let why = format!(
                     "{} rejects in a row that count, the last {}",
                     wait.rejects,

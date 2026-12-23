@@ -20,6 +20,7 @@ pub(crate) mod effects;
 pub(crate) mod fill;
 pub(crate) mod hosts;
 pub(crate) mod landing;
+pub(crate) mod reviews;
 
 pub(crate) type Batch = Vec<EventBody>;
 
@@ -66,6 +67,7 @@ pub(crate) const RULES: &[Rule] = &[
     landing::lander,
     landing::done,
     landing::cleanup,
+    reviews::cancel,
     attempts::token_revokes,
     dispatch::requests,
     dispatch::unstick,
@@ -182,7 +184,7 @@ fn death(
         })
     };
     let released = release(job, attempt, ReleaseCause::Dead);
-    if cause == Cause::Cancelled {
+    if cause == Cause::Cancelled || reviews::is_cancelled(state, job) {
         let mut out = vec![classified(None)];
         out.extend(released);
         out.push(finished(job, JobOutcome::Cancelled));

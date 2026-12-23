@@ -16,11 +16,12 @@ mod common;
 
 use common::*;
 use fc_domain::model::{
-    Applied, JobState, ReviewSubject, ReviewVerdict, TaskState, Taskless, TasklessWork,
+    Applied, JobOutcome, JobState, KillReason, ReviewSubject, ReviewVerdict, StopScope, TaskState,
+    Taskless, TasklessWork,
 };
-use fc_domain::payload::{JobRequested, Judged};
+use fc_domain::payload::{AttemptStarted, JobRequested, Judged, StopSet};
 use fc_domain::result::Finding;
-use fc_domain::{Actor, EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
+use fc_domain::{Actor, EventBody, JobId, JudgmentId, RepoName, Size, Span, TaskId};
 use fc_store::{NewEvent, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -325,6 +326,66 @@ disk_gb_total = 1000
             .unwrap();
     }
 
+    /// Adds the one task. Its run makes `commit` and pushes it, takes the
+    /// `steps`, and ends with a `finish` that names the pushed head. Returns
+    /// that head.
+    async fn work_and_push(&self, commit: &Value, steps: &[Value]) -> String {
+        // The runtime pushes, then blocks reading its result from a FIFO; the
+        // test writes the result once it sees the pushed head, which the
+        // runtime cannot know in advance.
+        let fifo = self.work.path().join("result.fifo");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut script = vec![
+            json!({"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}}),
+            json!({"commit_push": commit}),
+        ];
+        script.extend_from_slice(steps);
+        script.push(json!({"replay": fifo.display().to_string()}));
+        std::fs::write(
+            self.work.path().join("script.json"),
+            json!({"steps": script}).to_string(),
+        )
+        .unwrap();
+        let watcher = {
+            let remote = self.remote.clone();
+            tokio::task::spawn_blocking(move || {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let head = Command::new("git")
+                        .arg("-C")
+                        .arg(&remote)
+                        .args(["rev-parse", "--verify", "-q", "refs/heads/task/T-1"])
+                        .output()
+                        .unwrap();
+                    if head.status.success() {
+                        let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+                        std::fs::write(&fifo, format!("{}\n", result_line(&head))).unwrap();
+                        return head;
+                    }
+                    assert!(Instant::now() < deadline, "the runtime never pushed");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })
+        };
+        self.add_task("add a health endpoint", "src/**", "script.json")
+            .await;
+        watcher.await.unwrap()
+    }
+
+    /// Waits until the log has an event that `wanted` accepts.
+    async fn until_event(&self, what: &str, wanted: impl Fn(&EventBody) -> bool) {
+        self.until(what, Duration::from_secs(60), async |rig| {
+            rig.h.events().await.iter().any(|e| wanted(&e.body))
+        })
+        .await;
+    }
+
     /// Waits for the cleanup, stops both processes, and checks that the
     /// task is done with one PR, merged once, its worktree removed and the
     /// log replayable. Returns the PR's head.
@@ -359,51 +420,14 @@ disk_gb_total = 1000
 async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
     let mut rig = Rig::start("", "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n").await;
 
-    // The runtime pushes, then blocks reading its result from a FIFO; the
-    // test writes the result once it sees the pushed head, which the runtime
-    // cannot know in advance.
-    let fifo = rig.work.path().join("result.fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let script = json!({"steps": [
-        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}},
-        {"commit_push": {"file": "health.txt", "content": "ok\n", "message": "add a health endpoint"}},
-        {"mcp_call": {"tool": "brief_update", "log": rig.work.path().join("mcp.log"),
-            "arguments": {"ops": [{"op": "replace", "field": "target_dirs", "value": ["src/health"]}]}}},
-        {"sleep_ms": 600},
-        {"replay": fifo.display().to_string()}
-    ]});
-    std::fs::write(rig.work.path().join("script.json"), script.to_string()).unwrap();
-    let watcher = {
-        let remote = rig.remote.clone();
-        tokio::task::spawn_blocking(move || {
-            let deadline = Instant::now() + Duration::from_secs(60);
-            loop {
-                let head = Command::new("git")
-                    .arg("-C")
-                    .arg(&remote)
-                    .args(["rev-parse", "--verify", "-q", "refs/heads/task/T-1"])
-                    .output()
-                    .unwrap();
-                if head.status.success() {
-                    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-                    std::fs::write(&fifo, format!("{}\n", result_line(&head))).unwrap();
-                    return head;
-                }
-                assert!(Instant::now() < deadline, "the runtime never pushed");
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        })
-    };
-
-    rig.add_task("add a health endpoint", "src/**", "script.json")
+    let brief_update = json!({"mcp_call": {"tool": "brief_update", "log": rig.work.path().join("mcp.log"),
+        "arguments": {"ops": [{"op": "replace", "field": "target_dirs", "value": ["src/health"]}]}}});
+    let pushed = rig
+        .work_and_push(
+            &json!({"file": "health.txt", "content": "ok\n", "message": "add a health endpoint"}),
+            &[brief_update, json!({"sleep_ms": 600})],
+        )
         .await;
-    let pushed = watcher.await.unwrap();
     let landed = rig.landed(Duration::from_secs(60)).await;
     assert_eq!(landed, pushed, "the PR is the pushed head");
 
@@ -473,31 +497,36 @@ fn push_script(rig: &Rig, script: &Value) -> String {
     git(&seed, &["rev-parse", "HEAD"])
 }
 
-/// Records the request for a review of `head` in the store of a stopped core.
-async fn request_review(rig: &Rig, head: &str) -> Store {
-    let request = EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: head.to_owned(),
-                },
-            },
-            priority: None,
-        },
-    });
+/// Records `input` in the store of a stopped core.
+async fn record(rig: &Rig, input: EventBody) -> Store {
     let mut store = rig.h.db.store().await;
     let mut state = store.load_state().await.unwrap();
     store
         .submit(
             &mut state,
             fc_core::writer::now(),
-            NewEvent::new(Actor::Driver, request),
+            NewEvent::new(Actor::Driver, input),
         )
         .await
         .unwrap();
     store
+}
+
+/// Records the request for a review of `head` in the store of a stopped core.
+async fn request_review(rig: &Rig, pr: u64, head: &str) -> Store {
+    let request = EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr,
+                    head_sha: head.to_owned(),
+                },
+            },
+            priority: None,
+        },
+    });
+    record(rig, request).await
 }
 
 /// A run that gives one note on the head it reviews.
@@ -580,7 +609,7 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
     let head = push_script(&rig, &review_script());
 
     rig.h.stop().await;
-    let mut store = request_review(&rig, &head).await;
+    let mut store = request_review(&rig, 7, &head).await;
     rig.h.start(kill_at).await;
     if let Some(point) = kill_at {
         rig.take_over_after(point).await;
@@ -661,4 +690,106 @@ async fn a_core_killed_before_the_result_of_a_review_commits_records_one_verdict
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_killed_before_the_ack_of_a_reviews_result_records_one_verdict() {
     a_review_ends_with_one_verdict(Some("result-before-ack")).await;
+}
+
+/// A review runs without an end, and a push moves the head of its pull
+/// request. With `kill_at`, the core dies there and another takes over.
+async fn a_review_of_an_old_head_is_cancelled(kill_at: Option<&str>) {
+    let mut rig = Rig::start(
+        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
+        "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
+    )
+    .await;
+    // Or the pull request lands before its head moves.
+    rig.h.stop().await;
+    let hold = EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: fc_core::writer::now() + Span::hours(1),
+        reason: "the test moves the head".into(),
+    });
+    record(&rig, hold).await;
+    rig.h.start(None).await;
+    let hang = json!({"steps": [
+        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
+        {"hang": true}
+    ]});
+    let commit = json!({"file": "fake-script.json", "content": hang.to_string(), "message": "a change to review"});
+    let head = rig.work_and_push(&commit, &[]).await;
+    rig.until_event(
+        "the observation of the PR",
+        |body| matches!(body, EventBody::GhPrObserved(seen) if seen.head_sha == head),
+    )
+    .await;
+
+    rig.h.stop().await;
+    let mut store = request_review(&rig, 1, &head).await;
+    rig.h.start(kill_at).await;
+    let is_review = |started: &AttemptStarted| started.branch.is_empty();
+    rig.until_event(
+        "the start of the review",
+        |body| matches!(body, EventBody::AttemptStarted(started) if is_review(started)),
+    )
+    .await;
+    let seed = rig.work.path().join("seed");
+    git(&seed, &["fetch", "-q", "origin", "task/T-1"]);
+    git(&seed, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
+    git(
+        &seed,
+        &["commit", "-q", "--allow-empty", "-m", "a new head"],
+    );
+    git(&seed, &["push", "-q", "origin", "HEAD:refs/heads/task/T-1"]);
+    if let Some(point) = kill_at {
+        rig.take_over_after(point).await;
+    }
+    rig.until_event(
+        "the end of the review",
+        |body| matches!(body, EventBody::JobFinished(e) if e.outcome == JobOutcome::Cancelled),
+    )
+    .await;
+
+    let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
+    let pids: Vec<i32> = bodies
+        .iter()
+        .filter_map(|body| {
+            if let EventBody::AttemptStarted(started) = body {
+                is_review(started).then_some(started.pid)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(pids.len(), 1, "one run of the review: {pids:?}");
+    let process = PathBuf::from(format!("/proc/{}", pids[0]));
+    rig.until(
+        "the end of the process",
+        Duration::from_secs(40),
+        async |_| !process.exists(),
+    )
+    .await;
+    rig.daemon.kill().await.unwrap();
+    rig.h.stop().await;
+    let orders: Vec<KillReason> = bodies
+        .iter()
+        .filter_map(|body| {
+            if let EventBody::AttemptKillOrdered(order) = body {
+                Some(order.reason)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(orders, [KillReason::Cancelled]);
+    let state = store.rebuild().await.unwrap();
+    assert_eq!(state.judgments.len(), 0);
+    fc_testkit::assert_replays(&mut store).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_ends_the_process_of_the_review_of_the_old_head() {
+    a_review_of_an_old_head_is_cancelled(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_killed_before_it_sends_the_kill_of_a_review_still_ends_it() {
+    a_review_of_an_old_head_is_cancelled(Some("kill-before-send")).await;
 }
