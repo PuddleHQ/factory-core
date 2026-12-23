@@ -204,12 +204,18 @@ fn fake_claude(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
     fake
 }
 
-/// The `UsageProbe` reports up to `n` of them, as (state, detail).
+/// The next `n` messages of the probe as (state, detail). All of them are
+/// reports: a sample among them fails the test, and does not keep it waiting.
 async fn reports(link: &mut Link, n: usize) -> Vec<(State, String)> {
     let mut got = Vec::new();
     while got.len() < n {
-        let m = link.until(|b| matches!(b, Body::UsageProbe(_))).await;
-        if let Some(Body::UsageProbe(p)) = m.last().and_then(|m| m.body.clone()) {
+        let m = link.until(|b| probe_msg(b).is_some()).await;
+        let body = m.last().and_then(|m| m.body.clone());
+        assert!(
+            matches!(body, Some(Body::UsageProbe(_))),
+            "a report was due after {got:?}, and this came: {body:?}"
+        );
+        if let Some(Body::UsageProbe(p)) = body {
             assert_eq!(p.pool, "subscription:t");
             got.push((p.state(), p.detail));
         }
