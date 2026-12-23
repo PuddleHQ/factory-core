@@ -109,7 +109,8 @@ pub struct RepoSnapshot {
     /// The tracked PRs GitHub could not read while it read the rest (F6-J17).
     pub unreadable: Vec<PrUnreadable>,
     /// The PRs of `prs` whose changed files this poll asked for in vain, and
-    /// why (F6-J22). For the core's log only: no fact is missing but the list.
+    /// why (F6-J22). For the core's log only: no fact is missing but the
+    /// list, and an earlier list of the same head still stands.
     pub unlisted: Vec<(u64, String)>,
     pub branch_runs: Vec<BranchRunObserved>,
     pub rate_remaining: u32,

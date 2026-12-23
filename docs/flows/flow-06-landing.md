@@ -78,8 +78,8 @@ A new commit is news, also when nothing else about the PR changed.
 `changed_files` is the complete list of the paths in the PR's diff, sorted, or **unknown**
 (null) (**judgment**, F6-J22):
 
-- The list is complete when the reader read every page and the number of paths equals the
-  changed-file count that GitHub gives for the PR.
+- The list is complete when the reader read every page and the number of different paths equals
+  the changed-file count that GitHub gives for the PR.
 - It is unknown for any other reason: a page failed, the numbers differ, the head moved between
   two pages, the poll had no more time, or GitHub lists fewer files than the PR changes. An
   event stored as v1 or v2 did not record the files, so it reads as unknown too.
@@ -90,7 +90,8 @@ A new commit is news, also when nothing else about the PR changed.
   [flow 4 §4](flow-04-scheduling.md#4-the-gates) is to read it so (F4-J13, F4-J28).
 - The next poll asks for an unknown list again, except where that cannot help. GitHub lists at
   most 3,000 files of a PR, so for a PR that changes more the reader asks once per head.
-- A list that becomes known is news and is recorded. A list that is unknown again is not.
+- A list that becomes known is news and is recorded. A list that stays unknown is not news. A
+  known list that turns unknown is recorded.
 
 The limit is in GitHub's documentation of the REST list
 ([List pull requests files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files):
@@ -464,14 +465,29 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     record keeps the state of its last observation.
 - **The changed files are read apart** (**judgment**, F6-J23). The poll's query asks only
   for the number of changed files. The list has calls of its own, one per 100 files.
-  - A call that fails leaves only the list of its own PR unknown. In the poll's query, an
+  - A call that fails leaves only the list of its own PR incomplete. In the poll's query, an
     error below the list of open PRs would fail the whole poll. So would a list that takes
     GitHub longer than the [10 s it gives a request](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#timeouts).
-  - The reader keeps the complete list per PR, in memory. It reads the list again when the head,
-    the base branch or the number of files changed, and after a restart of the core.
+    The exception is a rate-limit answer: it holds back every call of the core until the backoff
+    ends, a disarm too. That is right, because the limit is on the token and not on the list. A
+    disarm that is sent at that time would get the same answer.
+  - The reader keeps the list per PR, in memory. It starts from the first page again when the
+    head, the base branch or the number of files changed, and after a restart of the core.
+  - The first complete list at a head is used at once, and the next poll reads it once more. The
+    second list replaces the first one and stays. The reason is a guess about GitHub: it could
+    move the head of a PR before the PR's list of files. If the old and the new head change
+    equally many files, the old list then looks complete. Nobody saw this happen. While the
+    second read fails, the first list stands.
   - All lists of one poll together take 30 s at most, because the poll's other facts wait for
     them, and one of those can be a push that needs a disarm. A list that did not fit is
-    unknown, and the next poll reads it.
+    unknown. The reader keeps the pages it has, and the next poll goes on from there.
+  - The PR that waited longest for its list goes first. So a list that did not end goes after the
+    others in the next poll, and a list that never comes does not stop the others. It still makes
+    each poll 30 s longer.
+  - Pages that do not make one list are dropped, and the next poll starts from the first page.
+    GitHub does not refuse a cursor it does not know: it answers with the first page (verified,
+    2026-12-23). The paths then repeat, which is why the reader counts different paths. If GitHub
+    does refuse the query at a kept cursor, the reader starts from the first page too.
   - The read before an arm or a disarm (§2 step 5) does not ask for the files, because no
     rule of an arm reads them. So an arm and a disarm do not wait for a list.
   - The cost (measured 2026-12-23, `rateLimit { cost }`, public repos with 5 and with 20
@@ -751,8 +767,9 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 - **F6-J22** (2026-12-22, revised 2026-12-23): `changed_files` is complete, with as many paths as
   GitHub's changed-file count, or unknown. Unknown never makes the PR unreadable. A rule reads
   unknown as "the PR may change any file of its repo".
-- **F6-J23** (2026-12-23): the changed files are read by calls of their own, once per head, base
-  branch and number of files, and the read before an arm or a disarm does not ask for them.
+- **F6-J23** (2026-12-23): the changed files are read by calls of their own, until two polls had
+  the whole list of a head, base branch and number of files. The second read rests on a guess
+  about GitHub. A read that a poll did not end goes on in the next one. The read before an arm or a disarm does not ask for them.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

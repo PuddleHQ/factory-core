@@ -52,33 +52,39 @@ async fn serve_raw(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) 
     tokio::spawn(async move {
         for response in responses {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 8192];
-            loop {
-                let n = socket.read(&mut buf).await.unwrap();
-                request.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&request).to_string();
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let length = text
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length: ")
-                                .map(str::to_owned)
-                        })
-                        .and_then(|l| l.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    if request.len() >= end + 4 + length {
-                        log.lock().unwrap().push(text);
-                        break;
-                    }
-                }
-            }
+            let request = read_request(&mut socket).await;
+            log.lock().unwrap().push(request);
             socket.write_all(response.as_bytes()).await.unwrap();
             socket.shutdown().await.ok();
         }
     });
     (base, seen)
+}
+
+/// The next request on `socket`, whole.
+async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+    let mut request = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(n > 0, "the client closed before its request was whole");
+        request.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&request).to_string();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let length = text
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")
+                        .map(str::to_owned)
+                })
+                .and_then(|l| l.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if request.len() >= end + 4 + length {
+                return text;
+            }
+        }
+    }
 }
 
 fn client(base: &str) -> HttpGitHub {
@@ -2139,59 +2145,377 @@ async fn a_list_that_github_cannot_give_is_asked_for_once_per_head() {
 }
 
 /// The list is one of a head against a base: while neither changes, nor the
-/// number of files, a poll asks for no page. A list that failed is asked
-/// for again by the next poll.
+/// number of files, it is read until two polls had it whole, and never
+/// again. The second list is the one that stays.
 #[tokio::test]
-async fn the_changed_files_are_read_once_per_head_base_and_count() {
+async fn the_changed_files_are_read_twice_per_head_base_and_count() {
     let with = |field: &str, value: serde_json::Value| {
         let mut node = changing(7, 1);
         node[field] = value;
         node
     };
+    let list = |head: &str, path: &str| Some(page(head, 1, &[path], "MQ"));
     let polls = [
         (changing(7, 1), Some((502, vec![], String::new()))),
-        (changing(7, 1), Some(page("h7", 1, &["a"], "MQ"))),
+        (changing(7, 1), list("h7", "a")),
+        (changing(7, 1), list("h7", "a")),
         (changing(7, 1), None),
-        (
-            with("headRefOid", json!("h8")),
-            Some(page("h8", 1, &["b"], "MQ")),
-        ),
-        (changing(7, 1), Some(page("h7", 1, &["c"], "MQ"))),
-        (
-            with("baseRefName", json!("next")),
-            Some(page("h7", 1, &["d"], "MQ")),
-        ),
-        (changing(7, 2), Some(page("h7", 2, &["e", "f"], "Mg"))),
+        // The head moved, and its list only by the next poll.
+        (with("headRefOid", json!("h8")), list("h8", "a")),
+        (with("headRefOid", json!("h8")), list("h8", "b")),
+        (with("headRefOid", json!("h8")), None),
+        (with("baseRefName", json!("next")), list("h7", "c")),
+        (with("baseRefName", json!("next")), list("h7", "c")),
+        (with("baseRefName", json!("next")), None),
+        (changing(7, 2), Some(page("h7", 2, &["d", "e"], "Mg"))),
+        (changing(7, 2), Some(page("h7", 2, &["d", "e"], "Mg"))),
+        (changing(7, 2), None),
     ];
-    let answers = polls.into_iter().flat_map(|(node, page)| {
-        let mut answers = poll_answers(&[node]);
-        answers.extend(page);
-        answers
-    });
-    let (base, seen) = serve(answers.collect()).await;
-    let gh = client(&base);
 
-    let mut read = Vec::new();
-    for _ in 0..7 {
+    let (read, _, _) = polls_of_pr_7(polls.map(|(node, page)| (node, Vec::from_iter(page)))).await;
+
+    let expected = [
+        None,
+        Some("a"),
+        Some("a"),
+        Some("a"),
+        Some("a"),
+        Some("b"),
+        Some("b"),
+        Some("c"),
+        Some("c"),
+        Some("c"),
+        Some("d e"),
+        Some("d e"),
+        Some("d e"),
+    ];
+    assert_eq!(read, expected.map(|paths| paths.map(str::to_owned)));
+}
+
+/// Polls that track PR 7 of one client, each of a GitHub that gives the poll
+/// `node` for the PR and then `pages`. Every answer is asked for. Returns
+/// what each poll reads of the changed files, why it did not read them all,
+/// and the cursors it asked for.
+async fn polls_of_pr_7(
+    polls: impl IntoIterator<Item = (serde_json::Value, Vec<Answer>)>,
+) -> (
+    Vec<Option<String>>,
+    Vec<Vec<String>>,
+    Vec<Vec<Option<String>>>,
+) {
+    let mut answers = Vec::new();
+    let mut calls = Vec::new();
+    for (node, pages) in polls {
+        answers.extend(poll_answers(&[node]));
+        answers.extend(pages);
+        calls.push(answers.len());
+    }
+    let (base, seen) = serve(answers).await;
+    let gh = client(&base);
+    let (mut read, mut reasons, mut cursors) = (Vec::new(), Vec::new(), Vec::new());
+    for calls in calls {
+        let before = seen.lock().unwrap().len();
         let snapshot = gh.observe(&repo(), "master", &[7]).await.unwrap();
         let files = snapshot.prs[0].changed_files.as_ref();
         read.push(files.map(|paths| paths.join(" ")));
+        reasons.push(snapshot.unlisted.into_iter().map(|(_, why)| why).collect());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), calls, "the calls up to this poll");
+        cursors.push(
+            seen[before + 2..]
+                .iter()
+                .map(|request| {
+                    let after = &body(request)["variables"]["after"];
+                    after.as_str().map(str::to_owned)
+                })
+                .collect(),
+        );
     }
+    (read, reasons, cursors)
+}
 
-    let files = |paths: &str| Some(paths.to_owned());
+/// The two cursors of a list of 101 to 200 files: its first page, and the
+/// page after `MTAw`.
+fn both_pages() -> Vec<Option<String>> {
+    vec![None, Some("MTAw".into())]
+}
+
+/// A read that a poll did not end goes on at the page it came to, in the
+/// first read and in the second. A list that is known stays known while the
+/// second read fails.
+#[tokio::test]
+async fn a_read_that_did_not_end_goes_on_where_it_stopped() {
+    let paths = numbered(101);
+    let first = || page("h7", 101, &paths[..100], "MTAw");
+    let last = || page("h7", 101, &paths[100..], "MTAx");
+    let failed = || (502, vec![], "Bad Gateway".to_owned());
+    let refused = || ok(&json!({"data": null, "errors": [{"message": "no"}]}));
+    let polls = [
+        vec![first(), refused()],
+        vec![failed()],
+        // GitHub refuses the query that starts at the kept cursor.
+        vec![refused()],
+        vec![first(), failed()],
+        vec![last()],
+        vec![first(), failed()],
+        vec![last()],
+        vec![],
+    ];
+
+    let (read, reasons, cursors) =
+        polls_of_pr_7(polls.map(|pages| (changing(7, 101), pages))).await;
+
+    let whole = Some(paths.join(" "));
     assert_eq!(
         read,
         [
             None,
-            files("a"),
-            files("a"),
-            files("b"),
-            files("c"),
-            files("d"),
-            files("e f")
+            None,
+            None,
+            None,
+            whole.clone(),
+            whole.clone(),
+            whole.clone(),
+            whole
         ]
     );
-    assert_eq!(seen.lock().unwrap().len(), 20);
+    let bad_gateway = || vec!["GitHub answered 502: Bad Gateway".to_owned()];
+    let no = || vec![r#"GitHub answered 200: [{"message":"no"}]"#.to_owned()];
+    assert_eq!(
+        reasons,
+        [
+            no(),
+            bad_gateway(),
+            no(),
+            bad_gateway(),
+            vec![],
+            bad_gateway(),
+            vec![],
+            vec![]
+        ]
+    );
+    let second_page = || vec![Some("MTAw".to_owned())];
+    assert_eq!(
+        cursors,
+        [
+            both_pages(),
+            second_page(),
+            second_page(),
+            both_pages(),
+            second_page(),
+            both_pages(),
+            second_page(),
+            vec![]
+        ]
+    );
+}
+
+/// The pages of one read are of one head, base and number of files.
+#[tokio::test]
+async fn a_read_starts_again_when_the_head_the_base_or_the_count_changed() {
+    let failed = || (502, vec![], String::new());
+    let mut head = changing(7, 101);
+    head["headRefOid"] = json!("h8");
+    let mut base = changing(7, 101);
+    base["baseRefName"] = json!("next");
+    for (node, sha, count) in [
+        (head, "h8", 101),
+        (base, "h7", 101),
+        (changing(7, 102), "h7", 102),
+    ] {
+        let paths = numbered(count);
+        let listed = count as u64;
+        let polls = [
+            (
+                changing(7, 101),
+                vec![page("h7", 101, &numbered(100), "MTAw"), failed()],
+            ),
+            (
+                node.clone(),
+                vec![
+                    page(sha, listed, &paths[..100], "MTAw"),
+                    page(sha, listed, &paths[100..], "MTAx"),
+                ],
+            ),
+        ];
+
+        let (read, _, cursors) = polls_of_pr_7(polls).await;
+
+        assert_eq!(read, [None, Some(paths.join(" "))], "{node}");
+        assert_eq!(cursors, [both_pages(), both_pages()], "{node}");
+    }
+}
+
+/// Pages that do not make one list are dropped. GitHub answers a cursor it
+/// does not know with the first page (seen on 2026-12-23): the number of
+/// paths is then right, and the list is not.
+#[tokio::test]
+async fn pages_that_do_not_fit_together_are_read_again_from_the_first() {
+    let paths = numbered(200);
+    let first = || page("h7", 200, &paths[..100], "MTAw");
+    for (second, reason) in [
+        (first(), "GitHub lists 100 of 200"),
+        (
+            page("h7", 200, &paths[100..199], "MTk5"),
+            "GitHub lists 199 of 200",
+        ),
+        (
+            page("h7", 199, &paths[100..199], "MTk5"),
+            "GitHub lists 199 of 200",
+        ),
+    ] {
+        let polls = [
+            vec![first(), second],
+            vec![first(), page("h7", 200, &paths[100..], "MjAw")],
+        ];
+
+        let (read, reasons, cursors) =
+            polls_of_pr_7(polls.map(|pages| (changing(7, 200), pages))).await;
+
+        assert_eq!(read, [None, Some(paths.join(" "))], "{reason}");
+        assert_eq!(reasons, [vec![reason.to_owned()], vec![]]);
+        assert_eq!(cursors, [both_pages(), both_pages()], "{reason}");
+    }
+}
+
+/// An open PR of [`slow_github`]: its number, how many files it changes, and
+/// how long GitHub takes for a page of them. `None` never answers.
+type SlowPr = (u64, u64, Option<std::time::Duration>);
+
+/// A GitHub that serves `prs` for as long as the test runs. Returns its
+/// address and the number of the PR of each page it was asked for.
+async fn slow_github(prs: Vec<SlowPr>) -> (String, Arc<Mutex<Vec<u64>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (prs, log) = (prs.clone(), log.clone());
+            tokio::spawn(async move {
+                let request = read_request(&mut socket).await;
+                let (_, _, answer) = if request.starts_with("GET ") {
+                    ok(&json!([]))
+                } else if let Some(number) = body(&request)["variables"]["number"].as_u64() {
+                    log.lock().unwrap().push(number);
+                    let (_, count, pace) = *prs.iter().find(|pr| pr.0 == number).unwrap();
+                    let Some(pace) = pace else {
+                        return std::future::pending().await;
+                    };
+                    tokio::time::sleep(pace).await;
+                    let from: u64 = body(&request)["variables"]["after"]
+                        .as_str()
+                        .map_or(0, |after| after.parse().unwrap());
+                    let to = count.min(from + 100);
+                    let paths: Vec<_> = (from..to).map(|n| format!("f{n:04}")).collect();
+                    page(&format!("h{number}"), count, &paths, &to.to_string())
+                } else {
+                    let nodes: Vec<_> = prs.iter().map(|pr| changing(pr.0, pr.1)).collect();
+                    poll_answers(&nodes).remove(1)
+                };
+                let head = format!(
+                    "HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    answer.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                socket.shutdown().await.ok();
+            });
+        }
+    });
+    (base, asked)
+}
+
+/// How many changed files each of `polls` polls knows of each of `prs`, and
+/// how many pages it asked for. The clock is the test's own: it moves a
+/// millisecond whenever nothing is left to do, so that a wait of the client
+/// or of GitHub takes its time and the traffic between them takes none.
+async fn polls_of_slow_github(prs: &[SlowPr], polls: usize) -> (Vec<Vec<Option<usize>>>, Vec<u64>) {
+    tokio::time::pause();
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    });
+    let (base, asked) = slow_github(prs.to_vec()).await;
+    let gh = client(&base);
+    let tracked: Vec<u64> = prs.iter().map(|pr| pr.0).collect();
+    let mut known = Vec::new();
+    for _ in 0..polls {
+        let started = tokio::time::Instant::now();
+        let snapshot = gh.observe(&repo(), "master", &tracked).await.unwrap();
+        let took = started.elapsed().as_secs();
+        assert!(took <= 31, "a poll took {took} s");
+        assert_eq!(
+            snapshot.prs.iter().map(|seen| seen.pr).collect::<Vec<_>>(),
+            tracked
+        );
+        known.push(
+            snapshot
+                .prs
+                .iter()
+                .map(|seen| seen.changed_files.as_ref().map(Vec::len))
+                .collect(),
+        );
+    }
+    let asked = asked.lock().unwrap().clone();
+    (known, asked)
+}
+
+const AT_ONCE: Option<std::time::Duration> = Some(std::time::Duration::ZERO);
+const SLOW: Option<std::time::Duration> = Some(std::time::Duration::from_millis(1_100));
+
+/// Each poll once started with the list that hangs, and no other list was
+/// ever read.
+#[tokio::test]
+async fn a_list_that_hangs_holds_back_the_lists_behind_it_for_one_poll() {
+    let prs = [(7, 1, None), (9, 1, AT_ONCE), (11, 1, AT_ONCE)];
+
+    let (known, asked) = polls_of_slow_github(&prs, 4).await;
+
+    assert_eq!(
+        known,
+        [
+            [None, None, None],
+            [None, Some(1), Some(1)],
+            [None, Some(1), Some(1)],
+            [None, Some(1), Some(1)],
+        ]
+    );
+    assert_eq!(asked, [7, 9, 11, 7, 9, 11, 7, 7]);
+}
+
+/// The 30 pages take 33 s, which is more than one poll has. The read once
+/// started again in every poll and never ended.
+#[tokio::test]
+async fn a_list_that_takes_longer_than_a_poll_is_whole_after_the_next() {
+    let prs = [(7, 3_000, SLOW), (9, 1, AT_ONCE)];
+
+    let (known, asked) = polls_of_slow_github(&prs, 2).await;
+
+    assert_eq!(known, [[None, None], [Some(3_000), Some(1)]]);
+    let pages = asked.iter().filter(|pr| **pr == 7).count();
+    // The page that was under way when the first poll ended is asked again.
+    assert!(pages <= 31, "{pages}");
+}
+
+/// Of two lists that did not end, the one that waited longest goes first.
+#[tokio::test]
+async fn a_list_that_hangs_does_not_stop_a_slow_one_from_ending() {
+    let prs = [(7, 1, None), (9, 3_000, SLOW)];
+
+    let (known, _) = polls_of_slow_github(&prs, 4).await;
+
+    assert_eq!(
+        known,
+        [
+            [None, None],
+            [None, None],
+            [None, None],
+            [None, Some(3_000)]
+        ]
+    );
 }
 
 /// The answer to the read before an arm: `node` for PR 7.
