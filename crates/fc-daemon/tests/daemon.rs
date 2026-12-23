@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -29,8 +30,12 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
     let (reg, auth) = core.register().await;
     assert_eq!(auth, "Bearer host-token-1");
     assert_eq!(
-        (reg.host_id.as_str(), reg.protocol_major, reg.tags.clone()),
-        ("h-test", 1, vec!["linux".to_owned()])
+        (
+            reg.host_id.as_str(),
+            (reg.protocol_major, reg.protocol_minor),
+            reg.tags.clone()
+        ),
+        ("h-test", (1, 1), vec!["linux".to_owned()])
     );
     assert_eq!(
         reg.runtimes
@@ -308,11 +313,7 @@ async fn a_kill_ends_a_hung_run_with_the_ordered_cause() {
     assert!(!alive(started.pid));
 
     // A dirty worktree is kept, never force-deleted.
-    std::fs::write(
-        std::path::Path::new(&started.worktree_path).join("scratch"),
-        "x",
-    )
-    .unwrap();
+    std::fs::write(Path::new(&started.worktree_path).join("scratch"), "x").unwrap();
     link.send(
         3,
         core_msg::Body::Cleanup(Cleanup {
@@ -375,6 +376,252 @@ async fn a_run_without_structured_output_is_resumed_once() {
         .map(|l| l.split(' ').nth(1).unwrap().to_owned())
         .collect();
     assert_eq!(kinds, ["steps", "resume_steps"]);
+}
+
+/// The user's `~/.netrc` has a login for the remote. The fetch of a judged
+/// head does not send it: the one login is the attempt's token, which git
+/// gets from the daemon's credential helper.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_of_a_judged_head_logs_in_with_the_attempts_token_only() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let home = host.dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".netrc"),
+        "machine 127.0.0.1\nlogin worker\npassword from-netrc\n",
+    )
+    .unwrap();
+    let (url, requests) = web_remote(Some(LOG_IN));
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("HOME", &home)]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    let core_msg::Body::Assign(mut judged) = host.assign("J-1", "J-1", &json!({})) else {
+        unreachable!()
+    };
+    let worktree = judged.worktree.as_mut().unwrap();
+    worktree.repo = url;
+    worktree.branch = String::new();
+    worktree.start_from_sha.clone_from(&host.base_sha);
+    worktree.judged_head = true;
+    link.send(1, core_msg::Body::Assign(judged)).await;
+    link.until(|b| matches!(b, Body::Reject(_))).await;
+
+    let logins: Vec<Option<String>> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            let login = request.split_once("Authorization: ")?.1;
+            Some(login.lines().next()?.to_owned())
+        })
+        .collect();
+    // x-access-token:ghs-secret-token
+    let token = "Basic eC1hY2Nlc3MtdG9rZW46Z2hzLXNlY3JldC10b2tlbg==";
+    assert_eq!(logins, [None, Some(token.to_owned())]);
+}
+
+/// A directory for the daemon's `PATH` whose `git` is `script`, with the real
+/// one as `$GIT`. Returns the whole `PATH`.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+fn git_in_front(host: &Host, script: &str) -> String {
+    let bin = host.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    std::fs::write(
+        bin.join("git"),
+        format!("#!/bin/sh\nGIT={}\n{script}", real.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bin.join("git"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    format!("{}:{path}", bin.display())
+}
+
+/// Sends the attempt of `J-<seq>` that judges `head`. Returns why the daemon
+/// rejected it, or `None` once a placed one has ended.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+async fn judge(host: &Host, link: &mut Link, seq: u64, head: &str) -> Option<String> {
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"verdict": "pass"}))]});
+    let job = format!("J-{seq}");
+    let core_msg::Body::Assign(mut judged) = host.assign(&job, &job, &steps) else {
+        unreachable!()
+    };
+    let worktree = judged.worktree.as_mut().unwrap();
+    worktree.branch = String::new();
+    head.clone_into(&mut worktree.start_from_sha);
+    worktree.judged_head = true;
+    link.send(seq, core_msg::Body::Assign(judged)).await;
+    let msgs = link
+        .until(|b| matches!(b, Body::Reject(_)) || is_terminal(b))
+        .await;
+    let Body::Reject(reject) = msgs.last().unwrap().body.as_ref().unwrap() else {
+        return None;
+    };
+    Some(reject.detail.clone())
+}
+
+/// Another process of the user touches a file between the checkout and the
+/// check of it, and then cuts one short. The first is still the file of the
+/// head, whatever its times are. The second is not, however new they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_touched_file_of_a_judged_head_is_taken_and_a_cut_one_is_not() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (then, seed) = (d.join("then"), d.join("seed"));
+    let path = git_in_front(
+        &host,
+        &format!(
+            "\"$GIT\" \"$@\" || exit\n\
+             case \" $* \" in *' checkout '*) cd \"$2\" && . {};; esac\n",
+            then.display()
+        ),
+    );
+    std::fs::write(seed.join("NEWS"), "news of the change\n").unwrap();
+    git(&seed, &["add", "NEWS"]);
+    git(&seed, &["commit", "-q", "-m", "change"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&path))]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    std::fs::write(&then, "touch -d 2020-01-01 NEWS\n").unwrap();
+    let touched = judge(&host, &mut link, 1, &head).await;
+    std::fs::write(&then, "truncate -s 5 NEWS\ntouch NEWS\n").unwrap();
+    let cut = judge(&host, &mut link, 2, &head).await.unwrap();
+
+    assert_eq!(touched, None);
+    assert!(
+        cut.starts_with("the checkout does not hold the files of the head: "),
+        "{cut}"
+    );
+}
+
+/// No write that fails gives the reviewer a part of the change. The daemon's
+/// `git` here is the real one with a limit on the size of a file, so a write
+/// past the limit fails with EFBIG and what came before it stays. It stands
+/// in for a full disk, which this test does not make: there the writes fail
+/// with ENOSPC, and the smaller files that git writes later fail too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_head_whose_files_or_diff_are_cut_short_is_rejected() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (limit, seed) = (d.join("limit"), d.join("seed"));
+    // An ignored SIGXFSZ turns the kill at the limit into a failed write.
+    let path = git_in_front(
+        &host,
+        &format!(
+            "trap '' XFSZ\nexec prlimit --fsize=\"$(cat {})\" \"$GIT\" \"$@\"\n",
+            limit.display()
+        ),
+    );
+    let news = "one line of the change\n".repeat(20_000);
+    std::fs::write(seed.join("NEWS"), &news).unwrap();
+    git(&seed, &["add", "NEWS"]);
+    git(&seed, &["commit", "-q", "-m", "change"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let diff = format!("{}\n", git(&seed, &["diff", "HEAD~1", "HEAD"]));
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&path))]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    let mut ends = Vec::new();
+    for (seq, bytes) in [(1, news.len() - 1), (2, diff.len() - 1), (3, diff.len())] {
+        std::fs::write(&limit, bytes.to_string()).unwrap();
+        ends.push(judge(&host, &mut link, seq, &head).await);
+    }
+
+    let [Some(files), Some(cut_diff), None] = &ends[..] else {
+        panic!("{ends:#?}");
+    };
+    assert!(
+        files.starts_with("the checkout does not hold the files of the head: "),
+        "{files}"
+    );
+    assert!(
+        cut_diff.ends_with("write failure on standard output"),
+        "{cut_diff}"
+    );
+    assert!(!d.join("work/J-1/a1").exists());
+    assert!(!d.join("work/J-2/a1").exists());
+    assert_eq!(
+        std::fs::read_to_string(d.join("work/J-3/a1/base.diff")).unwrap(),
+        diff
+    );
+}
+
+/// The user's git config sends every fetch from the remote elsewhere. It
+/// moves a worker's fetch, and not that of a head a run judges.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_the_users_git_config_rewrites_is_not_rewritten_for_a_judged_head() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (home, seed) = (d.join("home"), d.join("seed"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[url \"{}/elsewhere.git\"]\n\tinsteadOf = {}\n",
+            d.display(),
+            host.remote.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(seed.join("NEWS"), "x\n").unwrap();
+    git(&seed, &["add", "NEWS"]);
+    git(&seed, &["commit", "-q", "-m", "change"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("HOME", &home), ("XDG_CONFIG_HOME", &home)]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"verdict": "pass"}))]});
+
+    let core_msg::Body::Assign(mut judged) = host.assign("J-1", "J-1", &steps) else {
+        unreachable!()
+    };
+    let worktree = judged.worktree.as_mut().unwrap();
+    worktree.branch = String::new();
+    worktree.start_from_sha = head;
+    worktree.judged_head = true;
+    link.send(1, core_msg::Body::Assign(judged)).await;
+    let of_the_judged_head = shapes(&link.until(is_terminal).await);
+    link.send(2, host.assign("J-2", "T-2", &steps)).await;
+    let of_the_worker = link.until(|b| matches!(b, Body::Reject(_))).await;
+
+    assert_eq!(
+        of_the_judged_head,
+        ["accept J-1", "started J-1", "init sess-1", "result J-1"]
+    );
+    let Some(Body::Reject(reject)) = &of_the_worker.last().unwrap().body else {
+        unreachable!()
+    };
+    assert!(
+        reject
+            .detail
+            .contains("elsewhere.git' does not appear to be a git repository"),
+        "{}",
+        reject.detail
+    );
 }
 
 /// The daemon's user has a git config of their own, the machine has one, and

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fc_daemon::config::Config;
+use fc_daemon::config::{Config, START_DEADLINE_S};
 
 const REQUIRED: &str = r#"core_url = "https://core.example:8443/hostlink"
 ca_cert = "/etc/fc/ca.pem"
@@ -40,12 +40,14 @@ fn a_config_with_only_the_required_keys_takes_every_default() {
         (
             cfg.repo_url_template.as_str(),
             cfg.resource_sample_ms,
+            cfg.judged_placement_s,
             cfg.tags.clone(),
             (rt.enabled, rt.bin.clone(), rt.slots),
         ),
         (
             "https://github.com/{repo}.git",
             10_000,
+            300,
             vec![],
             (true, None, 1)
         )
@@ -175,5 +177,24 @@ fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
     assert_eq!(
         (rt.enabled, rt.bin.clone(), rt.slots),
         (false, Some(PathBuf::from("/opt/fake")), 3)
+    );
+}
+
+#[test]
+fn the_limit_on_a_judged_placement_ends_a_minute_before_the_start_deadline_of_the_core() {
+    let with = |seconds: u64| format!("{REQUIRED}judged_placement_s = {seconds}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let taken = |seconds| load(dir.path(), &with(seconds)).unwrap().judged_placement_s;
+    assert_eq!([taken(1), taken(540)], [1, 540]);
+    assert_eq!(
+        [error(&with(0)), error(&with(541))],
+        [0, 541].map(|seconds| format!(
+            "judged_placement_s is {seconds}, and must be from 1 to 540: the core ends an attempt \
+             that has not started after 600 s"
+        ))
+    );
+    assert_eq!(
+        i64::try_from(START_DEADLINE_S).unwrap(),
+        fc_domain::knobs::START_DEADLINE.as_secs()
     );
 }
