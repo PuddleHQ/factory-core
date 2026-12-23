@@ -16,7 +16,9 @@ use crate::model::{
     RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind, TaskSource,
     TaskState, Taskless, Tier, Totals, UsageWindow,
 };
-use crate::payload::{InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved};
+use crate::payload::{
+    InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 22;
+pub const STATE_VERSION: u32 = 25;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -613,9 +615,9 @@ pub enum AutoMerge {
 }
 
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
-/// newest observed head. `arm_requested`, `was_queued` and `refusal` hold
-/// for that head only and reset when it changes; `auto_merge` and
-/// `disarm_requested` are about the PR and outlive a head.
+/// newest observed head. `arm_requested`, `was_queued`, `was_armed` and
+/// `refusal` hold for that head only and reset when it changes; `auto_merge`
+/// and `disarm_requested` are about the PR and outlive a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
     pub pr: PrRef,
@@ -631,7 +633,22 @@ pub struct LandingRecord {
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
     pub disarm_requested: Option<LanderDisarm>,
     pub was_queued: bool,
+    /// `lander.armed` named this head, and no disarm ended since. The queue
+    /// turns auto-merge off, so `auto_merge` does not say it.
+    pub was_armed: bool,
     pub refusal: Option<Refusal>,
+    /// Every `review.status_requested` of the PR. They outlive a head: a
+    /// commit gets one status per verdict, also when it comes back.
+    pub review_posts: Vec<ReviewPost>,
+}
+
+/// One `review` status that the core asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewPost {
+    pub sha: String,
+    pub judgment_id: JudgmentId,
+    /// `None` until `review.status_posted`.
+    pub posted_at: Option<Timestamp>,
 }
 
 impl LandingRecord {
@@ -639,6 +656,20 @@ impl LandingRecord {
     #[must_use]
     pub fn is_armed(&self) -> bool {
         matches!(&self.auto_merge, AutoMerge::Armed { head } if *head == self.head_sha)
+    }
+
+    /// Whether GitHub neither merged nor closed the PR, as last observed.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        !matches!(self.state, LandingState::Merged | LandingState::Closed)
+    }
+
+    /// What the core did about `status` so far.
+    #[must_use]
+    pub fn review_post(&self, status: &ReviewStatus) -> Option<&ReviewPost> {
+        self.review_posts
+            .iter()
+            .find(|post| post.sha == status.sha && post.judgment_id == status.judgment_id)
     }
 }
 
@@ -985,9 +1016,10 @@ impl State {
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting or queue-failed, or whose PR GitHub
-    /// does not let the core open (F6-J36). It needs a task with no live
-    /// attempt, since the new job writes the task's branch (G11).
+    /// row whose PR is red, conflicting or queue-failed, whose PR GitHub does
+    /// not let the core open (F6-J36), or whose head does not get its `review`
+    /// status (F6-J44). It needs a task with no live attempt, since the new
+    /// job writes the task's branch (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -1007,17 +1039,29 @@ impl State {
                     )
                 })
         };
-        let no_pr = || {
-            self.failing_effects.iter().any(|failing| {
-                matches!(&failing.effect, Effect::OpenPr { task_id: of, .. } if *of == task_id)
-                    && failing.is_lasting()
-            })
+        // A new head is the way out: it is pushed, reviewed and posted afresh.
+        let no_pr_or_status = || {
+            self.failing_effects
+                .iter()
+                .filter(|failing| failing.is_lasting())
+                .any(|failing| match &failing.effect {
+                    Effect::OpenPr { task_id: of, .. } => *of == task_id,
+                    Effect::PostStatus { pr, sha, .. } => {
+                        let head = self.landing(pr).map(|landing| &landing.head_sha);
+                        task.prs.contains(pr) && head == Some(sha)
+                    }
+                    Effect::RepoSettings { .. }
+                    | Effect::MintToken { .. }
+                    | Effect::RevokeToken { .. }
+                    | Effect::Arm { .. }
+                    | Effect::Disarm { .. } => false,
+                })
         };
         match &task.state {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
-            TaskState::Running if stuck_pr() || no_pr() => Ok(()),
+            TaskState::Running if stuck_pr() || no_pr_or_status() => Ok(()),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }

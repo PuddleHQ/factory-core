@@ -6,8 +6,8 @@
 //! the rules.
 
 use crate::ids::{
-    AttemptRef, Bp, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size, Tags, TaskId,
-    Timestamp,
+    AttemptRef, Bp, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName, RuntimeName, Size, Tags,
+    TaskId, Timestamp,
 };
 use crate::knobs;
 use serde::{Deserialize, Serialize};
@@ -901,12 +901,33 @@ pub struct BriefOp {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Effect {
-    RepoSettings { repo: RepoName },
-    MintToken { at: AttemptRef },
-    RevokeToken { at: AttemptRef, fingerprint: String },
-    OpenPr { task_id: TaskId, at: AttemptRef },
-    Arm { pr: PrRef, head_sha: String },
-    Disarm { pr: PrRef },
+    RepoSettings {
+        repo: RepoName,
+    },
+    MintToken {
+        at: AttemptRef,
+    },
+    RevokeToken {
+        at: AttemptRef,
+        fingerprint: String,
+    },
+    OpenPr {
+        task_id: TaskId,
+        at: AttemptRef,
+    },
+    Arm {
+        pr: PrRef,
+        head_sha: String,
+    },
+    Disarm {
+        pr: PrRef,
+    },
+    /// The status `review` on commit `sha`.
+    PostStatus {
+        pr: PrRef,
+        sha: String,
+        judgment_id: JudgmentId,
+    },
 }
 
 impl Effect {
@@ -924,7 +945,9 @@ impl Effect {
                 Subject::Job { job_id: at.job_id }
             }
             Self::OpenPr { task_id, .. } => Subject::Task { task_id: *task_id },
-            Self::Arm { pr, .. } | Self::Disarm { pr } => Subject::Pr { pr: pr.clone() },
+            Self::Arm { pr, .. } | Self::Disarm { pr } | Self::PostStatus { pr, .. } => {
+                Subject::Pr { pr: pr.clone() }
+            }
         }
     }
 }
@@ -940,6 +963,9 @@ impl std::fmt::Display for Effect {
             Self::OpenPr { at, .. } => write!(f, "open the pull request of {at}"),
             Self::Arm { head_sha, .. } => write!(f, "turn auto-merge on for {head_sha}"),
             Self::Disarm { .. } => f.write_str("turn auto-merge off"),
+            Self::PostStatus {
+                sha, judgment_id, ..
+            } => write!(f, "post the review status of {judgment_id} on {sha}"),
         }
     }
 }

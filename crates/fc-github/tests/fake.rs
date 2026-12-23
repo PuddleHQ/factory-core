@@ -1251,3 +1251,26 @@ async fn closing_a_pr_closes_an_open_one_and_leaves_a_merged_one() {
     assert_eq!(repo_now.prs[1].state, PrState::Closed);
     assert_eq!(repo_now.branches["task/T-1"], HEAD, "the branch stays");
 }
+
+/// The core posts again unless the status it finds is exactly the one it
+/// wants. The ruleset takes no other spelling of the context.
+#[test]
+fn a_seen_status_says_only_its_own_state_and_text_in_the_exact_context() {
+    let seen = |context: &str, state, description: Option<&str>| SeenStatus {
+        context: context.into(),
+        state,
+        description: description.map(Into::into),
+    };
+    let (success, failure) = (Some(StatusState::Success), Some(StatusState::Failure));
+
+    for (seen, says) in [
+        (seen("review", success, Some("V-1")), true),
+        (seen("Review", success, Some("V-1")), false),
+        (seen("review", failure, Some("V-1")), false),
+        (seen("review", None, Some("V-1")), false),
+        (seen("review", success, Some("V-2")), false),
+        (seen("review", success, None), false),
+    ] {
+        assert_eq!(seen.says(StatusState::Success, "V-1"), says, "{seen:?}");
+    }
+}

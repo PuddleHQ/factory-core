@@ -150,6 +150,14 @@ pub struct SeenStatus {
 }
 
 impl SeenStatus {
+    /// Whether this is what `post_status` with these arguments leaves.
+    #[must_use]
+    pub fn says(&self, state: StatusState, description: &str) -> bool {
+        self.context == REVIEW
+            && self.state == Some(state)
+            && self.description.as_deref() == Some(description)
+    }
+
     pub(crate) fn new(context: &str, state: &str, description: Option<&str>) -> Self {
         Self {
             context: context.to_owned(),

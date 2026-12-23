@@ -7,8 +7,9 @@ use crate::knobs;
 use crate::model::{
     DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState, TaskState,
 };
-use crate::payload::{HostSpoolAcked, TaskCreated};
+use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
+use crate::rules::reviews;
 use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
 
 /// An effect the core decided and has no read-back for yet. The effect
@@ -53,6 +54,12 @@ pub enum Intent {
         head_sha: String,
         reason: DisarmReason,
     },
+    /// Post the status `review`. Closed by `review.status_posted`. It is owed
+    /// only while `rules::reviews::allowed` holds it.
+    PostStatus {
+        status: ReviewStatus,
+        description: String,
+    },
     /// Send `Cleanup`. Closed by `cleanup.done`.
     Cleanup {
         task_id: TaskId,
@@ -82,6 +89,11 @@ impl Intent {
                 head_sha: head_sha.clone(),
             },
             Self::Disarm { pr, .. } => Effect::Disarm { pr: pr.clone() },
+            Self::PostStatus { status, .. } => Effect::PostStatus {
+                pr: status.pr_ref(),
+                sha: status.sha.clone(),
+                judgment_id: status.judgment_id,
+            },
             Self::Assign { .. } | Self::Kill { .. } | Self::Cleanup { .. } => return None,
         })
     }
@@ -198,6 +210,18 @@ impl State {
                 });
             }
         }
+        self.owed_to_landings(&mut out);
+        for stray in &self.strays {
+            out.push(Intent::Kill {
+                at: stray.at,
+                host_id: stray.host_id.clone(),
+                reason: KillReason::Superseded,
+            });
+        }
+        out
+    }
+
+    fn owed_to_landings(&self, out: &mut Vec<Intent>) {
         for record in &self.landings {
             if record.arm_requested && record.state == LandingState::Green {
                 out.push(Intent::Arm {
@@ -212,15 +236,19 @@ impl State {
                     reason: asked.reason,
                 });
             }
+            for status in reviews::allowed(self, record) {
+                let asked = record
+                    .review_post(&status)
+                    .is_some_and(|post| post.posted_at.is_none());
+                if let Some(judgment) = self.judgments.get(&status.judgment_id).filter(|_| asked) {
+                    let description = reviews::description(judgment);
+                    out.push(Intent::PostStatus {
+                        status,
+                        description,
+                    });
+                }
+            }
         }
-        for stray in &self.strays {
-            out.push(Intent::Kill {
-                at: stray.at,
-                host_id: stray.host_id.clone(),
-                reason: KillReason::Superseded,
-            });
-        }
-        out
     }
 
     /// The earliest time after `now` at which a rule may fire with no new
@@ -408,6 +436,8 @@ impl State {
             | EventBody::LanderArmed(_)
             | EventBody::LanderDisarmRequested(_)
             | EventBody::LanderDisarmed(_)
+            | EventBody::ReviewStatusRequested(_)
+            | EventBody::ReviewStatusPosted(_)
             | EventBody::CleanupRequested(_)
             | EventBody::CleanupDone(_)
             | EventBody::EffectFailed(_)

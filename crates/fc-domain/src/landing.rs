@@ -5,6 +5,9 @@ use crate::model::{Check, Conclusion, LandingState, Mergeable, PrState, Precheck
 use crate::payload::PrObserved;
 use crate::state::{AutoMerge, LandingRecord, Repo, State, Task};
 
+/// The required check that no workflow reports: it is the core's verdict.
+pub(crate) const REVIEW: &str = "review";
+
 /// Folds one observation into the record.
 ///
 /// `required` is the repo's required checks as read from its ruleset, or
@@ -17,6 +20,7 @@ pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: O
         record.head_sha.clone_from(&seen.head_sha);
         record.arm_requested = false;
         record.was_queued = false;
+        record.was_armed = false;
         record.refusal = None;
     }
     match (seen.auto_merge, &record.auto_merge) {

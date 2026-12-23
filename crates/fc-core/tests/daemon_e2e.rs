@@ -15,13 +15,10 @@
 mod common;
 
 use common::*;
-use fc_domain::model::{
-    Applied, JobState, ReviewSubject, ReviewVerdict, TaskState, Taskless, TasklessWork,
-};
-use fc_domain::payload::{JobRequested, Judged};
+use fc_domain::model::{Applied, JobState, ReviewSubject, ReviewVerdict, TaskState};
+use fc_domain::payload::Judged;
 use fc_domain::result::Finding;
-use fc_domain::{Actor, EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
-use fc_store::{NewEvent, Store};
+use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -473,33 +470,6 @@ fn push_script(rig: &Rig, script: &Value) -> String {
     git(&seed, &["rev-parse", "HEAD"])
 }
 
-/// Records the request for a review of `head` in the store of a stopped core.
-async fn request_review(rig: &Rig, head: &str) -> Store {
-    let request = EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: head.to_owned(),
-                },
-            },
-            priority: None,
-        },
-    });
-    let mut store = rig.h.db.store().await;
-    let mut state = store.load_state().await.unwrap();
-    store
-        .submit(
-            &mut state,
-            fc_core::writer::now(),
-            NewEvent::new(Actor::Driver, request),
-        )
-        .await
-        .unwrap();
-    store
-}
-
 /// A run that gives one note on the head it reviews.
 fn review_script() -> Value {
     let envelope = json!({
@@ -580,7 +550,7 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
     let head = push_script(&rig, &review_script());
 
     rig.h.stop().await;
-    let mut store = request_review(&rig, &head).await;
+    let mut store = rig.h.request_review(7, &head).await;
     rig.h.start(kill_at).await;
     if let Some(point) = kill_at {
         rig.take_over_after(point).await;
