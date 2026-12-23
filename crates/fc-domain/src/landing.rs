@@ -5,10 +5,10 @@
 use crate::ids::{PrRef, RepoName};
 use crate::model::{
     Check, Conclusion, LandingState, Mergeable, PrState, PrecheckRule, ReviewSubject,
-    ReviewVerdict, TaskState,
+    ReviewVerdict, StopScope, TaskState,
 };
 use crate::payload::{Judged, JudgmentRecorded, PrObserved};
-use crate::state::{AutoMerge, LandingRecord, Repo, RepoSettings, State, Task};
+use crate::state::{AutoMerge, LandingRecord, Refusal, Repo, RepoSettings, State, Task};
 
 /// The required check that no workflow reports: it is the core's verdict.
 pub(crate) const REVIEW: &str = "review";
@@ -147,17 +147,16 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
     ) {
         record.was_armed = false;
     }
+    // The close took the head out of the queue: the queue did not fail it.
+    if record.state == LandingState::Closed {
+        record.was_queued = false;
+    }
 }
 
 /// Computes the record's state again after one of its inputs changed: the
 /// observation, the ruleset or the core's verdict (F6-J27).
 pub(crate) fn settle(state: &State, record: &mut LandingRecord) {
     let own = own_verdict(state, &record.pr, &record.head_sha);
-    if !own.lets_land() {
-        // The arm was asked for under a ruleset without `review`. Auto-merge
-        // that comes on now has no request of the core behind it.
-        record.arm_requested = false;
-    }
     if let Some(seen) = &record.observation {
         let required = required_checks(state, &record.pr.repo);
         record.state = landing_state(record, seen, required, own);
@@ -251,13 +250,55 @@ fn passes(conclusion: Option<Conclusion>) -> bool {
     conclusion.is_some_and(Conclusion::passes)
 }
 
+/// P4: the PR is in the `prs` of a `running` task.
+pub(crate) fn owns(task: &Task, pr: &PrRef) -> bool {
+    task.state == TaskState::Running && task.prs.contains(pr)
+}
+
+/// Whether the lander may ask for the arm of the record's head: the answer
+/// of the pre-check, or `None` while the lander waits. It waits while a
+/// landing STOP is on (P5), and while a live attempt holds the PR, since that
+/// attempt will attest a new head.
+///
+/// A request stands only while this passes (F6-J70). `State::apply` asks
+/// after every event, so no rule and no effect reads a request whose facts
+/// are gone.
+pub(crate) fn may_arm(
+    state: &State,
+    record: &LandingRecord,
+) -> Option<Result<(), (PrecheckRule, String)>> {
+    if state.stop_is_on(StopScope::Landing) {
+        return None;
+    }
+    let task = state.tasks.get(&record.task_id)?;
+    let repo = state.repos.get(&record.pr.repo)?;
+    if state.has_live_attempt(task) {
+        return None;
+    }
+    Some(precheck(state, record, task, repo))
+}
+
+/// Whether the pre-check would refuse the head again with the rule and the
+/// fact of the recorded refusal. A landing STOP does not matter: it holds the
+/// next pre-check, and these facts can end meanwhile. A new attempt ends them,
+/// because it has attested nothing yet (F6-J71).
+pub(crate) fn refusal_stands(state: &State, record: &LandingRecord) -> bool {
+    let checked = || {
+        let task = state.tasks.get(&record.task_id)?;
+        let repo = state.repos.get(&record.pr.repo)?;
+        let (rule, binding_fact) = precheck(state, record, task, repo).err()?;
+        Some(Refusal { rule, binding_fact })
+    };
+    checked() == record.refusal
+}
+
 /// The lander pre-check of flow 6 §4, run on a green head before arming.
 /// Returns the first rule that refuses, with its binding fact.
 ///
 /// P3 (spec-id deletion) passes: the skeleton has no goals. P5 (the landing
-/// hold) is not a refusal here: a held head must arm when the STOP ends, and
-/// a refusal holds until the head changes, so the caller waits instead.
-pub(crate) fn precheck(
+/// hold) is not a refusal here: nothing is wrong with a held head, so the
+/// caller waits instead.
+fn precheck(
     state: &State,
     record: &LandingRecord,
     task: &Task,
@@ -283,7 +324,7 @@ pub(crate) fn precheck_before_review(
 ) -> Result<(), (PrecheckRule, String)> {
     // Ownership before the fence: for a row that is not running, "not ours to
     // land" is the binding fact, whatever its last attempt attested.
-    if task.state != TaskState::Running || !task.prs.contains(&record.pr) {
+    if !owns(task, &record.pr) {
         return Err((PrecheckRule::P4, format!("{} is not running", task.task_id)));
     }
     let attested = state

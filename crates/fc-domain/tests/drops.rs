@@ -367,6 +367,38 @@ fn the_pull_request_of_a_dropped_row_is_not_armed() {
     assert!(!sim.state.outbox().iter().any(owed_arm));
 }
 
+/// The lander asked for the arm, and somebody closed the pull request before
+/// anything carried it out. The request ended there (F6-J70), so none waits for
+/// the pull request of a row that is gone.
+#[test]
+fn an_arm_that_was_not_read_back_does_not_outlive_the_drop() {
+    let mut sim = landing_on(&["ci", "review"]);
+    let arms = |sim: &Sim| {
+        let outbox = sim.state.outbox().into_iter();
+        let arms = outbox.filter(|intent| matches!(intent, Intent::Arm { .. }));
+        arms.collect::<Vec<_>>()
+    };
+    pass(&mut sim, head(7, HEAD));
+    let requested = arms(&sim);
+    // The row stays in the queue once its pull request is closed.
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(9),
+        reason: "maintenance".into(),
+    }));
+
+    let after_the_close = reopened_after_the_drop(&mut sim);
+
+    let arm = Intent::Arm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    };
+    assert_eq!(requested, [arm]);
+    assert!(!names(&after_the_close).contains(&"lander.arm_requested"));
+    assert_eq!(arms(&sim), []);
+    sim.assert_replays();
+}
+
 #[test]
 fn a_blocked_row_is_dropped_with_the_unstick_that_waits() {
     let (mut sim, first) = Sim::running();
@@ -452,6 +484,32 @@ fn a_blocked_row_with_an_open_pull_request_is_not_dropped() {
         verdict(&sim, &drop_task(1)),
         "T-1 has the open pull request acme/widgets#7: close it on GitHub, and drop the task \
          once `core status` no longer shows it"
+    );
+}
+
+/// The close took the pull request from the row, so `core status` shows none.
+/// Nobody would close it after the drop. It holds no other row.
+#[test]
+fn a_row_whose_pull_request_was_closed_and_opened_again_is_not_dropped() {
+    let mut sim = queued_with_a_pr();
+    sim.input(waiting_for(2, 1));
+
+    let texts = [PrState::Closed, PrState::Open, PrState::Closed].map(|state| {
+        sim.input(seen(state));
+        assert_eq!(sim.state.tasks[&TaskId(1)].prs, []);
+        [1, 2].map(|n| verdict(&sim, &drop_task(n)))
+    });
+
+    let open_again = "acme/widgets#7, which T-1 lost when it was closed, is open again, and \
+                      `core status` does not show it: close it on GitHub, and drop the task \
+                      after the next poll";
+    assert_eq!(
+        texts,
+        [
+            ["admitted", "admitted"],
+            [open_again, "admitted"],
+            ["admitted", "admitted"],
+        ]
     );
 }
 

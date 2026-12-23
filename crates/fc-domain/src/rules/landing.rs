@@ -3,10 +3,10 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef};
-use crate::landing::{own_verdict, precheck};
+use crate::landing::{may_arm, own_verdict, owns};
 use crate::model::{
-    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, StopScope,
-    TaskState, TransitionCause, UnlinkReason,
+    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, TaskState,
+    TransitionCause, UnlinkReason,
 };
 use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
@@ -109,6 +109,10 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// An arm from before the ruleset required `review` is turned off too, also
 /// once the queue holds the head: only the status on GitHub would then stand
 /// between that head and its merge, and anybody can forge it (F6-J61).
+///
+/// An arm is the core's only while a running task links the PR. One that
+/// outlives that is turned off like auto-merge that somebody else turned on,
+/// also once the queue holds the head (F6-J70).
 pub(crate) fn disarm(state: &State) -> Batch {
     for record in state
         .landings
@@ -116,18 +120,19 @@ pub(crate) fn disarm(state: &State) -> Batch {
         .filter(|l| l.is_open())
         .filter(|l| l.disarm_requested.is_none())
     {
-        let live = state
-            .tasks
-            .get(&record.task_id)
-            .is_some_and(|task| state.has_live_attempt(task));
-        let armed_unreviewed = (record.is_armed() || record.was_armed)
-            && !own_verdict(state, &record.pr, &record.head_sha).lets_land();
+        let task = state.tasks.get(&record.task_id);
+        let live = task.is_some_and(|task| state.has_live_attempt(task));
+        let owned = task.is_some_and(|task| owns(task, &record.pr));
+        let by_the_core = record.is_armed() || record.was_armed;
+        let armed_unreviewed =
+            by_the_core && !own_verdict(state, &record.pr, &record.head_sha).lets_land();
         let reason = match &record.auto_merge {
             AutoMerge::Armed { head } if *head != record.head_sha => DisarmReason::HeadMoved,
             AutoMerge::Unarmed | AutoMerge::Armed { .. } if live => DisarmReason::LiveAttempt,
             _ if armed_unreviewed => DisarmReason::Unreviewed,
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
+            _ if by_the_core && !owned => DisarmReason::NotArmed,
             AutoMerge::Off | AutoMerge::Unarmed | AutoMerge::Armed { .. } => continue,
         };
         return vec![EventBody::LanderDisarmRequested(LanderDisarm {
@@ -140,31 +145,21 @@ pub(crate) fn disarm(state: &State) -> Batch {
 }
 
 /// Pre-checks a green head and requests the arm (flow 6 §4, §5). It waits
-/// while a live attempt holds the PR, since that attempt will attest a new
-/// head, while a landing STOP is on (P5), and while auto-merge is still on
-/// from before or its disarm has no read-back yet (J125): the rest of that
-/// disarm would undo the arm.
+/// as `may_arm` says, and while auto-merge is still on from before or its
+/// disarm has no read-back yet (J125): the rest of that disarm would undo
+/// the arm.
 pub(crate) fn lander(state: &State) -> Batch {
-    if state.stop_is_on(StopScope::Landing) {
-        return Vec::new();
-    }
     for record in state
         .landings
         .iter()
         .filter(|l| l.state == LandingState::Green && l.auto_merge == AutoMerge::Off)
-        .filter(|l| l.disarm_requested.is_none())
+        .filter(|l| l.disarm_requested.is_none() && !l.arm_requested)
     {
-        let (Some(task), false) = (state.tasks.get(&record.task_id), record.arm_requested) else {
+        let Some(checked) = may_arm(state, record) else {
             continue;
         };
-        let Some(repo) = state.repos.get(&record.pr.repo) else {
-            continue;
-        };
-        if state.has_live_attempt(task) {
-            continue;
-        }
         let (pr, head_sha) = (record.pr.clone(), record.head_sha.clone());
-        return vec![match precheck(state, record, task, repo) {
+        return vec![match checked {
             Ok(()) => EventBody::LanderArmRequested(LanderArm { pr, head_sha }),
             Err((rule, binding_fact)) => EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
                 pr,

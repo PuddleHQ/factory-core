@@ -9,7 +9,7 @@ use super::{Batch, edges, fill, name};
 use crate::event::EventBody;
 use crate::ids::JobId;
 use crate::knobs;
-use crate::landing::requires_review;
+use crate::landing::{owns, requires_review};
 use crate::model::{Alert, AlertKind, JobState, LandingState, PoolState, Subject, Tier};
 use crate::payload::Judged;
 use crate::placement::{Board, Candidate};
@@ -95,6 +95,32 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 pr: record.pr.clone(),
             },
             detail: record.unreadable.clone()?,
+        })
+    })
+}
+
+/// A head that the lander does not arm, though a running task links the PR and
+/// no attempt works on it. `unstick` takes that task (F6-J71). For a row that
+/// is not running, its own state says what it waits for.
+fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let stuck = |record: &&LandingRecord| {
+        let task = state.tasks.get(&record.task_id);
+        record.state == LandingState::Refused
+            && task.is_some_and(|task| owns(task, &record.pr) && !state.has_live_attempt(task))
+    };
+    state.landings.iter().filter(stuck).filter_map(|record| {
+        let refusal = record.refusal.as_ref()?;
+        Some(Alert {
+            kind: AlertKind::PrRefused,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail: format!(
+                "{} refuses {}: {}",
+                name(refusal.rule),
+                record.head_sha,
+                refusal.binding_fact
+            ),
         })
     })
 }
@@ -284,6 +310,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     }
 
     out.extend(unanswered_kills(state));
+    out.extend(refused_prs(state));
     out.extend(unreadable_prs(state));
     out.extend(unjudged_prs(state));
     out.extend(repos_without_a_reviewer(state));

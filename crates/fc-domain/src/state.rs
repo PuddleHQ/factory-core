@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 32;
+pub const STATE_VERSION: u32 = 33;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -698,7 +698,8 @@ pub enum Revoke {
 pub enum AutoMerge {
     #[default]
     Off,
-    /// On, by GitHub's word, with no `lander.armed` behind it.
+    /// On, by GitHub's word, with no `lander.armed` of a standing request
+    /// behind it.
     Unarmed,
     /// On, and `lander.armed` read it back for `head`.
     Armed { head: String },
@@ -721,6 +722,8 @@ pub struct LandingRecord {
     /// Why the last poll could not read the PR, until one reads it again.
     /// `observation` is then the last one that did read.
     pub unreadable: Option<String>,
+    /// `lander.arm_requested` named this head, and the lander would still ask
+    /// for it (F6-J70).
     pub arm_requested: bool,
     pub auto_merge: AutoMerge,
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
@@ -773,6 +776,8 @@ impl LandingRecord {
     }
 }
 
+/// Why the pre-check refused the record's head. It stands while the pre-check
+/// would give it again (F6-J71).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
     pub rule: PrecheckRule,
@@ -1175,11 +1180,11 @@ impl State {
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting or queue-failed, whose PR GitHub does
-    /// not let the core open (F6-J36), whose head does not get its `review`
-    /// status (F6-J44), or whose head's last review failed (F6-J34). It needs a
-    /// task with no live attempt, since the new job writes the task's branch
-    /// (G11).
+    /// row whose PR is red, conflicting, queue-failed or refused (F6-J71),
+    /// whose PR GitHub does not let the core open (F6-J36), whose head does not
+    /// get its `review` status (F6-J44), or whose head's last review failed
+    /// (F6-J34). It needs a task with no live attempt, since the new job writes
+    /// the task's branch (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -1195,7 +1200,10 @@ impl State {
                 .any(|landing| {
                     matches!(
                         landing.state,
-                        LandingState::Red | LandingState::Conflict | LandingState::QueueFailed
+                        LandingState::Red
+                            | LandingState::Conflict
+                            | LandingState::QueueFailed
+                            | LandingState::Refused
                     )
                 })
         };
@@ -1233,7 +1241,7 @@ impl State {
             | TaskState::Done { .. }
             | TaskState::Dropped { .. }) => Err(Refused(format!(
                 "{task_id} is {other:?}: unstick needs blocked relaunch-cap, or running with a \
-                 red, conflicting or queue-failed PR"
+                 red, conflicting, queue-failed or refused PR"
             ))),
         }
     }

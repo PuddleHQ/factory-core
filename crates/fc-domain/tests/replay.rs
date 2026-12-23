@@ -1135,6 +1135,137 @@ fn kept_directory() -> Sim {
     sim
 }
 
+/// An arm that is requested and not read back when its PR is closed. Its
+/// read-back comes late, and somebody opens the PR again with auto-merge on.
+fn stale_arm() -> Sim {
+    let mut sim = Sim::ready();
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(1),
+        reason: "maintenance".into(),
+    }));
+    sim.input(green(HEAD));
+    let mut seen = observation(HEAD, Some(Conclusion::Success));
+    seen.state = PrState::Closed;
+    sim.input(observed(seen.clone()));
+    sim.input(armed(HEAD));
+    seen.state = PrState::Open;
+    seen.auto_merge = true;
+    sim.input(observed(seen));
+    let disarm = LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::NotArmed,
+    };
+    assert_eq!(sim.state.landings[0].disarm_requested, Some(disarm.clone()));
+    sim.input(EventBody::LanderDisarmed(disarm));
+    assert_eq!(sim.state.landings[0].state, LandingState::Refused);
+    sim
+}
+
+/// A draft that is made ready. A second one gets another head from an
+/// `unstick`, which the poll shows only after the run. Then somebody pushes the
+/// old head again, which that run did not attest. The next `unstick` starts a run for it, which dies once before the
+/// head is armed. The queue holds the head when the status of its verdict fails
+/// for good, and the row leaves `running` once more.
+fn ended_refusals() -> Sim {
+    let mut sim = landing_on(&["ci", "review"]);
+    pass(&mut sim, head(7, HEAD));
+    let mut draft = seen(7, HEAD);
+    draft.draft = true;
+    sim.input(observed(draft.clone()));
+    sim.input(observed(seen(7, HEAD)));
+    sim.input(observed(draft));
+    let unstick = || {
+        EventBody::TaskUnstuck(TaskUnstuck {
+            task_id: TaskId(1),
+            reason: "nobody speaks for the head".into(),
+        })
+    };
+    sim.input(unstick());
+    let other = sim.current(1);
+    sim.start_from(other, HEAD);
+    sim.input(finish_with_branch(other, HEAD2));
+    pass(&mut sim, head(7, HEAD2));
+    sim.input(observed(seen(7, HEAD)));
+    sim.input(unstick());
+    let first = sim.current(1);
+    sim.start_from(first, HEAD);
+    sim.input(death(first, Cause::Network));
+    up_to(&mut sim, Span::mins(6));
+    let second = sim.current(1);
+    sim.start_from(second, HEAD);
+    sim.input(finish_with_branch(second, HEAD));
+    sim.input(armed(HEAD));
+    let mut queued = seen(7, HEAD);
+    queued.queue_entry = Some(QueueEntry {
+        state: "AWAITING_CHECKS".into(),
+        commit_sha: Some("a".repeat(40)),
+    });
+    sim.input(observed(queued));
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::PostStatus {
+            pr: pr(7),
+            sha: HEAD.into(),
+            judgment_id: JudgmentId(1),
+        },
+        refusals: 12,
+        failing_s: 1_111,
+        reason: "GitHub answered 403: Forbidden".into(),
+    }));
+    sim.input(unstick());
+    let third = sim.current(1);
+    sim.start_from(third, HEAD);
+    sim.input(death(third, Cause::Network));
+    let decided: Vec<String> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            if let EventBody::LanderPrecheckRefused(refused) = &event.body {
+                return Some(format!("{:?}", refused.rule));
+            }
+            let name = event.body.type_name();
+            matches!(name, "lander.arm_requested" | "lander.disarm_requested").then(|| name.into())
+        })
+        .collect();
+    let (arm, disarm) = ("lander.arm_requested", "lander.disarm_requested");
+    assert_eq!(
+        decided,
+        [arm, "P6", arm, "P6", "P1", arm, "P1", "P4", arm, disarm]
+    );
+    sim
+}
+
+/// A draft that the core refused before its ruleset required `review`. It gets
+/// its review when it is ready. Its arm is not read back when somebody closes
+/// the pull request, and opens it again after the drop of the row.
+fn dropped_after_a_refusal() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let mut draft = seen(7, HEAD);
+    draft.draft = true;
+    sim.input(observed(draft));
+    sim.input(requiring(&["ci", "review"]));
+    pass(&mut sim, head(7, HEAD));
+    assert!(sim.state.landings[0].arm_requested);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(9),
+        reason: "maintenance".into(),
+    }));
+    let mut closed = seen(7, HEAD);
+    closed.state = PrState::Closed;
+    sim.input(observed(closed));
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "nobody needs it".into(),
+    }));
+    sim.input(observed(seen(7, HEAD)));
+    assert!(sim.state.tasks[&TaskId(1)].state.is_terminal());
+    assert!(!sim.state.landings[0].arm_requested);
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -1160,6 +1291,9 @@ fn every_run() -> Vec<Sim> {
     runs.extend(standstills());
     runs.push(lifecycle());
     runs.push(overruled_verdicts());
+    runs.push(stale_arm());
+    runs.push(ended_refusals());
+    runs.push(dropped_after_a_refusal());
     runs
 }
 

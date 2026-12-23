@@ -10,7 +10,7 @@ use crate::knobs;
 use crate::landing;
 use crate::model::{
     Applied, AttemptReason, Cause, CleanupOf, Edge, Effect, HostProperties, HostState, JobOutcome,
-    JobState, KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Until, Work,
+    JobState, KillReason, LandingState, RejectReason, TaskClass, TaskState, Until, Work,
     WorkerOutcome,
 };
 use crate::payload::{
@@ -41,6 +41,20 @@ impl State {
     fn apply_body(&mut self, seq: u64, body: &EventBody) {
         self.last_seq = seq;
         self.fold(seq, body);
+        // An arm request stands only while the lander would make it again.
+        // Any event can end that: the task leaves `running`, the PR is
+        // unlinked or becomes a draft, a STOP starts (F6-J70).
+        self.each_landing(|state, record| {
+            if record.arm_requested && !matches!(landing::may_arm(state, record), Some(Ok(()))) {
+                record.arm_requested = false;
+            }
+            // A refusal stands only while the pre-check would give it again
+            // (F6-J71).
+            if record.refusal.is_some() && !landing::refusal_stands(state, record) {
+                record.refusal = None;
+                landing::settle(state, record);
+            }
+        });
         self.drop_settled_failures();
     }
 
@@ -168,16 +182,6 @@ impl State {
                     until: e.until,
                     reason: e.reason.clone(),
                 });
-                // A landing STOP takes back every arm that is not read back
-                // yet (flow 6 §5). The lander pre-checks the head again when
-                // the STOP ends: its base or draft flag may have changed.
-                // And auto-merge that turns on during the STOP has then no
-                // request of the core behind it, so it is turned off.
-                if e.scope == StopScope::Landing {
-                    for record in &mut self.landings {
-                        record.arm_requested = false;
-                    }
-                }
             }
             EventBody::StopCleared(e) => self.stops.retain(|stop| stop.scope != e.scope),
 
@@ -693,19 +697,31 @@ impl State {
             EventBody::LanderArmed(e) => {
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
                     // The arm is a fact about GitHub whatever the record's
-                    // head and state are by now: a later disarm needs it.
-                    record.auto_merge = AutoMerge::Armed {
-                        head: e.head_sha.clone(),
+                    // head and state are by now: a later disarm needs it. It
+                    // is the core's arm of this head only while the request
+                    // stands. The read-back of one that was taken back shows
+                    // auto-merge on with no request behind it (F6-J70).
+                    record.auto_merge = if e.head_sha == record.head_sha && !record.arm_requested {
+                        AutoMerge::Unarmed
+                    } else {
+                        AutoMerge::Armed {
+                            head: e.head_sha.clone(),
+                        }
                     };
                     // `was_armed` lets the queue's commit get a `success`, so
                     // a late read-back for a head the PR left must not set it.
                     // The disarm that such a read-back brings is no substitute:
                     // it is over once `lander.disarmed` is there.
-                    if record.is_armed() {
+                    //
+                    // The core armed this head also when the request is gone
+                    // by now. A log of a core that armed on GitHub's `review`
+                    // has no disarm behind that arm, and once the queue holds
+                    // the head only this says whose arm it was (F6-J61).
+                    if e.head_sha == record.head_sha && record.is_open() {
                         record.was_armed = true;
-                        if record.state == LandingState::Green {
-                            record.state = LandingState::Armed;
-                        }
+                    }
+                    if record.is_armed() && record.state == LandingState::Green {
+                        record.state = LandingState::Armed;
                     }
                 }
             }

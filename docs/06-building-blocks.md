@@ -565,7 +565,7 @@ would ([two loops](01-introduction.md#two-loops)).
 - watches the MWE and diagnoses stuck work. The factory clears stuck tasks
   itself, with no user in the loop (confirmed principle 2026-12-20, decision
   B); in the skeleton, which has no fixer and no investigator, the driver
-  clears a red, conflicting or queue-failed PR, or a `blocked: relaunch-cap`
+  clears a red, conflicting, queue-failed or refused PR, or a `blocked: relaunch-cap`
   row, with a logged `unstick`, which creates a new worker job (attempt reason
   `unstick`, not counted) (**judgment**, J80, J98;
   [flow 6 §9](flows/flow-06-landing.md#9-red-conflict-and-late-red));

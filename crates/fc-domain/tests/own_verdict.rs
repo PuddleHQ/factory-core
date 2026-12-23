@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
+use fc_domain::replay::fold;
 use fc_domain::state::AutoMerge;
 use fc_domain::*;
 use serde_json::json;
@@ -425,7 +426,8 @@ fn a_pull_request_that_was_closed_and_linked_again_keeps_its_verdict() {
 // ---------- the ruleset starts or stops to require `review` ----------
 
 /// A landing STOP keeps an unreviewed head green while the ruleset changes.
-/// P8 must not refuse it, because a refusal would outlast the verdict.
+/// P8 must not refuse it: that fact ends only with a verdict, and a head that is
+/// `refused` gets no review.
 #[test]
 fn in_every_order_the_arm_follows_the_verdict_or_a_ruleset_without_review() {
     let orders = permutations(&["green", "ruleset", "stop ends", "verdict"]);
@@ -549,6 +551,53 @@ fn a_queued_head_that_the_core_armed_without_a_verdict_is_taken_out() {
 
     assert_eq!(auto_merge, AutoMerge::Off);
     assert_eq!(on_ruleset, [disarm_requested(DisarmReason::Unreviewed)]);
+}
+
+/// A core from before F6-J61 read `review` from GitHub and armed the head on
+/// it. Its log has no disarm. This core takes that arm back, also when only the
+/// queue still shows it.
+#[test]
+fn a_head_that_an_earlier_core_armed_without_a_verdict_is_taken_back_after_the_update() {
+    for queued in [false, true] {
+        let mut sim = landing_on(&["ci", "review"]);
+        let on_green = shows(&sim, HEAD, &[("review", PASS)]);
+        let mut after_the_arm = on_green.clone();
+        after_the_arm.auto_merge = !queued;
+        after_the_arm.queue_entry = queued.then(|| QueueEntry {
+            state: "AWAITING_CHECKS".into(),
+            commit_sha: Some(Q1.into()),
+        });
+        for body in [
+            observed(on_green),
+            arm_requested(HEAD),
+            armed(HEAD),
+            observed(after_the_arm),
+        ] {
+            sim.log.push(Event {
+                seq: sim.log.len() as u64 + 1,
+                recorded_at: sim.clock,
+                actor: Actor::Core,
+                idem_key: None,
+                body,
+            });
+        }
+        sim.state = fold(&sim.log);
+
+        let on_boot = sim.boot(config_with_complex(None));
+
+        assert_eq!(on_boot[0], disarm_requested(DisarmReason::Unreviewed));
+        // The head outside the queue also gets the review that it never had. It
+        // waits, because no host has registered yet.
+        let review = ["job.created", "queue.held", "fill.stopped"];
+        let expected = if queued { &[][..] } else { &review };
+        assert_eq!(names(&on_boot[1..]), expected, "in the queue: {queued}");
+        let reviews = reviews_created(&on_boot).into_iter();
+        assert!(
+            reviews
+                .map(|(_, subject)| subject)
+                .eq((!queued).then(|| head(7, HEAD)))
+        );
+    }
 }
 
 /// The queue took the head out and auto-merge is still on, so GitHub may
@@ -766,6 +815,91 @@ fn every_armed_pull_request_of_the_repo_is_disarmed_when_it_starts_to_require_re
         (state_of(&sim, 7), state_of(&sim, 8)),
         (Some(LandingState::Open), Some(LandingState::Open))
     );
+}
+
+/// GitHub holds an armed head to its own rules. So a new rule ends an arm, asked
+/// for or read back, only when it is `review` and the head has no verdict
+/// (F6-J61, F6-J70). A request for a head that is not green any more waits.
+#[test]
+fn a_change_of_the_rules_ends_an_arm_only_for_a_missing_verdict() {
+    #[derive(Debug, PartialEq)]
+    enum Arm {
+        Owed,
+        Waits,
+        Ends,
+    }
+    let cases: [(&[&str], &[&str], Arm); 9] = [
+        (&["ci"], &["ci", "lint"], Arm::Waits),
+        (&["ci"], &["lint"], Arm::Waits),
+        (&["ci"], &[], Arm::Owed),
+        (&["ci"], &["ci", "review"], Arm::Ends),
+        (&["ci"], &["lint", "review"], Arm::Ends),
+        (&["ci", "review"], &["ci", "lint", "review"], Arm::Waits),
+        (&["ci", "review"], &["review"], Arm::Owed),
+        (&["ci", "review"], &["ci"], Arm::Owed),
+        (&["ci", "review"], &[], Arm::Owed),
+    ];
+    for (before, after, expected) in cases {
+        let asked_for = || {
+            let mut sim = landing_on(before);
+            if before.contains(&"review") {
+                pass(&mut sim, head(7, HEAD));
+            } else {
+                sim.input(green(HEAD));
+            }
+            assert_eq!(owed_arms(&sim), 1);
+            sim
+        };
+        let mut read_back = asked_for();
+        read_back.input(armed(HEAD));
+        let mut asked_for = asked_for();
+
+        let on_asked_for = asked_for.input(requiring(after));
+        let on_read_back = read_back.input(requiring(after));
+
+        let arm = match (
+            asked_for.state.landings[0].arm_requested,
+            owed_arms(&asked_for),
+        ) {
+            (true, 1) => Arm::Owed,
+            (true, 0) => Arm::Waits,
+            (false, 0) => Arm::Ends,
+            other => panic!("{other:?}"),
+        };
+        let disarm = disarm_requested(DisarmReason::Unreviewed);
+        let what = format!("{before:?} to {after:?}");
+        assert_eq!(arm, expected, "{what}");
+        assert!(!on_asked_for.contains(&disarm), "{what}");
+        assert_eq!(
+            on_read_back.contains(&disarm),
+            expected == Arm::Ends,
+            "{what}"
+        );
+        asked_for.assert_replays();
+        read_back.assert_replays();
+    }
+}
+
+/// A refusal is about P1 to P7, which read no rule of the ruleset. Once it
+/// ends, the head is held to the rules of that time.
+#[test]
+fn a_refusal_outlives_a_change_of_the_rules_and_its_head_then_meets_them() {
+    let mut sim = landing_on(&["ci"]);
+    let mut draft = shows(&sim, HEAD, &[]);
+    draft.draft = true;
+    sim.input(observed(draft));
+
+    let on_rules = sim.input(requiring(&["ci", "lint"]));
+    let refused = state_of(&sim, 7);
+    let on_ready = sim.input(observed(shows(&sim, HEAD, &[])));
+    let ready = state_of(&sim, 7);
+    let on_lint = sim.input(observed(shows(&sim, HEAD, &[("lint", PASS)])));
+
+    assert_eq!(on_rules, []);
+    assert_eq!(refused, Some(LandingState::Refused));
+    assert_eq!(names(&on_ready), ["alert.cleared"]);
+    assert_eq!(ready, Some(LandingState::Open));
+    assert_eq!(on_lint, [arm_requested(HEAD)]);
 }
 
 // ---------- P8 ----------

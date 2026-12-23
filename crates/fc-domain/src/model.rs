@@ -973,6 +973,8 @@ pub enum AlertKind {
     PrRed,
     PrConflict,
     PrQueueFailed,
+    /// The lander's pre-check refuses the head (F6-J71).
+    PrRefused,
     PrUnreadable,
     /// No review can judge the head (F6-J34).
     PrUnjudged,
@@ -1028,6 +1030,7 @@ impl AlertKind {
             | Self::PrRed
             | Self::PrConflict
             | Self::PrQueueFailed
+            | Self::PrRefused
             | Self::PrUnreadable
             | Self::PrUnjudged
             | Self::ReviewMismatch

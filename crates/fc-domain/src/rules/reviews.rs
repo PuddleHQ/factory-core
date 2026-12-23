@@ -72,8 +72,9 @@ pub enum NoReview {
     UnstickWaits,
     Precheck(PrecheckRule),
     /// The PR was not observed yet, or a pass would not make the head green:
-    /// another required check does not pass, or the PR has a conflict, was
-    /// refused, or is or failed in the merge queue.
+    /// another required check does not pass, or the PR has a conflict, or is or
+    /// failed in the merge queue. A refused head has the rule as `Precheck`,
+    /// since its refusal stands only while that rule does (F6-J71).
     NotReady,
     /// The last review of the head failed. The next one may start at `until`.
     Failed {
