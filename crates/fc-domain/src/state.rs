@@ -8,6 +8,7 @@ use crate::ids::{
     RuntimeName, Size, Span, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
+use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
     CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState,
@@ -150,6 +151,14 @@ impl RepoSettings {
         self.required_checks
             .iter()
             .filter(move |check| !lapsed(check))
+    }
+
+    /// Whether `seen`, a read of the rules in force, is the first to ask for
+    /// `review`. Only then does a change of the rules take an arm back.
+    #[must_use]
+    pub fn gains_review(&self, seen: &[String]) -> bool {
+        let asks = |checks: &[String]| checks.iter().any(|check| check == REVIEW);
+        asks(seen) && !asks(&self.required_checks)
     }
 }
 

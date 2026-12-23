@@ -142,12 +142,11 @@ async fn poll<G: GitHub>(
     }
 }
 
-/// The observations that are news to the core (F6-J9): other required checks
-/// of the rules in force, and with the same ones a PR the core tracks, read or
-/// not, and the newest run per workflow on the integration branch. `state`
-/// must be older than the snapshot, so that the snapshot is
-/// the later word wherever the two differ. `asked_at` is when GitHub was asked
-/// for it.
+/// The observations that are news to the core (F6-J9): first other required
+/// checks of the rules in force, then a PR the core tracks, read or not, and
+/// the newest run per workflow on the integration branch. `state` must be
+/// older than the snapshot, so that the snapshot is the later word wherever
+/// the two differ. `asked_at` is when GitHub was asked for it.
 fn changes(
     state: &State,
     record: &Repo,
@@ -155,16 +154,22 @@ fn changes(
     asked_at: Timestamp,
 ) -> Vec<EventBody> {
     let mut out = Vec::new();
-    // Other rules are the only news of their poll. The core acts on them at
-    // once, and an observation of this poll, asked before that, would show
-    // the auto-merge that the core just turned off as somebody else's. Before
-    // the settings are read back there is nothing to compare with (F6-J18).
-    let held = record.settings.as_ref();
-    if held.is_some_and(|held| !held.in_force().eq(&snapshot.required_checks)) {
-        return vec![EventBody::GhRulesObserved(RulesObserved {
+    // Before the settings are read back there is nothing to compare with
+    // (F6-J18). GitHub promises no order of the rules.
+    let seen: HashSet<&String> = snapshot.required_checks.iter().collect();
+    if let Some(held) = &record.settings
+        && held.in_force().collect::<HashSet<_>>() != seen
+    {
+        out.push(EventBody::GhRulesObserved(RulesObserved {
             repo: record.repo.clone(),
             required_checks: snapshot.required_checks.clone(),
-        })];
+        }));
+        // The core takes its arms back at once. An observation of this poll,
+        // asked before that, would show the auto-merge that the core just
+        // turned off as somebody else's (F6-J64).
+        if held.gains_review(&snapshot.required_checks) {
+            return out;
+        }
     }
     for seen in &snapshot.prs {
         let Some(record) = state.landing(&seen.pr_ref()) else {

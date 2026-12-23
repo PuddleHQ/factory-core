@@ -353,8 +353,8 @@ never on the job.
 rejects, such as one that changes nothing against its base. The PR stays `open`.
 
 - **The alert.** When the second job of the head failed at the relaunch cap, the core raises
-  `pr-unjudged` for the PR. It stands until the PR has a new head, merges or closes, its row
-  ends, or the repo no longer requires `review`.
+  `pr-unjudged` for the PR. It stands until the PR has a new head, merges or closes, or its row
+  ends.
 - **The first exit is `core task unstick`** (§9). The driver's reason says what must change,
   for example "split this", and it reaches the worker's prompt. The new head starts with no
   failed job.
@@ -379,8 +379,8 @@ them (F6-J33). They make no follow-up row.
 **A repo without a reviewer** (F6-J35). When the recorded ruleset of a repo requires `review`
 and no runtime is mapped to the tier `complex`, the alert `unfittable` names the repo and
 `tiers.complex`. The core reads this from its state on every pass, so the alert is there from
-the first pass after a start, before any job waits. It clears when the tier has a runtime or the
-repo no longer requires `review`. The core starts and runs as usual. Its reviews wait, and no PR
+the first pass after a start, before any job waits. It clears when the tier has a runtime. The core
+starts and runs as usual. Its reviews wait, and no PR
 of that repo is armed, because a head without a verdict is not `green`.
 
 **The driver's own PRs** (§4) have no landing record. For those the driver starts
@@ -410,12 +410,6 @@ and that includes the fix for a broken core
   way, a head pushed to an armed PR can merge before the core sees it, if that push also
   forges the status. A driver PR has no landing record, so only the unpinned status
   guards it.
-- **Also open: a ruleset that changes after the enrolment.** The core reads the ruleset of a
-  repo until `repo.settings_applied` is recorded once, and never again. A repo that starts to
-  require `review` later keeps the old rule in the core, which then lands on the status that
-  GitHub shows. So the running core does not produce the second `repo.settings_applied` of
-  tests 10.8 and 10.12 in [§3.5](#35-tests-that-the-code-must-have-mwe) yet. Reading the ruleset again is an issue of
-  its own.
 - **How it shows** (**judgment**, F6-J32). The alert `review-mismatch` names the PR in two
   cases:
   - The PR is open, the core's status on the head was read back, and an observation that the
@@ -427,7 +421,8 @@ and that includes the fix for a broken core
     landing state of the core's verdict.
   - The observation that shows the merge finds no `pass` or `notes` of the core on the merged
     head, on a repo that requires `review`. This is judged once, at that observation, so a
-    repo that starts to require `review` later raises nothing for its old PRs. The alert
+    repo that starts to require `review` later raises nothing for its old PRs. A PR that merged
+    just before, and whose merge no poll had seen when one showed `review`, does get it. The alert
     does not clear, and the row is still `done`. Nobody can take this alert away in the MWE,
     because no command acknowledges an alert. It stays in `core status` and holds nothing up.
     Whoever sees it reads the merged change, and reverts it if it is wrong.
@@ -815,7 +810,7 @@ against a local bare repository:
    back, and then the observation of that poll is recorded: no alert. Somebody posts `failure`
    again, and the next poll shows it: one alert.
 6. A PR merged by hand on an unreviewed head: `done`, and `review-mismatch`.
-7. A repo that starts to require `review` after a merge: no alert for that PR.
+7. A repo that starts to require `review` after a merge that the core saw: no alert for that PR.
 8. Through inputs alone. The ruleset does not require `review`, every check passes, and a
    landing STOP keeps the head `green`. A poll then shows `review` in the ruleset
    (`gh.rules_observed`), and the STOP ends:
@@ -842,14 +837,17 @@ against a local bare repository:
 16. Issue 80, end to end with the real poller. A repo is enrolled with `ci` alone. The ruleset
     gains `review`, and somebody posts `review: success`. Ten polls later nothing is armed, and
     the log holds one `gh.rules_observed`. With a head that the core armed before: the poll
-    that shows `review` records nothing else and takes the arm back with one disarm, and the
+    that shows `review` for the first time records nothing else and takes the arm back with one
+    disarm, and the
     forged status does not bring it again.
 17. A poll records `gh.rules_observed` when the required checks changed, for that repo alone,
-    and a poll of an unchanged ruleset records `gh.poll`.
+    and a poll of an unchanged ruleset records `gh.poll`. Rules that change at each poll, or
+    only in their order, hold back no news of a pull request.
 18. A poll that no longer shows `review`: no arm without a verdict, `ruleset-mismatch` names
     `review`, and the alert clears when a poll shows it again. A poll that shows no required
     check: every check stands, and the alert names them all.
-19. A check other than `review` that the ruleset gains or drops is required or not at once.
+19. A check other than `review` that the ruleset gains or drops is required or not at once. A
+    dropped check that failed on the head keeps it `red` until the next observation.
 20. The rules of a second page are read. A rate limit on the read-back of the enrolment fails
     it, also when a poll read the rules before.
 
@@ -1057,16 +1055,22 @@ rules call (verified, same inventory, T-419). The core makes this structural:
 - **The rules in force, with every poll** [MWE] (**judgment**, F6-J64). The rules call of a
   poll is the read that gives each check its required flag. Its answer is also compared with
   the last one that was recorded for the repo, the read-back of the enrolment at first. When
-  the required checks differ, the poll records `gh.rules_observed {repo, required_checks}`
-  and nothing else. The core acts on the new rules at once. An observation of that poll was
-  asked before, so it would show an auto-merge that the core just turned off as somebody
-  else's. The next poll brings the news of the pull requests, and judges it by the new rules.
+  the required checks differ, whatever their order, the poll records
+  `gh.rules_observed {repo, required_checks}`, and after it the news of the pull requests,
+  which the core judges by the new rules. So rules that change at every poll hold back no
+  news.
+  One change is recorded alone: the first read that shows `review`. The core takes its arms
+  back on it at once. An observation of that poll was asked before, so it would show an
+  auto-merge that the core just turned off as somebody else's. The next poll brings the news.
+  This happens once for a repo, because the core does not believe that `review` is gone.
   An unchanged ruleset records nothing. Before the settings of a repo are read back there is
   nothing to compare with, and nothing is recorded (F6-J18). No call is added.
   - **What the core believes of it** (**judgment**, F6-J65). GitHub holds a pull request to
     its own rules, so the core follows them. A check that the read names is required at once,
     and a head that was `green` without it is `open`. A check other than `review` that the
-    read leaves out is not required any more. If that read was wrong, the core arms early and
+    read leaves out is not required any more. One that GitHub already showed on a head counts
+    until the next observation of that pull request, which holds the new required flag. If that read
+    was wrong, the core arms early and
     GitHub still waits for the check. Two things are not believed of a poll: that `review` is
     gone, and that no check is required at all. A read that lost a rule looks the same as
     either, and a core that drops `review` on it arms a head on a status that anybody can
@@ -1085,12 +1089,17 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     that repo again, and of no other repo. When the ruleset gains `review`, a head without a
     verdict goes from `green` or `armed` to `open`, and an arm of the core is taken back, also
     when the queue holds the head (§5, F6-J61). A merged pull request stays as it is, and gets
-    no alert (§3.2). When the ruleset gains another check, an armed head stays armed, and
+    no alert (§3.2). If the poll that shows `review` is also the first after the merge, the next
+    one records the merge, `review-mismatch` names the pull request, and no command clears it. When
+    the ruleset gains another check, an armed head stays armed, and
     GitHub merges it when that check passes.
   - **What a poll cannot see.** A ruleset that changes after the rules call of a poll is news
     of the next poll of that repo. Until then the core decides on the old rules. A head that
     it arms in that time, on a ruleset that just gained `review`, waits on GitHub for a status
-    that anybody can post.
+    that anybody can post. The rules call returns the rulesets alone. A `review` that classic
+    branch protection requires is not in it, so the core does not see that it is required
+    (GitHub's documentation, not tested). And while the REST budget is used up, a poll goes on
+    with the rules that it read last. A change then waits until the budget is back.
 - **One PR that cannot be read** (**judgment**, F6-J17). GitHub answers a query
   in which one tracked PR does not resolve (it was deleted, or the token cannot
   see it) with the data of the other PRs and an error whose `path` names that
@@ -1776,9 +1785,8 @@ Four more of 2026-12-23, for landing on the core's own verdict (§1, §3.2).
   that never asked for its review.
 - **F6-J61** (2026-12-23, the reason `unreviewed` is a stored word): an arm of the core on a head
   that needs a verdict and has none is taken back, also when the queue holds the head by now.
-  This happens when a ruleset starts to require `review`, which the core does not notice after
-  the enrolment yet (§3.2), and once for each PR that a core of before this rule armed on
-  GitHub's status. Rejected: leaving it on, because GitHub would then
+  This happens when a ruleset starts to require `review` (§6), and once for each PR that a core
+  of before this rule armed on GitHub's status. Rejected: leaving it on, because GitHub would then
   wait for a status that anybody can forge, and merge on the core's arm. An entry in the queue
   that the core did not make stays.
 - **F6-J62** (2026-12-23): `observed_at` is the time at which the core asked GitHub, and an
@@ -1801,11 +1809,14 @@ Four more of 2026-12-23, for a ruleset that changes after the enrolment (§6, is
 
 - **F6-J64** (2026-12-23, the event is hard to reverse): what a poll reads of the rules in force
   is recorded as `gh.rules_observed {repo, required_checks}` when it differs from the last
-  read, as the only news of that poll. Rejected: the observations of the same poll after it,
-  because the core takes an arm back in between, and the observation then shows that
-  auto-merge as one that the core did not turn on (`not-armed`). Rejected: the observations
-  before it, because the core would arm a head by the rules of the last poll. It costs no call, because each poll reads the
-  rules already. Rejected: a second `repo.settings_applied`, which says that the core applied
+  read as a set, before the other news of that poll. The first read that shows `review` is the
+  only news of its poll, because the core takes an arm back on it, and an observation of the
+  same poll would then show that auto-merge as one that the core did not turn on (`not-armed`).
+  No other change takes an arm back. Rejected: every change alone, because rules that change at
+  each poll would hold back the news of the pull requests for good. Rejected: the observations
+  before it, because the core would arm a head by the rules of the last poll. It costs no call,
+  because each poll reads the rules already. Rejected: a second `repo.settings_applied`, which says
+  that the core applied
   the settings and carries fields that no poll reads. Rejected: the required flag of the
   observed checks alone, because a required check that has not reported is in no observation,
   and the core would arm the head before somebody posts it. Rejected: the merge queue of the

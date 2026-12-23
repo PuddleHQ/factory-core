@@ -11,7 +11,7 @@ use crate::payload::{Judged, JudgmentRecorded, PrObserved};
 use crate::state::{AutoMerge, LandingRecord, Repo, RepoSettings, State, Task};
 
 /// The required check that no workflow reports: it is the core's verdict.
-const REVIEW: &str = "review";
+pub(crate) const REVIEW: &str = "review";
 
 /// Whether GitHub may take the check or status `name` for `review`: it
 /// ignores the case (F6-J60).
@@ -182,6 +182,8 @@ fn landing_state(
     }
 }
 
+/// A check that the ruleset dropped still counts here while the observation
+/// that shows it as required is the last one (F6-J65).
 fn is_required(check: &Check, required: Option<&[String]>) -> bool {
     check.required || required.is_some_and(|names| names.contains(&check.name))
 }

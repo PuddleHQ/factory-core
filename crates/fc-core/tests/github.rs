@@ -3329,6 +3329,86 @@ async fn a_poll_records_the_required_checks_when_they_changed_and_only_then() {
     assert_eq!(held(&writer, &gadgets), (vec!["ci".to_owned()], vec![]));
 }
 
+/// One poll of the repo and then of `other`, which has no news. Returns what
+/// the poll of the repo recorded.
+async fn poll_before(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    writer: &Writer,
+    other: &RepoName,
+) -> Vec<EventBody> {
+    let ends = |b: &EventBody| matches!(b, EventBody::GhPoll(poll) if poll.repo == *other);
+    let news = |b: &EventBody| of_the_rules(b) || matches!(b, EventBody::GhPrObserved(_));
+    let ended = recorded(db, ends).await.len();
+    let known = recorded(db, news).await.len();
+    spawn_poller_with(gh, writer, HOUR, HOUR);
+    recorded_nth(db, writer, ended, ends).await;
+    let events = recorded(db, news).await.into_iter().skip(known);
+    events.map(|event| event.body).collect()
+}
+
+/// Two polls that read the same checks in another order read the same rules.
+/// Rules that do change at each poll come with the news of the pull request,
+/// which the core judges by the new ones (F6-J64).
+#[tokio::test]
+async fn rules_that_change_at_each_poll_hold_back_no_news_of_a_pull_request() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    let last = RepoName("acme/zebras".into());
+    gh.fake.push(&last, "main", MAIN_HEAD).unwrap();
+    enrol_repo(&writer, last.clone()).await;
+    until(&writer, |state| {
+        state.repos.values().all(|repo| repo.settings.is_some())
+    })
+    .await;
+
+    let mut polls = Vec::new();
+    for (n, checks) in [
+        ["ci", "lint"],
+        ["lint", "ci"],
+        ["ci", "docs"],
+        ["ci", "lint"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        require(&gh, &repo(), checks);
+        gh.fake
+            .with_world(|world| {
+                let pr = &mut world.repos.get_mut(&repo()).unwrap().prs[0];
+                pr.changed_files = Some(vec![format!("src/{n}.rs")]);
+            })
+            .unwrap();
+        let recorded = poll_before(&db, &gh, &writer, &last).await;
+        polls.push(
+            recorded
+                .into_iter()
+                .map(|body| match body {
+                    EventBody::GhPrObserved(seen) => seen.changed_files.unwrap(),
+                    EventBody::GhRulesObserved(rules) => rules.required_checks,
+                    other => unreachable!("{other:?}"),
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    assert_eq!(
+        polls,
+        [
+            vec![vec!["ci", "lint"], vec!["src/0.rs"]],
+            vec![vec!["src/1.rs"]],
+            vec![vec!["ci", "docs"], vec!["src/2.rs"]],
+            vec![vec!["ci", "lint"], vec!["src/3.rs"]],
+        ]
+    );
+    assert_eq!(
+        held(&writer, &repo()),
+        (vec!["ci".to_owned(), "lint".to_owned()], vec![])
+    );
+}
+
 /// The acceptance of issue 80, first half. The repo was enrolled with `ci`
 /// alone. Its ruleset gains `review`, and somebody posts `review: success`.
 /// The core read the ruleset once, so it took that status for a passed check

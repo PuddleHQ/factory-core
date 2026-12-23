@@ -655,6 +655,26 @@ fn a_check_that_the_ruleset_gains_or_drops_is_required_or_not_at_once() {
     assert_eq!(sim.state.alerts, []);
 }
 
+/// The observation holds the required flag that the check had at its poll.
+#[test]
+fn a_dropped_check_that_failed_on_the_head_counts_until_the_next_observation() {
+    let mut sim = landing_on(&["ci", "lint"]);
+    let lint = |sim: &Sim, required: bool| {
+        let mut seen = shows(sim, HEAD, &[("lint", Some(Conclusion::Failure))]);
+        seen.checks.last_mut().unwrap().required = required;
+        observed(seen)
+    };
+    sim.input(lint(&sim, true));
+
+    let on_drop = sim.input(requiring(&["ci"]));
+    let dropped = state_of(&sim, 7);
+    let on_poll = sim.input(lint(&sim, false));
+
+    assert_eq!((on_drop, dropped), (vec![], Some(LandingState::Red)));
+    assert!(on_poll.contains(&arm_requested(HEAD)), "{on_poll:?}");
+    assert_eq!(state_of(&sim, 7), Some(LandingState::Green));
+}
+
 /// One event is the news of a repo, for each of its pull requests.
 #[test]
 fn every_armed_pull_request_of_the_repo_is_disarmed_when_it_starts_to_require_review() {
