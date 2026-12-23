@@ -490,8 +490,9 @@ request 34 of factory-core in the state `AWAITING_CHECKS`), so the core reads no
 `review`, and its state and description are already right, it records the read-back and posts nothing. A crash between the
 post and the read-back therefore gives at most one status more, equal to the first.
 The read-back of a post is the success of the post itself, and no new read, because GitHub may
-keep the spelling of an earlier context (not verified). After a read-back the core never posts
-that verdict on that commit again, also when the status then changes
+keep the spelling of an earlier context (not verified). After a read-back the core does not post
+that verdict on that commit again, except when the opposite status of another PR covered it (the
+first point above). So it posts nothing when somebody else changes the status
 ([§3.2](#32-who-can-post-the-review-status-mwe)). A post that fails is tried again as every
 effect is, after every due disarm, and can be given up
 ([§6.1](#61-effects-that-keep-failing-s)). GitHub has no call that deletes a status
@@ -934,7 +935,10 @@ that has a landing record but no running task.
 - **[MWE] Queue removal.** A `queue-failed` PR whose head is still green is
   re-armed; a head is re-armed at most after 2 identical queue removals, then
   it is a fixer round (verified, T-2870; flow 1 §4 step 4). A red head after
-  removal is a fixer round.
+  removal is a fixer round. The rule that re-arms must also reset
+  what the landing record holds of the removal (`was_queued`). Otherwise the
+  first observation before the new entry reads as a removal again, the core
+  forgets its new arm (§3.3), and the new queue commit never gets its status.
 
 ## 6. Reading GitHub: the truth, the cadence, the rate limit [S]
 
@@ -1595,7 +1599,8 @@ Four of 2026-12-23, for the posted status.
   reviews would decide whether blocked code can merge. Rejected: one request per commit and
   verdict without that exception. A PR with a `block` would come back to a head that shows
   `success`, and one with a `pass` would keep the `failure` of a PR that left. Each such request
-  needs a push, so the 1,000 statuses of a commit are far away.
+  needs a push, a close or a reopening of one of the PRs, or a new verdict on it, so the 1,000
+  statuses of a commit are far away.
 - **F6-J44**: `unstick` takes a task when the status of its PR's head keeps failing, once the
   alert stands. This extends F6-J36. A commit that takes no more statuses has no other way out.
   Rejected: the same for a queue commit, because the queue ends that by itself.

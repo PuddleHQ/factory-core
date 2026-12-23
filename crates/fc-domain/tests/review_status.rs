@@ -612,6 +612,28 @@ fn two_passes_on_one_head_are_posted_once_each() {
     );
 }
 
+/// `core status` names a hold only where a success is to come.
+#[test]
+fn a_pull_request_that_is_over_or_needs_no_review_is_held_by_nothing() {
+    let held_on = |checks: &[&str]| {
+        let mut sim = landing_on(checks);
+        open_pr(&mut sim, 2, 8, HEAD);
+        block(&mut sim, head(8, HEAD));
+        pass(&mut sim, head(7, HEAD));
+        sim
+    };
+    let holder = |sim: &Sim| sim.state.review_held_by(&pr(7)).map(|(by, _)| by.clone());
+    let mut closed = held_on(&["ci", "review"]);
+    let while_open = holder(&closed);
+    let mut ended = seen(7, HEAD);
+    ended.state = PrState::Closed;
+    closed.input(observed(ended));
+
+    assert_eq!(while_open, Some(pr(8)));
+    assert_eq!(holder(&closed), None);
+    assert_eq!(holder(&held_on(&["ci"])), None);
+}
+
 #[test]
 fn only_an_open_pull_request_of_the_same_repo_and_head_holds_a_success_back() {
     let mut closed = landing();

@@ -51,7 +51,10 @@ pub(crate) fn observe(record: &mut LandingRecord, seen: &PrObserved, required: O
         PrState::Open if is_green(seen, required) => LandingState::Green,
         PrState::Open => LandingState::Open,
     };
-    // Whoever opens the PR or queues the head again is not the core.
+    // Whoever opens the PR or queues the head again is not the core. Nothing
+    // resets `was_queued` at a new arm, since no rule arms a head that the
+    // queue took out. A rule that does so must reset `was_queued` as well, or
+    // the first observation outside the queue forgets that arm here.
     if matches!(
         record.state,
         LandingState::Merged | LandingState::Closed | LandingState::QueueFailed
