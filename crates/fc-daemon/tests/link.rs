@@ -701,3 +701,30 @@ async fn each_runtime_registers_as_its_adapter_detects_it() {
         ]
     );
 }
+
+/// F5-J53: the daemon reads a command of up to `link::MESSAGE_MAX`, four
+/// times the default of gRPC. One over it ends the session unapplied, and
+/// the core sends it again in the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_over_the_default_of_grpc_is_applied_and_one_over_the_limit_ends_the_session() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let directive = |bytes: usize| {
+        core_msg::Body::Directive(Directive {
+            job_id: "J-1".into(),
+            attempt: 1,
+            kind: 0,
+            text: "x".repeat(bytes),
+        })
+    };
+
+    link.send(1, directive(5_000_000)).await;
+    link.ack(1).await;
+    link.send(2, directive(17_000_000)).await;
+
+    let (reg, _) = core.register().await;
+    assert_eq!(reg.last_cmd_seq_applied, 1);
+}
