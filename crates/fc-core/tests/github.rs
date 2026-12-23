@@ -101,6 +101,12 @@ impl Scripted {
         }
     }
 
+    /// The names of the calls made so far, in their order.
+    fn calls(&self) -> Vec<&'static str> {
+        let calls = self.calls.lock().unwrap();
+        calls.iter().map(|(call, _)| *call).collect()
+    }
+
     fn count(&self, call: &str) -> usize {
         self.calls
             .lock()
@@ -252,11 +258,15 @@ async fn start_with(db: &TestDb, config: CoreConfig) -> Writer {
 }
 
 async fn enrol(writer: &Writer) {
+    enrol_repo(writer, repo()).await;
+}
+
+async fn enrol_repo(writer: &Writer, repo: RepoName) {
     writer
         .submit(NewEvent::new(
             Actor::User,
             EventBody::RepoEnrolled(RepoEnrolled {
-                repo: repo(),
+                repo,
                 integration_branch: "main".into(),
                 installation_id: None,
                 spec_paths: Vec::new(),
@@ -1133,7 +1143,16 @@ const PUSHED_HEAD: &str = "3333333333333333333333333333333333333333";
 /// nobody attested. GitHub keeps auto-merge on across it. CI takes
 /// `ci_polls` observations to report on a head.
 async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Writer {
-    let (writer, _runner) = finish(db, gh, serde_json::json!([]), None).await;
+    armed_then_pushed_with_runner(db, gh, ci_polls).await.0
+}
+
+/// `armed_then_pushed`, with the handle of its effect runner.
+async fn armed_then_pushed_with_runner(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    ci_polls: u32,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let (writer, runner) = finish(db, gh, serde_json::json!([]), None).await;
     recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
     writer
         .submit(NewEvent::new(Actor::Core, observed_green(gh).await))
@@ -1145,7 +1164,7 @@ async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Wr
         .unwrap();
     gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
     assert!(the_pr(gh).auto_merge, "the push kept auto-merge on");
-    writer
+    (writer, runner)
 }
 
 /// One step of the fake's CI and queue, recorded as the poller would.
@@ -1456,6 +1475,39 @@ async fn auto_merge_that_github_dropped_before_the_next_poll_is_seen_and_armed_a
     let (before, after) = last_two_observations(&db).await;
     assert_eq!((before.auto_merge, &before), (false, &after));
     assert!(the_pr(&gh).auto_merge, "armed again");
+}
+
+/// The runner makes one call at a time, and it took the due effects in the
+/// order of the outbox, where a disarm comes last. Every effect that was due
+/// with the disarm was tried before it, while auto-merge stayed on.
+#[tokio::test]
+async fn a_due_disarm_is_tried_before_every_other_due_effect() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    // A runner that starts anew finds everything below due at once.
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    for other in ["acme/gears", "acme/sprockets"] {
+        enrol_repo(&writer, RepoName(other.into())).await;
+        gh.fail("apply_settings", api_error());
+    }
+    observe_and_record(&gh, &writer).await;
+    let before = gh.calls().len();
+
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    poll_until(|| gh.calls().len() >= before + 4).await;
+
+    assert_eq!(
+        gh.calls()[before..before + 4],
+        [
+            "arm_state",
+            "disable_auto_merge",
+            "apply_settings",
+            "apply_settings"
+        ]
+    );
+    assert!(!the_pr(&gh).auto_merge);
 }
 
 /// The waits between the runner's reads of the PR for its disarm, in whole

@@ -611,11 +611,14 @@ fn request_lines(seen: &[String]) -> Vec<String> {
 
 #[tokio::test]
 async fn a_server_that_refuses_the_connection_is_a_transport_error() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    // A socket that is bound and never listens: its port refuses every
+    // connection, and no other test can bind it while this one runs.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
 
     let error = read(&client(&base)).await.unwrap_err();
+    drop(socket);
 
     assert_eq!(
         error,
