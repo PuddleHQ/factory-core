@@ -374,6 +374,50 @@ fn deadlines() -> Vec<Sim> {
     vec![silent, not_started, idle, endless, stale]
 }
 
+/// A row and a review whose host never starts them, up to the fifth missed
+/// start (F5-J62). The row goes on, and the host starts the next review of the
+/// head, 6 h later. The token of a third job comes after its start deadline.
+fn missed_starts() -> Vec<Sim> {
+    let mut row = Sim::ready();
+    row.input(add_task(1, Priority::P2));
+    let (mut review, job) = under_review();
+    for attempt in 1..=5 {
+        row.input(minted(at(13, attempt)));
+        up_to(&mut row, knobs::START_DEADLINE);
+        while review.state.attempt(at(job, attempt)).is_none() {
+            up_to(&mut review, Span::mins(5));
+        }
+        review.input(minted(at(job, attempt)));
+        up_to(&mut review, knobs::START_DEADLINE);
+    }
+    assert_eq!(row.current(1), at(13, 6));
+    assert_eq!(review.state.jobs[&JobId(job)].state, JobState::Failed);
+    up_to(&mut review, knobs::TASKLESS_RETRY);
+    let (next, _) = active_review(&review, 7).unwrap();
+    review.start(at(next, 1));
+    assert_eq!(review.state.alerts, []);
+    let (mut no_token, job) = under_review();
+    up_to(&mut no_token, knobs::START_DEADLINE);
+    no_token.input(minted(at(job, 1)));
+    assert_eq!(no_token.state.alerts.len(), 1);
+    no_token.start(at(job, 2));
+    assert_eq!(no_token.state.alerts, []);
+    // A row that waits for room and for its token, and is dropped.
+    let mut dropped = Sim::ready();
+    dropped.input(add_task(1, Priority::P2));
+    dropped.input(register("h1", 2, &[]));
+    up_to(&mut dropped, knobs::START_DEADLINE);
+    let lacks_token = |a: &Alert| a.kind == AlertKind::EffectFailing;
+    assert!(dropped.state.alerts.iter().any(lacks_token));
+    dropped.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "nobody needs it".into(),
+    }));
+    dropped.input(minted(at(13, 1)));
+    assert!(dropped.task_state(1).is_terminal());
+    vec![row, review, no_token, dropped]
+}
+
 /// Kills that `h1` never answers (F5-J55). A worker whose `Death` comes
 /// late, after its relaunch. One whose host registers again, first with the
 /// run and then without it. And a review of a head that moved.
@@ -1286,6 +1330,7 @@ fn every_run() -> Vec<Sim> {
         posted_verdicts(),
     ]);
     runs.extend(deadlines());
+    runs.extend(missed_starts());
     runs.extend(unanswered_kills());
     runs.extend([unnamed_heads(), unnamed_head_without_a_pr()]);
     runs.extend(standstills());

@@ -390,7 +390,9 @@ impl State {
             }
             EventBody::TokenMinted(e) => {
                 if let Some(attempt) = self.attempt_mut(e.at) {
-                    attempt.mint_pending = false;
+                    if attempt.state.is_live() {
+                        attempt.mint_pending = false;
+                    }
                     // One token per fingerprint, since a revoke names the
                     // fingerprint: the dev credential mode mints the same
                     // token on every request (J105).
@@ -1183,6 +1185,8 @@ impl State {
             return;
         }
         attempt.state = AttemptState::Rejected { reason: e.reason };
+        // It stays pending only for a first token (F5-J63).
+        attempt.mint_pending &= attempt.tokens.is_empty();
         let runtime = attempt.runtime.clone();
         // A row is requeued by the rule that handles the reject. A job that
         // waits itself is a candidate again on the next tick, or after the
@@ -1327,6 +1331,8 @@ impl State {
             cause: e.cause,
             counted: e.counted,
         };
+        // It stays pending only for a first token (F5-J63).
+        attempt.mint_pending &= attempt.tokens.is_empty();
 
         // Nothing applies it now. It is not dropped when it comes after a
         // reported death: version 1 of the rules applied such a result, and

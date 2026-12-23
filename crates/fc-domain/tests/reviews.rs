@@ -43,6 +43,17 @@ fn host_rejected(detail: &str) -> EventBody {
     )
 }
 
+/// The alert on the host for `at` is over.
+fn reject_over(at: AttemptRef) -> EventBody {
+    EventBody::AlertCleared(Alert {
+        kind: AlertKind::HostRejected,
+        subject: Subject::Host {
+            host_id: "h1".into(),
+        },
+        detail: format!("{at}: worktree-failed"),
+    })
+}
+
 /// The attempts of J-13 that a pass made.
 fn attempts(decisions: &[EventBody]) -> Vec<u32> {
     decisions
@@ -422,14 +433,16 @@ fn a_review_in_backoff_whose_head_moved_ends_at_once() {
     let review = request(&mut sim, 7, HEAD);
     sim.input(rejected(review, RejectReason::WorktreeFailed));
 
-    // A host that rejected the attempt holds nothing to remove.
-    let cleanup = vec![cleanup_asked(after_a_death.1)];
-    for ((mut sim, review), cleanup) in [(after_a_death, cleanup), ((sim, review), vec![])] {
+    // A host that rejected the attempt holds nothing to remove. Its alert was
+    // about that head.
+    let after = vec![cleanup_asked(after_a_death.1)];
+    let after_a_reject = vec![reject_over(review)];
+    for ((mut sim, review), after) in [(after_a_death, after), ((sim, review), after_a_reject)] {
         assert_eq!(job_state(&sim, review), Some(JobState::Active));
 
         let decisions = sim.input(new_head());
 
-        assert_eq!(decisions, [vec![cancelled(review)], cleanup].concat());
+        assert_eq!(decisions, [vec![cancelled(review)], after].concat());
         sim.wait(Span::mins(10));
         assert_eq!(sim.state.attempt(at(review.job_id.0, 2)), None);
     }
@@ -515,7 +528,9 @@ fn a_cancelled_review_whose_placement_fails_the_fifth_time_is_cancelled_and_not_
     sim.wait(Span::mins(121));
     let fifth = at(job, 5);
     sim.input(minted(fifth));
-    assert_eq!(sim.input(new_head()), vec![kill_order(fifth)]);
+    let mut on_new_head = vec![kill_order(fifth)];
+    on_new_head.extend((1..=4).map(|attempt| reject_over(at(job, attempt))));
+    assert_eq!(sim.input(new_head()), on_new_head);
 
     let decisions = sim.input(rejected(fifth, RejectReason::WorktreeFailed));
 
@@ -529,7 +544,7 @@ fn a_cancelled_review_whose_placement_fails_the_fifth_time_is_cancelled_and_not_
     );
     assert_eq!(
         decisions[3..],
-        [revoke_ordered(fifth)],
+        [revoke_ordered(fifth), reject_over(fifth)],
         "no `subject-job-failed`"
     );
 }

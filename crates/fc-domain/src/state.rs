@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 33;
+pub const STATE_VERSION: u32 = 34;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -501,6 +501,31 @@ impl Job {
             Owner::Own { .. } => None,
         }
     }
+
+    /// How many starts its hosts missed since an attempt of the job last
+    /// started (F5-J62).
+    #[must_use]
+    pub fn missed_starts(&self) -> u32 {
+        let since_a_run = self.attempts.iter().rev().take_while(|a| a.run.is_none());
+        since_a_run.map(|a| u32::from(a.missed_start())).sum()
+    }
+
+    /// Whether an attempt reached its start deadline without a token, and none
+    /// after it was sent to a host (F5-J63).
+    #[must_use]
+    pub fn lacks_token(&self) -> bool {
+        let missed = |attempt: &Attempt| {
+            matches!(
+                attempt.state,
+                AttemptState::Dead {
+                    cause: Cause::RuntimeDropped,
+                    ..
+                }
+            )
+        };
+        let newest = self.attempts.iter().rev();
+        newest.take_while(|a| !a.was_sent()).any(missed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,6 +598,37 @@ impl Attempt {
     #[must_use]
     pub fn end_received(&self) -> bool {
         self.result.is_some() || self.death_report.is_some()
+    }
+
+    /// Whether the host was asked to start the attempt and never did: it ended
+    /// at its start deadline (J111).
+    #[must_use]
+    pub fn missed_start(&self) -> bool {
+        matches!(self.state, AttemptState::Dead { cause, .. } if self.is_missed_by(cause))
+    }
+
+    /// Whether a death of `cause` is a missed start. No `Assign` goes out
+    /// before the first token, so without one the host missed nothing. A death
+    /// that the daemon reported is the answer that a missed start lacks.
+    pub(crate) fn is_missed_by(&self, cause: Cause) -> bool {
+        cause == Cause::RuntimeDropped
+            && self.run.is_none()
+            && self.death_report.is_none()
+            && self.was_sent()
+    }
+
+    /// Whether the attempt had a token while it lived, so that its `Assign`
+    /// went out. The fold leaves the mint of an ended attempt pending only when
+    /// it was for the first token, also when that token comes later.
+    fn was_sent(&self) -> bool {
+        !self.tokens.is_empty() && (self.state.is_live() || !self.mint_pending)
+    }
+
+    /// Whether the end of the attempt raised an alert on its host: the host
+    /// rejected it or missed its start.
+    #[must_use]
+    pub fn blames_host(&self) -> bool {
+        self.missed_start() || matches!(self.state, AttemptState::Rejected { .. })
     }
 
     /// Whether the core ordered the kill for `reason`.

@@ -125,6 +125,16 @@ require_test_run() {
         die "coverage: the passing test run in $cov_target measured another tree (HEAD or a file changed since); run \`scripts/check.sh test coverage\`"
 }
 
+# Fails unless HEAD holds what the tests ran. The added lines are counted from
+# the base to HEAD, so a line that is not committed would go uncounted, and the
+# line numbers of a changed file would name other lines.
+require_committed() {
+    local files
+    files=$(git diff --name-only HEAD -- && git ls-files --others --exclude-standard -- '*.rs')
+    [ -z "$files" ] ||
+        die "coverage: the added lines are counted up to HEAD, and these files are not as HEAD has them; commit them, then run \`scripts/check.sh test coverage\`:"$'\n'"$files"
+}
+
 gate_selftest() {
     bash "$self" --self-test
     python3 -I scripts/follow.py --self-test
@@ -256,6 +266,7 @@ gate_test() {
 gate_coverage() {
     require_tool cargo-llvm-cov cargo-llvm-cov
     export CARGO_TARGET_DIR=$cov_target
+    require_committed
     require_test_run
     eval "$(cargo llvm-cov show-env --sh 2>/dev/null)"
     cargo llvm-cov report --lcov --output-path "$cov_target/lcov.info"
@@ -441,6 +452,48 @@ gate_fixture_tree_key() {
     ) || die "the tree key fixture failed: $out"
     rm -rf "$fixture"
     [ -z "$out" ] || die "the test run's tree key: $out"
+    end_of_gate
+}
+
+# The coverage gate counts the added lines of commits: an edit, staged or not,
+# a deleted file and a new source file are refused by name, and a new file of
+# another kind is not.
+gate_fixture_committed() {
+    local fixture out
+    fixture=$(mktemp -d)
+    out=$(
+        cd "$fixture"
+        # Prints what require_committed names, one file after the other.
+        refused() {
+            local said
+            said=$( (require_committed) 2>&1) && return 0
+            tail -n +2 <<<"$said" | tr '\n' ' '
+        }
+        expect() {
+            local got
+            got=$(refused)
+            [ "$got" = "$2" ] || echo "$1: refused '$got', not '$2'"
+        }
+        git init -q
+        echo ignored.rs >.gitignore
+        echo 1 >a.rs
+        echo 1 >b.toml
+        git add . && git -c user.name=t -c user.email=t@t commit -qm one
+        touch ignored.rs notes.md
+        expect "a committed tree" ""
+        echo 2 >b.toml
+        expect "an edit" "b.toml "
+        git add b.toml
+        expect "a staged edit" "b.toml "
+        echo 1 >c.rs
+        expect "an edit and a new source file" "b.toml c.rs "
+        git checkout -q HEAD -- b.toml
+        expect "a new source file" "c.rs "
+        rm a.rs c.rs
+        expect "a deleted file" "a.rs "
+    ) || die "the committed tree fixture failed: $out"
+    rm -rf "$fixture"
+    [ -z "$out" ] || die "the tree that coverage counts: $out"
     end_of_gate
 }
 
@@ -641,6 +694,23 @@ SHIM
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -q 'the scope is unknown' <<<"$out" && grep -q '^  mutants  *FAIL' <<<"$out"; } ||
         fail "the mutants gate passed a git diff that failed (exit $rc): $out"
+    out=$(bash "$self" fixture-committed 2>&1) || fail "the committed tree fixture failed: $out"
+    # The coverage gate itself asks it, before it looks for a test run.
+    shim=$(mktemp -d)
+    cat >"$shim/git" <<SHIM
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "diff --name-only" ]; then
+    echo not/committed.rs
+    exit
+fi
+exec $(command -v git) "\$@"
+SHIM
+    chmod +x "$shim/git"
+    rc=0
+    out=$(PATH=$shim:$PATH bash "$self" coverage 2>&1) || rc=$?
+    rm -rf "$shim"
+    { [ "$rc" -eq 1 ] && grep -qx 'not/committed.rs' <<<"$out" && grep -q '^  coverage  *FAIL' <<<"$out"; } ||
+        fail "the coverage gate passed a tree that is not committed (exit $rc): $out"
     # A git hook in a linked worktree runs this script with GIT_DIR and
     # GIT_INDEX_FILE set. A fixture's git must not follow them, or its commits
     # land on the caller's branch.

@@ -204,9 +204,102 @@ fn a_row_dropped_in_its_backoff_leaves_no_job_and_no_worktree_behind() {
     sim.assert_replays();
 }
 
+/// T-1 waits for room: `h1` got too small for it, and J-13/1 ended at its start
+/// deadline. `token` is the one that it had.
+fn queued_after_its_start_deadline(token: Option<EventBody>) -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    if let Some(token) = token {
+        sim.input(token);
+    }
+    sim.input(register("h1", 2, &[]));
+    sim.wait(Span::mins(10));
+    assert_eq!(sim.task_state(1), queued(None));
+    sim
+}
+
+/// Its launch is still pending, and so is its token. No later pass may launch
+/// it, and a token that comes late is revoked.
+#[test]
+fn a_row_that_lacks_a_token_is_dropped_with_the_alert_on_it() {
+    let mut sim = queued_after_its_start_deadline(None);
+    let no_token = Alert {
+        kind: AlertKind::EffectFailing,
+        subject: Subject::Job { job_id: JobId(13) },
+        detail: "no GitHub token 600 s after a launch; the last launch was not sent to a host"
+            .into(),
+    };
+    let before = sim.state.alerts.clone();
+
+    give(&mut sim, drop_task(1));
+    let after = sim.state.alerts.clone();
+    let on_token = sim.input(minted(at(13, 1)));
+    sim.input(register("h1", 16, &[]));
+    sim.wait(Span::mins(10));
+
+    assert!(before.contains(&no_token), "{before:?}");
+    assert_eq!(after, []);
+    assert_eq!(on_token, [revoke_ordered(at(13, 1))]);
+    assert_eq!(sim.task_state(1), DROPPED);
+    assert_eq!(sim.current(1), at(13, 1));
+    assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Cancelled);
+    assert_eq!(sim.state.alerts, []);
+    sim.assert_replays();
+}
+
+/// While the attempt that waits for its token lives, the drop is refused.
+#[test]
+fn a_row_whose_launch_waits_for_its_token_is_not_dropped() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+
+    assert_eq!(
+        verdict(&sim, &drop_task(1)),
+        "T-1 has a live attempt: wait for the end of its run"
+    );
+}
+
+/// The start that the host missed says something about the host, whatever
+/// becomes of the row. The worktree that failed was about the row.
+#[test]
+fn the_drop_ends_the_alert_on_a_host_only_when_it_is_about_the_row() {
+    let on_h1 = |kind, detail: &str| Alert {
+        kind,
+        subject: Subject::Host {
+            host_id: "h1".into(),
+        },
+        detail: detail.into(),
+    };
+    let of_the_host = on_h1(
+        AlertKind::StartDeadline,
+        "J-13: an attempt was not started in 600 s",
+    );
+    let of_the_row = on_h1(AlertKind::HostRejected, "J-13/1: worktree-failed");
+    let missed = queued_after_its_start_deadline(Some(minted(at(13, 1))));
+    let mut rejected = Sim::ready();
+    rejected.input(add_task(1, Priority::P2));
+    rejected.input(minted(at(13, 1)));
+    rejected.input(EventBody::AttemptRejected(AttemptRejected {
+        host_id: "h1".into(),
+        at: at(13, 1),
+        reason: RejectReason::WorktreeFailed,
+        detail: "why".into(),
+    }));
+
+    for (mut sim, alert, stays) in [(missed, of_the_host, true), (rejected, of_the_row, false)] {
+        assert!(sim.state.alerts.contains(&alert));
+
+        give(&mut sim, drop_task(1));
+
+        assert_eq!(sim.task_state(1), DROPPED);
+        assert_eq!(sim.state.alerts.contains(&alert), stays, "{alert:?}");
+        sim.assert_replays();
+    }
+}
+
 /// The host was lost with the run on it, and returns after the drop.
 #[test]
-fn a_run_that_outlives_the_drop_on_a_lost_host_is_killed_and_cleaned_up() {
+fn a_run_that_outlives_the_drop_on_a_lost_host_gets_a_kill_and_its_cleanup_is_requested() {
     let (mut sim, at) = Sim::running();
     sim.advance(Span::secs(40)).tick();
     sim.advance(Span::mins(10)).tick();

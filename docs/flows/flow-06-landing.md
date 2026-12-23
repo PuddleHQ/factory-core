@@ -285,7 +285,8 @@ observation.
 
 **Why deaths count and rejects do not.** A job that fails at the cap on its rejects (F5-J42)
 started no run for those rejects, and the fault is mostly the hosts'. It is tried again for as
-long as the head needs a review. A counted death is a run that was paid for, and its cause is
+long as the head needs a review. The same holds for a job that fails at its fifth missed start
+(F5-J62). A counted death is a run that was paid for, and its cause is
 often the PR, for example a diff that no run can read within its budget. Six are two jobs that
 fail at the relaunch cap. They are also three jobs of two dead runs and five rejects each, which
 no count of the caps would stop. One more job can start at five, so a head costs at most eight
@@ -310,7 +311,7 @@ verdict of a PR cannot change while a review of it runs.
 
 | situation | what happens |
 |---|---|
-| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. It takes KILL_DEADLINE (5 min) when the host is online and never reports the death, and the alert `kill-unanswered` then names the host until it does ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)). Then the seven conditions are read for the new head |
+| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host until it starts that runtime (F6-J58). It takes KILL_DEADLINE (5 min) when the host is online and never reports the death, and the alert `kill-unanswered` then names the host until it does ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)). Then the seven conditions are read for the new head |
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it |
 | a head comes back while its cancelled review still ends | the order is final (F6-J51), so the head waits for that end and then gets a job of its own. `core status` shows `none (J-41 is cancelled and has not ended)` |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
@@ -318,8 +319,9 @@ verdict of a PR cannot change while a review of it runs.
 | a landing STOP is on | reviews run, and the status on the head is posted. Nothing is armed (P5), and no status goes on a queue commit until the STOP ends (§3.3) |
 | the review dies | as every job without a task ([flow 5 §7.3](flow-05-jobs-and-runtimes.md#73-counting-rules)): `failed` at its relaunch cap |
 | the host rejects it again and again | `failed` at the fifth counted reject ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes), F5-J42) |
+| the host is online and never starts it | `failed` at the fifth missed start in a row, about 4 h after the first launch, with one `start-deadline` alert on the host ([flow 5 §7.5](flow-05-jobs-and-runtimes.md#75-hung-runs), F5-J62) |
 | the host never answers the `Kill` of a cancelled review | the job ends as `cancelled` at KILL_DEADLINE (5 min), and the new head gets its review then, although the old run may still live (F6-J56). Until then `core status` shows `none (J-41 of another head has not ended)` |
-| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9). When that job is created, the alerts of the failed one end (F6-J58) |
+| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9). When that job is created, the alerts of the failed one end, but for those on a host: they end when that host shows that they are over (F6-J58) |
 | the failed jobs of the head have six counted deaths in all | the standing alert `pr-unjudged`, and no further job for this head (F6-J34) |
 | the PR merges or closes, or its row ends, while a review runs | the review is cancelled |
 
@@ -1310,6 +1312,10 @@ F6-J37 for the disarm.
   first reason while the later failures are not recorded. A recorded refusal with
   another reason replaces it. Once the effect is given up, the alert also says when, and
   names `core effect retry`. It clears when the effect succeeds or is not owed any more.
+  A job whose attempts get no token has one of its own, because each attempt is another
+  mint (F5-J63). It is raised when an attempt of the job reaches its start deadline (10 min,
+  J111) without a token. It clears when an attempt of the job has its token in time, or when the
+  job ends.
 - **`effect.given_up`** takes the effect out of the outbox. The core tries it again:
 
   | effect | tried again after |
@@ -1319,7 +1325,7 @@ F6-J37 for the disarm.
   | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98) |
   | the `review` status of a head | a new head, when that has its own verdict. `core task unstick` brings one: it takes a `running` task when this alert stands for the head of its PR (**judgment**, F6-J44) |
   | the `review` status of a queue commit | a new queue commit. The queue takes an entry out whose required check does not come in time, and the PR is then `queue-failed` (§5), which `unstick` takes |
-  | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up |
+  | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up. Another alert of this kind then stands on the job (F5-J63) |
   | the token revoke | nothing else. Until then the token lives to its own expiry |
 
   A PR whose status was given up has no `review` on GitHub, so nothing merges and the core
@@ -1837,11 +1843,29 @@ Five more of 2026-12-23, for the rule that creates the review (§3.1).
   ([flow 11 §5.1](flow-11-generators-goals.md#51-submitting)), the only limit of a flow on a text
   that an operator hands to a command. Rejected: the 2,000 characters of F5-J50, because that is
   one field of one finding, and a reason can quote every finding of a `block`.
-- **F6-J58** (2026-12-23): the alerts of a failed job without a task end once a later job has the
-  same subject: `subject-job-failed`, `host-rejected`, `start-deadline` and `infra-requeues`. This
-  narrows J109, which keeps them for good. The next job says by itself how it goes, and a head that
+- **F6-J58** (2026-12-23): the alerts on a job without a task, `subject-job-failed` and
+  `infra-requeues`, end once a later job has the same subject, whether the job failed or was
+  cancelled. An alert on a host ends by the rules below. This narrows J109, which keeps them all
+  for good. The next job says by itself how it goes, and a head that
   every host rejects raised 108 alerts in a simulated week. The last failed job of a head keeps
-  its alerts, also when the PR gets a new head, because that head is another subject.
+  `subject-job-failed`, also when the PR gets a new head, because that head is another subject.
+  An alert on a host ends when that host shows that it is over, for a job with a task too:
+  - `start-deadline`, and `host-rejected` with `runtime-unavailable`, when the host starts a later
+    attempt on the same runtime, of whichever job. Another runtime proves nothing, because one can
+    hang while another works;
+  - `host-rejected` with another reason of the host (`capacity`, `disk-full`) when it starts any
+    later attempt;
+  - `host-rejected` with a reason that the job can cause (`worktree-failed`, `other`, F5-J42) when
+    the host starts an attempt of the same task or subject, or when nobody needs that any more: the
+    task has ended, or the pull request has another head, is closed or has merged. The start of
+    another job proves nothing about it;
+  - both when the host rejects or misses an attempt of a later job of the same subject. That raises
+    the alert of the later job in the same pass, so a bad host is named all the time.
+
+  An attempt that waited for its token shows nothing about the host (F5-J63). When the later job
+  runs on another host, an alert that is about the host stays. Rejected: to end it when the later
+  job is created, because nothing then names the bad host. Rejected: to end it at the accept,
+  because a host that accepts and never starts is what `start-deadline` is about.
 
 Four more of 2026-12-23, for landing on the core's own verdict (§1, §3.2).
 

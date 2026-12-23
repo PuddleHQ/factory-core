@@ -44,7 +44,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 14;
+pub const RULES_VERSION: u32 = 15;
 
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.
@@ -202,8 +202,7 @@ fn death(
         out.push(finished(job, JobOutcome::Cancelled));
         return out;
     }
-    // The third counted death: two relaunches are spent (§7.3).
-    let capped = counted && job.counted_deaths >= knobs::RELAUNCH_MAX;
+    let capped = cap_reached(job, attempt, cause);
     let wait = match &job.owner {
         Owner::Task { .. } => {
             let mut out = vec![classified(None)];
@@ -213,20 +212,41 @@ fn death(
         }
         Owner::Own { wait, .. } => wait,
     };
-    if capped {
+    if let Some(why) = capped {
         let mut out = vec![classified(None)];
         out.extend(released);
-        let why = format!("{} counted deaths", job.counted_deaths + 1);
         out.extend(subject_job_failed(job, why));
         return out;
     }
-    let next_attempt_at = backoff_end(state, cause, usage_reset, wait.backoff_step, job.job_id.0);
+    let next_attempt_at = if attempt.is_missed_by(cause) {
+        // As a reject that counts waits (F5-J42), so that a host that is stuck
+        // for an hour fails no job.
+        Some(state.now + knobs::backoff(job.missed_starts(), job.job_id.0))
+    } else {
+        backoff_end(state, cause, usage_reset, wait.backoff_step, job.job_id.0)
+    };
     let mut out = vec![classified(next_attempt_at)];
     out.extend(released);
     if cause.is_infrastructure() && wait.infra_streak + 1 == knobs::INFRA_REQUEUE_ALERT {
         out.push(infra_requeues(Subject::Job { job_id: job.job_id }));
     }
     out
+}
+
+/// Why the job gets no further attempt after this death, if it gets none: the
+/// third counted death, when two relaunches are spent (§7.3), or, for a job
+/// without a task, the fifth start in a row that its hosts missed (F5-J62).
+fn cap_reached(job: &Job, attempt: &Attempt, cause: Cause) -> Option<String> {
+    let deaths = job.counted_deaths + 1;
+    if cause.counts() && deaths > knobs::RELAUNCH_MAX {
+        return Some(format!("{deaths} counted deaths"));
+    }
+    let Owner::Own { .. } = job.owner else {
+        return None;
+    };
+    let missed = job.missed_starts() + 1;
+    (attempt.is_missed_by(cause) && missed >= knobs::REJECTS_MAX)
+        .then(|| format!("{missed} missed starts in a row"))
 }
 
 /// What the row of a task's job does after a death of its attempt: it
@@ -236,7 +256,7 @@ fn row_after_death(
     job: &Job,
     cause: Cause,
     usage_reset: Option<Timestamp>,
-    capped: bool,
+    capped: Option<String>,
 ) -> Batch {
     let Some(task) = state.task_of(job).filter(|t| t.state == TaskState::Running) else {
         return Vec::new();
@@ -253,7 +273,7 @@ fn row_after_death(
         task_id: task.task_id,
     };
     // The skeleton has no investigator, so the row blocks and alerts (J98).
-    if capped {
+    if let Some(why) = capped {
         return vec![
             transition(
                 TaskState::Blocked {
@@ -265,7 +285,7 @@ fn row_after_death(
             EventBody::AlertRaised(Alert {
                 kind: AlertKind::RelaunchCap,
                 subject,
-                detail: format!("{}: {} counted deaths", job.job_id, job.counted_deaths + 1),
+                detail: format!("{}: {why}", job.job_id),
             }),
         ];
     }
