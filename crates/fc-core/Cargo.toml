@@ -29,9 +29,11 @@ tonic = { workspace = true, features = ["tls-ring"] }
 [dev-dependencies]
 fc-cli.workspace = true
 fc-testkit.workspace = true
+prost.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-postgres.workspace = true
+tonic-prost.workspace = true
 
 [lints]
 workspace = true
