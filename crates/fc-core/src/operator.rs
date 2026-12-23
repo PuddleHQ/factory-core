@@ -116,14 +116,15 @@ where
 /// which a worker reads as its instructions.
 const MAX_DROP_REASON: usize = 1_000;
 
-/// Refuses to answer `requested` with the record of another command, which
-/// used the key first.
+/// Refuses to answer `requested` with the record of another request, which
+/// used the key first: another command, or the same with other arguments.
 fn same_command(recorded: &Event, requested: &EventBody) -> Result<(), Status> {
     if recorded.body == *requested {
         return Ok(());
     }
     Err(Status::failed_precondition(format!(
-        "nothing was done: the key is of another command, recorded as event {}. Use a new key",
+        "this request did nothing: the key was first used by event {}, with another command or \
+         other arguments. Use a new key",
         recorded.seq
     )))
 }

@@ -209,10 +209,9 @@ it to feed tasks, as does the user. The CLI is a second front end to the same
 event API as the web UI, not a way around it. It talks to the core's API with
 an operator token; every command is recorded as an event with an idempotency
 key. The skeleton's commands — `core repo add`, `core host add`, `core task
-add`, and the driver's `core task unstick` — and the MWE's `core task drop` and
-`core task remove-dep` are specified in
+add`, and the driver's `core task unstick` — are specified in
 [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
-(**judgment**, J86).
+(**judgment**, J86). The same table has `core task drop` and `core task remove-dep` of the MWE.
 
 ## Lander
 

@@ -157,9 +157,9 @@ The first line that fits applies, and again if it fits the new task too:
     again. The command answers that it dropped nothing, and that the driver waits for the end of
     the run and drops the row again under a new key. Nothing else can come between the check and
     the drop, because the core has one writer.
-  - The key of another command is refused, for a drop and for `core task remove-dep`. The other
-    commands answer with the first record of the key. After that answer the row would still wait,
-    or still run, and the driver would not know it.
+  - A key that was first used with another command or other arguments is refused, for a drop and
+    for `core task remove-dep`. The other commands answer with the first record of the key.
+    After that answer the row would still wait, or still run, and the driver would not know it.
   - The reason has at most 1000 characters. `core status` shows it on the line of the row, and no
     prompt holds it. The reason of an `unstick` may be longer (F6-J57), because a worker reads it.
   - A drop is final. No command brings the row back. The driver adds the work again as a new
@@ -828,8 +828,8 @@ time ([open question 3](#open-questions)).
   line.
 - **F4-J44** (2026-12-23, adds to F4-J24): a drop is refused while the core still opens the
   row's PR, and for a row with a live attempt. A launch in the tick of the command wins over the
-  drop. The key of another command is refused. The reason has a limit, and only `core status`
-  shows it.
+  drop. A key that was first used for something else is refused. The reason has a limit, and only
+  `core status` shows it.
 
 All are reversible defaults.
 

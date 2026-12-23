@@ -162,7 +162,7 @@ over TLS with an **operator token** (the user's or the driver's; the token
 decides the event's `actor`). Every command that changes something
 carries an idempotency key and is recorded as an event before it takes effect; a
 retried command with the same key returns the first result. `core task drop` and
-`core task remove-dep` refuse the key of another command (F4-J44). The skeleton needs:
+`core task remove-dep` refuse a key that was first used for something else (F4-J44). The skeleton needs:
 
 | command | records | notes |
 |---|---|---|

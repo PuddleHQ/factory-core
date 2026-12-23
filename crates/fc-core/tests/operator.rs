@@ -1377,8 +1377,8 @@ fn key_of_another(event: &Event) -> (Code, String) {
     (
         Code::FailedPrecondition,
         format!(
-            "nothing was done: the key is of another command, recorded as event {seq}. Use a new \
-             key"
+            "this request did nothing: the key was first used by event {seq}, with another \
+             command or other arguments. Use a new key"
         ),
     )
 }

@@ -14,7 +14,7 @@ service Operator {
   rpc HostAdd(HostAddRequest) returns (HostAddReply);
   rpc TaskAdd(TaskAddRequest) returns (TaskAddReply);
   rpc TaskUnstick(TaskUnstickRequest) returns (TaskUnstickReply);
-  // These two refuse the key of another command. A drop is also refused when
+  // These two refuse a key first used for something else. A drop is also refused when
   // the row launched before the core applied it (F4-J44).
   rpc TaskDrop(TaskDropRequest) returns (TaskDropReply);
   rpc TaskRemoveDep(TaskRemoveDepRequest) returns (TaskRemoveDepReply);

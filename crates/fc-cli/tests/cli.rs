@@ -563,19 +563,36 @@ async fn task_drop_sends_the_reason_and_prints_its_event() {
     assert_eq!(core.requests(), [format!("{request:?}")]);
 }
 
+/// A flag after `--reason`, as after an empty shell variable, is no reason.
 #[tokio::test]
-async fn a_reason_may_start_with_a_hyphen() {
+async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
     let core = serve().await;
-    for command in [
+    let commands = [
         &["task", "drop", "T-3"][..],
         &["task", "unstick", "T-3"],
         &["effect", "retry"],
-    ] {
-        let line = [command, &["--reason", "- not needed"]].concat();
-        core.cli(&line).await.unwrap();
+    ];
+    for command in commands {
+        for flag in ["--help", "--idem-key=k9", "-x"] {
+            let refused = core.cli(&[command, &["--reason", flag]].concat()).await;
+            let why = refused.unwrap_err();
+            assert!(why.contains("--reason <REASON>"), "{flag}: {why}");
+        }
+    }
+    assert_eq!(core.requests(), Vec::<String>::new());
+
+    for command in commands {
+        let help = core
+            .cli(&[command, &["--help"]].concat())
+            .await
+            .unwrap_err();
+        assert!(help.contains("`--reason=-x`"), "{help}");
+        core.cli(&[command, &["--reason=-x"]].concat())
+            .await
+            .unwrap();
     }
     let sent = core.requests();
-    let with_it = |request: &&String| request.contains(r#"reason: "- not needed""#);
+    let with_it = |request: &&String| request.contains(r#"reason: "-x""#);
     assert_eq!(sent.iter().filter(with_it).count(), 3, "{sent:?}");
 }
 
