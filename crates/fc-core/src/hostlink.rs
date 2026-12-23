@@ -499,6 +499,7 @@ impl<G: GitHub> Session<G> {
                 | Intent::OpenPr { .. }
                 | Intent::Arm { .. }
                 | Intent::Disarm { .. }
+                | Intent::PostStatus { .. }
                 | Intent::Cleanup { .. } => continue,
             };
             if !ok {

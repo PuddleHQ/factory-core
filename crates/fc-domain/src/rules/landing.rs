@@ -12,7 +12,7 @@ use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
     TaskStateChanged,
 };
-use crate::state::{AttemptState, AutoMerge, LandingRecord, Owner, State, Task};
+use crate::state::{AttemptState, AutoMerge, Owner, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
@@ -106,11 +106,10 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// another. Anything else is turned off, and the head is armed afresh after
 /// its own pre-check (the P1 fence).
 pub(crate) fn disarm(state: &State) -> Batch {
-    let open = |l: &&LandingRecord| !matches!(l.state, LandingState::Merged | LandingState::Closed);
     for record in state
         .landings
         .iter()
-        .filter(open)
+        .filter(|l| l.is_open())
         .filter(|l| l.disarm_requested.is_none())
     {
         let live = state

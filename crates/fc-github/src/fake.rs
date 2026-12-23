@@ -19,7 +19,7 @@ use crate::{
     AppliedSettings, ArmState, BranchRunObserved, ClosedPr, Digest, GitHub, GitHubError,
     MintedToken, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, REVIEW, RULESET, RepoName,
     RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Sha256, StatusState, Timestamp,
-    check_commit, check_description, fmt, is_factory_branch, is_review,
+    check_commit, check_status, fmt, is_factory_branch, is_review,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use serde::{Deserialize, Serialize};
@@ -196,11 +196,13 @@ impl FileFake {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => World::default(),
             Err(e) => return Err(e),
         };
+        let before = world.clone();
         for repo in world.repos.values_mut() {
+            // A branch that moves in git now had another head until here.
+            repo.take_in_commits();
             repo.take_in_git()?;
             repo.take_in_commits();
         }
-        let before = world.clone();
         let out = f(&mut world);
         if world != before {
             let mut tmp = self.path.clone().into_os_string();
@@ -749,8 +751,7 @@ impl GitHub for FileFake {
         state: StatusState,
         description: &str,
     ) -> Result<()> {
-        check_commit(sha)?;
-        check_description(description)?;
+        check_status(sha, description)?;
         self.call(|world| {
             let fake = repo_mut(world, repo)?;
             if !fake.commits.contains(sha) {

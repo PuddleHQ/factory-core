@@ -15,9 +15,9 @@ use crate::model::{
     HostLoad, HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable,
     PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason,
     ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome,
-    RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StopScope, TaskClass, TaskKind,
-    TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow,
-    Work,
+    RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope, TaskClass,
+    TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause, UnlinkReason,
+    UsageWindow, Work,
 };
 use crate::result::Finding;
 use serde::{Deserialize, Serialize};
@@ -751,6 +751,30 @@ pub struct LanderDisarm {
     pub pr: PrRef,
     pub head_sha: String,
     pub reason: DisarmReason,
+}
+
+/// `review.status_requested` and its read-back `review.status_posted`: the
+/// core's verdict as the commit status `review` (F6-J28).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewStatus {
+    pub repo: RepoName,
+    pub pr: u64,
+    /// The commit that gets the status: the head, or the merge queue's own.
+    pub sha: String,
+    /// The head that was judged.
+    pub head_sha: String,
+    pub state: StatusState,
+    pub judgment_id: JudgmentId,
+}
+
+impl ReviewStatus {
+    #[must_use]
+    pub fn pr_ref(&self) -> PrRef {
+        PrRef {
+            repo: self.repo.clone(),
+            number: self.pr,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

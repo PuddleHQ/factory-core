@@ -597,7 +597,7 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
     let head = push_script(&rig, &script);
 
     rig.h.stop().await;
-    let mut store = rig.h.request_review(&head).await;
+    let mut store = rig.h.request_review(7, &head).await;
     rig.h.start(kill_at).await;
     let dir = rig.placed_review().await;
     assert_holds_the_head(&dir, &head);
@@ -728,7 +728,7 @@ async fn a_result_too_large_for_one_message_is_refused_to_the_run_and_blocks_not
     );
 
     rig.h.stop().await;
-    let mut store = rig.h.request_review(&head).await;
+    let mut store = rig.h.request_review(7, &head).await;
     rig.h.start(None).await;
     let dir = rig.placed_review().await;
     rig.until(

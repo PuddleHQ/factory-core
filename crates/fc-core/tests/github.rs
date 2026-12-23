@@ -17,25 +17,25 @@ use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
     HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, QueueEntry,
-    RejectReason, Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, Subject,
-    TaskKind, TaskSource, Tier, Totals,
+    RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState,
+    Subject, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
-    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm, LanderDisarm,
-    PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived,
-    TaskCreated, TokenMinted, TokenRevoked,
+    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, JobRequested, LanderArm,
+    LanderDisarm, PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
+    ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::{FailingEffect, Revoke};
 use fc_domain::{
     Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
 };
 use fc_github::{
-    AppliedSettings, ArmState, ClosedPr, FakeQueue, FileFake, GitHub, GitHubError, MintedToken,
-    NewPr, PrHandle, RepoSnapshot, Secret, SeenStatus,
+    AppliedSettings, ArmState, ClosedPr, FakeQueue, FakeStatus, FileFake, GitHub, GitHubError,
+    MintedToken, NewPr, PrHandle, RepoSnapshot, Secret, SeenStatus,
 };
-use fc_proto::operator::v1::StatusRequest;
 use fc_proto::operator::v1::operator_server::Operator as _;
+use fc_proto::operator::v1::{StatusReply, StatusRequest};
 use fc_store::NewEvent;
 use fc_testkit::TestDb;
 use std::collections::VecDeque;
@@ -63,7 +63,8 @@ struct Scripted {
     observed: Mutex<Vec<(Instant, Vec<u64>)>>,
     /// The PR of each `arm_state`.
     arm_reads: Mutex<Vec<u64>>,
-    /// How long `arm_state` and `apply_settings` hang before they fail.
+    /// How long `arm_state`, `apply_settings` and `review_status` hang before
+    /// they fail.
     hangs: Mutex<Option<Duration>>,
     /// Where the failures of effects are recorded, once a test measures time.
     recorder: Mutex<Option<watch::Receiver<Arc<fc_domain::State>>>>,
@@ -90,20 +91,25 @@ impl Scripted {
         })
     }
 
-    /// From now on GitHub answers no read before a disarm and no settings call:
-    /// each ends at the client's timeout.
+    /// From now on GitHub answers no read before a disarm or a status and no
+    /// settings call: each ends at the client's timeout.
     fn hang(&self, timeout: Duration) {
         *self.hangs.lock().unwrap() = Some(timeout);
+    }
+
+    fn answer_again(&self) {
+        *self.hangs.lock().unwrap() = None;
     }
 
     async fn hung(&self) -> fc_github::Result<()> {
         let Some(timeout) = *self.hangs.lock().unwrap() else {
             return Ok(());
         };
+        // The core may give the call up before the client does.
+        let _ended = HoldsClock(self);
         // This is no wait for a condition: it is how long the call takes
         // before the client gives up, and the test's paused clock jumps it.
         tokio::time::sleep(timeout).await;
-        self.hold_clock();
         Err(GitHubError::Transport("operation timed out".into()))
     }
 
@@ -143,7 +149,11 @@ impl Scripted {
         }
         tokio::task::spawn_blocking(move || {
             let since = std::time::Instant::now();
-            while state.borrow().failing_effects == before && since.elapsed() < PATIENCE {
+            // A writer that is gone, at the end of a test, records nothing.
+            while state.has_changed().is_ok()
+                && state.borrow().failing_effects == before
+                && since.elapsed() < PATIENCE
+            {
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
@@ -214,6 +224,15 @@ impl Scripted {
             .iter()
             .map(|ms| (ms + 500) / 1_000)
             .collect()
+    }
+}
+
+/// Holds the clock of a call that hangs, once the call ends.
+struct HoldsClock<'a>(&'a Scripted);
+
+impl Drop for HoldsClock<'_> {
+    fn drop(&mut self) {
+        self.0.hold_clock();
     }
 }
 
@@ -297,6 +316,7 @@ impl GitHub for Scripted {
         sha: &str,
     ) -> fc_github::Result<Option<SeenStatus>> {
         self.enter("review_status")?;
+        self.hung().await?;
         self.fake.review_status(repo, sha).await
     }
 
@@ -885,11 +905,16 @@ async fn finish(
     if let Some((fast, slow)) = cadence {
         spawn_poller_with(gh, &writer, fast, slow);
     }
-    enrol(&writer).await;
-    until(&writer, settings_applied).await;
-    let at = dispatch_one(&writer).await;
-    report_finish(&writer, gh, at, 1, verified).await;
+    finish_first(&writer, gh, verified).await;
     (writer, runner)
+}
+
+/// Enrols the repo and runs T-1 on it to a `finish` result.
+async fn finish_first(writer: &Writer, gh: &Scripted, verified: serde_json::Value) {
+    enrol(writer).await;
+    until(writer, settings_applied).await;
+    let at = dispatch_one(writer).await;
+    report_finish(writer, gh, at, 1, verified).await;
 }
 
 /// Runs the attempt `at` of T-`n`, once its token is minted, to a `finish`
@@ -2274,6 +2299,11 @@ async fn a_pull_request_github_refuses_is_given_up_until_the_operator_asks() {
 
 /// The kinds of the alerts in the order `core status` shows them.
 async fn alert_kinds_of_status(writer: &Writer) -> Vec<String> {
+    let reply = status_of_core(writer).await;
+    reply.alerts.into_iter().map(|a| a.kind).collect()
+}
+
+async fn status_of_core(writer: &Writer) -> StatusReply {
     let token = OperatorToken {
         actor: OperatorActor::User,
         hash: token_hash("fco_user"),
@@ -2283,8 +2313,7 @@ async fn alert_kinds_of_status(writer: &Writer) -> Vec<String> {
     request
         .metadata_mut()
         .insert("authorization", "Bearer fco_user".parse().unwrap());
-    let reply = service.status(request).await.unwrap().into_inner();
-    reply.alerts.into_iter().map(|a| a.kind).collect()
+    service.status(request).await.unwrap().into_inner()
 }
 
 /// F6-J37: a disarm GitHub refuses is tried every thirty seconds for as long
@@ -2647,4 +2676,384 @@ async fn another_commit_of_the_queue_entry_alone_is_news() {
             }
         ]
     );
+}
+
+// ---------- the core's verdict as a status (flow 6 §3.3) ----------
+
+fn with_review() -> Vec<String> {
+    vec!["ci".into(), "review".into()]
+}
+
+/// T-1's PR is open at `TASK_HEAD` on a repo that requires `review`. No
+/// poller runs.
+async fn open_pr_to_review(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let mut config = standard_tier();
+    let choices = config.tiers[&Tier::Standard].clone();
+    config.tiers.insert(Tier::Complex, choices);
+    let writer = start_with(db, config).await;
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), with_review()));
+    finish_first(&writer, gh, serde_json::json!([])).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    (writer, runner)
+}
+
+/// Starts a review of PR `number` at `TASK_HEAD`.
+async fn start_review(writer: &Writer, number: u64) -> AttemptRef {
+    let subject = ReviewSubject {
+        repo: repo(),
+        pr: number,
+        head_sha: TASK_HEAD.into(),
+    };
+    input(
+        writer,
+        EventBody::JobRequested(JobRequested {
+            job: Taskless {
+                work: TasklessWork::Review { subject },
+                priority: None,
+            },
+        }),
+    )
+    .await;
+    let job_id = *writer.state().jobs.last_key_value().unwrap().0;
+    let at = AttemptRef { job_id, attempt: 1 };
+    until(writer, |state| {
+        state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
+    })
+    .await;
+    input(
+        writer,
+        EventBody::AttemptAccepted(AttemptAccepted {
+            host_id: HostId("h1".into()),
+            at,
+            boot_id: "h1-boot".into(),
+        }),
+    )
+    .await;
+    input(
+        writer,
+        EventBody::AttemptStarted(AttemptStarted {
+            host_id: HostId("h1".into()),
+            at,
+            pgid: 3,
+            pid: 4,
+            worktree_path: format!("/w/{job_id}/a1"),
+            branch: String::new(),
+            base_sha: TASK_HEAD.into(),
+        }),
+    )
+    .await;
+    at
+}
+
+/// Ends the review `at` as `notes` with one finding.
+async fn give_notes(writer: &Writer, at: AttemptRef) {
+    give(writer, at, "notes", false).await;
+}
+
+/// Ends the review `at` as `verdict` with one finding.
+async fn give(writer: &Writer, at: AttemptRef, verdict: &str, blocking: bool) {
+    let payload = serde_json::json!({
+        "schema": "review/1",
+        "kind": "review",
+        "payload": {
+            "verdict": verdict,
+            "findings": [{"file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": blocking}],
+            "summary": "one finding"
+        },
+        "brief_final": {"finished": "f", "done": [], "verified": [], "decisions": [],
+            "dead_ends": [], "next_step": "none"}
+    });
+    input(
+        writer,
+        EventBody::ResultReceived(ResultReceived {
+            host_id: HostId("h1".into()),
+            at,
+            payload,
+            exit: Exit::default(),
+            totals: Totals::default(),
+            branch_attestation: None,
+            result_resumed: false,
+            raw_tail_ref: None,
+        }),
+    )
+    .await;
+}
+
+fn status_of(at: AttemptRef) -> FakeStatus {
+    FakeStatus {
+        context: "review".into(),
+        state: "success".into(),
+        description: Some(format!("V-1 notes by {}: 1 finding, 0 blocking", at.job_id)),
+    }
+}
+
+fn statuses_on(gh: &Scripted, sha: &str) -> Vec<FakeStatus> {
+    let world = gh.fake.world().unwrap();
+    let statuses = world.repos[&repo()].statuses.get(sha);
+    statuses.cloned().unwrap_or_default()
+}
+
+/// The commits of the recorded read-backs, in order.
+async fn posted_on(db: &TestDb) -> Vec<String> {
+    recorded(db, |b| matches!(b, EventBody::ReviewStatusPosted(_)))
+        .await
+        .into_iter()
+        .filter_map(|event| {
+            let EventBody::ReviewStatusPosted(status) = event.body else {
+                return None;
+            };
+            Some(status.sha)
+        })
+        .collect()
+}
+
+async fn until_posted(writer: &Writer) {
+    until(writer, |state| {
+        let post = state.landing(&pr()).and_then(|l| l.review_posts.last());
+        post.is_some_and(|post| post.posted_at.is_some())
+    })
+    .await;
+}
+
+/// The ruleset asks for `review` on the head and on the queue's commit, and
+/// only the core reports it.
+#[tokio::test]
+async fn a_verdict_is_posted_on_the_head_and_on_the_queue_commit_and_the_pr_merges() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    observe_and_record(&gh, &writer).await;
+    observe_and_record(&gh, &writer).await;
+    let unreviewed = landing_of(&writer).state;
+
+    let at = start_review(&writer, 1).await;
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+    let on_head = statuses_on(&gh, TASK_HEAD);
+    observe_and_record(&gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    observe_and_record(&gh, &writer).await;
+    let queue_commit = the_pr(&gh).queue_commit.unwrap();
+    until_posted(&writer).await;
+    let on_queue_commit = statuses_on(&gh, &queue_commit);
+    observe_and_record(&gh, &writer).await;
+
+    assert_eq!(unreviewed, LandingState::Open);
+    assert_eq!(on_head, [status_of(at)]);
+    assert_eq!(on_queue_commit, [status_of(at)]);
+    assert_eq!(the_pr(&gh).state, PrState::Merged);
+    assert_eq!(posted_on(&db).await, [TASK_HEAD.to_owned(), queue_commit]);
+}
+
+#[tokio::test]
+async fn a_post_that_fails_three_times_is_tried_after_1_2_and_4_seconds_and_posts_once() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    let at = start_review(&writer, 1).await;
+    for _ in 0..3 {
+        gh.fail("post_status", api_error());
+    }
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+
+    assert_eq!(gh.gap_secs("post_status"), [1, 2, 4]);
+    assert_eq!(statuses_on(&gh, TASK_HEAD), [status_of(at)]);
+    assert_eq!(posted_on(&db).await, [TASK_HEAD]);
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_post_is_read_back_and_not_posted_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    let at = start_review(&writer, 1).await;
+    gh.lose("post_status");
+
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+
+    assert_eq!((gh.count("review_status"), gh.count("post_status")), (2, 1));
+    assert_eq!(posted_on(&db).await, [TASK_HEAD]);
+}
+
+/// The ruleset takes only the exact context, and GitHub may keep the spelling
+/// of an earlier status. So the core posts beside it, and trusts its own post.
+#[tokio::test]
+async fn a_status_of_another_spelling_is_posted_over_once() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    let at = start_review(&writer, 1).await;
+    let other = FakeStatus {
+        context: "Review".into(),
+        ..status_of(at)
+    };
+    gh.fake
+        .with_world(|world| {
+            let statuses = &mut world.repos.get_mut(&repo()).unwrap().statuses;
+            statuses.insert(TASK_HEAD.into(), vec![other.clone()]);
+        })
+        .unwrap();
+
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+
+    assert_eq!(statuses_on(&gh, TASK_HEAD), [other, status_of(at)]);
+    assert_eq!(gh.count("review_status"), 1);
+}
+
+/// A read of ten pages could take five minutes, and a disarm waits for it.
+#[tokio::test]
+async fn a_read_of_the_statuses_that_hangs_ends_and_is_tried_again() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    let at = start_review(&writer, 1).await;
+    gh.hang(Duration::from_hours(1));
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+
+    give_notes(&writer, at).await;
+    poll_until(|| gh.count("review_status") == 3).await;
+    gh.answer_again();
+    until_posted(&writer).await;
+
+    // Each read ends after 30 s, and the waits after it are 1, 2 and 4 s.
+    assert_eq!(gh.gap_secs("review_status"), [31, 32, 34]);
+    let failed = recorded(&db, |b| matches!(b, EventBody::EffectFailed(_))).await;
+    let EventBody::EffectFailed(failed) = &failed[0].body else {
+        unreachable!()
+    };
+    assert_eq!(
+        (failed.refusals, failed.reason.as_str()),
+        (0, "transport: the read of the statuses timed out")
+    );
+    assert_eq!(statuses_on(&gh, TASK_HEAD), [status_of(at)]);
+}
+
+/// The post on another pull request waits for the disarm.
+#[tokio::test]
+async fn a_due_disarm_is_tried_before_a_due_status() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = open_pr_to_review(&db, &gh).await;
+    let second = add_task(&writer, 2).await;
+    report_finish(&writer, &gh, second, 2, serde_json::json!([])).await;
+    let second_pr = PrRef {
+        repo: repo(),
+        number: 2,
+    };
+    until(&writer, |state| state.landing(&second_pr).is_some()).await;
+    let at = start_review(&writer, 2).await;
+    until(&writer, |state| state.outbox().is_empty()).await;
+    // A runner that starts anew finds everything below due at once.
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    // Someone turned auto-merge on for the first, which has no verdict.
+    gh.fake
+        .with_world(|world| {
+            let prs = &mut world.repos.get_mut(&repo()).unwrap().prs;
+            prs[0].auto_merge = true;
+        })
+        .unwrap();
+    gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
+    give_notes(&writer, at).await;
+    observe_and_record(&gh, &writer).await;
+    let before = gh.calls().len();
+
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), with_review()));
+    poll_until(|| gh.calls().len() >= before + 5).await;
+
+    assert_eq!(
+        gh.calls()[before..before + 5],
+        [
+            "arm_state",
+            "disable_auto_merge",
+            "revoke_token",
+            "review_status",
+            "post_status"
+        ]
+    );
+}
+
+/// GitHub takes 1,000 statuses for a commit and context, and refuses each
+/// one after.
+#[tokio::test]
+async fn a_status_github_refuses_is_given_up_until_the_operator_asks() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    let at = start_review(&writer, 1).await;
+    for _ in 0..12 {
+        gh.fail("post_status", GitHubError::Refused("too many".into()));
+    }
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    give_notes(&writer, at).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::EffectGivenUp(_))).await;
+    // The wait shows that no try follows, so there is no condition to poll
+    // for. It passes at once on the paused clock.
+    tokio::time::sleep(Duration::from_hours(1)).await;
+    let tries = gh.count("post_status");
+    let alerts = effect_alerts(&writer.state());
+
+    input(
+        &writer,
+        EventBody::EffectRetried(EffectRetried {
+            reason: "somebody asked GitHub".into(),
+        }),
+    )
+    .await;
+    until_posted(&writer).await;
+
+    assert_eq!(tries, 12);
+    assert_eq!(
+        alerts,
+        [Alert {
+            kind: AlertKind::EffectFailing,
+            subject: Subject::Pr { pr: pr() },
+            detail: format!(
+                "post the review status of V-1 on {TASK_HEAD} (given up at {}; `core effect \
+                 retry` tries it again): GitHub refused the call: too many",
+                given_up_at(&db).await
+            ),
+        }]
+    );
+    assert_eq!(statuses_on(&gh, TASK_HEAD), [status_of(at)]);
+    assert_eq!(effect_alerts(&writer.state()), []);
+}
+
+/// The passed one waits with nothing else to say why.
+#[tokio::test]
+async fn the_status_names_the_block_that_holds_back_a_pass_on_the_same_head() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    let second = add_task(&writer, 2).await;
+    report_finish(&writer, &gh, second, 2, serde_json::json!([])).await;
+    let second_pr = PrRef {
+        repo: repo(),
+        number: 2,
+    };
+    until(&writer, |state| state.landing(&second_pr).is_some()).await;
+    let at = start_review(&writer, 2).await;
+    give(&writer, at, "block", true).await;
+    let at = start_review(&writer, 1).await;
+    give_notes(&writer, at).await;
+
+    let held: Vec<String> = status_of_core(&writer)
+        .await
+        .tasks
+        .into_iter()
+        .flat_map(|task| task.prs)
+        .map(|pr| pr.review_held_by)
+        .collect();
+
+    assert_eq!(held, ["acme/widgets#2 (V-1 block)", ""]);
 }

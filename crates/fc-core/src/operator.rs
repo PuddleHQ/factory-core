@@ -420,6 +420,9 @@ fn status(state: &State) -> pb::StatusReply {
                             number: pr.number,
                             landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
                             head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
+                            review_held_by: state
+                                .review_held_by(pr)
+                                .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
                         }
                     })
                     .collect(),

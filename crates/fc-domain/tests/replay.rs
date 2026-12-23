@@ -538,6 +538,86 @@ fn review() -> Sim {
     sim
 }
 
+/// A verdict that goes on its head and on two commits of the merge queue, the
+/// second one after a landing STOP. Its first post fails for good and is tried
+/// again. A pull request with the same head is blocked before that, so the
+/// pass waits until that one has another head. At the end it is back.
+fn posted_verdicts() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(requiring(&["ci", "review"]));
+    open_pr(&mut sim, 1, 7, HEAD);
+    open_pr(&mut sim, 2, 8, HEAD);
+    let seen = |number: u64, sha: &str, commit: Option<&str>| {
+        let mut seen = observation(sha, Some(Conclusion::Success));
+        seen.pr = number;
+        seen.checks.push(Check {
+            name: "review".into(),
+            ..check(Some(Conclusion::Success))
+        });
+        seen.queue_entry = commit.map(|commit| QueueEntry {
+            state: "AWAITING_CHECKS".into(),
+            commit_sha: Some(commit.into()),
+        });
+        observed(seen)
+    };
+    judge(&mut sim, head(8, HEAD), "block", &[true]);
+    judge(&mut sim, head(7, HEAD), "notes", &[false]);
+    sim.input(seen(8, HEAD2, None));
+    let (q1, q2) = ("a".repeat(40), "b".repeat(40));
+    let status = |sha: &str| ReviewStatus {
+        repo: REPO.into(),
+        pr: 7,
+        sha: sha.into(),
+        head_sha: HEAD.into(),
+        state: StatusState::Success,
+        judgment_id: JudgmentId(2),
+    };
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::PostStatus {
+            pr: pr(7),
+            sha: HEAD.into(),
+            judgment_id: JudgmentId(2),
+        },
+        refusals: 12,
+        failing_s: 1_111,
+        reason: "GitHub answered 403: Forbidden".into(),
+    }));
+    sim.input(EventBody::EffectRetried(EffectRetried {
+        reason: "the token has the scope now".into(),
+    }));
+    sim.input(EventBody::ReviewStatusPosted(status(HEAD)));
+    sim.input(seen(7, HEAD, None));
+    sim.input(EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    }));
+    sim.input(seen(7, HEAD, Some(&q1)));
+    sim.input(EventBody::ReviewStatusPosted(status(&q1)));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: sim.clock + Span::mins(8),
+        reason: "freeze".into(),
+    }));
+    sim.input(seen(7, HEAD, Some(&q2)));
+    up_to(&mut sim, Span::mins(8));
+    sim.input(seen(8, HEAD, None));
+    let requested: Vec<(u64, &str)> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::ReviewStatusRequested(status) = &event.body else {
+                return None;
+            };
+            Some((status.pr, status.sha.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        requested,
+        [(8, HEAD), (7, HEAD), (7, &q1), (7, &q2), (8, HEAD)]
+    );
+    sim
+}
+
 /// Rows that wait for a dep, for a decision, for the end of a STOP and for
 /// room on the host.
 fn holds() -> Sim {
@@ -681,6 +761,7 @@ fn every_run() -> Vec<Sim> {
         kept_directory(),
         holds(),
         refusals(),
+        posted_verdicts(),
     ]);
     runs.extend(deadlines());
     runs.extend(standstills());
