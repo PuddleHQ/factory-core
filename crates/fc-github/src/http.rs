@@ -113,10 +113,24 @@ impl Path {
     }
 }
 
+/// The `type` of a GraphQL error that refuses the call for what it asks.
+const REFUSALS: [&str; 4] = [
+    "FORBIDDEN",
+    "INSUFFICIENT_SCOPES",
+    "NOT_FOUND",
+    "UNPROCESSABLE",
+];
+
 fn graphql_failed(errors: &[Value]) -> GitHubError {
-    GitHubError::Api {
-        status: 200,
-        message: Value::from(errors).to_string(),
+    let message = Value::from(errors).to_string();
+    let refused = |error: &Value| str_at(error, "/type").is_some_and(|t| REFUSALS.contains(&t));
+    if errors.iter().all(refused) {
+        GitHubError::Refused(message)
+    } else {
+        GitHubError::Api {
+            status: 200,
+            message,
+        }
     }
 }
 
@@ -296,15 +310,16 @@ impl HttpGitHub {
         headers: &HeaderMap,
         body: &str,
     ) -> Option<GitHubError> {
+        let retry_after_s: Option<u32> = header(headers, "retry-after");
         let exhausted = header::<u32>(headers, "x-ratelimit-remaining") == Some(0);
         let says_so = body.to_ascii_lowercase().contains("rate limit");
         let limited = status == StatusCode::TOO_MANY_REQUESTS
-            || (status == StatusCode::FORBIDDEN && (exhausted || says_so));
+            || (status == StatusCode::FORBIDDEN
+                && (exhausted || says_so || retry_after_s.is_some()));
         if !limited {
             return None;
         }
         let at = now();
-        let retry_after_s: Option<u32> = header(headers, "retry-after");
         let reset: Option<i64> = header(headers, "x-ratelimit-reset");
         let mut budget = self.budget();
         let until = match (retry_after_s, reset.filter(|_| exhausted)) {
@@ -859,12 +874,9 @@ impl GitHub for HttpGitHub {
         // The rules in force are what GitHub holds a PR to. A ruleset that
         // lists a check and does not bind the branch requires nothing there.
         if let Some(lacking) = required_checks.iter().find(|c| !required.contains(c)) {
-            return Err(GitHubError::Api {
-                status: 200,
-                message: format!(
-                    "the rules in force on {integration_branch} do not require {lacking:?}"
-                ),
-            });
+            return Err(GitHubError::Refused(format!(
+                "the rules in force on {integration_branch} do not require {lacking:?}"
+            )));
         }
         let read = self.call(Method::GET, &repo_path, None).await?;
         Ok(AppliedSettings {

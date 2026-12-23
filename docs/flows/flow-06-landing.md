@@ -117,6 +117,8 @@ credentials.)
    GitHub write follows this pattern — recorded intent, idempotent call,
    recorded read-back — so a `kill -9` at any point gives one PR, never two
    (**judgment**, F6-J3; the skeleton's no-duplicate measure, round 11).
+6. **A write that keeps failing** raises an alert, and one that GitHub refuses
+   for good is given up until something changes (§6.1).
 
 A fixer [MWE] is a separate P0 task row linked by `fix_of` to the task and PR
 it fixes (confirmed 2026-12-20, decision A). Its job pushes to the existing PR
@@ -330,7 +332,7 @@ that has a landing record but no running task.
   reads the PR again. The core cannot close this: it turns auto-merge off only
   after a read, because a write without a read could not be recorded as a
   fact. The alert `pr-unreadable` names the PR while the PR alone cannot be
-  read. What the core does bound is the time after GitHub answers again: the
+  read, and `disarm-failing` names it after 2 min without a disarm (§6.1). What the core does bound is the time after GitHub answers again: the
   next try of the disarm is then at most 30 s away (§6, F6-J20), or as far as
   a rate limit says. The effect runner makes one call at a time. A disarm that
   was not tried yet goes before every other due effect, so its first try waits
@@ -420,12 +422,15 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     but after an outage the first good poll may have nothing new to record,
     so only the cap is sure. An arm keeps the 5 min cap: a late arm lands a PR
     later and merges nothing unattested. The effect runner makes one call at a
-    time, so three more rules share it out. A disarm that was not tried yet
+    time, so four more rules share it out. A disarm that was not tried yet
     goes before every other due effect, whatever its place in the outbox.
     After a disarm fails, one other due effect has its turn before a disarm
     that failed before, and of those disarms the one that has been due the
     longest goes first: two disarms that each took 30 s to fail were otherwise
-    due again in turn, and no other effect ran at all. And every call to GitHub
+    due again in turn, and no other effect ran at all. The other effects take
+    turns in the same way: one that was not tried yet goes first, then the one
+    that has been due the longest. In the order of the outbox, eight calls that
+    each hung for 30 s left the last ones without a try. And every call to GitHub
     ends after 30 s, with 10 s for the connect: a call that never ended held
     back every effect behind it.
   - **An answer of the wrong shape is no read either** (**judgment**, F6-J19).
@@ -481,6 +486,53 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   event per repo with the time and the rate budget. Rules read only recorded
   observations, so a replay reaches the same verdicts (**judgment**, F6-J9,
   revised 2026-12-22; J47).
+
+### 6.1 Effects that keep failing [S]
+
+The effects are the repo settings, the token mint and revoke, the pull request,
+the arm and the disarm. A failed one is tried again after 1 s, doubling to
+5 min (a disarm to 30 s, F6-J20). What follows is **judgment**, F6-J36, and
+F6-J37 for the disarm.
+
+- **Each failure is recorded** as the input `effect.failed`, with the time since
+  the first failure and the number of refusals in a row. The effect runner
+  measures both. The rules decide on them, so a replay decides the same.
+- **A refusal is an answer that says no to the call itself:** status 401, 403,
+  404, 410, 422 or 451; a GraphQL answer whose every error is `FORBIDDEN`,
+  `INSUFFICIENT_SCOPES`, `NOT_FOUND` or `UNPROCESSABLE`; a settings read-back
+  that lacks a required check the config asks for; and a call the credential
+  mode cannot make. Everything else is no refusal: a rate limit, a 5xx, a lost
+  connection, an answer of the wrong shape, an unreadable PR. A 403 is a rate
+  limit when it has a `Retry-After`, an empty budget or the words "rate limit".
+- **One refusal proves nothing.** GitHub answers 404 just after it created what the
+  call names, and it can answer any of these while it fails. Time tells them
+  apart. An effect is given up after **10 refusals in a row** and **15 min** of
+  failures, which with the waits above is the 12th try, after 18.5 min. Any
+  other failure starts the count of refusals again.
+- **The alert `effect-failing`** is raised after 15 min of failures of any kind,
+  so also when nothing is given up. It names the repo, the task, the job or the
+  PR, the effect and the newest reason. It clears when the effect succeeds or is
+  not owed any more.
+- **`effect.given_up`** takes the effect out of the outbox. The core tries it again:
+
+  | effect | tried again after |
+  |---|---|
+  | all | a restart of the core, which is how a new token or a new config comes in; `core effect retry --reason <text>` |
+  | the arm | a new head, or a head that turns green again: that is a new arm |
+  | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98) |
+  | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up |
+  | the token revoke | nothing else. Until then the token lives to its own expiry |
+
+  The alert stands through a retry, until the effect succeeds.
+- **A disarm is never given up** (F6-J37). While it fails, GitHub may merge a head
+  that nobody attested. It is tried every 30 s for as long as it is owed. After
+  2 min of failures of any kind it raises its own alert, `disarm-failing`. This is
+  the most serious alert there is: `core status` lists it first, and it needs the
+  user ([flow 8 §6](flow-08-recovery.md#6-telling-someone)), who can turn
+  auto-merge off or close the PR on GitHub. Once the alert stands, its failures are
+  not recorded any more, so the log does not grow with them.
+- **The reason is GitHub's text.** It is recorded on one line, cut at 300
+  characters, with every GitHub token in it replaced by `[token]`.
 
 ## 7. Done semantics
 
@@ -621,7 +673,10 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]` |
 | `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]` |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-unreadable`, `cleanup-kept`, `github-stale`, and `review-mismatch` [MWE]), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm` or `disarm`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
+| `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
+| `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-unreadable`, `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and `review-mismatch` [MWE]), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -721,12 +776,19 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   unknown kind are left out.
 - **F6-J20** — a failed disarm waits at most 30 s, where another effect waits
   up to 5 min; a disarm not tried yet goes before every other due effect, and
-  after a failed disarm one other effect has its turn; and every call to
-  GitHub ends after 30 s.
+  after a failed disarm one other effect has its turn; the other effects take
+  turns too; and every call to GitHub ends after 30 s.
 - **F6-J21** — `core repo add` refuses a repo name that GitHub does not allow;
   the rule is not applied to a replayed log.
 - **F6-J22** (2026-12-22): `changed_files[]` has as many paths as GitHub's changed-file count, or the
   PR is unreadable for that poll.
+- **F6-J36** (2026-12-23): an effect on GitHub that fails for 15 min raises
+  `effect-failing`. One that GitHub also refused 10 times in a row is given up until the
+  core restarts, an operator asks, or the effect itself is another one (§6.1). A status
+  alone does not say that a refusal is permanent, so count and time decide. The other
+  choice was to give up at the first refusal; it would drop the work of every passing 404.
+- **F6-J37** (2026-12-23): a disarm is never given up, and after 2 min of failures it raises
+  `disarm-failing`, the most serious alert (§6.1).
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
@@ -742,7 +804,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 |---|---|---|
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact | read the PR; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
-| Alerts | red and conflicting PRs (skeleton), cleanup kept paths, GitHub stale | acknowledge |
+| Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale | acknowledge |
 
 ## Open questions
 

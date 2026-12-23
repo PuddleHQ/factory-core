@@ -14,6 +14,8 @@ service Operator {
   rpc HostAdd(HostAddRequest) returns (HostAddReply);
   rpc TaskAdd(TaskAddRequest) returns (TaskAddReply);
   rpc TaskUnstick(TaskUnstickRequest) returns (TaskUnstickReply);
+  // Tries every given-up effect on GitHub again (F6-J36).
+  rpc EffectRetry(EffectRetryRequest) returns (EffectRetryReply);
   rpc Status(StatusRequest) returns (StatusReply);
 }
 
@@ -61,6 +63,12 @@ message TaskUnstickRequest {
   string reason = 3;
 }
 message TaskUnstickReply { uint64 event_seq = 1; bool duplicate = 2; }
+
+message EffectRetryRequest {
+  string idempotency_key = 1;
+  string reason = 2;
+}
+message EffectRetryReply { uint64 event_seq = 1; bool duplicate = 2; }
 
 message StatusRequest {}
 message StatusReply {

@@ -8,20 +8,21 @@ use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    Applied, AttemptReason, Cause, HostProperties, HostState, JobOutcome, JobState, KillReason,
-    LandingState, RejectReason, StopScope, TaskClass, TaskState, Work, WorkerOutcome,
+    Applied, AttemptReason, Cause, Effect, HostProperties, HostState, JobOutcome, JobState,
+    KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work, WorkerOutcome,
 };
 use crate::payload::{
-    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, JobCreated,
-    ResultApplied, TaskCreated, TaskPrLinked,
+    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
+    JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::parse_worker_result;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner, Poll, PrIntent,
-    ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings, Reservation,
-    Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
+    DeathReport, FailingEffect, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner, Poll,
+    PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings,
+    Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
 };
+use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl State {
@@ -34,12 +35,17 @@ impl State {
         self.apply_body(self.last_seq + 1, body);
     }
 
+    fn apply_body(&mut self, seq: u64, body: &EventBody) {
+        self.last_seq = seq;
+        self.fold(seq, body);
+        self.drop_settled_failures();
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the fold is one match with an arm per event type"
     )]
-    fn apply_body(&mut self, seq: u64, body: &EventBody) {
-        self.last_seq = seq;
+    fn fold(&mut self, seq: u64, body: &EventBody) {
         match body {
             EventBody::CoreBooted(e) => {
                 self.now = self.now.max(e.at);
@@ -49,6 +55,7 @@ impl State {
                     at: self.now,
                 });
                 self.boot_count += 1;
+                self.retry_effects();
                 self.config = e.config.clone();
                 let pools: Vec<PoolId> = e
                     .config
@@ -622,6 +629,14 @@ impl State {
                 }
             }
 
+            EventBody::EffectFailed(e) => self.effect_failed(e),
+            EventBody::EffectGivenUp(e) => {
+                for failing in &mut self.failing_effects {
+                    failing.given_up |= failing.effect == e.effect;
+                }
+            }
+            EventBody::EffectRetried(_) => self.retry_effects(),
+
             EventBody::AlertRaised(alert) => self.alerts.push(alert.clone()),
             EventBody::AlertCleared(alert) => self.alerts.retain(|a| a != alert),
         }
@@ -737,6 +752,45 @@ impl State {
         }
         attempt.last_activity = Some(now);
         Some(attempt)
+    }
+
+    fn effect_failed(&mut self, e: &EffectFailed) {
+        let known = self
+            .failing_effects
+            .iter_mut()
+            .find(|failing| failing.effect == e.effect);
+        if let Some(known) = known {
+            known.refusals = e.refusals;
+            known.failing_s = known.failing_s.max(e.failing_s);
+            known.reason.clone_from(&e.reason);
+        } else {
+            self.failing_effects.push(FailingEffect {
+                effect: e.effect.clone(),
+                refusals: e.refusals,
+                failing_s: e.failing_s,
+                reason: e.reason.clone(),
+                given_up: false,
+            });
+        }
+    }
+
+    /// Owes every given-up effect again. Its alert stands until it succeeds.
+    fn retry_effects(&mut self) {
+        for failing in &mut self.failing_effects {
+            failing.given_up = false;
+            failing.refusals = 0;
+        }
+    }
+
+    /// Forgets the failures of an effect that is not owed any more: it
+    /// succeeded, or its head, attempt or landing moved on.
+    fn drop_settled_failures(&mut self) {
+        if self.failing_effects.is_empty() {
+            return;
+        }
+        let owed: Vec<Effect> = self.owed().iter().filter_map(Intent::effect).collect();
+        self.failing_effects
+            .retain(|failing| owed.contains(&failing.effect));
     }
 
     /// Every report of a stray asks for a `Kill`, also while an earlier one

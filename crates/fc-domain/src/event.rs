@@ -10,16 +10,16 @@ use crate::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
     AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
-    GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
-    HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
-    JobFinished, JobRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved,
-    PrOpenRequested, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
-    ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied, ResultReceived,
-    ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
-    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
-    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
-    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
-    UsageProbeRestarted, UsageSampled,
+    EffectFailed, EffectGivenUp, EffectRetried, GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled,
+    HostHeartbeat, HostRegistered, HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused,
+    JobAssignPending, JobCreated, JobFinished, JobRequested, LanderArm, LanderDisarm,
+    LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable, RepoEnrolled,
+    RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied,
+    ResultReceived, ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
+    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated,
+    TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
+    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -307,6 +307,10 @@ catalogue! {
     Input    "lander.disarmed"         v 1 => LanderDisarmed(LanderDisarm),
     Decision "cleanup.requested"       v 1 => CleanupRequested(CleanupRequested),
     Input    "cleanup.done"            v 1 => CleanupDone(CleanupDone),
+
+    Input    "effect.failed"           v 1 => EffectFailed(EffectFailed),
+    Decision "effect.given_up"         v 1 => EffectGivenUp(EffectGivenUp),
+    Input    "effect.retried"          v 1 => EffectRetried(EffectRetried),
 
     Decision "alert.raised"            v 1 => AlertRaised(Alert),
     Decision "alert.cleared"           v 1 => AlertCleared(Alert),

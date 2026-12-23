@@ -213,7 +213,8 @@ pings every minute, and a push service on the user's phone.
 - **From inside the core**, `notice.requested` sends an alert to the channel,
   and `notice.sent` is the read-back, as for every other effect. Only alerts
   that need the user are sent: the default is a pool that has been `stale` for
-  2 h (**judgment**, F8-J7). Alerts that the driver can act on stay in the UI
+  2 h (**judgment**, F8-J7), and `disarm-failing`, at once: GitHub may then merge a
+  head that nobody attested (**judgment**, F6-J37). Alerts that the driver can act on stay in the UI
   and in `core status`.
 
 **There is no push service yet** (confirmed, user, 2026-12-22). Until one is

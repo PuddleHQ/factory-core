@@ -10,7 +10,7 @@ use crate::ids::{
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion,
-    CoreConfig, DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad,
+    CoreConfig, DisarmReason, Disposition, Effect, Exit, FinishedAttempt, Footprint, HostLoad,
     HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState,
     PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
     Resources, ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
@@ -704,4 +704,31 @@ pub struct CleanupDone {
     pub host_id: HostId,
     pub removed: Vec<String>,
     pub kept: Vec<KeptPath>,
+}
+
+/// `effect.failed`: one try of an effect failed (F6-J36). The effect runner
+/// measures both numbers, since the core's clock has no finer grain than a
+/// tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectFailed {
+    pub effect: Effect,
+    /// How many of its last tries in a row GitHub refused; 0 when this one
+    /// failed another way.
+    pub refusals: u32,
+    /// Since its first failure with no success after it.
+    pub failing_s: u32,
+    pub reason: String,
+}
+
+/// `effect.given_up`: the outbox owes the effect no more, until the core
+/// starts again or an operator asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectGivenUp {
+    pub effect: Effect,
+}
+
+/// `effect.retried`: an operator has every given-up effect tried again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectRetried {
+    pub reason: String,
 }

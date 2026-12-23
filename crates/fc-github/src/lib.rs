@@ -168,6 +168,9 @@ pub enum GitHubError {
     },
     #[error("GitHub answered {status}: {message}")]
     Api { status: u16, message: String },
+    /// An answer with status 200 that says no to the call itself.
+    #[error("GitHub refused the call: {0}")]
+    Refused(String),
     /// GitHub read the rest of the answer and not this PR (F6-J17).
     #[error("GitHub cannot read pull request {pr}: {reason}")]
     PrUnreadable { pr: u64, reason: String },
@@ -177,6 +180,52 @@ pub enum GitHubError {
     Unsupported(String),
     #[error("the fake GitHub: {0}")]
     Fake(String),
+}
+
+/// The longest error text an event records, in characters.
+const MAX_EVENT_TEXT: usize = 300;
+
+/// How every token of GitHub starts.
+const TOKEN_PREFIXES: [&str; 6] = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
+
+impl GitHubError {
+    /// Whether GitHub refused the call for what it asks, so that the same
+    /// call may get the same answer for ever: no access, no such thing, not
+    /// valid. Whether it does is for time to tell. A 404 also comes just
+    /// after a creation, and any of these while GitHub fails (F6-J36).
+    #[must_use]
+    pub fn is_refusal(&self) -> bool {
+        match self {
+            Self::Api { status, .. } => matches!(status, 401 | 403 | 404 | 410 | 422 | 451),
+            Self::Refused(_) | Self::Unsupported(_) => true,
+            Self::RateLimited { .. }
+            | Self::PrUnreadable { .. }
+            | Self::Transport(_)
+            | Self::Fake(_) => false,
+        }
+    }
+
+    /// The error as an event may hold it: on one line, no longer than 300
+    /// characters, and with no token in it, whatever GitHub put there.
+    #[must_use]
+    pub fn event_text(&self) -> String {
+        let text = self.to_string().replace(char::is_control, " ");
+        without_tokens(&text).chars().take(MAX_EVENT_TEXT).collect()
+    }
+}
+
+fn without_tokens(text: &str) -> String {
+    let in_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = TOKEN_PREFIXES.iter().filter_map(|p| rest.find(p)).min() {
+        let (before, token) = rest.split_at(at);
+        out.push_str(before);
+        out.push_str("[token]");
+        rest = token.trim_start_matches(in_token);
+    }
+    out.push_str(rest);
+    out
 }
 
 pub type Result<T> = std::result::Result<T, GitHubError>;
@@ -283,6 +332,63 @@ mod tests {
 
         assert_eq!(secret.expose(), "gho_test");
         assert_eq!(format!("{secret:?}"), "Secret(sha256:bd64091717dc440f)");
+    }
+
+    #[test]
+    fn a_refusal_is_a_no_to_the_call_itself() {
+        let api = |status| GitHubError::Api {
+            status,
+            message: String::new(),
+        };
+        let refusals: Vec<u16> = (100..600).filter(|s| api(*s).is_refusal()).collect();
+        let others = [
+            GitHubError::RateLimited {
+                status: 403,
+                retry_after_s: None,
+                until: Timestamp(0),
+            },
+            GitHubError::PrUnreadable {
+                pr: 7,
+                reason: "gone".into(),
+            },
+            GitHubError::Transport("reset".into()),
+            GitHubError::Fake("off".into()),
+        ];
+
+        assert_eq!(refusals, [401, 403, 404, 410, 422, 451]);
+        assert!(GitHubError::Refused("no".into()).is_refusal());
+        assert!(GitHubError::Unsupported("the App".into()).is_refusal());
+        assert!(!others.iter().any(GitHubError::is_refusal));
+    }
+
+    #[test]
+    fn the_text_for_an_event_is_one_line_with_no_token_in_it() {
+        let text = |message: &str| {
+            GitHubError::Api {
+                status: 422,
+                message: message.into(),
+            }
+            .event_text()
+        };
+
+        assert_eq!(text("a\r\nb\tc\u{1b}d"), "GitHub answered 422: a  b c d");
+        for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"] {
+            assert_eq!(
+                text(&format!("bad \"{prefix}aZ09_b-c.d\", ok")),
+                "GitHub answered 422: bad \"[token]\", ok"
+            );
+        }
+        assert_eq!(
+            text("ghs_1 then gho_2 and ghs_3"),
+            "GitHub answered 422: [token] then [token] and [token]"
+        );
+    }
+
+    #[test]
+    fn the_text_for_an_event_is_cut_at_300_characters() {
+        let long = GitHubError::Transport("é".repeat(400)).event_text();
+
+        assert_eq!(long, format!("transport: {}", "é".repeat(289)));
     }
 
     fn observed(number: u64) -> PrObserved {

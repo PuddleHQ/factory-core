@@ -1017,10 +1017,7 @@ async fn graphql_errors_fail_the_call() {
     ])
     .await;
     let gh = client(&base);
-    let refused = GitHubError::Api {
-        status: 200,
-        message: errors.to_string(),
-    };
+    let refused = GitHubError::Refused(errors.to_string());
 
     assert_eq!(
         gh.enable_auto_merge(&pr_ref(7), "h1").await.unwrap_err(),
@@ -1294,10 +1291,7 @@ async fn a_read_back_that_lacks_a_check_asked_for_fails_the_settings() {
 
     assert_eq!(
         error,
-        GitHubError::Api {
-            status: 200,
-            message: "the rules in force on master do not require \"review\"".into()
-        }
+        GitHubError::Refused("the rules in force on master do not require \"review\"".into())
     );
     assert_eq!(
         request_lines(&seen.lock().unwrap()),
@@ -1440,6 +1434,78 @@ async fn a_pr_the_open_list_read_is_observed_whatever_its_alias_answered() {
     );
 }
 
+/// A GraphQL answer refuses the call only when each of its errors does.
+#[tokio::test]
+async fn graphql_errors_are_a_refusal_when_every_one_of_them_is() {
+    let error = |kind: &str| json!({"type": kind, "message": "no"});
+    let refusals = [
+        error("FORBIDDEN"),
+        error("INSUFFICIENT_SCOPES"),
+        error("NOT_FOUND"),
+        error("UNPROCESSABLE"),
+    ];
+    let with = |other: serde_json::Value| {
+        let mut errors = refusals.to_vec();
+        errors.push(other);
+        serde_json::Value::from(errors)
+    };
+    let all = serde_json::Value::from(refusals.to_vec());
+    let failed = |errors: &serde_json::Value| GitHubError::Api {
+        status: 200,
+        message: errors.to_string(),
+    };
+    let unknown = with(error("SERVICE_UNAVAILABLE"));
+    let untyped = with(json!({"message": "Something went wrong"}));
+    let rows = [
+        (all.clone(), GitHubError::Refused(all.to_string())),
+        (unknown.clone(), failed(&unknown)),
+        (untyped.clone(), failed(&untyped)),
+    ];
+    for (errors, expected) in rows {
+        let (base, _) = serve(vec![
+            node_id("PR_7"),
+            ok(&json!({"data": null, "errors": errors})),
+        ])
+        .await;
+
+        let error = client(&base)
+            .disable_auto_merge(&pr_ref(7))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, expected);
+    }
+}
+
+/// GitHub's secondary limits answer 403 with a `Retry-After`, and not always
+/// with the words. Read as a refusal, it would count against the effect.
+#[tokio::test]
+async fn a_403_with_a_retry_after_is_a_rate_limit() {
+    let (base, _) = serve(vec![(
+        403,
+        vec![("retry-after", "30".into())],
+        r#"{"message":"You have triggered an abuse detection mechanism"}"#.into(),
+    )])
+    .await;
+
+    let error = client(&base)
+        .find_open_pr(&repo(), "task/T-1")
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            GitHubError::RateLimited {
+                status: 403,
+                retry_after_s: Some(30),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
 /// Only an error whose path names the alias of a tracked PR is that PR's
 /// alone. Any other leaves the rest of the answer in doubt.
 #[tokio::test]
@@ -1448,7 +1514,6 @@ async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
     let repository = json!({"open": {"nodes": []}, "t7": seven, "t9": null, "ref": null});
     for other in [
         json!({"message": "Something went wrong while executing your query."}),
-        json!({"type": "NOT_FOUND", "path": ["repository"], "message": "no repository"}),
         json!({"path": ["repository", "ref", "target"], "message": "no ref"}),
         json!({"path": ["repository", "open", "nodes", 0], "message": "no node"}),
         json!({"path": ["repository", "t8"], "message": "an alias nobody asked for"}),

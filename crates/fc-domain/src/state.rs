@@ -8,7 +8,7 @@ use crate::ids::{
 };
 use crate::knobs;
 use crate::model::{
-    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig,
+    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig, Effect,
     FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState, KeptPath,
     KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, RevokeOutcome,
@@ -54,6 +54,8 @@ pub struct State {
     pub refused_input: Option<InputRefused>,
     /// Refused `brief_update` calls waiting for `brief.update_refused`.
     pub brief_refusals: Vec<BriefRefusal>,
+    /// Each owed effect on GitHub whose last try failed (F6-J36).
+    pub failing_effects: Vec<FailingEffect>,
     /// The measured peaks of each task class, what admission sizes the
     /// class by (§1.3).
     pub class_peaks: Vec<ClassPeaks>,
@@ -592,6 +594,32 @@ pub struct BriefRefusal {
     pub errors: Vec<String>,
 }
 
+/// An effect that failed and is still owed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailingEffect {
+    pub effect: Effect,
+    pub refusals: u32,
+    /// The longest run of failures one core measured. It outlives a restart,
+    /// and so does the alert.
+    pub failing_s: u32,
+    pub reason: String,
+    /// The outbox leaves it out.
+    pub given_up: bool,
+}
+
+impl FailingEffect {
+    /// Whether it failed for long enough to need someone.
+    #[must_use]
+    pub fn is_lasting(&self) -> bool {
+        let limit = if self.effect.is_disarm() {
+            knobs::DISARM_ALERT
+        } else {
+            knobs::EFFECT_ALERT
+        };
+        Span::secs(self.failing_s.into()) >= limit
+    }
+}
+
 /// Why an operator command is refused before it is recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub String);
@@ -636,6 +664,11 @@ impl State {
                     Owner::Own { .. } => true,
                 }
         })
+    }
+
+    #[must_use]
+    pub fn failing(&self, effect: &Effect) -> Option<&FailingEffect> {
+        self.failing_effects.iter().find(|f| f.effect == *effect)
     }
 
     /// The task a job links, if it links one.
@@ -769,8 +802,9 @@ impl State {
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting or queue-failed. It needs a task with
-    /// no live attempt, since the new job writes the task's branch (G11).
+    /// row whose PR is red, conflicting or queue-failed, or whose PR GitHub
+    /// does not let the core open (F6-J36). It needs a task with no live
+    /// attempt, since the new job writes the task's branch (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -790,11 +824,17 @@ impl State {
                     )
                 })
         };
+        let no_pr = || {
+            self.failing_effects.iter().any(|failing| {
+                matches!(&failing.effect, Effect::OpenPr { task_id: of, .. } if *of == task_id)
+                    && failing.is_lasting()
+            })
+        };
         match &task.state {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
-            TaskState::Running if stuck_pr() => Ok(()),
+            TaskState::Running if stuck_pr() || no_pr() => Ok(()),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }

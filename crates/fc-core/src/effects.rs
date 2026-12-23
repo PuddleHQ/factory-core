@@ -6,11 +6,13 @@
 
 use crate::kill;
 use crate::writer::Writer;
+use fc_domain::model::Effect;
 use fc_domain::payload::{
-    LanderArm, LanderDisarm, PrObserved, PrReadBack, RepoSettingsApplied, TokenMinted, TokenRevoked,
+    EffectFailed, LanderArm, LanderDisarm, PrObserved, PrReadBack, RepoSettingsApplied,
+    TokenMinted, TokenRevoked,
 };
 use fc_domain::result::parse_worker_result;
-use fc_domain::state::State;
+use fc_domain::state::{FailingEffect, State};
 use fc_domain::{Actor, EventBody, Intent, PrRef, TaskId};
 use fc_github::{GitHub, GitHubError, NewPr};
 use fc_store::NewEvent;
@@ -26,74 +28,60 @@ const MAX_RETRY: Duration = Duration::from_secs(300);
 /// disarm is at most this far away (F6-J20).
 const MAX_DISARM_RETRY: Duration = Duration::from_secs(30);
 
-/// The outbox entries this runner owns; Assign, Kill and Cleanup travel on
-/// the host's stream instead.
-fn is_github(intent: &Intent) -> bool {
-    matches!(
-        intent,
-        Intent::ApplyRepoSettings { .. }
-            | Intent::MintToken { .. }
-            | Intent::RevokeToken { .. }
-            | Intent::OpenPr { .. }
-            | Intent::Arm { .. }
-            | Intent::Disarm { .. }
-    )
+/// What the runner remembers of an effect whose last try failed.
+struct Failing {
+    next: Instant,
+    wait: Duration,
+    since: Instant,
+    /// How many of the last tries in a row GitHub refused.
+    refusals: u32,
 }
 
-fn is_disarm(intent: &Intent) -> bool {
-    matches!(intent, Intent::Disarm { .. })
-}
-
+/// Runs the outbox entries that are effects on GitHub. Assign, Kill and
+/// Cleanup travel on the host's stream instead.
 pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<String>) {
     let mut watch = writer.watch();
-    // A failed intent waits before its next try, doubling to its cap.
-    let mut retry: HashMap<String, (Instant, Duration)> = HashMap::new();
+    // A failed effect waits before its next try, doubling to its cap.
+    let mut failing: HashMap<Effect, Failing> = HashMap::new();
     // A disarm failed, and no other effect has had its turn since.
     let mut others_turn = false;
     loop {
         let state = watch.borrow_and_update().clone();
         let now = Instant::now();
-        let due = |intent: &Intent| {
-            retry
-                .get(&format!("{intent:?}"))
-                .is_none_or(|(at, _)| *at <= now)
-        };
-        // The runner makes one call at a time, and a disarm is what stops a
-        // merge: a due disarm goes before every other due effect (F6-J20).
-        let (mut disarms, others): (Vec<Intent>, Vec<Intent>) = state
+        let owed: Vec<(Effect, Intent)> = state
             .outbox()
             .into_iter()
-            .filter(is_github)
-            .filter(due)
-            .partition(is_disarm);
-        // A disarm that was never tried comes first, then the one that has
-        // been due the longest, so that no failing disarm starves another.
-        let failed_at = |intent: &Intent| retry.get(&format!("{intent:?}")).map(|(at, _)| *at);
-        disarms.sort_by_key(failed_at);
+            .filter_map(|intent| Some((intent.effect()?, intent)))
+            .collect();
+        failing.retain(|effect, _| owed.iter().any(|(owed, _)| owed == effect));
+        // The runner makes one call at a time, and a disarm is what stops a
+        // merge: a due disarm goes before every other due effect (F6-J20).
+        let (mut disarms, mut others): (Vec<_>, Vec<_>) = owed
+            .into_iter()
+            .filter(|(effect, _)| failing.get(effect).is_none_or(|f| f.next <= now))
+            .partition(|(effect, _)| effect.is_disarm());
+        // Of each kind, one that was never tried comes first, then the one
+        // that has been due the longest, so that none starves another.
+        let due_since = |(effect, _): &(Effect, Intent)| failing.get(effect).map(|f| f.next);
+        disarms.sort_by_key(due_since);
+        others.sort_by_key(due_since);
         let disarm = disarms.into_iter().next();
         let other = others.into_iter().next();
         // Disarms that fail slowly would otherwise take every turn: after a
         // failed disarm, one other effect goes before a disarm that failed
         // before.
-        let yields = others_turn && disarm.as_ref().is_some_and(|d| failed_at(d).is_some());
+        let yields = others_turn && disarm.as_ref().is_some_and(|d| due_since(d).is_some());
         let next = if yields {
             other.or(disarm)
         } else {
             disarm.or(other)
         };
-        if let Some(intent) = next {
-            let id = format!("{intent:?}");
-            let disarming = is_disarm(&intent);
-            let cap = if disarming {
-                MAX_DISARM_RETRY
-            } else {
-                MAX_RETRY
-            };
+        if let Some((effect, intent)) = next {
             let done = execute(&*gh, &state, intent, &required_checks).await;
-            others_turn = disarming && (others_turn || done.is_err());
+            others_turn = effect.is_disarm() && (others_turn || done.is_err());
             match done {
                 Ok(read_back) => {
-                    retry.remove(&id);
+                    failing.remove(&effect);
                     // submit fails only when the writer stopped, which ends the process.
                     writer
                         .submit(NewEvent::new(Actor::Core, read_back))
@@ -101,38 +89,70 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
                         .ok();
                 }
                 Err(error) => {
-                    crate::diag(format_args!("effect {id} failed: {error}"));
-                    let wait = retry
-                        .get(&id)
-                        .map_or(FIRST_RETRY, |(_, last)| (*last * 2).min(cap));
-                    let wait = match &error {
-                        GitHubError::RateLimited { until, .. } => {
-                            let ms = u64::try_from(until.0 - crate::writer::now().0).unwrap_or(0);
-                            wait.max(Duration::from_millis(ms))
-                        }
-                        GitHubError::Api { .. }
-                        | GitHubError::PrUnreadable { .. }
-                        | GitHubError::Transport(_)
-                        | GitHubError::Unsupported(_)
-                        | GitHubError::Fake(_) => wait,
+                    crate::diag(format_args!("effect {effect:?} failed: {error}"));
+                    let failed = failed_again(failing.remove(&effect), &effect, &error);
+                    let event = EffectFailed {
+                        effect: effect.clone(),
+                        refusals: failed.refusals,
+                        failing_s: u32::try_from(failed.since.elapsed().as_secs())
+                            .unwrap_or(u32::MAX),
+                        reason: error.event_text(),
                     };
-                    retry.insert(id, (Instant::now() + wait, wait));
+                    failing.insert(effect, failed);
+                    if worth_recording(&state, &event) {
+                        writer
+                            .submit(NewEvent::new(Actor::Core, EventBody::EffectFailed(event)))
+                            .await
+                            .ok();
+                    }
                 }
             }
             continue;
         }
-        let wake = retry
+        let wake = failing
             .values()
-            .map(|(at, _)| *at)
+            .map(|f| f.next)
             .min()
-            .unwrap_or_else(|| Instant::now() + MAX_RETRY);
+            .unwrap_or_else(|| now + MAX_RETRY);
         tokio::select! {
             changed = watch.changed() => if changed.is_err() { return },
             () = tokio::time::sleep_until(wake) => {}
         }
-        retry.retain(|id, _| state.outbox().iter().any(|i| format!("{i:?}") == *id));
     }
 } // the writer stopped
+
+fn failed_again(before: Option<Failing>, effect: &Effect, error: &GitHubError) -> Failing {
+    let now = Instant::now();
+    let cap = if effect.is_disarm() {
+        MAX_DISARM_RETRY
+    } else {
+        MAX_RETRY
+    };
+    let mut wait = before
+        .as_ref()
+        .map_or(FIRST_RETRY, |f| (f.wait * 2).min(cap));
+    if let GitHubError::RateLimited { until, .. } = error {
+        let ms = u64::try_from(until.0 - crate::writer::now().0).unwrap_or(0);
+        wait = wait.max(Duration::from_millis(ms));
+    }
+    let refusals = before.as_ref().map_or(0, |f| f.refusals);
+    Failing {
+        next: now + wait,
+        wait,
+        since: before.map_or(now, |f| f.since),
+        refusals: if error.is_refusal() { refusals + 1 } else { 0 },
+    }
+}
+
+/// Once the alert stands, only a refusal that can still give the effect up
+/// says anything new. A disarm is tried every 30 s for as long as it fails,
+/// and the log does not grow with it.
+fn worth_recording(state: &State, event: &EffectFailed) -> bool {
+    let alerted = state
+        .failing(&event.effect)
+        .is_some_and(FailingEffect::is_lasting);
+    !alerted || (event.refusals > 0 && !event.effect.is_disarm())
+}
 
 /// One intent, read first; returns the read-back to record.
 async fn execute<G: GitHub>(
@@ -233,7 +253,7 @@ async fn execute<G: GitHub>(
             }))
         }
         Intent::Assign { .. } | Intent::Kill { .. } | Intent::Cleanup { .. } => {
-            unreachable!("filtered by is_github")
+            unreachable!("an intent with no effect on GitHub")
         }
     }
 }

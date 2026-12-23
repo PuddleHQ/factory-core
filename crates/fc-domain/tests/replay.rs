@@ -274,8 +274,27 @@ fn detours() -> Vec<Sim> {
     vec![rejected, limited, stuck, overtaken, undelivered]
 }
 
+/// Settings that GitHub refuses until an operator has them tried again.
+fn refused_settings() -> Sim {
+    let mut refused = Sim::new();
+    refused.boot(config(None));
+    refused.input(enrol_repo());
+    refused.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::RepoSettings { repo: REPO.into() },
+        refusals: 12,
+        failing_s: 1_111,
+        reason: "GitHub answered 404: Not Found".into(),
+    }));
+    refused.input(EventBody::EffectRetried(EffectRetried {
+        reason: "the token has the scope now".into(),
+    }));
+    refused.input(settings_applied());
+    refused
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
+    runs.push(refused_settings());
     runs.push(lifecycle());
     runs
 }

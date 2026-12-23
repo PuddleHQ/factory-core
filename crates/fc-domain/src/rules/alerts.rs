@@ -55,8 +55,26 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
+/// An effect that keeps failing, given up or not, until it succeeds or is
+/// not owed any more (F6-J36, F6-J37).
+fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state
+        .failing_effects
+        .iter()
+        .filter(|failing| failing.is_lasting())
+        .map(|failing| Alert {
+            kind: if failing.effect.is_disarm() {
+                AlertKind::DisarmFailing
+            } else {
+                AlertKind::EffectFailing
+            },
+            subject: failing.effect.subject(),
+            detail: format!("{}: {}", failing.effect, failing.reason),
+        })
+}
+
 fn wanted(state: &State) -> Vec<Alert> {
-    let mut out = Vec::new();
+    let mut out: Vec<Alert> = failing_effects(state).collect();
 
     // The hard fail of the usage feed (§1.14): the user is alerted.
     for (pool_id, pool) in &state.pools {

@@ -6,8 +6,8 @@ use crate::config::{OperatorToken, token_hash};
 use crate::convert::wire_name;
 use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
-use fc_domain::model::{Footprint, Priority, TaskKind, TaskSource, TaskState};
-use fc_domain::payload::{HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
+use fc_domain::model::{Alert, AlertKind, Footprint, Priority, TaskKind, TaskSource, TaskState};
+use fc_domain::payload::{EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
 use fc_domain::state::State;
 use fc_domain::{
     Actor, Bp, Event, EventBody, GoalId, HostId, ParseIdError, PoolId, RepoName, TaskId,
@@ -290,6 +290,25 @@ impl Operator for OperatorService {
         }))
     }
 
+    async fn effect_retry(
+        &self,
+        request: Request<pb::EffectRetryRequest>,
+    ) -> Result<Response<pb::EffectRetryReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        if r.reason.trim().is_empty() {
+            return Err(invalid("an effect retry needs --reason"));
+        }
+        let retried = EventBody::EffectRetried(EffectRetried { reason: r.reason });
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(retried)))
+            .await?;
+        Ok(Response::new(pb::EffectRetryReply {
+            event_seq: input.seq,
+            duplicate,
+        }))
+    }
+
     async fn status(
         &self,
         request: Request<pb::StatusRequest>,
@@ -391,9 +410,11 @@ fn status(state: &State) -> pb::StatusReply {
                 .map_or(0.0, |s| percent(s.seven_d.used)),
         })
         .collect();
-    let alerts = state
-        .alerts
-        .iter()
+    let mut alerts: Vec<&Alert> = state.alerts.iter().collect();
+    // The most serious first (F6-J37).
+    alerts.sort_by_key(|alert| alert.kind != AlertKind::DisarmFailing);
+    let alerts = alerts
+        .into_iter()
         .map(|alert| pb::AlertStatus {
             kind: wire_name(alert.kind),
             subject: serde_json::to_string(&alert.subject).unwrap_or_default(),
