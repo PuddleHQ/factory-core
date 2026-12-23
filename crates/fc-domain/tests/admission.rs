@@ -10,7 +10,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::placement::{Binding, place};
+use fc_domain::placement::{Binding, Candidate, place};
 use fc_domain::*;
 use serde_json::json;
 
@@ -166,7 +166,7 @@ fn a_measured_size_binds_admission_on_the_host() {
 
     assert_eq!(sim.task_state(8), queued(None));
     assert_eq!(
-        place(&sim.state, &sim.state.tasks[&TaskId(8)]),
+        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(8)])),
         Err(Binding::Reservation)
     );
 }

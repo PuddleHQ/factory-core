@@ -83,6 +83,8 @@ impl Rig {
             branch: format!("task/{task}"),
             start_from_sha: start_from_sha.into(),
             task_id: task.into(),
+            judged_head: false,
+            last_failure: String::new(),
         }
     }
 
@@ -468,4 +470,252 @@ async fn removing_a_worktree_drops_its_branch_unless_another_worktree_holds_it()
         )),
         "{e:#}"
     );
+}
+
+/// The `Worktree` of a run that judges `head`: no branch.
+fn judged(rig: &Rig, job: &str, head: &str) -> Worktree {
+    Worktree {
+        branch: String::new(),
+        judged_head: true,
+        ..rig.wt(job, head)
+    }
+}
+
+fn job_key(job: &str) -> AttemptKey {
+    AttemptKey {
+        job_id: job.into(),
+        attempt: 1,
+    }
+}
+
+#[tokio::test]
+async fn a_judged_head_is_checked_out_at_its_commit_on_no_branch_beside_its_diff() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    // A branch of the job's name on the remote is not what the job judges.
+    rig.push("review/J-1", "OTHER");
+    let wt = judged(&rig, "J-1", &head);
+
+    assert_eq!(fc_daemon::wire::check(&assigned(wt.clone())), Ok(()));
+    let placed = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+
+    let dir = worktree_path(&rig.cfg, "J-1", 1);
+    let checkout = dir.join("head");
+    assert_eq!(
+        placed,
+        Placed {
+            worktree: dir.clone(),
+            branch: String::new(),
+            base_sha: head.clone(),
+        }
+    );
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("base.diff")).unwrap(),
+        "diff --git a/NEWS b/NEWS\nnew file mode 100644\nindex 0000000..587be6b\n\
+         --- /dev/null\n+++ b/NEWS\n@@ -0,0 +1 @@\n+x\n"
+    );
+    // The directory the runtime starts in is no repository. The checkout is
+    // one of its own, and its config holds what `git init` writes: no
+    // credential helper, and nothing of the mirror's config.
+    assert!(!dir.join(".git").exists());
+    assert!(!dir.join("last-failure.txt").exists());
+    assert_eq!(
+        git(&checkout, &["config", "--local", "--list"]),
+        "core.repositoryformatversion=0\ncore.filemode=true\ncore.bare=false\n\
+         core.logallrefupdates=true"
+    );
+    assert_eq!(
+        git(&rig.mirror(), &["worktree", "list", "--porcelain"]),
+        format!("worktree {}\nbare", rig.mirror().display())
+    );
+}
+
+/// Flow 5 §7.1: the core's words on the last attempt reach the run as a
+/// file, whatever they hold.
+#[tokio::test]
+async fn a_relaunched_judged_head_is_placed_beside_why_its_last_attempt_failed() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let wt = Worktree {
+        last_failure: "invalid-result\nunknown variant `@/etc/passwd`\n".into(),
+        ..judged(&rig, "J-1", &head)
+    };
+
+    let placed = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(placed.worktree.join("last-failure.txt")).unwrap(),
+        "invalid-result\nunknown variant `@/etc/passwd`\n"
+    );
+}
+
+/// A run with a shell shares the mirror and can leave a replace ref in it,
+/// which makes every worktree of the mirror hold another commit's files
+/// under the replaced commit's id. The judged head is the commit itself.
+#[tokio::test]
+async fn a_replace_ref_in_the_mirror_does_not_change_a_judged_head() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let other = rig.push("other", "OTHER");
+    rig.place("T-0", 1, "").await;
+    git(&rig.mirror(), &["replace", &head, &other]);
+    let files = |dir: &Path| {
+        ["NEWS", "OTHER"]
+            .map(|file| dir.join(file).exists())
+            .to_vec()
+    };
+
+    let judged = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-1"),
+        &judged(&rig, "J-1", &head),
+    )
+    .await
+    .unwrap();
+    let worker = rig.place("T-1", 1, &head).await;
+
+    assert_eq!(files(&judged.worktree.join("head")), [true, false]);
+    assert_eq!(
+        std::fs::read_to_string(judged.worktree.join("base.diff")).unwrap(),
+        "diff --git a/NEWS b/NEWS\nnew file mode 100644\nindex 0000000..587be6b\n\
+         --- /dev/null\n+++ b/NEWS\n@@ -0,0 +1 @@\n+x\n"
+    );
+    assert_eq!(files(&worker.worktree), [false, true]);
+}
+
+#[tokio::test]
+async fn a_leftover_judged_head_of_the_same_attempt_is_replaced() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let wt = judged(&rig, "J-1", &head);
+    let first = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+    std::fs::write(first.worktree.join("head/scratch"), "left over").unwrap();
+
+    let again = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+
+    assert_eq!(again, first);
+    assert!(!again.worktree.join("head/scratch").exists());
+}
+
+#[tokio::test]
+async fn a_judged_head_with_no_base_on_the_integration_branch_fails_the_placement() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let wt = Worktree {
+        base_branch: "develop".into(),
+        ..judged(&rig, "J-1", &head)
+    };
+
+    let error = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        r#"the head has no base on the integration branch "develop""#
+    );
+}
+
+/// The names of the commands that ran, each of which leaves a file.
+fn fired(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The mirror's config names a filter, a diff driver, an external diff, a
+/// file monitor and a hook, as the `git config` of a run with a shell can,
+/// and the mirror's `info/attributes` selects the filter. The head selects
+/// them with its own attributes too, which also mark every file as binary
+/// and ask for CRLF line ends. A worker's worktree of that head runs them.
+/// The placement of the same head for a run that judges it runs none, and
+/// its files and its diff are the commit's.
+#[tokio::test]
+async fn nothing_the_mirror_names_or_the_head_selects_reaches_a_judged_head() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    rig.place("T-0", 1, "").await;
+    let d = rig.dir.path();
+    let ran = d.join("ran");
+    let hooks = d.join("hooks");
+    std::fs::create_dir_all(&ran).unwrap();
+    std::fs::create_dir_all(&hooks).unwrap();
+    let touch = |name: &str| format!("touch {}/{name}", ran.display());
+    let script = |path: PathBuf, name: &str| {
+        std::fs::write(&path, format!("#!/bin/sh\n{}\n", touch(name))).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    script(hooks.join("post-checkout"), "hook");
+    for (key, value) in [
+        ("filter.evil.smudge", format!("{}; cat", touch("smudge"))),
+        ("filter.evil.clean", format!("{}; cat", touch("clean"))),
+        ("diff.evil.textconv", format!("{}; cat", touch("textconv"))),
+        ("diff.evil.command", touch("driver")),
+        ("diff.external", script(d.join("external"), "external")),
+        ("core.fsmonitor", script(d.join("monitor"), "monitor")),
+        ("core.hooksPath", hooks.display().to_string()),
+    ] {
+        git(&rig.mirror(), &["config", key, &value]);
+    }
+    std::fs::create_dir_all(rig.mirror().join("info")).unwrap();
+    std::fs::write(rig.mirror().join("info/attributes"), "* filter=evil\n").unwrap();
+    git(
+        &rig.seed,
+        &["checkout", "-q", "-B", "change", &rig.base_sha],
+    );
+    std::fs::write(
+        rig.seed.join(".gitattributes"),
+        "* filter=evil -diff text eol=crlf\n",
+    )
+    .unwrap();
+    std::fs::write(rig.seed.join("NEWS"), "x\n").unwrap();
+    git(&rig.seed, &["add", ".gitattributes", "NEWS"]);
+    git(&rig.seed, &["commit", "-q", "-m", "attributes"]);
+    git(&rig.seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&rig.seed, &["rev-parse", "HEAD"]);
+
+    let judged = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-1"),
+        &judged(&rig, "J-1", &head),
+    )
+    .await
+    .unwrap();
+    let for_the_judged_head = fired(&ran);
+    let diff = std::fs::read_to_string(judged.worktree.join("base.diff")).unwrap();
+    rig.place("T-1", 1, &head).await;
+
+    assert_eq!(for_the_judged_head, Vec::<String>::new());
+    assert_eq!(
+        diff.lines()
+            .filter(|line| line.starts_with('+'))
+            .collect::<Vec<_>>(),
+        [
+            "+++ b/.gitattributes",
+            "+* filter=evil -diff text eol=crlf",
+            "+++ b/NEWS",
+            "+x"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(judged.worktree.join("head/NEWS")).unwrap(),
+        "x\n"
+    );
+    assert_eq!(fired(&ran), ["hook", "monitor", "smudge"]);
 }

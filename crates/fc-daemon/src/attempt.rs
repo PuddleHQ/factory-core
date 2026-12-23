@@ -16,6 +16,7 @@ use fc_proto::hostlink::v1::{
     Result as RunResultMsg, ResultResume, RuntimeEvent, Started, Totals, daemon_msg::Body,
     reject::Reason, runtime_event::Kind,
 };
+use fc_proto::judged;
 use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid};
@@ -268,8 +269,14 @@ async fn drive(
     }
 
     let dir = ctx.run_dir(&key);
+    // A run that judges a head has no brief, so it gets no MCP server.
+    let servers = if wt.judged_head {
+        serde_json::json!({"mcpServers": {}})
+    } else {
+        mcp_config(ctx, &key)
+    };
     if let Err(e) = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(dir.join("mcp.json"), mcp_config(ctx, &key).to_string()))
+        .and_then(|()| std::fs::write(dir.join("mcp.json"), servers.to_string()))
     {
         return End::Terminal(Box::new(death(
             Cause::Unknown,
@@ -330,7 +337,7 @@ async fn drive(
                 context_tokens: *context_tokens,
             })),
         }));
-        let prompt = format!("submit your result: {}", errors.join("; "));
+        let prompt = resume_prompt(wt.judged_head.then_some(placed.worktree.as_path()), errors);
         let session = last.parser.session_ref.clone().unwrap_or_default();
         let parser = StreamParser::continuing(&last.parser);
         match run
@@ -354,28 +361,14 @@ async fn drive(
     }
     let (cause, errors) = match v {
         Verdict::Valid { payload } => {
-            let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
-                .await
-                .unwrap_or_else(|e| {
-                    crate::log(&format!("ls-remote for {key:?}: {e:#}"));
-                    String::new()
-                });
+            let attested = attest(assign, &placed, &key).await;
             return End::Terminal(Box::new(Body::Result(RunResultMsg {
                 job_id: key.job_id.clone(),
                 attempt: key.attempt,
                 payload_json: serde_json::to_vec(&payload).unwrap_or_default(),
                 exit: Some(last.exit.clone()),
                 totals: Some(totals),
-                branch: Some(BranchAttestation {
-                    repo: assign
-                        .worktree
-                        .as_ref()
-                        .map(|w| w.repo.clone())
-                        .unwrap_or_default(),
-                    branch: placed.branch.clone(),
-                    remote_head_sha,
-                    read_at: Some(SystemTime::now().into()),
-                }),
+                branch: attested,
                 result_resumed: resumed,
                 raw_tail_ref: String::new(),
             })));
@@ -390,6 +383,30 @@ async fn drive(
         Some(&last.parser),
         errors,
     )))
+}
+
+/// §3.7: the remote head of the attempt's branch. A run that judges a head
+/// has no branch, so nothing is attested for it.
+async fn attest(assign: &Assign, placed: &Placed, key: &AttemptKey) -> Option<BranchAttestation> {
+    if placed.branch.is_empty() {
+        return None;
+    }
+    let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
+        .await
+        .unwrap_or_else(|e| {
+            crate::log(&format!("ls-remote for {key:?}: {e:#}"));
+            String::new()
+        });
+    Some(BranchAttestation {
+        repo: assign
+            .worktree
+            .as_ref()
+            .map(|w| w.repo.clone())
+            .unwrap_or_default(),
+        branch: placed.branch.clone(),
+        remote_head_sha,
+        read_at: Some(SystemTime::now().into()),
+    })
 }
 
 struct RunEnd {
@@ -622,6 +639,29 @@ impl Run<'_> {
         };
         self.ctx.send(body);
     }
+}
+
+/// The line that asks a run for its result once more, with what was wrong
+/// with the last one. The errors quote what the run returned. A run that
+/// judges a head gets them as a file in `judged_dir` that the line names:
+/// the CLI reads the file that an `@path` in a prompt names, without a tool
+/// call and past the run's read boundary. A worker has a shell, so its
+/// prompt is no boundary and holds the errors.
+fn resume_prompt(judged_dir: Option<&Path>, errors: &[String]) -> String {
+    let Some(dir) = judged_dir else {
+        return format!("submit your result: {}", errors.join("; "));
+    };
+    // Best effort: without the file the run still learns that its result
+    // was not valid, and the schema is in its session.
+    std::fs::write(
+        dir.join(judged::LAST_FAILURE),
+        format!("{}\n", errors.join("\n")),
+    )
+    .ok();
+    format!(
+        "submit your result: the file `{}` says what was wrong with the last one",
+        judged::LAST_FAILURE
+    )
 }
 
 /// The runtime's stdout, which ends with the runtime's exit (F5-J37).

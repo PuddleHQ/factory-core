@@ -125,9 +125,9 @@ removes it here.
 
 | area | the code today | the MWE needs |
 |---|---|---|
-| jobs | `JobCreated.task_id` is required. `JobKind` has only `Worker`. A job is created together with its first attempt | an optional `task_id`, a `subject` and a `priority`; ten more kinds, `review` included; jobs that wait in the queue ([flow 5 §1.1](docs/flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)) |
-| results | `follow_ups` has no `needs`, and there is no `questions` field. A follow-up inherits no `needs` | both fields, and the inheritance ([flow 5 §5](docs/flows/flow-05-jobs-and-runtimes.md#5-typed-results)) |
-| launch queue | `is_eligible` needs `task.needs` to be empty. `launch_queue` sorts by priority, then task id | needs in force, the milestone filter, deps as edges with `until`, the full order, and jobs as candidates ([flow 4 §2, §3](docs/flows/flow-04-scheduling.md#2-waiting-filters)) |
+| jobs | a job is the job of a task (`worker`) or has no task and a `subject` and a `priority` (`review`). A job without a task waits in the launch queue for each attempt. Only a test records the `job.requested` that creates one (F5-J31). A kind that judges a head gets a checkout of the commit in a repository of its own, no shell, nothing from the head, and no text of somebody else in its prompt (F5-J33) | the other nine kinds, each kind's rule that creates its jobs, and the two lists below ([flow 5 §1.1](docs/flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)) |
+| results | a result is parsed as its job's kind (`worker`, `review`), and one of another kind is refused with a text that never changes (F5-J35). A `review` verdict ends its job and changes nothing else. `follow_ups` has no `needs`, and there is no `questions` field. A follow-up inherits no `needs` | both fields, the inheritance, and what a verdict does to its PR ([flow 5 §5](docs/flows/flow-05-jobs-and-runtimes.md#5-typed-results)) |
+| launch queue | `is_eligible` needs `task.needs` to be empty. `launch_queue` holds rows and jobs without a task, sorted by priority, then `created_seq`. A `review` job sorts by its own priority (F5-J34) | needs in force, the milestone filter, deps as edges with `until`, and the full order ([flow 4 §2, §3](docs/flows/flow-04-scheduling.md#2-waiting-filters)) |
 | gates | `Binding` has `Usage`, `Runtime` and `Reservation`. `StopScope` has `Hard` and `Landing`, and a hard STOP holds every launch | the other bindings, scoped STOPs, the P0 fixer exemption, pacing, overlap and the area cap ([flow 4 §4](docs/flows/flow-04-scheduling.md#4-the-gates)) |
 | GitHub reader | `gh.pr_observed` v2 has no `changed_files` | a new version with them, and the release run ([flow 6 §1, §6](docs/flows/flow-06-landing.md#1-objects)) |
 | landing | the core closes no PR and posts no status. It reads any passing `review` status as green | `pr.close_requested` for a row that ended, the `review` job with its status, and green only on the core's own verdict ([flow 6 §3 to §4, §7](docs/flows/flow-06-landing.md#31-the-review-job-mwe)) |
@@ -135,3 +135,62 @@ removes it here.
 | recovery | `find_open_pr` finds only open PRs. The core exits when Postgres is unreachable at boot, and the writer exits with code 70 on a store error | wait for Postgres at boot, the clock-gap restart, the crash-loop marker, and a lookup of merged PRs after a restore ([flow 8](docs/flows/flow-08-recovery.md)) |
 | death causes | no `surgery` | the cause and the kill reason ([flow 8 §10](docs/flows/flow-08-recovery.md#10-event-catalogue)) |
 | CLI | `repo`, `host`, `task` and `status`; no command sets a STOP or revokes a host | the commands of the four flows |
+
+### Before flow 6 §3.1 creates `review` jobs
+
+The job of [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe) runs
+through the mechanism of F5-J31 to F5-J36. The unit that builds it settles these
+first. None of them is built.
+
+- **A head that can no longer be fetched, and the other rejects that last.** A
+  reject is not a death (J81): nothing counts it, and the job is placed again one
+  tick later. So a reject that every attempt gets never ends its job. A job
+  without a task has four of them:
+  - The daemon fetches `refs/heads/*`. The head of a deleted branch, of a
+    force-pushed branch or of a fork is not in the mirror, so every placement
+    fails (`worktree-failed`).
+  - A head that shares no commit with the integration branch has no merge base,
+    so every placement fails there (`worktree-failed`).
+  - A git older than 2.41 has no `--attr-source`, so every placement on that host
+    fails (`worktree-failed`).
+  - A daemon from before `Worktree.judged_head` rejects every such `Assign`
+    (`other`), because it names no branch.
+
+  The unit needs a cap on the rejects of one job, or a reject reason that ends
+  the job, and an answer for a head that is not on a branch of the repo.
+- **No limit on a placement.** Nothing limits the size or the time of the checkout
+  or of the diff of a judged head. The daemon makes both while it holds the lock
+  of the repo's mirror, so every other placement in that repo waits for them.
+- **No cancel.** A job without a task has no cancel path. §3.1 cancels a review when
+  the head moves or the PR closes.
+- **No cleanup.** No rule removes the directory of such a job. The directory is not a
+  worktree, so the keep rules of flow 6 §8 read it as unreadable. `head` in it is a
+  repository of its own, which the mirror does not list, so the cleanup removes the
+  directory and nothing in the mirror.
+- **Not in `status`.** `core status` lists rows, so it shows no job without a task.
+- **`job.requested` goes.** It is the test path (F5-J31). When §3.1 appends
+  `job.created` itself, the event, its rule and `State.job_requests` are deleted.
+- **One verdict is not proof.** The reviewer reads what the author wrote, and that
+  text can argue for a `pass` (F5-J33).
+- **The dev token.** In the `dev` credential mode the daemon fetches with a token
+  that has full rights (F5-J33).
+
+### The job that links a task and waits by itself
+
+An `investigator` judges a blocked task's branch. It links the task, and the task's
+row does not wait for it. `Work` and `Owner` have two shapes today: the job of a
+task, for which the row waits, and a job without a task, which waits itself. The
+unit that builds the investigator needs:
+
+- a third variant of `Work` and of `Owner`, with the task id and a `Wait` of its own;
+- `Candidate::Job` without `&Taskless`, since that candidate then has a task;
+- that job in `State::current_attempts` and `State::is_current`, which read a job
+  with a task through `task.current_job` today;
+- no write into the blocked task's brief and backoff. `State::failed`,
+  `result_applied` and `death_classified` write both for every job that
+  `task_of_mut` finds.
+
+`Candidate::sort_key` takes the state, the tier comes from the work
+(`Work::tier`, `Candidate::tier`), and `TasklessWork::repo` is optional, so that a
+subject without a repo (a goal, a decision, an ingest item, a proposal) needs no
+change to these signatures.

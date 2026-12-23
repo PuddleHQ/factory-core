@@ -57,7 +57,10 @@ fn rejected(at: AttemptRef) -> EventBody {
 }
 
 fn applied(at: AttemptRef, outcome: WorkerOutcome) -> EventBody {
-    EventBody::ResultApplied(ResultApplied { at, outcome })
+    EventBody::ResultApplied(ResultApplied {
+        at,
+        outcome: Applied::Worker { outcome },
+    })
 }
 
 fn linked(number: u64) -> EventBody {
@@ -440,7 +443,7 @@ fn events_about_a_host_or_task_the_state_does_not_hold_change_nothing() {
 fn an_applied_finish_records_the_attested_head_even_when_the_task_is_gone() {
     let (mut state, at) = orphan_job();
     attempt_mut(&mut state, at).result = Some(ReceivedResult {
-        parsed: Err("no brief_final".into()),
+        payload: json!({"schema": "worker/1"}),
         attestation: Some(attestation("task/T-9", HEAD)),
         totals: Totals::default(),
     });

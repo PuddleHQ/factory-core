@@ -92,19 +92,30 @@ impl ClaudeCli {
 /// `~/.claude/CLAUDE.md` as a project file (J110).
 #[must_use]
 pub fn ancestor_memory_excludes(dir: &Path) -> Vec<String> {
-    const FILES: [&str; 6] = [
-        "CLAUDE.md",
-        "CLAUDE.local.md",
-        ".claude/CLAUDE.md",
-        ".claude/rules/**",
-        "AGENTS.md",
-        ".claude/AGENTS.md",
-    ];
     dir.ancestors()
         .skip(1)
         .filter(|a| a.parent().is_some())
-        .flat_map(|a| FILES.map(|f| a.join(f).display().to_string()))
+        .flat_map(|a| MEMORY_FILES.map(|f| a.join(f).display().to_string()))
         .collect()
+}
+
+/// The instruction files `claude` reads.
+const MEMORY_FILES: [&str; 6] = [
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".claude/CLAUDE.md",
+    ".claude/rules/**",
+    "AGENTS.md",
+    ".claude/AGENTS.md",
+];
+
+/// The instruction files at any depth under `dir`, as `claudeMdExcludes`
+/// globs. `claude` loads the ones of a directory when it reads a file
+/// there, and the run of a judged head reads files somebody else wrote.
+fn nested_memory_excludes(dir: &Path) -> Vec<String> {
+    MEMORY_FILES
+        .map(|f| dir.join("**").join(f).display().to_string())
+        .into()
 }
 
 /// The `claude -p` argv of flow 5 §4.1, as corrected by the 2026-12-20 checks.
@@ -115,9 +126,18 @@ pub fn claude_args(
     worktree: &Path,
     resume_session: Option<&str>,
 ) -> Vec<String> {
-    let settings = serde_json::json!({
-        "claudeMdExcludes": ancestor_memory_excludes(worktree),
-    });
+    // A run that judges a head loads no settings file at all: the project's
+    // would be the head's, with its hooks, and its instruction files are
+    // excluded at every depth.
+    let judged = assign.worktree.as_ref().is_some_and(|w| w.judged_head);
+    let mut excludes = ancestor_memory_excludes(worktree);
+    let sources = if judged {
+        excludes.extend(nested_memory_excludes(worktree));
+        ""
+    } else {
+        "project,local"
+    };
+    let settings = serde_json::json!({"claudeMdExcludes": excludes});
     let limits = assign.limits.unwrap_or_default();
     let tools = assign.tools.clone().unwrap_or_default();
     let max_turns = match resume_session {
@@ -138,7 +158,7 @@ pub fn claude_args(
         "--max-turns",
         &max_turns.to_string(),
         "--setting-sources",
-        "project,local",
+        sources,
         "--settings",
         &settings.to_string(),
         "--mcp-config",

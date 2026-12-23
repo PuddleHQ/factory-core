@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::placement::{Binding, place};
+use fc_domain::placement::{Binding, Candidate, place};
 use fc_domain::*;
 use serde_json::json;
 
@@ -66,7 +66,7 @@ fn the_queue_orders_by_priority_then_creation() {
     assert_eq!(sim.input(add_task(2, Priority::P2)), vec![]);
     assert_eq!(sim.input(add_task(3, Priority::P0)), vec![]);
     assert_eq!(
-        place(&sim.state, &sim.state.tasks[&TaskId(2)]),
+        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(2)])),
         Err(Binding::Runtime)
     );
 
@@ -80,7 +80,9 @@ fn the_queue_orders_by_priority_then_creation() {
         [
             EventBody::ResultApplied(ResultApplied {
                 at: first,
-                outcome: WorkerOutcome::Finish
+                outcome: Applied::Worker {
+                    outcome: WorkerOutcome::Finish,
+                },
             }),
             released(first, ReleaseCause::Ended),
             job_finished(first.job_id.0, JobOutcome::Succeeded),
@@ -189,7 +191,7 @@ fn a_reservation_must_fit_under_the_load_ceiling() {
     assert_eq!(first.len(), 6);
     assert_eq!(second, vec![]);
     assert_eq!(
-        place(&sim.state, &sim.state.tasks[&TaskId(2)]),
+        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(2)])),
         Err(Binding::Reservation)
     );
 }

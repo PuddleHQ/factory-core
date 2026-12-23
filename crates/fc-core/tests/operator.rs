@@ -12,8 +12,8 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Cause, CoreConfig, Exit, Footprint, HostProperties, JobKind, Priority, Protocol, Resources,
-    RuntimeChoice, RuntimeInfo, SampleSource, TaskSource, Tier, UsageWindow,
+    Cause, CoreConfig, Exit, Footprint, HostProperties, Priority, Protocol, Resources,
+    RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Tier, UsageWindow,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, HostEnrolled, HostRegistered,
@@ -614,7 +614,7 @@ async fn a_task_is_created_with_the_next_id_once_per_key() {
                 repo: RepoName("acme/widgets".into()),
                 title: "add a health endpoint".into(),
                 text: "Serve GET /health.".into(),
-                kind: JobKind::Worker,
+                kind: TaskKind::Worker,
                 goal: None,
                 priority: Priority::P2,
                 footprint: Footprint {

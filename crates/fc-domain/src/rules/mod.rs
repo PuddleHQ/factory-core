@@ -3,14 +3,14 @@
 //! applies the batch and asks again, until no rule has anything to add.
 
 use crate::event::EventBody;
-use crate::ids::{AttemptRef, Span, TaskId, Timestamp};
+use crate::ids::{AttemptRef, Span, Timestamp};
 use crate::knobs;
 use crate::model::{
     Alert, AlertKind, AttestedBy, BlockedReason, Cause, JobOutcome, ReleaseCause, Subject,
     TaskState, TransitionCause,
 };
 use crate::payload::{DeathClassified, JobFinished, ReservationReleased, TaskStateChanged};
-use crate::state::{Attempt, Job, State};
+use crate::state::{Attempt, Job, Owner, State};
 use serde::Serialize;
 
 pub(crate) mod alerts;
@@ -47,6 +47,7 @@ pub(crate) const RULES: &[Rule] = &[
     landing::done,
     landing::cleanup,
     attempts::token_revokes,
+    dispatch::requests,
     dispatch::unstick,
     dispatch::launch,
     alerts::raise,
@@ -84,13 +85,55 @@ fn release(job: &Job, attempt: &Attempt, cause: ReleaseCause) -> Option<EventBod
     })
 }
 
-/// Jitter from the task id, so a replay gives the same time (G12).
-fn jitter(task_id: TaskId) -> Span {
-    Span::secs((task_id.0 % 60).cast_signed())
+/// Jitter from the number of the task's or the job's id, so a replay gives
+/// the same time (G12).
+fn jitter(id_no: u64) -> Span {
+    Span::secs((id_no % 60).cast_signed())
 }
 
-/// Ends an attempt as dead and decides what its task does next (flow 5
-/// §7.1–7.3). `usage_reset` is the reset time of a `usage` death.
+/// When the next attempt may start after a death of `cause` (§7.1).
+/// `step` indexes the network schedule.
+fn backoff_end(
+    state: &State,
+    cause: Cause,
+    usage_reset: Option<Timestamp>,
+    step: u32,
+    jitter: Span,
+) -> Option<Timestamp> {
+    match cause {
+        Cause::Usage => usage_reset,
+        Cause::Network | Cause::Unknown => {
+            let [.., longest] = knobs::BACKOFF;
+            let backoff = usize::try_from(step)
+                .ok()
+                .and_then(|step| knobs::BACKOFF.get(step).copied())
+                .unwrap_or(longest);
+            Some(state.now + backoff + jitter)
+        }
+        Cause::HostLost
+        | Cause::RuntimeDropped
+        | Cause::CoreRestart
+        | Cause::Cancelled
+        | Cause::Checkpoint
+        | Cause::InvalidResult
+        | Cause::BudgetExceeded => None,
+    }
+}
+
+fn infra_requeues(subject: Subject) -> EventBody {
+    EventBody::AlertRaised(Alert {
+        kind: AlertKind::InfraRequeues,
+        subject,
+        detail: format!(
+            "{} infrastructure requeues in a row",
+            knobs::INFRA_REQUEUE_ALERT
+        ),
+    })
+}
+
+/// Ends an attempt as dead and decides what waits for the job's next
+/// attempt (flow 5 §7.1–7.3): the task's row, or the job itself when it has
+/// no task. `usage_reset` is the reset time of a `usage` death.
 fn death(
     state: &State,
     job: &Job,
@@ -100,26 +143,78 @@ fn death(
     usage_reset: Option<Timestamp>,
 ) -> Batch {
     let counted = cause.counts();
-    let mut out = vec![EventBody::DeathClassified(DeathClassified {
-        at: at(job, attempt),
-        cause,
-        attested_by,
-        counted,
-    })];
-    out.extend(release(job, attempt, ReleaseCause::Dead));
-    if cause == Cause::Cancelled {
-        out.push(EventBody::JobFinished(JobFinished {
+    let classified = |next_attempt_at| {
+        EventBody::DeathClassified(DeathClassified {
+            at: at(job, attempt),
+            cause,
+            attested_by,
+            counted,
+            next_attempt_at,
+        })
+    };
+    let finished = |outcome| {
+        EventBody::JobFinished(JobFinished {
             job_id: job.job_id,
-            outcome: JobOutcome::Cancelled,
+            outcome,
+        })
+    };
+    let released = release(job, attempt, ReleaseCause::Dead);
+    if cause == Cause::Cancelled {
+        let mut out = vec![classified(None)];
+        out.extend(released);
+        out.push(finished(JobOutcome::Cancelled));
+        return out;
+    }
+    // The third counted death: two relaunches are spent (§7.3).
+    let capped = counted && job.counted_deaths >= knobs::RELAUNCH_MAX;
+    let wait = match &job.owner {
+        Owner::Task { .. } => {
+            let mut out = vec![classified(None)];
+            out.extend(released);
+            out.extend(row_after_death(state, job, cause, usage_reset, capped));
+            return out;
+        }
+        Owner::Own { wait, .. } => wait,
+    };
+    let subject = Subject::Job { job_id: job.job_id };
+    // A job without a task has no row to block: it fails (F5-J1).
+    if capped {
+        let mut out = vec![classified(None)];
+        out.extend(released);
+        out.push(finished(JobOutcome::Failed));
+        out.push(EventBody::AlertRaised(Alert {
+            kind: AlertKind::SubjectJobFailed,
+            subject,
+            detail: format!("{} counted deaths", job.counted_deaths + 1),
         }));
         return out;
     }
-    let Some(task) = state
-        .tasks
-        .get(&job.task_id)
-        .filter(|t| t.state == TaskState::Running)
-    else {
-        return out;
+    let next_attempt_at = backoff_end(
+        state,
+        cause,
+        usage_reset,
+        wait.backoff_step,
+        jitter(job.job_id.0),
+    );
+    let mut out = vec![classified(next_attempt_at)];
+    out.extend(released);
+    if cause.is_infrastructure() && wait.infra_streak + 1 == knobs::INFRA_REQUEUE_ALERT {
+        out.push(infra_requeues(subject));
+    }
+    out
+}
+
+/// What the row of a task's job does after a death of its attempt: it
+/// queues for the relaunch, or blocks at the cap.
+fn row_after_death(
+    state: &State,
+    job: &Job,
+    cause: Cause,
+    usage_reset: Option<Timestamp>,
+    capped: bool,
+) -> Batch {
+    let Some(task) = state.task_of(job).filter(|t| t.state == TaskState::Running) else {
+        return Vec::new();
     };
     let transition = |to, cause| {
         EventBody::TaskStateChanged(TaskStateChanged {
@@ -132,59 +227,39 @@ fn death(
     let subject = Subject::Task {
         task_id: task.task_id,
     };
-
-    // The third counted death: two relaunches are spent (§7.3). The skeleton
-    // has no investigator, so the row blocks and alerts (J98).
-    if counted && job.counted_deaths >= knobs::RELAUNCH_MAX {
-        out.push(transition(
-            TaskState::Blocked {
-                reason: BlockedReason::RelaunchCap,
-            },
-            TransitionCause::RelaunchCap,
-        ));
-        out.push(EventBody::JobFinished(JobFinished {
-            job_id: job.job_id,
-            outcome: JobOutcome::Failed,
-        }));
-        out.push(EventBody::AlertRaised(Alert {
-            kind: AlertKind::RelaunchCap,
-            subject,
-            detail: format!("{}: {} counted deaths", job.job_id, job.counted_deaths + 1),
-        }));
-        return out;
+    // The skeleton has no investigator, so the row blocks and alerts (J98).
+    if capped {
+        return vec![
+            transition(
+                TaskState::Blocked {
+                    reason: BlockedReason::RelaunchCap,
+                },
+                TransitionCause::RelaunchCap,
+            ),
+            EventBody::JobFinished(JobFinished {
+                job_id: job.job_id,
+                outcome: JobOutcome::Failed,
+            }),
+            EventBody::AlertRaised(Alert {
+                kind: AlertKind::RelaunchCap,
+                subject,
+                detail: format!("{}: {} counted deaths", job.job_id, job.counted_deaths + 1),
+            }),
+        ];
     }
-
-    let not_before = match cause {
-        Cause::Usage => usage_reset,
-        Cause::Network | Cause::Unknown => {
-            let [.., longest] = knobs::BACKOFF;
-            let backoff = usize::try_from(task.backoff_step)
-                .ok()
-                .and_then(|step| knobs::BACKOFF.get(step).copied())
-                .unwrap_or(longest);
-            Some(state.now + backoff + jitter(task.task_id))
-        }
-        Cause::HostLost
-        | Cause::RuntimeDropped
-        | Cause::CoreRestart
-        | Cause::Cancelled
-        | Cause::Checkpoint
-        | Cause::InvalidResult
-        | Cause::BudgetExceeded => None,
-    };
-    out.push(transition(
+    let not_before = backoff_end(
+        state,
+        cause,
+        usage_reset,
+        task.backoff_step,
+        jitter(task.task_id.0),
+    );
+    let mut out = vec![transition(
         TaskState::Queued { not_before },
         TransitionCause::Relaunch,
-    ));
+    )];
     if cause.is_infrastructure() && task.infra_streak + 1 == knobs::INFRA_REQUEUE_ALERT {
-        out.push(EventBody::AlertRaised(Alert {
-            kind: AlertKind::InfraRequeues,
-            subject,
-            detail: format!(
-                "{} infrastructure requeues in a row",
-                knobs::INFRA_REQUEUE_ALERT
-            ),
-        }));
+        out.push(infra_requeues(subject));
     }
     out
 }

@@ -1,11 +1,20 @@
-//! The typed result of a worker job (flow 5 §5.1, §5.2). The runtime's JSON
-//! is parsed here into a shape that cannot hold the schema's illegal
-//! combinations: a hold without its reason, a needs-decision without its id.
+//! The typed results of flow 5 §5: one per job kind on the shared envelope.
+//! The runtime's JSON is parsed here into a shape that cannot hold the
+//! schema's illegal combinations: a hold without its reason, a
+//! needs-decision without its id, a `block` with nothing that blocks.
+//!
+//! Each parser takes the payload of one kind and refuses any other, and the
+//! rule that applies a result parses it where it matches the job's kind. So
+//! a result of one kind never reaches a job of another.
+//!
+//! A refusal's text is stored and replayed, so it must never change for a
+//! payload a log already holds (`tests/refusal_texts.rs`).
 
 use crate::brief::BriefFinal;
 use crate::ids::{DecisionId, Tags, TaskId};
-use crate::knobs::{MAX_FOLLOW_UPS, WORKER_SCHEMA};
-use crate::model::{Footprint, HoldCheck, JobKind, WorkerOutcome};
+use crate::knobs::MAX_FOLLOW_UPS;
+use crate::model::{Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -69,12 +78,78 @@ pub struct WorkerResult {
     pub brief_final: BriefFinal,
 }
 
+/// One finding of a review (§5.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub file: String,
+    pub line: Option<u32>,
+    pub what: String,
+    pub why: String,
+    pub way_out: String,
+    pub blocking: bool,
+}
+
+/// What became of a blocking finding of the previous verdict (§5.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviousFinding {
+    pub finding: String,
+    pub fixed: bool,
+    pub why: String,
+}
+
+/// The typed result of a `review` job. A `block` has a blocking finding,
+/// and a `pass` or `notes` has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewResult {
+    pub verdict: ReviewVerdict,
+    pub findings: Vec<Finding>,
+    pub previous: Vec<PreviousFinding>,
+    pub summary: String,
+    pub brief_final: BriefFinal,
+}
+
+/// The envelope of §5.1 around a payload `P`, with its `kind` read as `K`.
+///
+/// The text of a refusal is a recorded decision (`result.refused.reason`),
+/// and replay recomputes it. A text that serde derives from an enum lists
+/// the enum's variants, so no enum that can grow is parsed here: `kind` is
+/// a [`WorkerTag`] for a worker and a string for every later kind. The
+/// names `RawEnvelope` and `RawPayload` are in stored texts too.
 #[derive(Deserialize)]
-struct RawEnvelope {
+struct RawEnvelope<K, P> {
     schema: String,
-    kind: JobKind,
-    payload: RawPayload,
+    kind: K,
+    payload: P,
     brief_final: BriefFinal,
+}
+
+/// The `kind` of a worker result. It keeps its one variant for ever: the
+/// logs since the skeleton hold `` unknown variant `<kind>`, expected
+/// `worker` `` for every other string.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WorkerTag {
+    Worker,
+}
+
+/// The payload and the final brief of a result of a kind later than
+/// `worker`, named `kind` on the wire. A result of any other kind is
+/// refused with one text, whatever kinds exist, before its payload is read.
+fn envelope_of<P: DeserializeOwned>(
+    kind: &str,
+    schema: &str,
+    payload: &Value,
+) -> Result<(P, BriefFinal), String> {
+    let raw: RawEnvelope<String, Value> =
+        serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+    if raw.kind != kind {
+        return Err(format!("kind {:?}, expected {kind:?}", raw.kind));
+    }
+    if raw.schema != schema {
+        return Err(format!("schema {:?}, expected {schema:?}", raw.schema));
+    }
+    let payload = serde_json::from_value(raw.payload).map_err(|e| e.to_string())?;
+    Ok((payload, raw.brief_final))
 }
 
 #[derive(Deserialize)]
@@ -91,14 +166,13 @@ struct RawPayload {
 /// The core's own validation of a worker result; its verdict is authoritative
 /// (flow 5 §3.11). The error names what failed.
 pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
-    let raw: RawEnvelope = serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
-    if raw.schema != WORKER_SCHEMA {
-        return Err(format!(
-            "schema {:?}, expected {WORKER_SCHEMA:?}",
-            raw.schema
-        ));
+    let raw: RawEnvelope<WorkerTag, RawPayload> =
+        serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+    let expected = JobKind::Worker.schema();
+    if raw.schema != expected {
+        return Err(format!("schema {:?}, expected {expected:?}", raw.schema));
     }
-    let JobKind::Worker = raw.kind;
+    let WorkerTag::Worker = raw.kind;
     let follow_ups = raw.payload.follow_ups.len();
     if follow_ups > MAX_FOLLOW_UPS {
         return Err(format!(
@@ -125,5 +199,38 @@ pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
         pr: raw.payload.pr,
         follow_ups: raw.payload.follow_ups,
         brief_final: raw.brief_final,
+    })
+}
+
+#[derive(Deserialize)]
+struct RawReview {
+    verdict: ReviewVerdict,
+    #[serde(default)]
+    findings: Vec<Finding>,
+    #[serde(default)]
+    previous: Vec<PreviousFinding>,
+    summary: String,
+}
+
+/// The core's own validation of a review result (flow 5 §5.6).
+pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
+    let (review, brief_final): (RawReview, BriefFinal) =
+        envelope_of("review", JobKind::Review.schema(), payload)?;
+    let blocking = review.findings.iter().any(|f| f.blocking);
+    match review.verdict {
+        ReviewVerdict::Block if !blocking => {
+            return Err("verdict block requires a blocking finding".into());
+        }
+        ReviewVerdict::Pass | ReviewVerdict::Notes if blocking => {
+            return Err("a blocking finding requires the verdict block".into());
+        }
+        ReviewVerdict::Pass | ReviewVerdict::Notes | ReviewVerdict::Block => {}
+    }
+    Ok(ReviewResult {
+        verdict: review.verdict,
+        findings: review.findings,
+        previous: review.previous,
+        summary: review.summary,
+        brief_final,
     })
 }

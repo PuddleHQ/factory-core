@@ -1,7 +1,7 @@
 //! The folded state: what every event so far adds up to. It is plain data.
 //! `apply` (in `apply.rs`) is the only writer, and the rules read it.
 
-use crate::brief::Brief;
+use crate::brief::{Brief, LastFailure};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
     Span, Tags, TaskId, Timestamp,
@@ -9,21 +9,21 @@ use crate::ids::{
 use crate::knobs;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig,
-    FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobKind, JobState, KeptPath,
+    FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState, KeptPath,
     KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, RevokeOutcome,
-    RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskSource, TaskState, Tier,
-    Totals, UsageWindow,
+    RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind, TaskSource,
+    TaskState, Taskless, Tier, Totals, UsageWindow,
 };
 use crate::payload::{InputRefused, LanderDisarm, PrObserved};
-use crate::result::WorkerResult;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 11;
+pub const STATE_VERSION: u32 = 12;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -42,6 +42,8 @@ pub struct State {
     pub pools: BTreeMap<PoolId, Pool>,
     pub tasks: BTreeMap<TaskId, Task>,
     pub jobs: BTreeMap<JobId, Job>,
+    /// Each `job.requested` with no `job.created` yet.
+    pub job_requests: Vec<Taskless>,
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
     pub alerts: Vec<Alert>,
@@ -259,7 +261,7 @@ pub struct Task {
     pub repo: RepoName,
     pub title: String,
     pub text: String,
-    pub kind: JobKind,
+    pub kind: TaskKind,
     pub goal: Option<GoalId>,
     pub priority: Priority,
     pub footprint: Footprint,
@@ -284,6 +286,9 @@ pub struct Task {
     pub infra_streak: u32,
     pub brief: Brief,
     pub cleanups: Vec<Cleanup>,
+    /// The sequence number of the row's `task.created`: its age in the
+    /// launch queue (flow 4 §3).
+    pub created_seq: u64,
 }
 
 impl Task {
@@ -296,7 +301,7 @@ impl Task {
     #[must_use]
     pub fn class(&self) -> TaskClass {
         TaskClass {
-            kind: self.kind,
+            kind: self.kind.into(),
             area: self.footprint.area.clone(),
             tags: self.required_tags.clone(),
         }
@@ -324,15 +329,51 @@ pub struct Cleanup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub job_id: JobId,
-    pub kind: JobKind,
+    pub owner: Owner,
     pub tier: Tier,
-    pub task_id: TaskId,
     pub limits: Limits,
     pub schema: String,
     pub state: JobState,
     pub counted_deaths: u32,
     /// Attempt `n` is at index `n - 1`; the last is the current attempt.
     pub attempts: Vec<Attempt>,
+}
+
+/// Who a job works for, and so who waits in the launch queue for its
+/// attempts (flow 4 §1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Owner {
+    /// A task. Its row is the queue's candidate and carries the backoff.
+    Task { kind: TaskKind, task_id: TaskId },
+    /// No task. The job is the candidate and carries its own backoff.
+    Own { job: Taskless, wait: Wait },
+}
+
+/// The backoff of a job that waits in the launch queue itself. A task's row
+/// keeps the same in `queued.not_before`, `backoff_step` and `infra_streak`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    /// The job is not a candidate before this time (`next_attempt_at`).
+    pub not_before: Option<Timestamp>,
+    /// How many deaths took a timed backoff; indexes the schedule.
+    pub backoff_step: u32,
+    /// Infrastructure requeues in a row (G12).
+    pub infra_streak: u32,
+    /// Why the last attempt left no valid result, for the next attempt's
+    /// prompt (flow 5 §7.1, J58). A task's brief keeps the same.
+    pub last_failure: Option<LastFailure>,
+}
+
+impl Job {
+    /// The task the job links, if it links one.
+    #[must_use]
+    pub fn task_id(&self) -> Option<TaskId> {
+        match &self.owner {
+            Owner::Task { task_id, .. } => Some(*task_id),
+            Owner::Own { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,8 +485,9 @@ pub struct LimitSignal {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceivedResult {
-    /// The core's validation of the payload: the typed result or the error.
-    pub parsed: Result<WorkerResult, String>,
+    /// The envelope as the runtime gave it. The rule that applies it parses
+    /// it as the result of its job's kind.
+    pub payload: Value,
     pub attestation: Option<BranchAttestation>,
     pub totals: Totals,
 }
@@ -578,16 +620,26 @@ impl State {
     }
 
     /// J101: an attempt is current when it is the newest attempt of its
-    /// task's current job. Anything else is recorded, never applied.
+    /// job and, for a task's job, that job is the task's current one.
+    /// Anything else is recorded, never applied.
     #[must_use]
     pub fn is_current(&self, at: AttemptRef) -> bool {
         self.jobs.get(&at.job_id).is_some_and(|job| {
             job.attempts.len() == at.attempt as usize
-                && self
-                    .tasks
-                    .get(&job.task_id)
-                    .is_some_and(|t| t.current_job == Some(at.job_id))
+                && match &job.owner {
+                    Owner::Task { task_id, .. } => self
+                        .tasks
+                        .get(task_id)
+                        .is_some_and(|t| t.current_job == Some(at.job_id)),
+                    Owner::Own { .. } => true,
+                }
         })
+    }
+
+    /// The task a job links, if it links one.
+    #[must_use]
+    pub fn task_of(&self, job: &Job) -> Option<&Task> {
+        self.tasks.get(&job.task_id()?)
     }
 
     /// The task's current attempt, with its job.
@@ -597,12 +649,25 @@ impl State {
         Some((job, job.attempts.last()?))
     }
 
-    /// Every live attempt. Only a task's current attempt can be live: a new
-    /// attempt or job is created only after the previous one ended (G17).
-    pub fn live_attempts(&self) -> impl Iterator<Item = (&Job, &Attempt)> {
-        self.tasks
+    /// The current attempt of every task and of every job without a task:
+    /// the tasks' in task order, then the others' in job order.
+    fn current_attempts(&self) -> impl Iterator<Item = (&Job, &Attempt)> {
+        let of_tasks = self
+            .tasks
             .values()
-            .filter_map(|task| self.current_attempt(task))
+            .filter_map(|task| self.current_attempt(task));
+        let of_jobs = self
+            .jobs
+            .values()
+            .filter(|job| matches!(job.owner, Owner::Own { .. }))
+            .filter_map(|job| Some((job, job.attempts.last()?)));
+        of_tasks.chain(of_jobs)
+    }
+
+    /// Every live attempt. Only a current attempt can be live: a new attempt
+    /// or job is created only after the previous one ended (G17).
+    pub fn live_attempts(&self) -> impl Iterator<Item = (&Job, &Attempt)> {
+        self.current_attempts()
             .filter(|(_, attempt)| attempt.state.is_live())
     }
 
@@ -624,9 +689,7 @@ impl State {
     /// The ledger of one host: the sum of its unreleased reservations.
     #[must_use]
     pub fn reserved_on(&self, host_id: &HostId) -> Size {
-        self.tasks
-            .values()
-            .filter_map(|task| self.current_attempt(task))
+        self.current_attempts()
             .filter_map(|(_, attempt)| attempt.reservation.as_ref())
             .filter(|r| r.released.is_none() && r.host_id == *host_id)
             .fold(Size::default(), |sum, r| sum.plus(r.size))
