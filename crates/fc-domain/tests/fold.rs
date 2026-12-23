@@ -289,6 +289,20 @@ fn a_result_or_death_is_recorded_once_and_only_for_a_live_attempt() {
     assert_ignored(&dead, death(at, Cause::Unknown));
 }
 
+/// Version 1 of the rules applied such a result, so its logs hold both.
+#[test]
+fn a_result_applied_after_a_reported_death_still_updates_the_brief() {
+    let (sim, at) = Sim::running();
+    let died = fold(&sim.state, death(at, Cause::Unknown));
+    let received = fold(&died, finish_with_branch(at, HEAD));
+
+    let ended = fold(&received, applied(at, WorkerOutcome::Finish));
+
+    let brief = &ended.tasks[&TaskId(1)].brief;
+    assert_eq!(brief.state.head_sha.as_deref(), Some(HEAD));
+    assert!(brief.finished.is_some());
+}
+
 #[test]
 fn an_applied_result_with_no_received_result_only_ends_the_attempt() {
     let (sim, at) = Sim::running();

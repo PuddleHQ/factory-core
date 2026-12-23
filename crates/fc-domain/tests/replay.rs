@@ -392,7 +392,8 @@ fn usage_limits() -> Sim {
 }
 
 /// A review job that dies once, waits for its backoff, gives one finding too
-/// many and then a verdict. A review of the next head blocks it.
+/// many and then a verdict. A review of the next head
+/// has a text that is too long, and then blocks it.
 fn review() -> Sim {
     let mut config = config(None);
     let choices = config.tiers.values().next().cloned().unwrap();
@@ -434,7 +435,11 @@ fn review() -> Sim {
     sim.input(request(HEAD2));
     let second = sim.state.jobs.keys().next_back().unwrap().0;
     sim.start(at(second, 1));
-    sim.input(result(at(second, 1), verdict("block", 1), None));
+    let mut too_long = verdict("block", 1);
+    too_long["payload"]["summary"] = json!("s".repeat(2_001));
+    sim.input(result(at(second, 1), too_long, None));
+    sim.start(at(second, 2));
+    sim.input(result(at(second, 2), verdict("block", 1), None));
     assert_eq!(sim.state.judgments.len(), 2);
     sim
 }

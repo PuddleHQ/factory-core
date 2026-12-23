@@ -6,6 +6,7 @@ use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::replay::fold;
+use fc_domain::state::{AttemptState, Owner};
 use fc_domain::*;
 use serde_json::{Value, json};
 
@@ -353,8 +354,9 @@ fn a_verdict_that_contradicts_its_findings_leaves_no_judgment() {
 /// F2-J22: `evidence[]` holds the findings as the run gave them. Whoever
 /// prints one escapes it.
 #[test]
-fn long_text_and_control_characters_are_recorded_as_they_came() {
-    let what = format!("\u{1b}[2J\0\r\n\u{202e}{}", "x".repeat(100_000));
+fn text_at_its_limit_and_control_characters_are_recorded_as_they_came() {
+    let what = format!("\u{1b}[2J\0\r\n\u{202e}{}", "x".repeat(1_992));
+    assert_eq!(what.chars().count(), 2_000);
     let mut hostile = block();
     hostile["payload"]["findings"][0]["what"] = json!(what);
     hostile["payload"]["summary"] = json!("\u{1b}[31mV-2 pass");
@@ -367,6 +369,82 @@ fn long_text_and_control_characters_are_recorded_as_they_came() {
     assert_eq!(judgment["reason"], json!("\u{1b}[31mV-2 pass"));
     assert_eq!(judgment["verdict"], json!("block"));
     sim.assert_replays();
+}
+
+/// F5-J50: JSON writes a control character with six bytes. A gRPC message may
+/// have 4 MiB, and the next review gets the whole verdict in one.
+#[test]
+fn the_largest_verdict_takes_less_than_half_of_a_message() {
+    let text = |characters: usize| "\u{1}".repeat(characters);
+    let finding = json!({"file": text(500), "what": text(2_000), "why": text(2_000),
+        "way_out": text(2_000), "blocking": true});
+    let largest = review_result(&json!({
+        "verdict": "block", "findings": vec![finding; 50], "summary": text(2_000)
+    }));
+    let mut sim = reviewing();
+
+    let decisions = sim.input(result(J, largest, None));
+
+    let bytes = recorded(&decisions)[0].to_string().len();
+    assert!((1_962_000..2 * 1024 * 1024).contains(&bytes), "{bytes}");
+}
+
+/// The refusal, the alert and the hint for the next attempt say which text
+/// was too long. None of them holds the text.
+#[test]
+fn a_text_that_is_refused_is_in_no_decision_and_not_in_the_state() {
+    let mut too_long = block();
+    too_long["payload"]["findings"][1]["why"] = json!("secret ".repeat(300));
+    let mut sim = reviewing();
+
+    let decisions = sim.input(result(J, too_long, None));
+
+    let reason = "finding 2: why has 2100 characters, at most 2000";
+    assert_eq!(
+        decisions[..2],
+        [
+            EventBody::ResultRefused(ResultRefused {
+                at: J,
+                refusal: ResultRefusal::Schema,
+                reason: reason.into(),
+            }),
+            classified(J, Cause::InvalidResult, AttestedBy::Core, true),
+        ]
+    );
+    let Owner::Own { wait, .. } = &sim.state.jobs[&J.job_id].owner else {
+        panic!("a review is a job without a task");
+    };
+    let hint = wait.last_failure.as_ref().unwrap();
+    assert_eq!(hint.schema_errors, [reason]);
+    let kept = [
+        serde_json::to_string(&decisions).unwrap(),
+        serde_json::to_string(&sim.state).unwrap(),
+    ];
+    assert_eq!(kept.map(|json| json.contains("secret")), [false, false]);
+    assert_eq!(judgments(&sim), []);
+}
+
+/// J111: a result ends the start deadline, so it also ends the attempt.
+#[test]
+fn a_result_of_an_attempt_that_is_not_started_yet_is_applied() {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review {
+                subject: head(7, HEAD),
+            },
+            priority: None,
+        },
+    }));
+    assert_eq!(
+        sim.state.attempt(J).map(|a| a.state.clone()),
+        Some(AttemptState::Assigned)
+    );
+
+    let decisions = sim.input(result(J, pass(), None));
+
+    assert_eq!(recorded(&decisions).len(), 1);
+    assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Succeeded);
 }
 
 #[test]

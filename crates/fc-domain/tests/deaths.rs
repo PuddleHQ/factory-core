@@ -453,6 +453,45 @@ fn a_sample_under_the_line_leaves_the_death_unknown_and_counted() {
     );
 }
 
+/// F5-J49: the first end that is reported counts, for a worker too. The late
+/// `finish` opens no PR, and its payload leaves the state with the attempt.
+#[test]
+fn a_finish_after_the_reported_death_is_not_applied_and_the_task_relaunches() {
+    let (mut sim, at) = running_on_subscription();
+    let on_death = sim.input(death(at, Cause::Unknown));
+
+    let on_finish = sim.input(finish_with_branch(at, HEAD));
+    sim.wait(Span::secs(40));
+    let on_sample = sim.input(sample(50, 10, sim.clock));
+
+    let wait = queued(Some(T0 + Span::secs(40) + BACKOFF_1));
+    assert_eq!((on_death, on_finish), (vec![], vec![]));
+    assert_eq!(
+        on_sample,
+        vec![
+            classified(at, Cause::Unknown, AttestedBy::FeedCheck, true),
+            released(at, ReleaseCause::Dead),
+            changed(
+                1,
+                TaskState::Running,
+                wait.clone(),
+                TransitionCause::Relaunch
+            ),
+            revoke_ordered(at),
+        ]
+    );
+    assert_eq!(sim.state.jobs[&at.job_id].counted_deaths, 1);
+    assert_eq!(sim.state.attempt(at).unwrap().result, None);
+
+    let on_backoff = sim.wait(BACKOFF_1);
+
+    let second = common::at(at.job_id.0, 2);
+    assert_eq!(
+        on_backoff,
+        redispatch(second, 1, wait, AttemptReason::Relaunch)
+    );
+}
+
 #[test]
 fn with_no_sample_within_the_freshness_window_the_death_stays_unknown() {
     let (mut sim, at) = running_on_subscription();

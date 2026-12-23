@@ -133,7 +133,9 @@ pub(crate) fn rejects(state: &State) -> Batch {
 /// Applies or refuses a received result (flow 5 §5). A result only
 /// proposes: the core applies it after its own checks. A result that comes
 /// after the attempt's death was reported is recorded and not applied
-/// (F5-J49).
+/// (F5-J49). One of an attempt that is not `running` yet is applied: the
+/// start deadline and every rule of a `Register` leave an attempt with a
+/// result alone (J111), so nothing else would end it.
 ///
 /// The payload is parsed here, as the result of the job's kind, so each
 /// kind's result reaches only that kind's rule.

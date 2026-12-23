@@ -1479,6 +1479,20 @@ fn the_result_schema_of_a_review_job_is_the_review_payload() {
             &json!(50),
         )
     );
+    let payload = &schema["properties"]["payload"]["properties"];
+    let finding = &payload["findings"]["items"]["properties"];
+    let previous = &payload["previous"]["items"]["properties"];
+    let limits = [
+        &finding["file"],
+        &finding["what"],
+        &finding["why"],
+        &finding["way_out"],
+        &previous["finding"],
+        &previous["why"],
+        &payload["summary"],
+    ]
+    .map(|text| text["maxLength"].clone());
+    assert_eq!(limits, [500, 2_000, 2_000, 2_000, 500, 2_000, 2_000]);
 }
 
 #[test]

@@ -605,14 +605,22 @@ fn worker_payload_schema() -> Value {
 
 /// §5.6.
 fn review_payload_schema() -> Value {
+    let at_most = |max: usize| {
+        json!({"type": "string", "maxLength": max,
+            "description": format!("At most {max} characters. A result with a longer text is refused.")})
+    };
+    let (name, text) = (
+        at_most(knobs::REVIEW_NAME_MAX),
+        at_most(knobs::REVIEW_TEXT_MAX),
+    );
     let finding = object(
         &["file", "what", "why", "way_out", "blocking"],
         json!({
-            "file": text(),
+            "file": name,
             "line": {"type": "integer", "minimum": 1},
-            "what": text(),
-            "why": text(),
-            "way_out": text(),
+            "what": text,
+            "why": text,
+            "way_out": text,
             "blocking": {"type": "boolean",
                 "description": "Whether the head must change before it merges."},
         }),
@@ -627,9 +635,9 @@ fn review_payload_schema() -> Value {
                 "description": "A result with more entries is refused."},
             "previous": list(object(
                 &["finding", "fixed", "why"],
-                json!({"finding": text(), "fixed": {"type": "boolean"}, "why": text()}),
+                json!({"finding": name, "fixed": {"type": "boolean"}, "why": text}),
             )),
-            "summary": text(),
+            "summary": text,
         }),
     )
 }

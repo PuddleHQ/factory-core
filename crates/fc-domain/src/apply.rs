@@ -978,6 +978,10 @@ impl State {
             cause: e.cause,
             counted: e.counted,
         };
+        // Nothing applies it now. It is not dropped when it comes after a
+        // reported death: version 1 of the rules applied such a result, and
+        // the fold of `result.applied` reads it.
+        attempt.result = None;
         let schema_errors = attempt
             .death_report
             .as_ref()

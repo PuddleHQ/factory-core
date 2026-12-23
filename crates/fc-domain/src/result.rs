@@ -12,7 +12,7 @@
 
 use crate::brief::BriefFinal;
 use crate::ids::{DecisionId, Tags, TaskId};
-use crate::knobs::{MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX};
+use crate::knobs::{MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX};
 use crate::model::{Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -213,6 +213,38 @@ struct RawReview {
     summary: String,
 }
 
+impl RawReview {
+    /// The refusal of the first text that is too long, in the order of §5.6.
+    /// It names the text and its length, and never repeats a word of it.
+    fn too_long(&self) -> Option<String> {
+        let findings = self.findings.iter().zip(1..).flat_map(|(finding, n)| {
+            [
+                ("file", &finding.file, REVIEW_NAME_MAX),
+                ("what", &finding.what, REVIEW_TEXT_MAX),
+                ("why", &finding.why, REVIEW_TEXT_MAX),
+                ("way_out", &finding.way_out, REVIEW_TEXT_MAX),
+            ]
+            .map(|(field, text, max)| (format!("finding {n}: {field}"), text, max))
+        });
+        let previous = self.previous.iter().zip(1..).flat_map(|(answer, n)| {
+            [
+                ("finding", &answer.finding, REVIEW_NAME_MAX),
+                ("why", &answer.why, REVIEW_TEXT_MAX),
+            ]
+            .map(|(field, text, max)| (format!("previous {n}: {field}"), text, max))
+        });
+        let summary = ("summary".to_owned(), &self.summary, REVIEW_TEXT_MAX);
+        findings
+            .chain(previous)
+            .chain([summary])
+            .find_map(|(field, text, max)| {
+                let characters = text.chars().count();
+                (characters > max)
+                    .then(|| format!("{field} has {characters} characters, at most {max}"))
+            })
+    }
+}
+
 /// The core's own validation of a review result (flow 5 §5.6).
 pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
     let (review, brief_final): (RawReview, BriefFinal) =
@@ -222,6 +254,9 @@ pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
         return Err(format!(
             "{findings} findings, at most {REVIEW_FINDINGS_MAX}"
         ));
+    }
+    if let Some(refusal) = review.too_long() {
+        return Err(refusal);
     }
     let blocking = review.findings.iter().any(|f| f.blocking);
     match review.verdict {

@@ -556,6 +556,8 @@ against a local bare repository:
    classified (F5-J49). One that comes before the death of a cancelled run gives one.
 9. A second review of one head gives no second judgment, and the first one stands (F2-J25).
 10. A result that names another head or PR is recorded for the subject of its job.
+11. A text one character over its limit is refused with the exact text of F5-J50, and one at the
+    limit is recorded. The schema in the `Assign` has the same limits as `maxLength`.
 
 **7. The GitHub client** (§1, §3.3, §7):
 
