@@ -290,7 +290,7 @@ verdict of a PR cannot change while a review of it runs.
 
 | situation | what happens |
 |---|---|
-| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. Then the seven conditions are read for the new head |
+| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. Then the seven conditions are read for the new head |
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
 | a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
@@ -561,8 +561,9 @@ against a local bare repository:
 3. As 1, and the host is lost instead: `job.finished {cancelled}`, no second attempt.
 4. As 1, and the result comes before the death: `job.finished {succeeded}`.
 5. A review in backoff whose head moved is finished at once.
-6. The core is killed after the order and restarted: the `Kill` goes out again, with one order
-   in the log.
+6. The core is killed after the order and restarted, with one order in the log. A running
+   attempt ends by the answer to the `Register`, as `core-restart`, and its job is
+   `cancelled`. Only an `assigned` attempt gets its `Kill` again, after its `Assign`.
 7. A head that was on record before the job, a PR that the core does not track, and a second
    review of the PR whose head is current: no order (F6-J50).
 8. As 1, and the old head comes back, or the run ends on a third counted death or a fifth
@@ -1456,6 +1457,8 @@ Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is lin
 
 - **F6-J50** (2026-12-23): another head makes a review obsolete only if GitHub first showed it
   after the job was created. The landing record keeps the event that first showed its head.
+  The first observation of a PR counts as a first showing, also of the head that the link
+  named, because a link is the worker's word and not GitHub's.
   Rejected: any other head, because a poll that is older than the push would then cancel the
   review of the newest head, and the next poll would show that the review was right. For a
   job that the core creates itself nothing changes, because its subject is the head on record.
