@@ -13,3 +13,13 @@ time	decision	why	evidence	result
 2026-12-22T22:45:10Z	docs/07 names no ranges of flow judgments	every pull request with a judgment conflicted on that table	four merges on 2026-12-22	this change
 2026-12-22T22:45:10Z	a hook denies risky rm commands in the user's Claude Code	a permission dialog of a background agent waits without end	the user's yes, 2026-12-22	installed
 2026-12-22T22:45:10Z	issues 25, 27, 29, 30, 32 and 33 filed	found by reviews and models, none blocks its pull request	the issues	open
+2026-12-23T03:02:56Z	PR 22 replaces tail -f by scripts/follow.py	uutils tail exits 0 when its reader leaves, and stops without a last read, so a CI run hung and then lost output	two CI runs of PR 22	merged as #22
+2026-12-23T03:02:56Z	an incomplete list of changed files is unknown, and never makes the pull request unreadable (F6-J22)	the first form let a push of more than 3,000 files escape the disarm	review of PR 39 and mwe/changed-files	mwe/changed-files, approved except for its last commit
+2026-12-23T03:02:56Z	PR 39 (issues 29, 30) blocked once, then landed	a disarm that had failed waited up to 5 min, and GitHub could merge an unreviewed head in that time; now 30 s, before other effects	review probes on a paused clock	merged as #39
+2026-12-23T03:02:56Z	PR 38 recomputes each part of a log that its own rules version decided	one start of a stale binary took everything before it out of the check for good	review of 60fd1aa; 4,183 damaged cuts, none passed	merged as #38
+2026-12-23T03:02:56Z	the log and the projection are read in one snapshot	after a SIGKILL the last transaction can still commit between two reads	CI run of PR 37, ProjectionBehind	merged with #38
+2026-12-23T03:02:56Z	PR 46 splits placement by gate over one board	a pass scanned every attempt per candidate and host	200,000 random states equal; 27 to 38 ms became 0.5 ms at 1,700 rows	merged as #46
+2026-12-23T03:02:56Z	PR 45 blocked twice in one review, then landed	a full disk gave a cut diff with exit 0; two merge bases hid a revert	attack runs of the reviewer	merged as #45; more than one merge base is refused (F5-J48)
+2026-12-23T03:02:56Z	a review verdict can go stale where merge commits are allowed	a commit of the head that lands by itself moves the merge base	issue 47	open, before such a repo is enrolled
+2026-12-23T03:02:56Z	unit 8 lands on the core's own verdict before it creates review jobs (row 10 before row 9)	in the other order a forged status lands a pull request that nobody read	PR 44	merged as #44
+2026-12-23T03:02:56Z	issues 35, 36, 40 to 43 and 47 filed	found by reviews, none blocks its pull request	the issues	36 closed by #45, the rest open

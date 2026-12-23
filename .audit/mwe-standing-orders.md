@@ -4,7 +4,7 @@ Paste or point to this file in every agent brief. Repo: ~/repos/factory-core (Pu
 
 1. The user does not review diffs (user, 2026-12-22: "I do not review diffs. Land through the gates"). Quality comes from scripts/check.sh and an independent agent review.
 2. Small PRs. Each leaves master working and passes every gate by itself.
-3. The flows are the specification: docs/flows/flow-NN-*.md, docs/05-glossary.md, ARCHITECTURE.md. Where code and flow disagree, stop and report it. A new choice is a `judgment` with an F<n>-J<n> number, in the flow and in docs/07-open-questions.md.
+3. The flows are the specification: docs/flows/flow-NN-*.md, docs/05-glossary.md, ARCHITECTURE.md. Where code and flow disagree, stop and report it. A new choice is a `judgment` with an F<n>-J<n> number, in the flow's own list, which is the register. docs/07-open-questions.md gets a line only when it narrows something confirmed.
 4. The core is a pure function from recorded input events to decision events (ARCHITECTURE.md, "The one rule"). No IO, clock or randomness in fc-domain.
 5. Work only in the worktree and branch the brief names. Never touch another worktree, the main checkout, or .local/live.
 6. Never: push, force-push, open a PR, merge, enter the queue, post a status, comment on GitHub, change the ruleset. The coordinator does those. Commit locally.
@@ -19,3 +19,4 @@ Paste or point to this file in every agent brief. Repo: ~/repos/factory-core (Pu
 15. Report: status, branch, head SHA, what you ran with its real output summary, deviations, follow-ups. A failed or skipped check is reported as such.
 16. Never pass `rm` a target built from a command substitution or a variable (`rm -rf "$(...)"`, `rm -rf "$T"`). It opens a permission dialog that blocks the user's terminal. Print the path first, then remove that literal path in a separate command. Remove a git worktree with `git worktree remove --force <literal path>`.
 17. `/tmp` is memory (18 GB, shared by every agent). Run `cargo mutants` and `scripts/check.sh mutants` with `TMPDIR=$HOME/.cache/factory-core-tmp`, and keep build trees and clones out of `/tmp`. If a check fails with "No space left on device", report it and rerun; it is not a result.
+18. Agents share the scratch folder. Write logs and scripts only under a folder of your own: `$HOME/.cache/factory-core-tmp/<your unit>/`. `git add` new files before `scripts/check.sh fast`: some gates read the index. Before you report a PR as done, run the mutants gate once with DIFF_BASE at the merge base with the branch the PR lands on, not only for your last commit.
