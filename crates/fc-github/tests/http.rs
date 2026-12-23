@@ -2608,7 +2608,7 @@ async fn the_rate_left_is_that_of_graphql() {
 }
 
 /// A call that the backoff refuses is no failure of the list: the first poll
-/// after the hold asks for it, however many polls came before. The client
+/// after the hold asks for it, also when a poll came during it. The client
 /// itself says when the hold is over, so no clock of the test has to agree
 /// with it.
 #[tokio::test]
@@ -2621,12 +2621,14 @@ async fn a_list_is_asked_for_as_soon_as_the_rest_budget_is_back() {
     };
 
     let refused = known().await;
+    // One poll in the hold: a reader that counts it as a failure would skip
+    // the poll after the hold. With more polls it could ask again just then.
+    known().await;
     while let Err(error) = read(&gh).await {
         assert!(
             matches!(error, GitHubError::RateLimited { .. }),
             "{error:?}"
         );
-        known().await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     let after = known().await;
