@@ -3454,17 +3454,17 @@ async fn rules_that_change_at_each_poll_hold_back_no_news_of_a_pull_request() {
                 pr.changed_files = Some(vec![format!("src/{n}.rs")]);
             })
             .unwrap();
-        let recorded = poll_before(&db, &gh, &writer, &last).await;
-        polls.push(
-            recorded
-                .into_iter()
-                .map(|body| match body {
-                    EventBody::GhPrObserved(seen) => seen.changed_files.unwrap(),
-                    EventBody::GhRulesObserved(rules) => rules.required_checks,
-                    other => unreachable!("{other:?}"),
-                })
-                .collect::<Vec<_>>(),
-        );
+        let of_the_poll = poll_before(&db, &gh, &writer, &last).await;
+        let named = of_the_poll.into_iter().map(|body| {
+            if let EventBody::GhRulesObserved(rules) = body {
+                return rules.required_checks;
+            }
+            let EventBody::GhPrObserved(seen) = body else {
+                unreachable!("{body:?}")
+            };
+            seen.changed_files.unwrap()
+        });
+        polls.push(named.collect::<Vec<_>>());
     }
 
     assert_eq!(
