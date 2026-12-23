@@ -65,9 +65,13 @@ pub(crate) const RULES: &[Rule] = &[
     landing::closed_prs,
     landing::disarm,
     landing::lander,
+    reviews::statuses,
     landing::done,
     landing::cleanup,
+    // After `done`, which can end the row of a review, and before the cleanup
+    // of the job that it ends.
     reviews::cancel,
+    landing::job_cleanup,
     attempts::token_revokes,
     dispatch::requests,
     dispatch::unstick,

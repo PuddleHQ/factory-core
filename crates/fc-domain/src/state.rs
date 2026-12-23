@@ -9,14 +9,16 @@ use crate::ids::{
 };
 use crate::knobs;
 use crate::model::{
-    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig, Effect,
-    FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState, KeptPath,
-    KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
+    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
+    CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState,
+    KeptPath, KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
-    RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind, TaskSource,
-    TaskState, Taskless, Tier, Totals, UsageWindow,
+    RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind,
+    TaskSource, TaskState, Taskless, Tier, Totals, UsageWindow,
 };
-use crate::payload::{InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved};
+use crate::payload::{
+    InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -399,8 +401,12 @@ pub struct PrIntent {
 pub struct Cleanup {
     pub host_id: HostId,
     pub paths: Vec<String>,
-    /// `None` until the daemon's `CleanupDone`.
-    pub kept: Option<Vec<KeptPath>>,
+    /// Whether the newest request still waits for the daemon's `CleanupDone`.
+    pub owed: bool,
+    /// What the daemon's last answer kept.
+    pub kept: Vec<KeptPath>,
+    /// The boot of the daemon that gave the last answer.
+    pub answered_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,8 +429,13 @@ pub struct Job {
 pub enum Owner {
     /// A task. Its row is the queue's candidate and carries the backoff.
     Task { kind: TaskKind, task_id: TaskId },
-    /// No task. The job is the candidate and carries its own backoff.
-    Own { job: Taskless, wait: Box<Wait> },
+    /// No task. The job is the candidate, and carries its own backoff and
+    /// the cleanups of its own directories.
+    Own {
+        job: Taskless,
+        wait: Box<Wait>,
+        cleanups: Vec<Cleanup>,
+    },
 }
 
 /// The backoff of a job that waits in the launch queue itself. A task's row
@@ -615,9 +626,9 @@ pub enum AutoMerge {
 }
 
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
-/// newest observed head. `arm_requested`, `was_queued` and `refusal` hold
-/// for that head only and reset when it changes; `auto_merge` and
-/// `disarm_requested` are about the PR and outlive a head.
+/// newest observed head. `arm_requested`, `was_queued`, `was_armed` and
+/// `refusal` hold for that head only and reset when it changes; `auto_merge`
+/// and `disarm_requested` are about the PR and outlive a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
     pub pr: PrRef,
@@ -636,7 +647,25 @@ pub struct LandingRecord {
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
     pub disarm_requested: Option<LanderDisarm>,
     pub was_queued: bool,
+    /// `lander.armed` named this head, and since then no disarm ended, the
+    /// queue did not take it out and the PR did not close. The queue turns
+    /// auto-merge off, so `auto_merge` does not say it.
+    pub was_armed: bool,
     pub refusal: Option<Refusal>,
+    /// The `review.status_requested` of the PR that no opposite status of
+    /// another PR covered. They outlive a head: a commit gets one status per
+    /// verdict, also when it comes back.
+    pub review_posts: Vec<ReviewPost>,
+}
+
+/// One `review` status that the core asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewPost {
+    pub sha: String,
+    pub state: StatusState,
+    pub judgment_id: JudgmentId,
+    /// `None` until `review.status_posted`.
+    pub posted_at: Option<Timestamp>,
 }
 
 impl LandingRecord {
@@ -644,6 +673,20 @@ impl LandingRecord {
     #[must_use]
     pub fn is_armed(&self) -> bool {
         matches!(&self.auto_merge, AutoMerge::Armed { head } if *head == self.head_sha)
+    }
+
+    /// Whether GitHub neither merged nor closed the PR, as last observed.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        !matches!(self.state, LandingState::Merged | LandingState::Closed)
+    }
+
+    /// The request for `status` that still stands.
+    #[must_use]
+    pub fn review_post(&self, status: &ReviewStatus) -> Option<&ReviewPost> {
+        self.review_posts
+            .iter()
+            .find(|post| post.sha == status.sha && post.judgment_id == status.judgment_id)
     }
 }
 
@@ -777,6 +820,31 @@ impl State {
                     Owner::Own { .. } => true,
                 }
         })
+    }
+
+    /// Every cleanup asked for: the tasks' in task order, then those of the
+    /// jobs without a task in job order.
+    pub fn cleanups(&self) -> impl Iterator<Item = (CleanupOf, &Cleanup)> {
+        let of_tasks = self.tasks.values().flat_map(|task| {
+            task.cleanups
+                .iter()
+                .map(|c| (CleanupOf::Task(task.task_id), c))
+        });
+        let of_jobs = self.jobs.values().flat_map(|job| {
+            let cleanups: &[Cleanup] = match &job.owner {
+                Owner::Task { .. } => &[],
+                Owner::Own { cleanups, .. } => cleanups,
+            };
+            cleanups.iter().map(|c| (CleanupOf::Job(job.job_id), c))
+        });
+        of_tasks.chain(of_jobs)
+    }
+
+    /// The boot of the daemon that registered last from `host_id`.
+    #[must_use]
+    pub fn daemon_boot(&self, host_id: &HostId) -> Option<&str> {
+        let registration = self.hosts.get(host_id)?.registration.as_ref()?;
+        Some(&registration.boot_id)
     }
 
     #[must_use]
@@ -990,9 +1058,10 @@ impl State {
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting or queue-failed, or whose PR GitHub
-    /// does not let the core open (F6-J36). It needs a task with no live
-    /// attempt, since the new job writes the task's branch (G11).
+    /// row whose PR is red, conflicting or queue-failed, whose PR GitHub does
+    /// not let the core open (F6-J36), or whose head does not get its `review`
+    /// status (F6-J44). It needs a task with no live attempt, since the new
+    /// job writes the task's branch (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -1012,17 +1081,29 @@ impl State {
                     )
                 })
         };
-        let no_pr = || {
-            self.failing_effects.iter().any(|failing| {
-                matches!(&failing.effect, Effect::OpenPr { task_id: of, .. } if *of == task_id)
-                    && failing.is_lasting()
-            })
+        // A new head is the way out: it is pushed, reviewed and posted afresh.
+        let no_pr_or_status = || {
+            self.failing_effects
+                .iter()
+                .filter(|failing| failing.is_lasting())
+                .any(|failing| match &failing.effect {
+                    Effect::OpenPr { task_id: of, .. } => *of == task_id,
+                    Effect::PostStatus { pr, sha, .. } => {
+                        let head = self.landing(pr).map(|landing| &landing.head_sha);
+                        task.prs.contains(pr) && head == Some(sha)
+                    }
+                    Effect::RepoSettings { .. }
+                    | Effect::MintToken { .. }
+                    | Effect::RevokeToken { .. }
+                    | Effect::Arm { .. }
+                    | Effect::Disarm { .. } => false,
+                })
         };
         match &task.state {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
-            TaskState::Running if stuck_pr() || no_pr() => Ok(()),
+            TaskState::Running if stuck_pr() || no_pr_or_status() => Ok(()),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }

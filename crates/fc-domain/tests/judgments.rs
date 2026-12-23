@@ -16,50 +16,11 @@ const J: AttemptRef = AttemptRef {
     attempt: 1,
 };
 
-fn head(pr: u64, sha: &str) -> ReviewSubject {
-    ReviewSubject {
-        repo: REPO.into(),
-        pr,
-        head_sha: sha.into(),
-    }
-}
-
-/// A review runs in the tier `complex` (F6-J15).
-fn config_with_complex(pool: Option<&str>) -> CoreConfig {
-    let mut config = config(pool);
-    let standard = config.tiers.get(&Tier::Standard).cloned();
-    config.tiers.extend(standard.map(|t| (Tier::Complex, t)));
-    config
-}
-
-/// Requests a review of `subject` and drives its first attempt to `running`.
-fn start_review(sim: &mut Sim, subject: ReviewSubject) -> AttemptRef {
-    sim.input(EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review { subject },
-            priority: None,
-        },
-    }));
-    let newest = sim.state.jobs.keys().next_back().map_or(0, |id| id.0);
-    let at = at(newest, 1);
-    sim.start(at);
-    at
-}
-
 /// A review of `HEAD` of PR 7, running as `J`.
 fn reviewing() -> Sim {
     let mut sim = Sim::ready_with(config_with_complex(None));
     assert_eq!(start_review(&mut sim, head(7, HEAD)), J);
     sim
-}
-
-fn review_result(payload: &Value) -> Value {
-    json!({
-        "schema": "review/1",
-        "kind": "review",
-        "payload": payload,
-        "brief_final": brief_final()
-    })
 }
 
 fn pass() -> Value {
@@ -134,6 +95,7 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
             "judgment.recorded",
             "reservation.released",
             "job.finished",
+            "cleanup.requested",
             "token.revoke_ordered"
         ]
     );
@@ -301,6 +263,7 @@ fn a_block_on_the_current_head_changes_nothing_of_a_pull_request_that_lands() {
             "judgment.recorded",
             "reservation.released",
             "job.finished",
+            "cleanup.requested",
             "token.revoke_ordered"
         ]
     );

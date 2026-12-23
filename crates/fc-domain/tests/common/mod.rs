@@ -556,6 +556,96 @@ pub fn green(sha: &str) -> EventBody {
     observed(observation(sha, Some(Conclusion::Success)))
 }
 
+// ---------- reviews ----------
+
+pub fn head(pr: u64, sha: &str) -> ReviewSubject {
+    ReviewSubject {
+        repo: REPO.into(),
+        pr,
+        head_sha: sha.into(),
+    }
+}
+
+/// A review runs in the tier `complex` (F6-J15).
+pub fn config_with_complex(pool: Option<&str>) -> CoreConfig {
+    let mut config = config(pool);
+    let standard = config.tiers.get(&Tier::Standard).cloned();
+    config.tiers.extend(standard.map(|t| (Tier::Complex, t)));
+    config
+}
+
+/// Requests a review of `subject` and drives its first attempt to `running`.
+pub fn start_review(sim: &mut Sim, subject: ReviewSubject) -> AttemptRef {
+    sim.input(EventBody::JobRequested(JobRequested {
+        job: Taskless {
+            work: TasklessWork::Review { subject },
+            priority: None,
+        },
+    }));
+    let newest = sim.state.jobs.keys().next_back().map_or(0, |id| id.0);
+    let at = at(newest, 1);
+    sim.start(at);
+    at
+}
+
+/// The envelope of a `review` result.
+pub fn review_result(payload: &Value) -> Value {
+    json!({
+        "schema": "review/1",
+        "kind": "review",
+        "payload": payload,
+        "brief_final": brief_final()
+    })
+}
+
+pub fn requiring(checks: &[&str]) -> EventBody {
+    EventBody::RepoSettingsApplied(RepoSettingsApplied {
+        repo: REPO.into(),
+        ruleset: "factory".into(),
+        required_checks: checks.iter().map(ToString::to_string).collect(),
+        auto_delete_branches: true,
+        merge_queue: true,
+    })
+}
+
+/// T-`task` finished at `sha`, and its pull request `number` is open.
+pub fn open_pr(sim: &mut Sim, task: u64, number: u64, sha: &str) {
+    let at = sim.start_task(task);
+    let branch = format!("task/T-{task}");
+    let payload = worker_payload(&json!({
+        "outcome": "finish",
+        "branch": {"name": branch, "head_sha": sha},
+        "pr": {"title": "do the thing", "body_md": "done"}
+    }));
+    sim.input(result(at, payload, Some(attestation(&branch, sha))));
+    sim.input(EventBody::PrOpened(PrReadBack {
+        task_id: TaskId(task),
+        repo: REPO.into(),
+        number,
+        head_sha: sha.into(),
+    }));
+}
+
+/// Runs a review of `subject` to `verdict`, with these findings by whether
+/// they block. Returns the decisions of its result.
+pub fn judge(
+    sim: &mut Sim,
+    subject: ReviewSubject,
+    verdict: &str,
+    blocking: &[bool],
+) -> Vec<EventBody> {
+    let at = start_review(sim, subject);
+    let findings: Vec<_> = blocking
+        .iter()
+        .map(|blocking| {
+            json!({"file": "a", "what": "reviewer's word", "why": "c", "way_out": "d",
+                "blocking": blocking})
+        })
+        .collect();
+    let payload = json!({"verdict": verdict, "findings": findings, "summary": "reviewer's word"});
+    sim.input(result(at, review_result(&payload), None))
+}
+
 // ---------- expected decisions ----------
 
 pub fn at(job: u64, attempt: u32) -> AttemptRef {

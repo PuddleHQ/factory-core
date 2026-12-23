@@ -147,20 +147,13 @@ fn wanted(state: &State) -> Vec<Alert> {
         }
     }
 
-    for task in state.tasks.values() {
-        for cleanup in &task.cleanups {
-            let kept = cleanup.kept.as_deref().unwrap_or_default();
-            if !kept.is_empty() {
-                let paths: Vec<&str> = kept.iter().map(|k| k.path.as_str()).collect();
-                out.push(Alert {
-                    kind: AlertKind::CleanupKept,
-                    subject: Subject::Task {
-                        task_id: task.task_id,
-                    },
-                    detail: format!("{}: {}", cleanup.host_id, paths.join(", ")),
-                });
-            }
-        }
+    for (of, cleanup) in state.cleanups().filter(|(_, c)| !c.kept.is_empty()) {
+        let paths: Vec<&str> = cleanup.kept.iter().map(|k| k.path.as_str()).collect();
+        out.push(Alert {
+            kind: AlertKind::CleanupKept,
+            subject: of.into(),
+            detail: format!("{}: {}", cleanup.host_id, paths.join(", ")),
+        });
     }
 
     for repo in state.repos.values() {

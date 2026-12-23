@@ -206,7 +206,7 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_merges_and_the_task_closes_done() 
                 TransitionCause::PrsMerged
             ),
             EventBody::CleanupRequested(CleanupRequested {
-                task_id: TaskId(1),
+                of: CleanupOf::Task(TaskId(1)),
                 host_id: "h1".into(),
                 paths: vec!["/work/J-13/a1".into()],
             }),

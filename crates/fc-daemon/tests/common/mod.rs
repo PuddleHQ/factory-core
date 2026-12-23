@@ -530,9 +530,18 @@ pub const LOG_IN: &str = "HTTP/1.1 401 Unauthorized\r\n\
 
 /// A web server that takes every request and gives `reply` to each, or no
 /// answer at all. Returns the URL of a repository on it, and the requests.
+///
+/// The URL is new in every run. Tests look for their git processes by it, and
+/// the system gives out a port again that a process left over from an earlier
+/// run still names.
 pub fn web_remote(reply: Option<&'static str>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/acme/api.git", server.local_addr().unwrap());
+    let started = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let url = format!(
+        "http://{}/{}-{started}/api.git",
+        server.local_addr().unwrap(),
+        std::process::id()
+    );
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = requests.clone();
     std::thread::spawn(move || {

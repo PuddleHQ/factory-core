@@ -6,18 +6,24 @@
 //! The world moves only when it is read: each [`GitHub::observe`] of a repo
 //! and each [`GitHub::arm_state`] of its PRs is one step of its CI and its merge queue. A new head's checks report
 //! after `CiScript::polls` observations; a PR with auto-merge on whose
-//! required checks pass enters the queue on the next step and merges on the
-//! one after. Auto-merge follows the PR, not a head: it stays on across a
-//! push, as on GitHub, unless `FakeRepo::drop_auto_merge_on_push` is set.
+//! required checks pass enters the queue on the next step, with a commit of
+//! the queue's own. It merges on the first step after that on which each
+//! required name passes on that commit too: CI reports there at once, and a
+//! status counts only on the commit it was posted on. If a required name fails
+//! there, the PR leaves the queue. Auto-merge follows the PR, not a head: it
+//! stays on across a push, as on GitHub, unless
+//! `FakeRepo::drop_auto_merge_on_push` is set.
 
+use crate::http::conclusion;
 use crate::{
-    AppliedSettings, ArmState, BranchRunObserved, Digest, GitHub, GitHubError, MintedToken, NewPr,
-    PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName, RepoSnapshot, Result,
-    RevokeOutcome, Secret, Sha256, Timestamp, fmt, is_factory_branch,
+    AppliedSettings, ArmState, BranchRunObserved, ClosedPr, Digest, GitHub, GitHubError,
+    MintedToken, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, REVIEW, RULESET, RepoName,
+    RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Sha256, StatusState, Timestamp,
+    check_commit, check_status, fmt, is_factory_branch, is_review,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -55,9 +61,39 @@ pub struct FakeRepo {
     /// is GitHub's for those: auto-merge stays on across a push.
     #[serde(default)]
     pub drop_auto_merge_on_push: bool,
-    /// The merge queue keeps its entries and merges none.
     #[serde(default)]
-    pub queue_holds: bool,
+    pub queue: FakeQueue,
+    /// The statuses on each commit, oldest first. The fake does not keep
+    /// GitHub's limit of 1,000 for a commit and context.
+    #[serde(default)]
+    pub statuses: BTreeMap<String, Vec<FakeStatus>>,
+    /// Every commit that a branch, a PR or the merge queue ever named.
+    #[serde(default)]
+    pub commits: BTreeSet<String>,
+    /// How many commits the merge queue made: no two of them are the same.
+    #[serde(default)]
+    pub queue_builds: u64,
+}
+
+/// What the merge queue does with its entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FakeQueue {
+    #[default]
+    Runs,
+    /// It keeps each entry: it merges none and takes none out.
+    Holds,
+    /// It names no commit for a new entry, as GitHub does before it has built
+    /// one. Such an entry waits.
+    NamesNoCommit,
+}
+
+/// A commit status as GitHub's REST API names its parts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FakeStatus {
+    pub context: String,
+    /// `success`, `failure`, `pending` or `error`.
+    pub state: String,
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,7 +144,8 @@ pub struct FakePr {
     /// gives no complete list of them.
     #[serde(default)]
     pub changed_files: Option<Vec<String>>,
-    /// The commit that the PR's queue entry names while it is queued.
+    /// The commit that the PR's queue entry names while it is queued. The
+    /// queue makes one for an entry that has none.
     #[serde(default)]
     pub queue_commit: Option<String>,
 }
@@ -159,10 +196,13 @@ impl FileFake {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => World::default(),
             Err(e) => return Err(e),
         };
-        for repo in world.repos.values_mut() {
-            repo.take_in_git()?;
-        }
         let before = world.clone();
+        for repo in world.repos.values_mut() {
+            // A branch that moves in git now had another head until here.
+            repo.take_in_commits();
+            repo.take_in_git()?;
+            repo.take_in_commits();
+        }
         let out = f(&mut world);
         if world != before {
             let mut tmp = self.path.clone().into_os_string();
@@ -224,6 +264,13 @@ fn derived_sha(seed: &str) -> String {
     crate::hex(digest.iter().take(20))
 }
 
+impl FakePr {
+    fn leave_queue(&mut self) {
+        self.queued = false;
+        self.queue_commit = None;
+    }
+}
+
 impl FakeRepo {
     fn push(&mut self, branch: &str, sha: &str) {
         self.branches.insert(branch.to_owned(), sha.to_owned());
@@ -236,7 +283,7 @@ impl FakeRepo {
             sha.clone_into(&mut pr.head_sha);
             pr.polls_on_head = 0;
             pr.auto_merge &= keep_auto_merge;
-            pr.queued = false;
+            pr.leave_queue();
         }
     }
 
@@ -269,6 +316,19 @@ impl FakeRepo {
         Ok(())
     }
 
+    /// Keeps the commits that the repo names now. Each call does this first,
+    /// so a commit is known after the call that brought it.
+    fn take_in_commits(&mut self) {
+        let of_prs = self.prs.iter().flat_map(|pr| {
+            [&pr.queue_commit, &pr.merge_commit]
+                .into_iter()
+                .flatten()
+                .chain([&pr.head_sha])
+        });
+        self.commits
+            .extend(self.branches.values().chain(of_prs).cloned());
+    }
+
     fn required(&self) -> Vec<String> {
         self.ruleset
             .as_ref()
@@ -276,9 +336,25 @@ impl FakeRepo {
             .unwrap_or_default()
     }
 
+    /// What reported on the PR's head: CI, and the newest status of each
+    /// context.
     fn checks(&self, pr: &FakePr) -> Vec<Check> {
+        self.checks_on(&pr.head_sha, pr, pr.polls_on_head > self.ci.polls)
+    }
+
+    /// The checks on commit `sha` of the PR, where CI has concluded if `done`.
+    fn checks_on(&self, sha: &str, pr: &FakePr, done: bool) -> Vec<Check> {
         let required = self.required();
-        let done = pr.polls_on_head > self.ci.polls;
+        let mut newest: BTreeMap<String, &FakeStatus> = BTreeMap::new();
+        for status in self.statuses.get(sha).into_iter().flatten() {
+            newest.insert(status.context.to_ascii_lowercase(), status);
+        }
+        let statuses = newest.into_values().map(|status| Check {
+            name: status.context.clone(),
+            required: required.contains(&status.context),
+            conclusion: conclusion(&status.state.to_ascii_uppercase()),
+            run_id: None,
+        });
         self.ci
             .checks
             .iter()
@@ -289,16 +365,31 @@ impl FakeRepo {
                 conclusion: done.then_some(*conclusion),
                 run_id: Some(*run_id),
             })
+            .chain(statuses)
             .collect()
     }
 
-    fn required_pass(&self, pr: &FakePr) -> bool {
-        let checks = self.checks(pr);
+    /// Whether each required name is in `checks` and passes. When a check and
+    /// a status have the same name, GitHub asks for both.
+    fn required_pass(&self, checks: &[Check]) -> bool {
         self.required().iter().all(|name| {
-            checks
-                .iter()
-                .any(|c| c.name == *name && c.conclusion.is_some_and(Conclusion::passes))
+            let mut named = checks.iter().filter(|c| c.name == *name).peekable();
+            named.peek().is_some() && named.all(|c| c.conclusion.is_some_and(Conclusion::passes))
         })
+    }
+
+    /// The commit of the queue entry of the PR at `index`, made if it has none
+    /// and the queue names commits.
+    fn queue_commit(&mut self, index: usize) -> Option<String> {
+        let pr = self.prs.get_mut(index)?;
+        if pr.queue_commit.is_none() && self.queue != FakeQueue::NamesNoCommit {
+            self.queue_builds += 1;
+            pr.queue_commit = Some(derived_sha(&format!(
+                "queue {} {} {}",
+                self.queue_builds, pr.number, pr.head_sha
+            )));
+        }
+        pr.queue_commit.clone()
     }
 
     /// One step of CI and the queue for every open PR.
@@ -323,18 +414,32 @@ impl FakeRepo {
             pr.run_ids = (start..=self.next_run).collect();
         }
         if pr.queued {
-            if !self.queue_holds {
+            let commit = self.queue_commit(index)?;
+            let checks = self.checks_on(&commit, self.prs.get(index)?, true);
+            let failed = |c: &Check| c.required && c.conclusion.is_some_and(|c| !c.passes());
+            if self.queue == FakeQueue::Holds {
+                return Some(());
+            }
+            if self.required_pass(&checks) {
                 self.merge_now(index);
+            } else if checks.iter().any(failed) {
+                // GitHub's documentation does not say that auto-merge goes
+                // off with the entry. If it stayed on here, the PR would be
+                // queued again at once.
+                let pr = self.prs.get_mut(index)?;
+                pr.leave_queue();
+                pr.auto_merge = false;
             }
             return Some(());
         }
         let pr = self.prs.get(index)?;
-        let enqueue = pr.auto_merge && merge_queue && self.required_pass(pr);
+        let enqueue = pr.auto_merge && merge_queue && self.required_pass(&self.checks(pr));
         let pr = self.prs.get_mut(index)?;
+        pr.polls_on_head += 1;
         if enqueue {
             pr.queued = true;
+            self.queue_commit(index);
         }
-        pr.polls_on_head += 1;
         Some(())
     }
 
@@ -343,7 +448,7 @@ impl FakeRepo {
         let pr = self.prs.get_mut(index)?;
         let merge = derived_sha(&format!("merge {} {}", pr.number, pr.head_sha));
         pr.state = PrState::Merged;
-        pr.queued = false;
+        pr.leave_queue();
         pr.auto_merge = false;
         pr.merge_commit = Some(merge.clone());
         let (base, head, number) = (pr.base.clone(), pr.head.clone(), pr.number);
@@ -594,7 +699,7 @@ impl GitHub for FileFake {
 
     async fn dequeue(&self, pr: &PrRef) -> Result<()> {
         self.call(|world| {
-            pr_mut(repo_mut(world, &pr.repo)?, pr.number)?.queued = false;
+            pr_mut(repo_mut(world, &pr.repo)?, pr.number)?.leave_queue();
             Ok(())
         })
     }
@@ -616,6 +721,73 @@ impl GitHub for FileFake {
                 });
             }
             fake.merge_now(index).ok_or_else(missing)
+        })
+    }
+
+    async fn review_status(&self, repo: &RepoName, sha: &str) -> Result<Option<SeenStatus>> {
+        check_commit(sha)?;
+        self.call(|world| {
+            let statuses = repo_mut(world, repo)?.statuses.get(sha);
+            Ok(statuses
+                .into_iter()
+                .flatten()
+                .rfind(|status| is_review(&status.context))
+                .map(|status| {
+                    SeenStatus::new(
+                        &status.context,
+                        &status.state,
+                        status.description.as_deref(),
+                    )
+                }))
+        })
+    }
+
+    /// A commit that the repo does not know is refused. That GitHub does so,
+    /// and with this status, is expected and not verified.
+    async fn post_status(
+        &self,
+        repo: &RepoName,
+        sha: &str,
+        state: StatusState,
+        description: &str,
+    ) -> Result<()> {
+        check_status(sha, description)?;
+        self.call(|world| {
+            let fake = repo_mut(world, repo)?;
+            if !fake.commits.contains(sha) {
+                return Err(GitHubError::Api {
+                    status: 422,
+                    message: format!("no commit {sha}"),
+                });
+            }
+            fake.statuses
+                .entry(sha.to_owned())
+                .or_default()
+                .push(FakeStatus {
+                    context: REVIEW.into(),
+                    state: match state {
+                        StatusState::Success => "success".into(),
+                        StatusState::Failure => "failure".into(),
+                    },
+                    description: Some(description.to_owned()),
+                });
+            Ok(())
+        })
+    }
+
+    /// Only the state changes. Auto-merge and a queue entry stay as they
+    /// are, so a caller that left them on shows in a test: GitHub's
+    /// documentation does not say what it does with them.
+    async fn close_pr(&self, pr: &PrRef) -> Result<ClosedPr> {
+        self.call(|world| {
+            let fake = pr_mut(repo_mut(world, &pr.repo)?, pr.number)?;
+            if fake.state == PrState::Open {
+                fake.state = PrState::Closed;
+            }
+            Ok(ClosedPr {
+                head_sha: fake.head_sha.clone(),
+                merge_commit: fake.merge_commit.clone(),
+            })
         })
     }
 

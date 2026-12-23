@@ -1,13 +1,19 @@
-//! The end of a review that nobody needs any more (flow 6 §3.1).
+//! What becomes of a review: the end of one that nobody needs any more
+//! (flow 6 §3.1), and its verdict as the commit status `review` (§3.3).
+//!
+//! The two share no state. A status rests on the recorded verdict and never
+//! on the job, so a cancel neither asks for one nor takes one back.
 
-use super::{Batch, at, death, finished};
+use super::{Batch, at, death, finished, name};
 use crate::event::EventBody;
-use crate::ids::PrRef;
+use crate::ids::{JudgmentId, PrRef};
+use crate::landing::REVIEW;
 use crate::model::{
-    AttestedBy, Cause, JobOutcome, JobState, KillReason, LandingState, ReviewSubject, TasklessWork,
+    AttestedBy, Cause, JobOutcome, JobState, KillReason, ReviewSubject, ReviewVerdict, StatusState,
+    StopScope, TasklessWork,
 };
-use crate::payload::AttemptKillOrdered;
-use crate::state::{AttemptState, Job, Owner, State};
+use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
+use crate::state::{AttemptState, Job, LandingRecord, Owner, State};
 
 /// The subject of a review. `None` for the job of a task's row.
 fn subject(job: &Job) -> Option<&ReviewSubject> {
@@ -45,12 +51,11 @@ fn is_obsolete(state: &State, job: &Job, subject: &ReviewSubject) -> bool {
     // (F6-J50).
     let moved = record.head_sha != subject.head_sha
         && record.head_seq.is_some_and(|seq| seq > job.job_id.0);
-    let ended = matches!(record.state, LandingState::Merged | LandingState::Closed);
     let held = state
         .tasks
         .get(&record.task_id)
         .is_some_and(|task| !task.state.is_terminal() && task.prs.contains(&pr));
-    moved || ended || !held
+    moved || !record.is_open() || !held
 }
 
 /// Cancels each obsolete review. It runs after the results of the pass are
@@ -81,4 +86,136 @@ pub(crate) fn cancel(state: &State) -> Batch {
             })
         })
         .unwrap_or_default()
+}
+
+/// The statuses that the core may post for the PR as things stand: which
+/// commit gets one, and which. A status is requested once it is in this
+/// list, and carried out only while it is, so that no request outlives what
+/// allowed it (F6-J42). A wrong one would let GitHub merge unreviewed code.
+///
+/// | commit | status | when |
+/// |---|---|---|
+/// | the current head | `failure` | the verdict on it is `block` |
+/// | the current head | `success` | the verdict is `pass` or `notes`, and `block` for no other open PR of that head |
+/// | the queue's commit | `success` | as for the head, `LandingRecord::was_armed`, no disarm is asked for, and no landing STOP is on |
+///
+/// All of it on an open PR of a repo that requires `review`.
+pub(crate) fn allowed(state: &State, record: &LandingRecord) -> Vec<ReviewStatus> {
+    if !record.is_open() || !requires_review(state, &record.pr) {
+        return Vec::new();
+    }
+    let Some(judgment) = verdict(state, record) else {
+        return Vec::new();
+    };
+    let on = |sha: &str, status| ReviewStatus {
+        repo: record.pr.repo.clone(),
+        pr: record.pr.number,
+        sha: sha.to_owned(),
+        head_sha: record.head_sha.clone(),
+        state: status,
+        judgment_id: judgment.judgment_id,
+    };
+    let Judged::Review { verdict, .. } = &judgment.judged;
+    match verdict {
+        ReviewVerdict::Block => vec![on(&record.head_sha, StatusState::Failure)],
+        ReviewVerdict::Pass | ReviewVerdict::Notes if held_by(state, record).is_some() => {
+            Vec::new()
+        }
+        ReviewVerdict::Pass | ReviewVerdict::Notes => {
+            [Some(record.head_sha.as_str()), queue_commit(state, record)]
+                .into_iter()
+                .flatten()
+                .map(|sha| on(sha, StatusState::Success))
+                .collect()
+        }
+    }
+}
+
+/// The open PR whose `block` holds back the `success` of this one, since both
+/// have the same head. GitHub keeps a status per commit and not per PR
+/// (F6-J43).
+pub(crate) fn held_by<'s>(
+    state: &'s State,
+    record: &LandingRecord,
+) -> Option<(&'s PrRef, JudgmentId)> {
+    if !record.is_open() || !requires_review(state, &record.pr) {
+        return None;
+    }
+    verdict(state, record).filter(|own| !is_block(own))?;
+    state
+        .landings
+        .iter()
+        .filter(|other| other.is_open())
+        .filter(|other| other.pr.repo == record.pr.repo && other.head_sha == record.head_sha)
+        .find_map(|other| {
+            let block = verdict(state, other).filter(|of_other| is_block(of_other))?;
+            Some((&other.pr, block.judgment_id))
+        })
+}
+
+fn requires_review(state: &State, pr: &PrRef) -> bool {
+    let settings = state.repos.get(&pr.repo).and_then(|r| r.settings.as_ref());
+    settings.is_some_and(|s| s.required_checks.iter().any(|name| name == REVIEW))
+}
+
+fn verdict<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s JudgmentRecorded> {
+    state.verdict_on(&ReviewSubject {
+        repo: record.pr.repo.clone(),
+        pr: record.pr.number,
+        head_sha: record.head_sha.clone(),
+    })
+}
+
+fn is_block(judgment: &JudgmentRecorded) -> bool {
+    let Judged::Review { verdict, .. } = &judgment.judged;
+    *verdict == ReviewVerdict::Block
+}
+
+/// The commit of the PR's queue entry, if the core itself put the head there.
+/// The observation that shows the entry also shows the record's head.
+fn queue_commit<'r>(state: &State, record: &'r LandingRecord) -> Option<&'r str> {
+    if !record.was_armed
+        || record.disarm_requested.is_some()
+        || state.stop_is_on(StopScope::Landing)
+    {
+        return None;
+    }
+    let entry = record.observation.as_ref()?.queue_entry.as_ref()?;
+    entry.commit_sha.as_deref()
+}
+
+/// Requests each allowed status once per commit and verdict. It is due again
+/// only when the opposite status of another PR covered it.
+pub(crate) fn statuses(state: &State) -> Batch {
+    state
+        .landings
+        .iter()
+        .flat_map(|record| {
+            allowed(state, record)
+                .into_iter()
+                .filter(|status| record.review_post(status).is_none())
+        })
+        .next()
+        .map(EventBody::ReviewStatusRequested)
+        .into_iter()
+        .collect()
+}
+
+/// What the status says, in the core's own words. No word of the reviewer is
+/// in it, since the reviewer read text of the author (F6-J28).
+pub(crate) fn description(judgment: &JudgmentRecorded) -> String {
+    let Judged::Review {
+        verdict, evidence, ..
+    } = &judgment.judged;
+    let blocking = evidence.iter().filter(|finding| finding.blocking).count();
+    let findings = match evidence.len() {
+        1 => "1 finding".to_owned(),
+        n => format!("{n} findings"),
+    };
+    format!(
+        "{} {} by {}: {findings}, {blocking} blocking",
+        judgment.judgment_id,
+        name(*verdict),
+        judgment.job_id
+    )
 }

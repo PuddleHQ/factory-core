@@ -16,8 +16,9 @@ inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the use
 (§1), the driver's own PRs (§4), the release gate (§3), the review job (§3.1), whose
 verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in the reader
 (§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
-(§9). Of this, only `changed_files` and the commit of the queue entry (§1) are built, and
-no rule reads them yet.*
+(§9). Of this, the posted status (§3.3) is built, with the commit of the queue entry (§1) that
+it needs. `changed_files` (§1) and the client's call for a close (§7) are built too, and no rule
+uses them yet.*
 
 *Extended 2026-12-23, before the `review` job is built, and not reviewed by the user: §3.1 to
 §3.5, the landing state on a repo that requires `review` (§1), the cleanup of a job without a
@@ -87,7 +88,7 @@ reconciled from GitHub as recorded events, G9; J47).
 
 `queue_entry.commit_sha` is the head commit that GitHub names for the PR's entry in the
 merge queue (GraphQL `mergeQueueEntry.headCommit`), or null while GitHub names none. The
-review job is to post its status there (§3.1). It is the commit of the queue's ref (verified,
+core posts its verdict there too (§3.3). It is the commit of the queue's ref (verified,
 2026-12-23: for PR 34 of this repo in the state `AWAITING_CHECKS` it was the commit of
 `gh-readonly-queue/master/pr-34-<base sha>`, and `baseCommit` was the sha in that name).
 A new commit is news, also when nothing else about the PR changed.
@@ -338,6 +339,11 @@ usage limit, also ends its job and does not go back to the queue. The order is f
 a fifth counted reject, or a head that has come back. Only a verdict that arrives before the
 death makes it `succeeded`. No command cancels a job by hand.
 
+The cancel comes after the rule that ends a row (§7), because the end of a row cancels its
+reviews. It comes before the cleanup of finished jobs (§8), because it finishes them. Its
+place beside the posted status (§3.3) does not matter: a status rests on the verdict and
+never on the job.
+
 **A PR that no review can judge** (F6-J34) has a head that kills each run, or that every host
 rejects, such as one that changes nothing against its base. The PR stays `open`.
 
@@ -453,6 +459,38 @@ every GitHub write it is an intent with a read-back (F6-J3): `review.status_requ
 A queue that rebuilds makes a new commit, and with it a new intent. Each commit gets one. So a
 queue commit gets `success` or nothing.
 
+**One rule says both what is requested and what is carried out** (**judgment**, F6-J42). It
+gives the statuses that the core may post for a PR as things stand:
+
+| commit | status | when |
+|---|---|---|
+| the current head | `failure` | the verdict on it is `block` |
+| the current head | `success` | the verdict on it is `pass` or `notes`, and no other open PR of the repo with that head has the verdict `block` |
+| the queue's commit | `success` | as for the head, and the four other conditions of point 2 |
+
+All of it is for a PR that is open, on a repo whose recorded ruleset requires exactly `review`.
+The core records the ruleset once, when it applies the settings after the enrolment. A `review`
+that somebody adds to the ruleset or takes out of it later is not seen.
+
+- A status is requested when the rule gives it and it was not requested before. The core
+  keeps that per commit and verdict, also when the head changes and comes back, and across a
+  restart. So the log holds one request and one read-back for each. The one exception is a
+  status that the opposite one of another PR covered, in the last point but one.
+- A request is carried out only while the rule still gives it. A new head, a merge and a close
+  take every request of the PR out of the outbox. A disarm, a landing STOP and a new commit of
+  the queue take out only the request for the queue commit: the one for the head stays. If the
+  rule gives it again, the first request stands and no second one is recorded.
+- "Armed by the core" is forgotten when the head changes, when an observation shows the PR
+  closed or merged, and when the queue took the PR out. Whoever opens or queues it again is not
+  the core, so its queue commit gets nothing until the core arms the head again.
+- **A `block` holds the `success` of another PR back** (**judgment**, F6-J43), because GitHub
+  keeps a status per commit and not per PR. `core status` names the PR and the verdict that hold
+  it ([§14](#14-ui-view)). The `success` follows when the blocked PR has another head or is
+  closed. When the blocked PR is back on that head, its `failure` is requested again, because
+  the `success` covered it. In the outbox the status of a PR comes before its arm.
+- A post that has begun is not called back. When a disarm is decided during it, the status is
+  posted and the disarm is the next call.
+
 **The core does not prove that the queue commit holds the reviewed head.**
 `scripts/post-review-status.sh` proves it with `git merge-tree`, and the core has no git. It
 relies on one answer of GitHub that shows both the head and the entry. GitHub's documentation
@@ -461,14 +499,39 @@ PR shows a new one, the arm condition stops the post, because the core has not a
 new head. That `commit_sha` is the commit of the queue's ref is verified (2026-12-23, pull
 request 34 of factory-core in the state `AWAITING_CHECKS`), so the core reads no ref for it.
 
-**The effect** reads the newest `review` status on the commit first. If its state and
-description are already right, it records the read-back and posts nothing. A crash between the
+**The effect** reads the newest `review` status on the commit first. If its context is exactly
+`review`, and its state and description are already right, it records the read-back and posts nothing. A crash between the
 post and the read-back therefore gives at most one status more, equal to the first.
-An intent leaves the outbox without a read-back when its commit is neither the current head
-nor the current queue commit. After a read-back the core never posts on that commit again for
-as long as the head stays, also when the status then changes
-([§3.2](#32-who-can-post-the-review-status-mwe)). GitHub has no call that deletes a status
+The read-back of a post is the success of the post itself, and no new read, because GitHub may
+keep the spelling of an earlier context (not verified). After a read-back the core never posts
+that verdict on that commit again, also when the status then changes
+([§3.2](#32-who-can-post-the-review-status-mwe)). A post that fails is tried again as every
+effect is, after every due disarm, and can be given up
+([§6.1](#61-effects-that-keep-failing-s)). GitHub has no call that deletes a status
 (inferred from its documentation). A newer one covers it.
+
+**What GitHub does with a status**
+([commit statuses](https://docs.github.com/en/rest/commits/statuses), read 2026-12-23):
+
+- The list of a commit's statuses has the newest first.
+- A second status with the same context does not replace the first. GitHub takes 1,000 for each
+  commit and context, and refuses the next one. That a required status is the newest one is
+  inferred: the combined status of a commit holds the latest status of each context.
+- "This field is case-insensitive" is said of the context. So a newer `Review` covers a `review`
+  (inferred). The core compares exactly: the name of a check in an observation, and a required
+  name. So the client reads the newest status in any case, and gives its context as it was
+  posted. The effect posts unless that context is exactly `review` (**judgment**, F6-J40).
+- For a branch name, a short id and a commit that it does not know, the list is empty and no error
+  (seen in the review of this change, 2026-12-23). So the client takes only a full commit id, 40
+  lower-case hex digits, and "no status" does not mean that the commit exists. That GitHub
+  refuses a post on a commit it does not know is expected and not verified.
+- The documentation gives no limit for the description. Other clients found 140 characters. The
+  client refuses a longer one before the call, and does not cut it. It also refuses an empty
+  text, space at an end, a control character and a GitHub token (**judgment**, F6-J39).
+- The client reads 10 pages of 100 statuses at most. If all are full and none is `review`, the
+  read fails and does not say "no status" (F6-J40). The statuses of other contexts have no limit
+  together, and every other effect waits for this read. So the effect gives it 30 s in all,
+  which is what one call may take, and then it has failed (**judgment**, F6-J45).
 
 ### 3.4 What stops an attack on a review, and what does not [MWE]
 
@@ -504,7 +567,8 @@ that neither table names has not been looked at.
 | the code argues with the reviewer | the reviewer reads the author's text. The prompt says that it is no instruction, which is advice and no wall | nothing fully. A second, independent review of risky changes would lower it |
 | a diff that hides | one NUL byte makes a file binary in the diff, and an ignore file hides a file from `Grep`. The prompt tells the reviewer both (F5-J33). A very long line is whole in `base.diff` (verified, 300,016 bytes). Whether the tools of the run show the end of it was not tested, and the prompt does not name it | a check in the daemon that lists such files and lines |
 | a workflow of the PR merges it | a PR of a branch in the repo can edit the `permissions` of its own workflow, and so what its `GITHUB_TOKEN` may do ([workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)). **On a repo without a merge queue** it can then forge `review` and merge the PR (inferred, not tested). **On a repo with one** it cannot by itself: "If the target branch uses a merge queue, the built-in `GITHUB_TOKEN` cannot add pull requests to the queue" ([GitHub on Dependabot with Actions](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions)). Someone else, or a workflow with another token, must queue it. The queue commit then still lacks `review`, because the core posts there only for a head that it passed and armed (§3.3). So the forgery needs a second status, on the queue commit. A workflow that runs on `merge_group` could post it (inferred, not tested) | a pinned App |
-| one commit is the head of two PRs | GitHub keeps a status per commit ([commit statuses](https://docs.github.com/en/rest/commits/statuses)), so the `success` for one PR shows on every PR with that head, also one with another base. The core arms the second only on its own verdict (F6-J24). Anything else that queues it meets no missing check on the head. On a repo with a merge queue the queue commit still lacks `review` | nothing in the MWE, because a status always belongs to a commit |
+| one commit is the head of two PRs | GitHub keeps a status per commit ([commit statuses](https://docs.github.com/en/rest/commits/statuses)), so the `success` for one PR shows on every PR with that head, also one with another base. A `block` wins while its PR is open on that head: the core posts no `success` then, and its `failure` covers one that came first, also when the PR leaves the head and comes back (F6-J43). What stays open is the time until that `failure` is on GitHub. The PR is green there until then, so the core requests its arm as well. The `failure` is the earlier call, but it can fail. On a repo without a merge queue GitHub then merges at once. Once §1 is built, the core arms the second only on its own verdict (F6-J24). Anything else that queues it meets no missing check on the head. On a repo with a merge queue the queue commit still lacks `review` | nothing in the MWE, because a status always belongs to a commit |
+| a merge queue that tests a group by its last commit | with the grouping strategy `HEADGREEN`, GitHub merges a group when the commit of its last entry passes. The core posts on the commit of a PR that it passed and armed. A PR before it in the group, queued by something else, can then merge with no `review` on its own queue commit (inferred from the documentation, not tested). The core sets `ALLGREEN` where it adds the queue, and keeps the queue rule of a ruleset that has one | a settings step that refuses or corrects `HEADGREEN` |
 | a diff too large to read | nothing limits the size of the diff, and nothing proves that the run read all of it. A run that dies on it gives no verdict (F6-J34). One that stops reading and says `pass` is believed | a limit on the diff of one review, or a list of the read files that the core checks |
 | a verdict goes stale | the head holds a commit that is not on the integration branch yet, and a later commit of the head removes that code again. The diff of the head shows neither, so the review finds it harmless. Then the first commit lands by itself, by a merge commit or a direct push. The head now reverts it when it lands. The verdict still counts, because it belongs to the head for ever (F6-J24). This is not possible where every merge is a squash, as in factory-core: a squash makes a new commit, which the head does not hold (reasoned, not tested) | open (issue 47), before a repo that merges with merge commits is enrolled |
 | the task text argues with the reviewer | `task.txt` can be the text of another worker, through a follow-up of its result (F5-J45). It can call a fault intended. The prompt and the file say that it is no instruction | nothing fully, as for the code |
@@ -570,6 +634,14 @@ against a local bare repository:
    counted reject: `job.finished {cancelled}` and no `subject-job-failed` (F6-J51).
 9. An attempt without a token: it ends without a kill order, and no `Assign` goes out
    (F6-J52).
+10. A verdict that comes after the order and before the death: no status, until its head is
+    the current one again. One that comes after the job has ended: no record and no status.
+11. A second review of a head with a verdict is cancelled: the status of that verdict is
+    neither lost nor requested twice.
+12. A cancelled job: one cleanup per host that got an attempt and did not reject it (§8), and
+    none for a job that never left the queue.
+13. A PR that closes while it owes a status, and is linked again: one landing record, and the
+    status is requested once more (F6-J53).
 
 **4. The cleanup of a judged directory** (§8):
 
@@ -577,7 +649,8 @@ against a local bare repository:
 2. The daemon removes `<job_id>/a1` and `<job_id>/a2`. The mirror's worktree list does not
    change.
 3. A process with its working directory in `head`: kept with "live process", and
-   `cleanup-kept` names the job. The alert clears when a later cleanup succeeds.
+   `cleanup-kept` names the job. The alert clears when a later cleanup succeeds, which the
+   next start of the daemon brings (F6-J38).
 4. A directory with changed files in `head` is removed.
 5. A stored `cleanup.requested` v1 decodes as a task's, and writes back the same bytes.
 6. A daemon from before this change answers "unreadable": kept, one alert, no loop.
@@ -621,7 +694,12 @@ against a local bare repository:
 5. The fake GitHub merges only when each required name passes on the queue commit too:
    without `review` on the head nothing is queued, and without it on the queue commit nothing
    is merged.
-6. Closing a merged PR changes nothing.
+6. Closing a merged PR changes nothing, and the answer holds its merge commit.
+7. A description of 141 characters is refused with no call to GitHub. So is an empty one, one
+   with a control character or a token, and a commit that is no full commit id.
+8. A used-up REST budget holds back all three calls, and none of them counts as refused.
+9. The newest status has the context `Review`: the read says `Review`, not `review`.
+10. The fake GitHub takes a PR out of the queue when a required name fails on the queue commit.
 
 **8. The core posts the verdict** (§3.3):
 
@@ -644,6 +722,23 @@ against a local bare repository:
 12. A landing STOP is on, and `q1` appears: no request for `q1`, and a verdict on another PR's
     head is still posted. The STOP ends: one request for `q1`. One that was recorded before
     the STOP is not carried out until it ends.
+13. A posted status is not requested again: not after a restart, not when the head comes back,
+    not when somebody posts over it.
+14. A head comes back after a push: its queue commit gets nothing until the core arms it again.
+15. Two PRs have one head. `block` on the first, then `pass` on the second: `failure` and no
+    `success`, and `core status` names the `block`. The first gets another head: `success`. It
+    comes back: `failure` again, before its arm. The other order: `failure` comes last, and
+    `success` again once the first is away. Two passes: one `success` for each PR.
+16. A verdict for the same PR number and head of another repo: no request.
+17. A merged or closed PR: no request. It is open again: one for its head. Somebody else then
+    queues it: none for the queue commit. The same after the queue took the PR out, until the
+    core arms again. The read-back of an arm of an old head does not arm the new one.
+18. The answer to a post is lost: the next try reads it back, and one status exists. A `Review`
+    with the right state and text is there: `review` is posted beside it, once.
+19. A disarm of one PR and a status of another are due: the disarm is the first call. A read of
+    the statuses that hangs ends after 30 s.
+20. GitHub refuses the post until it is given up: one alert on the PR. A restart, `core effect
+    retry` and a new head each get it going, and `unstick` takes the task.
 
 **9. The core creates the job** (§3.1):
 
@@ -1047,7 +1142,7 @@ rules call (verified, same inventory, T-419). The core makes this structural:
 ### 6.1 Effects that keep failing [S]
 
 The effects are the repo settings, the token mint and revoke, the pull request,
-the arm and the disarm. A failed one is tried again after 1 s, doubling to
+the arm, the disarm and the `review` status. A failed one is tried again after 1 s, doubling to
 5 min (a disarm to 30 s, F6-J20). What follows is **judgment**, F6-J36, and
 F6-J37 for the disarm.
 
@@ -1085,8 +1180,15 @@ F6-J37 for the disarm.
   | all | a restart of the core, which is how a new token or a new config comes in; `core effect retry --reason <text>` |
   | the arm | a new head, or a head that turns green again: that is a new arm |
   | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98) |
+  | the `review` status of a head | a new head, when that has its own verdict. `core task unstick` brings one: it takes a `running` task when this alert stands for the head of its PR (**judgment**, F6-J44) |
+  | the `review` status of a queue commit | a new queue commit. The queue takes an entry out whose required check does not come in time, and the PR is then `queue-failed` (§5), which `unstick` takes |
   | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up |
   | the token revoke | nothing else. Until then the token lives to its own expiry |
+
+  A PR whose status was given up has no `review` on GitHub, so nothing merges and the core
+  does not arm it. For most refusals the operator ends the cause, such as a login without the
+  scope, and runs `core effect retry`. A commit that has its 1,000 statuses takes no more, and
+  there only a new head helps.
 
   The alert stands through a retry, and still says when the effect was given up, until
   the effect succeeds or is given up again.
@@ -1100,7 +1202,8 @@ F6-J37 for the disarm.
 - **The reason is GitHub's text.** It is recorded on one line, cut at 300
   characters, with every GitHub token in it replaced by `[token]`. A character that
   controls the terminal, ends a line or turns the direction of the text becomes a space.
-  The reason of a lost connection does not hold the URL.
+  The reason of a call that got no answer names each cause down to the last, so a timeout, a name
+  that does not resolve and a failed TLS handshake read differently. It holds no URL.
 
 ## 7. Done semantics
 
@@ -1131,7 +1234,9 @@ F6-J37 for the disarm.
   effect runner takes the PR out of the merge queue, disables auto-merge and closes
   it, and the read-back is `pr.closed`. If GitHub merged the PR first, the read-back
   is that merge, and the core does nothing more. A PR that is already closed is recorded
-  as such. The effect reads the PR again before the close. The row has ended, so the close
+  as such. The effect reads the PR again before the close. GitHub can still merge between the
+  two. So the answer to the close says whether the PR was merged, and that is then the
+  read-back (**judgment**, F6-J41). The row has ended, so the close
   records no `task.pr_unlinked` and requeues nothing. The branch stays, so that a
   follow-up can read its commits. Nothing deletes it in the MWE. Once this is built,
   `core task drop` takes a row with an open PR (F4-J24).
@@ -1165,11 +1270,37 @@ progress.)
   of an attempt that died before its `Started` goes too. A rejected attempt leaves none: the
   daemon removes it with the `Reject`.
 - **[MWE] The directory of a judged head** ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees))
-  has other keep rules (F6-J31). The daemon knows it in its ledger by its empty branch. It
-  keeps the directory only for a live process in it or a running attempt of the job. A dirty
-  tree or an unpushed commit does not keep it, because the run writes no branch and there is
-  nothing to save. The directory is no worktree, so the daemon deletes it and leaves the
-  mirror alone. The path must be under the work root, as for every cleanup.
+  has other keep rules (F6-J31). The daemon knows it in its ledger: the attempt's directory is
+  named after its own job, and its branch is empty. An attempt whose placement was cut off
+  names no path and no branch, and counts too. The daemon keeps the directory only for a live
+  process in it or a running attempt of the job. A dirty tree or an unpushed commit does not
+  keep it, because the run writes no branch and there is nothing to save. The directory is no
+  worktree, so the daemon deletes it and leaves the mirror alone. The job's own directory goes
+  with the last attempt in it.
+- **[MWE] The path to delete** is built by the daemon: its work root, the job id and the
+  attempt number of its ledger. It reads no path from the command. The core's id must be one
+  path segment. The daemon follows no link: not one in the place of the job's directory, not
+  one in the place of the attempt's, and not one inside it. A placement deletes what is left of
+  its own attempt in the same way, and a link in the place of the job's directory is a
+  `worktree-failed`. The work root itself may be a link. A directory that is not there
+  counts as removed, so a cleanup can run twice. A file system that is mounted inside the
+  directory is emptied. Root can make such a mount, and so can the daemon's own user through
+  FUSE. The rule about links covers deletions only. During a placement git and the diff are
+  written by path. When another process of the same user puts a link there meanwhile, they can
+  be written elsewhere, and nothing is deleted there.
+- **[MWE] It waits before it keeps** (**judgment**, F6-J38). A host that was away can get the
+  `Kill` of an attempt and the cleanup of its job together. The core sends the kill first when it
+  owes both at the start of a stream. The daemon waits up to 40 s for the attempts of the job to
+  end, and then up to 5 s for a process in a directory.
+- **[MWE] It asks again** (**judgment**, F6-J38). When a host kept a directory of such a job,
+  the core appends a new `cleanup.requested` once the daemon of that host has started anew, and
+  not before. The alert `cleanup-kept` stands until the answer. A daemon from before the
+  cleanup of jobs keeps the directory. It finds no git repository there and answers
+  "unreadable". With its work root inside a repository it can also answer "dirty tree" or
+  "remove failed". The daemon that replaces it is asked again and removes it.
+  One case is lost: for a placement that was cut off, such an old daemon knows no path and
+  answers that it removed and kept nothing. The core reads that as done, and the directory
+  stays.
 - A host that is offline gets the request when it re-registers (commands are
   re-sent from `last_cmd_seq_applied`, flow 5 §3.2).
 - The remote branch is deleted by the repo's automatic head-branch deletion
@@ -1258,7 +1389,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]`. v2 [MWE] has `task_id` or `job_id`, never both. A stored v1 reads as a task's (§8; F6-J31) |
 | `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]`. v2 [MWE] as above |
-| `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm` or `disarm`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
+| `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm`, `disarm` or `post-status`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
 | `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
 | `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
 | `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-unreadable`, `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
@@ -1452,6 +1583,54 @@ Two more of 2026-12-23, for the effects that fail (§6.1).
   choice was to give up at the first refusal; it would drop the work of every passing 404.
 - **F6-J37** (2026-12-23): a disarm is never given up, and after 2 min of failures it raises
   `disarm-failing`, the most serious alert (§6.1).
+- **F6-J38** (2026-12-23): the cleanup of a judged directory waits for a run or a process that
+  is ending, and a kept directory is asked for again at each new start of its daemon. F6-J31
+  says that the alert clears when a later cleanup succeeds, and names nothing that asks for
+  one. Rejected: asking again on a timer, because a process that stays would put two events in
+  the log each time without end. Rejected: a higher `protocol_minor` for the cleanup, because
+  an old daemon already answers safely: it deletes nothing. Rejected: the same for a task's
+  worktrees, which are kept for work that a restart does not save.
+
+Three of 2026-12-23, for the calls of the `review` status and the close.
+
+- **F6-J39**: the client refuses a status description that is over 140 characters or empty, has
+  space at an end, or holds a control character or a token. Rejected: cutting or cleaning it,
+  because the read before the next post would then never find the text that the core wants, and
+  each try would post again. An empty text may read back as null, with the same end.
+- **F6-J40**: the read of the `review` status finds it in any case and gives the context as it was
+  posted, and it fails after 10 full pages without one. Only `review` itself is the core's own.
+  Rejected: reading `Review` as `review`. The core would take another poster's status for its own
+  and never post, while its rules see no `review`. Rejected: looking for `review` alone, which
+  would miss the newer `Review` that covers it. Rejected: the combined status of a commit, which gives one status
+  per context but no order that the documentation states. Rejected: "no status" after 10 pages,
+  which would be a fact that GitHub never stated.
+- **F6-J41**: closing a PR that is closed or merged is no failure, and the answer says which. A
+  merge commit counts only when GitHub says `merged`, because an unmerged PR has a test merge in
+  the same field. GitHub's documentation does not say how it answers the close of a merged PR. If
+  it refuses, the next try of the effect reads the merge first.
+
+Four of 2026-12-23, for the posted status.
+
+- **F6-J42**: one rule gives the statuses that the core may post now. A status is requested once
+  per commit and verdict, also when the head comes back, and carried out only while the rule gives it (§3.3). This
+  narrows two sentences of §3.3: the core forgot a posted status with the head, and an intent
+  left the outbox only when its commit was neither the head nor the queue commit. Rejected:
+  requests that a new head clears, because a head that is pushed back and forth would post
+  again each time, and GitHub takes 1,000. Rejected: a second check in the effect, because two
+  copies of the rule can differ, and the looser one lets unreviewed code merge.
+- **F6-J43**: a `block` on one of two open PRs with the same head holds back the `success` of the
+  other, and a status that the opposite one of another PR covered is requested again when it is
+  allowed again. Rejected: posting both, because the newest status wins, so the order of two
+  reviews would decide whether blocked code can merge. Rejected: one request per commit and
+  verdict without that exception. A PR with a `block` would come back to a head that shows
+  `success`, and one with a `pass` would keep the `failure` of a PR that left. Each such request
+  needs a push, so the 1,000 statuses of a commit are far away.
+- **F6-J44**: `unstick` takes a task when the status of its PR's head keeps failing, once the
+  alert stands. This extends F6-J36. A commit that takes no more statuses has no other way out.
+  Rejected: the same for a queue commit, because the queue ends that by itself.
+- **F6-J45**: the read of the statuses has 30 s in all. The client reads up to ten pages of up to
+  30 s each, and a disarm must not wait five minutes. Rejected: a limit of fewer pages, because
+  the pages of other contexts are no fault of the PR.
 
 Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is linked again (§7).
 
@@ -1487,7 +1666,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 
 | where | the user sees | the user can do |
 |---|---|---|
-| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. [MWE] `review`: `none`, with what holds it if condition 4 of §3.1 does, such as `none (P6)`, `none (live attempt)` or `none (unstick waits)`; `running J-41`; or the verdict on the head, `V-3 block` (F6-J26) | read the PR; read the verdict with `core judgment show`; drop the task |
+| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. [MWE] `review`: `none`, with what holds it if condition 4 of §3.1 does, such as `none (P6)`, `none (live attempt)` or `none (unstick waits)`; `running J-41`; or the verdict on the head, `V-3 block` (F6-J26). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
 | Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge; for `pr-unjudged`, `unstick` or drop the task |
 

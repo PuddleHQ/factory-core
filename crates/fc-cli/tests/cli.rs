@@ -588,12 +588,14 @@ fn status_reply() -> pb::StatusReply {
                         number: 12,
                         landing_state: "armed".into(),
                         head_sha: "abc".into(),
+                        review_held_by: String::new(),
                     },
                     pb::PrStatus {
                         repo: "acme/gadgets".into(),
                         number: 3,
                         landing_state: "open".into(),
                         head_sha: "def".into(),
+                        review_held_by: "acme/gadgets#4 (V-2 block)".into(),
                     },
                 ],
             },
@@ -653,7 +655,7 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
         core.cli(&["status"]).await.unwrap(),
         "last event 104\n\
          task T-1 [P2] blocked blocked one blocked: relaunch-cap | J-14/3 dead on work-1 (3 counted deaths)\n\
-         task T-2 [P0] running landing | acme/widgets#12 armed at abc | acme/gadgets#3 open at def\n\
+         task T-2 [P0] running landing | acme/widgets#12 armed at abc | acme/gadgets#3 open at def, review held by acme/gadgets#4 (V-2 block)\n\
          task T-3 [P1] queued waiting held: waits for T-2\n\
          job J-20 [P1] review acme/widgets#12 at abc held: backoff until 7 ms | J-20/1 dead on work-1 (1 counted deaths)\n\
          job J-21 [P0] review acme/gadgets#3 at def\n\
@@ -686,6 +688,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
                 number: 1,
                 landing_state: x("open"),
                 head_sha: x("sha"),
+                review_held_by: x("held"),
             }],
         }],
         jobs: vec![pb::JobStatus {
@@ -721,7 +724,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
 
     // `~` stands for the escaped newline and escape character, and the `é`.
     let expected = "last event 1\n\
-         task id~ [prio~] state~ title~ blocked: reason~ held: wait~ | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~\n\
+         task id~ [prio~] state~ title~ blocked: reason~ held: wait~ | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review held by held~\n\
          job id~ [prio~] kind~ subject~ held: wait~ | id~/1 dead~ on host~ (0 counted deaths)\n\
          host id~ state~ (0 live attempts)\n\
          pool id~ state~ 5h 1% 7d 2%\n\

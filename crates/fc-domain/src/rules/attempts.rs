@@ -207,8 +207,8 @@ fn refuse(
     out
 }
 
-/// A review result ends its job, and its verdict is recorded. Nothing acts
-/// on the verdict yet (flow 6 §3.1 to §3.3), and nothing here touches a task.
+/// A review result ends its job, and its verdict is recorded.
+/// `reviews::statuses` posts it, and nothing here touches a task.
 ///
 /// The record names the head the job was created for. A result has no field
 /// for one, so it cannot speak for another. A head that has a verdict gets

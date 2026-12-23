@@ -21,6 +21,11 @@ pub const POINTS: &[&str] = &[
     "pr-before-create",
     "pr-after-create",
     "arm-after-enable",
+    // flow 6 §3.3
+    "status-before-post",
+    "status-after-post",
+    "queue-status-before-post",
+    "queue-status-after-post",
 ];
 
 fn armed_point() -> Option<&'static str> {

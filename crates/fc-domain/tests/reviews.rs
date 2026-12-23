@@ -20,16 +20,8 @@ const JITTER: Span = Span::secs(13);
 /// A head that is neither `HEAD` nor `HEAD2`.
 const HEAD3: &str = "3333333333333333333333333333333333333333";
 
-/// A review runs in the tier `complex` (F6-J15).
-fn complex(pool: Option<&str>) -> CoreConfig {
-    let mut config = config(pool);
-    let standard = config.tiers.get(&Tier::Standard).cloned();
-    config.tiers.extend(standard.map(|t| (Tier::Complex, t)));
-    config
-}
-
 fn ready() -> Sim {
-    Sim::ready_with(complex(None))
+    Sim::ready_with(config_with_complex(None))
 }
 
 fn requested(pr: u64, sha: &str) -> EventBody {
@@ -283,7 +275,7 @@ fn with_pull_request_on(config: CoreConfig) -> Sim {
 }
 
 fn with_pull_request() -> Sim {
-    with_pull_request_on(complex(None))
+    with_pull_request_on(config_with_complex(None))
 }
 
 /// A review of the head of pull request 7, running.
@@ -314,6 +306,15 @@ fn kill_order(at: AttemptRef) -> EventBody {
 
 fn cancelled(at: AttemptRef) -> EventBody {
     job_finished(at.job_id.0, JobOutcome::Cancelled)
+}
+
+/// The host is asked to remove the job's directories (F6-J31).
+fn cleanup_asked(at: AttemptRef) -> EventBody {
+    EventBody::CleanupRequested(CleanupRequested {
+        of: CleanupOf::Job(at.job_id),
+        host_id: "h1".into(),
+        paths: vec![],
+    })
 }
 
 fn job_state(sim: &Sim, at: AttemptRef) -> Option<JobState> {
@@ -350,6 +351,7 @@ fn a_new_head_cancels_the_running_review_of_the_old_one_with_one_order() {
             classified(review, Cause::Cancelled, AttestedBy::Core, false),
             released(review, ReleaseCause::Dead),
             cancelled(review),
+            cleanup_asked(review),
             revoke_ordered(review),
         ]
     );
@@ -413,6 +415,7 @@ fn a_verdict_that_comes_before_the_death_of_a_cancelled_review_is_kept() {
             "judgment.recorded",
             "reservation.released",
             "job.finished",
+            "cleanup.requested",
             "token.revoke_ordered"
         ]
     );
@@ -430,12 +433,14 @@ fn a_review_in_backoff_whose_head_moved_ends_at_once() {
     let review = request(&mut sim, 7, HEAD);
     sim.input(rejected(review, RejectReason::WorktreeFailed));
 
-    for (mut sim, review) in [after_a_death, (sim, review)] {
+    // A host that rejected the attempt holds nothing to remove.
+    let cleanup = vec![cleanup_asked(after_a_death.1)];
+    for ((mut sim, review), cleanup) in [(after_a_death, cleanup), ((sim, review), vec![])] {
         assert_eq!(job_state(&sim, review), Some(JobState::Active));
 
         let decisions = sim.input(new_head());
 
-        assert_eq!(decisions, vec![cancelled(review)]);
+        assert_eq!(decisions, [vec![cancelled(review)], cleanup].concat());
         sim.wait(Span::mins(10));
         assert_eq!(sim.state.attempt(at(review.job_id.0, 2)), None);
     }
@@ -451,7 +456,7 @@ fn a_restart_of_the_core_between_the_order_and_the_death_owes_the_same_kill() {
         reason: KillReason::Cancelled,
     };
 
-    let on_boot = sim.boot(complex(None));
+    let on_boot = sim.boot(config_with_complex(None));
     let outbox = sim.state.outbox();
     let on_register = sim.input(register("h1", 16, &[review]));
 
@@ -499,6 +504,7 @@ fn every_end_of_a_cancelled_run_ends_the_job_and_raises_nothing() {
                 classified(third, cause, AttestedBy::Daemon, cause.counts()),
                 released(third, ReleaseCause::Dead),
                 cancelled(third),
+                cleanup_asked(third),
                 revoke_ordered(third),
             ]
         );
@@ -556,6 +562,7 @@ fn a_review_with_no_token_yet_ends_without_a_kill_and_is_never_assigned() {
             classified(review, Cause::Cancelled, AttestedBy::Core, false),
             released(review, ReleaseCause::Dead),
             cancelled(review),
+            cleanup_asked(review),
         ]
     );
     let of_the_review =
@@ -601,7 +608,7 @@ fn an_assigned_review_gets_its_assign_before_its_kill() {
 /// left to kill.
 #[test]
 fn a_review_that_is_dead_already_gets_no_order_and_ends_when_its_death_is_classified() {
-    let mut sim = with_pull_request_on(complex(Some(POOL)));
+    let mut sim = with_pull_request_on(config_with_complex(Some(POOL)));
     let review = request(&mut sim, 7, HEAD);
     sim.start(review);
     assert_eq!(sim.input(death(review, Cause::Unknown)), vec![]);
@@ -746,7 +753,7 @@ fn a_review_of_a_pull_request_that_the_core_does_not_track_runs_on() {
 #[test]
 fn a_review_from_before_the_link_is_judged_by_the_first_observation() {
     for (reviewed, is_cancelled) in [(HEAD, false), (HEAD2, true)] {
-        let mut sim = Sim::ready_with(complex(None));
+        let mut sim = Sim::ready_with(config_with_complex(None));
         let worker = sim.start_task(1);
         let review = request(&mut sim, 7, reviewed);
         sim.start(review);

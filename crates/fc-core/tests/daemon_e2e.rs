@@ -16,13 +16,13 @@ mod common;
 
 use common::*;
 use fc_domain::model::{
-    Applied, JobOutcome, JobState, KillReason, ReviewSubject, ReviewVerdict, StopScope, TaskState,
-    Taskless, TasklessWork,
+    Applied, CleanupOf, JobOutcome, JobState, KillReason, ReviewSubject, ReviewVerdict, StopScope,
+    TaskState,
 };
-use fc_domain::payload::{AttemptStarted, JobRequested, Judged, StopSet};
+use fc_domain::payload::{AttemptStarted, CleanupDone, Judged, StopSet};
 use fc_domain::result::Finding;
 use fc_domain::{Actor, EventBody, JobId, JudgmentId, RepoName, Size, Span, TaskId};
-use fc_store::{NewEvent, Store};
+use fc_store::NewEvent;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -271,6 +271,33 @@ disk_gb_total = 1000
         std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
     }
 
+    /// A new named pipe beside the daemon's directories.
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.work.path().join(name);
+        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(made.success());
+        path
+    }
+
+    /// Waits for the start of the one review, and returns its directory.
+    async fn placed_review(&self) -> PathBuf {
+        let started = async |rig: &Self| {
+            let events = rig.h.events().await;
+            events.into_iter().find_map(|e| {
+                let EventBody::AttemptStarted(started) = e.body else {
+                    return None;
+                };
+                Some(PathBuf::from(started.worktree_path))
+            })
+        };
+        let within = Duration::from_secs(60);
+        self.until("attempt.started", within, async |rig| {
+            started(rig).await.is_some()
+        })
+        .await;
+        started(self).await.unwrap()
+    }
+
     /// The core armed to die at `point` dies there, and another starts.
     async fn take_over_after(&mut self, point: &str) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -333,14 +360,7 @@ disk_gb_total = 1000
         // The runtime pushes, then blocks reading its result from a FIFO; the
         // test writes the result once it sees the pushed head, which the
         // runtime cannot know in advance.
-        let fifo = self.work.path().join("result.fifo");
-        assert!(
-            Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let fifo = self.fifo("result.fifo");
         let mut script = vec![
             json!({"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}}),
             json!({"commit_push": commit}),
@@ -497,40 +517,23 @@ fn push_script(rig: &Rig, script: &Value) -> String {
     git(&seed, &["rev-parse", "HEAD"])
 }
 
-/// Records `input` in the store of a stopped core.
-async fn record(rig: &Rig, input: EventBody) -> Store {
-    let mut store = rig.h.db.store().await;
-    let mut state = store.load_state().await.unwrap();
-    store
-        .submit(
-            &mut state,
-            fc_core::writer::now(),
-            NewEvent::new(Actor::Driver, input),
-        )
-        .await
-        .unwrap();
-    store
+/// The directory of a judged `head`, whose one change is its script.
+fn assert_holds_the_head(dir: &Path, head: &str) {
+    assert_eq!(
+        git(&dir.join("head"), &["rev-parse", "HEAD"]),
+        head,
+        "the checkout is the reviewed head"
+    );
+    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
+    assert_eq!(
+        diff.lines().find(|line| line.starts_with("+++ ")),
+        Some("+++ b/fake-script.json"),
+        "the daemon wrote the diff of the head against its base"
+    );
 }
 
-/// Records the request for a review of `head` in the store of a stopped core.
-async fn request_review(rig: &Rig, pr: u64, head: &str) -> Store {
-    let request = EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr,
-                    head_sha: head.to_owned(),
-                },
-            },
-            priority: None,
-        },
-    });
-    record(rig, request).await
-}
-
-/// A run that gives one note on the head it reviews.
-fn review_script() -> Value {
+/// The last line of a run that gives one note on the head it reviews.
+fn review_result() -> Value {
     let envelope = json!({
         "schema": "review/1",
         "kind": "review",
@@ -543,15 +546,12 @@ fn review_script() -> Value {
         "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
             "decisions": [], "dead_ends": [], "next_step": "none"}
     });
-    json!({"steps": [
-        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
-        {"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
-            "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
-            "total_cost_usd": 0.01}}
-    ]})
+    json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+        "total_cost_usd": 0.01})
 }
 
-/// The log holds one judgment, the verdict of `review_script` on `head`.
+/// The log holds one judgment, the verdict of `review_result` on `head`.
 fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
     let recorded: Vec<_> = bodies
         .iter()
@@ -606,17 +606,27 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
     )
     .await;
-    let head = push_script(&rig, &review_script());
+    // The run blocks on the FIFO until the test has looked at its directory,
+    // which is removed when the job has finished.
+    let fifo = rig.fifo("verdict.fifo");
+    let script = json!({"steps": [
+        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
+        {"replay": fifo.display().to_string()}
+    ]});
+    let head = push_script(&rig, &script);
 
     rig.h.stop().await;
-    let mut store = request_review(&rig, 7, &head).await;
+    let mut store = rig.h.request_review(7, &head).await;
     rig.h.start(kill_at).await;
+    let dir = rig.placed_review().await;
+    assert_holds_the_head(&dir, &head);
+    std::fs::write(&fifo, format!("{}\n", review_result())).unwrap();
     if let Some(point) = kill_at {
         rig.take_over_after(point).await;
     }
-    rig.until("job.finished", Duration::from_secs(60), async |rig| {
+    rig.until("cleanup.done", Duration::from_secs(60), async |rig| {
         let events = rig.h.events().await;
-        events.iter().any(|e| e.body.type_name() == "job.finished")
+        events.iter().any(|e| e.body.type_name() == "cleanup.done")
     })
     .await;
     rig.daemon.kill().await.unwrap();
@@ -657,18 +667,21 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         })
     );
     assert_one_judgment(&bodies, job.job_id, &head);
-    let dir = rig.work.path().join(&worktree);
     assert_eq!(
-        git(&dir.join("head"), &["rev-parse", "HEAD"]),
-        head,
-        "the checkout is the reviewed head"
+        bodies.iter().find_map(|body| {
+            let EventBody::CleanupDone(done) = body else {
+                return None;
+            };
+            Some(done.clone())
+        }),
+        Some(CleanupDone {
+            of: CleanupOf::Job(job.job_id),
+            host_id: "work-1".into(),
+            removed: vec![dir.display().to_string()],
+            kept: vec![],
+        })
     );
-    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
-    assert_eq!(
-        diff.lines().find(|line| line.starts_with("+++ ")),
-        Some("+++ b/fake-script.json"),
-        "the daemon wrote the diff of the head against its base"
-    );
+    assert!(dir.ends_with(&worktree) && !dir.exists());
     assert_eq!(
         git(&rig.remote, &["for-each-ref", "--format=%(refname)"]),
         "refs/heads/change\nrefs/heads/master",
@@ -707,7 +720,16 @@ async fn a_review_of_an_old_head_is_cancelled(kill_at: Option<&str>) {
         until: fc_core::writer::now() + Span::hours(1),
         reason: "the test moves the head".into(),
     });
-    record(&rig, hold).await;
+    let mut store = rig.h.db.store().await;
+    let mut state = store.load_state().await.unwrap();
+    store
+        .submit(
+            &mut state,
+            fc_core::writer::now(),
+            NewEvent::new(Actor::Driver, hold),
+        )
+        .await
+        .unwrap();
     rig.h.start(None).await;
     let hang = json!({"steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
@@ -722,7 +744,7 @@ async fn a_review_of_an_old_head_is_cancelled(kill_at: Option<&str>) {
     .await;
 
     rig.h.stop().await;
-    let mut store = request_review(&rig, 1, &head).await;
+    let mut store = rig.h.request_review(1, &head).await;
     rig.h.start(kill_at).await;
     let is_review = |started: &AttemptStarted| started.branch.is_empty();
     rig.until_event(
@@ -748,24 +770,25 @@ async fn a_review_of_an_old_head_is_cancelled(kill_at: Option<&str>) {
     .await;
 
     let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
-    let pids: Vec<i32> = bodies
+    let runs: Vec<&AttemptStarted> = bodies
         .iter()
         .filter_map(|body| {
-            if let EventBody::AttemptStarted(started) = body {
-                is_review(started).then_some(started.pid)
-            } else {
-                None
-            }
+            let EventBody::AttemptStarted(started) = body else {
+                return None;
+            };
+            is_review(started).then_some(started)
         })
         .collect();
-    assert_eq!(pids.len(), 1, "one run of the review: {pids:?}");
-    let process = PathBuf::from(format!("/proc/{}", pids[0]));
-    rig.until(
-        "the end of the process",
-        Duration::from_secs(40),
-        async |_| !process.exists(),
+    assert_eq!(runs.len(), 1, "one run of the review: {runs:?}");
+    let process = PathBuf::from(format!("/proc/{}", runs[0].pid));
+    let of = CleanupOf::Job(runs[0].at.job_id);
+    rig.until_event(
+        "the cleanup of the review",
+        |body| matches!(body, EventBody::CleanupDone(done) if done.of == of && done.kept.is_empty()),
     )
     .await;
+    assert!(!process.exists(), "the run outlived its cleanup");
+    assert!(!Path::new(&runs[0].worktree_path).exists());
     rig.daemon.kill().await.unwrap();
     rig.h.stop().await;
     let orders: Vec<KillReason> = bodies

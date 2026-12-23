@@ -6,12 +6,14 @@
 //! the rules.
 
 use crate::ids::{
-    AttemptRef, Bp, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size, Tags, TaskId,
-    Timestamp,
+    AttemptRef, Bp, HostId, JobId, JudgmentId, ParseIdError, PoolId, PrRef, RepoName, RuntimeName,
+    Size, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 // ---------- tasks (flow 1) ----------
 
@@ -292,6 +294,75 @@ impl Work {
         match self {
             Self::Task { kind, .. } => kind.tier(),
             Self::Taskless(job) => job.work.tier(),
+        }
+    }
+}
+
+/// Whose directories a cleanup removes (flow 6 §8): a task's worktrees, or
+/// the directories of a job without a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "CleanupIds", into = "CleanupIds")]
+pub enum CleanupOf {
+    Task(TaskId),
+    Job(JobId),
+}
+
+/// The stored fields of [`CleanupOf`].
+#[derive(Serialize, Deserialize)]
+struct CleanupIds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_id: Option<JobId>,
+}
+
+impl TryFrom<CleanupIds> for CleanupOf {
+    type Error = &'static str;
+    fn try_from(ids: CleanupIds) -> Result<Self, Self::Error> {
+        match (ids.task_id, ids.job_id) {
+            (Some(task_id), None) => Ok(Self::Task(task_id)),
+            (None, Some(job_id)) => Ok(Self::Job(job_id)),
+            (Some(_), Some(_)) | (None, None) => {
+                Err("a cleanup has a task_id or a job_id, and not both")
+            }
+        }
+    }
+}
+
+impl From<CleanupOf> for CleanupIds {
+    fn from(of: CleanupOf) -> Self {
+        let (task_id, job_id) = match of {
+            CleanupOf::Task(task_id) => (Some(task_id), None),
+            CleanupOf::Job(job_id) => (None, Some(job_id)),
+        };
+        Self { task_id, job_id }
+    }
+}
+
+/// The id alone, as a daemon knows it: it names the directory under the
+/// daemon's work root.
+impl fmt::Display for CleanupOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Task(task_id) => task_id.fmt(f),
+            Self::Job(job_id) => job_id.fmt(f),
+        }
+    }
+}
+
+impl FromStr for CleanupOf {
+    type Err = ParseIdError;
+    fn from_str(id: &str) -> Result<Self, ParseIdError> {
+        let job = id.parse().map(Self::Job);
+        job.or_else(|_| id.parse().map(Self::Task))
+    }
+}
+
+impl From<CleanupOf> for Subject {
+    fn from(of: CleanupOf) -> Self {
+        match of {
+            CleanupOf::Task(task_id) => Self::Task { task_id },
+            CleanupOf::Job(job_id) => Self::Job { job_id },
         }
     }
 }
@@ -665,6 +736,15 @@ pub enum RevokeOutcome {
     Skipped,
 }
 
+/// What the core's `review` status says of a commit. It posts no `pending`
+/// and no `error` (F6-J28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusState {
+    Success,
+    Failure,
+}
+
 // ---------- STOP ----------
 
 /// The scopes of a STOP the skeleton reads (§1.6). Flow 3 adds the scopes by
@@ -901,12 +981,33 @@ pub struct BriefOp {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Effect {
-    RepoSettings { repo: RepoName },
-    MintToken { at: AttemptRef },
-    RevokeToken { at: AttemptRef, fingerprint: String },
-    OpenPr { task_id: TaskId, at: AttemptRef },
-    Arm { pr: PrRef, head_sha: String },
-    Disarm { pr: PrRef },
+    RepoSettings {
+        repo: RepoName,
+    },
+    MintToken {
+        at: AttemptRef,
+    },
+    RevokeToken {
+        at: AttemptRef,
+        fingerprint: String,
+    },
+    OpenPr {
+        task_id: TaskId,
+        at: AttemptRef,
+    },
+    Arm {
+        pr: PrRef,
+        head_sha: String,
+    },
+    Disarm {
+        pr: PrRef,
+    },
+    /// The status `review` on commit `sha`.
+    PostStatus {
+        pr: PrRef,
+        sha: String,
+        judgment_id: JudgmentId,
+    },
 }
 
 impl Effect {
@@ -924,13 +1025,15 @@ impl Effect {
                 Subject::Job { job_id: at.job_id }
             }
             Self::OpenPr { task_id, .. } => Subject::Task { task_id: *task_id },
-            Self::Arm { pr, .. } | Self::Disarm { pr } => Subject::Pr { pr: pr.clone() },
+            Self::Arm { pr, .. } | Self::Disarm { pr } | Self::PostStatus { pr, .. } => {
+                Subject::Pr { pr: pr.clone() }
+            }
         }
     }
 }
 
-impl std::fmt::Display for Effect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RepoSettings { .. } => f.write_str("apply the repo settings"),
             Self::MintToken { at } => write!(f, "mint the token of {at}"),
@@ -940,6 +1043,9 @@ impl std::fmt::Display for Effect {
             Self::OpenPr { at, .. } => write!(f, "open the pull request of {at}"),
             Self::Arm { head_sha, .. } => write!(f, "turn auto-merge on for {head_sha}"),
             Self::Disarm { .. } => f.write_str("turn auto-merge off"),
+            Self::PostStatus {
+                sha, judgment_id, ..
+            } => write!(f, "post the review status of {judgment_id} on {sha}"),
         }
     }
 }

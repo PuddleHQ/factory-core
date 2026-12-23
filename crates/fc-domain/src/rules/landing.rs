@@ -5,15 +5,15 @@ use crate::event::EventBody;
 use crate::ids::{HostId, PrRef};
 use crate::landing::precheck;
 use crate::model::{
-    BlockedReason, DisarmReason, DropReason, LandingState, StopScope, TaskState, TransitionCause,
-    UnlinkReason,
+    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, StopScope,
+    TaskState, TransitionCause, UnlinkReason,
 };
 use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
     TaskStateChanged,
 };
-use crate::state::{AutoMerge, LandingRecord, State, Task};
-use std::collections::BTreeMap;
+use crate::state::{AttemptState, AutoMerge, Owner, State, Task};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
     EventBody::TaskStateChanged(TaskStateChanged {
@@ -106,11 +106,10 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// another. Anything else is turned off, and the head is armed afresh after
 /// its own pre-check (the P1 fence).
 pub(crate) fn disarm(state: &State) -> Batch {
-    let open = |l: &&LandingRecord| !matches!(l.state, LandingState::Merged | LandingState::Closed);
     for record in state
         .landings
         .iter()
-        .filter(open)
+        .filter(|l| l.is_open())
         .filter(|l| l.disarm_requested.is_none())
     {
         let live = state
@@ -225,9 +224,56 @@ pub(crate) fn cleanup(state: &State) -> Batch {
             .filter(|(host_id, _)| !task.cleanups.iter().any(|c| c.host_id == **host_id))
             .map(|(host_id, paths)| {
                 EventBody::CleanupRequested(CleanupRequested {
-                    task_id: task.task_id,
+                    of: CleanupOf::Task(task.task_id),
                     host_id: host_id.clone(),
                     paths,
+                })
+            })
+            .collect();
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// Once a job without a task has finished, whatever its outcome, one cleanup
+/// request per host that got one of its attempts and did not reject it
+/// (F6-J31). It names no path: the daemon removes what its ledger holds for
+/// the job, also the directory of an attempt that never started.
+///
+/// A host that kept something is asked again once its daemon has started
+/// anew (F6-J38). By then the process that held a directory can be gone, or
+/// the daemon can be one that knows these directories.
+pub(crate) fn job_cleanup(state: &State) -> Batch {
+    for job in state.jobs.values().filter(|j| j.state != JobState::Active) {
+        let Owner::Own { cleanups, .. } = &job.owner else {
+            continue;
+        };
+        let hosts: BTreeSet<&HostId> = job
+            .attempts
+            .iter()
+            .filter(|attempt| !matches!(attempt.state, AttemptState::Rejected { .. }))
+            .map(|attempt| &attempt.host_id)
+            .collect();
+        let is_due = |host_id: &HostId| {
+            cleanups
+                .iter()
+                .find(|c| c.host_id == *host_id)
+                .is_none_or(|last| {
+                    !last.owed
+                        && !last.kept.is_empty()
+                        && last.answered_by.as_deref() != state.daemon_boot(host_id)
+                })
+        };
+        let out: Batch = hosts
+            .into_iter()
+            .filter(|host_id| is_due(host_id))
+            .map(|host_id| {
+                EventBody::CleanupRequested(CleanupRequested {
+                    of: CleanupOf::Job(job.job_id),
+                    host_id: host_id.clone(),
+                    paths: Vec::new(),
                 })
             })
             .collect();
