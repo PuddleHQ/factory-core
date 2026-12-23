@@ -57,9 +57,11 @@ struct FileList {
     count: u64,
     /// The last complete list, sorted.
     paths: Option<Vec<String>>,
-    /// The read that is under way or due. `None` when to ask again cannot
-    /// help: the list was read twice, or GitHub does not list all of it.
-    reading: Option<Reading>,
+    /// To ask again cannot help: the list was read twice, or GitHub does not
+    /// list all of it.
+    settled: bool,
+    /// The read that is under way or due, unless `settled`.
+    reading: Reading,
     /// When a poll last asked for a page of this PR, at any head.
     tried: Option<Instant>,
 }
@@ -455,7 +457,8 @@ impl HttpGitHub {
             base: seen.base.clone(),
             count,
             paths: None,
-            reading: Some(Reading::default()),
+            settled: false,
+            reading: Reading::default(),
             tried,
         })
     }
@@ -475,7 +478,7 @@ impl HttpGitHub {
             .collect();
         let mut due: Vec<_> = listed
             .iter_mut()
-            .filter(|(_, list)| list.reading.is_some())
+            .filter(|(_, list)| !list.settled)
             .collect();
         // The PR that waited longest goes first, so that a list that never
         // comes takes the time of the others only once.
@@ -519,7 +522,8 @@ impl HttpGitHub {
         let count = list.count;
         let differs = |listed: u64| Err(format!("GitHub lists {listed} of {count}"));
         let mut resumed = true;
-        while let Some(reading) = &mut list.reading {
+        loop {
+            let reading = &mut list.reading;
             let have = reading.paths.len() as u64;
             if have == count {
                 let mut paths = std::mem::take(reading).paths;
@@ -533,9 +537,7 @@ impl HttpGitHub {
                 }
                 // The first list at a head is read once more by the next
                 // poll, in case GitHub moved the head before the list.
-                if list.paths.replace(paths).is_some() {
-                    list.reading = None;
-                }
+                list.settled = list.paths.replace(paths).is_some();
                 return Ok(());
             }
             let page = match self.file_page(pr, reading.after.as_deref()).await {
@@ -554,7 +556,8 @@ impl HttpGitHub {
                 return Err("the head moved while they were read".into());
             }
             if page.listed != count {
-                list.reading = (count <= MAX_LISTED).then(Reading::default);
+                *reading = Reading::default();
+                list.settled = count > MAX_LISTED;
                 return differs(page.listed);
             }
             let got = page.paths.len() as u64;
@@ -565,7 +568,6 @@ impl HttpGitHub {
             reading.paths.extend(page.paths);
             reading.after = Some(page.end);
         }
-        Ok(())
     }
 
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<PrRef, FileList>> {
