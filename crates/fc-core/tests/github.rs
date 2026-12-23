@@ -940,13 +940,33 @@ async fn report_finish(
     .await;
 }
 
-/// Waits until the core recorded an event `pick` matches.
+/// Waits until the core recorded an event `pick` matches and published the
+/// state that holds it.
 async fn recorded_once(db: &TestDb, writer: &Writer, pick: impl Fn(&EventBody) -> bool) {
+    recorded_nth(db, writer, 0, pick).await;
+}
+
+/// The event number `n`, from 0, that `pick` matches, once the state holds
+/// it. The writer commits before it publishes, so for a moment the log is
+/// ahead of the state.
+async fn recorded_nth(
+    db: &TestDb,
+    writer: &Writer,
+    n: usize,
+    pick: impl Fn(&EventBody) -> bool,
+) -> Event {
     let mut wait = Wait::start();
     let mut watch = writer.watch();
-    while recorded(db, &pick).await.is_empty() {
+    let event = loop {
+        if let Some(event) = recorded(db, &pick).await.into_iter().nth(n) {
+            break event;
+        }
+        wait.next_state(&mut watch).await;
+    };
+    while watch.borrow_and_update().last_seq < event.seq {
         wait.next_state(&mut watch).await;
     }
+    event
 }
 
 /// `finish`, with the poller on the landing cadence, until the PR is armed.
@@ -1471,14 +1491,8 @@ async fn poll_once(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer) -> &'static
     let of_a_poll = |b: &EventBody| matches!(b, EventBody::GhPoll(_) | EventBody::GhPrObserved(_));
     let before = recorded(db, of_a_poll).await.len();
     spawn_poller_with(gh, writer, HOUR, HOUR);
-    let mut wait = Wait::start();
-    let mut watch = writer.watch();
-    loop {
-        if let Some(first) = recorded(db, of_a_poll).await.get(before) {
-            return first.body.type_name();
-        }
-        wait.next_state(&mut watch).await;
-    }
+    let first = recorded_nth(db, writer, before, of_a_poll).await;
+    first.body.type_name()
 }
 
 /// The last two observations of PR 1 that the core recorded, without their times.
