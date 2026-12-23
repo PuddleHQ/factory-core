@@ -2256,7 +2256,7 @@ async fn polls_of_pr_7(
             request_lines(&seen[before + 2..])
                 .iter()
                 .map(|line| {
-                    asked_page(line).map_or("head".to_owned(), |(_, page)| page.to_string())
+                    asked_page(line).map_or_else(|| "head".to_owned(), |(_, page)| page.to_string())
                 })
                 .collect(),
         );
