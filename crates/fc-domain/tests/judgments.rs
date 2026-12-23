@@ -23,32 +23,31 @@ fn head(pr: u64, sha: &str) -> ReviewSubject {
     }
 }
 
-fn config_with_complex() -> CoreConfig {
-    let mut config = config(None);
-    let standard = config.tiers[&Tier::Standard].clone();
-    config.tiers.insert(Tier::Complex, standard);
+/// A review runs in the tier `complex` (F6-J15).
+fn config_with_complex(pool: Option<&str>) -> CoreConfig {
+    let mut config = config(pool);
+    let standard = config.tiers.get(&Tier::Standard).cloned();
+    config.tiers.extend(standard.map(|t| (Tier::Complex, t)));
     config
 }
 
 /// Requests a review of `subject` and drives its first attempt to `running`.
 fn start_review(sim: &mut Sim, subject: ReviewSubject) -> AttemptRef {
-    let created = sim.input(EventBody::JobRequested(JobRequested {
+    sim.input(EventBody::JobRequested(JobRequested {
         job: Taskless {
             work: TasklessWork::Review { subject },
             priority: None,
         },
     }));
-    let Some(EventBody::JobCreated(job)) = created.first() else {
-        panic!("a request creates its job: {created:?}");
-    };
-    let at = at(job.job_id.0, 1);
+    let newest = sim.state.jobs.keys().next_back().map_or(0, |id| id.0);
+    let at = at(newest, 1);
     sim.start(at);
     at
 }
 
 /// A review of `HEAD` of PR 7, running as `J`.
 fn reviewing() -> Sim {
-    let mut sim = Sim::ready_with(config_with_complex());
+    let mut sim = Sim::ready_with(config_with_complex(None));
     assert_eq!(start_review(&mut sim, head(7, HEAD)), J);
     sim
 }
@@ -258,7 +257,7 @@ fn a_result_that_names_another_head_or_pull_request_is_recorded_for_its_own_job(
 
 #[test]
 fn a_verdict_on_a_head_that_moved_is_recorded_and_the_landing_record_stays() {
-    let mut sim = Sim::ready_with(config_with_complex());
+    let mut sim = Sim::ready_with(config_with_complex(None));
     let worker = sim.start_task(1);
     sim.input(finish_with_branch(worker, HEAD));
     sim.input(pr_opened(7, HEAD));
@@ -281,7 +280,7 @@ fn a_verdict_on_a_head_that_moved_is_recorded_and_the_landing_record_stays() {
 /// The rules that act on a verdict come later (flow 6 §3.2, §3.3).
 #[test]
 fn a_block_on_the_current_head_changes_nothing_of_a_pull_request_that_lands() {
-    let mut sim = Sim::ready_with(config_with_complex());
+    let mut sim = Sim::ready_with(config_with_complex(None));
     let worker = sim.start_task(1);
     sim.input(finish_with_branch(worker, HEAD));
     sim.input(pr_opened(7, HEAD));
@@ -373,7 +372,7 @@ fn long_text_and_control_characters_are_recorded_as_they_came() {
 #[test]
 fn a_result_of_an_attempt_that_a_core_restart_ended_leaves_no_judgment() {
     let mut sim = reviewing();
-    sim.boot(config_with_complex());
+    sim.boot(config_with_complex(None));
     sim.input(register("h1", 16, &[J]));
     let second = at(13, 2);
     sim.start(second);
@@ -425,10 +424,7 @@ fn a_result_that_comes_before_the_death_of_a_cancelled_review_is_recorded() {
 /// the attempt is not classified until then.
 #[test]
 fn a_result_after_the_reported_death_of_its_attempt_leaves_no_judgment() {
-    let mut config = config(Some(POOL));
-    let standard = config.tiers[&Tier::Standard].clone();
-    config.tiers.insert(Tier::Complex, standard);
-    let mut sim = Sim::ready_with(config);
+    let mut sim = Sim::ready_with(config_with_complex(Some(POOL)));
     sim.input(sample(10, 10, T0));
     let review = start_review(&mut sim, head(7, HEAD));
     assert_eq!(sim.input(death(review, Cause::Unknown)), vec![]);
@@ -475,7 +471,7 @@ fn a_result_that_no_decision_followed_gives_one_judgment_at_the_next_boot() {
     });
     assert_eq!(sim.state.judgments.len(), 0);
 
-    let on_boot = sim.boot(config_with_complex());
+    let on_boot = sim.boot(config_with_complex(None));
     let on_register = sim.input(register("h1", 16, &[]));
     let again = sim.input(received);
 

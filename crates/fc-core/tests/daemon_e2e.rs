@@ -20,7 +20,7 @@ use fc_domain::model::{
 };
 use fc_domain::payload::{JobRequested, Judged};
 use fc_domain::result::Finding;
-use fc_domain::{Actor, EventBody, JudgmentId, RepoName, Size, TaskId};
+use fc_domain::{Actor, EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
 use fc_store::{NewEvent, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -270,6 +270,21 @@ disk_gb_total = 1000
         std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
     }
 
+    /// The core armed to die at `point` dies there, and another starts.
+    async fn take_over_after(&mut self, point: &str) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.h.exited() {
+            assert!(Instant::now() < deadline, "no death:\n{}", self.h.log());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            self.h.log().contains(&format!("kill point {point}")),
+            "{}",
+            self.h.log()
+        );
+        self.h.start(None).await;
+    }
+
     async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Self) -> bool) {
         let deadline = Instant::now() + within;
         while !done(self).await {
@@ -485,6 +500,69 @@ async fn request_review(rig: &Rig, head: &str) -> Store {
     store
 }
 
+/// A run that gives one note on the head it reviews.
+fn review_script() -> Value {
+    let envelope = json!({
+        "schema": "review/1",
+        "kind": "review",
+        "payload": {
+            "verdict": "notes",
+            "findings": [{"file": "README", "what": "one word", "why": "it says little",
+                "way_out": "say what the repo is", "blocking": false}],
+            "summary": "one note"
+        },
+        "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
+            "decisions": [], "dead_ends": [], "next_step": "none"}
+    });
+    json!({"steps": [
+        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
+        {"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+            "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+            "total_cost_usd": 0.01}}
+    ]})
+}
+
+/// The log holds one judgment, the verdict of `review_script` on `head`.
+fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
+    let recorded: Vec<_> = bodies
+        .iter()
+        .filter_map(|body| {
+            let EventBody::JudgmentRecorded(judgment) = body else {
+                return None;
+            };
+            Some(judgment)
+        })
+        .collect();
+    assert_eq!(recorded.len(), 1, "one judgment: {recorded:?}");
+    assert_eq!(
+        (
+            recorded[0].judgment_id,
+            recorded[0].job_id,
+            recorded[0].reason.as_str()
+        ),
+        (JudgmentId(1), job_id, "one note")
+    );
+    assert_eq!(
+        recorded[0].judged,
+        Judged::Review {
+            subject: ReviewSubject {
+                repo: REPO.into(),
+                pr: 7,
+                head_sha: head.into(),
+            },
+            verdict: ReviewVerdict::Notes,
+            evidence: vec![Finding {
+                file: "README".into(),
+                line: None,
+                what: "one word".into(),
+                why: "it says little".into(),
+                way_out: "say what the repo is".into(),
+                blocking: false,
+            }],
+        }
+    );
+}
+
 /// A review job has no producer in the core yet (flow 6 §3.1 is a later
 /// unit), so the test records its request in the store while the core is
 /// down. The restarted core places the job on the daemon, and the scripted
@@ -499,41 +577,13 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
     )
     .await;
-    let envelope = json!({
-        "schema": "review/1",
-        "kind": "review",
-        "payload": {
-            "verdict": "notes",
-            "findings": [{"file": "README", "what": "one word", "why": "it says little",
-                "way_out": "say what the repo is", "blocking": false}],
-            "summary": "one note"
-        },
-        "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
-            "decisions": [], "dead_ends": [], "next_step": "none"}
-    });
-    let script = json!({"steps": [
-        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
-        {"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
-            "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
-            "total_cost_usd": 0.01}}
-    ]});
-    let head = push_script(&rig, &script);
+    let head = push_script(&rig, &review_script());
 
     rig.h.stop().await;
     let mut store = request_review(&rig, &head).await;
     rig.h.start(kill_at).await;
     if let Some(point) = kill_at {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !rig.h.exited() {
-            assert!(Instant::now() < deadline, "no death:\n{}", rig.h.log());
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(
-            rig.h.log().contains(&format!("kill point {point}")),
-            "{}",
-            rig.h.log()
-        );
-        rig.h.start(None).await;
+        rig.take_over_after(point).await;
     }
     rig.until("job.finished", Duration::from_secs(60), async |rig| {
         let events = rig.h.events().await;
@@ -577,43 +627,7 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
             verdict: ReviewVerdict::Notes
         })
     );
-    let recorded: Vec<_> = bodies
-        .iter()
-        .filter_map(|body| {
-            let EventBody::JudgmentRecorded(judgment) = body else {
-                return None;
-            };
-            Some(judgment)
-        })
-        .collect();
-    assert_eq!(recorded.len(), 1, "one judgment: {recorded:?}");
-    assert_eq!(
-        (
-            recorded[0].judgment_id,
-            recorded[0].job_id,
-            recorded[0].reason.as_str()
-        ),
-        (JudgmentId(1), job.job_id, "one note")
-    );
-    assert_eq!(
-        recorded[0].judged,
-        Judged::Review {
-            subject: ReviewSubject {
-                repo: REPO.into(),
-                pr: 7,
-                head_sha: head.clone(),
-            },
-            verdict: ReviewVerdict::Notes,
-            evidence: vec![Finding {
-                file: "README".into(),
-                line: None,
-                what: "one word".into(),
-                why: "it says little".into(),
-                way_out: "say what the repo is".into(),
-                blocking: false,
-            }],
-        }
-    );
+    assert_one_judgment(&bodies, job.job_id, &head);
     let dir = rig.work.path().join(&worktree);
     assert_eq!(
         git(&dir.join("head"), &["rev-parse", "HEAD"]),
