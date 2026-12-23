@@ -235,7 +235,7 @@ async fn start(db: &TestDb) -> Writer {
 }
 
 async fn start_with(db: &TestDb, config: CoreConfig) -> Writer {
-    let store = db.store().await;
+    let mut store = db.store().await;
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
         core_version: "0.1.0".into(),

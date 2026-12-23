@@ -8,8 +8,8 @@
 //! `fc-dev replay-check --url-file <file>` checks the log of that database
 //! (flow 5 §9, F5-J38). It recomputes every part that this version of the
 //! rules decided, folds the other parts and names them, and compares the
-//! result with the stored projection. Run it while no core writes to the
-//! database.
+//! result with the stored projection. It reads both in one snapshot, so a
+//! core may write to the database meanwhile.
 //!
 //! `--to <seq>` leaves out the events after `seq`. An old release needs it
 //! when a newer one recorded an event type it does not know. The projection
@@ -25,7 +25,7 @@
 
 use fc_domain::replay::{Diff, Outcome, Part, ReplayError, Replayed, diff, replay, replay_cut};
 use fc_domain::{Event, RULES_VERSION};
-use fc_store::{Store, StoreError};
+use fc_store::{Snapshot, Store, StoreError};
 use fc_testkit::check_projection;
 use postgresql_embedded::{PostgreSQL, Settings, Status};
 use std::collections::BTreeMap;
@@ -152,8 +152,8 @@ async fn stop(dir: PathBuf) -> Result<(), Error> {
 
 /// The events up to `to`. An error names the last event before one that this
 /// release does not know.
-async fn load(store: &Store, to: u64) -> Result<Vec<Event>, Error> {
-    store.load_events_to(to).await.map_err(|error| {
+async fn load(snapshot: &Snapshot<'_>, to: u64) -> Result<Vec<Event>, Error> {
+    snapshot.load_events_to(to).await.map_err(|error| {
         if let StoreError::Decode { seq, .. } = &error {
             let before = seq.saturating_sub(1);
             format!("{error}\nreplay-check --to {before} checks the log before it").into()
@@ -192,8 +192,8 @@ fn print_walk(replayed: &Replayed) {
 }
 
 #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
-async fn replay_check(store: &Store, to: Option<u64>) -> Result<ExitCode, Error> {
-    let events = load(store, to.unwrap_or(u64::MAX)).await?;
+async fn replay_check(snapshot: &Snapshot<'_>, to: Option<u64>) -> Result<ExitCode, Error> {
+    let events = load(snapshot, to.unwrap_or(u64::MAX)).await?;
     print_counts(&events);
     let replayed = if to.is_some() {
         replay_cut(&events)
@@ -207,8 +207,7 @@ async fn replay_check(store: &Store, to: Option<u64>) -> Result<ExitCode, Error>
     if to.is_some() {
         println!("replay: the stored projection is not compared, because of --to");
     } else {
-        check_projection(store, &events, &replayed.state)
-            .await
+        check_projection(snapshot.load_projection().await?, &events, &replayed.state)
             .map_err(|error| format!("replay: FAILED: {error}"))?;
         if !events.is_empty() {
             println!("replay: the stored projection is reproduced");
@@ -291,13 +290,14 @@ async fn run(args: &[String]) -> Result<ExitCode, Error> {
                 );
             }
             let url = std::fs::read_to_string(flags.required("--url-file")?)?;
-            let store = Store::connect(url.trim()).await?;
+            let mut store = Store::connect(url.trim()).await?;
+            let snapshot = store.snapshot().await?;
             if diff_only {
-                let events = load(&store, u64::MAX).await?;
+                let events = load(&snapshot, u64::MAX).await?;
                 print_counts(&events);
                 return print_diff(&events);
             }
-            replay_check(&store, to).await
+            replay_check(&snapshot, to).await
         }
         _ => Err(USAGE.into()),
     }

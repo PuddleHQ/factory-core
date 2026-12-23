@@ -239,7 +239,13 @@ async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
     assert_eq!(stored[6], result);
     assert_eq!(state.tasks[&TaskId(1)].text, HOSTILE_TEXT);
     assert_eq!(
-        store.load_projection().await.unwrap(),
+        store
+            .snapshot()
+            .await
+            .unwrap()
+            .load_projection()
+            .await
+            .unwrap(),
         Some((7, state.clone()))
     );
     assert_eq!(store.rebuild().await.unwrap(), state);
@@ -248,9 +254,15 @@ async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
 #[tokio::test]
 async fn the_projection_is_the_state_at_the_end_of_the_log() {
     let db = test_db().await;
-    let (store, state) = started(&db).await;
+    let (mut store, state) = started(&db).await;
 
-    let projection = store.load_projection().await.unwrap();
+    let projection = store
+        .snapshot()
+        .await
+        .unwrap()
+        .load_projection()
+        .await
+        .unwrap();
     let rebuilt = store.rebuild().await.unwrap();
 
     assert_eq!(state.last_seq, 3);
@@ -265,7 +277,7 @@ async fn the_projection_is_the_state_at_the_end_of_the_log() {
 #[tokio::test]
 async fn a_missing_or_outdated_projection_is_rebuilt_from_the_events() {
     let db = test_db().await;
-    let (store, state) = started(&db).await;
+    let (mut store, state) = started(&db).await;
     let sql = raw(&db).await;
 
     sql.execute("update projection set seq = 2", &[])
@@ -282,7 +294,7 @@ async fn a_missing_or_outdated_projection_is_rebuilt_from_the_events() {
 #[tokio::test]
 async fn a_projection_of_another_state_version_is_not_read() {
     let db = test_db().await;
-    let (store, state) = started(&db).await;
+    let (mut store, state) = started(&db).await;
     let sql = raw(&db).await;
 
     for version in (0..STATE_VERSION).chain([STATE_VERSION + 1]) {
@@ -294,7 +306,17 @@ async fn a_projection_of_another_state_version_is_not_read() {
         .await
         .unwrap();
 
-        assert_eq!(store.load_projection().await.unwrap(), None, "{stale_name}");
+        assert_eq!(
+            store
+                .snapshot()
+                .await
+                .unwrap()
+                .load_projection()
+                .await
+                .unwrap(),
+            None,
+            "{stale_name}"
+        );
         assert_eq!(store.load_state().await.unwrap(), state, "{stale_name}");
     }
 }
@@ -345,7 +367,7 @@ async fn a_state_that_is_not_the_fold_of_the_log_is_refused() {
 #[tokio::test]
 async fn an_append_that_is_not_committed_leaves_no_trace() {
     let db = test_db().await;
-    let (store, state) = started(&db).await;
+    let (mut store, state) = started(&db).await;
     let mut sql = raw(&db).await;
     let input = repo_add("acme/other");
     let mut next = state.clone();
@@ -360,7 +382,16 @@ async fn an_append_that_is_not_committed_leaves_no_trace() {
         [4]
     );
     assert_eq!(store.load_events().await.unwrap().len(), 3);
-    assert_eq!(store.load_projection().await.unwrap(), Some((3, state)));
+    assert_eq!(
+        store
+            .snapshot()
+            .await
+            .unwrap()
+            .load_projection()
+            .await
+            .unwrap(),
+        Some((3, state))
+    );
 }
 
 #[tokio::test]
@@ -633,7 +664,7 @@ async fn a_refusal_whose_own_pass_does_not_settle_fails_the_submit_and_records_n
 #[tokio::test]
 async fn a_log_loads_up_to_an_event_whatever_follows_it() {
     let db = test_db().await;
-    let (store, _) = started(&db).await;
+    let (mut store, _) = started(&db).await;
     let events = store.load_events().await.unwrap();
     raw(&db)
         .await
@@ -648,6 +679,69 @@ async fn a_log_loads_up_to_an_event_whatever_follows_it() {
         store.load_events().await.unwrap_err().to_string(),
         "stored event 4 does not decode: unknown event type \"task.vanished\""
     );
-    assert_eq!(store.load_events_to(3).await.unwrap(), events);
-    assert_eq!(store.load_events_to(2).await.unwrap(), events[..2]);
+    let snapshot = store.snapshot().await.unwrap();
+    assert_eq!(snapshot.load_events_to(3).await.unwrap(), events);
+    assert_eq!(snapshot.load_events_to(2).await.unwrap(), events[..2]);
+}
+
+#[tokio::test]
+async fn a_snapshot_reads_the_log_and_the_projection_as_they_stood_when_it_was_opened() {
+    let db = test_db().await;
+    let (mut core, mut state) = started(&db).await;
+    let mut reader = db.store().await;
+    let before = (core.load_events().await.unwrap(), Some((3, state.clone())));
+
+    let snapshot = reader.snapshot().await.unwrap();
+    core.submit(&mut state, T0, repo_add("acme/other"))
+        .await
+        .unwrap();
+    let seen = (
+        snapshot.load_events_to(u64::MAX).await.unwrap(),
+        snapshot.load_projection().await.unwrap(),
+    );
+
+    assert_eq!(seen, before);
+    drop(snapshot);
+    let now = reader.snapshot().await.unwrap();
+    assert_eq!(now.load_events_to(u64::MAX).await.unwrap().len(), 5);
+    assert_eq!(now.load_projection().await.unwrap(), Some((5, state)));
+}
+
+/// A core that was killed while Postgres commits its last pass: the open
+/// transaction stands for that pass.
+#[tokio::test]
+async fn a_start_waits_for_the_last_pass_of_a_killed_core_and_then_records_its_boot() {
+    let db = test_db().await;
+    let (_, mut next) = started(&db).await;
+    let mut killed = raw(&db).await;
+    let input = repo_add("acme/other");
+    let decisions = step(&mut next, &input.body).unwrap();
+    let tx = killed.transaction().await.unwrap();
+    append(&tx, T0, &input, &decisions, &next).await.unwrap();
+
+    let mut store = db.store().await;
+    let start = tokio::spawn(async move {
+        let state = store.load_state().await;
+        (store, state)
+    });
+    let watcher = raw(&db).await;
+    let waits = "select count(*) from pg_locks where not granted
+                 and database = (select oid from pg_database where datname = current_database())";
+    while !start.is_finished()
+        && watcher
+            .query_one(waits, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+    {
+        tokio::task::yield_now().await;
+    }
+    tx.commit().await.unwrap();
+    let (mut store, state) = start.await.unwrap();
+    let mut state = state.unwrap();
+
+    assert_eq!(state, next);
+    store.submit(&mut state, T0, boot()).await.unwrap();
+    assert_eq!(state.last_seq, 5);
 }

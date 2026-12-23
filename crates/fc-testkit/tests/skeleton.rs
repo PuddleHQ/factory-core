@@ -442,7 +442,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
 
 #[tokio::test]
 async fn one_task_goes_from_task_add_to_done_and_the_log_replays() {
-    let (script, at) = one_task_to_done().await;
+    let (mut script, at) = one_task_to_done().await;
 
     let task = &script.state.tasks[&TaskId(1)];
     assert_eq!(task.state, TaskState::Done { finished_by: None });
@@ -468,7 +468,7 @@ async fn one_task_goes_from_task_add_to_done_and_the_log_replays() {
     // What the store holds is what the writer holds, and it replays.
     assert_eq!(script.store.load_state().await.unwrap(), script.state);
     assert_eq!(script.store.rebuild().await.unwrap(), script.state);
-    assert_replays(&script.store).await;
+    assert_replays(&mut script.store).await;
 }
 
 #[tokio::test]
@@ -515,7 +515,7 @@ async fn a_daemon_message_replayed_from_the_spool_is_recorded_once() {
     );
     assert_eq!(script.state, after_first);
     assert_eq!(after_first.last_seq, before.last_seq + 2);
-    assert_replays(&script.store).await;
+    assert_replays(&mut script.store).await;
 }
 
 #[tokio::test]

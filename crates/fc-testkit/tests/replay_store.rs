@@ -40,9 +40,11 @@ async fn booted() -> (TestDb, tokio_postgres::Client) {
 }
 
 async fn check(db: &TestDb) -> Result<(), ProjectionError> {
-    let store = db.store().await;
-    let events = store.load_events().await.unwrap();
-    check_projection(&store, &events, &fold(&events)).await
+    let mut store = db.store().await;
+    let snapshot = store.snapshot().await.unwrap();
+    let events = snapshot.load_events_to(u64::MAX).await.unwrap();
+    let projection = snapshot.load_projection().await.unwrap();
+    check_projection(projection, &events, &fold(&events))
 }
 
 #[tokio::test]

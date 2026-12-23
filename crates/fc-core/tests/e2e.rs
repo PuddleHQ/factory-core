@@ -128,7 +128,7 @@ async fn assert_converged(
         "{status}"
     );
     h.stop().await;
-    let store = h.db.store().await;
+    let mut store = h.db.store().await;
     let events = store.load_events().await.unwrap();
     let state = store.rebuild().await.unwrap();
 
@@ -174,7 +174,7 @@ async fn assert_converged(
         "the PR is linked once"
     );
 
-    fc_testkit::assert_replays(&store).await;
+    fc_testkit::assert_replays(&mut store).await;
     if let Some(point) = kill_at {
         assert_eq!(h.deaths, 1, "the core died once");
         assert!(

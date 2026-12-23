@@ -13,7 +13,7 @@ use fc_domain::state::STATE_VERSION;
 use fc_domain::{
     Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, Unsettled,
 };
-use tokio_postgres::{Client, GenericClient, NoTls, Row, Transaction};
+use tokio_postgres::{Client, GenericClient, IsolationLevel, NoTls, Row, Transaction};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -140,6 +140,28 @@ async fn first_result(
     Ok((!events.is_empty()).then_some(events))
 }
 
+async fn events_to(db: &impl GenericClient, to: u64) -> Result<Vec<Event>, StoreError> {
+    let sql = format!("select {COLUMNS} from events where seq <= $1 order by seq");
+    db.query(&sql, &[&i64::try_from(to).unwrap_or(i64::MAX)])
+        .await?
+        .iter()
+        .map(decode)
+        .collect()
+}
+
+async fn projection(db: &impl GenericClient) -> Result<Option<(u64, State)>, StoreError> {
+    let row = db
+        .query_opt(
+            "select seq, data from projection where name = $1",
+            &[&projection_name()],
+        )
+        .await?;
+    Ok(row.and_then(|row| {
+        let state = serde_json::from_value(nul::unescape_json(row.get(1))).ok()?;
+        Some((u64::try_from(row.get::<_, i64>(0)).ok()?, state))
+    }))
+}
+
 /// Appends one input and the decisions made for it, and writes `after`, the
 /// state with all of them folded in, as the projection. Everything happens
 /// in `tx`: the caller commits.
@@ -231,6 +253,27 @@ pub type BeforeCommit = Box<dyn Fn(&[Event]) + Send + Sync>;
 /// One pass of the rules: `fc_domain::step`.
 pub type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
 
+/// The log and the projection as they stood when [`Store::snapshot`] made
+/// this, whatever is committed since.
+pub struct Snapshot<'a> {
+    tx: Transaction<'a>,
+}
+
+impl Snapshot<'_> {
+    /// The events up to and including `to`, in log order. A later event is
+    /// not decoded, so a release can read a log up to the first event whose
+    /// type it does not know.
+    pub async fn load_events_to(&self, to: u64) -> Result<Vec<Event>, StoreError> {
+        events_to(&self.tx, to).await
+    }
+
+    /// The stored projection of this code's state version, with the sequence
+    /// number it stands at. `None` when there is none, or it does not decode.
+    pub async fn load_projection(&self) -> Result<Option<(u64, State)>, StoreError> {
+        projection(&self.tx).await
+    }
+}
+
 pub struct Store {
     client: Client,
     before_commit: Option<BeforeCommit>,
@@ -299,38 +342,24 @@ impl Store {
         schema::migrate(&mut self.client).await
     }
 
+    /// One view for the reads that must agree. A core that runs, or one that
+    /// was killed with a commit under way, can append between two reads.
+    pub async fn snapshot(&mut self) -> Result<Snapshot<'_>, StoreError> {
+        let tx = self
+            .client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        // Postgres fixes the view at the first query, not at `begin`.
+        tx.query_one("select 1", &[]).await?;
+        Ok(Snapshot { tx })
+    }
+
     /// Every event, in log order.
     pub async fn load_events(&self) -> Result<Vec<Event>, StoreError> {
-        self.load_events_to(u64::MAX).await
-    }
-
-    /// The events up to and including `to`, in log order. A later event is
-    /// not decoded, so a release can read a log up to the first event whose
-    /// type it does not know.
-    pub async fn load_events_to(&self, to: u64) -> Result<Vec<Event>, StoreError> {
-        let sql = format!("select {COLUMNS} from events where seq <= $1 order by seq");
-        self.client
-            .query(&sql, &[&i64::try_from(to).unwrap_or(i64::MAX)])
-            .await?
-            .iter()
-            .map(decode)
-            .collect()
-    }
-
-    /// The stored projection of this code's state version, with the sequence
-    /// number it stands at. `None` when there is none, or it does not decode.
-    pub async fn load_projection(&self) -> Result<Option<(u64, State)>, StoreError> {
-        let row = self
-            .client
-            .query_opt(
-                "select seq, data from projection where name = $1",
-                &[&projection_name()],
-            )
-            .await?;
-        Ok(row.and_then(|row| {
-            let state = serde_json::from_value(nul::unescape_json(row.get(1))).ok()?;
-            Some((u64::try_from(row.get::<_, i64>(0)).ok()?, state))
-        }))
+        events_to(&self.client, u64::MAX).await
     }
 
     /// The state rebuilt by folding every event.
@@ -340,15 +369,19 @@ impl Store {
 
     /// The state to start from: the projection when it stands at the end of
     /// the log, else a rebuild from the events (J88 step 1).
-    pub async fn load_state(&self) -> Result<State, StoreError> {
-        let log_seq = self
-            .client
+    ///
+    /// Postgres can still be committing the last pass of a core that was
+    /// killed. That pass holds the table lock, so the reads wait for its end.
+    pub async fn load_state(&mut self) -> Result<State, StoreError> {
+        let tx = self.client.transaction().await?;
+        tx.batch_execute("lock table events in share mode").await?;
+        let log_seq = tx
             .query_one("select coalesce(max(seq), 0) from events", &[])
             .await?;
         let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
-        match self.load_projection().await? {
+        match projection(&tx).await? {
             Some((seq, state)) if seq == log_seq => Ok(state),
-            _ => self.rebuild().await,
+            _ => Ok(fc_domain::replay::fold(&events_to(&tx, u64::MAX).await?)),
         }
     }
 

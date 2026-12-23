@@ -94,6 +94,8 @@ What each part finds after the boot:
 - **Backoffs and usage resets** are times in the state, compared with the clock
   on every pass. One that ended during the outage counts as ended on the first
   tick.
+- **The last pass of a killed core** can still commit in Postgres after the kill.
+  Step 2 waits for it before it reads, so the boot starts from the whole log.
 - **Repeating a boot is safe.** A crash at any step leaves the log whole,
   because each pass commits as one transaction, and the next boot starts at
   step 1 again.
