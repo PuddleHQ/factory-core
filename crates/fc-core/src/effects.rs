@@ -48,6 +48,8 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
     let mut watch = writer.watch();
     // A failed intent waits before its next try, doubling to its cap.
     let mut retry: HashMap<String, (Instant, Duration)> = HashMap::new();
+    // A disarm failed, and no other effect has had its turn since.
+    let mut others_turn = false;
     loop {
         let state = watch.borrow_and_update().clone();
         let now = Instant::now();
@@ -58,20 +60,38 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
         };
         // The runner makes one call at a time, and a disarm is what stops a
         // merge: a due disarm goes before every other due effect (F6-J20).
-        let (disarms, others): (Vec<Intent>, Vec<Intent>) = state
+        let (mut disarms, others): (Vec<Intent>, Vec<Intent>) = state
             .outbox()
             .into_iter()
             .filter(is_github)
             .filter(due)
             .partition(is_disarm);
-        if let Some(intent) = disarms.into_iter().chain(others).next() {
+        // A disarm that was never tried comes first, then the one that has
+        // been due the longest, so that no failing disarm starves another.
+        let failed_at = |intent: &Intent| retry.get(&format!("{intent:?}")).map(|(at, _)| *at);
+        disarms.sort_by_key(failed_at);
+        let disarm = disarms.into_iter().next();
+        let other = others.into_iter().next();
+        // Disarms that fail slowly would otherwise take every turn: after a
+        // failed disarm, one other effect goes before a disarm that failed
+        // before.
+        let yields = others_turn && disarm.as_ref().is_some_and(|d| failed_at(d).is_some());
+        let next = if yields {
+            other.or(disarm)
+        } else {
+            disarm.or(other)
+        };
+        if let Some(intent) = next {
             let id = format!("{intent:?}");
-            let cap = if is_disarm(&intent) {
+            let disarming = is_disarm(&intent);
+            let cap = if disarming {
                 MAX_DISARM_RETRY
             } else {
                 MAX_RETRY
             };
-            match execute(&*gh, &state, intent, &required_checks).await {
+            let done = execute(&*gh, &state, intent, &required_checks).await;
+            others_turn = disarming && (others_turn || done.is_err());
+            match done {
                 Ok(read_back) => {
                     retry.remove(&id);
                     // submit fails only when the writer stopped, which ends the process.
