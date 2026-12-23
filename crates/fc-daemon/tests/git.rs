@@ -8,8 +8,9 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use common::git;
+use common::{LOG_IN, git, web_remote};
 use fc_daemon::config::Config;
 use fc_daemon::git::{keep_reason, mirror_path, prepare, remove, worktree_path};
 use fc_daemon::ledger::{AttemptKey, Placed};
@@ -494,6 +495,8 @@ async fn a_judged_head_is_checked_out_at_its_commit_on_no_branch_beside_its_diff
     let head = rig.push("change", "NEWS");
     // A branch of the job's name on the remote is not what the job judges.
     rig.push("review/J-1", "OTHER");
+    git(&rig.seed, &["tag", "v1", &rig.base_sha]);
+    git(&rig.seed, &["push", "-q", "origin", "v1"]);
     let wt = judged(&rig, "J-1", &head);
 
     assert_eq!(fc_daemon::wire::check(&assigned(wt.clone())), Ok(()));
@@ -520,7 +523,7 @@ async fn a_judged_head_is_checked_out_at_its_commit_on_no_branch_beside_its_diff
     );
     // The directory the runtime starts in is no repository. The checkout is
     // one of its own, and its config holds what `git init` writes: no
-    // credential helper, and nothing of the mirror's config.
+    // remote and no credential helper.
     assert!(!dir.join(".git").exists());
     assert!(!dir.join("last-failure.txt").exists());
     assert_eq!(
@@ -528,10 +531,410 @@ async fn a_judged_head_is_checked_out_at_its_commit_on_no_branch_beside_its_diff
         "core.repositoryformatversion=0\ncore.filemode=true\ncore.bare=false\n\
          core.logallrefupdates=true"
     );
+    // Nothing in the repository says where it came from or how to log in.
+    // Git writes a URL without its `.git`.
+    let of_the_fetch = [
+        rig.remote.with_extension("").display().to_string(),
+        HELPER.to_owned(),
+    ];
     assert_eq!(
-        git(&rig.mirror(), &["worktree", "list", "--porcelain"]),
-        format!("worktree {}\nbare", rig.mirror().display())
+        files_that_hold(&checkout.join(".git"), &of_the_fetch),
+        Vec::<PathBuf>::new()
     );
+    assert_eq!(
+        git(&checkout, &["for-each-ref", "--format=%(refname)"]),
+        "refs/judged/base"
+    );
+    assert!(!rig.mirror().exists());
+}
+
+/// The files under `dir` that hold one of `needles`.
+fn files_that_hold(dir: &Path, needles: &[String]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_that_hold(&path, needles));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            if needles
+                .iter()
+                .any(|n| bytes.windows(n.len()).any(|w| w == n.as_bytes()))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The placement's error, once nothing of it is left on the disk.
+async fn refused(rig: &Rig, job: &str, wt: &Worktree) -> String {
+    let error = prepare(&rig.cfg, HELPER, &job_key(job), wt)
+        .await
+        .unwrap_err();
+    assert!(!worktree_path(&rig.cfg, job, 1).exists());
+    format!("{error:#}")
+}
+
+/// Issue 36: a run with a shell points the mirror's fetch elsewhere and sets
+/// the mirror's integration branch to the head, so the head's diff against
+/// that branch is empty. The diff a judged head gets is the honest one.
+#[tokio::test]
+async fn a_forged_integration_branch_in_the_mirror_does_not_empty_the_diff() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    rig.place("T-0", 1, "").await;
+    let diff = |job: &'static str| {
+        let (rig, wt) = (&rig, judged(&rig, job, &head));
+        async move {
+            let placed = prepare(&rig.cfg, HELPER, &job_key(job), &wt).await.unwrap();
+            std::fs::read_to_string(placed.worktree.join("base.diff")).unwrap()
+        }
+    };
+
+    let honest = diff("J-1").await;
+    git(
+        &rig.mirror(),
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/nothing/*:refs/remotes/nothing/*",
+        ],
+    );
+    git(
+        &rig.mirror(),
+        &["update-ref", "refs/remotes/origin/main", &head],
+    );
+    let forged = diff("J-2").await;
+
+    assert_eq!(
+        git(&rig.mirror(), &["rev-parse", "refs/remotes/origin/main"]),
+        head
+    );
+    assert_eq!(forged, honest);
+    assert!(honest.ends_with("+x\n"), "{honest}");
+}
+
+#[tokio::test]
+async fn a_judged_head_whose_branch_is_gone_from_the_remote_is_placed() {
+    let rig = Rig::new();
+    // The mirror is from before the head, whose branch no fetch of it saw.
+    rig.place("T-0", 1, "").await;
+    let head = rig.push("change", "NEWS");
+    git(&rig.seed, &["push", "-q", "origin", ":change"]);
+    assert_eq!(
+        git(&rig.remote, &["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/main"
+    );
+
+    let placed = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-1"),
+        &judged(&rig, "J-1", &head),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        git(&placed.worktree.join("head"), &["rev-parse", "HEAD"]),
+        head
+    );
+}
+
+#[tokio::test]
+async fn a_judged_head_the_remote_does_not_have_is_refused_by_its_commit_id() {
+    let rig = Rig::new();
+    let gone = "deadbeef".repeat(5);
+
+    let error = refused(&rig, "J-1", &judged(&rig, "J-1", &gone)).await;
+
+    assert!(
+        error.ends_with(&format!("upload-pack: not our ref {gone}")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_judged_head_that_changes_nothing_is_refused() {
+    let rig = Rig::new();
+    assert_eq!(
+        refused(&rig, "J-1", &judged(&rig, "J-1", &rig.base_sha)).await,
+        "the head changes nothing against main"
+    );
+}
+
+/// `.gitmodules` can tell git to leave the change of a submodule out of a
+/// diff. The reviewer gets the change all the same.
+#[tokio::test]
+async fn a_judged_head_cannot_hide_the_change_of_a_submodule() {
+    let rig = Rig::new();
+    let commit = |id: &str, message: &str| {
+        let link = format!("160000,{id},sub");
+        git(&rig.seed, &["update-index", "--add", "--cacheinfo", &link]);
+        git(&rig.seed, &["commit", "-q", "-m", message]);
+    };
+    std::fs::write(
+        rig.seed.join(".gitmodules"),
+        "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n",
+    )
+    .unwrap();
+    git(&rig.seed, &["add", ".gitmodules"]);
+    commit(&"1".repeat(40), "a submodule");
+    git(&rig.seed, &["push", "-q", "origin", "HEAD:main"]);
+    commit(&"2".repeat(40), "another commit of the submodule");
+    git(&rig.seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&rig.seed, &["rev-parse", "HEAD"]);
+
+    let placed = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-1"),
+        &judged(&rig, "J-1", &head),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(placed.worktree.join("base.diff")).unwrap(),
+        format!(
+            "diff --git a/sub b/sub\nindex 1111111..2222222 160000\n--- a/sub\n+++ b/sub\n\
+             @@ -1 +1 @@\n-Subproject commit {}\n+Subproject commit {}\n",
+            "1".repeat(40),
+            "2".repeat(40)
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_judged_head_with_no_commit_of_the_integration_branch_is_refused() {
+    let rig = Rig::new();
+    git(&rig.seed, &["checkout", "-q", "--orphan", "alone"]);
+    git(&rig.seed, &["commit", "-q", "-m", "alone"]);
+    git(&rig.seed, &["push", "-q", "origin", "HEAD:alone"]);
+    let head = git(&rig.seed, &["rev-parse", "HEAD"]);
+
+    let error = refused(&rig, "J-1", &judged(&rig, "J-1", &head)).await;
+
+    assert!(
+        error.starts_with(r#"the head has no base on the integration branch "main": git "#),
+        "{error}"
+    );
+}
+
+/// The integration branch holds a merge of `feature` and of `guard`. The head
+/// is its author's own merge of the same two commits, without the guard. A
+/// diff from `feature`, the base that git names first, does not show that
+/// landing the head removes the guard.
+#[tokio::test]
+async fn a_judged_head_with_two_bases_is_refused_until_the_integration_branch_is_merged_into_it() {
+    let rig = Rig::new();
+    let seed = &rig.seed;
+    let at = |date: &str, args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(seed)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .env("GIT_COMMITTER_DATE", date)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+        git(seed, &["rev-parse", "HEAD"])
+    };
+    let commit = |file: &str, date: &str| {
+        git(seed, &["checkout", "-q", "-B", file, &rig.base_sha]);
+        std::fs::write(seed.join(file), "x\n").unwrap();
+        git(seed, &["add", file]);
+        at(date, &["commit", "-q", "-m", file])
+    };
+    let guard = commit("guard", "2026-02-01T00:00:00Z");
+    let feature = commit("feature", "2026-03-01T00:00:00Z");
+    git(seed, &["checkout", "-q", "-B", "main", &guard]);
+    git(seed, &["merge", "-q", "--no-ff", "-m", "main", &feature]);
+    git(seed, &["push", "-q", "origin", "HEAD:main"]);
+    git(seed, &["checkout", "-q", "-B", "change", &feature]);
+    git(seed, &["merge", "-q", "--no-ff", "--no-commit", &guard]);
+    git(seed, &["rm", "-q", "-f", "guard"]);
+    std::fs::write(seed.join("NEWS"), "news of the change\n").unwrap();
+    git(seed, &["add", "NEWS"]);
+    git(seed, &["commit", "-q", "-m", "change"]);
+    git(seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(seed, &["rev-parse", "HEAD"]);
+    assert_eq!(git(seed, &["merge-base", "main", &head]), feature);
+    assert_eq!(git(seed, &["diff", "--name-only", &feature, &head]), "NEWS");
+
+    let error = refused(&rig, "J-1", &judged(&rig, "J-1", &head)).await;
+    git(seed, &["merge", "-q", "-m", "main into change", "main"]);
+    git(seed, &["rm", "-q", "-f", "--ignore-unmatch", "guard"]);
+    git(
+        seed,
+        &["commit", "-q", "--allow-empty", "-m", "change again"],
+    );
+    git(seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(seed, &["rev-parse", "HEAD"]);
+    let placed = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-2"),
+        &judged(&rig, "J-2", &head),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        error,
+        "the head has 2 merge bases with main, and a diff from one of them can hide a change; \
+         merge main into the head, which makes the base unique"
+    );
+    let diff = std::fs::read_to_string(placed.worktree.join("base.diff")).unwrap();
+    assert_eq!(
+        diff.lines()
+            .filter(|line| line.starts_with("--- ") || line.starts_with("+++ "))
+            .collect::<Vec<_>>(),
+        [
+            "--- /dev/null",
+            "+++ b/NEWS",
+            "--- a/guard",
+            "+++ /dev/null"
+        ]
+    );
+}
+
+/// A worker's placement hangs in its fetch and holds the lock of the mirror.
+/// The placement of a judged head in the same repo ends all the same.
+#[tokio::test]
+async fn a_judged_head_does_not_wait_for_the_mirror_of_a_worker() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    rig.place("T-0", 1, "").await;
+    let (started, release) = (rig.dir.path().join("started"), rig.dir.path().join("go"));
+    let hang = format!(
+        "touch {}; while [ ! -e {} ]; do sleep 0.02; done; false",
+        started.display(),
+        release.display()
+    );
+    git(
+        &rig.mirror(),
+        &["config", "remote.origin.uploadpack", &format!("{hang};:")],
+    );
+    let (cfg, wt) = (rig.cfg.clone(), rig.wt("T-1", ""));
+    let worker =
+        tokio::spawn(async move { prepare(&cfg, HELPER, &job_key("J-T-1"), &wt).await.is_ok() });
+    while !started.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let judged = tokio::time::timeout(
+        Duration::from_secs(30),
+        prepare(
+            &rig.cfg,
+            HELPER,
+            &job_key("J-1"),
+            &judged(&rig, "J-1", &head),
+        ),
+    )
+    .await;
+    let the_worker_still_waits = !worker.is_finished();
+    std::fs::write(&release, "").unwrap();
+    let the_worker_was_placed = worker.await.unwrap();
+
+    assert_eq!(judged.unwrap().unwrap().base_sha, head);
+    assert!(the_worker_still_waits);
+    assert!(!the_worker_was_placed);
+}
+
+/// The processes with `text` in their command line, but for the zombies.
+fn processes_that_name(text: &str) -> Vec<String> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|p| std::fs::read(p.path().join("cmdline")).ok())
+        .map(|line| String::from_utf8_lossy(&line).replace('\0', " "))
+        .filter(|line| line.contains(text))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_judged_placement_ends_at_its_limit_and_leaves_no_process_and_no_directory() {
+    let mut rig = Rig::new();
+    let (url, requests) = web_remote(None);
+    rig.cfg.judged_placement_s = 1;
+    let wt = Worktree {
+        repo: url.clone(),
+        ..judged(&rig, "J-1", &rig.base_sha)
+    };
+
+    let error = refused(&rig, "J-1", &wt).await;
+
+    assert_eq!(processes_that_name(&url), Vec::<String>::new());
+    assert!(
+        error.ends_with("stopped, the placement has a limit of 1 s"),
+        "{error}"
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_judged_placement_dropped_half_way_leaves_no_process_and_no_directory() {
+    let rig = Rig::new();
+    let (url, requests) = web_remote(None);
+    let wt = Worktree {
+        repo: url.clone(),
+        ..judged(&rig, "J-1", &rig.base_sha)
+    };
+    let dir = worktree_path(&rig.cfg, "J-1", 1);
+
+    let key = job_key("J-1");
+    let half_way = async {
+        while requests.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        (dir.exists(), processes_that_name(&url).is_empty())
+    };
+    let (was_there, was_idle) = tokio::select! {
+        placed = prepare(&rig.cfg, HELPER, &key, &wt) => panic!("{placed:?}"),
+        seen = half_way => seen,
+    };
+
+    assert_eq!((was_there, was_idle), (true, false));
+    assert!(!dir.exists());
+    // The kill was sent at the drop. The kernel ends the processes after it.
+    while !processes_that_name(&url).is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The token goes from the helper to the remote and nowhere else.
+#[tokio::test]
+async fn a_judged_placement_logs_in_with_the_helper_and_no_error_holds_the_token() {
+    let rig = Rig::new();
+    let (url, requests) = web_remote(Some(LOG_IN));
+    let answer = rig.dir.path().join("answer");
+    std::fs::write(&answer, "username=x-access-token\npassword=ghs-secret\n").unwrap();
+    let helper = format!("!cat {} #", answer.display());
+    let wt = Worktree {
+        repo: url,
+        ..judged(&rig, "J-1", &rig.base_sha)
+    };
+
+    let error = prepare(&rig.cfg, &helper, &job_key("J-1"), &wt)
+        .await
+        .unwrap_err();
+
+    let logins: Vec<bool> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        // x-access-token:ghs-secret
+        .map(|r| r.contains("Authorization: Basic eC1hY2Nlc3MtdG9rZW46Z2hzLXNlY3JldA=="))
+        .collect();
+    assert_eq!(logins, [false, true]);
+    let error = format!("{error:#}");
+    assert!(error.contains("Authentication failed"), "{error}");
+    assert!(!error.contains("ghs-secret"), "{error}");
+    assert!(!worktree_path(&rig.cfg, "J-1", 1).exists());
 }
 
 /// Flow 5 §7.1: the core's words on the last attempt reach the run as a
@@ -609,21 +1012,24 @@ async fn a_leftover_judged_head_of_the_same_attempt_is_replaced() {
 }
 
 #[tokio::test]
-async fn a_judged_head_with_no_base_on_the_integration_branch_fails_the_placement() {
+async fn a_judged_head_in_a_repo_without_the_integration_branch_is_refused() {
     let rig = Rig::new();
     let head = rig.push("change", "NEWS");
-    let wt = Worktree {
-        base_branch: "develop".into(),
+    let on = |base_branch: &str| Worktree {
+        base_branch: base_branch.into(),
         ..judged(&rig, "J-1", &head)
     };
 
-    let error = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
-        .await
-        .unwrap_err();
+    let missing = refused(&rig, "J-1", &on("develop")).await;
+    let unnamed = refused(&rig, "J-1", &on("")).await;
 
-    assert_eq!(
-        error.to_string(),
-        r#"the head has no base on the integration branch "develop""#
+    assert!(
+        missing.ends_with("fatal: couldn't find remote ref refs/heads/develop"),
+        "{missing}"
+    );
+    assert!(
+        unnamed.ends_with("fatal: invalid refspec '+refs/heads/:refs/judged/base'"),
+        "{unnamed}"
     );
 }
 

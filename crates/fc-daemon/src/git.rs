@@ -4,12 +4,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use fc_proto::hostlink::v1::Worktree;
 use fc_proto::judged;
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::ledger::{AttemptKey, Placed};
@@ -28,19 +33,23 @@ pub fn helper_command(exe: &Path, socket: &Path, key: &AttemptKey) -> String {
 }
 
 pub async fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    git_with(dir, args, &[]).await
+    let out = command(dir, args).output().await.context("running git")?;
+    answer(dir, args, &out)
 }
 
-async fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> anyhow::Result<String> {
-    let out = Command::new("git")
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .envs(env.iter().copied())
-        .output()
-        .await
-        .context("running git")?;
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+/// What git printed, or an error that names the command and holds what git
+/// said about it.
+fn answer(dir: &Path, args: &[&str], out: &Output) -> anyhow::Result<String> {
     if !out.status.success() {
         bail!(
             "git {} in {}: {}",
@@ -52,12 +61,21 @@ async fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> anyhow::Re
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// `git -c credential.helper= -c credential.helper=<ours> <args>`: the empty
-/// value drops every helper configured elsewhere.
+/// Gives git our credential helper and no other: the empty value drops every
+/// helper configured elsewhere.
+fn authed(helper: &str) -> [String; 4] {
+    [
+        "-c".to_owned(),
+        "credential.helper=".to_owned(),
+        "-c".to_owned(),
+        format!("credential.helper={helper}"),
+    ]
+}
+
+/// `git -c credential.helper= -c credential.helper=<ours> <args>`.
 async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<String> {
-    let first = "credential.helper=".to_owned();
-    let ours = format!("credential.helper={helper}");
-    let mut all = vec!["-c", &first, "-c", &ours];
+    let authed = authed(helper);
+    let mut all: Vec<&str> = authed.iter().map(String::as_str).collect();
     all.extend_from_slice(args);
     git(dir, &all).await
 }
@@ -67,14 +85,49 @@ async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<S
 /// out or compares.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+/// When the placement of a judged head has to be over.
+struct Limit {
+    length: Duration,
+    until: Instant,
+}
+
+/// Kills the process group when dropped, so no git process outlives the call
+/// that started it: not at the limit, and not when the placement is dropped
+/// half-way. A fetch has children (the transport, the credential helper,
+/// `index-pack`), so a kill of git alone would leave them.
+struct KillGroup(Pid);
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        // The group is gone already when git ended by itself.
+        killpg(self.0, Signal::SIGKILL).ok();
+    }
+}
+
+/// How long the placement waits for git processes it has killed. Longer than
+/// that takes only one that is stuck in the kernel.
+const KILLED_LIMIT: Duration = Duration::from_secs(10);
+
 /// Git in the repository of a judged head (`place_judged`), on a commit
 /// somebody else wrote. The only config it reads is that repository's own,
-/// which names no filter, driver, hook or monitor: not the user's config and
-/// not the system's. It reads no attributes of the commit and no attributes
-/// file of the user, so no attribute changes a checked-out file or hides a
-/// file's diff. A git older than 2.41 has no `--attr-source` and fails here,
-/// and so places nothing.
-async fn git_judged(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
+/// which names no remote, filter, driver, hook or monitor: not the user's
+/// config and not the system's. It reads no attributes of the commit and no
+/// attributes file of the user, so no attribute changes a checked-out file or
+/// hides a file's diff. It has no home directory, or a login in `~/.netrc`
+/// would go to the remote before the helper's. A git older than 2.41 has no
+/// `--attr-source` and fails here, and so places nothing.
+async fn git_judged(repo: &Path, limit: &Limit, args: &[&str]) -> anyhow::Result<String> {
+    git_judged_to(repo, limit, args, Stdio::piped()).await
+}
+
+/// `git_judged` with another standard output. With a file there, git puts
+/// what it prints into the file as it is, and returns nothing here.
+async fn git_judged_to(
+    repo: &Path,
+    limit: &Limit,
+    args: &[&str],
+    stdout: Stdio,
+) -> anyhow::Result<String> {
     let no_attributes = format!("--attr-source={EMPTY_TREE}");
     let mut all = vec![
         no_attributes.as_str(),
@@ -82,11 +135,32 @@ async fn git_judged(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
         "core.attributesFile=/dev/null",
     ];
     all.extend_from_slice(args);
-    let own_config_only = [
-        ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_CONFIG_SYSTEM", "/dev/null"),
-    ];
-    git_with(repo, &all, &own_config_only).await
+    let git = command(repo, &all)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("HOME", "/dev/null")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running git")?;
+    let pid = git.id().context("git has a pid")?;
+    let group = KillGroup(Pid::from_raw(pid.try_into()?));
+    let mut output = std::pin::pin!(git.wait_with_output());
+    let Ok(out) = tokio::time::timeout_at(limit.until, &mut output).await else {
+        drop(group);
+        // The output ends when the last process of the group has closed it,
+        // and from then on none of them writes to the repository.
+        tokio::time::timeout(KILLED_LIMIT, output).await.ok();
+        bail!(
+            "git {} in {}: stopped, the placement has a limit of {} s",
+            all.join(" "),
+            repo.display(),
+            limit.length.as_secs()
+        );
+    };
+    answer(repo, &all, &out.context("running git")?)
 }
 
 static MIRROR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
@@ -117,14 +191,19 @@ pub fn worktree_path(cfg: &Config, task_id: &str, attempt: u32) -> PathBuf {
 /// Creates the attempt's worktree on `task/<task_id>` (`wt.branch`), from the
 /// branch's remote head when it exists, else `start_from_sha`, else the
 /// remote head of `base_branch` as this fetch found it. A judged head is
-/// placed by `place_judged` instead. Idempotent: a leftover directory of
-/// the same attempt is replaced, since nothing was spawned in it.
+/// placed by `place_judged` instead, without the mirror and its lock.
+/// Idempotent: a leftover directory of the same attempt is replaced, since
+/// nothing was spawned in it.
 pub async fn prepare(
     cfg: &Config,
     helper: &str,
     key: &AttemptKey,
     wt: &Worktree,
 ) -> anyhow::Result<Placed> {
+    let path = worktree_path(cfg, &wt.task_id, key.attempt);
+    if wt.judged_head {
+        return place_judged(cfg, helper, &path, wt).await;
+    }
     let mirror = mirror_path(cfg, &wt.repo);
     let lock = MIRROR_LOCKS
         .lock()
@@ -168,7 +247,6 @@ pub async fn prepare(
     }
     git_authed(&mirror, helper, &["fetch", "--prune", "origin"]).await?;
 
-    let path = worktree_path(cfg, &wt.task_id, key.attempt);
     if path.exists() {
         // Best effort: whatever is left, prune and `worktree add -B` settle it.
         git(
@@ -180,9 +258,6 @@ pub async fn prepare(
         std::fs::remove_dir_all(&path).ok();
     }
     git(&mirror, &["worktree", "prune"]).await?;
-    if wt.judged_head {
-        return place_judged(&mirror, &path, wt).await;
-    }
     let task_dir = path.parent().context("worktree path has a parent")?;
     detach_siblings(task_dir).await;
 
@@ -258,6 +333,25 @@ pub async fn prepare(
     })
 }
 
+/// The directory of a placement that is not over. Dropped before `placed`
+/// is set, it removes the directory: the core learns a path from `Started`
+/// only, so nothing else would ever remove it.
+struct Unfinished<'a> {
+    dir: &'a Path,
+    placed: bool,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if !self.placed {
+            std::fs::remove_dir_all(self.dir).ok();
+        }
+    }
+}
+
+/// The integration branch's tip in the repository of a judged head.
+const JUDGED_BASE: &str = "refs/judged/base";
+
 /// Places the commit a run judges (`Worktree.judged_head`) in `dir`: the
 /// commit itself, detached and on no branch, in `head`, its diff against
 /// the merge base with the integration branch in `base.diff`, and the
@@ -266,38 +360,95 @@ pub async fn prepare(
 /// and takes no settings from it. The daemon writes the diff, because the
 /// run has no shell to ask git for it.
 ///
-/// `head` is a repository of its own that borrows the mirror's objects. A
-/// run with a shell shares the mirror, and what it leaves there (a replace
-/// ref, `info/attributes`, a filter or a hook in the config) would change
-/// what a worktree of the mirror holds. The mirror gives this repository its
-/// objects and the integration branch's commit id, and nothing else.
-async fn place_judged(mirror: &Path, dir: &Path, wt: &Worktree) -> anyhow::Result<Placed> {
+/// `head` is a repository of its own, and the commit and the integration
+/// branch come into it straight from the remote. A run with a shell shares
+/// the mirror and can write its refs, its config and its objects, so nothing
+/// here comes from the mirror. The fetch names the URL and the helper on its
+/// command line: the repository keeps no remote and no credential helper.
+async fn place_judged(
+    cfg: &Config,
+    helper: &str,
+    dir: &Path,
+    wt: &Worktree,
+) -> anyhow::Result<Placed> {
+    let length = Duration::from_secs(cfg.judged_placement_s);
+    let limit = Limit {
+        length,
+        until: Instant::now() + length,
+    };
     let head = wt.start_from_sha.as_str();
     let checkout = dir.join(judged::CHECKOUT);
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
+    }
+    let mut unfinished = Unfinished { dir, placed: false };
     std::fs::create_dir_all(dir)?;
     // No template: a template directory can hold hooks and `info/attributes`.
-    git_judged(dir, &["init", "--quiet", "--template=", judged::CHECKOUT]).await?;
-    let alternates = format!("{}\n", mirror.join("objects").display());
-    std::fs::write(checkout.join(".git/objects/info/alternates"), alternates)?;
-    git_judged(&checkout, &["checkout", "--quiet", "--detach", head]).await?;
-    let integration = format!("refs/remotes/origin/{}", wt.base_branch);
-    let base = async {
-        // The name is not peeled, so git reads the ref and no object.
-        let tip = git(mirror, &["rev-parse", "--verify", "--quiet", &integration]).await?;
-        git_judged(&checkout, &["merge-base", &tip, head]).await
-    }
+    let init = ["init", "--quiet", "--template=", judged::CHECKOUT];
+    git_judged(dir, &limit, &init).await?;
+    let authed = authed(helper);
+    let url = cfg.repo_url(&wt.repo);
+    let base = format!("+refs/heads/{}:{JUDGED_BASE}", wt.base_branch);
+    let mut fetch: Vec<&str> = authed.iter().map(String::as_str).collect();
+    fetch.extend([
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        // FETCH_HEAD would hold the URL.
+        "--no-write-fetch-head",
+        // Maintenance can detach, and then no kill of the group reaches it.
+        "--no-auto-maintenance",
+        &url,
+        head,
+        &base,
+    ]);
+    git_judged(&checkout, &limit, &fetch).await?;
+    git_judged(
+        &checkout,
+        &limit,
+        &["checkout", "--quiet", "--detach", head],
+    )
+    .await?;
+    // A checkout that could not write all of a file still exits 0, so its
+    // files are compared with the index. The refresh reads a file again whose
+    // times changed. With `-q` it leaves a file with other content to
+    // `diff-files`, and fails only when it cannot do its work.
+    git_judged(&checkout, &limit, &["update-index", "-q", "--refresh"]).await?;
+    let changed = ["diff-files", "--quiet", "--ignore-submodules"];
+    git_judged(&checkout, &limit, &changed)
+        .await
+        .context("the checkout does not hold the files of the head")?;
+    let main = &wt.base_branch;
+    let bases = git_judged(
+        &checkout,
+        &limit,
+        &["merge-base", "--all", JUDGED_BASE, head],
+    )
     .await
-    .with_context(|| {
-        format!(
-            "the head has no base on the integration branch {:?}",
-            wt.base_branch
-        )
-    })?;
-    let output = format!("--output={}", dir.join(judged::DIFF).display());
-    git_judged(&checkout, &["diff", &output, &base, head]).await?;
+    .with_context(|| format!("the head has no base on the integration branch {main:?}"))?;
+    // The diff from one base of several shows only a part of what the merge
+    // of the head changes. The author of the head can choose which part.
+    if bases.contains('\n') {
+        bail!(
+            "the head has {} merge bases with {main}, and a diff from one of them can hide a \
+             change; merge {main} into the head, which makes the base unique",
+            bases.lines().count()
+        );
+    }
+    let diff = dir.join(judged::DIFF);
+    // Git checks every write to its standard output, up to the last flush, and
+    // exits 128 when one fails. With `--output=<file>` it exits 0 all the same.
+    let file = std::fs::File::create(&diff)?;
+    // `.gitmodules` of the head can say that a submodule's change is ignored.
+    let args = ["diff", "--ignore-submodules=none", &bases, head];
+    git_judged_to(&checkout, &limit, &args, file.into()).await?;
+    if std::fs::metadata(&diff)?.len() == 0 {
+        bail!("the head changes nothing against {main}");
+    }
     if !wt.last_failure.is_empty() {
         std::fs::write(dir.join(judged::LAST_FAILURE), &wt.last_failure)?;
     }
+    unfinished.placed = true;
     Ok(Placed {
         worktree: dir.to_owned(),
         branch: String::new(),

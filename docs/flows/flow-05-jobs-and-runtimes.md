@@ -680,6 +680,10 @@ the design does not rely on it (**judgment**, F5-J13).
   `budget-exceeded`, `unknown` for a hung run, §7.5). `claude -p` exits 143 on SIGTERM (verified, round 10
   research). The exit of the runtime's process ends the run, whoever still
   holds its stdout (§7.6), so a `Kill` always ends it.
+- A `Kill` that comes while the daemon places the attempt (§3.10) waits until the
+  placement is over. Then the daemon sends the `Accept` and the `Death`, and starts no
+  runtime. A placement that fails ends in its `Reject`. For a judged head the wait is at
+  most about `judged_placement_s` (300 s). A worker's placement has no limit.
 - `Interrupt` [v1]: OpenCode only — abort the current generation and keep the
   session, used to deliver a directive (§8.2). `claude -p` has no equivalent;
   the adapter reports it unsupported.
@@ -808,17 +812,19 @@ the base come from GitHub, into the run's own repository. Nothing comes from the
 mirror: no object, no ref and no config. The daemon runs one fetch there, with the
 attempt's credential helper and the git config of F5-J33:
 
-`git fetch --no-tags --no-write-fetch-head --no-auto-maintenance <url> <head_sha>
+`git fetch --quiet --no-tags --no-write-fetch-head --no-auto-maintenance <url> <head_sha>
 +refs/heads/<base_branch>:refs/judged/base`
 
-`<url>` comes from the daemon's config. The repository has no remote configured, so
+The daemon refuses an `Assign` whose judged commit is not a whole id of 40 hex digits,
+because git reads a shorter one as the name of a ref. `<url>` comes from the daemon's
+config. The repository has no remote configured, so
 no config can point the fetch elsewhere. The merge base, the checkout and the diff
 follow from the commit and `refs/judged/base`. A deleted branch does not stop a
 placement: GitHub gave the head of a merged PR by its id after its branch was deleted
-(verified 2026-12-23, pull request 20 of factory-core). A local bare repository gave a
-commit that no ref held (verified the same day). That GitHub also gives a head that a
-force-push replaced is inferred from the two, and was not tried. If it does not, the
-placement is rejected as below, and the new head gets its own review.
+(verified 2026-12-23, pull request 20 of factory-core). GitHub also gave a head that a
+force-push had replaced and that no ref held (verified the same day, pull request 15335
+of cli/cli). Its documentation promises neither. If it does not give a commit, the
+placement is rejected as below, and a new head gets its own review.
 The placement does not take the mirror's lock, so it holds up no worker, and no worker
 holds it up.
 
@@ -828,12 +834,23 @@ learns its path.
 
 - GitHub does not have the commit, or it has no common commit with the integration
   branch.
+- The commit has more than one merge base with the integration branch (**judgment**,
+  F5-J48). The text says what to do: merge the integration branch into the head, which
+  makes the base unique (verified by a test).
 - The diff is empty: "the head changes nothing against <base_branch>"
   (**judgment**, F5-J40). A review of nothing would pass.
+- A file of the commit or the diff was not written whole, for example because the disk
+  was full. Git exits 0 for a file that a checkout cuts short, and for a diff that
+  `--output=<file>` cuts short (both verified 2026-12-23 with git 2.47.3). So the daemon
+  compares the checkout with git's index, and makes `base.diff` the standard output of
+  git, whose writes git checks. The comparison is of the content: a file that something
+  only touched is accepted.
 - The placement takes longer than the daemon's setting `judged_placement_s` (300 s), from
   the first git command to the diff (**judgment**, F5-J41). The daemon kills its git processes and
-  the text names the limit. The limit is under START_DEADLINE (10 min), so the
-  daemon's own reason arrives first. The size of the diff has no limit.
+  the text names the limit. The setting is at most 540 s, a minute under
+  START_DEADLINE (10 min), so the daemon's own reason arrives first. The size of the diff has no limit.
+
+A `Kill` does not stop a placement. It waits for the end of it (§3.8).
 
 **An older daemon** is kept out by its `protocol_minor` (**judgment**, F5-J44). The core
 places a judged head only on a host whose daemon registered with the minor that the
@@ -1790,8 +1807,8 @@ verified or confirmed; one that only follows from a definition is judgment.
 20. **A replay check of a log with a boot of newer rules**: refused (judgment, F5-J38).
 21. **A judged head, its base or its diff taken from the mirror**: no code path (judgment,
     F5-J39).
-22. **A judged head whose diff is empty, or whose placement takes over 5 min**: rejected
-    (judgment, F5-J40, F5-J41).
+22. **A judged head whose diff is empty, that has more than one merge base, or whose placement
+    takes over 5 min**: rejected (judgment, F5-J40, F5-J41, F5-J48).
 23. **A sixth attempt after five counted rejects in a row, for a job without a task**: no code
     path (judgment, F5-J42).
 24. **A `review` result that §5.6 lists**: refused with the text of its row (judgment, F5-J43,
@@ -1925,18 +1942,25 @@ Reversible defaults, for the register in
     the diff, so the daemon supplies it.
   - **A repository of its own.** A run with a shell shares the mirror, and can
     leave a replace ref, an `info/attributes` file, a filter or a hook in it. A
-    worktree of the mirror obeys all four. So `head` is no worktree of the mirror.
-    It is a new repository. It took the mirror's objects and the commit id of the
-    integration branch from the mirror, and F5-J39 ends both: a worker can write
-    them too.
-  - **The daemon's git**, for the checkout, the merge base and the diff, reads one
-    config: that repository's own, which holds what `git init` writes. It reads no
-    config of the user or of the system (`GIT_CONFIG_GLOBAL` and
+    worktree of the mirror obeys all four. The run can also write the mirror's objects
+    and move the mirror's integration branch to the head, which empties the diff.
+    So `head` is no worktree of the mirror and takes nothing from it. It is a new
+    repository, and one fetch by URL brings the commit and the integration branch
+    from the remote (F5-J39). The command line names the URL and the credential
+    helper, so the repository keeps neither. A placement without a diff is refused
+    (F5-J40).
+  - **The daemon's git**, for the fetch, the checkout, the merge base and the diff,
+    reads one config: that repository's own, which holds what `git init` writes. It
+    reads no config of the user or of the system (`GIT_CONFIG_GLOBAL` and
     `GIT_CONFIG_SYSTEM` are `/dev/null`), no template directory, no attributes of
     the commit (`--attr-source` names the empty tree) and no attributes file of
     the user. So no filter, hook, file monitor, external diff or text conversion
     runs, and no attribute changes a checked-out file or hides the diff of a
-    file. A test fails when any one of these five is removed.
+    file. A test fails when any one of these five is removed. A URL that the user's
+    config rewrites, and a proxy or a CA that it names, do not act on the fetch
+    either. Git gets no home directory, so no login of the user's `~/.netrc` goes to the
+    remote. The head's `.gitmodules` cannot leave the change of a submodule out of
+    the diff (`--ignore-submodules=none`).
   - **The prompt.** The CLI reads the file that an `@path` in a prompt names. It
     does so without a tool call, and for a path outside the run's directory, which
     the `Read` tool refuses. So no prompt of such a run holds text that somebody
@@ -2032,7 +2056,10 @@ The next eight are of 2026-12-23, for the `review` job.
   nothing looks like a review.
 - **F5-J41**: a placement of a judged head may take 5 min. Rejected: START_DEADLINE alone,
   because it ends the attempt as `runtime-dropped`, which is not counted, and leaves the git
-  processes running. Rejected: a limit on the size, because a large diff can be right.
+  processes running. `judged_placement_s` is from 1 to 540, and the daemon does not start with
+  another value. The 60 s up to START_DEADLINE (600 s) are for the 10 s that the daemon waits
+  for the git processes it killed, for the removal of the directory and for the way to the
+  core. Rejected: a limit on the size, because a large diff can be right.
 - **F5-J42** (narrows J81; [07-open-questions.md](../07-open-questions.md#the-review-job-before-the-code-2026-12-23)
   names the confirmed rule it touches): the rejects of a job without a task that count, and the
   end at the fifth. Rejected: a reject reason that ends the job at once, because the daemon
@@ -2058,6 +2085,24 @@ The next eight are of 2026-12-23, for the `review` job.
   verdict `block` when an old finding is open. A review that blocks on something new and
   forgets the old finding would pass that check, and the review after it would never hear of
   the old one.
+
+- **F5-J48** (2026-12-23, after the review of the pull request that built F5-J39): a head with
+  more than one merge base with the integration branch is not reviewed. Two merges of the same
+  two commits give two bases. `git merge-base` then names one of them, and the diff from it
+  can leave out that landing the head reverts code of the integration branch. The author picks
+  the history, so the author picks what is left out. It needs a merge commit with two parents
+  on the integration branch. Rejected: a diff from each base, because the reviewer would have
+  to work out which part of which diff lands. Rejected: a diff against the tip of the
+  integration branch, because it shows as reverted all that landed since the head began.
+  Rejected: the merge that git makes of the two, because it can have conflicts.
+  **What happens to the job:** each refusal is a counted reject with its own `host-rejected`
+  alert. The alert names the job and `worktree-failed`; the daemon's text is in
+  `attempt.rejected`. After the fifth, about 3 h after the first, the job is `failed` and
+  `subject-job-failed` names it (§7.1, F5-J42). No run is started or paid for. While the head
+  stays and still needs a review, a new job follows 6 h later
+  ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7), so the alert comes
+  again about every 9 h. A new head ends that. Until F5-J42 is built nothing counts these
+  rejects, and nothing creates `review` jobs either.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

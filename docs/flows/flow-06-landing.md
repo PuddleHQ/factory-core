@@ -440,6 +440,8 @@ that neither table names has not been looked at.
 | a push after the arm, with no forged status | the new head has no `review` status, so GitHub does not merge it, and the core disarms (§5) |
 | another commit in place of the reviewed one | the run gets a commit id, and git checks the id of what it fetches (F5-J39) |
 | an emptied or changed diff through the repo's mirror | nothing of a judged run comes from the mirror (F5-J39), and an empty diff is refused (F5-J40) |
+| a disk that a worker fills while the head is placed | a checkout or a diff that was not written whole is refused ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)) |
+| a history of the head with two merge bases, so that the diff leaves out code that the head reverts | the head is refused until the integration branch is merged into it (F5-J48) |
 | hooks, filters, attributes, instruction files or settings in the head | the daemon's git and the runtime do not read them (F5-J33) |
 | the reviewed text makes the reviewer run something | the run has `Read`, `Glob` and `Grep` only (F5-J33) |
 | a verdict for another PR or head | the subject comes from the job, never from the result |
@@ -456,10 +458,11 @@ that neither table names has not been looked at.
 | a worker forges the verdict | the operator token, the host token and the database URL of a local instance are files that the same OS user can read (verified, `tools/dev-live.sh`). With the host token it can send a `Result`. With the database it can write the log | a separate OS user |
 | a worker changes what the reviewer reads | the review's directory belongs to the same OS user. A process that outlives its attempt can edit `head` or `base.diff` between the placement and the read | a separate OS user, or a read-only mount for the run |
 | the code argues with the reviewer | the reviewer reads the author's text. The prompt says that it is no instruction, which is advice and no wall | nothing fully. A second, independent review of risky changes would lower it |
-| a diff that hides | one NUL byte makes a file binary in the diff, and an ignore file hides a file from `Grep`. The prompt tells the reviewer both (F5-J33) | a check in the daemon that lists such files |
+| a diff that hides | one NUL byte makes a file binary in the diff, and an ignore file hides a file from `Grep`. The prompt tells the reviewer both (F5-J33). A very long line is whole in `base.diff` (verified, 300,016 bytes). Whether the tools of the run show the end of it was not tested, and the prompt does not name it | a check in the daemon that lists such files and lines |
 | a workflow of the PR merges it | a PR of a branch in the repo can edit the `permissions` of its own workflow, and so what its `GITHUB_TOKEN` may do ([workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)). **On a repo without a merge queue** it can then forge `review` and merge the PR (inferred, not tested). **On a repo with one** it cannot by itself: "If the target branch uses a merge queue, the built-in `GITHUB_TOKEN` cannot add pull requests to the queue" ([GitHub on Dependabot with Actions](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions)). Someone else, or a workflow with another token, must queue it. The queue commit then still lacks `review`, because the core posts there only for a head that it passed and armed (§3.3). So the forgery needs a second status, on the queue commit. A workflow that runs on `merge_group` could post it (inferred, not tested) | a pinned App |
 | one commit is the head of two PRs | GitHub keeps a status per commit ([commit statuses](https://docs.github.com/en/rest/commits/statuses)), so the `success` for one PR shows on every PR with that head, also one with another base. The core arms the second only on its own verdict (F6-J24). Anything else that queues it meets no missing check on the head. On a repo with a merge queue the queue commit still lacks `review` | nothing in the MWE, because a status always belongs to a commit |
 | a diff too large to read | nothing limits the size of the diff, and nothing proves that the run read all of it. A run that dies on it gives no verdict (F6-J34). One that stops reading and says `pass` is believed | a limit on the diff of one review, or a list of the read files that the core checks |
+| a verdict goes stale | the head holds a commit that is not on the integration branch yet, and a later commit of the head removes that code again. The diff of the head shows neither, so the review finds it harmless. Then the first commit lands by itself, by a merge commit or a direct push. The head now reverts it when it lands. The verdict still counts, because it belongs to the head for ever (F6-J24). This is not possible where every merge is a squash, as in factory-core: a squash makes a new commit, which the head does not hold (reasoned, not tested) | open (issue 47), before a repo that merges with merge commits is enrolled |
 | the task text argues with the reviewer | `task.txt` can be the text of another worker, through a follow-up of its result (F5-J45). It can call a fault intended. The prompt and the file say that it is no instruction | nothing fully, as for the code |
 
 **In short:** the core does not arm a head without a passing verdict in its log. That does not
@@ -490,6 +493,10 @@ against a local bare repository:
    of that placement is left.
 8. The protections of F5-J33 keep their tests, and `url.<x>.insteadOf` in the user's git
    config changes nothing.
+9. A write of git that fails part-way, in the checkout and in the last bytes of the diff:
+   `worktree-failed`, and the directory is gone.
+10. A head with two merge bases: `worktree-failed` with the way out in the text. After a merge
+    of the integration branch into the head it is placed, and the diff shows what it reverts.
 
 **2. Counted rejects** ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes)):
 

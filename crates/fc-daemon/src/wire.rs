@@ -46,6 +46,14 @@ pub fn check(body: &Body) -> Result<(), String> {
                 if !wt.branch.is_empty() || wt.start_from_sha.is_empty() {
                     return Err("a judged head names its commit and no branch".to_owned());
                 }
+                // Git reads a shorter one as the name of a ref when it
+                // fetches.
+                if wt.start_from_sha.len() != 40 {
+                    return Err(format!(
+                        "start_from_sha {:?} is not a whole commit id of 40 hex digits",
+                        wt.start_from_sha
+                    ));
+                }
             } else {
                 branch("branch", &wt.branch)?;
             }
