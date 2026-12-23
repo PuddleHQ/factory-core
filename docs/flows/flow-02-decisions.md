@@ -168,11 +168,12 @@ here. `failed` means that the job reached its relaunch cap without a verdict.
 
 **The record of a `review`** (added 2026-12-23, not reviewed by the user). The core appends
 `judgment.recorded` in the transaction of the `result.applied` that it comes from, so one
-result gives one record. `V-<n>` is the highest number in the state plus one.
+result gives at most one record. `V-<n>` is the highest number in the state plus one.
 
-- `subject` is `{repo, pr, head_sha}`. What the record binds to, and which rules look it up,
-  is [flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe). `reason` is the result's
-  `summary`.
+- `subject` is `{repo, pr, head_sha}`, with the `kind` that the subject has in `job.created`
+  (**judgment**, F2-J26). It comes from the job and never from the result. What the record binds
+  to, and which rules look it up, is
+  [flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe). `reason` is the result's `summary`.
 - **`evidence[]` holds the findings** of the result, in its order, with every field of
   [flow 5 §5.6](flow-05-jobs-and-runtimes.md#56-review-payload-mwe) (**judgment**, F2-J22).
   The next review and the fixer read them there. One field can differ from the result:
@@ -181,6 +182,8 @@ result gives one record. `V-<n>` is the highest number in the state plus one.
 - **A finding's id is `V-<n>.<k>`**, where `k` is its place in `evidence[]`, from 1
   (**judgment**, F2-J23). It is computed and not stored, so the order of the list never
   changes.
+- **A head that has a verdict gets no second record** (**judgment**, F2-J25). The later review
+  ends as usual, and the first verdict stands. The rules of flow 6 §3.1 create no such review.
 - **A review that fails leaves no record** (**judgment**, F2-J24). The `failed` job and its
   alert say it. A record would be a verdict on the head, and the head would then get no other
   review.
@@ -1165,7 +1168,7 @@ user can open the same page to answer the decisions that wait for them.
   is the decision's subject, and the answer closes it `done` with `finished_by`. If the
   decision closes with no option, the copy is `queued`.
 
-The next three are of 2026-12-23, for the `review` job, and came after the signoff.
+The next five are of 2026-12-23, for the `review` job, and came after the signoff.
 
 - **F2-J22** (hard to reverse: it is stored, and six more kinds follow the shape): the
   findings of a review are the `evidence[]` of its record. Rejected: a field `findings[]`
@@ -1175,6 +1178,14 @@ The next three are of 2026-12-23, for the `review` job, and came after the signo
   `V-<n>.<k>`. Rejected: an id that the reviewer writes, because two reviews could use one.
 - **F2-J24**: a review that reaches its cap leaves no record. Rejected: the verdict `failed`,
   because one head gets one verdict (F6-J25).
+- **F2-J25**: the first verdict on a head stands, and a second review of it leaves no record.
+  This is [refusal 16 of flow 6](flow-06-landing.md#12-refusals), held where the verdict is
+  written. Until the core creates the reviews, `job.requested` can ask for two of one head.
+  Rejected: to record both, because each rule that reads a verdict would have to choose, and a
+  later `pass` could overrule a `block`.
+- **F2-J26** (hard to reverse: it is stored): the `subject` of the record has the shape of the
+  subject in `job.created`, so it repeats `kind: review`. Rejected: a second type without that
+  field, because the two would have to be kept equal by hand.
 
 ## 14. Open questions
 

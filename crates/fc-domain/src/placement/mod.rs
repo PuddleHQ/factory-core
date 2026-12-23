@@ -18,8 +18,9 @@ mod host;
 mod order;
 mod size;
 
+use crate::binding::{Binding, UsageHold, Waiter};
 use crate::ids::{HostId, PoolId, RuntimeName, Size, Tags};
-use crate::model::{PoolState, Subject, TaskClass, Taskless, Tier};
+use crate::model::{TaskClass, Taskless, Tier};
 use crate::state::{Job, State, Task};
 use host::HostRoom;
 use std::collections::BTreeMap;
@@ -31,7 +32,8 @@ pub struct Board<'a> {
     state: &'a State,
     /// Every registered host, in id order.
     hosts: Vec<HostRoom<'a>>,
-    pools: BTreeMap<&'a PoolId, PoolState>,
+    /// Every pool, with why it admits no job. `None` admits.
+    pools: BTreeMap<&'a PoolId, Option<UsageHold>>,
     /// The classes with enough measured peaks to be sized by them.
     sizes: Vec<(&'a TaskClass, Size)>,
 }
@@ -45,16 +47,17 @@ impl<'a> Board<'a> {
             pools: state
                 .pools
                 .iter()
-                .map(|(id, pool)| (id, pool.state(state.now)))
+                .map(|(id, pool)| (id, pool.hold(state.now)))
                 .collect(),
             sizes: size::measured(state),
         }
     }
 
-    /// Flow 5 §2.1: the host for the candidate's next attempt. The tier's
-    /// choices are tried in the user's order. When none passes, the binding
-    /// is that of the first.
+    /// Every gate of flow 4 §4 on the candidate, and the host for its next
+    /// attempt (flow 5 §2.1). The tier's choices are tried in the user's
+    /// order. When none passes, the binding is that of the first (F4-J30).
     pub fn place(&self, candidate: &Candidate<'_>) -> Result<Placement, Binding> {
+        gates::stop(self)?;
         let class = candidate.class();
         let size = self.class_size(&class);
         let choices = self
@@ -83,23 +86,57 @@ impl<'a> Board<'a> {
                 }
             }
         }
-        Err(binding.unwrap_or(Binding::Runtime))
+        Err(binding.unwrap_or(Binding::Runtime {
+            runtime: None,
+            tags: class.tags,
+        }))
+    }
+
+    /// Every row and job that waits for an attempt and cannot launch now,
+    /// with the constraint that binds it: a held `unstick` by the gates alone
+    /// (F4-J33), anything else by the filters first.
+    pub fn held(&self) -> impl Iterator<Item = Held<'a>> {
+        let unsticks = self.state.unsticks().map(|task| Waiting {
+            candidate: Candidate::Row(task),
+            filter: None,
+            recorded: task.held.as_ref().map(|hold| &hold.binding),
+        });
+        unsticks.chain(self.waiting()).filter_map(|waiting| {
+            let candidate = waiting.candidate;
+            let binding = waiting.filter.or_else(|| self.place(&candidate).err())?;
+            Some(Held {
+                waiter: candidate.waiter(),
+                in_queue: !candidate.is_unstick(),
+                binding,
+                recorded: waiting.recorded,
+            })
+        })
     }
 }
 
-/// [`Board::queue`] on a board of its own.
-#[must_use]
-pub fn launch_queue(state: &State) -> Vec<Candidate<'_>> {
-    Board::of(state).queue()
+/// A row or job that waits for an attempt.
+struct Waiting<'a> {
+    candidate: Candidate<'a>,
+    /// The first filter that holds it. `None` makes it a candidate.
+    filter: Option<Binding>,
+    recorded: Option<&'a Binding>,
 }
 
-/// [`Board::place`] on a board of its own.
-pub fn place(state: &State, candidate: &Candidate<'_>) -> Result<Placement, Binding> {
-    Board::of(state).place(candidate)
+/// A row or job that cannot launch now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held<'a> {
+    pub waiter: Waiter,
+    /// `false` for an `unstick`, which waits outside the launch queue.
+    pub in_queue: bool,
+    /// What holds it, with the numbers of this moment.
+    pub binding: Binding,
+    /// What the last `queue.held` of this wait recorded.
+    pub recorded: Option<&'a Binding>,
 }
 
-/// Something the core could launch now (flow 4 §1): a queued row, or a job
-/// without a task that has no live attempt.
+/// Something the core could launch now if the gates admit it (flow 4 §1): a
+/// queued row, or a job without a task that has no live attempt. One that a
+/// filter still holds is *waiting*, and no candidate yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Candidate<'a> {
     Row(&'a Task),
@@ -121,14 +158,21 @@ impl Candidate<'_> {
         }
     }
 
-    /// What an alert about the candidate names.
-    #[must_use]
-    pub fn subject(&self) -> Subject {
+    /// Whether it is the `unstick` of its row. A `queued` row has none.
+    fn is_unstick(&self) -> bool {
         match self {
-            Self::Row(task) => Subject::Task {
+            Self::Row(task) => task.unstick.is_some(),
+            Self::Job(..) => false,
+        }
+    }
+
+    #[must_use]
+    pub fn waiter(&self) -> Waiter {
+        match self {
+            Self::Row(task) => Waiter::Task {
                 task_id: task.task_id,
             },
-            Self::Job(job, _) => Subject::Job { job_id: job.job_id },
+            Self::Job(job, _) => Waiter::Job { job_id: job.job_id },
         }
     }
 
@@ -149,16 +193,4 @@ pub struct Placement {
     pub model: String,
     pub class: TaskClass,
     pub size: Size,
-}
-
-/// Why a row has no placement now: the binding constraint of the first
-/// (runtime, model) choice of its tier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Binding {
-    /// The runtime's pool is in `stop` or `stale`.
-    Usage,
-    /// No online host with the required tags offers the runtime with a free slot.
-    Runtime,
-    /// A host qualifies, but the reservation does not fit beside the ledger.
-    Reservation,
 }

@@ -14,6 +14,7 @@ pub const POINTS: &[&str] = &[
     "assign-after-send",
     "accept-after-commit",
     "turn-after-commit",
+    "result-before-commit",
     "result-before-ack",
     // flow 6 §2 and §5
     "pr-before-create",

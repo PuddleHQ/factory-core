@@ -27,13 +27,13 @@ fn a_host_that_never_spoke_before_any_boot_has_no_silence_and_no_due_time() {
 }
 
 #[test]
-fn an_enrolled_host_that_never_registered_sets_no_due_time() {
+fn an_enrolled_host_that_never_registered_leaves_only_the_alert_that_nothing_runs() {
     let mut sim = Sim::new();
     sim.boot(config(None));
     sim.input(enrol_host("h1"));
     sim.advance(Span::secs(45));
 
-    assert_eq!(sim.state.next_due(), None);
+    assert_eq!(sim.state.next_due(), Some(T0 + Span::hours(2)));
     assert_eq!(
         sim.state.silence(&sim.state.hosts[&HostId::from("h1")]),
         Span::secs(0)
@@ -95,6 +95,7 @@ fn a_due_time_that_is_now_is_not_due_again() {
         state.next_due()
     };
 
-    assert_eq!(backoff(T0), None);
+    // Nothing runs, so `idle` is due 2 h after the boot.
+    assert_eq!(backoff(T0), Some(T0 + Span::hours(2)));
     assert_eq!(backoff(T0 + Span(1)), Some(T0 + Span(1)));
 }

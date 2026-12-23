@@ -1,6 +1,7 @@
 //! The small value types: id parsing and display, time and size arithmetic,
 //! and a usage pool's state.
 
+use fc_domain::binding::UsageHold;
 use fc_domain::model::*;
 use fc_domain::state::{LimitHit, Pool, Sample};
 use fc_domain::*;
@@ -256,6 +257,40 @@ fn a_window_over_the_stop_line_stops_the_pool_until_it_resets() {
 }
 
 #[test]
+fn a_stopped_pool_opens_at_the_last_of_its_resets() {
+    let [soon, later, last] = [1, 2, 3].map(|n| NOW + Span::hours(n));
+    let stop = |reset_at| Some(UsageHold::Stop { reset_at });
+    let mut pool = sampled(window(90, Some(later)), window(95, Some(last)), NOW);
+    pool.limit = Some(LimitHit {
+        reset_at: soon,
+        source: LimitSource::Runtime,
+    });
+    let limited = Pool {
+        limit: Some(LimitHit {
+            reset_at: last,
+            source: LimitSource::Runtime,
+        }),
+        ..sampled(window(90, Some(soon)), window(10, Some(later)), NOW)
+    };
+    let unknown = sampled(window(90, Some(soon)), window(90, None), NOW);
+
+    assert_eq!(pool.hold(NOW), stop(Some(last)));
+    assert_eq!(limited.hold(NOW), stop(Some(last)));
+    assert_eq!(unknown.hold(NOW), stop(None));
+}
+
+#[test]
+fn only_a_stopped_or_stale_pool_holds_a_job() {
+    let ok = sampled(window(10, None), window(10, None), NOW);
+    let judged = sampled(window(70, None), window(10, None), NOW);
+
+    assert_eq!(ok.hold(NOW), None);
+    assert_eq!(judged.hold(NOW), None);
+    assert_eq!(ok.hold(NOW + Span::mins(20)), Some(UsageHold::Stale));
+    assert_eq!(Pool::default().hold(NOW), Some(UsageHold::Stale));
+}
+
+#[test]
 fn a_limit_hit_stops_the_pool_until_its_reset() {
     let reset_at = NOW + Span::mins(5);
     let pool = Pool {
@@ -268,14 +303,6 @@ fn a_limit_hit_stops_the_pool_until_its_reset() {
 
     assert_eq!(pool.state(reset_at + Span(-1)), PoolState::Stop);
     assert_eq!(pool.state(reset_at), PoolState::Ok);
-}
-
-#[test]
-fn only_ok_and_judge_admit_a_job() {
-    assert!(PoolState::Ok.admits());
-    assert!(PoolState::Judge.admits());
-    assert!(!PoolState::Stale.admits());
-    assert!(!PoolState::Stop.admits());
 }
 
 #[test]

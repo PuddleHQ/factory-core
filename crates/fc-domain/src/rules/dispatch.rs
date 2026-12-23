@@ -4,9 +4,7 @@ use super::Batch;
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, JobId, RepoName};
 use crate::knobs;
-use crate::model::{
-    AttemptReason, Cause, JobState, StopScope, TaskState, Taskless, TransitionCause, Work,
-};
+use crate::model::{AttemptReason, Cause, JobState, TaskState, Taskless, TransitionCause, Work};
 use crate::payload::{
     AttemptCreated, JobAssignPending, JobCreated, ReservationCharged, TaskStateChanged,
     TaskUnstickCancelled, TokenMintOrdered,
@@ -185,38 +183,34 @@ pub(crate) fn requests(state: &State) -> Batch {
 }
 
 /// J98: the driver's `unstick` creates a new worker job on the task's
-/// branch. It is placed outside the launch queue: no eligibility check and
-/// no queue order. A hard STOP, host placement and pool admission still
-/// apply (flow 1 refusal 3).
+/// branch. It is placed outside the launch queue: no filter and no queue
+/// order. The gates hold it as they hold a launch of its row (F4-J33).
 ///
 /// An unstick that waits is cancelled once its task leaves the condition it
 /// clears, for example when the red PR merges while no host fits.
 pub(crate) fn unstick(state: &State) -> Batch {
-    let waiting = || state.tasks.values().filter(|task| task.unstick.is_some());
-    if let Some((task, Refused(reason))) =
-        waiting().find_map(|task| Some((task, state.unstick_applies(task).err()?)))
+    if let Some((task, Refused(reason))) = state
+        .unsticks()
+        .find_map(|task| Some((task, state.unstick_applies(task).err()?)))
     {
         return vec![EventBody::TaskUnstickCancelled(TaskUnstickCancelled {
             task_id: task.task_id,
             reason,
         })];
     }
-    if state.stop_is_on(StopScope::Hard) || waiting().next().is_none() {
+    let mut waiting = state.unsticks().map(Candidate::Row).peekable();
+    if waiting.peek().is_none() {
         return Vec::new();
     }
     let board = Board::of(state);
-    waiting()
-        .map(Candidate::Row)
+    waiting
         .find_map(|row| Some(dispatch(state, row, board.place(&row).ok()?, true)))
         .unwrap_or_default()
 }
 
-/// Walks the launch queue in order and places the first candidate that
-/// fits. One that does not fit does not block a smaller one behind it (J56).
+/// Walks the launch queue in order and places the first candidate that every
+/// gate passes. One that is held does not block a smaller one behind it (J56).
 pub(crate) fn launch(state: &State) -> Batch {
-    if state.stop_is_on(StopScope::Hard) {
-        return Vec::new();
-    }
     let board = Board::of(state);
     board
         .queue()

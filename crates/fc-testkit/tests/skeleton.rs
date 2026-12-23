@@ -83,6 +83,7 @@ fn observation(ci: Option<Conclusion>) -> PrObserved {
         auto_merge: false,
         queue_entry: None,
         merge_commit_sha: None,
+        changed_files: Some(vec![]),
         observed_at: T0,
     }
 }
@@ -417,6 +418,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
     queued.auto_merge = true;
     queued.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        commit_sha: None,
     });
     assert_eq!(
         script.core(EventBody::GhPrObserved(queued.clone())).await,

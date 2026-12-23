@@ -10,16 +10,17 @@ use crate::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
     AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
-    GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
-    HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
-    JobFinished, JobRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved,
-    PrOpenRequested, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
-    ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied, ResultReceived,
-    ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
-    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
-    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
-    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
-    UsageProbeRestarted, UsageSampled,
+    EffectFailed, EffectGivenUp, EffectRetried, FillStopped, GhPoll, GhRateLimited, HostCmdAcked,
+    HostEnrolled, HostHeartbeat, HostRegistered, HostSessionOpened, HostSilence, HostSpoolAcked,
+    InputRefused, JobAssignPending, JobCreated, JobFinished, JobRequested, JudgmentRecorded,
+    LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
+    PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
+    ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
+    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
+    RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
+    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
+    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
+    UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -139,6 +140,14 @@ const UPCASTERS: &[Upcaster] = &[
             old
         },
     },
+    // F6-J22: v2 recorded neither the paths that the PR changes nor the
+    // commit of its queue entry. In v3 both may be unknown. Every v2 payload
+    // is a v3 payload.
+    Upcaster {
+        event_type: "gh.pr_observed",
+        from_version: 2,
+        apply: |old| old,
+    },
     // A v1 job always linked a task and was a worker; in v2 a job has a
     // task or a subject. Every v1 payload is a v2 payload.
     Upcaster {
@@ -165,6 +174,12 @@ const UPCASTERS: &[Upcaster] = &[
         event_type: "death.classified",
         from_version: 1,
         apply: |old| with_field(old, "next_attempt_at", Value::Null),
+    },
+    // v1 did not say which command it acked.
+    Upcaster {
+        event_type: "host.cmd_acked",
+        from_version: 1,
+        apply: |old| with_field(old, "kill_of", Value::Null),
     },
     // F5-J38: the rules of a v1 boot had no version yet. They count as 1.
     Upcaster {
@@ -253,7 +268,7 @@ catalogue! {
     Decision "host.session_opened"     v 1 => HostSessionOpened(HostSessionOpened),
     Input    "host.spool_acked"        v 1 => HostSpoolAcked(HostSpoolAcked),
     Input    "host.heartbeat"          v 1 => HostHeartbeat(HostHeartbeat),
-    Input    "host.cmd_acked"          v 1 => HostCmdAcked(HostCmdAcked),
+    Input    "host.cmd_acked"          v 2 => HostCmdAcked(HostCmdAcked),
     Decision "host.suspect"            v 1 => HostSuspect(HostSilence),
     Decision "host.lost"               v 1 => HostLost(HostSilence),
     Decision "host.recovered"          v 1 => HostRecovered(HostSilence),
@@ -262,6 +277,9 @@ catalogue! {
     Input    "usage.probe_down"        v 1 => UsageProbeDown(UsageProbeDown),
     Input    "usage.probe_restarted"   v 1 => UsageProbeRestarted(UsageProbeRestarted),
     Decision "usage.limit_hit"         v 1 => UsageLimitHit(UsageLimitHit),
+
+    Decision "queue.held"              v 1 => QueueHeld(QueueHeld),
+    Decision "fill.stopped"            v 1 => FillStopped(FillStopped),
 
     Input    "job.requested"           v 1 => JobRequested(JobRequested),
     Decision "job.created"             v 2 => JobCreated(JobCreated),
@@ -295,6 +313,7 @@ catalogue! {
     Input    "result.received"         v 1 => ResultReceived(ResultReceived),
     Decision "result.applied"          v 2 => ResultApplied(ResultApplied),
     Decision "result.refused"          v 1 => ResultRefused(ResultRefused),
+    Decision "judgment.recorded"       v 1 => JudgmentRecorded(JudgmentRecorded),
     Input    "death.reported"          v 1 => DeathReported(DeathReported),
     Decision "attempt.kill_ordered"    v 1 => AttemptKillOrdered(AttemptKillOrdered),
     Decision "death.classified"        v 2 => DeathClassified(DeathClassified),
@@ -307,7 +326,7 @@ catalogue! {
     Decision "pr.open_requested"       v 1 => PrOpenRequested(PrOpenRequested),
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
-    Input    "gh.pr_observed"          v 2 => GhPrObserved(PrObserved),
+    Input    "gh.pr_observed"          v 3 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
     Input    "gh.poll"                 v 1 => GhPoll(GhPoll),
@@ -319,6 +338,10 @@ catalogue! {
     Input    "lander.disarmed"         v 1 => LanderDisarmed(LanderDisarm),
     Decision "cleanup.requested"       v 2 => CleanupRequested(CleanupRequested),
     Input    "cleanup.done"            v 2 => CleanupDone(CleanupDone),
+
+    Input    "effect.failed"           v 1 => EffectFailed(EffectFailed),
+    Decision "effect.given_up"         v 1 => EffectGivenUp(EffectGivenUp),
+    Input    "effect.retried"          v 1 => EffectRetried(EffectRetried),
 
     Decision "alert.raised"            v 1 => AlertRaised(Alert),
     Decision "alert.cleared"           v 1 => AlertCleared(Alert),
@@ -405,6 +428,7 @@ impl<'de> Deserialize<'de> for EventBody {
 mod tests {
     use super::*;
     use crate::ids::TaskId;
+    use crate::model::{Mergeable, PrState, QueueEntry};
     use serde_json::json;
 
     /// `task.unstuck` v1 has no older version, so the hook is driven with a
@@ -446,10 +470,41 @@ mod tests {
 
         assert_eq!(
             (&was_on["type"], &was_on["version"]),
-            (&json!("gh.pr_observed"), &json!(2))
+            (&json!("gh.pr_observed"), &json!(3))
         );
         assert_eq!(was_on["payload"]["auto_merge"], json!(true));
         assert_eq!(was_off["payload"]["auto_merge"], json!(false));
+    }
+
+    #[test]
+    fn a_v2_observation_decodes_with_unknown_files_and_no_queue_commit() {
+        let mut stored = observed_v1(&json!(true));
+        stored.version = 2;
+        stored.payload["queue_entry"] = json!({"state": "QUEUED"});
+
+        let body = EventBody::from_envelope(stored).unwrap();
+
+        assert_eq!(
+            body,
+            EventBody::GhPrObserved(PrObserved {
+                repo: "acme/widgets".into(),
+                pr: 7,
+                head_sha: "h2".into(),
+                base: "main".into(),
+                state: PrState::Open,
+                draft: false,
+                mergeable: Mergeable::Mergeable,
+                checks: vec![],
+                auto_merge: true,
+                queue_entry: Some(QueueEntry {
+                    state: "QUEUED".into(),
+                    commit_sha: None,
+                }),
+                merge_commit_sha: None,
+                changed_files: None,
+                observed_at: Timestamp(0),
+            })
+        );
     }
 
     #[test]

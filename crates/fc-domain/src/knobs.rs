@@ -7,6 +7,14 @@ use crate::model::Limits;
 /// Counted deaths a job relaunches after; the next one blocks the task (§7.3).
 pub const RELAUNCH_MAX: u32 = 2;
 
+/// How long an effect on GitHub fails before it raises an alert, and at
+/// least before it is given up (F6-J36).
+pub const EFFECT_ALERT: Span = Span::mins(15);
+/// How many refusals in a row give an effect up.
+pub const EFFECT_REFUSALS: u32 = 10;
+/// How long a disarm fails before its alert (F6-J37).
+pub const DISARM_ALERT: Span = Span::mins(2);
+
 pub const HEARTBEAT: Span = Span::secs(10);
 /// No message for this long: the host is `suspect` (J57).
 pub const LEASE_TTL: Span = Span::secs(30);
@@ -41,6 +49,13 @@ pub const BACKOFF: [Span; 5] = [
     Span::mins(120),
     Span::hours(6),
 ];
+
+/// `IDLE_REASON_STALE_H`: nothing has run, and one idle reason has stood, for
+/// this long (flow 4 §6).
+pub const IDLE_REASON_STALE: Span = Span::hours(2);
+/// `RESERVATION_WAIT_ALERT_H`: a wait for room this long outlasts every run
+/// that was live when it began (flow 4 §6).
+pub const RESERVATION_WAIT_ALERT: Span = WALL_CAP_WORKER;
 
 /// Infrastructure requeues in a row that raise an alert (G12).
 pub const INFRA_REQUEUE_ALERT: u32 = 5;
@@ -85,6 +100,17 @@ pub const READER_LIMITS: Limits = Limits {
 };
 
 pub const REVIEW_SCHEMA: &str = "review/1";
+
+/// The most findings one review may have. The list is stored in the log and
+/// goes into the `Assign` of the PR's next review (F5-J43).
+pub const REVIEW_FINDINGS_MAX: usize = 50;
+
+/// The most characters (Unicode code points, as JSON Schema counts them) of
+/// a path or an id in a review, and of each of its other texts (F5-J50).
+/// 50 findings at the limit are 1.3 MB of 4-byte characters, and 2 MB of
+/// control characters escaped in JSON. A gRPC message may have 4 MiB.
+pub const REVIEW_NAME_MAX: usize = 500;
+pub const REVIEW_TEXT_MAX: usize = 2_000;
 
 /// What a job that writes no branch may do with its GitHub token (§3.9).
 pub const READ_PERMISSION: &str = "contents:read";

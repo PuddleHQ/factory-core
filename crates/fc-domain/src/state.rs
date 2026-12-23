@@ -1,21 +1,22 @@
 //! The folded state: what every event so far adds up to. It is plain data.
 //! `apply` (in `apply.rs`) is the only writer, and the rules read it.
 
+use crate::binding::{Binding, BindingKind, UsageHold, Waiter};
 use crate::brief::{Brief, LastFailure};
 use crate::ids::{
-    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
-    Span, Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
+    RuntimeName, Size, Span, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
-    CoreConfig, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState,
+    CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState,
     KeptPath, KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
-    ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, RevokeOutcome,
+    ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
     RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind, TaskSource,
     TaskState, Taskless, Tier, Totals, UsageWindow,
 };
-use crate::payload::{InputRefused, LanderDisarm, PrObserved};
+use crate::payload::{InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 21;
+pub const STATE_VERSION: u32 = 24;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -44,19 +45,56 @@ pub struct State {
     pub jobs: BTreeMap<JobId, Job>,
     /// Each `job.requested` with no `job.created` yet.
     pub job_requests: Vec<Taskless>,
+    /// Every judgment of the factory, for ever (flow 2 §1.4).
+    pub judgments: BTreeMap<JudgmentId, JudgmentRecorded>,
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
     pub alerts: Vec<Alert>,
-    /// Answers from a host for an attempt it does not hold, each waiting for
-    /// its `Kill` (refusal 2).
+    /// Attempts a host reported that it may not run (refusal 2), each until
+    /// the daemon answers its `Kill` (F5-J47).
     pub strays: Vec<Stray>,
     /// The last `input.refused`. Its alert is raised once (J124).
     pub refused_input: Option<InputRefused>,
     /// Refused `brief_update` calls waiting for `brief.update_refused`.
     pub brief_refusals: Vec<BriefRefusal>,
+    /// Each owed effect on GitHub whose last try failed (F6-J36).
+    pub failing_effects: Vec<FailingEffect>,
     /// The measured peaks of each task class, what admission sizes the
     /// class by (§1.3).
     pub class_peaks: Vec<ClassPeaks>,
+    /// Why the last pass stopped launching.
+    pub fill: Fill,
+    /// When the last attempt that was live ended. The first boot counts as
+    /// one. `None` before it.
+    pub last_run_end: Option<Timestamp>,
+}
+
+/// What the last `queue.held` of a wait recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub binding: Binding,
+    /// When the wait first lacked room on a host. It goes on while no host has
+    /// a free slot, and ends when another gate or a filter binds (F4-J38).
+    pub no_room_since: Option<Timestamp>,
+}
+
+impl Hold {
+    /// Whether room on a host is what lacks now.
+    pub(crate) fn lacks_room(&self) -> bool {
+        self.binding.kind() == BindingKind::Reservation
+    }
+}
+
+/// What the last `fill.stopped` recorded. A core that never recorded one had
+/// nothing to launch, which is the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fill {
+    /// The gate that holds most of the candidates. `None` when nothing is a
+    /// candidate: a shortage of work.
+    pub binding: Option<Binding>,
+    /// Since when the idle reason is the same, whichever binding it cites. A
+    /// usage stop with a known reset ends at that reset (F4-J38).
+    pub since: Timestamp,
 }
 
 /// The last `CLASS_PEAKS_KEPT` measured peaks of one task class, oldest
@@ -236,22 +274,56 @@ impl Pool {
     /// §1.14, in its order: `stop`, then `stale`, then `judge`, then `ok`.
     #[must_use]
     pub fn state(&self, now: Timestamp) -> PoolState {
-        let over = |w: UsageWindow| {
-            w.used >= knobs::USAGE_STOP && w.resets_at.is_none_or(|resets| now < resets)
-        };
-        if self
-            .limit
-            .as_ref()
-            .is_some_and(|limit| now < limit.reset_at)
-        {
+        if self.stops(now).next().is_some() {
             return PoolState::Stop;
         }
         match &self.last_sample {
-            Some(sample) if over(sample.five_h) || over(sample.seven_d) => PoolState::Stop,
             Some(sample) if now - sample.sampled_at >= knobs::USAGE_FRESH => PoolState::Stale,
             Some(sample) if sample.five_h.used >= knobs::USAGE_JUDGE => PoolState::Judge,
             Some(_) => PoolState::Ok,
             None => PoolState::Stale,
+        }
+    }
+
+    /// The reset time of everything that stops the pool now: a limit hit, and
+    /// each window at `USAGE_STOP`. An item is `None` when no reset is known.
+    fn stops(&self, now: Timestamp) -> impl Iterator<Item = Option<Timestamp>> {
+        self.all_stops()
+            .filter(move |reset| reset.is_none_or(|at| now < at))
+    }
+
+    /// `stops`, with those whose reset has passed.
+    fn all_stops(&self) -> impl Iterator<Item = Option<Timestamp>> {
+        let limit = self.limit.iter().map(|limit| Some(limit.reset_at));
+        let windows = self
+            .last_sample
+            .iter()
+            .flat_map(|sample| [sample.five_h, sample.seven_d])
+            .filter(|window| window.used >= knobs::USAGE_STOP)
+            .map(|window| window.resets_at);
+        limit.chain(windows)
+    }
+
+    /// The last of its resets, passed or ahead. `None` when nothing stops the
+    /// pool, or something does with no known reset.
+    pub(crate) fn last_reset(&self) -> Option<Timestamp> {
+        let resets: Option<Vec<Timestamp>> = self.all_stops().collect();
+        resets?.into_iter().max()
+    }
+
+    /// Why the pool admits no job of any priority, P0 included. It is stopped
+    /// until the last of its resets.
+    #[must_use]
+    pub fn hold(&self, now: Timestamp) -> Option<UsageHold> {
+        match self.state(now) {
+            PoolState::Stop => {
+                let resets: Option<Vec<Timestamp>> = self.stops(now).collect();
+                Some(UsageHold::Stop {
+                    reset_at: resets.and_then(|resets| resets.into_iter().max()),
+                })
+            }
+            PoolState::Stale => Some(UsageHold::Stale),
+            PoolState::Judge | PoolState::Ok => None,
         }
     }
 }
@@ -290,6 +362,10 @@ pub struct Task {
     /// The sequence number of the row's `task.created`: its age in the
     /// launch queue (flow 4 §3).
     pub created_seq: u64,
+    /// What the last `queue.held` recorded for the wait that still lasts: of
+    /// the row in the launch queue, or of its `unstick`. Never of both, since
+    /// a `queued` row has its `unstick` cancelled.
+    pub held: Option<Hold>,
 }
 
 impl Task {
@@ -355,7 +431,7 @@ pub enum Owner {
     /// the cleanups of its own directories.
     Own {
         job: Taskless,
-        wait: Wait,
+        wait: Box<Wait>,
         cleanups: Vec<Cleanup>,
     },
 }
@@ -373,6 +449,8 @@ pub struct Wait {
     /// Why the last attempt left no valid result, for the next attempt's
     /// prompt (flow 5 §7.1, J58). A task's brief keeps the same.
     pub last_failure: Option<LastFailure>,
+    /// As `Task::held`.
+    pub held: Option<Hold>,
 }
 
 impl Job {
@@ -590,6 +668,8 @@ pub struct Stop {
 pub struct Stray {
     pub at: AttemptRef,
     pub host_id: HostId,
+    /// Whether the newest report of the stray has its `attempt.kill_ordered`.
+    pub ordered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -598,6 +678,46 @@ pub struct BriefRefusal {
     pub brief_key: String,
     pub request_id: String,
     pub errors: Vec<String>,
+}
+
+/// An effect that failed and is still owed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailingEffect {
+    pub effect: Effect,
+    pub refusals: u32,
+    /// The time from its first failure to its last, without the time from a
+    /// core's last try to the first of the next core.
+    pub failing_s: u32,
+    pub reason: String,
+    pub given_up: Option<GivenUp>,
+}
+
+/// Outlives the retry, so that the alert stands unchanged until the effect
+/// succeeds or is given up again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenUp {
+    pub at: Timestamp,
+    /// The core tries it again.
+    pub retried: bool,
+}
+
+impl FailingEffect {
+    /// Whether the outbox leaves it out.
+    #[must_use]
+    pub fn is_given_up(&self) -> bool {
+        self.given_up.is_some_and(|given_up| !given_up.retried)
+    }
+
+    /// Whether it failed for long enough to need someone.
+    #[must_use]
+    pub fn is_lasting(&self) -> bool {
+        let limit = if self.effect.is_disarm() {
+            knobs::DISARM_ALERT
+        } else {
+            knobs::EFFECT_ALERT
+        };
+        Span::secs(self.failing_s.into()) >= limit
+    }
 }
 
 /// Why an operator command is refused before it is recorded.
@@ -616,6 +736,23 @@ impl State {
     #[must_use]
     pub fn next_task_id(&self) -> TaskId {
         TaskId(self.next_task_no.max(1))
+    }
+
+    #[must_use]
+    pub(crate) fn next_judgment_id(&self) -> JudgmentId {
+        let highest = self.judgments.keys().next_back();
+        JudgmentId(highest.map_or(1, |id| id.0 + 1))
+    }
+
+    /// The core's verdict on exactly this head of this PR, if it has one. A
+    /// verdict belongs to the repo, the PR and the head for ever (F6-J24):
+    /// the same commit in another PR is another subject.
+    #[must_use]
+    pub fn verdict_on(&self, head: &ReviewSubject) -> Option<&JudgmentRecorded> {
+        self.judgments.values().find(|judgment| {
+            let Judged::Review { subject, .. } = &judgment.judged;
+            subject == head
+        })
     }
 
     #[must_use]
@@ -671,6 +808,11 @@ impl State {
         Some(&registration.boot_id)
     }
 
+    #[must_use]
+    pub fn failing(&self, effect: &Effect) -> Option<&FailingEffect> {
+        self.failing_effects.iter().find(|f| f.effect == *effect)
+    }
+
     /// The task a job links, if it links one.
     #[must_use]
     pub fn task_of(&self, job: &Job) -> Option<&Task> {
@@ -721,13 +863,28 @@ impl State {
             .map_or(&[], |c| c.peaks.as_slice())
     }
 
-    /// The ledger of one host: the sum of its unreleased reservations.
+    /// The ledger of each host that has one: the sum of its unreleased
+    /// reservations.
+    #[must_use]
+    pub fn ledgers(&self) -> BTreeMap<&HostId, Size> {
+        let mut ledgers: BTreeMap<&HostId, Size> = BTreeMap::new();
+        for (_, attempt) in self.current_attempts() {
+            if let Some(r) = attempt
+                .reservation
+                .as_ref()
+                .filter(|r| r.released.is_none())
+            {
+                let sum = ledgers.entry(&r.host_id).or_default();
+                *sum = sum.plus(r.size);
+            }
+        }
+        ledgers
+    }
+
+    /// The ledger of one host.
     #[must_use]
     pub fn reserved_on(&self, host_id: &HostId) -> Size {
-        self.current_attempts()
-            .filter_map(|(_, attempt)| attempt.reservation.as_ref())
-            .filter(|r| r.released.is_none() && r.host_id == *host_id)
-            .fold(Size::default(), |sum, r| sum.plus(r.size))
+        self.ledgers().remove(host_id).unwrap_or_default()
     }
 
     #[must_use]
@@ -736,10 +893,15 @@ impl State {
     }
 
     #[must_use]
-    pub fn stop_is_on(&self, scope: StopScope) -> bool {
+    pub fn stop(&self, scope: StopScope) -> Option<&Stop> {
         self.stops
             .iter()
-            .any(|stop| stop.scope == scope && self.now < stop.until)
+            .find(|stop| stop.scope == scope && self.now < stop.until)
+    }
+
+    #[must_use]
+    pub fn stop_is_on(&self, scope: StopScope) -> bool {
+        self.stop(scope).is_some()
     }
 
     /// Silence counts only the core's uptime since its current boot: it runs
@@ -787,6 +949,61 @@ impl State {
         Some(since.max(host.session_opened_at?) + knobs::START_DEADLINE)
     }
 
+    /// The rows with an `unstick` that waits (J98). They wait outside the
+    /// launch queue.
+    pub(crate) fn unsticks(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.values().filter(|task| task.unstick.is_some())
+    }
+
+    /// Everything that waits for an attempt, read from the facts and not from
+    /// the board: each `queued` row, each `unstick`, and each active job
+    /// without a task and without a live attempt. With what is on record for
+    /// its wait.
+    pub(crate) fn waits(&self) -> impl Iterator<Item = (Waiter, Option<&Hold>)> {
+        let rows = self
+            .tasks
+            .values()
+            .filter(|task| matches!(task.state, TaskState::Queued { .. }) || task.unstick.is_some())
+            .map(|task| {
+                let task_id = task.task_id;
+                (Waiter::Task { task_id }, task.held.as_ref())
+            });
+        let jobs = self.jobs.values().filter_map(|job| {
+            let Owner::Own { wait, .. } = &job.owner else {
+                return None;
+            };
+            let live = job.attempts.last().is_some_and(|a| a.state.is_live());
+            let job_id = job.job_id;
+            (job.state == JobState::Active && !live)
+                .then_some((Waiter::Job { job_id }, wait.held.as_ref()))
+        });
+        rows.chain(jobs)
+    }
+
+    /// The last reset of the pool that `binding` cites. `None` for another
+    /// binding.
+    pub(crate) fn reset_of(&self, binding: &Binding) -> Option<Timestamp> {
+        let Binding::Usage { pool, .. } = binding else {
+            return None;
+        };
+        self.pools.get(pool)?.last_reset()
+    }
+
+    /// Since when no attempt has been live and the idle reason has been the
+    /// same (F4-J32). `None` while an attempt is live, and before the first
+    /// boot.
+    pub(crate) fn idle_from(&self) -> Option<Timestamp> {
+        let since = self.last_run_end?.max(self.fill.since);
+        self.live_attempts().next().is_none().then_some(since)
+    }
+
+    #[must_use]
+    pub(crate) fn is_done(&self, task_id: TaskId) -> bool {
+        self.tasks
+            .get(&task_id)
+            .is_some_and(|task| matches!(task.state, TaskState::Done { .. }))
+    }
+
     /// The checks of an `unstick` command (J86): a known task with no
     /// unstick already waiting, in the condition an unstick clears.
     pub fn can_unstick(&self, task_id: TaskId) -> Result<(), Refused> {
@@ -802,8 +1019,9 @@ impl State {
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting or queue-failed. It needs a task with
-    /// no live attempt, since the new job writes the task's branch (G11).
+    /// row whose PR is red, conflicting or queue-failed, or whose PR GitHub
+    /// does not let the core open (F6-J36). It needs a task with no live
+    /// attempt, since the new job writes the task's branch (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -823,11 +1041,17 @@ impl State {
                     )
                 })
         };
+        let no_pr = || {
+            self.failing_effects.iter().any(|failing| {
+                matches!(&failing.effect, Effect::OpenPr { task_id: of, .. } if *of == task_id)
+                    && failing.is_lasting()
+            })
+        };
         match &task.state {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
-            TaskState::Running if stuck_pr() => Ok(()),
+            TaskState::Running if stuck_pr() || no_pr() => Ok(()),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }

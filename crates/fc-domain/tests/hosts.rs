@@ -2,6 +2,7 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::IdleReason;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::AttemptState;
@@ -24,7 +25,13 @@ fn a_host_silent_for_the_lease_is_suspect_and_nothing_new_is_placed_on_it() {
 
     assert_eq!(early, vec![]);
     assert_eq!(at_the_lease, vec![silence(EventBody::HostSuspect, 30)]);
-    assert_eq!(placed, vec![]);
+    assert_eq!(
+        placed,
+        vec![
+            row_held(1, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 0)
+        ]
+    );
 }
 
 #[test]
@@ -65,6 +72,8 @@ fn a_suspect_host_keeps_its_reservations_until_it_is_lost() {
                 TransitionCause::Relaunch
             ),
             revoke_ordered(at),
+            row_held(1, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 0),
         ]
     );
     assert_eq!(sim.state.reserved_on(&"h1".into()), Size::default());

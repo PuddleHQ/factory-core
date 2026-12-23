@@ -8,9 +8,10 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::placement::{Binding, Candidate, place};
+use fc_domain::placement::{Board, Candidate};
 use fc_domain::*;
 use serde_json::json;
 
@@ -166,8 +167,15 @@ fn a_measured_size_binds_admission_on_the_host() {
 
     assert_eq!(sim.task_state(8), queued(None));
     assert_eq!(
-        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(8)])),
-        Err(Binding::Reservation)
+        Board::of(&sim.state).place(&Candidate::Row(&sim.state.tasks[&TaskId(8)])),
+        Err(Binding::Reservation {
+            size: Size {
+                cores_milli: 7_000,
+                ram_mb: 1_024,
+                disk_mb: 1_024
+            },
+            tags: ["linux".to_owned()].into(),
+        })
     );
 }
 
@@ -180,12 +188,24 @@ fn a_class_measured_beyond_every_host_raises_the_unfittable_alert() {
 
     let decisions = sim.input(add_task(6, Priority::P2));
 
+    let too_large = Binding::Reservation {
+        size: Size {
+            cores_milli: 20_000,
+            ram_mb: 1_024,
+            disk_mb: 1_024,
+        },
+        tags: ["linux".to_owned()].into(),
+    };
     assert_eq!(
         decisions,
-        vec![alert(
-            AlertKind::Unfittable,
-            Subject::Task { task_id: TaskId(6) },
-            "no registered host has the tags and the capacity",
-        )]
+        vec![
+            row_held(6, too_large.clone()),
+            fill_stopped(IdleReason::Limit, too_large, 0),
+            alert(
+                AlertKind::Unfittable,
+                Subject::Task { task_id: TaskId(6) },
+                "no registered host has the tags and the capacity",
+            ),
+        ]
     );
 }

@@ -3,25 +3,29 @@
 //! an alert already in the state is not raised again. It is cleared once
 //! its instance no longer holds.
 
-use super::Batch;
+use super::{Batch, fill};
 use crate::event::EventBody;
 use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
 use crate::placement::Board;
-use crate::state::State;
+use crate::state::{GivenUp, State};
+use std::collections::BTreeSet;
 
 pub(crate) fn raise(state: &State) -> Batch {
     let wanted = wanted(state);
+    let holds: BTreeSet<&Alert> = wanted.iter().collect();
     let ended = state
         .alerts
         .iter()
-        .find(|alert| alert.kind.clears() && !wanted.contains(alert))
+        .filter(|alert| alert.kind.clears() && !holds.contains(alert))
         .cloned()
         .map(EventBody::AlertCleared);
+    let mut known: BTreeSet<&Alert> = state.alerts.iter().collect();
     let new = wanted
-        .into_iter()
-        .find(|alert| !state.alerts.contains(alert))
+        .iter()
+        .filter(|alert| known.insert(alert))
+        .cloned()
         .map(EventBody::AlertRaised);
-    ended.into_iter().chain(new).collect()
+    ended.chain(new).collect()
 }
 
 /// J124: a refused input is recorded and raises one alert. A refusal with
@@ -55,8 +59,32 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
+/// An effect that keeps failing, given up or not, until it succeeds or is
+/// not owed any more (F6-J36, F6-J37).
+fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state
+        .failing_effects
+        .iter()
+        .filter(|failing| failing.is_lasting())
+        .map(|failing| Alert {
+            kind: if failing.effect.is_disarm() {
+                AlertKind::DisarmFailing
+            } else {
+                AlertKind::EffectFailing
+            },
+            subject: failing.effect.subject(),
+            detail: match failing.given_up {
+                Some(GivenUp { at, .. }) => format!(
+                    "{} (given up at {}; `core effect retry` tries it again): {}",
+                    failing.effect, at.0, failing.reason
+                ),
+                None => format!("{}: {}", failing.effect, failing.reason),
+            },
+        })
+}
+
 fn wanted(state: &State) -> Vec<Alert> {
-    let mut out = Vec::new();
+    let mut out: Vec<Alert> = failing_effects(state).collect();
 
     // The hard fail of the usage feed (§1.14): the user is alerted.
     for (pool_id, pool) in &state.pools {
@@ -105,6 +133,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     }
 
     out.extend(unreadable_prs(state));
+    out.extend(fill::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);
@@ -112,7 +141,7 @@ fn wanted(state: &State) -> Vec<Alert> {
         if any_registered && !board.could_ever_fit(&candidate) {
             out.push(Alert {
                 kind: AlertKind::Unfittable,
-                subject: candidate.subject(),
+                subject: candidate.waiter().into(),
                 detail: "no registered host has the tags and the capacity".to_owned(),
             });
         }

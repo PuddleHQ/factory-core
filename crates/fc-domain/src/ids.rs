@@ -72,6 +72,10 @@ numbered_id!(
     /// event, so a replay allocates the same ids (F5-J1).
     JobId, "J-"
 );
+numbered_id!(
+    /// `V-<n>`, one above the highest number in the state (flow 2 §1.4).
+    JudgmentId, "V-"
+);
 
 /// An id chosen outside the core: a name with one meaning.
 macro_rules! named_id {

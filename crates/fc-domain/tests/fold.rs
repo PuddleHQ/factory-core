@@ -257,6 +257,7 @@ fn a_start_or_accept_for_an_ended_current_attempt_is_a_stray_and_writes_no_brief
     expected.strays = vec![Stray {
         at,
         host_id: "h1".into(),
+        ordered: false,
     }];
 
     assert_eq!(fold(&dead, late), expected);
@@ -287,6 +288,20 @@ fn a_result_or_death_is_recorded_once_and_only_for_a_live_attempt() {
     assert_ignored(&with_death, death(at, Cause::Unknown));
     assert_ignored(&dead, result(at, hold, None));
     assert_ignored(&dead, death(at, Cause::Unknown));
+}
+
+/// Version 1 of the rules applied such a result, so its logs hold both.
+#[test]
+fn a_result_applied_after_a_reported_death_still_updates_the_brief() {
+    let (sim, at) = Sim::running();
+    let died = fold(&sim.state, death(at, Cause::Unknown));
+    let received = fold(&died, finish_with_branch(at, HEAD));
+
+    let ended = fold(&received, applied(at, WorkerOutcome::Finish));
+
+    let brief = &ended.tasks[&TaskId(1)].brief;
+    assert_eq!(brief.state.head_sha.as_deref(), Some(HEAD));
+    assert!(brief.finished.is_some());
 }
 
 #[test]
@@ -464,12 +479,17 @@ fn a_refusal_answer_or_a_superseded_kill_settles_only_its_own_entry() {
         request_id: request.into(),
         errors: vec![],
     };
-    let stray = |n: u32, host: &str| Stray {
+    let stray = |n: u32, host: &str, ordered: bool| Stray {
         at: at(13, n),
         host_id: host.into(),
+        ordered,
     };
     state.brief_refusals = vec![refusal(1, "r1"), refusal(1, "r2"), refusal(2, "r1")];
-    state.strays = vec![stray(1, "h1"), stray(1, "h2"), stray(2, "h1")];
+    state.strays = vec![
+        stray(1, "h1", false),
+        stray(1, "h2", false),
+        stray(2, "h1", false),
+    ];
 
     let answered = fold(
         &state,
@@ -493,7 +513,14 @@ fn a_refusal_answer_or_a_superseded_kill_settles_only_its_own_entry() {
         answered.brief_refusals,
         vec![refusal(1, "r2"), refusal(2, "r1")]
     );
-    assert_eq!(killed.strays, vec![stray(1, "h2"), stray(2, "h1")]);
+    assert_eq!(
+        killed.strays,
+        vec![
+            stray(1, "h1", true),
+            stray(1, "h2", false),
+            stray(2, "h1", false),
+        ]
+    );
 }
 
 #[test]
@@ -521,4 +548,62 @@ fn an_attempt_takes_the_pool_of_its_runtime_and_model() {
         state.attempt(at(50, 1)).expect("attempt").pool,
         Some(PoolId::from("pool:sonnet"))
     );
+}
+
+#[test]
+fn a_terminal_state_ends_the_wait_of_a_row_and_of_a_job() {
+    let mut sim = Sim::ready();
+    let row = add_task(1, Priority::P2);
+    let review = EventBody::JobCreated(JobCreated {
+        job_id: JobId(50),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: HEAD.into(),
+                },
+            },
+            priority: None,
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: "review/1".into(),
+    });
+    sim.state = fold(&fold(&sim.state, row), review);
+    let waiting = fold(&sim.state, row_held(1, backoff(T0)));
+    let waiting = fold(&waiting, job_held(50, backoff(T0)));
+    let dropped = TaskState::Dropped {
+        reason: DropReason::User,
+    };
+
+    let row_ended = fold(
+        &waiting,
+        changed(1, queued(None), dropped, TransitionCause::Hold),
+    );
+    let job_ended = fold(&waiting, job_finished(50, JobOutcome::Cancelled));
+
+    assert_eq!(sim.state.tasks[&TaskId(1)].held, None);
+    let hold = Some(state::Hold {
+        binding: backoff(T0),
+        no_room_since: None,
+    });
+    assert_eq!(waiting.tasks[&TaskId(1)].held, hold);
+    assert_eq!(row_ended.tasks[&TaskId(1)].held, None);
+    let wait = |state: &State| match &state.jobs[&JobId(50)].owner {
+        state::Owner::Own { wait, .. } => wait.held.clone(),
+        state::Owner::Task { .. } => None,
+    };
+    assert_eq!(wait(&waiting), hold);
+    assert_eq!(wait(&job_ended), None);
+}
+
+#[test]
+fn a_hold_of_something_unknown_changes_nothing() {
+    let (sim, at) = Sim::running();
+
+    assert_ignored(&sim.state, row_held(9, backoff(T0)));
+    assert_ignored(&sim.state, job_held(99, backoff(T0)));
+    // A task's job does not wait itself: its row does.
+    assert_ignored(&sim.state, job_held(at.job_id.0, backoff(T0)));
 }

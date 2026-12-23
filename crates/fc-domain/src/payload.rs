@@ -4,21 +4,25 @@
 //! Every event a daemon message causes carries `host_id`, so the fold never
 //! reads the event envelope: any such event is a sign of life (F5-J6).
 
+use crate::binding::{Binding, BindingKind, IdleReason, Waiter};
 use crate::ids::{
-    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
-    Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
+    RuntimeName, Size, Tags, TaskId, Timestamp,
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, CleanupOf,
-    Conclusion, CoreConfig, DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad,
-    HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState,
-    PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
-    Resources, ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
-    SpoolCursor, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals,
-    TransitionCause, UnlinkReason, UsageWindow, Work,
+    Conclusion, CoreConfig, DisarmReason, Disposition, Effect, Exit, FinishedAttempt, Footprint,
+    HostLoad, HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable,
+    PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason,
+    ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome,
+    RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StopScope, TaskClass, TaskKind,
+    TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow,
+    Work,
 };
+use crate::result::Finding;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 // ---------- core ----------
 
@@ -118,6 +122,31 @@ pub struct StopCleared {
     pub scope: StopScope,
 }
 
+// ---------- the launch queue ----------
+
+/// What holds a waiting row, job or `unstick` changed (flow 4 §6). A launch, a
+/// terminal state or `task.unstick_cancelled` ends the wait in the fold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueHeld {
+    pub subject: Waiter,
+    pub binding: Binding,
+}
+
+/// Why the pass stopped launching is another reason than the one on record
+/// (flow 4 §6). The numbers are those of this pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillStopped {
+    pub idle_reason: IdleReason,
+    /// The gate that holds most of the candidates, as it binds the first of
+    /// them. `None` for a `shortage`.
+    pub binding: Option<Binding>,
+    /// How many candidates each gate holds.
+    pub held: BTreeMap<BindingKind, u32>,
+    /// How many rows and jobs each filter holds.
+    pub waiting: BTreeMap<BindingKind, u32>,
+    pub live_attempts: u32,
+}
+
 // ---------- hosts ----------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +193,10 @@ pub struct HostHeartbeat {
 pub struct HostCmdAcked {
     pub host_id: HostId,
     pub cmd_seq: u64,
+    /// Set when the command was the `Kill` of a stray (refusal 2): the
+    /// attempt it named. Commands are not events, so only the session that
+    /// sent the command knows this.
+    pub kill_of: Option<AttemptRef>,
 }
 
 /// `host.suspect`, `host.lost` and `host.recovered`.
@@ -510,6 +543,31 @@ pub struct ResultRefused {
     pub reason: String,
 }
 
+/// A judgment of the factory (flow 2 §1.4), recorded in the transaction of
+/// the `result.applied` it comes from. Nothing changes or clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgmentRecorded {
+    pub judgment_id: JudgmentId,
+    pub job_id: JobId,
+    #[serde(flatten)]
+    pub judged: Judged,
+    pub reason: String,
+}
+
+/// What was judged and how, per kind of judgment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Judged {
+    Review {
+        /// The subject of the job, never a word of its result (F6-J24).
+        subject: ReviewSubject,
+        verdict: ReviewVerdict,
+        /// The findings in the order of the result. The id of one is its
+        /// place in this list (F2-J23), so the order never changes.
+        evidence: Vec<Finding>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeathReported {
     pub host_id: HostId,
@@ -617,6 +675,11 @@ pub struct PrObserved {
     pub auto_merge: bool,
     pub queue_entry: Option<QueueEntry>,
     pub merge_commit_sha: Option<String>,
+    /// Every path that the PR touches, sorted, the old path of a renamed file
+    /// included, or `None` when the list is not known to be complete (F6-J22).
+    /// `None` means that the PR may change any file of its repo, and never
+    /// that it changes none.
+    pub changed_files: Option<Vec<String>>,
     pub observed_at: Timestamp,
 }
 
@@ -705,4 +768,31 @@ pub struct CleanupDone {
     pub host_id: HostId,
     pub removed: Vec<String>,
     pub kept: Vec<KeptPath>,
+}
+
+/// `effect.failed`: one try of an effect failed (F6-J36). The effect runner
+/// measures both numbers, since the core's clock has no finer grain than a
+/// tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectFailed {
+    pub effect: Effect,
+    /// How many of its last tries in a row GitHub refused; 0 when this one
+    /// failed another way.
+    pub refusals: u32,
+    /// Since its first failure with no success after it.
+    pub failing_s: u32,
+    pub reason: String,
+}
+
+/// `effect.given_up`: the outbox owes the effect no more, until the core
+/// starts again or an operator asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectGivenUp {
+    pub effect: Effect,
+}
+
+/// `effect.retried`: an operator has every given-up effect tried again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectRetried {
+    pub reason: String,
 }
