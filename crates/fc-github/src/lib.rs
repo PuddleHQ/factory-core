@@ -202,7 +202,7 @@ pub trait GitHub: Send + Sync + 'static {
     /// `task/`, each PR in `tracked` whatever its state, and the integration
     /// branch's head runs. A tracked PR that cannot be read is reported in
     /// the snapshot; an error is a failure of the whole poll. The changed
-    /// files are read by calls of their own, once per head (F6-J22).
+    /// files are read by calls of their own (F6-J23).
     fn observe(
         &self,
         repo: &RepoName,

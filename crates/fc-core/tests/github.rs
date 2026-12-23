@@ -55,6 +55,10 @@ struct Scripted {
     calls: Mutex<Vec<(&'static str, Instant)>>,
     /// Each observation's time and the PRs it was asked to track.
     observed: Mutex<Vec<(Instant, Vec<u64>)>>,
+    /// The PR of each `arm_state`.
+    arm_reads: Mutex<Vec<u64>>,
+    /// How long `arm_state` and `apply_settings` hang before they fail.
+    hangs: Mutex<Option<Duration>>,
 }
 
 impl Scripted {
@@ -69,7 +73,25 @@ impl Scripted {
             lost: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             observed: Mutex::new(Vec::new()),
+            arm_reads: Mutex::new(Vec::new()),
+            hangs: Mutex::new(None),
         })
+    }
+
+    /// From now on GitHub answers no read before a disarm and no settings call:
+    /// each ends at the client's timeout.
+    fn hang(&self, timeout: Duration) {
+        *self.hangs.lock().unwrap() = Some(timeout);
+    }
+
+    async fn hung(&self) -> fc_github::Result<()> {
+        let Some(timeout) = *self.hangs.lock().unwrap() else {
+            return Ok(());
+        };
+        // This is no wait for a condition: it is how long the call takes
+        // before the client gives up, and the test's paused clock jumps it.
+        tokio::time::sleep(timeout).await;
+        Err(GitHubError::Transport("operation timed out".into()))
     }
 
     fn fail(&self, call: &'static str, error: GitHubError) {
@@ -105,6 +127,17 @@ impl Scripted {
     fn calls(&self) -> Vec<&'static str> {
         let calls = self.calls.lock().unwrap();
         calls.iter().map(|(call, _)| *call).collect()
+    }
+
+    /// When each call from the `start`th on was made, in whole seconds
+    /// after that call.
+    fn secs_from(&self, start: usize) -> Vec<u128> {
+        let calls = self.calls.lock().unwrap();
+        let (_, first) = calls[start];
+        calls[start..]
+            .iter()
+            .map(|(_, at)| ((*at - first).as_millis() + 500) / 1_000)
+            .collect()
     }
 
     fn count(&self, call: &str) -> usize {
@@ -185,6 +218,8 @@ impl GitHub for Scripted {
 
     async fn arm_state(&self, pr: &PrRef) -> fc_github::Result<ArmState> {
         self.enter("arm_state")?;
+        self.arm_reads.lock().unwrap().push(pr.number);
+        self.hung().await?;
         self.fake.arm_state(pr).await
     }
 
@@ -217,6 +252,7 @@ impl GitHub for Scripted {
         required_checks: &[String],
     ) -> fc_github::Result<AppliedSettings> {
         self.enter("apply_settings")?;
+        self.hung().await?;
         self.fake
             .apply_settings(repo, integration_branch, required_checks)
             .await
@@ -1508,6 +1544,80 @@ async fn a_due_disarm_is_tried_before_every_other_due_effect() {
         ]
     );
     assert!(!the_pr(&gh).auto_merge);
+}
+
+/// Disarms went before every other effect each time they were due. Two
+/// disarms that each took the 30 s of a call's timeout to fail were due
+/// again in turn, and no other effect ran at all.
+#[tokio::test]
+async fn disarms_that_fail_slowly_leave_every_other_effect_its_turn() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    let second = add_task(&writer, 2).await;
+    report_finish(&writer, &gh, second, 2, serde_json::json!([])).await;
+    let second_pr = PrRef {
+        repo: repo(),
+        number: 2,
+    };
+    until(&writer, |state| state.landing(&second_pr).is_some()).await;
+    until(&writer, |state| {
+        !state.outbox().iter().any(|intent| {
+            matches!(
+                intent,
+                fc_domain::Intent::MintToken { .. }
+                    | fc_domain::Intent::RevokeToken { .. }
+                    | fc_domain::Intent::OpenPr { .. }
+            )
+        })
+    })
+    .await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    // Someone turned auto-merge on for both PRs: each gets a disarm. Two
+    // more repos are enrolled, so two other effects are due as well.
+    gh.fake
+        .with_world(|world| {
+            for pr in &mut world.repos.get_mut(&repo()).unwrap().prs {
+                pr.auto_merge = true;
+            }
+        })
+        .unwrap();
+    let snapshot = gh.fake.observe(&repo(), "main", &[1, 2]).await.unwrap();
+    for seen in snapshot.prs {
+        input(&writer, EventBody::GhPrObserved(seen)).await;
+    }
+    for other in ["acme/gears", "acme/sprockets"] {
+        enrol_repo(&writer, RepoName(other.into())).await;
+    }
+    gh.hang(Duration::from_secs(30));
+    let before = gh.calls().len();
+    let read_before = gh.arm_reads.lock().unwrap().len();
+
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    poll_until(|| gh.calls().len() >= before + 7).await;
+
+    // Each disarm is tried once before anything else. From then on one other
+    // effect goes between two disarms, and the disarms take turns.
+    assert_eq!(
+        gh.calls()[before..before + 7],
+        [
+            "arm_state",
+            "arm_state",
+            "apply_settings",
+            "arm_state",
+            "apply_settings",
+            "arm_state",
+            "apply_settings"
+        ]
+    );
+    assert_eq!(
+        gh.arm_reads.lock().unwrap()[read_before..read_before + 4],
+        [1, 2, 1, 2]
+    );
+    // So the first other effect ran after one try of each disarm.
+    assert_eq!(gh.secs_from(before)[..7], [0, 30, 60, 90, 120, 150, 180]);
 }
 
 /// The waits between the runner's reads of the PR for its disarm, in whole

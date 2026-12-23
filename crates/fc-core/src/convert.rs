@@ -806,12 +806,12 @@ pub fn assign(
                 JobKind::Review,
                 render_review_prompt(subject, wait.last_failure.is_some()),
                 // The daemon keys the directory by `task_id`, which is the
-                // job id here. The commit is checked out on no branch: a
-                // branch of the job's name on the remote must not replace it.
+                // job id here. `branch` stays empty, so the commit is checked
+                // out on no branch: a branch of the job's name on the remote
+                // must not replace it.
                 pb::Worktree {
                     repo: remote,
                     base_branch,
-                    branch: String::new(),
                     start_from_sha: subject.head_sha.clone(),
                     task_id: at.job_id.to_string(),
                     last_failure: wait

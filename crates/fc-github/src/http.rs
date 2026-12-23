@@ -810,7 +810,8 @@ fn rollup_contexts(node: &Value) -> Option<&[Value]> {
 /// argument, which one query over every open PR cannot give it.
 ///
 /// `None` for a node that lacks a field the core acts on, or holds a state
-/// it does not know: that PR was not read. A default in its place would be
+/// it does not know, or a check with no kind or of a known kind with no
+/// name: that PR was not read. A default in its place would be
 /// a fact GitHub never stated, such as "auto-merge is off" (F6-J19).
 fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObserved, u64)> {
     let head_sha = str_at(node, "/headRefOid")?.to_owned();
@@ -820,35 +821,42 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
     let auto_merge = node.get("autoMergeRequest")?;
     let queue_entry = node.get("mergeQueueEntry")?;
     let merge_commit = node.get("mergeCommit")?;
-    let checks = rollup_contexts(node)?
-        .iter()
-        .map(|c| {
-            let (name, done, run_id) = match str_at(c, "/__typename")? {
-                "CheckRun" => {
-                    let completed = str_at(c, "/status") == Some("COMPLETED");
-                    let done = str_at(c, "/conclusion")
-                        .filter(|_| completed)
-                        .and_then(conclusion);
-                    (
-                        str_at(c, "/name")?,
-                        done,
-                        c.get("databaseId").and_then(Value::as_u64),
-                    )
-                }
-                _ => (
-                    str_at(c, "/context")?,
-                    str_at(c, "/state").and_then(conclusion),
-                    None,
-                ),
-            };
-            Some(Check {
-                name: name.to_owned(),
-                required: required.iter().any(|r| r == name),
-                conclusion: done,
-                run_id,
-            })
-        })
-        .collect::<Option<Vec<Check>>>()?;
+    let mut checks = Vec::new();
+    for c in rollup_contexts(node)? {
+        // GitHub's schema allows a null in this list.
+        if c.is_null() {
+            continue;
+        }
+        let (name, done, run_id) = match str_at(c, "/__typename")? {
+            "CheckRun" => {
+                let completed = str_at(c, "/status") == Some("COMPLETED");
+                let done = str_at(c, "/conclusion")
+                    .filter(|_| completed)
+                    .and_then(conclusion);
+                (
+                    str_at(c, "/name")?,
+                    done,
+                    c.get("databaseId").and_then(Value::as_u64),
+                )
+            }
+            "StatusContext" => (
+                str_at(c, "/context")?,
+                str_at(c, "/state").and_then(conclusion),
+                None,
+            ),
+            // A kind of check the core does not know. It is left out, and so
+            // passes nothing: a required check passes only by its own name.
+            // As a wrong shape it made the PR unreadable for as long as the
+            // check was there, and a push to the PR was not seen.
+            _ => continue,
+        };
+        checks.push(Check {
+            name: name.to_owned(),
+            required: required.iter().any(|r| r == name),
+            conclusion: done,
+            run_id,
+        });
+    }
     let seen = PrObserved {
         repo: repo.clone(),
         pr: node.get("number")?.as_u64()?,
