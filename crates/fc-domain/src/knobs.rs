@@ -28,6 +28,10 @@ pub const QUEUE_WAIT_SLOW: Span = Span::mins(30);
 /// longest one kept such a head out of the queue for 158 s.
 pub const BLOCKED_WAIT: Span = Span::mins(15);
 
+/// How long the poller reads a PR fast for a head that an attempt attested and
+/// GitHub does not show, from the last event of the run (F6-J96).
+pub const HEAD_WAIT: Span = Span::mins(10);
+
 pub const HEARTBEAT: Span = Span::secs(10);
 /// No message for this long: the host is `suspect` (J57).
 pub const LEASE_TTL: Span = Span::secs(30);

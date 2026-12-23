@@ -112,6 +112,68 @@ fn the_head_an_unstick_job_attests_passes_the_fence() {
     );
 }
 
+/// F6-J96: the poller reads the PR fast while this holds.
+#[test]
+fn an_attested_head_is_awaited_for_ten_minutes_until_github_shows_it() {
+    let (mut sim, _) = red_pr();
+    let awaited = |sim: &Sim, after: Span| {
+        let record = sim.state.landing(&pr(7)).unwrap();
+        sim.state.awaits_head(record, sim.clock + after)
+    };
+    let at_rest = awaited(&sim, Span(0));
+    sim.input(unstick());
+    let second = sim.current(1);
+    sim.start(second);
+    sim.wait(Span::mins(15));
+    sim.input(turn(second, 1));
+    let while_it_runs = awaited(&sim, Span(0));
+    sim.input(finish_with_branch(second, HEAD2));
+    let reported = [
+        awaited(&sim, Span(0)),
+        awaited(&sim, Span::mins(10) + Span(-1)),
+        awaited(&sim, Span::mins(10)),
+    ];
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    let old_head_again = awaited(&sim, Span(0));
+    sim.input(unstick());
+    let third = sim.current(1);
+    let with_a_newer_attempt = awaited(&sim, Span(0));
+    sim.start(third);
+    sim.input(finish_with_branch(third, HEAD2));
+    let reported_again = awaited(&sim, Span(0));
+    sim.input(observed(observation(HEAD2, Some(Conclusion::Failure))));
+
+    assert_eq!((at_rest, while_it_runs), (false, false));
+    assert_eq!(reported, [true, true, false]);
+    assert_eq!((old_head_again, with_a_newer_attempt), (true, false));
+    assert_eq!((reported_again, awaited(&sim, Span(0))), (true, false));
+}
+
+/// The row left the PR when somebody closed it, and its next attempt attests
+/// a head for another PR.
+#[test]
+fn a_pr_that_somebody_opens_again_awaits_no_head_of_its_old_row() {
+    let (mut sim, _) = red_pr();
+    sim.input(observed(PrObserved {
+        state: PrState::Closed,
+        ..observation(HEAD, Some(Conclusion::Failure))
+    }));
+    let second = sim.current(1);
+    sim.start(second);
+    sim.input(finish_with_branch(second, HEAD2));
+
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+
+    let (_, attempt) = sim
+        .state
+        .current_attempt(&sim.state.tasks[&TaskId(1)])
+        .unwrap();
+    let record = sim.state.landing(&pr(7)).unwrap();
+    assert_eq!(attempt.reported_head_sha.as_deref(), Some(HEAD2));
+    assert_eq!(record.state, LandingState::Red);
+    assert!(!sim.state.awaits_head(record, sim.clock));
+}
+
 #[test]
 fn the_pre_check_waits_while_an_unstick_job_holds_the_pr() {
     let (mut sim, _) = red_pr();

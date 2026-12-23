@@ -1,7 +1,8 @@
 //! The GitHub poller (flow 6 §6, F6-J8, F6-J9): one observation per repo per
-//! poll, fast while a PR of the repo is landing and slow otherwise or when
-//! the rate budget runs low. Only what is news to the core is recorded; a
-//! poll with no news records one `gh.poll`.
+//! poll, fast while a PR of the repo is landing or an attested head of one is
+//! not seen yet (F6-J96), and slow otherwise or when the rate budget runs low.
+//! Only what is news to the core is recorded; a poll with no news records one
+//! `gh.poll`.
 
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
@@ -26,20 +27,21 @@ pub struct Cadence {
 pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
     let mut watch = writer.watch();
     let mut due: HashMap<RepoName, Instant> = HashMap::new();
-    // Repos whose last poll found nothing landing. The first landing of
-    // such a repo is polled at once, not when its slow wait ends.
+    // Repos whose last poll left nothing to read fast. The first landing of
+    // such a repo, and a new head that an attempt attested, is polled at once
+    // and not when the slow wait ends.
     let mut idle: HashSet<RepoName> = HashSet::new();
     loop {
         let state = watch.borrow_and_update().clone();
         for (repo, record) in &state.repos {
             let waiting = due.get(repo).is_some_and(|at| Instant::now() < *at);
-            let woken = idle.contains(repo) && landing_active(&state, repo);
+            let woken = idle.contains(repo) && reads_fast(&state, repo);
             if waiting && !woken {
                 continue;
             }
             let wait = poll(&*gh, &writer, &state, repo, record, &cadence).await;
             due.insert(repo.clone(), Instant::now() + wait);
-            if landing_active(&writer.state(), repo) {
+            if reads_fast(&writer.state(), repo) {
                 idle.remove(repo);
             } else {
                 idle.insert(repo.clone());
@@ -51,24 +53,25 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
             .copied()
             .unwrap_or_else(|| Instant::now() + cadence.slow);
         tokio::select! {
-            // A new repo and a repo's first landing are polled at once;
-            // other changes wait for the cadence.
+            // A new repo and an idle repo with something to read fast are
+            // polled at once; other changes wait for the cadence.
             changed = watch.changed() => if changed.is_err() { return },
             () = tokio::time::sleep_until(wake) => {}
         }
     }
 } // the writer stopped
 
-fn landing_active(state: &State, repo: &RepoName) -> bool {
-    state.landings.iter().any(|l| {
-        l.pr.repo == *repo
-            && matches!(
-                l.state,
-                LandingState::Open
-                    | LandingState::Green
-                    | LandingState::Armed
-                    | LandingState::Queued
-            )
+fn reads_fast(state: &State, repo: &RepoName) -> bool {
+    let mut landings = state.landings.iter().filter(|l| l.pr.repo == *repo);
+    landings.any(|l| match l.state {
+        LandingState::Open | LandingState::Green | LandingState::Armed | LandingState::Queued => {
+            true
+        }
+        LandingState::Red
+        | LandingState::Conflict
+        | LandingState::QueueFailed
+        | LandingState::Refused => state.awaits_head(l, now()),
+        LandingState::Merged | LandingState::Closed => false,
     })
 }
 
@@ -135,7 +138,7 @@ async fn poll<G: GitHub>(
         writer.submit(NewEvent::new(Actor::Core, poll)).await.ok();
     }
     let state = writer.state();
-    if landing_active(&state, repo) && snapshot.rate_remaining >= LOW_BUDGET {
+    if reads_fast(&state, repo) && snapshot.rate_remaining >= LOW_BUDGET {
         cadence.fast
     } else {
         cadence.slow
