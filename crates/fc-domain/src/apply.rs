@@ -2,7 +2,7 @@
 //! fit the state (an answer for an attempt that is not current, an unknown
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
-use crate::binding::{Binding, Waiter};
+use crate::binding::{BindingKind, IdleReason, Waiter};
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
@@ -19,9 +19,10 @@ use crate::payload::{
 use crate::result::parse_worker_result;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, FailingEffect, GivenUp, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner,
-    Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo,
-    RepoSettings, Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
+    DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, LandingRecord, LimitHit,
+    LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration,
+    Release, Repo, RepoSettings, Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token,
+    Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +51,7 @@ impl State {
         match body {
             EventBody::CoreBooted(e) => {
                 self.now = self.now.max(e.at);
+                self.last_run_end.get_or_insert(self.now);
                 self.boot = Some(Boot {
                     core_version: e.core_version.clone(),
                     boot_id: e.boot_id.clone(),
@@ -265,9 +267,37 @@ impl State {
             }
 
             EventBody::QueueHeld(e) => {
+                let now = self.now;
                 if let Some(held) = self.held_mut(e.subject) {
-                    *held = Some(e.binding.clone());
+                    let known = held.as_ref().and_then(|hold| hold.no_room_since);
+                    let no_room_since = match e.binding.kind() {
+                        BindingKind::Reservation => known.or(Some(now)),
+                        BindingKind::Runtime => known,
+                        BindingKind::Backoff
+                        | BindingKind::Deps
+                        | BindingKind::Needs
+                        | BindingKind::Stop
+                        | BindingKind::Usage => None,
+                    };
+                    *held = Some(Hold {
+                        binding: e.binding.clone(),
+                        no_room_since,
+                    });
                 }
+            }
+            EventBody::FillStopped(e) => {
+                let last = self.fill.binding.as_ref();
+                let since = if IdleReason::of(last) == e.idle_reason {
+                    // The reset of a pool ends one time and starts another.
+                    let reset = last.and_then(|binding| self.reset_of(binding));
+                    self.fill.since.max(reset.unwrap_or_default().min(self.now))
+                } else {
+                    self.now
+                };
+                self.fill = Fill {
+                    binding: e.binding.clone(),
+                    since,
+                };
             }
 
             EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
@@ -288,8 +318,10 @@ impl State {
             // The outbox entry of §2.2. The state already shows it: the
             // attempt is `assigned`.
             EventBody::JobAssignPending(_) => {}
+            // The end of every attempt that was live releases it.
             EventBody::ReservationReleased(e) => {
                 let now = self.now;
+                self.last_run_end = Some(now);
                 let measured = self
                     .attempt_mut(e.at)
                     .and_then(|a| a.reservation.as_mut())
@@ -689,7 +721,7 @@ impl State {
         }
     }
 
-    fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Binding>> {
+    fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Hold>> {
         match waiter {
             Waiter::Task { task_id } => self.tasks.get_mut(&task_id).map(|task| &mut task.held),
             Waiter::Job { job_id } => self.wait_of_mut(job_id).map(|wait| &mut wait.held),

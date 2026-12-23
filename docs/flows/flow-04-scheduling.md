@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J36 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J39 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -489,6 +489,8 @@ same pass changes nothing, because the core records after the walk.
   its place, and the core runs on without the config of that boot (read from the code, not
   run). The first boot of this version with more than 10,000 waiting rows does not start at
   all: the pass of the refusal has to record the same reasons, so it is over the limit too.
+  An alert `reservation-wait` on each row does the same as `unfittable`: when a shared fact
+  then takes those rows to another gate, each one gets `queue.held` and an `alert.cleared`.
   Unit 18 of the build plan has the limit in its scope.
 
 **The idle reason** is one of the four facts of
@@ -501,11 +503,26 @@ same pass changes nothing, because the core records after the walk.
 | `limit` | bindings `judge`, `pace`, `overlap`, `area-cap`, `runtime`, `reservation` | the binding and its number |
 | `shortage` | a dry queue | how many rows wait and on what; which generator runs, or when each may run next |
 
-If candidates are held by different bindings, the reason is the one that holds
-the most, and ties go to the earlier gate. The event carries all the counts. No
+If candidates are held by different bindings, the reason is the kind of binding that
+holds the most, and ties go to the earlier gate. The event cites it as it binds the first
+row of that kind, rows before jobs and each by number (**judgment**, F4-J37). The event carries
+all the counts. No
 value exists for a cap the factory invents (verified, the idle night of
 2026-10-26). The core computes the reason afresh on every pass, so it cannot go
 stale as the prose line of 11-24 did.
+
+**When the pass records another one** (**judgment**, F4-J37). It does when the kind or the subject of
+the cited binding differs, as for a row (F4-J15, F4-J34), or when a shortage begins or ends.
+The counts are numbers.
+
+- **The start is a shortage.** A factory that never recorded a reason has nothing to launch.
+  So the first boot of an empty factory records nothing.
+- **How many events that is.** A pass records at most one `fill.stopped`, whatever the number of
+  rows. The reason follows from the bindings of the candidates. So it can change only in a pass
+  in which a row or job begins to wait, launches, ends, or changes its binding. A gate that
+  flips gives one event for each flip.
+- **A restart of the core repeats nothing**, because the reason is in the state. Where the
+  restart changes the binding of a row (F4-J36), it can change the reason too.
 
 **Five alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16,
 F4-J17 and F4-J32; `dep-dropped` **judgment**, F4-J19; `dep-later-milestone` **judgment**,
@@ -515,8 +532,8 @@ F4-J22). Each clears when its condition ends
 | alert | condition | meaning |
 |---|---|---|
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
-| `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same idle reason has stood as long. Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
-| `reservation-wait` | a candidate or a held `unstick` has been bound by `reservation` for RESERVATION_WAIT_ALERT_H (3 h) without a break | smaller rows keep taking its room |
+| `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same `idle_reason` has stood as long, whichever binding it cites (F4-J38). Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
+| `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
 | `dep-dropped` | a row waits on a `done` edge to a dropped task, or to a row of a replaced ruling with no successor (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
 
@@ -524,6 +541,45 @@ The 3 h is the wall-clock cap of a worker (J89). Every run that was live when th
 wait began has ended by then, so a longer wait shows that later launches took
 the room. The core does nothing else about it: backfill stays pure (confirmed,
 F4-Q4 A). A row that no host could ever fit has its own alert, `unfittable` [S].
+
+**From when the two spans count** (**judgment**, F4-J38). `queue.held` and `fill.stopped` carry
+no time. The state takes it from the `tick.clock` of their pass, so it is there for every log that
+has the events.
+
+*The 2 h of `idle`*:
+
+- **They follow the `idle_reason`, not the binding that it cites.** Another binding with the same
+  reason goes on with the same time: a host that is short of slots and then of room, or another
+  pool. Otherwise a host that misses its lease every hour would keep the alert away for ever. The
+  alert names the reason and no binding, so such a change does not raise it again.
+- **Another `idle_reason` starts them again**, for example a STOP between two times of `limit`.
+- **A known reset of a pool starts them again too.** The wait up to the reset was expected. After
+  it the probe has 2 h to bring a sample.
+- **The end ahead is the current one**, not the one of the event. An end that becomes known later
+  clears the alert. In a shortage it can also be the end of what holds an `unstick`.
+- The time without a live attempt counts from the end of the last one, and from the first boot of
+  a factory that never ran one. A time that the core was down counts, since nothing ran then
+  either.
+
+*The 3 h of `reservation-wait`*:
+
+- **They start when the row first is bound by `reservation`.** A time at `runtime` before that does
+  not count. A row that waits long for a slot in a busy factory gives no alert.
+- **They go on while the row is bound by `runtime`**, for example while its host is `suspect`, or
+  after a restart of the core until a host registers. They end when the row launches, or when a
+  filter or another gate binds it.
+- **The alert is raised only while the row is bound by `reservation`.** Once raised, it stands
+  through a time at `runtime`.
+- A row that no host could ever fit can have both `unfittable` and `reservation-wait`.
+
+**Known gap.** A row that is bound by `runtime` all the time, because other rows take every free
+slot, gets no alert while something runs.
+
+**What `fill-violation` reads** (**judgment**, F4-J39). It reads the state and not the queue of
+the walk. Every `queued` row, every `unstick` and every active job with no task and no live
+attempt must have a binding on record. If that binding is a filter, its fact must still
+hold: the backoff has not ended, and one of the deps that it names is not `done`. It does not
+test whether a gate still holds, because only the walk can say that.
 
 **Dry queue.** Flow 4 gives flow 11 one predicate, `queue_is_dry`, on the state
 after step 2. Flow 11 decides which generator runs, with its interval between
@@ -552,7 +608,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 |---|---|---|---|
 | `queue.held` | decision | core | `subject` (task or job without a task), `binding` with its fields (§1). A launch, a terminal state or `task.unstick_cancelled` ends it in the fold |
 | `task.unstick_cancelled` | decision | core | `task_id`, `reason`: the condition that no longer holds, as text [S], or `surgery-closed` [MWE] (§4) |
-| `fill.stopped` | decision | core | `idle_reason` with its fields, `held` (count per binding), `waiting` (count per filter), `live_attempts` |
+| `fill.stopped` | decision | core | `idle_reason`, `binding` (what it cites, null for a `shortage`), `held` (count per gate), `waiting` (count per filter), `live_attempts` |
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
 | `task.drop_requested` | input | user, driver ([open question 2](#open-questions)) | `task_id`, `reason`. The core answers with `task.state_changed` to `dropped`, and `job.finished` with `cancelled` for each active job of the row |
@@ -700,6 +756,13 @@ time ([open question 3](#open-questions)).
 - **F4-J36** (2026-12-23): one event per waiting row and change of its reason, with no limit
   below that. The other choice was one event for a gate and its number of rows. It is
   smaller, but then the log no longer says for a row what held it.
+- **F4-J37** (2026-12-23, adds to F4-J15): when the idle reason has changed, and which binding it
+  cites. A factory starts with a `shortage`.
+- **F4-J38** (2026-12-23, adds to F4-J32, changes F4-J17): the 2 h follow the `idle_reason`, and
+  the 3 h go on through a time at `runtime`. F4-J17 said "without a break". One missed lease or one
+  restart of the core was a break then, and could keep the alert away for ever.
+- **F4-J39** (2026-12-23, adds to F4-J16): `fill-violation` tests what is on record, also for an
+  `unstick`.
 
 All are reversible defaults.
 

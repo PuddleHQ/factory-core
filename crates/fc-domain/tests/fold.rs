@@ -584,13 +584,17 @@ fn a_terminal_state_ends_the_wait_of_a_row_and_of_a_job() {
     let job_ended = fold(&waiting, job_finished(50, JobOutcome::Cancelled));
 
     assert_eq!(sim.state.tasks[&TaskId(1)].held, None);
-    assert_eq!(waiting.tasks[&TaskId(1)].held, Some(backoff(T0)));
+    let hold = Some(state::Hold {
+        binding: backoff(T0),
+        no_room_since: None,
+    });
+    assert_eq!(waiting.tasks[&TaskId(1)].held, hold);
     assert_eq!(row_ended.tasks[&TaskId(1)].held, None);
     let wait = |state: &State| match &state.jobs[&JobId(50)].owner {
         state::Owner::Own { wait, .. } => wait.held.clone(),
         state::Owner::Task { .. } => None,
     };
-    assert_eq!(wait(&waiting), Some(backoff(T0)));
+    assert_eq!(wait(&waiting), hold);
     assert_eq!(wait(&job_ended), None);
 }
 

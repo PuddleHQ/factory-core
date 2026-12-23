@@ -99,13 +99,14 @@ impl<'a> Board<'a> {
         let unsticks = self.state.unsticks().map(|task| Waiting {
             candidate: Candidate::Row(task),
             filter: None,
-            recorded: task.held.as_ref(),
+            recorded: task.held.as_ref().map(|hold| &hold.binding),
         });
         unsticks.chain(self.waiting()).filter_map(|waiting| {
             let candidate = waiting.candidate;
             let binding = waiting.filter.or_else(|| self.place(&candidate).err())?;
             Some(Held {
                 waiter: candidate.waiter(),
+                in_queue: !candidate.is_unstick(),
                 binding,
                 recorded: waiting.recorded,
             })
@@ -125,6 +126,8 @@ struct Waiting<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held<'a> {
     pub waiter: Waiter,
+    /// `false` for an `unstick`, which waits outside the launch queue.
+    pub in_queue: bool,
     /// What holds it, with the numbers of this moment.
     pub binding: Binding,
     /// What the last `queue.held` of this wait recorded.
@@ -152,6 +155,14 @@ impl Candidate<'_> {
                 area: String::new(),
                 tags: Tags::new(),
             },
+        }
+    }
+
+    /// Whether it is the `unstick` of its row. A `queued` row has none.
+    fn is_unstick(&self) -> bool {
+        match self {
+            Self::Row(task) => task.unstick.is_some(),
+            Self::Job(..) => false,
         }
     }
 
