@@ -16,8 +16,8 @@ inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the use
 (§1), the driver's own PRs (§4), the release gate (§3), the review job (§3.1), whose
 verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in the reader
 (§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
-(§9). Of this, only `changed_files` and the commit of the queue entry (§1) are built, and
-no rule reads them yet.*
+(§9). Of this, only `changed_files`, the commit of the queue entry (§1) and the client's calls
+for a status and a close (§3.3, §7) are built, and no rule uses them yet.*
 
 *Extended 2026-12-23, before the `review` job is built, and not reviewed by the user: §3.1 to
 §3.5, the landing state on a repo that requires `review` (§1), the cleanup of a job without a
@@ -453,14 +453,36 @@ PR shows a new one, the arm condition stops the post, because the core has not a
 new head. That `commit_sha` is the commit of the queue's ref is verified (2026-12-23, pull
 request 34 of factory-core in the state `AWAITING_CHECKS`), so the core reads no ref for it.
 
-**The effect** reads the newest `review` status on the commit first. If its state and
-description are already right, it records the read-back and posts nothing. A crash between the
+**The effect** reads the newest `review` status on the commit first. If its context is exactly
+`review`, and its state and description are already right, it records the read-back and posts nothing. A crash between the
 post and the read-back therefore gives at most one status more, equal to the first.
 An intent leaves the outbox without a read-back when its commit is neither the current head
 nor the current queue commit. After a read-back the core never posts on that commit again for
 as long as the head stays, also when the status then changes
 ([§3.2](#32-who-can-post-the-review-status-mwe)). GitHub has no call that deletes a status
 (inferred from its documentation). A newer one covers it.
+
+**What GitHub does with a status**
+([commit statuses](https://docs.github.com/en/rest/commits/statuses), read 2026-12-23):
+
+- The list of a commit's statuses has the newest first.
+- A second status with the same context does not replace the first. GitHub takes 1,000 for each
+  commit and context, and refuses the next one. That a required status is the newest one is
+  inferred: the combined status of a commit holds the latest status of each context.
+- "This field is case-insensitive" is said of the context. So a newer `Review` covers a `review`
+  (inferred). The core compares exactly: the name of a check in an observation, and a required
+  name. So the client reads the newest status in any case, and gives its context as it was
+  posted. The effect posts unless that context is exactly `review` (**judgment**, F6-J40).
+- For a branch name, a short id and a commit that it does not know, the list is empty and no error
+  (seen in the review of this change, 2026-12-23). So the client takes only a full commit id, 40
+  lower-case hex digits, and "no status" does not mean that the commit exists. That GitHub
+  refuses a post on a commit it does not know is expected and not verified.
+- The documentation gives no limit for the description. Other clients found 140 characters. The
+  client refuses a longer one before the call, and does not cut it. It also refuses an empty
+  text, a control character and a GitHub token (**judgment**, F6-J39).
+- The client reads 10 pages of 100 statuses at most. If all are full and none is `review`, the
+  read fails and does not say "no status" (F6-J40). The statuses of other contexts have no limit
+  together, and every other effect waits for this read.
 
 ### 3.4 What stops an attack on a review, and what does not [MWE]
 
@@ -607,7 +629,12 @@ against a local bare repository:
 5. The fake GitHub merges only when each required name passes on the queue commit too:
    without `review` on the head nothing is queued, and without it on the queue commit nothing
    is merged.
-6. Closing a merged PR changes nothing.
+6. Closing a merged PR changes nothing, and the answer holds its merge commit.
+7. A description of 141 characters is refused with no call to GitHub. So is an empty one, one
+   with a control character or a token, and a commit that is no full commit id.
+8. A used-up REST budget holds back all three calls, and none of them counts as refused.
+9. The newest status has the context `Review`: the read says `Review`, not `review`.
+10. The fake GitHub takes a PR out of the queue when a required name fails on the queue commit.
 
 **8. The core posts the verdict** (§3.3):
 
@@ -1086,7 +1113,8 @@ F6-J37 for the disarm.
 - **The reason is GitHub's text.** It is recorded on one line, cut at 300
   characters, with every GitHub token in it replaced by `[token]`. A character that
   controls the terminal, ends a line or turns the direction of the text becomes a space.
-  The reason of a lost connection does not hold the URL.
+  The reason of a call that got no answer names each cause down to the last, so a timeout, a name
+  that does not resolve and a failed TLS handshake read differently. It holds no URL.
 
 ## 7. Done semantics
 
@@ -1116,7 +1144,9 @@ F6-J37 for the disarm.
   effect runner takes the PR out of the merge queue, disables auto-merge and closes
   it, and the read-back is `pr.closed`. If GitHub merged the PR first, the read-back
   is that merge, and the core does nothing more. A PR that is already closed is recorded
-  as such. The effect reads the PR again before the close. The row has ended, so the close
+  as such. The effect reads the PR again before the close. GitHub can still merge between the
+  two. So the answer to the close says whether the PR was merged, and that is then the
+  read-back (**judgment**, F6-J41). The row has ended, so the close
   records no `task.pr_unlinked` and requeues nothing. The branch stays, so that a
   follow-up can read its commits. Nothing deletes it in the MWE. Once this is built,
   `core task drop` takes a row with an open PR (F4-J24).
@@ -1472,6 +1502,24 @@ Two more of 2026-12-23, for the effects that fail (§6.1).
   the log each time without end. Rejected: a higher `protocol_minor` for the cleanup, because
   an old daemon already answers safely: it deletes nothing. Rejected: the same for a task's
   worktrees, which are kept for work that a restart does not save.
+
+Three of 2026-12-23, for the calls of the `review` status and the close.
+
+- **F6-J39**: the client refuses a status description that is over 140 characters or empty, or
+  that holds a control character or a token. Rejected: cutting or cleaning it,
+  because the read before the next post would then never find the text that the core wants, and
+  each try would post again. An empty text may read back as null, with the same end.
+- **F6-J40**: the read of the `review` status finds it in any case and gives the context as it was
+  posted, and it fails after 10 full pages without one. Only `review` itself is the core's own.
+  Rejected: reading `Review` as `review`. The core would take another poster's status for its own
+  and never post, while its rules see no `review`. Rejected: looking for `review` alone, which
+  would miss the newer `Review` that covers it. Rejected: the combined status of a commit, which gives one status
+  per context but no order that the documentation states. Rejected: "no status" after 10 pages,
+  which would be a fact that GitHub never stated.
+- **F6-J41**: closing a PR that is closed or merged is no failure, and the answer says which. A
+  merge commit counts only when GitHub says `merged`, because an unmerged PR has a test merge in
+  the same field. GitHub's documentation does not say how it answers the close of a merged PR. If
+  it refuses, the next try of the effect reads the merge first.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
