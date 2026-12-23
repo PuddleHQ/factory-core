@@ -70,7 +70,7 @@ impl<'a> Board<'a> {
         let mut binding = None;
         for choice in choices {
             let host = gates::usage(self, choice)
-                .and_then(|()| host::host(self, &choice.runtime, &class.tags, size));
+                .and_then(|()| host::host(self, &choice.runtime, &class, size));
             match host {
                 Ok(host) => {
                     return Ok(Placement {

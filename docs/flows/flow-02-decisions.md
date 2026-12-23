@@ -1180,7 +1180,8 @@ The next five are of 2026-12-23, for the `review` job, and came after the signof
   because one head gets one verdict (F6-J25).
 - **F2-J25**: the first verdict on a head stands, and a second review of it leaves no record.
   This is [refusal 16 of flow 6](flow-06-landing.md#12-refusals), held where the verdict is
-  written. Until the core creates the reviews, `job.requested` can ask for two of one head.
+  written. The core creates no second review of a judged head (flow 6 §3.1), so this guards the
+  record and not a case that the rules reach.
   Rejected: to record both, because each rule that reads a verdict would have to choose, and a
   later `pass` could overrule a `block`.
 - **F2-J26** (hard to reverse: it is stored): the `subject` of the record has the shape of the

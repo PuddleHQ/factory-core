@@ -1,24 +1,35 @@
 //! Alerts for conditions that hold over time. Each is raised once per
 //! instance of its condition: the alert's `detail` names the instance, and
 //! an alert already in the state is not raised again. It is cleared once
-//! its instance no longer holds.
+//! its instance no longer holds. The alerts of a failed job without a task end
+//! with the next job of its subject.
 
-use super::{Batch, fill, name, reviews};
+use super::reviews::{self, NoReview};
+use super::{Batch, fill, name};
 use crate::event::EventBody;
+use crate::ids::JobId;
 use crate::knobs;
-use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
+use crate::landing::requires_review;
+use crate::model::{Alert, AlertKind, JobState, LandingState, PoolState, Subject, Tier};
 use crate::payload::Judged;
-use crate::placement::Board;
-use crate::state::{GivenUp, State};
-use std::collections::BTreeSet;
+use crate::placement::{Board, Candidate};
+use crate::state::{GivenUp, LandingRecord, Owner, State};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn raise(state: &State) -> Batch {
     let wanted = wanted(state);
     let holds: BTreeSet<&Alert> = wanted.iter().collect();
+    let replaced = replaced_jobs(state);
     let ended = state
         .alerts
         .iter()
-        .filter(|alert| alert.kind.clears() && !holds.contains(alert))
+        .filter(|alert| {
+            if alert.kind.clears() {
+                !holds.contains(alert)
+            } else {
+                job_of(alert).is_some_and(|job| replaced.contains(&job))
+            }
+        })
         .cloned()
         .map(EventBody::AlertCleared);
     let mut known: BTreeSet<&Alert> = state.alerts.iter().collect();
@@ -28,6 +39,33 @@ pub(crate) fn raise(state: &State) -> Batch {
         .cloned()
         .map(EventBody::AlertRaised);
     ended.chain(new).collect()
+}
+
+/// The failed jobs without a task whose subject has a later job (F6-J58).
+fn replaced_jobs(state: &State) -> BTreeSet<JobId> {
+    let mut newest = BTreeMap::new();
+    state
+        .jobs
+        .values()
+        .filter_map(|job| {
+            let Owner::Own { job: taskless, .. } = &job.owner else {
+                return None;
+            };
+            newest.insert(&taskless.work, job)
+        })
+        .filter(|before| before.state == JobState::Failed)
+        .map(|before| before.job_id)
+        .collect()
+}
+
+/// The job that a report of one occurrence is about. The alert on a host names
+/// the attempt first in its detail.
+fn job_of(alert: &Alert) -> Option<JobId> {
+    if let Subject::Job { job_id } = &alert.subject {
+        return Some(*job_id);
+    }
+    let (job_id, _) = alert.detail.split_once('/')?;
+    job_id.parse().ok()
 }
 
 /// J124: a refused input is recorded and raises one alert. A refusal with
@@ -111,6 +149,55 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
         })
 }
 
+/// A head that gets no more reviews (F6-J34).
+fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let spent = |record: &&LandingRecord| reviews::due(state, record) == Err(NoReview::Spent);
+    state.landings.iter().filter(spent).map(|record| Alert {
+        kind: AlertKind::PrUnjudged,
+        subject: Subject::Pr {
+            pr: record.pr.clone(),
+        },
+        detail: format!(
+            "{}: at least {} counted deaths in its failed reviews",
+            record.head_sha,
+            knobs::REVIEW_DEATHS_MAX
+        ),
+    })
+}
+
+/// A repo that requires `review` while no runtime can give one. It stands
+/// before any review waits (F6-J35).
+fn repos_without_a_reviewer(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let choices = state.config.tiers.get(&Tier::Complex);
+    let no_reviewer = choices.is_none_or(Vec::is_empty);
+    state
+        .repos
+        .values()
+        .filter(move |repo| no_reviewer && requires_review(state, &repo.repo))
+        .map(|repo| Alert {
+            kind: AlertKind::Unfittable,
+            subject: Subject::Repo {
+                repo: repo.repo.clone(),
+            },
+            detail: "the ruleset requires `review`, and `tiers.complex` names no runtime"
+                .to_owned(),
+        })
+}
+
+fn unfittable(candidate: &Candidate<'_>) -> Alert {
+    let daemon = if candidate.class().kind.judges_a_head() {
+        let minor = knobs::JUDGED_HEAD_MINOR;
+        format!(", with a daemon of protocol minor {minor} or later")
+    } else {
+        String::new()
+    };
+    Alert {
+        kind: AlertKind::Unfittable,
+        subject: candidate.waiter().into(),
+        detail: format!("no registered host has the tags and the capacity{daemon}"),
+    }
+}
+
 /// A host that did not report the end of a run it was told to kill, until it
 /// says that the run is over (F5-J55).
 fn unanswered_kills(state: &State) -> impl Iterator<Item = Alert> + '_ {
@@ -181,6 +268,8 @@ fn wanted(state: &State) -> Vec<Alert> {
 
     out.extend(unanswered_kills(state));
     out.extend(unreadable_prs(state));
+    out.extend(unjudged_prs(state));
+    out.extend(repos_without_a_reviewer(state));
     out.extend(review_mismatches(state));
     out.extend(fill::alerts(state));
 
@@ -188,11 +277,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     let board = Board::of(state);
     for candidate in board.candidates() {
         if any_registered && !board.could_ever_fit(&candidate) {
-            out.push(Alert {
-                kind: AlertKind::Unfittable,
-                subject: candidate.waiter().into(),
-                detail: "no registered host has the tags and the capacity".to_owned(),
-            });
+            out.push(unfittable(&candidate));
         }
     }
 

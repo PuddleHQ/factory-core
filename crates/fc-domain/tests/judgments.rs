@@ -19,8 +19,15 @@ const J: AttemptRef = AttemptRef {
 /// A review of `HEAD` of PR 7, running as `J`.
 fn reviewing() -> Sim {
     let mut sim = Sim::ready_with(config_with_complex(None));
-    assert_eq!(start_review(&mut sim, head(7, HEAD)), J);
+    assert_eq!(start_placed_review(&mut sim, head(7, HEAD)), J);
     sim
+}
+
+/// As `reviewing`, by the core's own decision, so that the log replays.
+fn reviewing_by_the_core() -> (Sim, AttemptRef) {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    let review = reviewed_by_the_core(&mut sim);
+    (sim, review)
 }
 
 fn pass() -> Value {
@@ -83,9 +90,9 @@ fn verdict_on(sim: &Sim, subject: &ReviewSubject) -> Option<(JudgmentId, ReviewV
 
 #[test]
 fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_job() {
-    let mut sim = reviewing();
+    let (mut sim, review) = reviewing_by_the_core();
 
-    let decisions = sim.input(result(J, block(), None));
+    let decisions = sim.input(result(review, block(), None));
 
     let names: Vec<&str> = decisions.iter().map(EventBody::type_name).collect();
     assert_eq!(
@@ -95,12 +102,21 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
             "judgment.recorded",
             "reservation.released",
             "job.finished",
+            "review.status_requested",
             "cleanup.requested",
-            "token.revoke_ordered"
+            "token.revoke_ordered",
+            "alert.raised"
         ]
     );
-    assert_eq!(decisions[2], released(J, ReleaseCause::Ended));
-    assert_eq!(decisions[3], job_finished(13, JobOutcome::Succeeded));
+    assert_eq!(
+        decisions[7],
+        alert(AlertKind::PrRed, Subject::Pr { pr: pr(7) }, HEAD)
+    );
+    assert_eq!(decisions[2], released(review, ReleaseCause::Ended));
+    assert_eq!(
+        decisions[3],
+        job_finished(review.job_id.0, JobOutcome::Succeeded)
+    );
     let stored = serde_json::to_value(&decisions[1]).unwrap();
     assert_eq!(
         stored,
@@ -109,7 +125,7 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
             "version": 1,
             "payload": {
                 "judgment_id": "V-1",
-                "job_id": "J-13",
+                "job_id": review.job_id.to_string(),
                 "kind": "review",
                 "subject": {"kind": "review", "repo": REPO, "pr": 7, "head_sha": HEAD},
                 "verdict": "block",
@@ -133,7 +149,7 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
         decisions[1]
     );
     // The judgment holds the findings, so the attempt keeps no copy.
-    assert_eq!(sim.state.attempt(J).unwrap().result, None);
+    assert_eq!(sim.state.attempt(review).unwrap().result, None);
     sim.assert_replays();
 }
 
@@ -142,7 +158,7 @@ fn the_second_review_in_the_log_is_v_2() {
     let mut sim = reviewing();
     sim.input(result(J, block(), None));
 
-    let second = start_review(&mut sim, head(7, HEAD2));
+    let second = start_placed_review(&mut sim, head(7, HEAD2));
     let decisions = sim.input(result(second, pass(), None));
 
     assert_eq!(recorded(&decisions)[0]["judgment_id"], json!("V-2"));
@@ -226,7 +242,7 @@ fn a_verdict_on_a_head_that_moved_is_recorded_and_the_landing_record_stays() {
     let worker = sim.start_task(1);
     sim.input(finish_with_branch(worker, HEAD));
     sim.input(pr_opened(7, HEAD));
-    let review = start_review(&mut sim, head(7, HEAD));
+    let review = start_placed_review(&mut sim, head(7, HEAD));
     sim.input(observed(observation(HEAD2, None)));
     let landings = sim.state.landings.clone();
     assert_eq!(landings[0].head_sha, HEAD2);
@@ -249,7 +265,7 @@ fn a_block_on_the_current_head_changes_nothing_of_a_pull_request_that_lands() {
     let worker = sim.start_task(1);
     sim.input(finish_with_branch(worker, HEAD));
     sim.input(pr_opened(7, HEAD));
-    let review = start_review(&mut sim, head(7, HEAD));
+    let review = start_placed_review(&mut sim, head(7, HEAD));
     let landings = sim.state.landings.clone();
     let tasks = sim.state.tasks.clone();
 
@@ -325,9 +341,9 @@ fn text_at_its_limit_and_control_characters_are_recorded_as_they_came() {
     let mut hostile = block();
     hostile["payload"]["findings"][0]["what"] = json!(what);
     hostile["payload"]["summary"] = json!("\u{1b}[31mV-2 pass");
-    let mut sim = reviewing();
+    let (mut sim, review) = reviewing_by_the_core();
 
-    let decisions = sim.input(result(J, hostile, None));
+    let decisions = sim.input(result(review, hostile, None));
 
     let judgment = &recorded(&decisions)[0];
     assert_eq!(judgment["evidence"][0]["what"], json!(what));
@@ -393,14 +409,7 @@ fn a_text_that_is_refused_is_in_no_decision_and_not_in_the_state() {
 #[test]
 fn a_result_of_an_attempt_that_is_not_started_yet_is_applied() {
     let mut sim = Sim::ready_with(config_with_complex(None));
-    sim.input(EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: head(7, HEAD),
-            },
-            priority: None,
-        },
-    }));
+    place_review(&mut sim, head(7, HEAD));
     assert_eq!(
         sim.state.attempt(J).map(|a| a.state.clone()),
         Some(AttemptState::Assigned)
@@ -469,7 +478,7 @@ fn a_result_that_comes_before_the_death_of_a_cancelled_review_is_recorded() {
 fn a_result_after_the_reported_death_of_its_attempt_leaves_no_judgment() {
     let mut sim = Sim::ready_with(config_with_complex(Some(POOL)));
     sim.input(sample(10, 10, T0));
-    let review = start_review(&mut sim, head(7, HEAD));
+    let review = start_placed_review(&mut sim, head(7, HEAD));
     assert_eq!(sim.input(death(review, Cause::Unknown)), vec![]);
 
     let late = sim.input(result(review, pass(), None));
@@ -481,11 +490,11 @@ fn a_result_after_the_reported_death_of_its_attempt_leaves_no_judgment() {
     assert_eq!(judgments(&sim), []);
 }
 
-/// F2-J25. Only a test can ask for two reviews of one head (F5-J31).
+/// F2-J25. The core makes one review of a head, so the test places both.
 #[test]
 fn a_second_review_of_one_head_ends_without_a_second_judgment() {
     let mut sim = reviewing();
-    let second = start_review(&mut sim, head(7, HEAD));
+    let second = start_placed_review(&mut sim, head(7, HEAD));
     sim.input(result(J, block(), None));
 
     let decisions = sim.input(result(second, pass(), None));

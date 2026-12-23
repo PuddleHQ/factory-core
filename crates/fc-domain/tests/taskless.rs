@@ -38,39 +38,9 @@ fn ready() -> Sim {
     Sim::ready_with(tiers())
 }
 
-fn review(priority: Option<Priority>) -> Taskless {
-    Taskless {
-        work: TasklessWork::Review {
-            subject: ReviewSubject {
-                repo: REPO.into(),
-                pr: 7,
-                head_sha: HEAD.into(),
-            },
-        },
-        priority,
-    }
-}
-
-fn requested(priority: Option<Priority>) -> EventBody {
-    EventBody::JobRequested(JobRequested {
-        job: review(priority),
-    })
-}
-
-fn created(job: u64, priority: Option<Priority>) -> EventBody {
-    EventBody::JobCreated(JobCreated {
-        job_id: JobId(job),
-        work: Work::Taskless(review(priority)),
-        tier: Tier::Complex,
-        limits: Limits {
-            turn_budget: 75,
-            turn_ceiling: 150,
-            token_budget: 400_000,
-            token_ceiling: 600_000,
-            result_resume_max_tokens: 100_000,
-        },
-        schema: "review/1".into(),
-    })
+/// A review job with this priority. Returns its id and the decisions on it.
+fn request(sim: &mut Sim, priority: Option<Priority>) -> (u64, Vec<EventBody>) {
+    place_review_as(sim, head(7, HEAD), priority)
 }
 
 /// The dispatch transaction of a job without a task: no row changes state.
@@ -116,10 +86,10 @@ fn start(sim: &mut Sim, at: AttemptRef) {
     sim.input(started("h1", at));
 }
 
-/// A review job requested on a `ready` core, running as J-13 attempt 1.
+/// A review job on a `ready` core, running as J-13 attempt 1.
 fn running() -> Sim {
     let mut sim = ready();
-    sim.input(requested(None));
+    request(&mut sim, None);
     start(&mut sim, J);
     sim
 }
@@ -182,30 +152,16 @@ fn queue(sim: &Sim) -> Vec<Waiter> {
 }
 
 #[test]
-fn a_requested_job_is_created_placed_and_reserved_without_a_row() {
+fn a_job_is_placed_and_reserved_without_a_row() {
     let mut sim = ready();
 
-    let decisions = sim.input(requested(None));
+    let (job, decisions) = request(&mut sim, None);
 
-    let mut expected = vec![created(13, None)];
-    expected.extend(dispatched(J, AttemptReason::First));
-    assert_eq!(decisions, expected);
+    assert_eq!(job, 13);
+    assert_eq!(decisions, dispatched(J, AttemptReason::First));
     assert_eq!(sim.state.tasks.len(), 0);
-    assert_eq!(sim.state.job_requests, vec![]);
     assert_eq!(sim.state.reserved_on(&"h1".into()), WORKER_SIZE);
     assert_eq!(queue(&sim), vec![]);
-}
-
-#[test]
-fn two_equal_requests_make_two_jobs() {
-    let mut sim = ready();
-
-    let first = sim.input(requested(None));
-    let second = sim.input(requested(None));
-
-    assert_eq!(first[0], created(13, None));
-    assert_eq!(second[0], created(20, None));
-    assert_eq!(sim.state.job_requests, vec![]);
 }
 
 #[test]
@@ -217,12 +173,12 @@ fn the_queue_orders_jobs_and_rows_by_priority_then_creation() {
 
     // A job with no priority of its own sorts as P1.
     assert_eq!(
-        sim.input(requested(None)),
-        vec![created(34, None), job_held(34, no_slot(&[]))]
+        request(&mut sim, None),
+        (34, vec![job_held(34, no_slot(&[]))])
     );
     assert_eq!(
-        sim.input(requested(Some(Priority::P2))),
-        vec![created(38, Some(Priority::P2)), job_held(38, no_slot(&[])),]
+        request(&mut sim, Some(Priority::P2)),
+        (38, vec![job_held(38, no_slot(&[]))])
     );
     sim.input(add_task(3, Priority::P0));
 
@@ -248,7 +204,7 @@ fn the_queue_orders_jobs_and_rows_by_priority_then_creation() {
 fn a_pass_ends_the_job_and_touches_no_task() {
     let mut sim = ready();
     let row = sim.start_task(1);
-    assert_eq!(sim.input(requested(None))[0], created(27, None));
+    assert_eq!(request(&mut sim, None).0, 27);
     let at = at(27, 1);
     start(&mut sim, at);
     let tasks = sim.state.tasks.clone();
@@ -586,7 +542,7 @@ fn the_fifth_infrastructure_requeue_in_a_row_raises_an_alert() {
 #[test]
 fn a_reject_releases_the_reservation_and_the_job_is_placed_again_on_the_next_tick() {
     let mut sim = ready();
-    sim.input(requested(None));
+    request(&mut sim, None);
 
     let on_reject = sim.input(EventBody::AttemptRejected(AttemptRejected {
         host_id: "h1".into(),
@@ -626,7 +582,7 @@ fn a_job_no_host_could_hold_raises_an_alert_and_waits() {
     sim.input(enrol_host("h1"));
     sim.input(register("h1", 2, &[]));
 
-    let decisions = sim.input(requested(None));
+    let (_, decisions) = request(&mut sim, None);
 
     let no_room = Binding::Reservation {
         size: WORKER_SIZE,
@@ -635,13 +591,13 @@ fn a_job_no_host_could_hold_raises_an_alert_and_waits() {
     assert_eq!(
         decisions,
         vec![
-            created(11, None),
             job_held(11, no_room.clone()),
             fill_stopped(IdleReason::Limit, no_room, 0),
             alert(
                 AlertKind::Unfittable,
                 Subject::Job { job_id: JobId(11) },
-                "no registered host has the tags and the capacity"
+                "no registered host has the tags and the capacity, with a daemon of protocol minor 1 \
+                 or later"
             ),
         ]
     );
@@ -649,7 +605,7 @@ fn a_job_no_host_could_hold_raises_an_alert_and_waits() {
 }
 
 #[test]
-fn a_hard_stop_holds_a_requested_job_in_the_queue() {
+fn a_hard_stop_holds_a_job_without_a_task_in_the_queue() {
     let mut sim = ready();
     sim.input(EventBody::StopSet(StopSet {
         scope: StopScope::Hard,
@@ -657,7 +613,7 @@ fn a_hard_stop_holds_a_requested_job_in_the_queue() {
         reason: "maintenance".into(),
     }));
 
-    let decisions = sim.input(requested(None));
+    let (_, decisions) = request(&mut sim, None);
 
     let stop = Binding::Stop {
         scope: StopScope::Hard,
@@ -666,7 +622,6 @@ fn a_hard_stop_holds_a_requested_job_in_the_queue() {
     assert_eq!(
         decisions,
         vec![
-            created(15, None),
             job_held(15, stop.clone()),
             fill_stopped(IdleReason::Stop, stop, 0),
         ]
@@ -696,7 +651,7 @@ fn a_token_request_of_a_review_attempt_is_minted_read_only() {
 #[test]
 fn the_outbox_owes_a_read_only_token_and_then_the_assign() {
     let mut sim = ready();
-    sim.input(requested(None));
+    request(&mut sim, None);
 
     assert_eq!(
         sim.state.outbox(),
@@ -710,11 +665,15 @@ fn the_outbox_owes_a_read_only_token_and_then_the_assign() {
 
 #[test]
 fn a_run_of_a_job_without_a_task_replays() {
-    let mut sim = running();
-    sim.input(death(J, Cause::Unknown));
+    let mut sim = ready();
+    let first = reviewed_by_the_core(&mut sim);
+    sim.input(death(first, Cause::Unknown));
     sim.wait(Span::mins(6));
-    start(&mut sim, at(13, 2));
-    sim.input(result(at(13, 2), pass(), None));
+    let second = at(first.job_id.0, 2);
+    start(&mut sim, second);
+    let decisions = sim.input(result(second, pass(), None));
+
+    assert_eq!(decisions[0], applied(second, ReviewVerdict::Pass));
 
     sim.assert_replays();
     let json = serde_json::to_string(&sim.log).unwrap();

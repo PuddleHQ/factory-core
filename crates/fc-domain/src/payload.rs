@@ -16,8 +16,8 @@ use crate::model::{
     PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason,
     ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome,
     RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope, TaskClass,
-    TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause, UnlinkReason,
-    UsageWindow, Work,
+    TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow,
+    Work,
 };
 use crate::result::Finding;
 use serde::{Deserialize, Serialize};
@@ -254,15 +254,6 @@ pub struct JobCreated {
     pub tier: Tier,
     pub limits: Limits,
     pub schema: String,
-}
-
-/// A job without a task is asked for. The flows' own rules create their
-/// jobs with `job.created` directly; this input has no producer in the core
-/// and is how a test starts one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JobRequested {
-    #[serde(flatten)]
-    pub job: Taskless,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

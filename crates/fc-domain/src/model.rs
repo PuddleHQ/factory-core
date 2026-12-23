@@ -208,7 +208,7 @@ impl JobKind {
 
 /// The PR head a `review` job judges: the subject `review {repo, pr,
 /// head_sha}` of flow 5 §1.1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename = "review")]
 pub struct ReviewSubject {
     pub repo: RepoName,
@@ -228,7 +228,7 @@ impl ReviewSubject {
 
 /// What a job without a task works on: one variant per kind, each with the
 /// subject its kind has.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TasklessWork {
     Review { subject: ReviewSubject },
@@ -919,6 +919,8 @@ pub enum AlertKind {
     PrConflict,
     PrQueueFailed,
     PrUnreadable,
+    /// No review can judge the head (F6-J34).
+    PrUnjudged,
     /// GitHub shows the opposite of the core's verdict on a PR, or the PR
     /// merged without a passing one (F6-J32).
     ReviewMismatch,
@@ -954,7 +956,8 @@ pub enum Subject {
 impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
-    /// occurrence and stay.
+    /// occurrence and stay, but for those of a failed job without a task: they
+    /// end with its next job.
     #[must_use]
     pub fn clears(self) -> bool {
         match self {
@@ -967,6 +970,7 @@ impl AlertKind {
             | Self::PrConflict
             | Self::PrQueueFailed
             | Self::PrUnreadable
+            | Self::PrUnjudged
             | Self::ReviewMismatch
             | Self::IntegrationRed
             | Self::CleanupKept

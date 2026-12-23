@@ -24,21 +24,6 @@ fn ready() -> Sim {
     Sim::ready_with(config_with_complex(None))
 }
 
-fn requested(pr: u64, sha: &str) -> EventBody {
-    EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr,
-                    head_sha: sha.into(),
-                },
-            },
-            priority: None,
-        },
-    })
-}
-
 fn rejected(at: AttemptRef, reason: RejectReason) -> EventBody {
     EventBody::AttemptRejected(AttemptRejected {
         host_id: "h1".into(),
@@ -87,7 +72,7 @@ fn reject_in_a_row(sim: &mut Sim, n: u32) -> Vec<Vec<EventBody>> {
 #[test]
 fn a_reject_that_counts_waits_5_minutes_and_not_one_tick() {
     let mut sim = ready();
-    sim.input(requested(7, HEAD));
+    place_review(&mut sim, head(7, HEAD));
     let until = T0 + Span::mins(5) + JITTER;
 
     let decisions = sim.input(rejected(J, RejectReason::WorktreeFailed));
@@ -110,7 +95,7 @@ fn a_reject_that_counts_waits_5_minutes_and_not_one_tick() {
 #[test]
 fn the_fifth_reject_in_a_row_that_counts_fails_the_job_after_3_hours() {
     let mut sim = ready();
-    sim.input(requested(7, HEAD));
+    place_review(&mut sim, head(7, HEAD));
 
     let rejects = reject_in_a_row(&mut sim, 5);
     let failed_at = sim.clock;
@@ -153,13 +138,12 @@ fn the_fifth_reject_in_a_row_that_counts_fails_the_job_after_3_hours() {
         first_idle.map(|event| event.recorded_at),
         Some(failed_at + Span::hours(2))
     );
-    sim.assert_replays();
 }
 
 #[test]
 fn an_accept_ends_the_row_of_rejects_and_leaves_the_backoff_of_deaths() {
     let mut sim = ready();
-    sim.input(requested(7, HEAD));
+    place_review(&mut sim, head(7, HEAD));
     reject_in_a_row(&mut sim, 4);
     sim.wait(Span::mins(121));
     let fifth = at(13, 5);
@@ -189,7 +173,7 @@ fn an_accept_ends_the_row_of_rejects_and_leaves_the_backoff_of_deaths() {
 #[test]
 fn a_reject_for_a_reason_of_the_host_never_counts() {
     let mut sim = ready();
-    sim.input(requested(7, HEAD));
+    place_review(&mut sim, head(7, HEAD));
     // Four that count come first, so one more of them would end the job.
     reject_in_a_row(&mut sim, 4);
     sim.wait(Span::mins(121));
@@ -216,7 +200,7 @@ fn a_reject_for_a_reason_of_the_host_never_counts() {
 #[test]
 fn a_death_before_the_accept_leaves_the_count_of_rejects() {
     let mut sim = ready();
-    sim.input(requested(7, HEAD));
+    place_review(&mut sim, head(7, HEAD));
     reject_in_a_row(&mut sim, 4);
     sim.wait(Span::mins(121));
 
@@ -256,11 +240,9 @@ fn the_row_of_a_task_is_placed_again_after_each_reject_whatever_its_reason() {
 
 // ---------- the cancel (flow 6 §3.5, group 3) ----------
 
-/// Requests a review and returns its job's first attempt.
+/// Places a review and returns its job's first attempt.
 fn request(sim: &mut Sim, pr: u64, sha: &str) -> AttemptRef {
-    sim.input(requested(pr, sha));
-    let newest = sim.state.jobs.keys().next_back();
-    at(newest.map_or(0, |job| job.0), 1)
+    at(place_review(sim, head(pr, sha)).0, 1)
 }
 
 /// The row T-1 waits on its pull request 7, which GitHub shows at `HEAD`.
@@ -283,6 +265,13 @@ fn reviewing() -> (Sim, AttemptRef) {
     let mut sim = with_pull_request();
     let review = request(&mut sim, 7, HEAD);
     sim.start(review);
+    (sim, review)
+}
+
+/// As `reviewing`, by the core's own decision, so that the log replays.
+fn reviewing_by_the_core() -> (Sim, AttemptRef) {
+    let mut sim = ready();
+    let review = reviewed_by_the_core(&mut sim);
     (sim, review)
 }
 
@@ -337,7 +326,7 @@ fn pass() -> Value {
 
 #[test]
 fn a_new_head_cancels_the_running_review_of_the_old_one_with_one_order() {
-    let (mut sim, review) = reviewing();
+    let (mut sim, review) = reviewing_by_the_core();
 
     let on_new_head = sim.input(new_head());
     let again = sim.input(observed(observation(HEAD2, Some(Conclusion::Success))));
@@ -448,7 +437,7 @@ fn a_review_in_backoff_whose_head_moved_ends_at_once() {
 
 #[test]
 fn a_restart_of_the_core_between_the_order_and_the_death_owes_the_same_kill() {
-    let (mut sim, review) = reviewing();
+    let (mut sim, review) = reviewing_by_the_core();
     sim.input(new_head());
     let owed = Intent::Kill {
         at: review,

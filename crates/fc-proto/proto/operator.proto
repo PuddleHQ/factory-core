@@ -104,7 +104,8 @@ message PrStatus { string repo = 1; uint64 number = 2; string landing_state = 3;
                    string head_sha = 4;
                    // the PR and the verdict that hold back a passed review
                    string review_held_by = 5;
-                   // of this head: none, running J-41, or V-3 block
+                   // of this head: V-3 block, running J-41, or none, with
+                   // what holds it back such as none (P6)
                    string review = 6; }
 message HostStatus { string host_id = 1; string name = 2; string state = 3;
                      uint32 live_attempts = 4; }

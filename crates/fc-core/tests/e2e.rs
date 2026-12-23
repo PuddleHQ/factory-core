@@ -482,8 +482,9 @@ fn cleaned(events: &[fc_domain::Event]) -> HashSet<CleanupOf> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_forged_review_lands_nothing_until_the_core_itself_has_passed_the_head() {
     let mut h = Harness::with_review().await;
+    h.ci_after(u32::MAX);
     h.start(None).await;
-    let _daemon = enrol(&mut h).await;
+    let daemon = enrol(&mut h).await;
     h.fake
         .with_world(|world| {
             let ci = &mut world.repos.get_mut(&RepoName::from(REPO)).unwrap().ci;
@@ -495,8 +496,11 @@ async fn a_forged_review_lands_nothing_until_the_core_itself_has_passed_the_head
         types(&h.events().await).contains(&"task.pr_linked")
     })
     .await;
-    let head = h
-        .fake
+    // The core makes its review as soon as CI passes, and it waits for the
+    // daemon.
+    daemon.stay_offline(true);
+    h.stop().await;
+    h.fake
         .with_world(|world| {
             let repo = world.repos.get_mut(&RepoName::from(REPO)).unwrap();
             let head = repo.prs[0].head_sha.clone();
@@ -505,10 +509,11 @@ async fn a_forged_review_lands_nothing_until_the_core_itself_has_passed_the_head
                 state: "success".into(),
                 description: None,
             };
-            repo.statuses.insert(head.clone(), vec![forged]);
-            head
+            repo.statuses.insert(head, vec![forged]);
         })
         .unwrap();
+    h.start(None).await;
+    h.ci_after(0);
     let everything_passes = |body: &EventBody| {
         let EventBody::GhPrObserved(seen) = body else {
             return false;
@@ -535,9 +540,7 @@ async fn a_forged_review_lands_nothing_until_the_core_itself_has_passed_the_head
         world.repos[&RepoName::from(REPO)].merged.clone()
     };
     let merged_unreviewed = merged(&h);
-    h.stop().await;
-    drop(h.request_review(1, &head).await);
-    h.start(None).await;
+    daemon.stay_offline(false);
     wait_for("the merge", &mut h, async |h| merged(h) == [1]).await;
     h.stop().await;
 
@@ -551,13 +554,14 @@ async fn a_forged_review_lands_nothing_until_the_core_itself_has_passed_the_head
 }
 
 /// Runs one task to `done` on a repo that requires `review`: the verdict, its
-/// statuses, the merge and both cleanups. No rule asks for
-/// a review yet, so the test does, while the core is down. The core that
-/// comes up then is armed to die at `kill_at`. Whatever it posted before it
-/// died, each commit gets one status and one read-back. `at_death` is how many
-/// statuses GitHub and how many read-backs the log had when it died.
+/// statuses, the merge and both cleanups. CI has no word on the head until the
+/// core that is armed to die at `kill_at` runs, so that one makes the review.
+/// Whatever it posted before it died, each commit gets one status and one
+/// read-back. `at_death` is how many statuses GitHub and how many read-backs
+/// the log had when it died.
 async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
     let mut h = Harness::with_review().await;
+    h.ci_after(u32::MAX);
     h.start(None).await;
     let daemon = enrol(&mut h).await;
     h.cli(TASK_ADD).await.unwrap();
@@ -579,8 +583,8 @@ async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
     // is owed no read-back.
     set_queue(&h, FakeQueue::Holds);
     let head = pr(&h).head_sha;
-    drop(h.request_review(1, &head).await);
     h.start(Some(kill_at)).await;
+    h.ci_after(0);
     daemon.stay_offline(false);
     let mut seen_at_death = Vec::new();
     wait_for("both read-backs", &mut h, async |h| {
@@ -675,3 +679,35 @@ status_kill_point!(
     statuses: 2,
     read_backs: 1
 );
+
+/// F6-J35: the ruleset of one repo stops no core. The alert names what is
+/// missing, before any review waits, and a restart keeps the one alert.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_without_a_complex_tier_starts_and_names_the_repo_that_requires_review() {
+    let alert = format!(
+        "alert unfittable {{\"kind\":\"repo\",\"repo\":\"{REPO}\"}} the ruleset requires \
+         `review`, and `tiers.complex` names no runtime"
+    );
+    let alerts = async |h: &Harness| -> Vec<String> {
+        let status = h.cli(&["status"]).await.unwrap();
+        let lines = status.lines().filter(|line| line.starts_with("alert "));
+        lines.map(str::to_owned).collect()
+    };
+    let mut h = Harness::with_config(CI_AND_REVIEW, "").await;
+    h.start(None).await;
+    h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
+        .await
+        .unwrap();
+    wait_for("the alert of the repo", &mut h, async |h| {
+        !alerts(h).await.is_empty()
+    })
+    .await;
+    let raised = alerts(&h).await;
+
+    h.stop().await;
+    h.start(None).await;
+
+    assert_eq!(raised, [alert]);
+    assert_eq!(alerts(&h).await, raised);
+    assert_eq!(h.deaths, 0);
+}

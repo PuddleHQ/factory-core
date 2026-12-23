@@ -47,7 +47,7 @@ pub(crate) fn token_scope(state: &State, job: &Job) -> Option<(RepoName, Vec<Str
 
 /// A new job for `work`. Its id is the sequence number its `job.created`
 /// gets as the next event (F5-J1).
-fn job_created(state: &State, work: Work) -> (JobId, EventBody) {
+pub(super) fn job_created(state: &State, work: Work) -> (JobId, EventBody) {
     let job_id = JobId(state.last_seq + 1);
     let kind = work.kind();
     let created = EventBody::JobCreated(JobCreated {
@@ -169,17 +169,6 @@ fn dispatch(state: &State, candidate: Candidate<'_>, placement: Placement, unsti
         })
     }));
     out
-}
-
-/// A requested job without a task is created, and then waits in the launch
-/// queue for a host like a row (flow 5 §1.1).
-pub(crate) fn requests(state: &State) -> Batch {
-    state
-        .job_requests
-        .first()
-        .map(|job| job_created(state, Work::Taskless(job.clone())).1)
-        .into_iter()
-        .collect()
 }
 
 /// J98: the driver's `unstick` creates a new worker job on the task's

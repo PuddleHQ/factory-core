@@ -12,15 +12,15 @@ use crate::payload::{
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
     EffectFailed, EffectGivenUp, EffectRetried, FillStopped, GhPoll, GhRateLimited, HostCmdAcked,
     HostEnrolled, HostHeartbeat, HostRegistered, HostSessionOpened, HostSilence, HostSpoolAcked,
-    InputRefused, JobAssignPending, JobCreated, JobFinished, JobRequested, JudgmentRecorded,
-    LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
-    PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
-    ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
-    ReviewStatus, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
-    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
-    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
-    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
-    UsageProbeRestarted, UsageSampled,
+    InputRefused, JobAssignPending, JobCreated, JobFinished, JudgmentRecorded, LanderArm,
+    LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable,
+    QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased,
+    ResourceSampled, ResultApplied, ResultReceived, ResultRefused, ReviewStatus, RuntimeApiError,
+    RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
+    StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
+    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
+    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
+    UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -281,7 +281,6 @@ catalogue! {
     Decision "queue.held"              v 1 => QueueHeld(QueueHeld),
     Decision "fill.stopped"            v 1 => FillStopped(FillStopped),
 
-    Input    "job.requested"           v 1 => JobRequested(JobRequested),
     Decision "job.created"             v 2 => JobCreated(JobCreated),
     Decision "attempt.created"         v 1 => AttemptCreated(AttemptCreated),
     Decision "reservation.charged"     v 2 => ReservationCharged(ReservationCharged),

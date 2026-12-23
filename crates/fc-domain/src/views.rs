@@ -6,11 +6,11 @@ use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timest
 use crate::knobs;
 use crate::model::{
     CleanupOf, DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState,
-    TaskState,
+    ReviewSubject, TaskState,
 };
 use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
-use crate::rules::reviews;
+use crate::rules::reviews::{self, NoReview};
 use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
 use std::collections::BTreeMap;
 
@@ -269,6 +269,13 @@ impl State {
             .is_some_and(|shown| !shown.is_later)
     }
 
+    /// Whether the current head of `pr` needs a review now, and why not when
+    /// it does not (flow 6 §3.1). `None` for a PR that the core does not track.
+    #[must_use]
+    pub fn review_due(&self, pr: &PrRef) -> Option<Result<ReviewSubject, NoReview>> {
+        Some(reviews::due(self, self.landing(pr)?))
+    }
+
     /// The earliest time after `now` at which a rule may fire with no new
     /// input: the writer sets its timer to it, with `TICK_S` as the backstop
     /// (J87).
@@ -329,6 +336,14 @@ impl State {
             }
         }
         due.extend(self.stops.iter().map(|stop| stop.until));
+        due.extend(
+            self.landings
+                .iter()
+                .filter_map(|record| match reviews::due(self, record) {
+                    Err(NoReview::Failed { until, .. }) => Some(until),
+                    Ok(_) | Err(_) => None,
+                }),
+        );
         due.extend(
             self.waits()
                 .filter_map(|(_, hold)| hold.filter(|hold| hold.lacks_room())?.no_room_since)
@@ -411,7 +426,6 @@ impl State {
             | EventBody::UsageLimitHit(_)
             | EventBody::QueueHeld(_)
             | EventBody::FillStopped(_)
-            | EventBody::JobRequested(_)
             | EventBody::JobCreated(_)
             | EventBody::AttemptCreated(_)
             | EventBody::ReservationCharged(_)

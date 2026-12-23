@@ -621,7 +621,7 @@ fn status_reply() -> pb::StatusReply {
                         number: 12,
                         landing_state: "armed".into(),
                         head_sha: "abc".into(),
-                        review: "V-3 pass".into(),
+                        review: "running J-20".into(),
                         review_held_by: String::new(),
                     },
                     pb::PrStatus {
@@ -693,7 +693,7 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
         core.cli(&["status"]).await.unwrap(),
         "last event 104\n\
          task T-1 [P2] blocked blocked: relaunch-cap | J-14/3 dead on work-1 (3 counted deaths) \"blocked one\"\n\
-         task T-2 [P0] running | acme/widgets#12 armed at abc, review: V-3 pass | acme/gadgets#3 open at def, review held by acme/gadgets#4 (V-2 block) \"landing\"\n\
+         task T-2 [P0] running | acme/widgets#12 armed at abc, review: running J-20 | acme/gadgets#3 open at def, review held by acme/gadgets#4 (V-2 block) \"landing\"\n\
          task T-3 [P1] queued held: \"waits for T-2\" \"waiting\"\n\
          job J-20 [P1] review acme/widgets#12 at abc held: \"backoff until 7 ms\" | J-20/1 dead on work-1 (1 counted deaths, 2 counted rejects)\n\
          job J-21 [P0] review acme/gadgets#3 at def\n\

@@ -546,7 +546,7 @@ fn another_pool_is_the_same_reason_for_the_2_h() {
     }
     config.tiers.insert(Tier::Complex, other);
     let mut sim = Sim::ready_with(config);
-    sim.input(review_requested());
+    place_review(&mut sim, head(7, HEAD));
     sim.wait(Span::hours(1));
 
     // The row comes before the job, and its pool is another one.
@@ -889,8 +889,8 @@ fn an_unstick_that_lacks_room_raises_the_alert_too() {
     assert_eq!(alerts(&sim), vec![idle, no_room_since(1, T0)]);
 }
 
-/// `Sim::ready` with `cores` cores on `h1`, and a request for a job without a
-/// task. Returns the decisions on the request.
+/// `Sim::ready` with `cores` cores on `h1`, and a job without a task. Returns the
+/// decisions on the job.
 fn with_a_review(cores: u32) -> (Sim, Vec<EventBody>) {
     let mut config = config(None);
     if let Some(choices) = config.tiers.get(&Tier::Standard).cloned() {
@@ -898,23 +898,8 @@ fn with_a_review(cores: u32) -> (Sim, Vec<EventBody>) {
     }
     let mut sim = Sim::ready_with(config);
     sim.input(host_with(cores, 4, &[]));
-    let decisions = sim.input(review_requested());
+    let (_, decisions) = place_review(&mut sim, head(7, HEAD));
     (sim, decisions)
-}
-
-fn review_requested() -> EventBody {
-    EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: HEAD.into(),
-                },
-            },
-            priority: None,
-        },
-    })
 }
 
 #[test]

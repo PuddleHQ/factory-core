@@ -307,7 +307,6 @@ impl State {
                 };
             }
 
-            EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
             EventBody::JobCreated(e) => self.job_created(e),
             EventBody::AttemptCreated(e) => self.attempt_created(e),
             EventBody::ReservationCharged(e) => {
@@ -356,7 +355,9 @@ impl State {
                 }
             }
             EventBody::JobFinished(e) => {
+                let now = self.now;
                 if let Some(job) = self.jobs.get_mut(&e.job_id) {
+                    job.finished_at = Some(now);
                     job.state = match e.outcome {
                         JobOutcome::Succeeded => JobState::Succeeded,
                         JobOutcome::Failed => JobState::Failed,
@@ -855,22 +856,18 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(task_id) {
                     task.current_job = Some(e.job_id);
                     task.jobs.push(e.job_id);
+                    task.unstuck_for = None;
                 }
                 Owner::Task {
                     kind: *kind,
                     task_id: *task_id,
                 }
             }
-            Work::Taskless(job) => {
-                if let Some(asked) = self.job_requests.iter().position(|r| r == job) {
-                    self.job_requests.remove(asked);
-                }
-                Owner::Own {
-                    job: job.clone(),
-                    wait: Box::default(),
-                    cleanups: Vec::new(),
-                }
-            }
+            Work::Taskless(job) => Owner::Own {
+                job: job.clone(),
+                wait: Box::default(),
+                cleanups: Vec::new(),
+            },
         };
         self.jobs.insert(
             e.job_id,
@@ -883,6 +880,7 @@ impl State {
                 state: JobState::Active,
                 counted_deaths: 0,
                 attempts: Vec::new(),
+                finished_at: None,
             },
         );
     }
@@ -1052,6 +1050,7 @@ impl State {
             prs: Vec::new(),
             pr_intent: None,
             unstick: None,
+            unstuck_for: None,
             backoff_step: 0,
             infra_streak: 0,
             brief: Brief::default(),
@@ -1079,7 +1078,7 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(task_id) {
                     task.held = None;
                     if e.reason == AttemptReason::Unstick {
-                        task.unstick = None;
+                        task.unstuck_for = task.unstick.take();
                     }
                 }
             }

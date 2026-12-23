@@ -17,8 +17,8 @@ use fc_domain::payload::{
 use fc_domain::placement::Board;
 use fc_domain::state::{Job, LandingRecord, Owner, State};
 use fc_domain::{
-    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, JudgmentId, ParseIdError, PoolId, PrRef,
-    RepoName, Span, TaskId, Timestamp,
+    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
+    PrRef, RepoName, Span, TaskId, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -120,6 +120,10 @@ fn new_token() -> Result<String, Status> {
         .map_err(|e| Status::internal(format!("reading /dev/urandom: {e}")))?;
     Ok(format!("fch_{}", crate::hex(&bytes)))
 }
+
+/// The longest reason of an `unstick`, in bytes: the worker's prompt holds all
+/// of it. It is the 256 KB of an ingested document (F6-J57).
+const MAX_REASON: usize = 256_000;
 
 /// GitHub's longest owner and repository names, in bytes.
 const MAX_OWNER: usize = 39;
@@ -299,6 +303,12 @@ impl Operator for OperatorService {
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
         }
+        if r.reason.len() > MAX_REASON {
+            return Err(invalid(format!(
+                "the reason of an unstick has {} bytes, at most {MAX_REASON}",
+                r.reason.len()
+            )));
+        }
         let unstuck = EventBody::TaskUnstuck(TaskUnstuck {
             task_id,
             reason: r.reason,
@@ -430,15 +440,6 @@ fn job_statuses(state: &State, waits: &Waits, pick: impl Fn(&Job) -> bool) -> Ve
     picked.filter_map(own).collect()
 }
 
-/// When a failed job failed: the pass that fails it releases its last attempt.
-fn failed_at(job: &Job) -> Option<Timestamp> {
-    let last = job
-        .attempts
-        .last()
-        .filter(|_| job.state == JobState::Failed)?;
-    Some(last.reservation.as_ref()?.released.as_ref()?.at)
-}
-
 /// What holds each waiting row and job now, in words.
 #[derive(Default)]
 struct Waits {
@@ -462,12 +463,18 @@ impl Waits {
 
 /// What the core has on each PR, found without a walk per row.
 struct Prs<'a> {
+    state: &'a State,
     landings: BTreeMap<&'a PrRef, &'a LandingRecord>,
     /// The PR and the verdict that hold back the review of the first PR.
     held: BTreeMap<&'a PrRef, (&'a PrRef, JudgmentId)>,
-    /// By repo, PR and head: the verdict, or the active job that will give one.
-    reviews: BTreeMap<(&'a RepoName, u64, &'a str), String>,
+    /// The verdict on each head.
+    verdicts: BTreeMap<Head<'a>, &'a JudgmentRecorded>,
+    /// The active review of each head.
+    running: BTreeMap<Head<'a>, JobId>,
 }
+
+/// Repo, PR and commit.
+type Head<'a> = (&'a RepoName, u64, &'a str);
 
 impl<'a> Prs<'a> {
     fn of(state: &'a State) -> Self {
@@ -475,28 +482,66 @@ impl<'a> Prs<'a> {
         let active = state.jobs.values().filter_map(|job| match &job.owner {
             Owner::Own { job: taskless, .. } if job.state == JobState::Active => {
                 let TasklessWork::Review { subject } = &taskless.work;
-                Some((head(subject), format!("running {}", job.job_id)))
+                Some((head(subject), job.job_id))
             }
             Owner::Own { .. } | Owner::Task { .. } => None,
         });
         let verdicts = state.judgments.values().map(|judgment| {
-            let Judged::Review {
-                subject, verdict, ..
-            } = &judgment.judged;
-            let verdict = format!("{} {}", judgment.judgment_id, wire_name(verdict));
-            (head(subject), verdict)
+            let Judged::Review { subject, .. } = &judgment.judged;
+            (head(subject), judgment)
         });
         Self {
+            state,
             held: state.reviews_held(),
             landings: state.landings.iter().map(|l| (&l.pr, l)).collect(),
-            // The later entry of a head stands, so a verdict goes before a job.
-            reviews: active.chain(verdicts).collect(),
+            verdicts: verdicts.collect(),
+            running: active.collect(),
         }
+    }
+
+    /// The review of the PR's current head (flow 6 §14): its verdict, its
+    /// active job, or `none` with what holds it back.
+    fn review(&self, landing: &LandingRecord) -> String {
+        let pr = &landing.pr;
+        let at = (&pr.repo, pr.number, landing.head_sha.as_str());
+        if let Some(judgment) = self.verdicts.get(&at) {
+            let Judged::Review { verdict, .. } = &judgment.judged;
+            return format!("{} {}", judgment.judgment_id, wire_name(verdict));
+        }
+        let held = match self.state.review_due(pr) {
+            // A repo that stopped to require `review` keeps the job it has.
+            None | Some(Err(NoReview::NotRequired)) => {
+                return self
+                    .running
+                    .get(&at)
+                    .map_or_else(|| "none".into(), |job_id| format!("running {job_id}"));
+            }
+            Some(Ok(_) | Err(NoReview::Ended | NoReview::NotReady | NoReview::Judged)) => {
+                return "none".into();
+            }
+            Some(Err(NoReview::Active { job_id })) => return format!("running {job_id}"),
+            Some(Err(NoReview::Cancelled { job_id })) => {
+                format!("{job_id} is cancelled and has not ended")
+            }
+            Some(Err(NoReview::OtherHead { job_id })) => {
+                format!("{job_id} of another head has not ended")
+            }
+            Some(Err(NoReview::LiveAttempt)) => "live attempt".into(),
+            Some(Err(NoReview::UnstickWaits)) => "unstick waits".into(),
+            Some(Err(NoReview::Precheck(rule))) => format!("{rule:?}"),
+            Some(Err(NoReview::Failed { job_id, until })) => {
+                format!("{job_id} failed, the next not before {} ms", until.0)
+            }
+            Some(Err(NoReview::Spent)) => format!(
+                "at least {} counted deaths in the failed reviews of the head",
+                knobs::REVIEW_DEATHS_MAX
+            ),
+        };
+        format!("none ({held})")
     }
 
     fn status(&self, pr: &PrRef) -> pb::PrStatus {
         let landing = self.landings.get(pr);
-        let review = landing.and_then(|l| self.reviews.get(&(&pr.repo, pr.number, &l.head_sha)));
         pb::PrStatus {
             repo: pr.repo.0.clone(),
             number: pr.number,
@@ -506,7 +551,7 @@ impl<'a> Prs<'a> {
                 .held
                 .get(pr)
                 .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
-            review: review.map_or_else(|| "none".to_owned(), String::clone),
+            review: landing.map_or_else(|| "none".into(), |l| self.review(l)),
         }
     }
 }
@@ -591,7 +636,8 @@ fn status(state: &State) -> pb::StatusReply {
         tasks,
         jobs: job_statuses(state, &waits, |job| job.state == JobState::Active),
         failed_jobs: job_statuses(state, &waits, |job| {
-            failed_at(job).is_some_and(|at| state.now - at < FAILED_SHOWN)
+            let is_recent = |at| state.now - at < FAILED_SHOWN;
+            job.state == JobState::Failed && job.finished_at.is_some_and(is_recent)
         }),
         hosts,
         pools,
