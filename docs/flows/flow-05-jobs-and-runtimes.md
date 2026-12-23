@@ -813,9 +813,12 @@ attempt's credential helper and the git config of F5-J33:
 
 `<url>` comes from the daemon's config. The repository has no remote configured, so
 no config can point the fetch elsewhere. The merge base, the checkout and the diff
-follow from the commit and `refs/judged/base`. GitHub gives a commit by its id also
-when no branch holds it any more (verified 2026-12-23, the head of a merged PR whose
-branch was deleted), so a force-push or a deleted branch does not stop a placement.
+follow from the commit and `refs/judged/base`. A deleted branch does not stop a
+placement: GitHub gave the head of a merged PR by its id after its branch was deleted
+(verified 2026-12-23, pull request 20 of factory-core). A local bare repository gave a
+commit that no ref held (verified the same day). That GitHub also gives a head that a
+force-push replaced is inferred from the two, and was not tried. If it does not, the
+placement is rejected as below, and the new head gets its own review.
 The placement does not take the mirror's lock, so it holds up no worker, and no worker
 holds it up.
 
@@ -832,11 +835,19 @@ learns its path.
   the text names the limit. The limit is under START_DEADLINE (10 min), so the
   daemon's own reason arrives first. The size of the diff has no limit.
 
-**An older daemon** does not know `previous_verdict` and `task_text`. It ignores them
-and writes no file, and the run then cannot answer (§5.6). A daemon that knows them
-registers with a higher `protocol_minor`. The core places a `review` only on a host
-with that minor or a later one. A job with no such host waits with the binding
-`runtime` and raises `unfittable` (**judgment**, F5-J44).
+**An older daemon** is kept out by its `protocol_minor` (**judgment**, F5-J44). The core
+places a judged head only on a host whose daemon registered with the minor that the
+job needs, or a later one:
+
+| minor | the daemon |
+|---|---|
+| 0 | takes the head, the base and the diff from the mirror, which a worker can write |
+| 1 | fetches them from GitHub (F5-J39) |
+| 2 | also writes `previous-verdict.txt` and `task.txt`. Minor 1 ignores the two fields, and its run cannot answer (§5.6) |
+
+The core asks for minor 1 from the pull request that creates `review` jobs, and for
+minor 2 from the one that sends the two fields. A job with no such host waits with the
+binding `runtime` and raises `unfittable`.
 
 Flow 6 §8 removes the directory once the job has finished
 ([flow 6 §8](flow-06-landing.md#8-cleanup), F6-J31).
@@ -1283,17 +1294,26 @@ straight to an investigator (confirmed, G19).
 blocking, repeats?}], previous: [{finding, fixed, why}], summary}`
 
 - **`findings`** has at most REVIEW_FINDINGS_MAX (50) entries (**judgment**, F5-J43). The
-  list goes into the log and into the `Assign` of the next review.
+  list goes into the log and into the `Assign` of the next review. The schema that the run gets
+  says `maxItems: 50`, so the runtime can hold the run to it. The core's refusal is the
+  backstop.
 - **`previous`** answers the last verdict of the PR, which the run reads in
   `previous-verdict.txt` (§3.10). `finding` is the id of a finding of that verdict, such as
   `V-1.1` ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)). Each *blocking* finding of
-  it needs one entry. An entry for a finding that did not block is allowed and has no effect.
+  it needs an entry. Two entries for one finding count as not fixed if either says so. The core
+  ignores an entry for a finding that did not block, for an id that the verdict does not have,
+  and every entry when the PR has no earlier verdict.
 - **`fixed`** means "it does not block any more" (**judgment**, F5-J46). A finding that was
   wrong is `fixed: true`, with the reason in `why`. Otherwise a wrong finding could never end.
 - **`repeats`** is the id of an old finding that this one brings back (**judgment**, F5-J46). A
   blocking finding that is not `fixed` must be repeated by a blocking finding of the new list.
   The next review reads only the newest verdict, so a finding that nobody repeats would be
-  lost while it still blocks.
+  lost while it still blocks. An id that the last verdict does not have is dropped, and the
+  record says so: the finding in `evidence[]` then has `repeats_unknown` with that id in place
+  of `repeats` ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)).
+
+**A paid review is not thrown away for a slip that changes nothing.** The core refuses only what
+leaves the verdict unclear, or is too large to store.
 
 **What the core refuses.** The first line that applies gives the text. The texts are
 stored, so they never change under one version of the rules (F5-J35, F5-J38):
@@ -1303,14 +1323,25 @@ stored, so they never change under one version of the rules (F5-J35, F5-J38):
 | has more than 50 findings | `51 findings, at most 50` |
 | is a `block` without a blocking finding (built) | `verdict block requires a blocking finding` |
 | is a `pass` or `notes` with one (built) | `a blocking finding requires the verdict block` |
-| has an entry in `previous`, and the PR has no earlier verdict | `previous names V-1.1, and the PR has no earlier verdict` |
-| has an entry for an id that the last verdict does not have | `previous names V-7.1, which is not a finding of V-1` |
-| has two entries for one finding | `previous names V-1.1 twice` |
 | has no entry for a blocking finding of the last verdict | `previous names no answer to V-1.1` |
 | has a blocking old finding that is not fixed and not repeated | `V-1.1 is not fixed, and no blocking finding repeats it` |
 
 The third line and the last together give the rule that an open finding forces the verdict
-`block`. A refused result is an `invalid-result` death (§7.1), and `last-failure.txt` gives the
+`block`. The ids in the last two lines are the core's own, so no line above quotes the result.
+
+**A quoted string** (**judgment**, F5-J46). Where the core puts a string of a `review` result into
+a text or a field of its own, as in `repeats_unknown`, it first cuts the string to its first 80
+characters and adds `...` if it cut. Then it escapes the control characters, quotes and
+backslashes as Rust's `{:?}` does, without the outer quotes. The built texts
+`schema "..", expected ".."` and `kind "..", expected ".."` escape in the same way and do not
+cut. Those two stay as they are.
+
+**The schema id stays `review/1`** (**judgment**, F5-J46). `repeats` is optional, so every result
+that was valid stays readable, and no log holds the result of a real review yet. `maxItems` only
+says to the run what the core refuses. A later change that makes an old result unreadable takes
+`review/2`.
+
+A refused result is an `invalid-result` death (§7.1), and `last-failure.txt` gives the
 next attempt the text. What the core does with the verdict is
 [flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe).
 
@@ -1764,9 +1795,9 @@ verified or confirmed; one that only follows from a definition is judgment.
 23. **A sixth attempt after five counted rejects in a row, for a job without a task**: no code
     path (judgment, F5-J42).
 24. **A `review` result that §5.6 lists**: refused with the text of its row (judgment, F5-J43,
-    F5-J46).
-25. **A `review` placed on a daemon that would not write its files**: refused as `runtime`
-    (judgment, F5-J44).
+    F5-J46). An entry or an id that §5.6 ignores is no refusal.
+25. **A `review` placed on a daemon that reads the mirror, or that would not write its files**:
+    refused as `runtime` (judgment, F5-J44).
 
 ## 11. UI view
 
@@ -2008,19 +2039,25 @@ The next eight are of 2026-12-23, for the `review` job.
   cannot tell a head that is gone from an outage. Rejected: the same for a task's row, which
   has other exits and is a change of its own.
 - **F5-J43** (the refusal text is hard to reverse once a log holds it): at most 50 findings.
-  Rejected: no limit, because the list goes into every later `Assign`.
+  Rejected: no limit, because the list goes into every later `Assign`. Rejected: the refusal
+  alone, without `maxItems` in the schema, because the run would learn the limit by a death.
 - **F5-J44** (corrects §5.6 and flow 6 §3.1, which put the verdict in the prompt): the last
-  verdict reaches the reviewer as a file, and only a daemon that writes the file gets the job.
+  verdict reaches the reviewer as a file. Only a daemon whose `protocol_minor` says that it
+  fetches from GitHub and writes the files gets the job.
   Rejected: the prompt, because the CLI reads the file that an `@path` in a prompt names
   (F5-J33). Rejected: an older daemon with the file left out, because every result of that run
   would be refused, and each refusal counts.
 - **F5-J45**: the reviewer gets the task's title and text, as a file. Rejected: the diff alone,
   which cannot show that the change is not what was asked for.
-- **F5-J46** (the refusal texts are hard to reverse once a log holds them): what `fixed` means,
-  and `repeats`. Rejected: "must be in `findings` again" as it stood, because nothing can match
-  two free texts. Rejected: to ask only for the verdict `block` when an old finding is open. A
-  review that blocks on something new and forgets the old finding would pass that check, and
-  the review after it would never hear of the old one.
+- **F5-J46** (the refusal texts, `repeats_unknown`, the cut at 80 and the schema id are hard
+  to reverse once a log holds them): what `fixed` means, `repeats`, and which slips are
+  ignored. Rejected: a refusal for an unknown id, for a double entry or for an answer to no
+  verdict, because each costs a paid review and three of them end the job. Rejected: the new
+  id `review/2`, because no old result becomes unreadable. Rejected: "must be in `findings`
+  again" as it stood, because nothing can match two free texts. Rejected: to ask only for the
+  verdict `block` when an old finding is open. A review that blocks on something new and
+  forgets the old finding would pass that check, and the review after it would never hear of
+  the old one.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

@@ -115,7 +115,9 @@ The first line that fits applies, and again if it fits the new task too:
 - **`core task drop <task> --reason …`** (**judgment**, F4-J24) drops an unstarted
   row, and its active jobs end as `cancelled`. It is refused for a `running`
   or ended row, without a reason, and for a row with an open PR while the core cannot close
-  that PR yet ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). Who may use it is
+  that PR yet ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). One `running` row
+  is taken: a row with no live attempt whose PR no review can judge
+  ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). Who may use it is
   [open question 2](#open-questions).
 - **A wait for a later milestone never ends** (**judgment**, F4-J22, issue 27). A row
   *keeps* a milestone when [flow 11 §8.1](flow-11-generators-goals.md#81-states) lists it

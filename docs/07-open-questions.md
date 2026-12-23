@@ -1320,16 +1320,25 @@ code does until the answer.
 
 The `review` job of unit 8 of the [build plan](../STATUS.md#unit-8-in-order) was planned
 against the code. The points that the text left open are settled as F2-J22 to J24, F5-J39 to
-J46 and F6-J24 to J35, in the lists of those flows. The user has seen none of them. Two narrow
-something that is confirmed:
+J46 and F6-J24 to J35, in the lists of those flows. The user has seen none of them. Three
+points narrow something that is confirmed:
 
 - **F5-J42, on round 2 and G12** (an infrastructure cause does not count, and requeues in a
   row raise "an alert, never a stop"). A review that its host rejects five times in a row for
   a reason that can come from the job ends `failed`. An outage of GitHub over about 3 h can do
   that. A new review starts 6 h later while the head still needs one, so it is a pause and no
   stop.
-- **F6-J34, on decision B** (the factory clears stuck tasks itself). A PR that no review can
-  judge stays open until the driver closes it on GitHub.
+- **F6-J34, on decision B** (the factory clears stuck tasks itself). A PR on which two reviews
+  failed at the relaunch cap waits for the driver, who uses `core task unstick` or
+  `core task drop`. For this one case the drop also takes a `running` row. The confirmed list
+  of round 4 has only `queued`, `paused` and `blocked`.
+- **Flow 6 refusal 9, on the walking-skeleton points** (a worker's token can only push its
+  branch, so the core is the only GitHub client). The flow said that a worker has "no code
+  path" to another GitHub write. It now says that the factory gives it none, because a worker
+  that runs as the daemon's OS user can take another login
+  ([flow 6 §3.4](flows/flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe)).
+  The aim stays confirmed. Its proof on one machine is what
+  [question 1](flows/flow-06-landing.md#open-questions) asks about.
 
 Four questions are the user's. They are the
 [open questions of flow 6](flows/flow-06-landing.md#open-questions). The first asks again about

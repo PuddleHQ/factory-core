@@ -175,7 +175,9 @@ result gives one record. `V-<n>` is the highest number in the state plus one.
   `summary`.
 - **`evidence[]` holds the findings** of the result, in its order, with every field of
   [flow 5 §5.6](flow-05-jobs-and-runtimes.md#56-review-payload-mwe) (**judgment**, F2-J22).
-  The next review and the fixer read them there.
+  The next review and the fixer read them there. One field can differ from the result:
+  `repeats` with an id that the last verdict does not have is stored as `repeats_unknown`,
+  escaped and cut as §5.6 says.
 - **A finding's id is `V-<n>.<k>`**, where `k` is its place in `evidence[]`, from 1
   (**judgment**, F2-J23). It is computed and not stored, so the order of the list never
   changes.
