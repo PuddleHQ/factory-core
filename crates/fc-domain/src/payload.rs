@@ -628,6 +628,11 @@ pub struct PrObserved {
     pub auto_merge: bool,
     pub queue_entry: Option<QueueEntry>,
     pub merge_commit_sha: Option<String>,
+    /// Every path that the PR touches, sorted, the old path of a renamed file
+    /// included, or `None` when the list is not known to be complete (F6-J22).
+    /// `None` means that the PR may change any file of its repo, and never
+    /// that it changes none.
+    pub changed_files: Option<Vec<String>>,
     pub observed_at: Timestamp,
 }
 

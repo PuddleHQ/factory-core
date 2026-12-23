@@ -115,6 +115,9 @@ async fn poll<G: GitHub>(
             return cadence.fast;
         }
     };
+    for (pr, reason) in &snapshot.unlisted {
+        crate::diag(format_args!("the changed files of {repo}#{pr}: {reason}"));
+    }
     let changes = changes(state, record, &snapshot);
     let quiet = changes.is_empty();
     for change in changes {

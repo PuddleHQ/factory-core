@@ -750,6 +750,9 @@ pub enum DisarmReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub state: String,
+    /// The head commit GitHub names for the entry, or `None` while it names
+    /// none, and in an observation stored before v3.
+    pub commit_sha: Option<String>,
 }
 
 /// The pre-check rules of flow 6 §4.

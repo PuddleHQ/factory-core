@@ -87,7 +87,8 @@ async fn a_pr_goes_through_ci_the_queue_and_merges_when_armed() {
     assert_eq!(
         queued.prs[0].queue_entry,
         Some(QueueEntry {
-            state: "QUEUED".into()
+            state: "QUEUED".into(),
+            commit_sha: None,
         })
     );
     assert!(queued.prs[0].auto_merge);
@@ -396,7 +397,8 @@ async fn disarming_or_dequeueing_keeps_a_pr_out_of_the_merge() {
     assert_eq!(
         queued.prs[0].queue_entry,
         Some(QueueEntry {
-            state: "QUEUED".into()
+            state: "QUEUED".into(),
+            commit_sha: None,
         })
     );
     fake.dequeue(&pr_ref(1)).await.unwrap();
@@ -842,5 +844,71 @@ async fn a_pr_made_unreadable_is_reported_when_tracked_and_never_observed() {
             read_again.unreadable
         ),
         (vec![1], vec![])
+    );
+}
+
+/// As with the real GitHub: a list of changed files that is not whole is
+/// unknown, and the PR reads. A PR that does not read is no arm state.
+#[tokio::test]
+async fn a_pr_with_no_whole_list_of_files_reads_with_unknown_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    let pr = |number| PrRef {
+        repo: repo(),
+        number,
+    };
+    let change = |f: &dyn Fn(&mut FakePr)| {
+        fake.with_world(|world| f(&mut world.repos.get_mut(&repo()).unwrap().prs[0]))
+            .unwrap();
+    };
+    let files_of = |snapshot: RepoSnapshot| {
+        let files: Vec<_> = snapshot
+            .prs
+            .into_iter()
+            .map(|seen| seen.changed_files)
+            .collect();
+        (files, snapshot.unlisted, snapshot.unreadable)
+    };
+
+    let created = fake.observe(&repo(), "master", &[1]).await.unwrap();
+    change(&|pr| pr.changed_files = None);
+    let unknown = fake.observe(&repo(), "master", &[1]).await.unwrap();
+    let state = fake.arm_state(&pr(1)).await;
+    change(&|pr| pr.unreadable = Some("gone".into()));
+    let gone = fake.arm_state(&pr(1)).await;
+    let absent = fake.arm_state(&pr(2)).await;
+
+    assert_eq!(files_of(created), (vec![Some(vec![])], vec![], vec![]));
+    assert_eq!(
+        files_of(unknown),
+        (
+            vec![None],
+            vec![(1, "the fake has no list".to_owned())],
+            vec![]
+        )
+    );
+    assert_eq!(
+        state,
+        Ok(ArmState {
+            head_sha: HEAD.into(),
+            auto_merge: false,
+            queued: false,
+            merged: false,
+        })
+    );
+    let not_read = |pr: u64, reason: &str| {
+        Err(GitHubError::PrUnreadable {
+            pr,
+            reason: reason.into(),
+        })
+    };
+    assert_eq!(gone, not_read(1, "gone"));
+    assert_eq!(
+        absent,
+        not_read(
+            2,
+            "Could not resolve to a PullRequest with the number of 2."
+        )
     );
 }

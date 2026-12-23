@@ -556,7 +556,8 @@ per wave, in `launch_queue` order):
   nothing costs nothing; independent rows launch in any number.
 - [Flow 4 §4](flows/flow-04-scheduling.md#4-the-gates) fixes the details (**judgment**, F4-J13,
   F4-J14, F4-J28): both rules compare rows of one repo, a row without an area has no cap,
-  only literal paths hold, a glob holds nothing until the PR shows its files, and
+  only literal paths hold, a glob holds nothing until the PR shows its files, a PR whose
+  files are unknown holds every file of its repo, and
   the area cap also counts rows that wait on their PR.
 
 **Rejected history: the blast-radius budget.** The 2026-12-13 draft copied

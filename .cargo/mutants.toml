@@ -46,7 +46,7 @@ exclude_re = [
     # they differ only in the one millisecond when the real clock equals the
     # backoff deadline, and the client reads the system clock, which no test
     # controls.
-    "replace < with <= in HttpGitHub::call$",
+    "replace < with <= in HttpGitHub::held_until$",
     # `sample.seq > report.seq` against `>=` in the usage classifier: the two
     # are the sequence numbers of two different events in a gap-free log, so
     # they are never equal.
