@@ -14,7 +14,9 @@ use fc_proto::hostlink::v1::{
     usage_sample::Source,
 };
 
-/// Each prompt line (not `/clear`) feeds the status-line script one JSON
+/// Like every stand-in here it shows the probe's status line, which `claude`
+/// has below its prompt, and never the trust dialog, as in a folder that is
+/// trusted. Each prompt line (not `/clear`) feeds the status-line script one JSON
 /// with a new API duration. The script fixes what each session does, so the
 /// test never has to act between two of the probe's timers: the first
 /// session ends after its second answer, and the second one answers 1.5 s
@@ -23,7 +25,7 @@ const FAKE_CLAUDE: &str = r#"#!/bin/bash
 dir=$(dirname "$2"); n=0
 session=$(( $(cat "$dir/sessions" 2>/dev/null || echo 0) + 1 ))
 echo "$session" > "$dir/sessions"
-echo "fake claude ready"
+echo usage-probe
 while IFS= read -r line; do
   case "$line" in
     /clear) ;;
@@ -261,7 +263,7 @@ async fn a_session_that_keeps_dying_is_restarted_with_a_doubling_capped_backoff(
 /// interval) the probe waits for a refresh.
 const SLOW: &str = r#"#!/bin/bash
 dir=$(dirname "$2"); n=0
-echo "slow claude ready"
+echo usage-probe
 while IFS= read -r line; do
   case "$line" in
     /clear) ;;
@@ -303,7 +305,7 @@ async fn a_refresh_later_than_half_the_interval_is_no_refresh() {
 }
 
 /// Reads every line and answers none.
-const SILENT: &str = "#!/bin/bash\necho ready\nwhile IFS= read -r line; do :; done\n";
+const SILENT: &str = "#!/bin/bash\necho usage-probe\nwhile IFS= read -r line; do :; done\n";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_answers_no_prompt_is_reported_twice_and_restarted() {
@@ -341,7 +343,7 @@ async fn a_session_that_answers_no_prompt_is_reported_twice_and_restarted() {
 const RECORDER: &str = "#!/bin/bash\n\
     printf '%s\\n' \"$@\" > \"$0.args.tmp\"\n\
     mv \"$0.args.tmp\" \"$0.args\"\n\
-    echo ready\n\
+    echo usage-probe\n\
     while IFS= read -r line; do :; done\n";
 
 /// The probe has no tools and nothing of the user (flow 5 §1.6, F5-J75).

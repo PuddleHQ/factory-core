@@ -82,6 +82,10 @@ impl Tmux {
 /// It painted within a second of its start on 2.1.355.
 const START_WAIT: Duration = Duration::from_secs(30);
 
+/// What the probe's status line shows. `claude` paints it only below its
+/// prompt, and not below the trust dialog (2.1.355).
+const STATUS_LINE: &str = "usage-probe";
+
 /// How long a key may take to show on the pane before it is sent again.
 const KEY_WAIT: Duration = Duration::from_secs(3);
 
@@ -229,6 +233,31 @@ pub async fn run(ctx: Arc<Ctx>, pool: String, tmux: Arc<Tmux>) {
     }
 }
 
+/// What the pane of a `claude` that starts shows.
+#[derive(PartialEq)]
+enum Screen {
+    Blank,
+    /// The question of the trust dialog.
+    Trust(String),
+    Prompt,
+    Unknown,
+}
+
+fn screen(pane: &str) -> Screen {
+    if let Some(question) = trust_question(pane) {
+        Screen::Trust(question)
+    } else if pane
+        .lines()
+        .any(|l| l.trim_start().starts_with(STATUS_LINE))
+    {
+        Screen::Prompt
+    } else if pane.trim().is_empty() {
+        Screen::Blank
+    } else {
+        Screen::Unknown
+    }
+}
+
 /// The question of a trust dialog on `pane`, as `Trust this folder? <path>`,
 /// if one is shown.
 fn trust_question(pane: &str) -> Option<String> {
@@ -237,15 +266,21 @@ fn trust_question(pane: &str) -> Option<String> {
     Some(format!("{title} {}", lines.next().unwrap_or_default()))
 }
 
-/// The key that brings the trust dialog on `pane` nearer to "Yes". The
-/// selected answer has a mark before it. None while no answer is painted.
+/// Whether the line of `answer` on `pane` has the mark of the selection.
+/// None while the answer is not painted.
+fn selected(pane: &str, answer: &str) -> Option<bool> {
+    let (before, _) = pane.lines().find_map(|l| l.split_once(answer))?;
+    Some(before.contains(['❯', '>']))
+}
+
+/// The key that brings the trust dialog on `pane` nearer to "Yes". None when
+/// the pane does not say which one answer is selected.
 fn trust_key(pane: &str) -> Option<&'static str> {
-    let yes = pane.lines().find(|l| l.contains("Yes, I trust"))?;
-    Some(if yes.trim_start().starts_with("Yes") {
-        "Down"
-    } else {
-        "Enter"
-    })
+    match (selected(pane, "Yes, I trust")?, selected(pane, "No, exit")?) {
+        (true, false) => Some("Enter"),
+        (false, true) => Some("Down"),
+        _ => None,
+    }
 }
 
 fn report(ctx: &Ctx, pool: &str, state: State, detail: &str) {
@@ -269,7 +304,7 @@ impl Probe {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\ncat > '{0}.tmp' && mv '{0}.tmp' '{0}'\necho usage-probe\n",
+                "#!/bin/sh\ncat > '{0}.tmp' && mv '{0}.tmp' '{0}'\necho {STATUS_LINE}\n",
                 usage.display()
             ),
         )?;
@@ -322,20 +357,26 @@ impl Probe {
         ];
         args.extend(self.command.iter().map(String::as_str));
         self.tmux.call(&args).await;
-        tokio::time::timeout(START_WAIT, self.pass_first_screen())
-            .await
-            .unwrap_or_else(|_| {
-                Err(format!(
-                    "claude did not get past its first screen in {START_WAIT:?}"
-                ))
-            })
+        let mut last = Screen::Blank;
+        match tokio::time::timeout(START_WAIT, self.pass_first_screen(&mut last)).await {
+            Ok(passed) => passed,
+            Err(_) if last == Screen::Unknown => Err(format!(
+                "claude shows a screen the probe does not know, without the probe's status \
+                 line after {START_WAIT:?}: `tmux -S tmux.sock attach` in state_dir shows it"
+            )),
+            Err(_) => Err(format!(
+                "claude did not get past its first screen in {START_WAIT:?}"
+            )),
+        }
     }
 
     /// Waits for the prompt of `claude`, and answers the trust dialog before
     /// it. The dialog starts at "No, exit", and `claude` can miss a key that
     /// comes before it reads any. So Enter waits until the pane shows "Yes"
-    /// as selected, and a key without an effect is sent again.
-    async fn pass_first_screen(&self) -> Result<(), String> {
+    /// as selected, and a key without an effect is sent again. A screen that
+    /// is neither gets no key: Enter could accept what it asks. `last` is the
+    /// screen seen last.
+    async fn pass_first_screen(&self, last: &mut Screen) -> Result<(), String> {
         let mut sent: Option<(&str, Instant)> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -347,11 +388,11 @@ impl Probe {
                 // The session has ended. The next look of `run` reports it.
                 return Ok(());
             };
-            let Some(question) = trust_question(&pane) else {
-                if pane.trim().is_empty() {
-                    continue;
-                }
-                return Ok(());
+            *last = screen(&pane);
+            let question = match last {
+                Screen::Prompt => return Ok(()),
+                Screen::Blank | Screen::Unknown => continue,
+                Screen::Trust(question) => question,
             };
             if !question.starts_with("Trust this folder?") {
                 self.tmux
@@ -363,7 +404,7 @@ impl Probe {
                 ));
             }
             if let Some(key) = trust_key(&pane)
-                && sent.is_none_or(|(last, at)| last != key || at.elapsed() >= KEY_WAIT)
+                && sent.is_none_or(|(before, at)| before != key || at.elapsed() >= KEY_WAIT)
             {
                 self.tmux
                     .call(&["send-keys", "-t", &self.cfg.tmux_session, key])

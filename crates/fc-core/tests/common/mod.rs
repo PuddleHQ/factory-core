@@ -24,6 +24,10 @@ pub const REPO: &str = "PuddleHQ/factory-core";
 pub const BASE: &str = "0000000000000000000000000000000000000000";
 pub const OPERATOR_TOKEN: &str = "fco_test_operator_token";
 
+/// How long the core may take to start or to die. Only one that hangs reaches
+/// it, also on a loaded machine.
+const HANG: Duration = Duration::from_secs(120);
+
 pub const CI: &str = r#"["ci"]"#;
 pub const CI_AND_REVIEW: &str = r#"["ci", "review"]"#;
 /// The tier of a review, on the scripted runtime.
@@ -116,7 +120,7 @@ model = "scripted"
     }
 
     /// Starts `factory-core`, with `kill_at` armed when given, and waits
-    /// until it answers. Only a core that hangs reaches the limit of 2 min.
+    /// until it answers.
     pub async fn start(&mut self, kill_at: Option<&str>) {
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -138,7 +142,7 @@ model = "scripted"
         let logged = self.log().len();
         self.core = Some(command.spawn().expect("factory-core starts"));
         let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(120) {
+        while started.elapsed() < HANG {
             if self.port == 0 {
                 self.learn_port(logged);
             }
@@ -186,17 +190,17 @@ model = "scripted"
         }
     }
 
+    /// Waits until the core has died at its kill point.
     pub async fn wait_exit(&mut self) {
-        for _ in 0..400 {
-            if self.exited() {
-                return;
-            }
+        let since = std::time::Instant::now();
+        while !self.exited() {
+            assert!(
+                since.elapsed() < HANG,
+                "factory-core did not die at its kill point:\n{}",
+                self.log()
+            );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!(
-            "factory-core did not die at its kill point:\n{}",
-            self.log()
-        );
     }
 
     pub async fn stop(&mut self) {

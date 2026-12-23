@@ -285,9 +285,14 @@ subscription pool runs the probe:
   **judgment**, J97).
 - **Start.** `claude` asks once whether to trust the probe's own folder, with
   "No, exit" selected. The daemon sends the arrow key, and Enter only once the
-  pane shows "Yes" as selected. A key without an effect is sent again after
-  3 s. A `claude` that shows no prompt within 30 s is a failed start: `DOWN`,
-  and a restart with the backoff above (**judgment**, F5-J78).
+  pane has the mark of the selection (`❯` or `>`) before "Yes" and not before
+  "No". A key without an effect is sent again after 3 s. A dialog that does
+  not show which one answer is selected gets no key. The daemon goes on once
+  the pane shows the probe's own status line, which `claude` has only below
+  its prompt. A screen with neither that line nor the dialog gets no key. A
+  `claude` that shows no prompt within 30 s is a failed start: `DOWN`, and a
+  restart with the backoff above. If the daemon does not know the screen, the
+  report says so (**judgment**, F5-J78 and F5-J79).
 - **Stop.** A daemon that gets SIGTERM or SIGINT ends its probe's session and
   exits with 0. It waits 5 s for tmux, and a tmux that is stuck leaves a line
   in the log and not a daemon that runs on. A daemon that crashes leaves the
@@ -2750,6 +2755,16 @@ The next eight are of 2026-12-23, for the `review` job.
   that the session was gone. A `claude` that has painted the dialog and does not read its keys
   yet can miss the arrow. Rejected: a longer fixed wait, because a loaded machine outlasts it.
   Rejected: to write the trust into `~/.claude.json`, because that file is the user's.
+- **F5-J79** (2026-12-24, issue 104; extends F5-J78): the sign of the prompt is the probe's own
+  status line. Before, any text without the title of the trust dialog counted as the prompt, so
+  the probe typed `/clear` and Enter into a dialog with another title. The text of the line comes
+  from the daemon, so an update of `claude` does not change it. Without a status line there is no
+  `usage.json` and no sample, so a prompt that lacks it is of no use to the probe. `claude`
+  2.1.355 painted it 0.1 s after the prompt and not with the trust dialog (recorded, 2026-12-24).
+  Rejected: the `❯` of the prompt, because the dialogs mark the selected answer with it.
+  Rejected: the header or the line with the mode, because their words are those of `claude` and
+  change with it. Rejected: the text of the unknown screen in the report, because it can name the
+  account; the report says how to look at the session instead.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

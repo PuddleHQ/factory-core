@@ -587,7 +587,10 @@ async fn a_rate_limited_effect_waits_until_the_limit_ends() {
     let writer = start(&db).await;
     let gh = Scripted::new();
     // A limit already over waits the first retry; one a minute out waits
-    // the minute, and the wait after it doubles from there.
+    // what is left of the minute, and the wait after it doubles from there.
+    // The limit ends on the wall clock, so what is left is the minute less
+    // the real time this test took, which is more on a loaded machine.
+    let since = std::time::Instant::now();
     gh.fail("apply_settings", rate_limited(Timestamp(0)));
     gh.fail("apply_settings", rate_limited(Timestamp(now().0 + 60_000)));
     gh.fail("apply_settings", api_error());
@@ -596,13 +599,14 @@ async fn a_rate_limited_effect_waits_until_the_limit_ends() {
     tokio::time::pause();
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     until(&writer, settings_applied).await;
+    let took = since.elapsed().as_millis() + 1;
     let gaps = gh.gaps("apply_settings");
     assert_eq!(gaps.len(), 3, "{gaps:?}");
     assert!(
         (1_000..=1_002).contains(&gaps[0])
-            && (59_000..=60_002).contains(&gaps[1])
+            && (60_000_u128.saturating_sub(took)..=60_002).contains(&gaps[1])
             && gaps[2].abs_diff(2 * gaps[1]) <= 2,
-        "{gaps:?}"
+        "{gaps:?} in {took} ms"
     );
 }
 

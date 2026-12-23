@@ -26,7 +26,7 @@ fn script(path: PathBuf, text: &str) -> PathBuf {
 const CLAUDE: &str = "#!/bin/bash\n\
     pid=$(dirname \"$2\")/pid\n\
     echo $$ > \"$pid.tmp\" && mv \"$pid.tmp\" \"$pid\"\n\
-    echo ready\n\
+    echo usage-probe\n\
     while IFS= read -r line; do :; done\n";
 
 /// A core and a host whose probe runs `CLAUDE`. Every host here has the same
