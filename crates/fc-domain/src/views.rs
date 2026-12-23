@@ -236,7 +236,22 @@ impl State {
                     });
                 }
             }
-            if record.arm_requested && record.state == LandingState::Green {
+            // The queue can hold the head before the arm is read back. Without
+            // that read-back the entry counts as somebody else's, and its
+            // commit gets no status (F6-J93).
+            let is_unread = match record.state {
+                LandingState::Green => true,
+                LandingState::Queued => !record.was_armed,
+                LandingState::Open
+                | LandingState::Refused
+                | LandingState::Armed
+                | LandingState::Merged
+                | LandingState::Red
+                | LandingState::QueueFailed
+                | LandingState::Conflict
+                | LandingState::Closed => false,
+            };
+            if record.arm_requested && is_unread {
                 out.push(Intent::Arm {
                     pr: record.pr.clone(),
                     head_sha: record.head_sha.clone(),

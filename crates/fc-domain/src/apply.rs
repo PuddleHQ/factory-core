@@ -9,9 +9,9 @@ use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size, TaskId};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    Applied, AttemptReason, Cause, CleanupOf, Edge, Effect, HostProperties, HostState, JobOutcome,
-    JobState, KillReason, LandingState, RejectReason, TaskClass, TaskState, Until, Work,
-    WorkerOutcome,
+    Applied, AttemptReason, Cause, CleanupOf, DisarmReason, Edge, Effect, HostProperties,
+    HostState, JobOutcome, JobState, KillReason, LandingState, RejectReason, TaskClass, TaskState,
+    Until, Work, WorkerOutcome,
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
@@ -54,6 +54,7 @@ impl State {
                 record.refusal = None;
                 landing::settle(state, record);
             }
+            landing::watch_queue(state, record);
         });
         self.drop_settled_failures();
     }
@@ -730,14 +731,19 @@ impl State {
             EventBody::LanderDisarmRequested(e) => {
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
                     record.disarm_requested = Some(e.clone());
+                    if e.reason == DisarmReason::NotQueued {
+                        record.unqueued_arms += 1;
+                    }
                 }
             }
             EventBody::LanderDisarmed(e) => {
+                let now = self.now;
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
                     // The head is armed afresh, after its own pre-check. A
                     // head the disarm took out of the queue did not fail there.
                     record.auto_merge = AutoMerge::Off;
                     record.disarm_requested = None;
+                    record.disarmed_at = Some(now);
                     record.arm_requested = false;
                     record.was_queued = false;
                     record.was_armed = false;
@@ -1411,8 +1417,11 @@ impl State {
             arm_requested: false,
             auto_merge: AutoMerge::Off,
             disarm_requested: None,
+            disarmed_at: None,
             was_queued: false,
             was_armed: false,
+            unqueued: None,
+            unqueued_arms: 0,
             merged_unreviewed: None,
             refusal: None,
             review_posts: Vec::new(),

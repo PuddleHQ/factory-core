@@ -85,10 +85,42 @@ When several states fit, the first of this order holds: `merged`, `closed`, `con
 `queued`, `queue-failed`, `red`, `refused`, `armed`, `green`, `open`.
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable, checks[{name,
-required, conclusion, run_id}], auto_merge (on or off; GitHub names no head for it),
+required, conclusion, run_id}], merge_state, auto_merge (on or off; GitHub names no head for it),
 queue_entry{state, commit_sha? [MWE]}, merge_commit_sha?, changed_files? [MWE],
 observed_at}`, where `observed_at` is the time at which the core asked (F6-J62), recorded as an event before any rule reads it (confirmed: merges
 reconciled from GitHub as recorded events, G9; J47).
+
+`merge_state` is what GitHub says of a merge of the head now, its `mergeStateStatus`
+(**judgment**, F6-J90). An observation answers one question with it: **could GitHub merge the head
+now?**
+
+| `mergeStateStatus` | GitHub's words for it | could merge |
+|---|---|---|
+| `CLEAN` | "Mergeable and passing commit status" | yes |
+| `HAS_HOOKS` | "Mergeable with passing commit status and pre-receive hooks" | yes |
+| `UNSTABLE` | "Mergeable with non-passing commit status" | yes, or no while a check of the head still runs |
+| `BLOCKED`, `BEHIND`, `DIRTY`, `DRAFT` | the merge is blocked, the head is out of date, it has a conflict, it is a draft | no |
+| `UNKNOWN`, a new word, no answer, or an event stored before v4 | "The state cannot currently be determined" | not said |
+
+- The words are of GitHub's GraphQL schema (read 2026-12-23). GitHub's own `gh pr merge` merges at
+  once in the same first three states.
+- `UNSTABLE` with a check that still runs is a no, because the trial of 2026-12-23 showed it on a
+  head whose code scanning rule still waited for the scan (§5).
+- An answer that says nothing never makes the PR unreadable, and no rule acts on it. The poll asks
+  for the field under an alias of its own, because the schema has it as never null: an error on it
+  takes the whole alias, and with it whatever else was asked for there.
+- **What it costs.** As a rule no request: it is one more field of the poll. The query costs 2 points
+  of the rate limit with it and without it (measured 2026-12-23 on three repositories with 77 to 100
+  open PRs). It does cost GitHub time. In the list of open PRs it failed each of seven queries of
+  rust-lang/cargo, which has 100 of them, with `RESOURCE_LIMITS_EXCEEDED` or a 502. Two of
+  seven failed without it. So the poll asks for it only for the PRs that the core tracks. For three
+  tracked PRs of that repository it made no difference: 2 of 15 queries failed with it, and 2 of 15
+  without it. With 20 tracked PRs on two very large repositories 2 of 4 queries failed with it, each
+  with a 502, and 0 of 4 without it.
+- **It never costs the poll.** If GitHub fails the field alone, the PR reads with "not said". If
+  GitHub fails the whole query, a poll with tracked PRs asks once more without the field, and each
+  PR reads with "not said". Open: on a repository where every query with the field fails, no head is
+  armed again and no alert says so.
 
 `queue_entry.commit_sha` is the head commit that GitHub names for the PR's entry in the
 merge queue (GraphQL `mergeQueueEntry.headCommit`), or null while GitHub names none. The
@@ -1005,7 +1037,66 @@ that has a landing record but no running task.
   (**judgment**, F6-J7). A head the core took out of the queue this way is not
   a queue failure, from the `lander.disarm_requested` on: an observation that
   comes between the dequeue and the `lander.disarmed` read-back finds the
-  queue empty and is not read as `queue-failed`.
+  queue empty and is not read as `queue-failed`. A fifth case is an arm that
+  GitHub does not act on (`not-queued`, below).
+- **An arm that GitHub does not act on is made again** (**judgment**, F6-J90 to F6-J92). The core
+  armed the head, GitHub could merge it now (§1), and no queue holds it. After 2 min of that the
+  core disarms the head for `not-queued`. Once `lander.disarmed` is read back, the head is `green`
+  and the lander arms it like any other, with a new pre-check. During a landing STOP the arm
+  stays, because the lander would not make the next one.
+  - **The clock** starts at the first event after which all of this holds, and it is part of the
+    landing record. A queue entry, a disarm, a new head, or an answer that GitHub could not merge
+    the head ends it. "Not said" does not: GitHub answers `UNKNOWN` for a moment whenever the base
+    moves. It also starts no clock, and no arm is made again on it.
+  - **Only an answer from after the wait counts.** Time alone disarms nothing. An unchanged answer
+    is not recorded otherwise, so the poller records the first one that it asked for after the
+    wait, once. The new arm comes 2 to 3 min after the core saw that GitHub could merge.
+  - **After three arms of one head without an entry** the alert `pr-not-queued` names the PR. The
+    core goes on, with a wait of 30 min. The count starts again at an entry and at a new head. An
+    answer that GitHub could not merge the head starts only the clock again.
+  - **That alert stands only while the core would arm the head again.** It tells a person to put the
+    head in the queue, so it ends while a live attempt holds the PR, during a landing STOP, and when
+    the pre-check would refuse the head, `review` is missing or the PR has a conflict.
+  - **It is no failure of the queue** and counts as none. It touches no job. A review of the head
+    is over by then, because only a judged head is armed.
+  - **A landing STOP between off and on** holds the arm, not the disarm. When it ends, the head is
+    pre-checked and armed.
+  - **Auto-merge of somebody else** is `not-armed` as before, and no arm of the core.
+  - **A repo without a merge queue** keeps its arm for good. GitHub merges such a head itself, and
+    it refuses auto-merge on a head that it could merge now (reported by users, not tested), so off
+    and on could leave the head with none.
+  - One round takes 7 requests: 4 for the disarm and 3 for the arm.
+- **An armed head that GitHub says it could not merge** (**judgment**, F6-J94). Every required
+  check passes, the verdict too, and GitHub says `BLOCKED` or another no. After 15 min the
+  same alert, `pr-not-queued`, names the PR, GitHub's word and each check that still runs. It needs
+  such an answer from after the 15 min: "not said" raises nothing. The arm stays, because another arm
+  frees nothing. A slow check that is not required mostly fits in the 15 min. A required check that
+  does not pass explains the block, so the clock then does not run.
+- **While `pr-not-queued` stands, `core task unstick` takes the row** (**judgment**, F6-J95), and
+  its worker brings a new head. The disarm for `live-attempt` ends the arm first. A landing STOP
+  ends the alert after three arms and not this way out.
+- **What the live trial showed** (observed 2026-12-23, issue 96;
+  [the record](../trial-run-2026-12-23.md)).
+  - *PR 1.* The core armed the head at 18:54:14Z, 1 s after its `review` status, the last required
+    check. Code scanning passed 7 s after the arm. GitHub said `CLEAN` until 19:13Z, with auto-merge
+    on and no queue entry. At 19:13:09Z the driver turned auto-merge off by hand. The core saw that
+    and armed the head again, GitHub queued it at once, and it merged at 19:14:21Z.
+  - *PR 2.* Armed at 19:15:33Z. The check `CodeQL` passed at 19:15:39Z and `Analyze` at 19:15:46Z.
+    GitHub said `UNSTABLE`, then `CLEAN` from about 19:15:57Z, then `BLOCKED` from 19:16:09Z, with
+    every check green, auto-merge on and no queue entry at any time. The 12 s of `CLEAN` are within
+    what an entry takes, so they show nothing about PR 1. After the first merge the default setup of
+    CodeQL had added the language `actions` by itself. `master` had results for two languages and
+    the head for one. GitHub refused to run the scan of that head again. A worker brought a new
+    head, and GitHub queued that one at once.
+  - *This repository.* In 6 merged PRs (20, 23, 26, 34, 48 and 61) code scanning also ended after
+    the arm and the last required check. GitHub queued each of them by itself, 36 to 158 s after
+    the later of those two, and 2 to 8 s before the check `Analyze (rust)` ended. In 34 other merged
+    PRs the entry came 4 to 31 s after the last check or the arm. Left out are PR 2, which was
+    queued by hand, and PR 4, whose checks were from the day before its arm.
+  - *Inferred.* On PR 1 GitHub looked at auto-merge before the scan was in and did not look again.
+    The 6 PRs show that this is no rule, and why it happened is not known. So the core's rule asks
+    only what GitHub could do now, and holds for any cause. That the missing language blocked PR 2
+    is inferred from the two sets of results; GitHub names no reason.
 - **The order of a disarm** (**judgment**, F6-J80). The core reads the PR. If auto-merge is on,
   the core turns it off and reads again. If the last read shows a queue entry, the core takes it
   out. While auto-merge is on, GitHub can queue the head at any moment, so only a read from after
@@ -1056,10 +1147,13 @@ that has a landing record but no running task.
   `review` the core posts none on that queue commit (§3.3), so only a forged one lets it merge.
   That hurts an honest head too. If a poll shows the entry before the pass, the core does not arm
   the head after it. The queue then waits for `review`, and when it drops the head, the PR is
-  `queue-failed` and needs `core task unstick`. There is a second way to that end. A poll can read
-  GitHub before the disarm takes the entry out, and be recorded after `lander.disarmed`. The
-  record then holds that the head was queued. The next poll shows no entry, and an honest head is
-  `queue-failed`, although the core itself took it out. Auto-merge that shows as on after the
+  `queue-failed` and needs `core task unstick`. A head that the core arms again at once is safe
+  from this. Its new request stands when the entry shows, so the core still owes the arm, and the
+  read-back finds the entry and records it as the core's (**judgment**, F6-J93). There was a second
+  way to that end, which is closed: a poll that read GitHub before the disarm took the entry out,
+  and was recorded after `lander.disarmed`. The record now holds the time of the last disarm, and
+  an entry in an older answer does not count as one that the queue then dropped (F6-J93).
+  Auto-merge that shows as on after the
   disarm is no such hole: the next poll records it, and the core turns it off as `not-armed`.
 - **No other merge path.** Where the merge queue is enabled, the core never
   calls a direct merge; the direct API merge is only the fallback of §3 for a
@@ -1079,7 +1173,8 @@ that has a landing record but no running task.
   requests the arm anew. Auto-merge that turns on during the STOP has then no
   request of the core behind it, and is turned off as `not-armed`. So is an arm
   that the effect runner was carrying out when the STOP started: its read-back
-  finds no request (F6-J70). A disarm is never held. **Not built:** the disarm
+  finds no request (F6-J70). No disarm is held but the one for another arm
+  (`not-queued`). **Not built:** the disarm
   of the PRs that are armed or queued when the STOP starts.
 - **Queue depth is no throttle** (verified, flow 1 refusal 5).
 - **[MWE] Queue removal.** A `queue-failed` PR whose head is still green is
@@ -1499,6 +1594,7 @@ progress.)
 | `red` PR (a required check failed on the head, with `review` read from the core's own verdict as in §1, and no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, J52-Q3: J52's single-round cut is dropped) | same |
 | `conflict` | an alert; the driver's `unstick` (J80) | a fixer round: a `fix_of` row (a conflict counts as a round, flow 1 §3; confirmed 2026-12-20, decision F) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134; v1 confirmed 2026-12-20, decision F), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
 | `queue-failed` | an alert; the driver's `unstick` (J80) | §5 | — |
+| `armed`, and not in the merge queue for too long (§5) | an alert, `pr-not-queued`; it ends when GitHub queues the head, or with the driver's `unstick` (F6-J95) | same | same |
 | `refused` by the pre-check (§4), and no live attempt on the PR | an alert, `pr-refused`; the driver's `unstick`, or the end of the fact, such as a draft made ready (F6-J71) | same, but for P3 | same |
 | `closed` unmerged by a non-core actor | requeue fresh, not counted (§7; J80) | same; its open `fix_of` rows are dropped (F6-J14) | same |
 | precheck `refused` (P3) | — | a P0 fixer row (§4) | — |
@@ -1515,7 +1611,7 @@ exists (**judgment**, J79).
 
 **The skeleton's `unstick`** (**judgment**, J80, J98, from decision B). The
 skeleton has no fixer, so the driver clears a red, conflicting, queue-failed or
-refused PR with `core task unstick <task> --reason …`: the core creates a **new worker
+refused PR, or an armed one that does not get into the merge queue (F6-J95), with `core task unstick <task> --reason …`: the core creates a **new worker
 job** for the task, working on the task's PR branch, whose first attempt has
 reason `unstick` and carries the brief and the failing run in its prompt. The
 job is placed outside the launch-queue check (the task is `running`, not
@@ -1539,7 +1635,7 @@ one, because no check failed. The command stays surgical and needs an open surge
 | `green` → `refused` | pre-check | a P-rule fails | §4 | per row of §4 |
 | `refused` → `green` or `open` | any event | the pre-check no longer gives this refusal | pre-check again if it is green (§4) | judgment (F6-J71) |
 | `green` → `armed` | `lander.armed` | pre-check passed; no hold; auto-merge off before | auto-merge on, the armed head recorded | confirmed |
-| `armed` → `green` | `lander.disarmed` | the head moved, a live attempt holds the PR, the core did not arm it, or no `running` task links it any more (§5) | auto-merge off; pre-check again | judgment (J125) |
+| `armed` → `green` | `lander.disarmed` | the head moved, a live attempt holds the PR, the core did not arm it, no `running` task links it any more, or GitHub did not queue it (§5) | auto-merge off; pre-check again | judgment (J125) |
 | `green`/`armed` → `open` | `gh.rules_observed` [MWE] | the ruleset starts to require `review`, and the core has no verdict on the head | the arm is taken back (§5) | judgment (F6-J27, F6-J61) |
 | `armed` → `queued` | observation | queue entry present | — | judgment |
 | `queued` → `merged` | observation | `merged` with a merge commit | flow 1 computed `done`; cleanup | confirmed (G9) |
@@ -1565,7 +1661,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (where it is posted: the head or the queue commit), `head_sha` (the head that was judged), `state`: `success` or `failure`, `judgment_id` (§3.3; F6-J28) [MWE] |
-| `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit |
+| `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit. v4 added `merge_state`, and an older one reads as `unknown` (F6-J90) |
 | `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (at the first poll that failed: GitHub's message, or the core's own words when the answer held no such PR or one of a shape the core does not read, F6-J19): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.rules_observed` | input | GitHub via core | `repo`, `required_checks[]`: the checks that the rules in force on the integration branch require, as one poll read them whole. Recorded when they differ from the last read (F6-J64) [MWE] |
@@ -1574,7 +1670,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P8), `binding_fact` (e.g. the deleted ids) |
 | `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
 | `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
-| `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason`: `head-moved`, `live-attempt` or `not-armed` (J125, built); `unreviewed` (F6-J61, built); `landing-stop` (J84, not built) |
+| `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason`: `head-moved`, `live-attempt` or `not-armed` (J125, built); `unreviewed` (F6-J61, built); `not-queued` (F6-J90, built); `landing-stop` (J84, not built) |
 | `lander.merge_requested` / `lander.merged` | decision / read-back | core | `pr`, `head_sha` — the fallback direct merge on a repo without a queue (J84) |
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]`. v2 [MWE] has `task_id` or `job_id`, never both. A stored v1 reads as a task's (§8; F6-J31) |
@@ -1582,7 +1678,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm`, `disarm` or `post-status`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
 | `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
 | `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-unreadable`, `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-unreadable`, `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -2072,9 +2168,63 @@ issue 89).
   like one that a person made. Rejected: a wait before the second read, because nobody knows how
   long it must be, and every other effect would wait too. Open: a rule that takes out an entry on
   a head that the core disarmed and did not arm again. The landing record then has to hold the
-  time of the disarm, and only an answer that the core asked for after it may count. The second
-  way of §5, a poll from before the disarm, closes with the same time, if such an older
-  observation does not set `was_queued`.
+  time of the disarm, and only an answer that the core asked for after it may count. F6-J93 adds
+  that time and closes the second way of §5, a poll from before the disarm.
+
+Six more of 2026-12-23, for an armed head that GitHub does not queue (§5, issue 96).
+
+- **F6-J90**: a head that the core armed, that GitHub could merge now, and that is in no queue is
+  armed again: off and on, with the recorded events that both already have. `mergeStateStatus`
+  stands for "GitHub could merge now". Rejected: the checks of the head as the core sees them,
+  because a rule such as code scanning is not among the required names, and then the core would arm
+  again while GitHub waits. Rejected: `CLEAN` alone, because a check that fails and is not required
+  gives `UNSTABLE` for good, and GitHub merges such a head. Rejected: a second call to turn
+  auto-merge on without turning it off. Only off and on is known to work.
+- **F6-J91**: the wait is 2 min, and only an answer from after it counts. An entry took at most
+  31 s after the last check here, so 2 min is about four times that and spans two polls. A wrong
+  arm is cheap: an entry that shows at the last moment is taken out and made again. Rejected: 1 min,
+  because one late poll would then be enough for a false one. Rejected: the slow poll of 5 min,
+  because the task idles.
+- **F6-J92**: three arms in vain raise `pr-not-queued`, 6 to 9 min after GitHub could first merge
+  the head. The core goes on every 30 min and does not stop, because a cause such as an outage of
+  GitHub ends by itself, and then no person has to come back. That costs 14 requests an hour. A
+  person can put the PR in the queue on GitHub, or get a new head with `unstick`. The count is per
+  head. Rejected: a new count each time GitHub could not merge the head. An answer that changes every
+  two minutes then gave 24 rounds in an hour and no alert. Rejected: an alert that stands while the
+  core arms nothing, because who follows it queues the old head beside the worker of `unstick`.
+- **F6-J93**: the order of F6-J80 also covers this disarm: an entry that comes in between is taken
+  out, and the arm that follows makes a new one. A merge in between is seen by the read-back or by
+  the next poll. The head was judged before its arm, so none merges unjudged. Two more things keep
+  the head from getting stuck. An arm that was requested is still owed when a poll already shows
+  the entry, so that the read-back is recorded and the queue commit gets its `review` (§3.3).
+  And an answer that the core asked for before the last disarm does not say that the queue held the
+  head. If the next poll shows the same entry, it is recorded for that reason alone, or the core would
+  miss that the queue then fails the head. Open: a landing STOP that starts between off and on,
+  together with an entry that GitHub shows only then. No request stands during a STOP, so that entry
+  is the first way of F6-J81. Open: an answer that the core asked for after the disarm and that is old
+  at GitHub. It can still show the entry that the disarm took out, and that entry counts. The head
+  then reads as `queue-failed`, and a person has to look. Not observed.
+- **F6-J94**: an armed head that GitHub says it could not merge, with every required check green,
+  raises the same alert after 15 min. It is one alert, because the question for the person is one:
+  why is this head not in the queue? The two texts differ. Rejected: arming it again, which frees
+  nothing. Rejected: a disarm, because GitHub queues the head itself when the cause ends. On this
+  repository a scan kept a head with green required checks out of the queue for up to 158 s, so
+  15 min is more than five times the longest one. A check that runs longer is named in the text.
+  Rejected: a longer wait while one runs, because a check that never ends then hides the head.
+- **F6-J95**: `unstick` takes the row while that alert stands, as F6-J71 does for `pr-refused`.
+  GitHub refused to run the scan of the trial's head again, and a new head freed the PR. In the
+  trial that took a detour: the PR was made a draft, so that the core refused it and `unstick` took
+  the row. An `unstick` that waits for a host is cancelled when GitHub queues the head first.
+
+Left out: a first arm that waits for the repository's own `code_scanning` rule. F6-J90 alone frees
+the head of the live case. GitHub queued 6 of 6 heads by itself when the scan ended last, so the
+wait would mostly buy nothing. It would cover one cause of many, and it needs one more rule of the
+ruleset and a way from the rule to a check. A scan that never comes would then hold the head in
+silence before the arm, where no alert looks. Waiting for `CLEAN` itself would cost each PR up to a
+poll, and on a repo without a merge queue GitHub refuses auto-merge on a `CLEAN` head.
+
+Open: an armed head that GitHub could merge and does not, on a repo without a merge queue. Nothing
+arms it again and no alert names it.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
@@ -2090,7 +2240,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 |---|---|---|
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
-| Alerts | a disarm that fails, before all others; red, conflicting and refused PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task |
+| Alerts | a disarm that fails, before all others; red, conflicting and refused PRs (skeleton), armed PRs that GitHub does not queue, failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task; for `pr-not-queued`, `unstick`, or put the PR in the queue on GitHub |
 
 The `review` of a PR is that of its current head. A job for another head is not shown there,
 and has its own line under Jobs. `running J-41` names an active job, also while it waits, and

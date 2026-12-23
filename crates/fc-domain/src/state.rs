@@ -12,10 +12,11 @@ use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
     CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobKind,
-    JobState, KeptPath, KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule,
-    Priority, ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject,
-    RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass,
-    TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
+    JobState, KeptPath, KillReason, LandingState, LimitSource, Limits, MergeState, PoolState,
+    PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources,
+    ReviewSubject, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, StatusState,
+    StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, Until,
+    UsageWindow,
 };
 use crate::payload::{
     InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
@@ -28,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 35;
+pub const STATE_VERSION: u32 = 36;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -779,9 +780,10 @@ pub enum AutoMerge {
 }
 
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
-/// newest observed head. `arm_requested`, `was_queued`, `was_armed` and
-/// `refusal` hold for that head only and reset when it changes; `auto_merge`
-/// and `disarm_requested` are about the PR and outlive a head.
+/// newest observed head. `arm_requested`, `was_queued`, `was_armed`,
+/// `unqueued`, `unqueued_arms` and `refusal` hold for that head only and
+/// reset when it changes; `auto_merge`, `disarm_requested` and `disarmed_at`
+/// are about the PR and outlive a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
     pub pr: PrRef,
@@ -801,11 +803,19 @@ pub struct LandingRecord {
     pub auto_merge: AutoMerge,
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
     pub disarm_requested: Option<LanderDisarm>,
+    /// When the last `lander.disarmed` was recorded.
+    pub disarmed_at: Option<Timestamp>,
     pub was_queued: bool,
     /// `lander.armed` named this head, and since then no disarm ended, the
     /// queue did not take it out and the PR did not close. The queue turns
     /// auto-merge off, so `auto_merge` does not say it.
     pub was_armed: bool,
+    /// The wait of the armed head for an entry in the merge queue, once
+    /// nothing that the core knows of holds it back.
+    pub unqueued: Option<Unqueued>,
+    /// How many arms of the head the core took back because GitHub could merge
+    /// it and did not queue it. It starts again when GitHub queues the head.
+    pub unqueued_arms: u32,
     /// The merged head, if the observation that showed the merge found no
     /// passing verdict of the core on it, on a repo that required `review`
     /// then. It is judged once and stays (F6-J32).
@@ -815,6 +825,27 @@ pub struct LandingRecord {
     /// another PR covered. They outlive a head: a commit gets one status per
     /// verdict, also when it comes back.
     pub review_posts: Vec<ReviewPost>,
+}
+
+/// An armed head that is in no queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unqueued {
+    pub since: Timestamp,
+    /// When the core asked for the last answer that said whether GitHub could
+    /// merge the head.
+    pub said_at: Timestamp,
+    /// What GitHub said last while it could not merge the head. `None` while
+    /// it could. A change between the two starts the wait again.
+    pub held: Option<MergeState>,
+}
+
+/// Why an armed head whose required checks pass does not get into the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stall {
+    /// GitHub could merge it, and queued it after none of several arms.
+    PassedOver,
+    /// GitHub says that it could not merge it.
+    Held(MergeState),
 }
 
 /// One `review` status that the core asked for.
@@ -838,6 +869,59 @@ impl LandingRecord {
     #[must_use]
     pub fn is_open(&self) -> bool {
         !matches!(self.state, LandingState::Merged | LandingState::Closed)
+    }
+
+    /// The end of the wait for the merge queue. The core then acts on the
+    /// first answer that still shows no entry (F6-J91).
+    fn queue_deadline(&self) -> Option<Timestamp> {
+        let unqueued = self.unqueued?;
+        let wait = if unqueued.held.is_some() {
+            knobs::BLOCKED_WAIT
+        } else if self.unqueued_arms < knobs::UNQUEUED_ARMS_ALERT {
+            knobs::QUEUE_WAIT
+        } else {
+            knobs::QUEUE_WAIT_SLOW
+        };
+        Some(unqueued.since + wait)
+    }
+
+    /// Whether GitHub said after the wait what it said before. A poll that
+    /// failed, one without news and `Unknown` leave an older answer.
+    fn waited(&self) -> bool {
+        self.queue_deadline()
+            .zip(self.unqueued)
+            .is_some_and(|(deadline, unqueued)| unqueued.said_at >= deadline)
+    }
+
+    /// Whether GitHub says that it could merge the armed head, and left it out
+    /// of its queue for the whole wait.
+    pub(crate) fn is_passed_over(&self) -> bool {
+        self.waited()
+            && self
+                .unqueued
+                .is_some_and(|unqueued| unqueued.held.is_none())
+    }
+
+    /// Why the head does not get into the queue, once that needs a person:
+    /// `unstick` then takes the row (F6-J92, F6-J94, F6-J95). A head that is
+    /// neither armed nor green waits for something else.
+    pub(crate) fn stall(&self) -> Option<Stall> {
+        let held = self.unqueued.and_then(|unqueued| unqueued.held);
+        if let Some(says) = held.filter(|_| self.waited()) {
+            return Some(Stall::Held(says));
+        }
+        let waits = matches!(self.state, LandingState::Green | LandingState::Armed);
+        (waits && self.unqueued_arms >= knobs::UNQUEUED_ARMS_ALERT).then_some(Stall::PassedOver)
+    }
+
+    /// Whether what GitHub answers to a question of `asked_at` is news even
+    /// if it is the last recorded answer again: it is then the first from
+    /// after the wait for the merge queue (F6-J91).
+    #[must_use]
+    pub fn awaits_answer(&self, asked_at: Timestamp) -> bool {
+        self.queue_deadline()
+            .zip(self.observation.as_ref())
+            .is_some_and(|(deadline, last)| last.observed_at < deadline && deadline <= asked_at)
     }
 
     /// The request for `status` that still stands.
@@ -1273,6 +1357,7 @@ impl State {
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
     /// row whose PR is red, conflicting, queue-failed or refused (F6-J71),
+    /// whose armed PR does not get into the merge queue (F6-J95),
     /// whose PR GitHub does not let the core open (F6-J36), whose head does not
     /// get its `review` status (F6-J44), or whose head's last review failed
     /// (F6-J34). It needs a task with no live attempt, since the new job writes
@@ -1296,7 +1381,7 @@ impl State {
                             | LandingState::Conflict
                             | LandingState::QueueFailed
                             | LandingState::Refused
-                    )
+                    ) || landing.stall().is_some()
                 })
         };
         // A new head is the way out: it is pushed, reviewed and posted afresh.
@@ -1333,7 +1418,7 @@ impl State {
             | TaskState::Done { .. }
             | TaskState::Dropped { .. }) => Err(Refused(format!(
                 "{task_id} is {other:?}: unstick needs blocked relaunch-cap, or running with a \
-                 red, conflicting, queue-failed or refused PR"
+                 red, conflicting, queue-failed, refused or unqueued PR"
             ))),
         }
     }

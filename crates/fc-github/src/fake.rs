@@ -14,6 +14,12 @@
 //! stays on across a push, as on GitHub, unless
 //! `FakeRepo::drop_auto_merge_on_push` is set. It also stays on after a direct
 //! merge, and goes off with a merge of the queue.
+//!
+//! `FakeRepo::code_scanning` adds a rule for code scanning, which no required
+//! name shows. GitHub looks at auto-merge when the required checks pass, and
+//! the PR gets no entry when the scan still runs then, also not once it
+//! passes. Turning auto-merge on again gives it one. That is the worst case of
+//! what was seen (F6-J90): GitHub often makes the entry by itself.
 
 use crate::http::conclusion;
 use crate::{
@@ -22,7 +28,7 @@ use crate::{
     RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Sha256, StatusState, Timestamp,
     check_commit, check_status, fmt, is_factory_branch, is_review,
 };
-use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
+use fc_domain::model::{Check, Conclusion, MergeState, Mergeable, PrState, QueueEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -64,6 +70,10 @@ pub struct FakeRepo {
     pub drop_auto_merge_on_push: bool,
     #[serde(default)]
     pub queue: FakeQueue,
+    /// The ruleset asks for a code scanning result, which comes after that
+    /// many observations of a head.
+    #[serde(default)]
+    pub code_scanning: Option<u32>,
     /// The statuses on each commit, oldest first. The fake does not keep
     /// GitHub's limit of 1,000 for a commit and context.
     #[serde(default)]
@@ -149,6 +159,21 @@ pub struct FakePr {
     /// queue makes one for an entry that has none.
     #[serde(default)]
     pub queue_commit: Option<String>,
+    #[serde(default)]
+    pub kept_out: KeptOut,
+}
+
+/// What keeps a PR with green required checks out of the queue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeptOut {
+    #[default]
+    No,
+    /// GitHub looked at auto-merge while the scan ran, and does not look again
+    /// until auto-merge is turned on anew.
+    PassedOver,
+    /// A rule holds the head, and no check shows it: a scan that lacks one of
+    /// the languages of the base branch does that. Only a push ends it.
+    Held,
 }
 
 pub struct FileFake {
@@ -283,6 +308,7 @@ impl FakeRepo {
         {
             sha.clone_into(&mut pr.head_sha);
             pr.polls_on_head = 0;
+            pr.kept_out = KeptOut::No;
             pr.auto_merge &= keep_auto_merge;
             pr.leave_queue();
         }
@@ -340,7 +366,31 @@ impl FakeRepo {
     /// What reported on the PR's head: CI, and the newest status of each
     /// context.
     fn checks(&self, pr: &FakePr) -> Vec<Check> {
-        self.checks_on(&pr.head_sha, pr, pr.polls_on_head > self.ci.polls)
+        let mut checks = self.checks_on(&pr.head_sha, pr, pr.polls_on_head > self.ci.polls);
+        checks.extend(self.code_scanning.map(|_| Check {
+            name: "CodeQL".into(),
+            required: false,
+            conclusion: self.is_scanned(pr).then_some(Conclusion::Success),
+            run_id: None,
+        }));
+        checks
+    }
+
+    fn is_scanned(&self, pr: &FakePr) -> bool {
+        self.code_scanning
+            .is_none_or(|polls| pr.polls_on_head > polls)
+    }
+
+    /// What GitHub says of a merge of the head. Seen on 2026-12-23: `UNSTABLE`
+    /// while only the scan runs, and `BLOCKED` on a head that a rule holds.
+    fn merge_state(&self, pr: &FakePr) -> MergeState {
+        if pr.kept_out == KeptOut::Held || !self.required_pass(&self.checks(pr)) {
+            MergeState::Blocked
+        } else if self.is_scanned(pr) {
+            MergeState::Clean
+        } else {
+            MergeState::Unstable
+        }
     }
 
     /// The checks on commit `sha` of the PR, where CI has concluded if `done`.
@@ -434,10 +484,14 @@ impl FakeRepo {
             return Some(());
         }
         let pr = self.prs.get(index)?;
-        let enqueue = pr.auto_merge && merge_queue && self.required_pass(&self.checks(pr));
+        let looks = pr.auto_merge && merge_queue && self.required_pass(&self.checks(pr));
+        let is_scanned = self.is_scanned(pr);
         let pr = self.prs.get_mut(index)?;
         pr.polls_on_head += 1;
-        if enqueue {
+        if looks && !is_scanned && pr.kept_out == KeptOut::No {
+            pr.kept_out = KeptOut::PassedOver;
+        }
+        if looks && pr.kept_out == KeptOut::No {
             pr.queued = true;
             self.queue_commit(index);
         }
@@ -503,6 +557,7 @@ impl FakeRepo {
             state: pr.state,
             draft: pr.draft,
             mergeable: Mergeable::Mergeable,
+            merge_state: self.merge_state(pr),
             checks,
             auto_merge: pr.auto_merge,
             queue_entry: pr.queued.then(|| QueueEntry {
@@ -570,6 +625,7 @@ impl GitHub for FileFake {
                 unreadable: None,
                 changed_files: Some(Vec::new()),
                 queue_commit: None,
+                kept_out: KeptOut::No,
             });
             Ok(PrHandle { number, head_sha })
         })
@@ -685,6 +741,9 @@ impl GitHub for FileFake {
                 });
             }
             fake.auto_merge = true;
+            if fake.kept_out == KeptOut::PassedOver {
+                fake.kept_out = KeptOut::No;
+            }
             Ok(())
         })
     }

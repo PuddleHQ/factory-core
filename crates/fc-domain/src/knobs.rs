@@ -15,6 +15,19 @@ pub const EFFECT_REFUSALS: u32 = 10;
 /// How long a disarm fails before its alert (F6-J37).
 pub const DISARM_ALERT: Span = Span::mins(2);
 
+/// How long GitHub may leave a head out of its merge queue that the core armed
+/// and that GitHub could merge, before the core arms it again (F6-J91). On
+/// this repo an entry came 4 to 31 s after the last check.
+pub const QUEUE_WAIT: Span = Span::mins(2);
+/// How many arms of one head without an entry in the queue raise an alert.
+pub const UNQUEUED_ARMS_ALERT: u32 = 3;
+/// The wait from then on (F6-J92).
+pub const QUEUE_WAIT_SLOW: Span = Span::mins(30);
+/// How long GitHub may refuse to merge an armed head whose required checks all
+/// pass, before the alert (F6-J94). A slow scan fits in it: on this repo the
+/// longest one kept such a head out of the queue for 158 s.
+pub const BLOCKED_WAIT: Span = Span::mins(15);
+
 pub const HEARTBEAT: Span = Span::secs(10);
 /// No message for this long: the host is `suspect` (J57).
 pub const LEASE_TTL: Span = Span::secs(30);

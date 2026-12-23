@@ -870,6 +870,25 @@ pub enum Mergeable {
     Unknown,
 }
 
+/// What GitHub says of a merge of the head now, its `mergeStateStatus`. The
+/// words are GitHub's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MergeState {
+    /// Mergeable, and every check passes.
+    Clean,
+    /// Mergeable, and a check that is not required does not pass.
+    Unstable,
+    /// Mergeable, with pre-receive hooks.
+    HasHooks,
+    Blocked,
+    Behind,
+    Dirty,
+    Draft,
+    /// GitHub has not worked it out, or the observation did not record it.
+    Unknown,
+}
+
 /// The conclusion of a completed check run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -916,6 +935,9 @@ pub enum DisarmReason {
     /// The core armed the head, and its repo came to require `review` before
     /// the core had a passing verdict on it (F6-J61).
     Unreviewed,
+    /// GitHub could merge the head that the core armed, and did not queue it.
+    /// The head is armed again (F6-J90).
+    NotQueued,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -973,6 +995,9 @@ pub enum AlertKind {
     PrRed,
     PrConflict,
     PrQueueFailed,
+    /// An armed head whose required checks pass does not get into the merge
+    /// queue (F6-J92, F6-J94).
+    PrNotQueued,
     /// The lander's pre-check refuses the head (F6-J71).
     PrRefused,
     PrUnreadable,
@@ -1030,6 +1055,7 @@ impl AlertKind {
             | Self::PrRed
             | Self::PrConflict
             | Self::PrQueueFailed
+            | Self::PrNotQueued
             | Self::PrRefused
             | Self::PrUnreadable
             | Self::PrUnjudged

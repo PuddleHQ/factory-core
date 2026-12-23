@@ -10,7 +10,9 @@
 mod fake;
 mod http;
 
-pub use fake::{CiScript, FakePr, FakeQueue, FakeRepo, FakeRuleset, FakeStatus, FileFake, World};
+pub use fake::{
+    CiScript, FakePr, FakeQueue, FakeRepo, FakeRuleset, FakeStatus, FileFake, KeptOut, World,
+};
 pub use http::{HttpGitHub, install_crypto_provider};
 
 use fc_domain::model::{RevokeOutcome, StatusState};

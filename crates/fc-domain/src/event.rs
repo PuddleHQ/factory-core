@@ -148,6 +148,12 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 2,
         apply: |old| old,
     },
+    // F6-J90: v3 did not record whether GitHub could merge the head.
+    Upcaster {
+        event_type: "gh.pr_observed",
+        from_version: 3,
+        apply: |old| with_field(old, "merge_state", Value::String("unknown".into())),
+    },
     // A v1 job always linked a task and was a worker; in v2 a job has a
     // task or a subject. Every v1 payload is a v2 payload.
     Upcaster {
@@ -356,7 +362,7 @@ catalogue! {
     Decision "pr.open_requested"       v 1 => PrOpenRequested(PrOpenRequested),
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
-    Input    "gh.pr_observed"          v 3 => GhPrObserved(PrObserved),
+    Input    "gh.pr_observed"          v 4 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
     Input    "gh.rules_observed"       v 1 => GhRulesObserved(RulesObserved),
@@ -467,7 +473,7 @@ impl<'de> Deserialize<'de> for EventBody {
 mod tests {
     use super::*;
     use crate::ids::TaskId;
-    use crate::model::{Mergeable, PrState, QueueEntry};
+    use crate::model::{MergeState, Mergeable, PrState, QueueEntry};
     use serde_json::json;
 
     /// `task.unstuck` v1 has no older version, so the hook is driven with a
@@ -509,7 +515,7 @@ mod tests {
 
         assert_eq!(
             (&was_on["type"], &was_on["version"]),
-            (&json!("gh.pr_observed"), &json!(3))
+            (&json!("gh.pr_observed"), &json!(4))
         );
         assert_eq!(was_on["payload"]["auto_merge"], json!(true));
         assert_eq!(was_off["payload"]["auto_merge"], json!(false));
@@ -533,6 +539,7 @@ mod tests {
                 state: PrState::Open,
                 draft: false,
                 mergeable: Mergeable::Mergeable,
+                merge_state: MergeState::Unknown,
                 checks: vec![],
                 auto_merge: true,
                 queue_entry: Some(QueueEntry {

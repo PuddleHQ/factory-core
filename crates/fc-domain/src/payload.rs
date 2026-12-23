@@ -13,11 +13,11 @@ use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, CleanupOf,
     Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge, Effect, Exit,
     FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath, KillReason,
-    LimitSource, Limits, Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason, Protocol,
-    QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict,
-    RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope,
-    TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason,
-    UsageWindow, Work,
+    LimitSource, Limits, MergeState, Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason,
+    Protocol, QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject,
+    ReviewVerdict, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
+    StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals,
+    TransitionCause, UnlinkReason, UsageWindow, Work,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -727,6 +727,8 @@ pub struct PrObserved {
     pub state: PrState,
     pub draft: bool,
     pub mergeable: Mergeable,
+    /// `Unknown` in an observation stored before v4.
+    pub merge_state: MergeState,
     pub checks: Vec<Check>,
     /// Whether auto-merge is enabled. GitHub names no head for it: once
     /// enabled, it merges whichever head turns green (J125).
@@ -744,6 +746,21 @@ pub struct PrObserved {
 }
 
 impl PrObserved {
+    /// Whether GitHub could merge the head now, or `None` when it does not say
+    /// (F6-J90). `UNSTABLE` with a check that still runs is a no: GitHub says
+    /// it too of a head whose code scanning rule waits for the scan.
+    #[must_use]
+    pub fn could_merge(&self) -> Option<bool> {
+        match self.merge_state {
+            MergeState::Clean | MergeState::HasHooks => Some(true),
+            MergeState::Unstable => Some(self.checks.iter().all(|c| c.conclusion.is_some())),
+            MergeState::Blocked | MergeState::Behind | MergeState::Dirty | MergeState::Draft => {
+                Some(false)
+            }
+            MergeState::Unknown => None,
+        }
+    }
+
     #[must_use]
     pub fn pr_ref(&self) -> PrRef {
         PrRef {

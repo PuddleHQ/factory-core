@@ -1256,6 +1256,64 @@ fn stale_arm() -> Sim {
     sim
 }
 
+/// A head that GitHub could merge and leaves out of its queue. Its third arm
+/// raises the alert and the fourth comes half an hour later, with a landing
+/// STOP between off and on that ends the alert for a while. Then a rule holds
+/// the head, and `unstick` starts a worker for a new one.
+fn left_out_heads() -> Sim {
+    let mut sim = Sim::ready();
+    open_pr(&mut sim, 1, 7, HEAD);
+    let show = |sim: &mut Sim, says: MergeState| {
+        let mut seen = observation(HEAD, Some(Conclusion::Success));
+        seen.auto_merge = sim.state.landings[0].is_armed();
+        seen.merge_state = says;
+        seen.observed_at = sim.clock;
+        sim.input(observed(seen));
+    };
+    let disarmed = || {
+        EventBody::LanderDisarmed(LanderDisarm {
+            pr: pr(7),
+            head_sha: HEAD.into(),
+            reason: DisarmReason::NotQueued,
+        })
+    };
+    show(&mut sim, MergeState::Unknown);
+    for wait in [Span::mins(2), Span::mins(2), Span::mins(2), Span::mins(30)] {
+        sim.input(armed(HEAD));
+        show(&mut sim, MergeState::Clean);
+        sim.wait(wait);
+        show(&mut sim, MergeState::Clean);
+        if wait == Span::mins(30) {
+            sim.input(EventBody::StopSet(StopSet {
+                scope: StopScope::Landing,
+                until: T0 + Span::hours(9),
+                reason: "release freeze".into(),
+            }));
+        }
+        sim.input(disarmed());
+    }
+    assert_eq!(sim.state.landings[0].unqueued_arms, 4);
+    assert_eq!(sim.state.alerts, []);
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+    sim.input(armed(HEAD));
+    show(&mut sim, MergeState::Blocked);
+    let after_arms = sim.state.alerts.clone();
+    sim.wait(Span::mins(15));
+    show(&mut sim, MergeState::Blocked);
+    assert_eq!(after_arms[0].kind, AlertKind::PrNotQueued);
+    assert_eq!(sim.state.alerts[0].kind, AlertKind::PrNotQueued);
+    assert_ne!(sim.state.alerts, after_arms);
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "GitHub scans only a new head".into(),
+    }));
+    assert_eq!(sim.state.tasks[&TaskId(1)].jobs.len(), 2);
+    assert_eq!(sim.state.alerts, []);
+    sim
+}
+
 /// A draft that is made ready. A second one gets another head from an
 /// `unstick`, which the poll shows only after the run. Then somebody pushes the
 /// old head again, which that run did not attest. The next `unstick` starts a run for it, which dies once before the
@@ -1387,6 +1445,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(answered_verdict());
     runs.push(older_daemon());
     runs.push(stale_arm());
+    runs.push(left_out_heads());
     runs.push(ended_refusals());
     runs.push(dropped_after_a_refusal());
     runs

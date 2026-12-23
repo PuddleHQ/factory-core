@@ -14,8 +14,8 @@ use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     AttemptReason, AttestedBy, BranchAttestation, Cause, Check, Conclusion, CoreConfig, DepCause,
-    Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobOutcome, JobState, Mergeable,
-    PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice,
+    Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobOutcome, JobState, MergeState,
+    Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice,
     RuntimeInfo, SampleSource, StopScope, TaskKind, TaskSource, Taskless, TasklessWork, Tier,
     Totals, UsageWindow, Work,
 };
@@ -590,6 +590,7 @@ impl Core {
             state: PrState::Open,
             draft,
             mergeable: Mergeable::Mergeable,
+            merge_state: MergeState::Clean,
             checks: vec![Check {
                 name: "ci".into(),
                 required: true,
@@ -1919,6 +1920,7 @@ async fn the_state_of_a_pr_in_the_status_agrees_with_the_review_beside_it() {
             base: "main".into(),
             draft: false,
             mergeable: Mergeable::Mergeable,
+            merge_state: MergeState::Clean,
             checks: vec![passed("ci"), passed("review")],
             auto_merge: false,
             queue_entry: None,
