@@ -1276,7 +1276,7 @@ fn a_prompt_is_the_task_its_brief_and_an_unstick_reason() {
         render_prompt(&task, &brief),
         format!("{PROMPT_HEAD}{brief_json}\n")
     );
-    task.unstick = Some("the CI job is red on main".into());
+    task.unstuck_for = Some("the CI job is red on main".into());
     assert_eq!(
         render_prompt(&task, &brief),
         format!("{PROMPT_HEAD}{brief_json}\n\n## Unstick\n\nthe CI job is red on main\n")

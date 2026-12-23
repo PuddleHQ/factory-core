@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J39 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J44 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -104,22 +104,66 @@ The first line that fits applies, and again if it fits the new task too:
 - **The way out of `dep-dropped`** is the driver's:
   `core task remove-dep <task> <dep>` when the work is not needed, or dropping the
   waiting row. The core does not guess, because only the one who dropped the task
-  knows whether it is still needed.
+  knows whether it is still needed. Both commands are built.
+  A row behind a follow-up that has `needs` has the same way out, because no decision can be
+  answered yet. That row gets no alert while other work runs (F4-J43).
+- **Successors that go round** (**judgment**, F4-J40). Two tasks can each be dropped as a
+  duplicate of the other, or a follow-up as a duplicate of the task that it finishes. Then no
+  task does the work, and an edge would move round for ever. An edge whose task leads into such
+  a circle stays where it is. A `done` edge is not met and raises `dep-dropped`. An `ended` edge
+  is met as in the last line of the table, because the task has ended.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
+  - Only a move can close a cycle. A new row cannot, because no row waits for it yet
+    ([flow 1 §1](flow-01-task-lifecycle.md#1-creation) refuses a dep on an unknown task).
+  - The search follows the edges of every row that has not ended, a `running` one included
+    (**judgment**, F4-J41). That row can return to `queued`, and no move would then look for the
+    cycle.
+- **When an edge moves** (**judgment**, F4-J41). Only the edges of unstarted rows move, one task
+  at a time, after every rule that ends a row and before anything launches. Each move is one
+  `task.dep_changed`, so a chain of two follow-ups gives two. A `running` row keeps its edges. If
+  it returns to `queued`, they move then.
+- **A PR that the core still opens counts as open** for an `ended` edge (**judgment**, F4-J42).
+  Without that, the row could launch just before the PR appears.
+- **A row behind a row that waits** has no alert of its own (**judgment**, F4-J43). `core status`
+  shows for each row what holds it, so the reader follows the names: T-2 waits for T-3, and T-3
+  waits for decision D-1. What needs a person is at the end of that line: a decision, a blocked
+  row, or an edge with `dep-dropped`. If nothing else runs, `idle` comes after 2 h (§6).
 - **One edge per task** (**judgment**, F4-J23). A moved edge keeps its `until`. If the row
   already has an edge to the new task, one edge stays. `done` wins over `ended`, because
   it is the stricter one.
 - **The core's `ended` edges stay** (**judgment**, F4-J23). `core task remove-dep` takes a
   `done` edge of an unstarted row. It refuses an `ended` edge, because without
-  it a row could launch before the undo that it waits for.
+  it a row could launch before the undo that it waits for. The dep need not be a lost one: the
+  driver may also remove a dep on a task that still runs.
 - **`core task drop <task> --reason …`** (**judgment**, F4-J24) drops an unstarted
   row, and its active jobs end as `cancelled`. It is refused for a `running`
   or ended row, without a reason, and for a row with an open PR while the core cannot close
   that PR yet ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). One `running` row
   is taken: a row with no live attempt whose PR no review can judge
   ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). Who may use it is
-  [open question 2](#open-questions).
+  [open question 2](#open-questions). Built, except for that one `running` row: it comes with
+  the close of a PR, which the core cannot do yet.
+- **What a drop meets on its way** (**judgment**, F4-J44).
+  - A PR that the core still opens counts as open, as in F4-J42. The row is refused until the
+    PR is there and closed. Otherwise the PR could appear after the drop, and nobody would
+    close it. When the core gave up opening it, the refusal names `core effect retry`.
+  - A `running` row that waits on its PR cannot be dropped until the core can close that PR.
+    A close on GitHub does not help: the row then launches in the same pass when a host has
+    room. A close does help for an unstarted row.
+  - A row with a live attempt is refused in every state.
+  - The tick of the command itself can launch the row, when its backoff has just ended. The
+    launch wins. The recorded request then does nothing, also later when the row is `queued`
+    again. The command answers that it dropped nothing, and that the driver waits for the end of
+    the run and drops the row again under a new key. Nothing else can come between the check and
+    the drop, because the core has one writer.
+  - A key that was first used with another command or other arguments is refused, for a drop and
+    for `core task remove-dep`. The other commands answer with the first record of the key.
+    After that answer the row would still wait, or still run, and the driver would not know it.
+  - The reason has at most 1000 characters. `core status` shows it on the line of the row, and no
+    prompt holds it. The reason of an `unstick` may be longer (F6-J57), because a worker reads it.
+  - A drop is final. No command brings the row back. The driver adds the work again as a new
+    task.
 - **A wait for a later milestone never ends** (**judgment**, F4-J22, issue 27). A row
   *keeps* a milestone when [flow 11 §8.1](flow-11-generators-goals.md#81-states) lists it
   as what keeps it: an unfinished row of one of its goals, the research row of an item
@@ -482,16 +526,25 @@ same pass changes nothing, because the core records after the walk.
   for room (`reservation`), a small job that takes the last slot changes them all to
   `runtime`, and the end of that job changes them all back.
 - **The limit.** A pass may make 10,000 decisions, and every decision of the pass counts, not
-  only `queue.held`. An alert per row halves the number of rows: when a host registers with
-  too little room for them, each row gets `queue.held` and the alert `unfittable`, so about
-  5,000 rows reach the limit. An input over the limit is refused (J124), and a tick over it
-  stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
-  its place, and the core runs on without the config of that boot (read from the code, not
-  run). The first boot of this version with more than 10,000 waiting rows does not start at
-  all: the pass of the refusal has to record the same reasons, so it is over the limit too.
-  An alert `reservation-wait` on each row does the same as `unfittable`: when a shared fact
-  then takes those rows to another gate, each one gets `queue.held` and an `alert.cleared`.
-  Unit 18 of the build plan has the limit in its scope.
+  only `queue.held`. So fewer than 10,000 waiting rows can reach it:
+  - *An alert per row.* When a host registers with too little room for the rows, each row gets
+    `queue.held` and the alert `unfittable`. About 5,000 rows reach the limit. An alert
+    `reservation-wait` on each row does the same: when a shared fact then takes those rows to
+    another gate, each one gets `queue.held` and an `alert.cleared`.
+  - *Edges that move.* Each row gets one `task.dep_changed` for each step of the chain, and one
+    `queue.held`. Measured with 1,700 rows behind one task that ends as a duplicate: 3,407
+    decisions when the original has no successor, and 8,507 when three more follow it. With four
+    more the pass does not settle.
+  - *Edges that are lost.* Each lost edge is one alert `dep-dropped`. Measured with 1,700 rows
+    that lose their edges in one pass: four edges a row give 8,500 decisions, and five do not
+    settle.
+- **What happens over the limit.** A tick over it stops the core (J131). An input over it is
+  refused (J124): `input.refused` takes its place, and the core runs on without what the input
+  said. A refused result leaves its task `running`, and the same result sent again is a duplicate
+  and not a second try. A refused `core.booted` leaves the core without the config of that boot
+  (read from the code, not run). When the pass of the refusal is over the limit too, the core
+  stops. The first boot of this version with more than 10,000 waiting rows does that, because the
+  refusal has to record the same reasons. Unit 18 of the build plan has the limit in its scope.
 
 **The idle reason** is one of the four facts of
 [§1.2](../05-glossary.md#12-launch_queue) (verified, T-3316):
@@ -534,7 +587,7 @@ F4-J22). Each clears when its condition ends
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
 | `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same `idle_reason` has stood as long, whichever binding it cites (F4-J38). Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
 | `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
-| `dep-dropped` | a row waits on a `done` edge to a dropped task, or to a row of a replaced ruling with no successor (§2) | the driver removes the edge or drops the row |
+| `dep-dropped` | an unstarted row waits on a `done` edge to a dropped task or to a row of a replaced ruling with no successor, or to a task whose successors go round (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
@@ -578,8 +631,9 @@ slot, gets no alert while something runs.
 **What `fill-violation` reads** (**judgment**, F4-J39). It reads the state and not the queue of
 the walk. Every `queued` row, every `unstick` and every active job with no task and no live
 attempt must have a binding on record. If that binding is a filter, its fact must still
-hold: the backoff has not ended, and one of the deps that it names is not `done`. It does not
-test whether a gate still holds, because only the walk can say that.
+hold: the backoff has not ended, and the row still has an edge that is not met (§2) to one of
+the tasks that it names. It does not test whether a gate still holds, because only the walk can
+say that.
 
 **Dry queue.** Flow 4 gives flow 11 one predicate, `queue_is_dry`, on the state
 after step 2. Flow 11 decides which generator runs, with its interval between
@@ -616,7 +670,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
-`done` edge.
+`done` edge. The code has the causes `finished-by`, `duplicate`, `cycle` and `removed` of
+`task.dep_changed`. Each other cause comes with the unit that needs it.
 
 **Needed from other flows:**
 
@@ -667,8 +722,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 15. **Removing an `ended` edge by command, or any edge of a row that is not unstarted**:
     refused (F4-J23).
 16. **Dropping a row that is not unstarted by command, or any row without a reason**: refused. A
-    row with an open PR is refused until the core can close that PR (F4-J24). The one exception
-    is a `running` row with no live attempt whose PR no review can judge
+    row with an open PR, or with one that the core still opens, is refused until the core can
+    close that PR (F4-J24, F4-J44). The one exception is a `running` row with no live attempt whose PR no review can judge
     ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34).
 
 ## 10. UI view
@@ -763,6 +818,18 @@ time ([open question 3](#open-questions)).
   restart of the core was a break then, and could keep the alert away for ever.
 - **F4-J39** (2026-12-23, adds to F4-J16): `fill-violation` tests what is on record, also for an
   `unstick`.
+- **F4-J40** (2026-12-23, adds to F4-J19): a `done` edge into successors that go round stays,
+  is never met, and raises `dep-dropped`. An `ended` edge into them is met.
+- **F4-J41** (2026-12-23, adds to F4-J19): when edges move, and which edges the search for a
+  cycle follows.
+- **F4-J42** (2026-12-23, adds to F4-J19): a PR that the core still opens keeps an `ended` edge
+  waiting.
+- **F4-J43** (2026-12-23): a row behind a row that waits is no alert. `core status` shows the
+  line.
+- **F4-J44** (2026-12-23, adds to F4-J24): a drop is refused while the core still opens the
+  row's PR, and for a row with a live attempt. A launch in the tick of the command wins over the
+  drop. A key that was first used for something else is refused. The reason has a limit, and only
+  `core status` shows it.
 
 All are reversible defaults.
 

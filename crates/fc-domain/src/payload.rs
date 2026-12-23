@@ -11,12 +11,12 @@ use crate::ids::{
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, CleanupOf,
-    Conclusion, CoreConfig, DisarmReason, Disposition, Effect, Exit, FinishedAttempt, Footprint,
-    HostLoad, HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable,
-    PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason,
-    ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome,
-    RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope, TaskClass,
-    TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause, UnlinkReason,
+    Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge, Effect, Exit,
+    FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath, KillReason,
+    LimitSource, Limits, Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason, Protocol,
+    QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict,
+    RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope,
+    TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason,
     UsageWindow, Work,
 };
 use crate::result::Finding;
@@ -90,9 +90,19 @@ pub struct TaskCreated {
     pub priority: Priority,
     pub footprint: Footprint,
     pub required_tags: Tags,
-    pub deps: Vec<TaskId>,
+    pub deps: Vec<Edge>,
     pub needs: Vec<DecisionId>,
     pub source: TaskSource,
+}
+
+/// The edge to `dep` moves to each task of `to`, since `dep` ended without
+/// doing the work. An empty `to` removes it (flow 4 §2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDepChanged {
+    pub task_id: TaskId,
+    pub dep: TaskId,
+    pub to: Vec<TaskId>,
+    pub cause: DepCause,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +115,13 @@ pub struct TaskUnstuck {
 /// condition it clears. `reason` names the condition that no longer holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskUnstickCancelled {
+    pub task_id: TaskId,
+    pub reason: String,
+}
+
+/// `core task drop`. The core answers with the end of the row and its jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDropRequested {
     pub task_id: TaskId,
     pub reason: String,
 }
@@ -254,15 +271,6 @@ pub struct JobCreated {
     pub tier: Tier,
     pub limits: Limits,
     pub schema: String,
-}
-
-/// A job without a task is asked for. The flows' own rules create their
-/// jobs with `job.created` directly; this input has no producer in the core
-/// and is how a test starts one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JobRequested {
-    #[serde(flatten)]
-    pub job: Taskless,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

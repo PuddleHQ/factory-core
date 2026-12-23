@@ -7,6 +7,7 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+use fc_domain::EventBody;
 use fc_store::Store;
 use postgresql_embedded::{PostgreSQL, Settings};
 use std::collections::HashMap;
@@ -137,6 +138,28 @@ impl TestDb {
         Store::connect(&self.url)
             .await
             .expect("the test database accepts connections")
+    }
+
+    /// Appends `bodies` to the log as the core's, whatever a rule would have
+    /// decided. The core that starts next goes on from there. Such a log does
+    /// not replay.
+    pub async fn append(&self, bodies: &[EventBody]) {
+        let (client, connection) = tokio_postgres::connect(&self.url, NoTls)
+            .await
+            .expect("the test database accepts connections");
+        tokio::spawn(connection);
+        for body in bodies {
+            let envelope = body.to_envelope();
+            let version = i32::try_from(envelope.version).expect("a version is small");
+            client
+                .execute(
+                    "insert into events (seq, type, version, payload, actor, recorded_at) \
+                     select coalesce(max(seq), 0) + 1, $1, $2, $3, 'core', now() from events",
+                    &[&envelope.event_type, &version, &envelope.payload],
+                )
+                .await
+                .expect("the event is new");
+        }
     }
 }
 

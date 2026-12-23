@@ -50,6 +50,29 @@ fn disarm_requested(reason: DisarmReason) -> EventBody {
     })
 }
 
+/// The decisions of a pass that also creates and places the review of `sha`,
+/// without those.
+fn beside_the_review(decisions: &[EventBody], sha: &str) -> Vec<EventBody> {
+    let created = reviews_created(decisions).into_iter();
+    let subjects: Vec<ReviewSubject> = created.map(|(_, subject)| subject).collect();
+    assert_eq!(subjects, [head(7, sha)]);
+    let is_other = |body: &&EventBody| !matches!(body, EventBody::JobCreated(_));
+    let from = decisions.iter().take_while(is_other).count();
+    let (before, created) = decisions.split_at(from);
+    let (placed, after) = created.split_at(5);
+    assert_eq!(
+        names(placed),
+        [
+            "job.created",
+            "attempt.created",
+            "reservation.charged",
+            "job.assign_pending",
+            "token.mint_ordered"
+        ]
+    );
+    [before, after].concat()
+}
+
 fn owed_arms(sim: &Sim) -> usize {
     let outbox = sim.state.outbox();
     let is_arm = |intent: &&Intent| matches!(intent, Intent::Arm { .. });
@@ -115,7 +138,11 @@ fn whatever_github_shows_as_review_an_unreviewed_head_stays_open_and_unarmed() {
 
                 let decisions = sim.input(observed(forged));
 
-                assert_eq!(decisions, [], "{name} {conclusion:?}");
+                assert_eq!(
+                    beside_the_review(&decisions, HEAD),
+                    [],
+                    "{name} {conclusion:?}"
+                );
                 assert_eq!(state_of(&sim, 7), Some(LandingState::Open));
                 assert_eq!(owed_arms(&sim), 0);
             }
@@ -131,7 +158,7 @@ fn a_passing_verdict_arms_the_head_in_its_own_pass() {
 
         let on_verdict = judge(&mut sim, head(7, HEAD), verdict, &[]);
 
-        assert_eq!(on_poll, []);
+        assert_eq!(beside_the_review(&on_poll, HEAD), []);
         assert_eq!(
             names(&on_verdict),
             [
@@ -175,7 +202,7 @@ fn a_block_makes_the_pull_request_red_in_its_own_pass_whatever_github_shows() {
 #[test]
 fn a_passing_verdict_stands_for_review_alone_and_not_for_another_check() {
     let mut sim = landing_on(&["ci", "review"]);
-    pass(&mut sim, head(7, HEAD));
+    pass_placed(&mut sim, head(7, HEAD));
 
     let before_any_poll = state_of(&sim, 7);
     sim.input(observed(observation(HEAD, None)));
@@ -298,7 +325,8 @@ fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
         sim.input(observed(forged));
 
         let (one, both) = if verdict_first {
-            let on_verdict = pass(&mut sim, head(7, HEAD3));
+            // The core asks for no review of a head that nobody speaks for.
+            let on_verdict = pass_placed(&mut sim, head(7, HEAD3));
             (on_verdict, sim.input(finish(speaks, HEAD3)))
         } else {
             let on_finish = sim.input(finish(speaks, HEAD3));
@@ -308,7 +336,6 @@ fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
         assert_ne!(moved, speaks);
         assert!(!one.contains(&arm_requested(HEAD3)), "{verdict_first}");
         assert!(both.contains(&arm_requested(HEAD3)), "{verdict_first}");
-        sim.assert_replays();
     }
 }
 
@@ -319,7 +346,8 @@ fn a_passed_head_that_the_ended_attempt_did_not_attest_is_refused() {
     let mut sim = landing_on(&["ci", "review"]);
     sim.input(observed(shows(&sim, HEAD3, &[("review", PASS)])));
 
-    let on_verdict = pass(&mut sim, head(7, HEAD3));
+    // The core asks for no review of such a head.
+    let on_verdict = pass_placed(&mut sim, head(7, HEAD3));
 
     let refused = EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
         pr: pr(7),
@@ -333,7 +361,6 @@ fn a_passed_head_that_the_ended_attempt_did_not_attest_is_refused() {
         (state_of(&sim, 7), owed_arms(&sim)),
         (Some(LandingState::Refused), 0)
     );
-    sim.assert_replays();
 }
 
 /// GitHub shows the pass of PR 7 on PR 8 too, since both have its commit.
@@ -423,7 +450,11 @@ fn in_every_order_the_arm_follows_the_verdict_or_a_ruleset_without_review() {
                 })),
                 _ => {
                     reviewed = true;
-                    pass(&mut sim, head(7, HEAD))
+                    if active_review(&sim, 7).is_some() {
+                        pass(&mut sim, head(7, HEAD))
+                    } else {
+                        pass_placed(&mut sim, head(7, HEAD))
+                    }
                 }
             };
             if decisions.contains(&arm_requested(HEAD)) {
@@ -468,7 +499,7 @@ fn a_ruleset_that_starts_to_require_review_takes_an_arm_back_that_is_not_read_ba
     let on_auto_merge = sim.input(observed(turned_on));
 
     assert_eq!(on_green, [arm_requested(HEAD)]);
-    assert_eq!(on_ruleset, []);
+    assert_eq!(beside_the_review(&on_ruleset, HEAD), []);
     assert_eq!(unreviewed, (Some(LandingState::Open), 0));
     assert_eq!(on_auto_merge, [disarm_requested(DisarmReason::NotArmed)]);
 }
@@ -490,7 +521,10 @@ fn a_head_armed_before_the_ruleset_required_review_is_disarmed() {
     }));
     let on_verdict = pass(&mut sim, head(7, HEAD));
 
-    assert_eq!(on_ruleset, [disarm_requested(DisarmReason::Unreviewed)]);
+    assert_eq!(
+        beside_the_review(&on_ruleset, HEAD),
+        [disarm_requested(DisarmReason::Unreviewed)]
+    );
     assert_eq!(unreviewed, Some(LandingState::Open));
     assert_eq!(on_read_back, []);
     assert!(on_verdict.contains(&arm_requested(HEAD)));
@@ -604,7 +638,8 @@ fn a_poll_that_no_longer_shows_review_is_not_believed_and_raises_an_alert_until_
 fn a_poll_that_shows_no_required_check_drops_none() {
     let mut sim = landing_on(&["ci", "lint", "review"]);
     sim.input(observed(shows(&sim, HEAD, &[])));
-    pass(&mut sim, head(7, HEAD));
+    // The core asks for no review while `lint` has not passed.
+    pass_placed(&mut sim, head(7, HEAD));
 
     let on_empty = sim.input(requiring(&[]));
     let unarmed = (state_of(&sim, 7), owed_arms(&sim));
@@ -699,7 +734,12 @@ fn every_armed_pull_request_of_the_repo_is_disarmed_when_it_starts_to_require_re
             reason: DisarmReason::Unreviewed,
         })
     };
-    assert_eq!(on_ruleset, [unreviewed(7, HEAD), unreviewed(8, HEAD3)]);
+    assert_eq!(on_ruleset[..2], [unreviewed(7, HEAD), unreviewed(8, HEAD3)]);
+    let created = reviews_created(&on_ruleset).into_iter();
+    assert_eq!(
+        created.map(|(_, subject)| subject).collect::<Vec<_>>(),
+        [head(7, HEAD), head(8, HEAD3)]
+    );
     assert_eq!(
         (state_of(&sim, 7), state_of(&sim, 8)),
         (Some(LandingState::Open), Some(LandingState::Open))
@@ -869,7 +909,7 @@ fn a_new_head_or_the_end_of_the_pull_request_clears_the_mismatch() {
 #[test]
 fn a_repo_without_review_has_no_mismatch() {
     let mut sim = landing_on(&["ci"]);
-    pass(&mut sim, head(7, HEAD));
+    pass_placed(&mut sim, head(7, HEAD));
     let mut merged = shows(&sim, HEAD, &[("review", FAIL)]);
     sim.input(observed(merged.clone()));
     merged.state = PrState::Merged;

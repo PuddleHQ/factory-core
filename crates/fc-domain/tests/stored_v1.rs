@@ -390,3 +390,51 @@ fn an_applied_review_is_stored_with_its_verdict() {
         })
     );
 }
+
+fn row_v1(deps: &Value) -> Value {
+    json!({
+        "task_id": "T-3", "repo": REPO, "title": "task 3", "text": "do the thing",
+        "kind": "worker", "goal": null, "priority": "P2",
+        "footprint": {"files": ["src/**"], "area": "core"},
+        "required_tags": ["linux"], "deps": deps, "needs": [], "source": {"kind": "cli"}
+    })
+}
+
+#[test]
+fn a_v1_dep_waits_until_the_task_is_done() {
+    let mut expected = task(3, Priority::P2);
+    expected.deps = [1, 2].map(|n| Edge::done(TaskId(n))).into();
+
+    let body = v1("task.created", row_v1(&json!(["T-1", "T-2"]))).unwrap();
+
+    assert_eq!(body, EventBody::TaskCreated(expected));
+    assert_eq!(
+        body.to_envelope().payload["deps"],
+        json!([{"task_id": "T-1", "until": "done"}, {"task_id": "T-2", "until": "done"}])
+    );
+}
+
+/// A v1 row could name one task twice.
+#[test]
+fn a_stored_row_with_v1_deps_folds_to_one_edge_for_each_task() {
+    let mut log = events(SKELETON_LOG);
+    let mut row = log.last().unwrap().clone();
+    row.seq += 1;
+    row.body = v1("task.created", row_v1(&json!(["T-1", "T-1"]))).unwrap();
+    log.push(row);
+
+    let state = folded(&log);
+
+    assert_eq!(
+        state.tasks[&TaskId(3)].deps,
+        [(TaskId(1), Until::Done)].into()
+    );
+}
+
+#[test]
+fn a_v1_row_without_a_list_of_deps_does_not_decode() {
+    for deps in [Value::Null, json!("T-1")] {
+        let error = v1("task.created", row_v1(&deps)).unwrap_err();
+        assert!(matches!(error, DecodeError::Payload { .. }), "{error:?}");
+    }
+}

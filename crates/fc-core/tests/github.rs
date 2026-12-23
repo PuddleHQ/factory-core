@@ -15,20 +15,22 @@ use fc_core::operator::OperatorService;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
-    HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, QueueEntry,
-    RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState,
-    StopScope, Subject, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
+    Alert, AlertKind, BranchAttestation, Check, Conclusion, CoreConfig, DisarmReason, Exit,
+    Footprint, HostProperties, JobState, LandingState, Mergeable, PrState, PrecheckRule, Priority,
+    Protocol, QueueEntry, RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice,
+    RuntimeInfo, StatusState, StopScope, Subject, TaskKind, TaskSource, TasklessWork, Tier, Totals,
+    Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
-    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, JobRequested, LanderArm,
-    LanderDisarm, PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
-    ResultReceived, RulesObserved, StopSet, TaskCreated, TokenMinted, TokenRevoked,
+    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm, LanderDisarm,
+    PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived,
+    RulesObserved, StopCleared, StopSet, TaskCreated, TaskUnstuck, TokenMinted, TokenRevoked,
 };
-use fc_domain::state::{FailingEffect, Revoke};
+use fc_domain::state::{FailingEffect, Owner, Revoke};
 use fc_domain::{
-    Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
+    Actor, AttemptRef, Event, EventBody, HostId, NoReview, PrRef, RepoName, RuntimeName, TaskId,
+    Timestamp,
 };
 use fc_github::{
     AppliedSettings, ArmState, ClosedPr, FakeQueue, FakeStatus, FileFake, GitHub, GitHubError,
@@ -747,7 +749,7 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
             host_id: HostId("h1".into()),
             boot_id: "h1-boot".into(),
             daemon_version: "0.1.0".into(),
-            protocol: Protocol { major: 1, minor: 0 },
+            protocol: Protocol { major: 1, minor: 1 },
             tags: ["linux".to_owned()].into(),
             resources: Resources {
                 cores: 64,
@@ -931,12 +933,24 @@ async fn report_finish(
     n: u64,
     verified: serde_json::Value,
 ) {
+    report_finish_at(writer, gh, at, n, TASK_HEAD, verified).await;
+}
+
+/// As `report_finish`, with the branch pushed to `head`.
+async fn report_finish_at(
+    writer: &Writer,
+    gh: &Scripted,
+    at: AttemptRef,
+    n: u64,
+    head: &str,
+    verified: serde_json::Value,
+) {
     let branch = format!("task/T-{n}");
     until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
     })
     .await;
-    gh.fake.push(&repo(), &branch, TASK_HEAD).unwrap();
+    gh.fake.push(&repo(), &branch, head).unwrap();
     input(
         writer,
         EventBody::AttemptAccepted(AttemptAccepted {
@@ -964,7 +978,7 @@ async fn report_finish(
         "kind": "worker",
         "payload": {
             "outcome": "finish",
-            "branch": {"name": branch, "head_sha": TASK_HEAD},
+            "branch": {"name": branch, "head_sha": head},
             "pr": {"title": "ignored", "body_md": "Adds GET /health."}
         },
         "brief_final": {
@@ -987,7 +1001,7 @@ async fn report_finish(
             branch_attestation: Some(BranchAttestation {
                 repo: repo(),
                 branch,
-                remote_head_sha: TASK_HEAD.into(),
+                remote_head_sha: head.into(),
                 read_at: now(),
             }),
             result_resumed: false,
@@ -1582,7 +1596,13 @@ async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off(
         .unwrap();
     let on_again = poll_once(&db, &gh, &writer).await;
     assert_eq!((pushed, on_again), ("gh.pr_observed", "gh.pr_observed"));
-    until(&writer, |_| !the_pr(&gh).auto_merge).await;
+    // The runner records the disarm after GitHub did it.
+    let is_disarm = |b: &EventBody| matches!(b, EventBody::LanderDisarmed(_));
+    let mut wait = Wait::start();
+    let mut watch = writer.watch();
+    while recorded(&db, is_disarm).await.len() < 2 {
+        wait.next_state(&mut watch).await;
+    }
 
     assert_eq!(disarmed, (false, fc_domain::state::AutoMerge::Off));
     let (before, after) = last_two_observations(&db).await;
@@ -1598,7 +1618,8 @@ async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off(
         })
         .collect();
     assert_eq!(reasons, [DisarmReason::HeadMoved, DisarmReason::NotArmed]);
-    assert_eq!(the_pr(&gh).state, PrState::Open);
+    let after = the_pr(&gh);
+    assert_eq!((after.state, after.auto_merge), (PrState::Open, false));
 }
 
 /// The other way round: the core's arm moved its belief to "on", and the
@@ -2725,28 +2746,54 @@ async fn open_pr_to_review(
     (writer, runner)
 }
 
-/// Starts a review of PR `number` at `TASK_HEAD`.
+/// The core makes a review of PR `number` at `TASK_HEAD`, at the latest when
+/// GitHub shows that `ci` passes, and it starts.
 async fn start_review(writer: &Writer, number: u64) -> AttemptRef {
     start_review_of(writer, number, TASK_HEAD).await
 }
 
+/// As `start_review`, for the head `head`.
 async fn start_review_of(writer: &Writer, number: u64, head: &str) -> AttemptRef {
     let subject = ReviewSubject {
         repo: repo(),
         pr: number,
         head_sha: head.into(),
     };
-    input(
-        writer,
-        EventBody::JobRequested(JobRequested {
-            job: Taskless {
-                work: TasklessWork::Review { subject },
-                priority: None,
-            },
-        }),
-    )
-    .await;
-    let job_id = *writer.state().jobs.last_key_value().unwrap().0;
+    let active = |state: &fc_domain::State| {
+        state.jobs.values().find_map(|job| {
+            let Owner::Own { job: taskless, .. } = &job.owner else {
+                return None;
+            };
+            let review = TasklessWork::Review {
+                subject: subject.clone(),
+            };
+            (job.state == JobState::Active && taskless.work == review).then_some(job.job_id)
+        })
+    };
+    if active(&writer.state()).is_none() {
+        let passed = PrObserved {
+            repo: repo(),
+            pr: number,
+            head_sha: head.into(),
+            base: "main".into(),
+            state: PrState::Open,
+            draft: false,
+            mergeable: Mergeable::Mergeable,
+            checks: vec![Check {
+                name: "ci".into(),
+                required: true,
+                conclusion: Some(Conclusion::Success),
+                run_id: Some(1),
+            }],
+            auto_merge: false,
+            queue_entry: None,
+            merge_commit_sha: None,
+            changed_files: None,
+            observed_at: now(),
+        };
+        input(writer, EventBody::GhPrObserved(passed)).await;
+    }
+    let job_id = active(&writer.state()).unwrap();
     let at = AttemptRef { job_id, attempt: 1 };
     until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
@@ -2770,7 +2817,7 @@ async fn start_review_of(writer: &Writer, number: u64, head: &str) -> AttemptRef
             pid: 4,
             worktree_path: format!("/w/{job_id}/a1"),
             branch: String::new(),
-            base_sha: TASK_HEAD.into(),
+            base_sha: head.into(),
         }),
     )
     .await;
@@ -2943,6 +2990,13 @@ async fn a_read_of_the_statuses_that_hangs_ends_and_is_tried_again() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    // Or the arm of the passed head hangs between the reads.
+    let stop = StopSet {
+        scope: StopScope::Landing,
+        until: Timestamp(now().0 + 3_600_000),
+        reason: "freeze".into(),
+    };
+    input(&writer, EventBody::StopSet(stop)).await;
     let at = start_review(&writer, 1).await;
     gh.hang(Duration::from_hours(1));
     gh.hold_clock_for(&writer);
@@ -3121,8 +3175,9 @@ async fn a_status_over_the_cores_own_is_named_by_a_poll_that_asked_after_the_rea
     assert_eq!(gh.count("post_status"), 1);
 }
 
-/// Issue 13: GitHub keeps auto-merge on across a push, the checks of the new
-/// head pass at once, and here the disarm never gets through. The head still
+/// Issue 13: GitHub keeps auto-merge on across the push of the row's next
+/// worker, the checks of the new head pass at once, and here the disarm never
+/// gets through. The head still
 /// needs the core's `review` to enter the queue, and its queue commit gets
 /// none, because the core did not arm the head.
 #[tokio::test]
@@ -3142,7 +3197,25 @@ async fn a_second_head_is_not_queued_before_the_core_judged_it_and_does_not_merg
     gh.fake
         .with_world(|world| world.repos.get_mut(&repo()).unwrap().ci.polls = 0)
         .unwrap();
-    gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
+    // GitHub itself is not asked, or it would queue the head.
+    let mut red = landing_of(&writer).observation.unwrap();
+    red.auto_merge = true;
+    for check in &mut red.checks {
+        check.conclusion = Some(Conclusion::Failure);
+    }
+    input(&writer, EventBody::GhPrObserved(red)).await;
+    let unstick = TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "ci is red".into(),
+    };
+    input(&writer, EventBody::TaskUnstuck(unstick)).await;
+    let state = writer.state();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    let second = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+    report_finish_at(&writer, &gh, second, 1, PUSHED_HEAD, serde_json::json!([])).await;
 
     let mut unjudged = Vec::new();
     for _ in 0..10 {
@@ -3455,6 +3528,109 @@ async fn a_forged_review_arms_nothing_once_the_ruleset_requires_review() {
             .len(),
         0
     );
+}
+
+/// The repo was enrolled with `ci` alone, and a landing STOP holds its green
+/// heads. Its ruleset gains `review`: the core reviews each open pull request
+/// that a pass would land, and lands those by its verdict.
+#[tokio::test]
+async fn every_ready_pull_request_is_reviewed_and_lands_once_the_ruleset_requires_review() {
+    const HEADS: [&str; 3] = [
+        TASK_HEAD,
+        PUSHED_HEAD,
+        "5555555555555555555555555555555555555555",
+    ];
+    let number = |n: usize| n as u64 + 1;
+    let of = |n: usize| PrRef {
+        repo: repo(),
+        number: number(n),
+    };
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let mut config = standard_tier();
+    let choices = config.tiers[&Tier::Standard].clone();
+    config.tiers.insert(Tier::Complex, choices);
+    let writer = start_with(&db, config).await;
+    let _runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    let stop = StopSet {
+        scope: StopScope::Landing,
+        until: Timestamp(now().0 + 3_600_000),
+        reason: "freeze".into(),
+    };
+    input(&writer, EventBody::StopSet(stop)).await;
+    finish_first(&writer, &gh, serde_json::json!([])).await;
+    for (n, sha) in HEADS.iter().enumerate().skip(1) {
+        let at = add_task(&writer, number(n)).await;
+        report_finish_at(&writer, &gh, at, number(n), sha, serde_json::json!([])).await;
+    }
+    until(&writer, |state| {
+        (0..3).all(|n| state.landing(&of(n)).is_some())
+    })
+    .await;
+    gh.fake
+        .with_world(|world| {
+            let prs = &mut world.repos.get_mut(&repo()).unwrap().prs;
+            prs.iter_mut().find(|pr| pr.number == 3).unwrap().draft = true;
+        })
+        .unwrap();
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_SLOW);
+    until(&writer, |state| {
+        (0..3).all(|n| state.landing(&of(n)).unwrap().state == LandingState::Green)
+    })
+    .await;
+    let before = reviews_made(&db).await;
+
+    require(&gh, &repo(), &["ci", "review"]);
+    until(&writer, |state| {
+        matches!(state.review_due(&of(1)), Some(Err(NoReview::Active { .. })))
+    })
+    .await;
+    let lifted = StopCleared {
+        scope: StopScope::Landing,
+    };
+    input(&writer, EventBody::StopCleared(lifted)).await;
+    let polls = gh.count("observe");
+    poll_until(|| gh.count("observe") >= polls + 5).await;
+    let unreviewed = (
+        gh.count("enable_auto_merge"),
+        writer.state().landings.iter().map(|l| l.state).collect(),
+    );
+    for (n, sha) in HEADS.iter().enumerate().take(2) {
+        let at = start_review_of(&writer, number(n), sha).await;
+        give_notes(&writer, at).await;
+    }
+    until(&writer, |state| is_done(state, 1) && is_done(state, 2)).await;
+
+    assert_eq!(before, []);
+    assert_eq!(unreviewed, (0, vec![LandingState::Open; 3]));
+    let made = [(1, TASK_HEAD), (2, PUSHED_HEAD)].map(|(pr, sha)| (pr, sha.to_owned()));
+    assert_eq!(reviews_made(&db).await, made);
+    let mut merged = gh.fake.world().unwrap().repos[&repo()].merged.clone();
+    merged.sort_unstable();
+    assert_eq!(merged, [1, 2]);
+    assert_eq!(
+        writer.state().review_due(&of(2)),
+        Some(Err(NoReview::Precheck(PrecheckRule::P6)))
+    );
+    assert_eq!(mismatches(&writer), Vec::<String>::new());
+}
+
+/// The pull requests that the core made a review for, with the head of each.
+async fn reviews_made(db: &TestDb) -> Vec<(u64, String)> {
+    let created = recorded(db, |b| matches!(b, EventBody::JobCreated(_))).await;
+    created
+        .into_iter()
+        .filter_map(|event| {
+            let EventBody::JobCreated(job) = event.body else {
+                return None;
+            };
+            let Work::Taskless(review) = job.work else {
+                return None;
+            };
+            let TasklessWork::Review { subject } = review.work;
+            Some((subject.pr, subject.head_sha))
+        })
+        .collect()
 }
 
 /// The second half. The core armed the head while the ruleset required `ci`

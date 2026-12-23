@@ -123,9 +123,7 @@ fn the_relaunch_runs_beside_the_reservation_of_the_run_that_may_still_live() {
 #[test]
 fn a_review_whose_cancel_is_never_answered_ends_cancelled_at_the_deadline() {
     let mut sim = Sim::ready_with(config_with_complex(None));
-    open_pr(&mut sim, 1, 7, HEAD);
-    sim.input(observed(observation(HEAD, None)));
-    let review = start_review(&mut sim, head(7, HEAD));
+    let review = reviewed_by_the_core(&mut sim);
     let order = sim.input(observed(observation(HEAD2, None)));
     assert_eq!(order, [kill_ordered(review, KillReason::Cancelled)]);
 
@@ -149,9 +147,7 @@ fn a_review_whose_cancel_is_never_answered_ends_cancelled_at_the_deadline() {
 #[test]
 fn the_directory_of_a_review_is_cleaned_up_once_its_host_says_that_the_run_is_over() {
     let mut sim = Sim::ready_with(config_with_complex(None));
-    open_pr(&mut sim, 1, 7, HEAD);
-    sim.input(observed(observation(HEAD, None)));
-    let review = start_review(&mut sim, head(7, HEAD));
+    let review = reviewed_by_the_core(&mut sim);
     sim.input(observed(observation(HEAD2, None)));
     sim.wait(Span::mins(5));
 

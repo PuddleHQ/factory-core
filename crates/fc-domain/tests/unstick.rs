@@ -382,7 +382,7 @@ fn a_recorded_unstick_that_does_not_apply_changes_nothing() {
 fn task_add_is_checked_against_the_board() {
     let (sim, _) = Sim::running();
     let mut unknown_dep = task(2, Priority::P1);
-    unknown_dep.deps = vec![TaskId(9)];
+    unknown_dep.deps = vec![Edge::done(TaskId(9))];
     let mut unknown_repo = task(2, Priority::P1);
     unknown_repo.repo = "acme/other".into();
     let mut with_goal = task(2, Priority::P1);

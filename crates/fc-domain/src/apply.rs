@@ -5,12 +5,12 @@
 use crate::binding::{BindingKind, IdleReason, Waiter};
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
-use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
+use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size, TaskId};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    Applied, AttemptReason, Cause, CleanupOf, Effect, HostProperties, HostState, JobOutcome,
-    JobState, KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work,
+    Applied, AttemptReason, Cause, CleanupOf, Edge, Effect, HostProperties, HostState, JobOutcome,
+    JobState, KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Until, Work,
     WorkerOutcome,
 };
 use crate::payload::{
@@ -149,6 +149,16 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
                     task.unstick = None;
                     task.held = None;
+                }
+            }
+            // The tick before the command can have launched the row. A later
+            // `can_drop` that takes more rows would fold old logs in another
+            // way, so it needs a recorded decision for every request.
+            EventBody::TaskDropRequested(e) => {
+                if self.can_drop(e.task_id).is_ok()
+                    && let Some(task) = self.tasks.get_mut(&e.task_id)
+                {
+                    task.drop = Some(e.reason.clone());
                 }
             }
             EventBody::StopSet(e) => {
@@ -308,7 +318,6 @@ impl State {
                 };
             }
 
-            EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
             EventBody::JobCreated(e) => self.job_created(e),
             EventBody::AttemptCreated(e) => self.attempt_created(e),
             EventBody::ReservationCharged(e) => {
@@ -357,7 +366,9 @@ impl State {
                 }
             }
             EventBody::JobFinished(e) => {
+                let now = self.now;
                 if let Some(job) = self.jobs.get_mut(&e.job_id) {
+                    job.finished_at = Some(now);
                     job.state = match e.outcome {
                         JobOutcome::Succeeded => JobState::Succeeded,
                         JobOutcome::Failed => JobState::Failed,
@@ -558,6 +569,15 @@ impl State {
                     task.state = e.to.clone();
                 }
                 self.wait_ended(Waiter::Task { task_id: e.task_id });
+            }
+            EventBody::TaskDepChanged(e) => {
+                if let Some(deps) = self.tasks.get_mut(&e.task_id).map(|row| &mut row.deps)
+                    && let Some(until) = deps.remove(&e.dep)
+                {
+                    for task_id in e.to.iter().copied() {
+                        add_edge(deps, Edge { task_id, until });
+                    }
+                }
             }
             EventBody::TaskPrLinked(e) => self.pr_linked(e),
             EventBody::TaskPrUnlinked(e) => {
@@ -870,22 +890,18 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(task_id) {
                     task.current_job = Some(e.job_id);
                     task.jobs.push(e.job_id);
+                    task.unstuck_for = None;
                 }
                 Owner::Task {
                     kind: *kind,
                     task_id: *task_id,
                 }
             }
-            Work::Taskless(job) => {
-                if let Some(asked) = self.job_requests.iter().position(|r| r == job) {
-                    self.job_requests.remove(asked);
-                }
-                Owner::Own {
-                    job: job.clone(),
-                    wait: Box::default(),
-                    cleanups: Vec::new(),
-                }
-            }
+            Work::Taskless(job) => Owner::Own {
+                job: job.clone(),
+                wait: Box::default(),
+                cleanups: Vec::new(),
+            },
         };
         self.jobs.insert(
             e.job_id,
@@ -898,6 +914,7 @@ impl State {
                 state: JobState::Active,
                 counted_deaths: 0,
                 attempts: Vec::new(),
+                finished_at: None,
             },
         );
     }
@@ -1048,6 +1065,10 @@ impl State {
 
     fn task_created(&mut self, seq: u64, e: &TaskCreated) {
         self.next_task_no = self.next_task_no.max(e.task_id.0 + 1);
+        let mut deps = BTreeMap::new();
+        for edge in &e.deps {
+            add_edge(&mut deps, *edge);
+        }
         self.tasks.entry(e.task_id).or_insert_with(|| Task {
             task_id: e.task_id,
             repo: e.repo.clone(),
@@ -1058,7 +1079,7 @@ impl State {
             priority: e.priority,
             footprint: e.footprint.clone(),
             required_tags: e.required_tags.clone(),
-            deps: e.deps.clone(),
+            deps,
             needs: e.needs.clone(),
             source: e.source.clone(),
             state: TaskState::QUEUED,
@@ -1067,6 +1088,8 @@ impl State {
             prs: Vec::new(),
             pr_intent: None,
             unstick: None,
+            unstuck_for: None,
+            drop: None,
             backoff_step: 0,
             infra_streak: 0,
             brief: Brief::default(),
@@ -1094,7 +1117,7 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(task_id) {
                     task.held = None;
                     if e.reason == AttemptReason::Unstick {
-                        task.unstick = None;
+                        task.unstuck_for = task.unstick.take();
                     }
                 }
             }
@@ -1373,4 +1396,10 @@ impl State {
             review_posts: Vec::new(),
         });
     }
+}
+
+/// F4-J23: one edge to a task, and `done` wins.
+fn add_edge(deps: &mut BTreeMap<TaskId, Until>, edge: Edge) {
+    let until = deps.entry(edge.task_id).or_insert(edge.until);
+    *until = edge.until.max(*until);
 }

@@ -49,6 +49,57 @@ impl TaskState {
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Done { .. } | Self::Dropped { .. })
     }
+
+    /// `queued`, `paused` or `blocked` (flow 4 §2, *unstarted*).
+    #[must_use]
+    pub fn is_unstarted(&self) -> bool {
+        matches!(
+            self,
+            Self::Queued { .. } | Self::Paused { .. } | Self::Blocked { .. }
+        )
+    }
+}
+
+/// When an edge of `deps` is met (flow 4 §2). The stricter one is the greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Until {
+    /// Once the task has ended, whatever its outcome, and none of its PRs is
+    /// open. Only the core makes such an edge.
+    Ended,
+    /// Once the work of the task is done.
+    Done,
+}
+
+/// One entry of `deps`: the row waits for `task_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edge {
+    pub task_id: TaskId,
+    pub until: Until,
+}
+
+impl Edge {
+    #[must_use]
+    pub fn done(task_id: TaskId) -> Self {
+        Self {
+            task_id,
+            until: Until::Done,
+        }
+    }
+}
+
+/// Why an edge changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DepCause {
+    /// The task closed `done`, and another one finishes its work.
+    FinishedBy,
+    /// The task was dropped as a duplicate of another one.
+    Duplicate,
+    /// The task that the edge would move to already waits for the row.
+    Cycle,
+    /// `core task remove-dep`: the row does not need the work.
+    Removed,
 }
 
 /// §1.1: every `blocked` carries a reason with a defined exit.
@@ -97,6 +148,8 @@ pub enum TransitionCause {
     Finish,
     FinishedBy,
     PrsMerged,
+    /// `core task drop`.
+    Dropped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -208,7 +261,7 @@ impl JobKind {
 
 /// The PR head a `review` job judges: the subject `review {repo, pr,
 /// head_sha}` of flow 5 §1.1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename = "review")]
 pub struct ReviewSubject {
     pub repo: RepoName,
@@ -228,7 +281,7 @@ impl ReviewSubject {
 
 /// What a job without a task works on: one variant per kind, each with the
 /// subject its kind has.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TasklessWork {
     Review { subject: ReviewSubject },
@@ -912,6 +965,8 @@ pub enum AlertKind {
     Idle,
     /// Later launches keep taking the room that a row or job waits for.
     ReservationWait,
+    /// A row waits for a task that ended with its work undone.
+    DepDropped,
     HostRejected,
     UsageStale,
     RelaunchCap,
@@ -919,6 +974,8 @@ pub enum AlertKind {
     PrConflict,
     PrQueueFailed,
     PrUnreadable,
+    /// No review can judge the head (F6-J34).
+    PrUnjudged,
     /// GitHub shows the opposite of the core's verdict on a PR, or the PR
     /// merged without a passing one (F6-J32).
     ReviewMismatch,
@@ -957,7 +1014,8 @@ pub enum Subject {
 impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
-    /// occurrence and stay.
+    /// occurrence and stay, but for those of a failed job without a task: they
+    /// end with its next job.
     #[must_use]
     pub fn clears(self) -> bool {
         match self {
@@ -965,11 +1023,13 @@ impl AlertKind {
             | Self::FillViolation
             | Self::Idle
             | Self::ReservationWait
+            | Self::DepDropped
             | Self::UsageStale
             | Self::PrRed
             | Self::PrConflict
             | Self::PrQueueFailed
             | Self::PrUnreadable
+            | Self::PrUnjudged
             | Self::ReviewMismatch
             | Self::RulesetMismatch
             | Self::IntegrationRed

@@ -15,11 +15,12 @@ use crate::model::{
     KeptPath, KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
     RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind,
-    TaskSource, TaskState, Taskless, Tier, Totals, UsageWindow,
+    TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
 };
 use crate::payload::{
     InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
 };
+use crate::rules::reviews;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 30;
+pub const STATE_VERSION: u32 = 32;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -46,8 +47,6 @@ pub struct State {
     pub pools: BTreeMap<PoolId, Pool>,
     pub tasks: BTreeMap<TaskId, Task>,
     pub jobs: BTreeMap<JobId, Job>,
-    /// Each `job.requested` with no `job.created` yet.
-    pub job_requests: Vec<Taskless>,
     /// Every judgment of the factory, for ever (flow 2 §1.4).
     pub judgments: BTreeMap<JudgmentId, JudgmentRecorded>,
     pub landings: Vec<LandingRecord>,
@@ -368,7 +367,8 @@ pub struct Task {
     pub priority: Priority,
     pub footprint: Footprint,
     pub required_tags: Tags,
-    pub deps: Vec<TaskId>,
+    /// The tasks that the row waits for, with one edge to each (F4-J23).
+    pub deps: BTreeMap<TaskId, Until>,
     pub needs: Vec<DecisionId>,
     pub source: TaskSource,
     pub state: TaskState,
@@ -382,6 +382,12 @@ pub struct Task {
     pub pr_intent: Option<PrIntent>,
     /// The reason of an `unstick` whose job is not placed yet (J98).
     pub unstick: Option<String>,
+    /// The reason of the `unstick` that started the task's current job. Each
+    /// prompt of the job has it.
+    pub unstuck_for: Option<String>,
+    /// The reason of the `core task drop` that ends the row. A person wrote
+    /// it, and no prompt has it.
+    pub drop: Option<String>,
     /// How many deaths in a row took a timed backoff; indexes the schedule.
     pub backoff_step: u32,
     /// Infrastructure requeues in a row (G12).
@@ -447,6 +453,8 @@ pub struct Job {
     pub counted_deaths: u32,
     /// Attempt `n` is at index `n - 1`; the last is the current attempt.
     pub attempts: Vec<Attempt>,
+    /// When its `job.finished` came. `None` while it is active.
+    pub finished_at: Option<Timestamp>,
 }
 
 /// Who a job works for, and so who waits in the launch queue for its
@@ -1152,13 +1160,6 @@ impl State {
         self.live_attempts().next().is_none().then_some(since)
     }
 
-    #[must_use]
-    pub(crate) fn is_done(&self, task_id: TaskId) -> bool {
-        self.tasks
-            .get(&task_id)
-            .is_some_and(|task| matches!(task.state, TaskState::Done { .. }))
-    }
-
     /// The checks of an `unstick` command (J86): a known task with no
     /// unstick already waiting, in the condition an unstick clears.
     pub fn can_unstick(&self, task_id: TaskId) -> Result<(), Refused> {
@@ -1175,9 +1176,10 @@ impl State {
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
     /// row whose PR is red, conflicting or queue-failed, whose PR GitHub does
-    /// not let the core open (F6-J36), or whose head does not get its `review`
-    /// status (F6-J44). It needs a task with no live attempt, since the new
-    /// job writes the task's branch (G11).
+    /// not let the core open (F6-J36), whose head does not get its `review`
+    /// status (F6-J44), or whose head's last review failed (F6-J34). It needs a
+    /// task with no live attempt, since the new job writes the task's branch
+    /// (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -1215,11 +1217,15 @@ impl State {
                     | Effect::Disarm { .. } => false,
                 })
         };
+        let unreviewed_pr = || {
+            let mut landings = task.prs.iter().filter_map(|pr| self.landing(pr));
+            landings.any(|landing| reviews::has_failed(self, landing))
+        };
         match &task.state {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
-            TaskState::Running if stuck_pr() || no_pr_or_status() => Ok(()),
+            TaskState::Running if stuck_pr() || no_pr_or_status() || unreviewed_pr() => Ok(()),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }

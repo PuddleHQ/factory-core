@@ -26,8 +26,13 @@ fn required_checks<'s>(state: &'s State, repo: &RepoName) -> Option<&'s [String]
     Some(&settings.required_checks)
 }
 
-fn requires_review(state: &State, repo: &RepoName) -> bool {
-    required_checks(state, repo).is_some_and(|names| names.iter().any(|name| name == REVIEW))
+/// The required checks of a repo whose ruleset has `review` among them.
+pub(crate) fn required_with_review<'s>(state: &'s State, repo: &RepoName) -> Option<&'s [String]> {
+    required_checks(state, repo).filter(|names| names.iter().any(|name| name == REVIEW))
+}
+
+pub(crate) fn requires_review(state: &State, repo: &RepoName) -> bool {
+    required_with_review(state, repo).is_some()
 }
 
 /// Folds one whole read of the rules in force into what the core holds for
@@ -213,16 +218,28 @@ fn required_check_failed(
 /// that requires no check makes no head green: "every" would hold for a
 /// head with no check at all (F6-J18).
 fn is_green(seen: &PrObserved, required: Option<&[String]>, own: OwnVerdict<'_>) -> bool {
-    let Some(required) = required.filter(|names| !names.is_empty()) else {
-        return false;
-    };
+    own.lets_land()
+        && required
+            .filter(|names| !names.is_empty())
+            .is_some_and(|required| all_pass(seen, required, own))
+}
+
+/// Whether every required check passes on GitHub but `review`, so that a pass
+/// of the core makes the head green. It holds at once when `review` is the
+/// only one.
+pub(crate) fn others_pass(seen: &PrObserved, required: &[String]) -> bool {
+    all_pass(seen, required, OwnVerdict::Missing)
+}
+
+/// Whether each required check that counts beside `own` has a passing
+/// conclusion.
+fn all_pass(seen: &PrObserved, required: &[String], own: OwnVerdict<'_>) -> bool {
     let passed = |name: &String| {
         seen.checks
             .iter()
             .any(|c| c.name == *name && passes(c.conclusion))
     };
-    own.lets_land()
-        && required.iter().filter(|name| counts(name, own)).all(passed)
+    required.iter().filter(|name| counts(name, own)).all(passed)
         && seen
             .checks
             .iter()
@@ -241,6 +258,24 @@ fn passes(conclusion: Option<Conclusion>) -> bool {
 /// hold) is not a refusal here: a held head must arm when the STOP ends, and
 /// a refusal holds until the head changes, so the caller waits instead.
 pub(crate) fn precheck(
+    state: &State,
+    record: &LandingRecord,
+    task: &Task,
+    repo: &Repo,
+) -> Result<(), (PrecheckRule, String)> {
+    precheck_before_review(state, record, task, repo)?;
+    // `green` asks for the verdict already. This one stands at the point of
+    // arming, so that no other way to `green` can pass it.
+    if !own_verdict(state, &record.pr, &record.head_sha).lets_land() {
+        let fact = format!("no passing verdict on {}", record.head_sha);
+        return Err((PrecheckRule::P8, fact));
+    }
+    Ok(())
+}
+
+/// The rules of the pre-check but P8. They also say whether a review of the
+/// head is of use (F6-J26), and before that review P8 refuses every head.
+pub(crate) fn precheck_before_review(
     state: &State,
     record: &LandingRecord,
     task: &Task,
@@ -280,12 +315,6 @@ pub(crate) fn precheck(
             PrecheckRule::P7,
             format!("{} is not an own repo", repo.repo),
         ));
-    }
-    // `green` asks for the verdict already. This one stands at the point of
-    // arming, so that no other way to `green` can pass it.
-    if !own_verdict(state, &record.pr, &record.head_sha).lets_land() {
-        let fact = format!("no passing verdict on {}", record.head_sha);
-        return Err((PrecheckRule::P8, fact));
     }
     Ok(())
 }

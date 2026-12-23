@@ -93,6 +93,7 @@ pub enum EffectCommand {
     /// Try every effect on GitHub that the core gave up again, after its
     /// cause is gone.
     Retry {
+        /// Write a text that starts with a hyphen as `--reason=-x`.
         #[arg(long)]
         reason: String,
     },
@@ -114,8 +115,23 @@ pub enum TaskCommand {
     /// opened, or a relaunch-cap block, with a new worker job.
     Unstick {
         task: String,
+        /// Write a text that starts with a hyphen as `--reason=-x`.
         #[arg(long)]
         reason: String,
+    },
+    /// End a queued, paused or blocked task whose work is not needed. This is
+    /// final.
+    Drop {
+        task: String,
+        /// Write a text that starts with a hyphen as `--reason=-x`.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Let a task that has not started launch without the work of another.
+    RemoveDep {
+        task: String,
+        /// The task that it no longer waits for.
+        dep: String,
     },
 }
 
@@ -254,22 +270,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
             };
             host_added(&client.host_add(request).await?.into_inner())
         }
-        Command::Task(TaskCommand::Add(add)) => task_add(&mut client, key, add).await?,
-        Command::Task(TaskCommand::Unstick { task, reason }) => {
-            let reply = client
-                .task_unstick(pb::TaskUnstickRequest {
-                    idempotency_key: key,
-                    task_id: task.clone(),
-                    reason,
-                })
-                .await?
-                .into_inner();
-            vec![format!(
-                "unstuck {task} as event {}{}",
-                reply.event_seq,
-                duplicate_note(reply.duplicate)
-            )]
-        }
+        Command::Task(command) => task(&mut client, key, command).await?,
         Command::Effect(EffectCommand::Retry { reason }) => {
             let reply = client
                 .effect_retry(pb::EffectRetryRequest {
@@ -293,6 +294,61 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         }
     };
     Ok(lines.iter().map(|line| one_line(line)).collect())
+}
+
+async fn task(
+    client: &mut Client,
+    key: String,
+    command: TaskCommand,
+) -> Result<Vec<String>, Error> {
+    Ok(match command {
+        TaskCommand::Add(add) => task_add(client, key, add).await?,
+        TaskCommand::Unstick { task, reason } => {
+            let reply = client
+                .task_unstick(pb::TaskUnstickRequest {
+                    idempotency_key: key,
+                    task_id: task.clone(),
+                    reason,
+                })
+                .await?
+                .into_inner();
+            vec![format!(
+                "unstuck {task} as event {}{}",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )]
+        }
+        TaskCommand::Drop { task, reason } => {
+            let reply = client
+                .task_drop(pb::TaskDropRequest {
+                    idempotency_key: key,
+                    task_id: task.clone(),
+                    reason,
+                })
+                .await?
+                .into_inner();
+            vec![format!(
+                "dropped {task} as event {}{}",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )]
+        }
+        TaskCommand::RemoveDep { task, dep } => {
+            let reply = client
+                .task_remove_dep(pb::TaskRemoveDepRequest {
+                    idempotency_key: key,
+                    task_id: task.clone(),
+                    dep: dep.clone(),
+                })
+                .await?
+                .into_inner();
+            vec![format!(
+                "removed the dep of {task} on {dep} as event {}{}",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )]
+        }
+    })
 }
 
 fn host_added(reply: &pb::HostAddReply) -> Vec<String> {
@@ -368,6 +424,11 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             format!(" blocked: {}", t.blocked_reason)
         };
         let wait = held(&t.wait);
+        let dropped = if t.drop_reason.is_empty() {
+            String::new()
+        } else {
+            format!(" reason: {}", quoted(&t.drop_reason))
+        };
         let job = if t.current_job.is_empty() {
             String::new()
         } else {
@@ -397,7 +458,7 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             })
             .collect();
         lines.push(format!(
-            "task {} [{}] {}{blocked}{wait}{job}{} {}",
+            "task {} [{}] {}{blocked}{wait}{dropped}{job}{} {}",
             t.task_id,
             t.priority,
             t.state,

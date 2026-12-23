@@ -2,7 +2,7 @@
 //! standing still in silence (flow 4 §6, steps 3 to 5).
 
 use super::{Batch, name};
-use crate::binding::{Binding, IdleReason, UsageHold};
+use crate::binding::{Binding, IdleReason, UsageHold, Waiter};
 use crate::event::EventBody;
 use crate::knobs;
 use crate::model::{Alert, AlertKind, Subject};
@@ -76,7 +76,7 @@ fn same_reason(recorded: Option<&Binding>, now: Option<&Binding>) -> bool {
 pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let unbound = state
         .waits()
-        .filter(|(_, hold)| hold.is_none_or(|hold| has_passed(state, &hold.binding)))
+        .filter(|(waiter, hold)| hold.is_none_or(|hold| has_passed(state, *waiter, &hold.binding)))
         .map(|(waiter, _)| Alert {
             kind: AlertKind::FillViolation,
             subject: waiter.into(),
@@ -106,10 +106,17 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
 
 /// Whether the filter of a recorded binding holds nothing any more. A gate
 /// never has: whether it still holds is for the walk to say.
-fn has_passed(state: &State, binding: &Binding) -> bool {
+fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
     match binding {
         Binding::Backoff { until } => *until <= state.now,
-        Binding::Deps { tasks } => tasks.iter().all(|task_id| state.is_done(*task_id)),
+        Binding::Deps { tasks } => match waiter {
+            Waiter::Task { task_id } => state
+                .tasks
+                .get(&task_id)
+                .is_none_or(|row| state.unmet_deps(row).is_disjoint(tasks)),
+            // A job has no edges.
+            Waiter::Job { .. } => true,
+        },
         // No decision can be answered yet, so any of them still holds. Once
         // one can, this has to look at each.
         Binding::Needs { decisions } => decisions.is_empty(),
@@ -171,7 +178,7 @@ mod tests {
     use crate::ids::{JobId, TaskId, Timestamp};
     use crate::model::{
         Footprint, JobOutcome, Priority, ReviewSubject, TaskKind, TaskSource, TaskState, Taskless,
-        TasklessWork, Tier, TransitionCause, Work,
+        TasklessWork, Tier, TransitionCause, Until, Work,
     };
     use crate::payload::{
         JobCreated, JobFinished, TaskCreated, TaskStateChanged, TickClock, TickTrigger,
@@ -290,6 +297,27 @@ mod tests {
     }
 
     #[test]
+    fn deps_on_record_for_a_job_are_a_violation() {
+        let mut state = folded(&[row(1), job(7)]);
+        state.apply_next(&EventBody::QueueHeld(QueueHeld {
+            subject: Waiter::Job { job_id: JobId(7) },
+            binding: Binding::Deps {
+                tasks: [TaskId(1)].into(),
+            },
+        }));
+
+        let raised: Vec<Alert> = alerts(&state).collect();
+
+        assert_eq!(
+            raised,
+            [
+                violation(Subject::Task { task_id: TaskId(1) }),
+                violation(Subject::Job { job_id: JobId(7) })
+            ]
+        );
+    }
+
+    #[test]
     fn a_filter_on_record_that_has_passed_is_a_violation_and_a_gate_is_none() {
         let deps = |tasks: &[u64]| Binding::Deps {
             tasks: tasks.iter().map(|n| TaskId(*n)).collect(),
@@ -304,6 +332,8 @@ mod tests {
             ),
             (deps(&[1]), true),
             (deps(&[1, 3]), false),
+            // The row has no edge to it any more.
+            (deps(&[4]), true),
             (
                 Binding::Needs {
                     decisions: ["D-1".into()].into(),
@@ -325,11 +355,14 @@ mod tests {
             ),
         ];
         for (binding, violated) in cases {
-            let mut state = folded(&[row(1), done(1), row(2)]);
-            state.tasks.get_mut(&TaskId(2)).unwrap().held = Some(Hold {
+            let mut state = folded(&[row(1), done(1), row(2), row(3)]);
+            let waits = state.tasks.get_mut(&TaskId(2)).unwrap();
+            waits.deps = [1, 3].map(|n| (TaskId(n), Until::Done)).into();
+            waits.held = Some(Hold {
                 binding: binding.clone(),
                 no_room_since: None,
             });
+            state.tasks.get_mut(&TaskId(3)).unwrap().state = TaskState::Running;
 
             let raised: Vec<Alert> = alerts(&state).collect();
 

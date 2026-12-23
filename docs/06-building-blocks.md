@@ -211,7 +211,7 @@ an operator token; every command is recorded as an event with an idempotency
 key. The skeleton's commands — `core repo add`, `core host add`, `core task
 add`, and the driver's `core task unstick` — are specified in
 [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
-(**judgment**, J86).
+(**judgment**, J86). The same table has `core task drop` and `core task remove-dep` of the MWE.
 
 ## Lander
 

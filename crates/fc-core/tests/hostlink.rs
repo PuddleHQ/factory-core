@@ -12,6 +12,9 @@
 mod common;
 
 use common::*;
+use fc_domain::model::{ReviewSubject, Taskless, TasklessWork, Tier, Work};
+use fc_domain::payload::JobCreated;
+use fc_domain::{JobId, knobs};
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
 use pb::core_msg::Body as Cmd;
@@ -32,7 +35,7 @@ async fn enrolled(host_add: &[&str]) -> (Harness, String) {
 
 /// As `enrolled`, with `config` at the end of the core's config.
 async fn enrolled_with(config: &str, host_add: &[&str]) -> (Harness, String) {
-    let mut h = Harness::with_config(config).await;
+    let mut h = Harness::with_config(CI, config).await;
     h.start(None).await;
     h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
         .await
@@ -75,7 +78,7 @@ fn register_request() -> pb::RegisterRequest {
         host_id: HOST.into(),
         daemon_version: "test".into(),
         protocol_major: 1,
-        protocol_minor: 0,
+        protocol_minor: 1,
         boot_id: BOOT.into(),
         tags: vec!["linux".into()],
         resources: Some(pb::Resources {
@@ -898,6 +901,18 @@ async fn wait_for_event(h: &Harness, type_name: &str) {
     panic!("no {type_name} within 30 s:\n{}", h.log());
 }
 
+/// Waits until `core status` shows an alert of `kind`.
+async fn wait_for_alert(h: &Harness, kind: &str) {
+    let line = format!("\nalert {kind} ");
+    for _ in 0..300 {
+        if h.cli(&["status"]).await.unwrap().contains(&line) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no alert {kind} within 30 s:\n{}", h.log());
+}
+
 fn cmd(cmd_seq: u64, body: Cmd) -> pb::CoreMsg {
     pb::CoreMsg {
         cmd_seq,
@@ -1297,6 +1312,74 @@ async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
     assert_eq!(session.take(1).await, [ack(2)]);
 }
 
+/// The worker is told why it runs again. The test runtime's prompt is the task
+/// text alone, so the host offers `claude-cli`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_assign_after_an_unstick_holds_its_reason_in_the_prompt() {
+    let claude = "[[tiers.standard]]\nruntime = \"claude-cli\"\nmodel = \"sonnet\"\n";
+    let (h, token) = enrolled_with(claude, &[]).await;
+    let mut request = register_request();
+    request.runtimes[0].runtime = "claude-cli".into();
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, request).await;
+    h.cli(TASK_ADD).await.unwrap();
+
+    let mut prompts = Vec::new();
+    for run in 0..4 {
+        if run == 3 {
+            wait_for_alert(&h, "relaunch-cap").await;
+            h.cli(&["task", "unstick", "T-1", "--reason", "split this"])
+                .await
+                .unwrap();
+        }
+        let assign = loop {
+            let msg = session.next().await.unwrap().unwrap();
+            if let Some(Cmd::Assign(assign)) = msg.body {
+                break assign;
+            }
+        };
+        let (job_id, attempt) = (assign.job_id, assign.attempt);
+        prompts.push(assign.rendered_prompt);
+        let accept = pb::Accept {
+            job_id: job_id.clone(),
+            attempt,
+        };
+        let death = pb::Death {
+            job_id,
+            attempt,
+            cause: pb::Cause::BudgetExceeded as i32,
+            ..pb::Death::default()
+        };
+        session.send(2 * run + 1, Some(Body::Accept(accept))).await;
+        session.send(2 * run + 2, Some(Body::Death(death))).await;
+    }
+
+    let unstuck: Vec<bool> = prompts
+        .iter()
+        .map(|prompt| prompt.ends_with("\n\n## Unstick\n\nsplit this\n"))
+        .collect();
+    assert_eq!(unstuck, [false, false, false, true], "{prompts:?}");
+}
+
+/// A review of PR 7 at `BASE`, which no rule asks for.
+fn review_created() -> fc_domain::EventBody {
+    let subject = ReviewSubject {
+        repo: REPO.into(),
+        pr: 7,
+        head_sha: BASE.into(),
+    };
+    fc_domain::EventBody::JobCreated(JobCreated {
+        job_id: JobId(900),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review { subject },
+            priority: None,
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: knobs::REVIEW_SCHEMA.into(),
+    })
+}
+
 /// The result of a review that passed.
 fn review_passed(job: &str) -> Body {
     let payload = serde_json::json!({
@@ -1318,13 +1401,9 @@ fn review_passed(job: &str) -> Body {
 /// raises one alert, and the daemon that follows it is asked again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again() {
-    let (mut h, token) = enrolled_with(
-        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
-        &[],
-    )
-    .await;
+    let (mut h, token) = enrolled_with(COMPLEX, &[]).await;
     h.stop().await;
-    h.request_review(7, BASE).await;
+    h.db.append(&[review_created()]).await;
     h.start(None).await;
     let mut first = client(&h).await;
     let (_, mut session) = link(&mut first, &token, register_request()).await;

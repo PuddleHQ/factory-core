@@ -5,19 +5,19 @@
 //! rewritten (D-f1, J85).
 
 use crate::ids::{Actor, Timestamp};
-use crate::model::Alert;
+use crate::model::{Alert, DepCause, TaskSource};
 use crate::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
     AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
     EffectFailed, EffectGivenUp, EffectRetried, FillStopped, GhPoll, GhRateLimited, HostCmdAcked,
     HostEnrolled, HostHeartbeat, HostRegistered, HostSessionOpened, HostSilence, HostSpoolAcked,
-    InputRefused, JobAssignPending, JobCreated, JobFinished, JobRequested, JudgmentRecorded,
-    LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
-    PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
-    ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
-    ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
-    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated,
+    InputRefused, JobAssignPending, JobCreated, JobFinished, JudgmentRecorded, LanderArm,
+    LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable,
+    QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased,
+    ResourceSampled, ResultApplied, ResultReceived, ResultRefused, ReviewStatus, RulesObserved,
+    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
+    RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
     TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
     TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
     UsageProbeDown, UsageProbeRestarted, UsageSampled,
@@ -199,6 +199,22 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| old,
     },
+    // F4-J19: a v1 dep was a task id, and waited until the task was `done`.
+    Upcaster {
+        event_type: "task.created",
+        from_version: 1,
+        apply: |mut old| {
+            for dep in old
+                .get_mut("deps")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                *dep = serde_json::json!({"task_id": dep.take(), "until": "done"});
+            }
+            old
+        },
+    },
 ];
 
 fn with_field(mut payload: Value, name: &str, value: Value) -> Value {
@@ -258,7 +274,9 @@ catalogue! {
 
     Input    "repo.enrolled"           v 1 => RepoEnrolled(RepoEnrolled),
     Input    "host.enrolled"           v 1 => HostEnrolled(HostEnrolled),
-    Input    "task.created"            v 1 => TaskCreated(TaskCreated),
+    Input    "task.created"            v 2 => TaskCreated(TaskCreated),
+    Decision "task.dep_changed"        v 1 => TaskDepChanged(TaskDepChanged),
+    Input    "task.drop_requested"     v 1 => TaskDropRequested(TaskDropRequested),
     Input    "task.unstuck"            v 1 => TaskUnstuck(TaskUnstuck),
     Decision "task.unstick_cancelled"  v 1 => TaskUnstickCancelled(TaskUnstickCancelled),
     Input    "stop.set"                v 1 => StopSet(StopSet),
@@ -281,7 +299,6 @@ catalogue! {
     Decision "queue.held"              v 1 => QueueHeld(QueueHeld),
     Decision "fill.stopped"            v 1 => FillStopped(FillStopped),
 
-    Input    "job.requested"           v 1 => JobRequested(JobRequested),
     Decision "job.created"             v 2 => JobCreated(JobCreated),
     Decision "attempt.created"         v 1 => AttemptCreated(AttemptCreated),
     Decision "reservation.charged"     v 2 => ReservationCharged(ReservationCharged),
@@ -351,14 +368,20 @@ catalogue! {
 }
 
 impl EventBody {
-    /// Input or decision. `task.created` is the one type that is both: an
-    /// input from the CLI, a decision when the core creates a follow-up.
+    /// Input or decision. Two types are both. `task.created` is an input from
+    /// the CLI, and a decision when the core creates a follow-up.
+    /// `task.dep_changed` is an input when an operator removes the edge.
     #[must_use]
     pub fn kind(&self) -> Kind {
         if let Self::TaskCreated(task) = self
-            && task.source != crate::model::TaskSource::Cli
+            && task.source != TaskSource::Cli
         {
             return Kind::Decision;
+        }
+        if let Self::TaskDepChanged(change) = self
+            && change.cause == DepCause::Removed
+        {
+            return Kind::Input;
         }
         self.catalogue_kind()
     }

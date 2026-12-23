@@ -87,11 +87,14 @@ fn a_task_takes_the_next_id_an_enrolled_repo_no_goal_and_known_deps() {
         "G-1 is not an open goal"
     );
     assert_eq!(
-        verdict(&sim, &with(|t| t.deps = vec![TaskId(1), TaskId(9)])),
+        verdict(
+            &sim,
+            &with(|t| t.deps = [1, 9].map(|n| Edge::done(TaskId(n))).into())
+        ),
         "dep T-9 is not a task"
     );
     assert_eq!(
-        verdict(&sim, &with(|t| t.deps = vec![TaskId(1)])),
+        verdict(&sim, &with(|t| t.deps = vec![Edge::done(TaskId(1))])),
         "admitted"
     );
 }
