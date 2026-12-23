@@ -470,7 +470,7 @@ fn each_follow_up_of_a_result_becomes_a_row_with_the_parents_priority() {
         files: vec!["README.md".into()],
         area: "docs".into(),
     };
-    row.deps = vec![TaskId(1)];
+    row.deps = vec![Edge::done(TaskId(1))];
     row.source = TaskSource::FollowUp { parent: TaskId(1) };
     assert_eq!(decisions[3], EventBody::TaskCreated(row));
     assert_eq!(sim.task_state(2), TaskState::Running);

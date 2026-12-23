@@ -8,7 +8,8 @@ use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, Footprint, JobState, Priority, TaskKind, TaskSource, TaskState, TasklessWork,
+    Alert, AlertKind, Edge, Footprint, JobState, Priority, TaskKind, TaskSource, TaskState,
+    TasklessWork,
 };
 use fc_domain::payload::{EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
 use fc_domain::placement::Board;
@@ -233,7 +234,7 @@ impl Operator for OperatorService {
         if r.title.trim().is_empty() {
             return Err(invalid("a task needs a title"));
         }
-        let deps = ids::<TaskId>(&r.deps)?;
+        let deps = ids(&r.deps)?.into_iter().map(Edge::done).collect();
         let repo = RepoName(r.repo);
         let footprint = Footprint {
             files: r.footprint_files,

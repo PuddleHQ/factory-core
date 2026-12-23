@@ -3,7 +3,7 @@
 //! an alert already in the state is not raised again. It is cleared once
 //! its instance no longer holds.
 
-use super::{Batch, fill};
+use super::{Batch, edges, fill};
 use crate::event::EventBody;
 use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
 use crate::placement::Board;
@@ -134,6 +134,7 @@ fn wanted(state: &State) -> Vec<Alert> {
 
     out.extend(unreadable_prs(state));
     out.extend(fill::alerts(state));
+    out.extend(edges::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);

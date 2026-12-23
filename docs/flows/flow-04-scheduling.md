@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J39 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J43 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -104,9 +104,31 @@ The first line that fits applies, and again if it fits the new task too:
 - **The way out of `dep-dropped`** is the driver's:
   `core task remove-dep <task> <dep>` when the work is not needed, or dropping the
   waiting row. The core does not guess, because only the one who dropped the task
-  knows whether it is still needed.
+  knows whether it is still needed. Neither command is built yet, and nothing drops a row by
+  command either. Until then the driver adds the work again as a new task without the dep. The
+  old row keeps waiting, and its alert stands.
+- **Successors that go round** (**judgment**, F4-J40). Two tasks can each be dropped as a
+  duplicate of the other, or a follow-up as a duplicate of the task that it finishes. Then no
+  task does the work, and an edge would move round for ever. An edge whose task leads into such
+  a circle stays where it is. A `done` edge is not met and raises `dep-dropped`. An `ended` edge
+  is met as in the last line of the table, because the task has ended.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
+  - Only a move can close a cycle. A new row cannot, because no row waits for it yet
+    ([flow 1 §1](flow-01-task-lifecycle.md#1-creation) refuses a dep on an unknown task).
+  - The search follows the edges of every row that has not ended, a `running` one included
+    (**judgment**, F4-J41). That row can return to `queued`, and no move would then look for the
+    cycle.
+- **When an edge moves** (**judgment**, F4-J41). Only the edges of unstarted rows move, one task
+  at a time, after every rule that ends a row and before anything launches. Each move is one
+  `task.dep_changed`, so a chain of two follow-ups gives two. A `running` row keeps its edges. If
+  it returns to `queued`, they move then.
+- **A PR that the core still opens counts as open** for an `ended` edge (**judgment**, F4-J42).
+  Without that, the row could launch just before the PR appears.
+- **A row behind a row that waits** has no alert of its own (**judgment**, F4-J43). `core status`
+  shows for each row what holds it, so the reader follows the names: T-2 waits for T-3, and T-3
+  waits for decision D-1. What needs a person is at the end of that line: a decision, a blocked
+  row, or an edge with `dep-dropped`. If nothing else runs, `idle` comes after 2 h (§6).
 - **One edge per task** (**judgment**, F4-J23). A moved edge keeps its `until`. If the row
   already has an edge to the new task, one edge stays. `done` wins over `ended`, because
   it is the stricter one.
@@ -534,7 +556,7 @@ F4-J22). Each clears when its condition ends
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
 | `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same `idle_reason` has stood as long, whichever binding it cites (F4-J38). Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
 | `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
-| `dep-dropped` | a row waits on a `done` edge to a dropped task, or to a row of a replaced ruling with no successor (§2) | the driver removes the edge or drops the row |
+| `dep-dropped` | an unstarted row waits on a `done` edge to a dropped task or to a row of a replaced ruling with no successor, or to a task whose successors go round (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
@@ -578,7 +600,8 @@ slot, gets no alert while something runs.
 **What `fill-violation` reads** (**judgment**, F4-J39). It reads the state and not the queue of
 the walk. Every `queued` row, every `unstick` and every active job with no task and no live
 attempt must have a binding on record. If that binding is a filter, its fact must still
-hold: the backoff has not ended, and one of the deps that it names is not `done`. It does not
+hold: the backoff has not ended, and the row still has an edge that is not met (§2) to one of
+the tasks that it names. It does not
 test whether a gate still holds, because only the walk can say that.
 
 **Dry queue.** Flow 4 gives flow 11 one predicate, `queue_is_dry`, on the state
@@ -616,7 +639,9 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
-`done` edge.
+`done` edge. The code has the causes `finished-by`, `duplicate` and `cycle` of
+`task.dep_changed`. `removed` comes with `core task remove-dep`, and each other cause with the
+unit that needs it.
 
 **Needed from other flows:**
 
@@ -763,6 +788,14 @@ time ([open question 3](#open-questions)).
   restart of the core was a break then, and could keep the alert away for ever.
 - **F4-J39** (2026-12-23, adds to F4-J16): `fill-violation` tests what is on record, also for an
   `unstick`.
+- **F4-J40** (2026-12-23, adds to F4-J19): a `done` edge into successors that go round stays,
+  is never met, and raises `dep-dropped`. An `ended` edge into them is met.
+- **F4-J41** (2026-12-23, adds to F4-J19): when edges move, and which edges the search for a
+  cycle follows.
+- **F4-J42** (2026-12-23, adds to F4-J19): a PR that the core still opens keeps an `ended` edge
+  waiting.
+- **F4-J43** (2026-12-23): a row behind a row that waits is no alert. `core status` shows the
+  line.
 
 All are reversible defaults.
 

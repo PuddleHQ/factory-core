@@ -5,7 +5,7 @@ use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    CleanupOf, DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState,
+    CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
     TaskState,
 };
 use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
@@ -333,8 +333,9 @@ impl State {
         if let Some(goal) = &e.goal {
             return refuse(format!("{goal} is not an open goal"));
         }
-        match e.deps.iter().find(|dep| !self.tasks.contains_key(dep)) {
-            Some(dep) => refuse(format!("dep {dep} is not a task")),
+        let known = |edge: &&Edge| self.tasks.contains_key(&edge.task_id);
+        match e.deps.iter().find(|edge| !known(edge)) {
+            Some(edge) => refuse(format!("dep {} is not a task", edge.task_id)),
             None => Ok(()),
         }
     }
@@ -375,6 +376,7 @@ impl State {
             | EventBody::InputRefused(_)
             | EventBody::RepoEnrolled(_)
             | EventBody::HostEnrolled(_)
+            | EventBody::TaskDepChanged(_)
             | EventBody::TaskUnstickCancelled(_)
             | EventBody::StopSet(_)
             | EventBody::StopCleared(_)

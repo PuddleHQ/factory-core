@@ -14,7 +14,7 @@ use crate::model::{
     KeptPath, KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
     RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind,
-    TaskSource, TaskState, Taskless, Tier, Totals, UsageWindow,
+    TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
 };
 use crate::payload::{
     InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 26;
+pub const STATE_VERSION: u32 = 27;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -341,7 +341,8 @@ pub struct Task {
     pub priority: Priority,
     pub footprint: Footprint,
     pub required_tags: Tags,
-    pub deps: Vec<TaskId>,
+    /// The tasks that the row waits for, with one edge to each (F4-J23).
+    pub deps: BTreeMap<TaskId, Until>,
     pub needs: Vec<DecisionId>,
     pub source: TaskSource,
     pub state: TaskState,
@@ -1034,13 +1035,6 @@ impl State {
     pub(crate) fn idle_from(&self) -> Option<Timestamp> {
         let since = self.last_run_end?.max(self.fill.since);
         self.live_attempts().next().is_none().then_some(since)
-    }
-
-    #[must_use]
-    pub(crate) fn is_done(&self, task_id: TaskId) -> bool {
-        self.tasks
-            .get(&task_id)
-            .is_some_and(|task| matches!(task.state, TaskState::Done { .. }))
     }
 
     /// The checks of an `unstick` command (J86): a known task with no

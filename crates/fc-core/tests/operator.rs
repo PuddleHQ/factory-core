@@ -12,9 +12,9 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Cause, CoreConfig, Effect, Exit, Footprint, HostProperties, Priority, Protocol, Resources,
-    ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless,
-    TasklessWork, Tier, UsageWindow,
+    Cause, CoreConfig, Edge, Effect, Exit, Footprint, HostProperties, Priority, Protocol,
+    Resources, ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource,
+    Taskless, TasklessWork, Tier, UsageWindow,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, EffectFailed, EffectRetried,
@@ -770,9 +770,9 @@ async fn a_task_takes_its_priority_and_deps() {
         seen,
         [
             (Priority::P0, vec![]),
-            (Priority::P1, vec![TaskId(1)]),
-            (Priority::P2, vec![TaskId(1)]),
-            (Priority::P3, vec![TaskId(1)]),
+            (Priority::P1, vec![Edge::done(TaskId(1))]),
+            (Priority::P2, vec![Edge::done(TaskId(1))]),
+            (Priority::P3, vec![Edge::done(TaskId(1))]),
         ]
     );
 }

@@ -745,7 +745,7 @@ fn holds() -> Sim {
     sim.input(register("h1", 6, &[]));
     let first = sim.start_task(1);
     let mut dependent = task(2, Priority::P0);
-    dependent.deps = vec![TaskId(1)];
+    dependent.deps = vec![Edge::done(TaskId(1))];
     sim.input(EventBody::TaskCreated(dependent));
     let mut undecided = task(3, Priority::P0);
     undecided.needs = vec!["D-1".into()];
@@ -777,6 +777,48 @@ fn holds() -> Sim {
             .map(String::from)
             .into()
     );
+    sim
+}
+
+/// Edges that move to a follow-up and to the original of a duplicate, one that
+/// is removed, and one into a circle of duplicates.
+fn edges() -> Sim {
+    let mut sim = Sim::ready();
+    for n in 1..=4 {
+        sim.start_task(n);
+    }
+    for (n, dep) in [(5, 1), (6, 2), (7, 3)] {
+        let mut row = task(n, Priority::P2);
+        row.deps = vec![Edge::done(TaskId(dep))];
+        sim.input(EventBody::TaskCreated(row));
+    }
+    let duplicate =
+        |of: &str| json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": of}});
+    let decision = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    for (n, payload) in [
+        (1, decision),
+        (2, duplicate("T-4")),
+        (3, duplicate("T-7")),
+        (4, duplicate("T-2")),
+    ] {
+        sim.input(result(sim.current(n), worker_payload(&payload), None));
+    }
+    let causes: Vec<DepCause> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::TaskDepChanged(change) = &event.body else {
+                return None;
+            };
+            Some(change.cause)
+        })
+        .collect();
+    assert_eq!(
+        causes,
+        [DepCause::FinishedBy, DepCause::Duplicate, DepCause::Cycle]
+    );
+    let lost: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(lost, [AlertKind::DepDropped]);
     sim
 }
 
@@ -883,6 +925,7 @@ fn every_run() -> Vec<Sim> {
         relinked(),
         kept_directory(),
         holds(),
+        edges(),
         refusals(),
         posted_verdicts(),
     ]);

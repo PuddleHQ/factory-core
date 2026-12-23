@@ -11,13 +11,13 @@ use crate::ids::{
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, CleanupOf,
-    Conclusion, CoreConfig, DisarmReason, Disposition, Effect, Exit, FinishedAttempt, Footprint,
-    HostLoad, HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable,
-    PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason,
-    ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome,
-    RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope, TaskClass,
-    TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause, UnlinkReason,
-    UsageWindow, Work,
+    Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge, Effect, Exit,
+    FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath, KillReason,
+    LimitSource, Limits, Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason, Protocol,
+    QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict,
+    RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope,
+    TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause,
+    UnlinkReason, UsageWindow, Work,
 };
 use crate::result::Finding;
 use serde::{Deserialize, Serialize};
@@ -90,9 +90,19 @@ pub struct TaskCreated {
     pub priority: Priority,
     pub footprint: Footprint,
     pub required_tags: Tags,
-    pub deps: Vec<TaskId>,
+    pub deps: Vec<Edge>,
     pub needs: Vec<DecisionId>,
     pub source: TaskSource,
+}
+
+/// The task behind an edge ended without doing the work, so the edge to `dep`
+/// moves to each task of `to`. An empty `to` removes it (flow 4 §2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDepChanged {
+    pub task_id: TaskId,
+    pub dep: TaskId,
+    pub to: Vec<TaskId>,
+    pub cause: DepCause,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

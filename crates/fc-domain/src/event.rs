@@ -17,10 +17,10 @@ use crate::payload::{
     PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
     ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
     ReviewStatus, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
-    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
-    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
-    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
-    UsageProbeRestarted, UsageSampled,
+    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskPrLinked,
+    TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
+    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -199,6 +199,22 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| old,
     },
+    // F4-J19: a v1 dep was a task id, and waited until the task was `done`.
+    Upcaster {
+        event_type: "task.created",
+        from_version: 1,
+        apply: |mut old| {
+            for dep in old
+                .get_mut("deps")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                *dep = serde_json::json!({"task_id": dep.take(), "until": "done"});
+            }
+            old
+        },
+    },
 ];
 
 fn with_field(mut payload: Value, name: &str, value: Value) -> Value {
@@ -258,7 +274,8 @@ catalogue! {
 
     Input    "repo.enrolled"           v 1 => RepoEnrolled(RepoEnrolled),
     Input    "host.enrolled"           v 1 => HostEnrolled(HostEnrolled),
-    Input    "task.created"            v 1 => TaskCreated(TaskCreated),
+    Input    "task.created"            v 2 => TaskCreated(TaskCreated),
+    Decision "task.dep_changed"        v 1 => TaskDepChanged(TaskDepChanged),
     Input    "task.unstuck"            v 1 => TaskUnstuck(TaskUnstuck),
     Decision "task.unstick_cancelled"  v 1 => TaskUnstickCancelled(TaskUnstickCancelled),
     Input    "stop.set"                v 1 => StopSet(StopSet),

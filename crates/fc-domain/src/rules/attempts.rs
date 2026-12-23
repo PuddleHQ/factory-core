@@ -7,9 +7,9 @@ use crate::event::EventBody;
 use crate::ids::{TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, HostState, JobOutcome, KillReason,
-    LimitSource, RejectReason, ReleaseCause, ResultRefusal, ReviewSubject, Subject, TaskKind,
-    TaskSource, TaskState, TasklessWork, TransitionCause,
+    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, Edge, HostState, JobOutcome,
+    KillReason, LimitSource, RejectReason, ReleaseCause, ResultRefusal, ReviewSubject, Subject,
+    TaskKind, TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use crate::payload::{
     AttemptKillOrdered, BriefUpdateRefused, JobFinished, Judged, JudgmentRecorded, PrOpenRequested,
@@ -427,7 +427,7 @@ fn follow_up_rows(state: &State, parent: &Task, entries: &[FollowUp]) -> Batch {
                 priority: parent.priority,
                 footprint: entry.footprint.clone(),
                 required_tags: entry.required_tags.clone(),
-                deps: entry.deps.clone(),
+                deps: entry.deps.iter().copied().map(Edge::done).collect(),
                 needs: Vec::new(),
                 source: TaskSource::FollowUp {
                     parent: parent.task_id,

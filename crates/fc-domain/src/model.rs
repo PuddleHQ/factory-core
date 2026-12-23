@@ -49,6 +49,55 @@ impl TaskState {
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Done { .. } | Self::Dropped { .. })
     }
+
+    /// `queued`, `paused` or `blocked` (flow 4 §2, *unstarted*).
+    #[must_use]
+    pub fn is_unstarted(&self) -> bool {
+        matches!(
+            self,
+            Self::Queued { .. } | Self::Paused { .. } | Self::Blocked { .. }
+        )
+    }
+}
+
+/// When an edge of `deps` is met (flow 4 §2). The stricter one is the greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Until {
+    /// Once the task has ended, whatever its outcome, and none of its PRs is
+    /// open. Only the core makes such an edge.
+    Ended,
+    /// Once the work of the task is done.
+    Done,
+}
+
+/// One entry of `deps`: the row waits for `task_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edge {
+    pub task_id: TaskId,
+    pub until: Until,
+}
+
+impl Edge {
+    #[must_use]
+    pub fn done(task_id: TaskId) -> Self {
+        Self {
+            task_id,
+            until: Until::Done,
+        }
+    }
+}
+
+/// Why the core changed an edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DepCause {
+    /// The task closed `done`, and another one finishes its work.
+    FinishedBy,
+    /// The task was dropped as a duplicate of another one.
+    Duplicate,
+    /// The task that the edge would move to already waits for the row.
+    Cycle,
 }
 
 /// §1.1: every `blocked` carries a reason with a defined exit.
@@ -882,6 +931,8 @@ pub enum AlertKind {
     Idle,
     /// Later launches keep taking the room that a row or job waits for.
     ReservationWait,
+    /// A row waits for a task that ended with its work undone.
+    DepDropped,
     HostRejected,
     UsageStale,
     RelaunchCap,
@@ -926,6 +977,7 @@ impl AlertKind {
             | Self::FillViolation
             | Self::Idle
             | Self::ReservationWait
+            | Self::DepDropped
             | Self::UsageStale
             | Self::PrRed
             | Self::PrConflict

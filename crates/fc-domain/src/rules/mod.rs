@@ -16,6 +16,7 @@ use serde::Serialize;
 pub(crate) mod alerts;
 pub(crate) mod attempts;
 pub(crate) mod dispatch;
+pub(crate) mod edges;
 pub(crate) mod effects;
 pub(crate) mod fill;
 pub(crate) mod hosts;
@@ -42,7 +43,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 8;
+pub const RULES_VERSION: u32 = 9;
 
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.
@@ -73,6 +74,8 @@ pub(crate) const RULES: &[Rule] = &[
     reviews::cancel,
     landing::job_cleanup,
     attempts::token_revokes,
+    // After everything that ends a row, and before anything that launches one.
+    edges::moves,
     dispatch::requests,
     dispatch::unstick,
     dispatch::launch,
