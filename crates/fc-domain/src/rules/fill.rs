@@ -114,6 +114,7 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
                 .tasks
                 .get(&task_id)
                 .is_none_or(|row| state.unmet_deps(row).is_disjoint(tasks)),
+            // A job has no edges.
             Waiter::Job { .. } => true,
         },
         // No decision can be answered yet, so any of them still holds. Once
@@ -291,6 +292,27 @@ mod tests {
             [
                 EventBody::AlertCleared(of_the_row),
                 EventBody::AlertCleared(of_the_job)
+            ]
+        );
+    }
+
+    #[test]
+    fn deps_on_record_for_a_job_are_a_violation() {
+        let mut state = folded(&[row(1), job(7)]);
+        state.apply_next(&EventBody::QueueHeld(QueueHeld {
+            subject: Waiter::Job { job_id: JobId(7) },
+            binding: Binding::Deps {
+                tasks: [TaskId(1)].into(),
+            },
+        }));
+
+        let raised: Vec<Alert> = alerts(&state).collect();
+
+        assert_eq!(
+            raised,
+            [
+                violation(Subject::Task { task_id: TaskId(1) }),
+                violation(Subject::Job { job_id: JobId(7) })
             ]
         );
     }

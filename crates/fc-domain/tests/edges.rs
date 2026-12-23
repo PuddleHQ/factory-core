@@ -524,7 +524,14 @@ impl Model {
             | TaskState::Dropped {
                 reason: DropReason::DuplicateOf { task_id: to },
             } => Some(to.0),
-            _ => None,
+            TaskState::Done { finished_by: None }
+            | TaskState::Dropped {
+                reason: DropReason::User,
+            }
+            | TaskState::Queued { .. }
+            | TaskState::Running
+            | TaskState::Paused { .. }
+            | TaskState::Blocked { .. } => None,
         }
     }
 

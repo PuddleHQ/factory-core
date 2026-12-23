@@ -607,3 +607,18 @@ fn a_hold_of_something_unknown_changes_nothing() {
     // A task's job does not wait itself: its row does.
     assert_ignored(&sim.state, job_held(at.job_id.0, backoff(T0)));
 }
+
+#[test]
+fn a_change_of_an_edge_that_the_state_does_not_hold_changes_nothing() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    for row in [1, 9] {
+        let change = TaskDepChanged {
+            task_id: TaskId(row),
+            dep: TaskId(5),
+            to: vec![TaskId(6)],
+            cause: DepCause::Duplicate,
+        };
+        assert_ignored(&sim.state, EventBody::TaskDepChanged(change));
+    }
+}

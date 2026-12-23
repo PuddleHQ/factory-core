@@ -506,7 +506,8 @@ same pass changes nothing, because the core records after the walk.
 - **The limit.** A pass may make 10,000 decisions, and every decision of the pass counts, not
   only `queue.held`. An alert per row halves the number of rows: when a host registers with
   too little room for them, each row gets `queue.held` and the alert `unfittable`, so about
-  5,000 rows reach the limit. An input over the limit is refused (J124), and a tick over it
+  5,000 rows reach the limit. The same number does when they all wait for one task that ends as a
+  duplicate: each row gets `task.dep_changed` and `queue.held`. An input over the limit is refused (J124), and a tick over it
   stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
   its place, and the core runs on without the config of that boot (read from the code, not
   run). The first boot of this version with more than 10,000 waiting rows does not start at
