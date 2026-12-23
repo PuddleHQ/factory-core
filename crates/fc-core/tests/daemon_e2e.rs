@@ -320,7 +320,7 @@ disk_gb_total = 1000
         .await;
         self.daemon.kill().await.unwrap();
         self.h.stop().await;
-        let store = self.h.db.store().await;
+        let mut store = self.h.db.store().await;
         let state = store.rebuild().await.unwrap();
         assert_eq!(
             state.tasks[&TaskId(1)].state,
@@ -334,7 +334,7 @@ disk_gb_total = 1000
             !self.work.path().join("work/T-1/a1").exists(),
             "the worktree was cleaned up"
         );
-        fc_testkit::replay_check_store(&store).await.unwrap();
+        fc_testkit::assert_replays(&mut store).await;
         repo.prs[0].head_sha.clone()
     }
 }
@@ -517,7 +517,7 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
     let head = push_script(&rig, &script);
 
     rig.h.stop().await;
-    let store = request_review(&rig, &head).await;
+    let mut store = request_review(&rig, &head).await;
     rig.h.start(None).await;
     rig.until("job.finished", Duration::from_secs(60), async |rig| {
         let events = rig.h.events().await;
@@ -578,5 +578,5 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
         "refs/heads/change\nrefs/heads/master",
         "the review pushed nothing"
     );
-    fc_testkit::replay_check_store(&store).await.unwrap();
+    fc_testkit::assert_replays(&mut store).await;
 }

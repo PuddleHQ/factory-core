@@ -171,11 +171,62 @@ async fn the_core_boots_on_the_http_backend_and_says_where_it_listens() {
         "{booted:?}"
     );
     assert_eq!(
-        (booted_pid, booted.core_version.as_str(), &booted.config),
+        (
+            booted_pid,
+            booted.core_version.as_str(),
+            &booted.config,
+            booted.rules_version
+        ),
         (
             pid.to_string().as_str(),
             fc_core::VERSION,
-            &fc_domain::model::CoreConfig::default()
+            &fc_domain::model::CoreConfig::default(),
+            fc_domain::RULES_VERSION
         )
     );
+}
+
+#[tokio::test]
+async fn a_boot_behind_the_open_pass_of_another_core_says_that_it_waits() {
+    let db = fc_testkit::test_db().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &db.url);
+    let (mut other, connection) = tokio_postgres::connect(&db.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let pass = other.transaction().await.unwrap();
+    pass.batch_execute("lock table events in exclusive mode")
+        .await
+        .unwrap();
+
+    let mut child = factory_core()
+        .args(["run", "--config"])
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(child.stderr.take().unwrap());
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let first = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        said.read_line(&mut line).map(|_| (said, line))
+    });
+    let (said, waits) = first.await.unwrap().unwrap();
+    pass.rollback().await.unwrap();
+    let listening = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        stdout.read_line(&mut line).map(|_| line)
+    });
+    let listening = listening.await.unwrap().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop(said);
+
+    assert_eq!(
+        waits,
+        "factory-core: the boot waits until another core's open pass ends\n"
+    );
+    assert!(listening.contains(" listening on "), "{listening}");
 }

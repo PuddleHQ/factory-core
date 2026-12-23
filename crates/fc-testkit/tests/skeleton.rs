@@ -12,9 +12,10 @@
 
 use fc_domain::model::*;
 use fc_domain::payload::*;
+use fc_domain::replay::{Outcome, replay};
 use fc_domain::*;
 use fc_store::{Appended, NewEvent, Store};
-use fc_testkit::{ReplayCheckError, replay_check, replay_check_store, test_db};
+use fc_testkit::{assert_replays, test_db};
 use serde_json::json;
 
 const T0: Timestamp = Timestamp(1_797_000_000_000);
@@ -113,6 +114,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
         at: T0,
+        rules_version: RULES_VERSION,
         config: CoreConfig {
             tiers: [(Tier::Standard, vec![choice])].into(),
         },
@@ -442,7 +444,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
 
 #[tokio::test]
 async fn one_task_goes_from_task_add_to_done_and_the_log_replays() {
-    let (script, at) = one_task_to_done().await;
+    let (mut script, at) = one_task_to_done().await;
 
     let task = &script.state.tasks[&TaskId(1)];
     assert_eq!(task.state, TaskState::Done { finished_by: None });
@@ -468,7 +470,7 @@ async fn one_task_goes_from_task_add_to_done_and_the_log_replays() {
     // What the store holds is what the writer holds, and it replays.
     assert_eq!(script.store.load_state().await.unwrap(), script.state);
     assert_eq!(script.store.rebuild().await.unwrap(), script.state);
-    replay_check_store(&script.store).await.unwrap();
+    assert_replays(&mut script.store).await;
 }
 
 #[tokio::test]
@@ -515,7 +517,7 @@ async fn a_daemon_message_replayed_from_the_spool_is_recorded_once() {
     );
     assert_eq!(script.state, after_first);
     assert_eq!(after_first.last_seq, before.last_seq + 2);
-    replay_check_store(&script.store).await.unwrap();
+    assert_replays(&mut script.store).await;
 }
 
 #[tokio::test]
@@ -535,29 +537,15 @@ async fn the_replay_check_fails_on_a_decision_the_rules_would_not_make() {
         head_sha: MERGE.into(),
     });
 
-    let error = replay_check(&events, &script.state).unwrap_err();
+    let Outcome::Failed(error) = replay(&events).outcome else {
+        panic!("the tampered decision is not the one the rules make")
+    };
 
     assert_eq!(
         error.to_string(),
         format!(
-            "replay: the decisions after input {input_seq} diverge: \
+            "the decisions after input {input_seq} diverge: \
              recorded [lander.arm_requested], recomputed [lander.arm_requested]"
         )
-    );
-}
-
-#[tokio::test]
-async fn the_replay_check_fails_on_a_projection_that_is_not_the_fold_of_the_log() {
-    let (script, _) = one_task_to_done().await;
-    let events = script.store.load_events().await.unwrap();
-    let mut drifted = script.state.clone();
-    drifted.tasks.get_mut(&TaskId(1)).unwrap().state = TaskState::Running;
-
-    let error = replay_check(&events, &drifted).unwrap_err();
-
-    assert!(matches!(error, ReplayCheckError::ProjectionDiverged { .. }));
-    assert_eq!(
-        replay_check(&events, &script.state).map_err(|e| e.to_string()),
-        Ok(())
     );
 }

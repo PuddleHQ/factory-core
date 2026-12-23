@@ -27,13 +27,14 @@ async fn start(db: &TestDb) -> Writer {
 }
 
 async fn start_with(db: &TestDb, step: fc_store::Step) -> Writer {
-    let store = db.store().await.with_step(step);
+    let mut store = db.store().await.with_step(step);
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
         at: now(),
         config: CoreConfig::default(),
+        rules_version: fc_domain::RULES_VERSION,
     };
     Writer::start(store, state, booted).await.unwrap()
 }

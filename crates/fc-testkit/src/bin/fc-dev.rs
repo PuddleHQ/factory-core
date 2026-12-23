@@ -5,11 +5,28 @@
 //! `<dir>/data`, creates the database, writes its URL to `<dir>/url` and
 //! leaves the server running. `fc-dev postgres stop --dir <dir>` stops it.
 //!
-//! `fc-dev replay-check --url-file <file>` runs the replay check on the
-//! events and the projection of that database and prints the event counts
-//! by type. Run it while no core writes to the database.
+//! `fc-dev replay-check --url-file <file>` checks the log of that database
+//! (flow 5 §9, F5-J38). It recomputes every part that this version of the
+//! rules decided, folds the other parts and names them, and compares the
+//! result with the stored projection. It reads both in one snapshot, so a
+//! core may write to the database meanwhile.
+//!
+//! `--to <seq>` leaves out the events after `seq`. An old release needs it
+//! when a newer one recorded an event type it does not know. The projection
+//! stands at the end of the log, so it is then not compared. When the last
+//! input that is left lacks decisions, the check has no verdict: either the
+//! cut or the log lost them.
+//!
+//! `--diff` recomputes the whole log with the current rules instead,
+//! whatever version decided it, and reports the first difference.
+//!
+//! The exit status is 0 for a pass and for every result of `--diff`, 1 for a
+//! failed check or an error, and 2 when the check has no verdict.
 
-use fc_store::Store;
+use fc_domain::replay::{Diff, Outcome, Part, ReplayError, Replayed, diff, replay, replay_cut};
+use fc_domain::{Event, RULES_VERSION};
+use fc_store::{Snapshot, Store, StoreError};
+use fc_testkit::check_projection;
 use postgresql_embedded::{PostgreSQL, Settings, Status};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -18,21 +35,47 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// The exit status when a check has no verdict.
+const NOT_CHECKED: u8 = 2;
+
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const USAGE: &str = "usage: fc-dev postgres start --dir <dir> --port <port> [--database <name>]
        fc-dev postgres stop --dir <dir>
-       fc-dev replay-check --url-file <file>";
+       fc-dev replay-check --url-file <file> [--to <seq> | --diff]";
 
-fn flag(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find_map(|pair| match pair {
-        [flag, value] if flag == name => Some(value.clone()),
-        _ => None,
-    })
-}
+/// The flags after a command's words, by name. A switch has no value.
+struct Flags(BTreeMap<String, String>);
 
-fn required(args: &[String], name: &str) -> Result<String, Error> {
-    flag(args, name).ok_or_else(|| format!("missing {name}\n{USAGE}").into())
+impl Flags {
+    /// Refuses an argument that is not one of these flags, so that a
+    /// misspelt one does not change what a command reports.
+    fn parse(args: &[&str], valued: &[&str], switches: &[&str]) -> Result<Self, Error> {
+        let mut flags = BTreeMap::new();
+        let mut args = args.iter().copied();
+        while let Some(name) = args.next() {
+            let value = if switches.contains(&name) {
+                String::new()
+            } else if valued.contains(&name) {
+                args.next()
+                    .ok_or_else(|| format!("{name} needs a value\n{USAGE}"))?
+                    .to_owned()
+            } else {
+                return Err(format!("unknown argument {name:?}\n{USAGE}").into());
+            };
+            flags.insert(name.to_owned(), value);
+        }
+        Ok(Self(flags))
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+
+    fn required(&self, name: &str) -> Result<&str, Error> {
+        self.get(name)
+            .ok_or_else(|| format!("missing {name}\n{USAGE}").into())
+    }
 }
 
 fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
@@ -107,34 +150,155 @@ async fn stop(dir: PathBuf) -> Result<(), Error> {
     Ok(())
 }
 
+/// The events up to `to`. An error names the last event before one that this
+/// release does not know.
+async fn load(snapshot: &Snapshot<'_>, to: u64) -> Result<Vec<Event>, Error> {
+    snapshot.load_events_to(to).await.map_err(|error| {
+        if let StoreError::Decode { seq, .. } = &error {
+            let before = seq.saturating_sub(1);
+            format!("{error}\nreplay-check --to {before} checks the log before it").into()
+        } else {
+            error.into()
+        }
+    })
+}
+
 #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
-async fn replay_check(url_file: PathBuf) -> Result<(), Error> {
-    let url = std::fs::read_to_string(&url_file)?;
-    let store = Store::connect(url.trim()).await?;
-    let events = store.load_events().await?;
+fn print_counts(events: &[Event]) {
     let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
-    for event in &events {
+    for event in events {
         *by_type.entry(event.body.type_name()).or_default() += 1;
     }
     for (name, count) in &by_type {
         println!("{count:>6}  {name}");
     }
     println!("{:>6}  events in all", events.len());
-    fc_testkit::replay_check_store(&store).await?;
-    println!("replay: the recorded decisions and the stored projection are reproduced");
-    Ok(())
 }
 
-async fn run(args: &[String]) -> Result<(), Error> {
-    let words: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
-    match words.as_slice() {
-        ["postgres", "start"] => {
-            let port = required(args, "--port")?.parse()?;
-            let database = flag(args, "--database").unwrap_or_else(|| "factory".into());
-            start(required(args, "--dir")?.into(), port, database).await
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+fn print_walk(replayed: &Replayed) {
+    println!(
+        "replay: recomputed {} inputs with version {RULES_VERSION} of the rules",
+        replayed.recomputed
+    );
+    let folded: u64 = replayed.folded.iter().map(Part::events).sum();
+    println!("replay: folded {folded} events that other versions decided");
+    for part in &replayed.folded {
+        println!(
+            "  events {} to {}: version {}",
+            part.first_seq, part.last_seq, part.rules_version
+        );
+    }
+}
+
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+async fn replay_check(snapshot: &Snapshot<'_>, to: Option<u64>) -> Result<ExitCode, Error> {
+    let events = load(snapshot, to.unwrap_or(u64::MAX)).await?;
+    print_counts(&events);
+    let replayed = if to.is_some() {
+        replay_cut(&events)
+    } else {
+        replay(&events)
+    };
+    print_walk(&replayed);
+    if let Outcome::Failed(error) = replayed.outcome {
+        return Err(format!("replay: FAILED: {error}").into());
+    }
+    if to.is_some() {
+        println!("replay: the stored projection is not compared, because of --to");
+    } else {
+        check_projection(snapshot.load_projection().await?, &events, &replayed.state)
+            .map_err(|error| format!("replay: FAILED: {error}"))?;
+        if !events.is_empty() {
+            println!("replay: the stored projection is reproduced");
         }
-        ["postgres", "stop"] => stop(required(args, "--dir")?.into()).await,
-        ["replay-check", ..] => replay_check(required(args, "--url-file")?.into()).await,
+    }
+    if let Outcome::NotChecked(reason) = replayed.outcome {
+        println!("replay: NOT CHECKED: {reason}");
+        return Ok(ExitCode::from(NOT_CHECKED));
+    }
+    println!("replay: PASSED");
+    Ok(ExitCode::SUCCESS)
+}
+
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+fn print_diff(events: &[Event]) -> Result<ExitCode, Error> {
+    if events.is_empty() {
+        println!("diff: NOT CHECKED: the log is empty");
+        return Ok(ExitCode::from(NOT_CHECKED));
+    }
+    let Diff { recomputed, first } = diff(events)?;
+    println!(
+        "diff: version {RULES_VERSION} of the rules decides what was recorded for the first {recomputed} inputs"
+    );
+    let Some(difference) = first else {
+        println!("diff: no difference in the whole log");
+        return Ok(ExitCode::SUCCESS);
+    };
+    println!("diff: first difference: {difference}");
+    if let ReplayError::Diverged {
+        recorded,
+        recomputed,
+        ..
+    } = difference
+    {
+        let same = recorded
+            .iter()
+            .zip(&recomputed)
+            .take_while(|(old, new)| old == new)
+            .count();
+        println!(
+            "  recorded:   {}",
+            serde_json::to_string(&recorded.get(same))?
+        );
+        println!(
+            "  recomputed: {}",
+            serde_json::to_string(&recomputed.get(same))?
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run(args: &[String]) -> Result<ExitCode, Error> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["postgres", "start", rest @ ..] => {
+            let flags = Flags::parse(rest, &["--dir", "--port", "--database"], &[])?;
+            let port = flags.required("--port")?.parse()?;
+            let database = flags.get("--database").unwrap_or("factory").to_owned();
+            start(flags.required("--dir")?.into(), port, database).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ["postgres", "stop", rest @ ..] => {
+            let flags = Flags::parse(rest, &["--dir"], &[])?;
+            stop(flags.required("--dir")?.into()).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ["replay-check", rest @ ..] => {
+            let flags = Flags::parse(rest, &["--url-file", "--to"], &["--diff"])?;
+            let to = flags
+                .get("--to")
+                .map(|to| {
+                    to.parse()
+                        .map_err(|_| format!("--to {to:?} is no sequence number"))
+                })
+                .transpose()?;
+            let diff_only = flags.get("--diff").is_some();
+            if diff_only && to.is_some() {
+                return Err(
+                    format!("--diff reads the whole log, so it takes no --to\n{USAGE}").into(),
+                );
+            }
+            let url = std::fs::read_to_string(flags.required("--url-file")?)?;
+            let mut store = Store::connect(url.trim()).await?;
+            let snapshot = store.snapshot().await?;
+            if diff_only {
+                let events = load(&snapshot, u64::MAX).await?;
+                print_counts(&events);
+                return print_diff(&events);
+            }
+            replay_check(&snapshot, to).await
+        }
         _ => Err(USAGE.into()),
     }
 }
@@ -144,7 +308,7 @@ async fn run(args: &[String]) -> Result<(), Error> {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("fc-dev: {e}");
             ExitCode::FAILURE

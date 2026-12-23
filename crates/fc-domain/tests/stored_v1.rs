@@ -9,7 +9,7 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::{fold, replay};
+use fc_domain::replay::{Outcome, fold, replay};
 use fc_domain::state::Owner;
 use fc_domain::*;
 use serde_json::{Value, json};
@@ -35,6 +35,22 @@ fn events(log: &str) -> Vec<Event> {
     log.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// The state the log rebuilds. Version 1 of the rules decided it, so all of
+/// its `inputs` are recomputed while `RULES_VERSION` is 1.
+///
+/// The first raise of `RULES_VERSION` changes this function and nothing else
+/// in this file: the log is then one folded `Part` of version 1, with the
+/// outcome `NotChecked` and 0 inputs recomputed. Every assertion on the
+/// state stays, since it then is what still tests the upcasters and the fold.
+fn replayed_in_full(log: &[Event], inputs: u64) -> State {
+    let replayed = replay(log);
+    assert_eq!(
+        (replayed.outcome, replayed.recomputed, replayed.folded),
+        (Outcome::Passed, inputs, vec![])
+    );
+    replayed.state
 }
 
 /// The reason of every `result.refused` of the log.
@@ -106,7 +122,7 @@ fn the_log_the_skeleton_stored_decodes_and_replays() {
     );
 
     let log = events(SKELETON_LOG);
-    let state = replay(&log).unwrap();
+    let state = replayed_in_full(&log, 89);
 
     assert_eq!(fold(&log), state);
     assert_eq!(state.last_seq, 130);
@@ -130,7 +146,7 @@ fn the_log_the_skeleton_stored_decodes_and_replays() {
 fn a_refusal_of_a_kind_that_exists_now_replays_with_the_text_it_was_stored_with() {
     let log = events(REFUSED_REVIEW_LOG);
 
-    let state = replay(&log).unwrap();
+    let state = replayed_in_full(&log, 19);
 
     assert_eq!(fold(&log), state);
     assert_eq!(
@@ -143,7 +159,7 @@ fn a_refusal_of_a_kind_that_exists_now_replays_with_the_text_it_was_stored_with(
 fn a_refusal_of_a_kind_that_never_existed_replays_with_the_text_it_was_stored_with() {
     let log = events(REFUSED_FIXER_LOG);
 
-    let state = replay(&log).unwrap();
+    let state = replayed_in_full(&log, 19);
 
     assert_eq!(fold(&log), state);
     assert_eq!(
@@ -170,7 +186,7 @@ fn the_scenes_the_skeleton_stored_replay() {
         })
         .collect();
 
-    let state = replay(&log).unwrap();
+    let state = replayed_in_full(&log, 349);
 
     assert_eq!(fold(&log), state);
     assert_eq!(state.last_seq, 488);
@@ -212,6 +228,26 @@ fn the_scenes_the_skeleton_stored_replay() {
             TaskState::Done { finished_by: None },
             TaskState::Running,
         ]
+    );
+}
+
+#[test]
+fn a_v1_boot_was_decided_by_version_1_of_the_rules() {
+    let body = v1(
+        "core.booted",
+        json!({"core_version": "0.1.0", "boot_id": "b1", "at": 7, "config": {"tiers": {}}}),
+    )
+    .unwrap();
+
+    assert_eq!(
+        body,
+        EventBody::CoreBooted(CoreBooted {
+            core_version: "0.1.0".into(),
+            boot_id: "b1".into(),
+            at: Timestamp(7),
+            config: CoreConfig::default(),
+            rules_version: 1,
+        })
     );
 }
 

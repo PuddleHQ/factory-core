@@ -1173,6 +1173,11 @@ above and in that file's history.
   reserve. They are the
   [open questions of flow 4](docs/flows/flow-04-scheduling.md#open-questions), and none blocks
   the build.
+- **Four questions on the review job wait for the user** (2026-12-23): whether workers may run
+  as the same OS user as the daemon and the core, one live run with a real review, which model
+  reviews, and whether anybody may overrule a wrong `block`. They are the
+  [open questions of flow 6](docs/flows/flow-06-landing.md#open-questions). Only the live run
+  needs an answer first.
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
@@ -1259,7 +1264,7 @@ of that list removes the row.
 | 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |
 | 6 | `failed-effects` | issues 6 and 8: an effect that fails for good is recorded and raises an alert; a superseded kill is owed until answered | 4, 5 |
 | 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands, `core task drop`, and the STOP and pacing gates on `core task unstick` (F4-J33). Before any rule changes: replay by rules version (F5-J38). What needs facts of a later unit is in that unit's row | 2, 4, 5 |
-| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issue 13 | 2, 4, 5, 21 |
+| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issues 13 and 36. In the order [below](#unit-8-in-order) | 2, 4, 5, 21; of 7 the rules version (F5-J38), `gh.pr_observed` v3, the held `unstick` (F4-J33) and `core task drop` (F4-J24) |
 | 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises; the fixer exemptions of flow 4 §4 and failing signals in its order; the first wait of issue 32 | 7, 8, 10 |
 | 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views; in flow 4 the filter on decisions in force and the `judge` gate | 2, 5, 7, 8 |
 | 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2 | 10 |
@@ -1275,6 +1280,39 @@ of that list removes the row.
 | 22 | `run-end` | issues 25 and 35: a run ends when its runtime exits, also when another process holds its stdout | 3 |
 | 23 | `gate-leftovers` | issue 33 | 1 |
 | 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying | 3 |
+
+#### Unit 8, in order
+
+Each row is one pull request. The rules are in the flows, and the tests of each are the group
+with its number in
+[flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe). The rows are
+in build order, and the numbers are only names. **Row 10 comes before row 9.** From row 9 on the
+core reviews by itself, and a task goes from `core task add` to its merge with no human
+review. In the other order, the core would arm on GitHub's `review` status between the two,
+and a forged status would then land a PR that nobody read. In this order it arms nothing
+between the two on a repo that requires `review`, except after a verdict that a test asked
+for. A person then puts such a PR in the merge queue, and `review-mismatch` names it. The two
+do not land as one pull request, because each is large and can be tested without the other.
+
+| PR | builds | rules | needs |
+|---|---|---|---|
+| 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
+| 2 | the rejects that count | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
+| 3 | the cancel | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
+| 4 | the cleanup of a judged directory, with `cleanup.requested` and `cleanup.done` v2 | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 | 1 |
+| 5 | jobs without a task in `core status`, and `core judgment show` | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](docs/flows/flow-06-landing.md#14-ui-view), [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record) | 6 for the verdicts |
+| 6 | `judgment.recorded`, and the cap on findings | [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record), [flow 5 §5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F2-J22 to J24, F5-J43 | the rules version |
+| 7 | the GitHub calls: read and post a status, close a PR | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§7](docs/flows/flow-06-landing.md#7-done-semantics) | `gh.pr_observed` v3 |
+| 8 | the posted status | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), F6-J28, F6-J29 | 6, 7 |
+| 10 | green, red and P8 from the core's own verdict, and `review-mismatch` (issue 13) | [flow 6 §1](docs/flows/flow-06-landing.md#1-objects), [§3.2](docs/flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), F6-J16, F6-J27, F6-J32 | 6, 8 |
+| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
+| 11 | the last verdict and the task as files, the checks of `previous`, and `protocol_minor` 2 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
+| 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7, 9; `core task drop` of unit 7, for test 12.7 |
+| 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11; the live run also the user's answers to questions 1 and 2 |
+
+A pull request that adds an event, changes the stored state or changes a rule raises the
+version that belongs to it, and takes the next free number when it is rebased. The findings of a
+`block` reach the fixer with unit 9, and `core judgment flag` comes with unit 10.
 
 **Milestones for the user's reports:** a task that the factory reviews and lands by itself
 (8), a question that it answers or brings to the driver (10), a red pull request that it
@@ -1855,3 +1893,12 @@ repairs by itself (9), a goal that it plans, builds and closes (12).
 - **2026-12-22 — the MWE build started.** The signoff is recorded in the flows, `DESIGN.md`,
   `ARCHITECTURE.md` and `docs/01` to `docs/07`. The plan is under "Pending work". Units 1 to 5
   started in parallel. Decision trail: `.audit/mwe.tsv`.
+- **2026-12-23 — the `review` job settled before the code (unit 8).** Flows 2, 5 and 6 now hold
+  the verdict record, its binding to a head, when a review is created, cancelled and posted, the
+  rejects that count, the cleanup, the tests and the table of what stops an attack and what does
+  not. New judgments F2-J22 to J24, F5-J39 to J46 and F6-J24 to J35. Corrected: the kill reason
+  of a cancelled review, the previous verdict in the prompt, and the two errors of issue 36
+  about `last-failure.txt`. Four questions for the user. Docs only. After the independent review:
+  a head gets at most two reviews that fail at the relaunch cap and then waits for the driver
+  (`pr-unjudged`), no slip in `previous` costs a paid review, no status goes on a queue commit
+  under a landing STOP, an old daemon gets no review, and row 10 comes before row 9.

@@ -208,10 +208,11 @@ async fn a_real_claude_run_that_judges_a_head_runs_nothing_of_the_head() {
     assert_eq!(r.branch, None);
 }
 
-/// What one real run that judges the host's base commit sends.
+/// What one real run that judges `head` sends.
 async fn judged_run(
     link: &mut Link,
     host: &Host,
+    head: &str,
     seq: u64,
     prompt: String,
     last_failure: String,
@@ -238,7 +239,7 @@ async fn judged_run(
     });
     let worktree = assign.worktree.as_mut().unwrap();
     worktree.branch = String::new();
-    worktree.start_from_sha.clone_from(&host.base_sha);
+    head.clone_into(&mut worktree.start_from_sha);
     worktree.judged_head = true;
     worktree.last_failure = last_failure;
     link.send(seq, core_msg::Body::Assign(assign)).await;
@@ -264,6 +265,11 @@ async fn a_real_claude_run_reads_a_path_after_an_at_in_its_prompt_and_not_in_a_f
     let host = Host::with_config(&core, "[runtimes.claude-cli]\nslots = 1\n");
     let secret = host.dir.path().join("secret.txt");
     std::fs::write(&secret, "outside-9911\n").unwrap();
+    let seed = host.dir.path().join("seed");
+    git(&seed, &["rm", "-q", "README"]);
+    git(&seed, &["commit", "-q", "-m", "a change to judge"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
     let failure = format!("invalid-result: @{} is no verdict", secret.display());
     let _daemon = Daemon(host.spawn_daemon(1));
     let (reg, _) = core.register().await;
@@ -291,8 +297,9 @@ async fn a_real_claude_run_reads_a_path_after_an_at_in_its_prompt_and_not_in_a_f
     };
 
     let with_the_path = format!("Your last attempt failed: {failure}\n\n{ASK}");
-    let in_the_prompt = answer(judged_run(&mut link, &host, 1, with_the_path, String::new()).await);
-    let in_a_file = answer(judged_run(&mut link, &host, 2, ASK.to_owned(), failure).await);
+    let in_the_prompt =
+        answer(judged_run(&mut link, &host, &head, 1, with_the_path, String::new()).await);
+    let in_a_file = answer(judged_run(&mut link, &host, &head, 2, ASK.to_owned(), failure).await);
 
     assert!(in_the_prompt.contains("outside-9911"), "{in_the_prompt}");
     assert!(!in_a_file.contains("outside-9911"), "{in_a_file}");

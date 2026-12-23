@@ -87,6 +87,11 @@ pub async fn run(config: Config) -> Result<(), Error> {
             }
         }));
     }
+    store.on_wait(Box::new(|| {
+        diag(format_args!(
+            "the boot waits until another core's open pass ends"
+        ));
+    }));
     // 1. Load the projection, or rebuild it, and record core.booted.
     let state = store.load_state().await?;
     let booted = CoreBooted {
@@ -94,6 +99,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
         boot_id: boot_id(),
         at: writer::now(),
         config: config.runtime.clone(),
+        rules_version: fc_domain::RULES_VERSION,
     };
     let writer = Writer::start(store, state, booted).await?;
     match &config.github {

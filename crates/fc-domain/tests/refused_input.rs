@@ -4,7 +4,6 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::replay::replay;
 use fc_domain::*;
 
 fn refused(input: &str, reason: &str) -> EventBody {
@@ -35,7 +34,7 @@ fn a_refused_input_raises_one_alert_that_names_it_and_stays() {
     assert_eq!(other, vec![alert("tick.clock: the pass did not settle")]);
     assert_eq!(sim.state.alerts.len(), 2);
     assert!(!AlertKind::InputRefused.clears());
-    assert_eq!(replay(&sim.log).as_ref(), Ok(&sim.state));
+    sim.assert_replays();
 }
 
 #[test]

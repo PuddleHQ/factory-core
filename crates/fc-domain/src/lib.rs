@@ -36,5 +36,6 @@ mod views;
 pub use decide::{Unsettled, decide, step};
 pub use event::{DecodeError, Envelope, Event, EventBody, Kind};
 pub use ids::*;
+pub use rules::RULES_VERSION;
 pub use state::State;
 pub use views::Intent;
