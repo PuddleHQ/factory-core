@@ -3,7 +3,7 @@
 //! through the job's credential helper (§3.9).
 
 use std::collections::HashMap;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -60,10 +60,37 @@ fn answer(dir: &Path, args: &[&str], out: &Output) -> anyhow::Result<String> {
             "git {} in {}: {}",
             args.join(" "),
             dir.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            failure(out)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// How many bytes an error holds of each end of a command's complaint.
+const COMPLAINT_END: usize = 2048;
+
+/// Why a command failed: what it wrote to its standard error, or its exit
+/// status when it wrote nothing. Of a long text it holds the first lines and
+/// the last, where git names the cause.
+///
+/// The text goes to the core. `rm` writes a line for each file that it cannot
+/// remove, and a message over gRPC's 4 MiB ends every session that sends it,
+/// so nothing behind it in the spool would arrive.
+fn failure(out: &Output) -> String {
+    let text = String::from_utf8_lossy(&out.stderr);
+    let text = text.trim();
+    if text.is_empty() {
+        return out.status.to_string();
+    }
+    if text.len() <= 2 * COMPLAINT_END {
+        return text.to_owned();
+    }
+    let first = &text[..text.floor_char_boundary(COMPLAINT_END)];
+    let first = first.rfind('\n').map_or(first, |end| &first[..end]);
+    let last = &text[text.ceil_char_boundary(text.len() - COMPLAINT_END)..];
+    let last = last.split_once('\n').map_or(last, |(_, whole)| whole);
+    let left_out = text.len() - first.len() - last.len();
+    format!("{first}\n... {left_out} bytes left out ...\n{last}")
 }
 
 /// Gives git our credential helper and no other: the empty value drops every
@@ -346,33 +373,77 @@ pub async fn prepare(
 /// The directory of a placement that is not over. Dropped before `placed`
 /// is set, it removes the directory: the core learns a path from `Started`
 /// only, so nothing else would ever remove it.
-struct Unfinished<'a> {
-    dir: &'a Path,
+struct Unfinished {
+    dir: JudgedDir,
     placed: bool,
 }
 
-impl Drop for Unfinished<'_> {
+impl Drop for Unfinished {
     fn drop(&mut self) {
         if !self.placed {
-            delete_tree(self.dir).ok();
+            self.dir.delete().ok();
         }
     }
 }
 
-/// Deletes the directory of a judged head, if it is there. It removes a link
-/// and never what the link names.
-///
-/// `rm` and not `remove_dir_all`, which holds a descriptor for each level of
-/// the tree. Git checks out a head with 1,990 directories one in the other,
-/// and under the usual limit of 1,024 that tree could never be deleted.
-fn delete_tree(dir: &Path) -> anyhow::Result<()> {
-    let mut rm = std::process::Command::new("rm");
-    rm.env("LC_ALL", "C").args(["-rf", "--"]).arg(dir);
-    let out = rm.output().context("running rm")?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+/// The directory of one attempt that judges a head, whether it is there or
+/// not. The job's directory above it is held open, and was opened without
+/// following a link. Every deletion goes through that handle, so a link in
+/// the place of the job's directory leads nowhere, also one put there later.
+struct JudgedDir {
+    of_job: OwnedFd,
+    attempt: u32,
+}
+
+impl JudgedDir {
+    /// `None` when the job has no directory. `job_id` is one path segment
+    /// (`wire::check`).
+    fn open(cfg: &Config, job_id: &str, attempt: u32) -> anyhow::Result<Option<Self>> {
+        let path = cfg.work_root.join(job_id);
+        let flags = OFlag::from_iter([OFlag::O_DIRECTORY, OFlag::O_NOFOLLOW, OFlag::O_CLOEXEC]);
+        match open(&path, flags, Mode::empty()) {
+            Ok(of_job) => Ok(Some(Self { of_job, attempt })),
+            Err(Errno::ENOENT) => Ok(None),
+            Err(e) => bail!("opening {}: {e}", path.display()),
+        }
     }
-    Ok(())
+
+    /// The job's directory by its handle. Named by this process's id, because
+    /// `rm` is another process.
+    fn of_job(&self) -> PathBuf {
+        let (daemon, fd) = (std::process::id(), self.of_job.as_raw_fd());
+        PathBuf::from(format!("/proc/{daemon}/fd/{fd}"))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.of_job().join(format!("a{}", self.attempt))
+    }
+
+    /// `/proc` names the working directory of a process without links, so
+    /// this looks for the directory's own name.
+    fn has_process(&self) -> std::io::Result<bool> {
+        let of_job = std::fs::read_link(self.of_job())?;
+        Ok(has_process_under(
+            &of_job.join(format!("a{}", self.attempt)),
+        ))
+    }
+
+    /// Deletes the directory, if it is there. It removes a link and never
+    /// what the link names.
+    ///
+    /// `rm` and not `remove_dir_all`, which holds a descriptor for each level
+    /// of the tree. Git checks out a head with 1,990 directories one in the
+    /// other, and under the usual limit of 1,024 that tree could never be
+    /// deleted.
+    fn delete(&self) -> anyhow::Result<()> {
+        let mut rm = std::process::Command::new("rm");
+        rm.env("LC_ALL", "C").args(["-rf", "--"]).arg(self.path());
+        let out = rm.output().context("running rm")?;
+        if !out.status.success() {
+            bail!("{}", failure(&out));
+        }
+        Ok(())
+    }
 }
 
 /// The integration branch's tip in the repository of a judged head.
@@ -406,9 +477,16 @@ async fn place_judged(
     };
     let head = wt.start_from_sha.as_str();
     let checkout = dir.join(judged::CHECKOUT);
-    delete_tree(dir)?;
-    let mut unfinished = Unfinished { dir, placed: false };
-    std::fs::create_dir_all(dir)?;
+    let of_job = cfg.work_root.join(&wt.task_id);
+    std::fs::create_dir_all(&of_job).with_context(|| format!("creating {}", of_job.display()))?;
+    let judged_dir = JudgedDir::open(cfg, &wt.task_id, key.attempt)?;
+    let judged_dir = judged_dir.context("the directory of the job is gone")?;
+    judged_dir.delete()?;
+    std::fs::create_dir(judged_dir.path())?;
+    let mut unfinished = Unfinished {
+        dir: judged_dir,
+        placed: false,
+    };
     // No template: a template directory can hold hooks and `info/attributes`.
     let init = ["init", "--quiet", "--template=", judged::CHECKOUT];
     git_judged(dir, &placement, &init).await?;
@@ -549,28 +627,17 @@ pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyh
 /// nothing in it to save. One that is not there counts as removed.
 ///
 /// The path is made here, from the daemon's own work root, a job id that
-/// `wire::check` held to one path segment, and a number. The job's directory
-/// is opened without following a link, and everything below it goes through
-/// that handle, so a link in its place leads nowhere.
+/// `wire::check` held to one path segment, and a number.
 pub fn remove_judged(cfg: &Config, key: &AttemptKey) -> anyhow::Result<Option<&'static str>> {
-    let of_job = cfg.work_root.join(&key.job_id);
-    let flags = OFlag::from_iter([OFlag::O_DIRECTORY, OFlag::O_NOFOLLOW, OFlag::O_CLOEXEC]);
-    let handle = match open(&of_job, flags, Mode::empty()) {
-        Ok(handle) => handle,
-        Err(Errno::ENOENT) => return Ok(None),
-        Err(e) => bail!("opening {}: {e}", of_job.display()),
+    let Some(dir) = JudgedDir::open(cfg, &key.job_id, key.attempt)? else {
+        return Ok(None);
     };
-    // Named by this process's id, because `rm` is another one.
-    let (daemon, fd) = (std::process::id(), handle.as_raw_fd());
-    let opened = PathBuf::from(format!("/proc/{daemon}/fd/{fd}"));
-    let name = format!("a{}", key.attempt);
-    // `/proc` names the working directory of a process without links.
-    if has_process_under(&std::fs::read_link(&opened)?.join(&name)) {
+    if dir.has_process()? {
         return Ok(Some("live process"));
     }
-    delete_tree(&opened.join(&name))?;
+    dir.delete()?;
     // Fails while another attempt of the job has its directory there.
-    std::fs::remove_dir(&of_job).ok();
+    std::fs::remove_dir(cfg.work_root.join(&key.job_id)).ok();
     Ok(None)
 }
 

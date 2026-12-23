@@ -282,6 +282,10 @@ async fn a_directory_that_cannot_be_removed_is_kept_with_the_reason() {
     record(&host, "J-1", "J-1", &json!({"phase": "ended"}));
     let dir = host.dir.path().join("work/J-1/a1");
     let locked = full(dir.join("locked"));
+    // `rm` writes a line for each.
+    for n in 0..200 {
+        std::fs::write(locked.join(format!("file{n}")), "x").unwrap();
+    }
     std::fs::set_permissions(&locked, Permissions::from_mode(0o500)).unwrap();
     let _daemon = Daemon(host.spawn_daemon(1));
     core.register().await;
@@ -299,7 +303,12 @@ async fn a_directory_that_cannot_be_removed_is_kept_with_the_reason() {
         (dir.to_str().unwrap(), 0)
     );
     assert!(
-        only.reason.starts_with("remove failed: rm: cannot remove "),
+        only.reason.starts_with("remove failed: rm: cannot remove ")
+            && only
+                .reason
+                .contains(" bytes left out ...\nrm: cannot remove ")
+            && only.reason.ends_with(": Permission denied")
+            && only.reason.len() < 4200,
         "{}",
         only.reason
     );

@@ -151,6 +151,59 @@ fn a_finished_review_asks_each_host_that_held_an_attempt_once() {
     sim.assert_replays();
 }
 
+/// The first attempt was on `h1`, which was lost. The job passed on `h2`.
+/// Then `h1` came back and still runs its attempt.
+fn stray_of_a_finished_job() -> Sim {
+    let mut sim = requested();
+    sim.start(at(JOB, 1));
+    sim.input(enrol_host("h2"));
+    sim.advance(Span::mins(10)).tick();
+    sim.input(register("h2", 16, &[]));
+    sim.input(minted(at(JOB, 2)));
+    sim.input(accept("h2", at(JOB, 2)));
+    sim.input(started("h2", at(JOB, 2)));
+    sim.input(passed(2));
+    sim.input(register("h1", 16, &[]));
+
+    sim.input(accept("h1", at(JOB, 1)));
+    sim
+}
+
+/// A lost host comes back with its run of a job that has finished elsewhere.
+/// It owes the end of that run and the cleanup, in this order.
+#[test]
+fn the_kill_of_a_stray_goes_out_before_the_cleanup_of_its_job() {
+    let of_h1 = |sim: &Sim| {
+        let mut owed = sim.state.outbox();
+        owed.retain(|intent| {
+            if let Intent::Kill { host_id, .. } | Intent::Cleanup { host_id, .. } = intent {
+                host_id.0 == "h1"
+            } else {
+                false
+            }
+        });
+        owed
+    };
+    let kill = Intent::Kill {
+        at: at(JOB, 1),
+        host_id: "h1".into(),
+        reason: KillReason::Superseded,
+    };
+    let mut sim = stray_of_a_finished_job();
+    assert_eq!(of_h1(&sim), vec![kill.clone(), owed("h1")]);
+    // Neither answer waits for the other.
+    let mut other_way_round = stray_of_a_finished_job();
+    let acked = EventBody::HostCmdAcked(HostCmdAcked {
+        host_id: "h1".into(),
+        cmd_seq: 1,
+        kill_of: Some(at(JOB, 1)),
+    });
+    sim.input(acked);
+    other_way_round.input(answer(OF_JOB, "h1", &[]));
+    assert_eq!(of_h1(&sim), vec![owed("h1")]);
+    assert_eq!(of_h1(&other_way_round), vec![kill]);
+}
+
 #[test]
 fn an_attempt_that_was_rejected_leaves_nothing_to_ask_for() {
     let mut sim = requested();
@@ -224,7 +277,7 @@ fn a_kept_directory_raises_one_alert_and_a_new_daemon_is_asked_again() {
     assert_eq!(sim.state.alerts, vec![kept_alert()]);
     assert_eq!(cleanups_owed(&sim), vec![owed("h1")]);
     let again = sim.input(answer(OF_JOB, "h1", kept));
-    assert_eq!((again, sim.wait(Span::hours(1))), (vec![], vec![]));
+    assert_eq!((again, sim.wait(Span::mins(30))), (vec![], vec![]));
 
     let on_boot = sim.input(boot_of_daemon("h1", "h1-boot-3"));
     let on_removed = sim.input(answer(OF_JOB, "h1", &[]));

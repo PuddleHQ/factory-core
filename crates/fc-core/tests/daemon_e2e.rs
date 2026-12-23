@@ -15,9 +15,10 @@
 mod common;
 
 use common::*;
-use fc_domain::model::{Applied, CleanupOf, JobState, ReviewVerdict, TaskState};
-use fc_domain::payload::CleanupDone;
-use fc_domain::{EventBody, RepoName, Size, TaskId};
+use fc_domain::model::{Applied, CleanupOf, JobState, ReviewSubject, ReviewVerdict, TaskState};
+use fc_domain::payload::{CleanupDone, Judged};
+use fc_domain::result::Finding;
+use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -293,6 +294,21 @@ disk_gb_total = 1000
         started(self).await.unwrap()
     }
 
+    /// The core armed to die at `point` dies there, and another starts.
+    async fn take_over_after(&mut self, point: &str) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.h.exited() {
+            assert!(Instant::now() < deadline, "no death:\n{}", self.h.log());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            self.h.log().contains(&format!("kill point {point}")),
+            "{}",
+            self.h.log()
+        );
+        self.h.start(None).await;
+    }
+
     async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Self) -> bool) {
         let deadline = Instant::now() + within;
         while !done(self).await {
@@ -496,18 +512,8 @@ fn assert_holds_the_head(dir: &Path, head: &str) {
     );
 }
 
-/// A review job has no producer in the core yet (flow 6 §3.1 is a later
-/// unit), so the test records its request in the store while the core is
-/// down. The restarted core places the job on the daemon, and the scripted
-/// runtime reads its script from the checkout of the reviewed head, which is
-/// the only place that holds it. The run starts beside that checkout.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict() {
-    let mut rig = Rig::start(
-        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
-        "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
-    )
-    .await;
+/// The last line of a run that gives one note on the head it reviews.
+fn review_result() -> Value {
     let envelope = json!({
         "schema": "review/1",
         "kind": "review",
@@ -520,12 +526,69 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
         "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
             "decisions": [], "dead_ends": [], "next_step": "none"}
     });
+    json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+        "total_cost_usd": 0.01})
+}
+
+/// The log holds one judgment, the verdict of `review_result` on `head`.
+fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
+    let recorded: Vec<_> = bodies
+        .iter()
+        .filter_map(|body| {
+            let EventBody::JudgmentRecorded(judgment) = body else {
+                return None;
+            };
+            Some(judgment)
+        })
+        .collect();
+    assert_eq!(recorded.len(), 1, "one judgment: {recorded:?}");
+    assert_eq!(
+        (
+            recorded[0].judgment_id,
+            recorded[0].job_id,
+            recorded[0].reason.as_str()
+        ),
+        (JudgmentId(1), job_id, "one note")
+    );
+    assert_eq!(
+        recorded[0].judged,
+        Judged::Review {
+            subject: ReviewSubject {
+                repo: REPO.into(),
+                pr: 7,
+                head_sha: head.into(),
+            },
+            verdict: ReviewVerdict::Notes,
+            evidence: vec![Finding {
+                file: "README".into(),
+                line: None,
+                what: "one word".into(),
+                why: "it says little".into(),
+                way_out: "say what the repo is".into(),
+                blocking: false,
+            }],
+        }
+    );
+}
+
+/// A review job has no producer in the core yet (flow 6 §3.1 is a later
+/// unit), so the test records its request in the store while the core is
+/// down. The restarted core places the job on the daemon, and the scripted
+/// runtime reads its script from the checkout of the reviewed head, which is
+/// the only place that holds it. The run starts beside that checkout.
+///
+/// With `kill_at`, the core that places the job is armed to die there, and
+/// another takes over.
+async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
+    let mut rig = Rig::start(
+        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
+        "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n",
+    )
+    .await;
     // The run blocks on the FIFO until the test has looked at its directory,
     // which is removed when the job has finished.
     let fifo = rig.fifo("verdict.fifo");
-    let verdict = json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
-        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
-        "total_cost_usd": 0.01});
     let script = json!({"steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
         {"replay": fifo.display().to_string()}
@@ -534,10 +597,13 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
 
     rig.h.stop().await;
     let mut store = rig.h.request_review(&head).await;
-    rig.h.start(None).await;
+    rig.h.start(kill_at).await;
     let dir = rig.placed_review().await;
     assert_holds_the_head(&dir, &head);
-    std::fs::write(&fifo, format!("{verdict}\n")).unwrap();
+    std::fs::write(&fifo, format!("{}\n", review_result())).unwrap();
+    if let Some(point) = kill_at {
+        rig.take_over_after(point).await;
+    }
     rig.until("cleanup.done", Duration::from_secs(60), async |rig| {
         let events = rig.h.events().await;
         events.iter().any(|e| e.body.type_name() == "cleanup.done")
@@ -580,6 +646,7 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
             verdict: ReviewVerdict::Notes
         })
     );
+    assert_one_judgment(&bodies, job.job_id, &head);
     assert_eq!(
         bodies.iter().find_map(|body| {
             let EventBody::CleanupDone(done) = body else {
@@ -601,4 +668,19 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
         "the review pushed nothing"
     );
     fc_testkit::assert_replays(&mut store).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict() {
+    a_review_ends_with_one_verdict(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_killed_before_the_result_of_a_review_commits_records_one_verdict() {
+    a_review_ends_with_one_verdict(Some("result-before-commit")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_killed_before_the_ack_of_a_reviews_result_records_one_verdict() {
+    a_review_ends_with_one_verdict(Some("result-before-ack")).await;
 }

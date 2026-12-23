@@ -12,11 +12,12 @@ messages), [06-building-blocks.md — Lander](../06-building-blocks.md#lander) a
 [Spec status](../06-building-blocks.md#spec-status), and the experiment's machinery
 inventory (`PuddleDarkFactory/03-machinery/inventory.md`). **Reviewed by the user
 2026-12-20** (flow 6 is drawn with the user, round 10; the code gate passed). **Extended
-2026-12-22** for the MWE flows, and not yet reviewed in these places: `changed_files[]`
+2026-12-22** for the MWE flows, and not yet reviewed in these places: `changed_files`
 (§1), the driver's own PRs (§4), the release gate (§3), the review job (§3.1), whose
 verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in the reader
 (§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
-(§9). None of this is built.*
+(§9). Of this, only `changed_files` and the commit of the queue entry (§1) are built, and
+no rule reads them yet.*
 
 *Extended 2026-12-23, before the `review` job is built, and not reviewed by the user: §3.1 to
 §3.5, the landing state on a repo that requires `review` (§1), the cleanup of a job without a
@@ -80,16 +81,49 @@ When several states fit, the first of this order holds: `merged`, `closed`, `con
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable, checks[{name,
 required, conclusion, run_id}], auto_merge (on or off; GitHub names no head for it),
-queue_entry{state, commit_sha? [MWE]}, merge_commit_sha?, changed_files[] [MWE],
+queue_entry{state, commit_sha? [MWE]}, merge_commit_sha?, changed_files? [MWE],
 observed_at}`, recorded as an event before any rule reads it (confirmed: merges
-reconciled from GitHub as recorded events, G9; J47). `changed_files[]` holds the
-paths in the PR's diff, sorted. The overlap gate of
-[flow 4 §4](flow-04-scheduling.md#4-the-gates) reads it (**judgment**, F4-J13). The reader
-fetches every page of the list and compares the number of paths with the changed-file count
-that GitHub gives for the PR. If a page fails or the numbers differ, the PR counts as
-unreadable for that poll (F6-J17), because a partial list would let an overlapping row launch
-(**judgment**, F6-J22). A PR with more files than GitHub lists would stay unreadable, with
-the alert `pr-unreadable`.
+reconciled from GitHub as recorded events, G9; J47).
+
+`queue_entry.commit_sha` is the head commit that GitHub names for the PR's entry in the
+merge queue (GraphQL `mergeQueueEntry.headCommit`), or null while GitHub names none. The
+review job is to post its status there (§3.1). It is the commit of the queue's ref (verified,
+2026-12-23: for PR 34 of this repo in the state `AWAITING_CHECKS` it was the commit of
+`gh-readonly-queue/master/pr-34-<base sha>`, and `baseCommit` was the sha in that name).
+A new commit is news, also when nothing else about the PR changed.
+
+`changed_files` is the complete list of the paths that the PR touches, sorted, or **unknown**
+(null) (**judgment**, F6-J22):
+
+- The list is complete when it holds every path that the PR touches. A renamed file has two: its
+  new path and its old one. A row that edits the old path overlaps with the PR too.
+- The reader knows that it has them all when it read every page, the number of different files
+  equals the changed-file count that GitHub gives for the PR, and each renamed file came with its
+  old path. GitHub counts a renamed file once, so the list can hold more paths than that count.
+  GitHub also counts a file that changed its type once, and lists it twice (verified, 2026-12-23,
+  `SAP/open-ux-tools` PR 5528: 7 files, 9 entries).
+- It is unknown for any other reason: a page failed, the numbers differ, a renamed file came
+  without its old path, the head moved during the read, the poll had no more time, or the PR
+  changes more files than GitHub lists. An event stored as v1 or v2 did not record the files, so
+  it reads as unknown too.
+- An unknown list never makes the PR unreadable. The poll records every other fact of the PR,
+  so the core sees a push, and the disarm follows (J125).
+- **For a rule that reads it:** unknown means that the PR may change any file of its repo. It
+  never means that the PR changes no file. The overlap gate of
+  [flow 4 §4](flow-04-scheduling.md#4-the-gates) is to read it so (F4-J13, F4-J28).
+- The next poll asks for an unknown list again. A list that stays unknown is asked for ever less
+  often (§6, F6-J23). GitHub lists at most 3,000 files of a PR, so for a PR that changes more the
+  reader does not ask.
+- A list that becomes known is news and is recorded. A list that stays unknown is not news. A
+  known list that turns unknown is recorded.
+
+The reader uses the REST list
+([List pull requests files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)),
+because it gives the old path of a renamed file as `previous_filename`. The GraphQL list says
+`changeType: RENAMED` and gives the new path only (verified, 2026-12-23, `cli/cli` PR 7923: 3
+changed files, 2 of them renamed, 5 paths). The limit is in the documentation: "Responses
+include a maximum of 3000 files". For a PR that changes 3,017 files, page 30 was full and page 31
+was empty (verified, 2026-12-23).
 
 **Integration-branch run observation** — the newest completed run of each
 required workflow on the head of the repo's integration branch, the branch
@@ -134,6 +168,8 @@ credentials.)
    GitHub write follows this pattern — recorded intent, idempotent call,
    recorded read-back — so a `kill -9` at any point gives one PR, never two
    (**judgment**, F6-J3; the skeleton's no-duplicate measure, round 11).
+6. **A write that keeps failing** raises an alert, and one that GitHub refuses
+   for good is given up until something changes (§6.1).
 
 A fixer [MWE] is a separate P0 task row linked by `fix_of` to the task and PR
 it fixes (confirmed 2026-12-20, decision A). Its job pushes to the existing PR
@@ -553,6 +589,12 @@ against a local bare repository:
    `maxItems: 50`.
 7. The core is killed between `result.received` and the decision. After the restart there is
    one judgment.
+8. A result after the death of its attempt gives no judgment, also while that death waits to be
+   classified (F5-J49). One that comes before the death of a cancelled run gives one.
+9. A second review of one head gives no second judgment, and the first one stands (F2-J25).
+10. A result that names another head or PR is recorded for the subject of its job.
+11. A text one character over its limit is refused with the exact text of F5-J50, and one at the
+    limit is recorded. The schema in the `Assign` has the same limits as `maxLength`.
 
 **7. The GitHub client** (§1, §3.3, §7):
 
@@ -774,7 +816,7 @@ that has a landing record but no running task.
   reads the PR again. The core cannot close this: it turns auto-merge off only
   after a read, because a write without a read could not be recorded as a
   fact. The alert `pr-unreadable` names the PR while the PR alone cannot be
-  read. What the core does bound is the time after GitHub answers again: the
+  read, and `disarm-failing` names it after 2 min without a disarm (§6.1). What the core does bound is the time after GitHub answers again: the
   next try of the disarm is then at most 30 s away (§6, F6-J20), or as far as
   a rate limit says. The effect runner makes one call at a time. A disarm that
   was not tried yet goes before every other due effect, so its first try waits
@@ -837,7 +879,7 @@ rules call (verified, same inventory, T-419). The core makes this structural:
 - **One query per repo per poll** reads every open factory PR (head, checks
   with their required flag, mergeability, auto-merge, queue entry, merge
   commit), plus the integration branch's head runs (**judgment**, F6-J8). In the MWE
-  the reader also reads the paths each PR changes, the jobs that a goal's static
+  the reader also reads the paths each PR changes (below), the jobs that a goal's static
   check names, and the release run of a `releasing` milestone
   ([flow 11 §8.2](flow-11-generators-goals.md#82-the-release-run)).
 - **One PR that cannot be read** (**judgment**, F6-J17). GitHub answers a query
@@ -861,17 +903,21 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     from merging a head nobody attested, and auto-merge stays on for as long
     as it waits, so its wait doubles to 30 s only. This holds whatever made it
     fail: an unreadable PR, a 5xx, a lost connection or an answer of the wrong
-    shape. A rate limit is the one exception, and the disarm waits it out.
+    shape. A rate limit is the one exception, and the disarm waits it out. A
+    used-up REST budget is none, because a disarm is GraphQL.
     No recorded event ends the wait early. A new observation of the PR could,
     but after an outage the first good poll may have nothing new to record,
     so only the cap is sure. An arm keeps the 5 min cap: a late arm lands a PR
     later and merges nothing unattested. The effect runner makes one call at a
-    time, so three more rules share it out. A disarm that was not tried yet
+    time, so four more rules share it out. A disarm that was not tried yet
     goes before every other due effect, whatever its place in the outbox.
     After a disarm fails, one other due effect has its turn before a disarm
     that failed before, and of those disarms the one that has been due the
     longest goes first: two disarms that each took 30 s to fail were otherwise
-    due again in turn, and no other effect ran at all. And every call to GitHub
+    due again in turn, and no other effect ran at all. The other effects take
+    turns in the same way: one that was not tried yet goes first, then the one
+    that has been due the longest. In the order of the outbox, eight calls that
+    each hung for 30 s left the last ones without a try. And every call to GitHub
     ends after 30 s, with 10 s for the connect: a call that never ended held
     back every effect behind it.
   - **An answer of the wrong shape is no read either** (**judgment**, F6-J19).
@@ -886,11 +932,10 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     reported on, and an empty list of commits. A null in the list of checks
     and a check of a kind the core does not know are left out, and the PR is
     read. Such a check has no name, so it passes nothing: a required check
-    passes only by its own name. As a wrong shape it kept the disarm from
-    reading the PR for as long as the check was there. For the same reason an
-    answer that is not the list the core asked for fails its call and is tried
-    again: the branch rules, the
-    open PRs, the rulesets, a ruleset's rules, and the `errors` of a GraphQL
+    passes only by its own name. As a wrong shape it made the PR unreadable for
+    as long as the check was there, and a push to it was not seen. For the same
+    reason an answer that is not the list the core asked for fails its call and
+    is tried again: the branch rules, the open PRs, the rulesets, a ruleset's rules, and the `errors` of a GraphQL
     answer. Read as an empty list, each would say "no check is required", "no
     PR is open" or "no error". A mutation counts as done only when its answer
     holds its own payload.
@@ -898,6 +943,50 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     does not clear it. Its task stays `running`. `unstick` refuses the task
     unless the PR was last seen red, conflicting or queue-failed (J98): the
     record keeps the state of its last observation.
+- **The changed files are read apart** (**judgment**, F6-J23). The poll's query asks only
+  for the number of changed files. The list has calls of its own: one REST call per 100 files,
+  and one read of the PR's head after the last page.
+  - A call that fails leaves only the list of its own PR incomplete. In the poll's query, an
+    error below the list of open PRs would fail the whole poll. So would a list that takes
+    GitHub longer than the [10 s it gives a request](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#timeouts).
+    A page is a REST read, so a used-up REST budget holds back no disarm: that is GraphQL. Every
+    other rate-limit answer to a page holds back every call of the core, a disarm too, because it
+    is a limit on the token and not on the list (see the rate limit below).
+  - The reader keeps the list per PR, in memory. It starts from the first page again when the
+    head, the base branch or the number of files changed, and after a restart of the core.
+  - The first complete list at a head is used at once, and the next poll reads it once more. The
+    second list replaces the first one and stays. The reason is a guess about GitHub: it could
+    move the head of a PR before the PR's list of files. If the old and the new head change
+    equally many files, the old list then looks complete. Nobody saw this happen. While the
+    second read fails, the first list stands.
+  - All lists of one poll together take 30 s at most, because the poll's other facts wait for
+    them, and one of those can be a push that needs a disarm. A list that did not fit is
+    unknown. The reader keeps the pages it has, and the next poll goes on from there.
+  - The PR that waited longest for its list goes first. So a list that did not end goes after the
+    others in the next poll, and a list that never comes does not stop the others. It still makes
+    each poll 30 s longer. A list that the end of the poll cut off keeps its place in the order,
+    unless it went first: the time that was left can be too short for any list.
+  - A list that the reader asked for in vain is asked for by the next poll, then by the second
+    poll after that, the fourth, and so on, up to one poll in 32. This bounds what a list that
+    never completes costs: at most 30 pages and one read of the head in 32 polls, about half an
+    hour at 60 s. So after an outage a list can stay unknown for about as many polls as the outage
+    lasted, and never for more than 32. At the 5-minute cadence that is up to 2 h 40. A new head, base branch or number of files starts from the first try, and so does
+    a restart of the core. A call that a backoff refused does not count, and neither does a list
+    that kept its place in the order.
+  - The reader keeps nothing of a PR that is closed or merged.
+  - The pages do not say which head they are of. So the reader reads the PR's head after the last
+    page, and drops the pages if it is not the head that the poll saw. The next poll starts from
+    the first page.
+  - The last page is the first one with fewer than 100 entries, or page 30. Pages that do not
+    make one list are dropped too. If the diff changes between two pages, a file can come twice
+    in place of another one. That is why the reader counts different files.
+  - The read before an arm or a disarm (§2 step 5) does not ask for the files, because no
+    rule of an arm reads them. So an arm and a disarm do not wait for a list.
+  - The cost (measured 2026-12-23, `rateLimit { cost }`, public repos with 5 and with 20
+    tracked PRs): the poll's query costs 2 points with and without the number of files. Each
+    page of files is 1 request of the REST budget, and the read of the head is one GraphQL call.
+    A page holds the text of the diff too: 0.1 to 1 MB, and about 2 s for a page of 1 MB. The
+    reader keeps the paths only.
 - **Cadence** (**judgment**, F6-J8): every 60 s per repo while any of its PRs is
   `open`, `green`, `armed` or `queued`, or a fix row waits on an integration-branch run
   (§7); every 5 min otherwise. 60 s is the experiment's TTL (verified). There
@@ -909,6 +998,19 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   doubling to a 15 min cap. Under 20 % of the hourly budget left, the cadence
   drops to every 5 min for all repos. REST reads use conditional requests
   (`If-None-Match`).
+  - REST and GraphQL have an hourly budget each, and GitHub names the one it speaks of in
+    `x-ratelimit-resource` (`core` or `graphql`). When an answer says that the budget of its own
+    call is used up (`x-ratelimit-remaining: 0`, no `Retry-After`), only the calls on that budget
+    wait for the reset. Every other limit holds back every call: a `Retry-After`, a secondary
+    limit, and an answer that does not name the budget.
+  - So a used-up REST budget does not hold back a disarm or a dequeue, which are GraphQL. It does
+    hold back the opening of a PR, the repo settings and the lists of changed files.
+  - A poll goes on too, and sees a push. Its one REST read before the query is the branch rules,
+    and the last rules that the reader read stand while the budget is used up. After a restart of
+    the core there are none, and the poll takes no default for them. Then each poll of that repo
+    is rate limited until the reset, and the core sees no push in that time (open).
+  - `rate_remaining` is the GraphQL number, because the polls are paid from that budget. No event
+    records what is left for REST.
 - **While backing off,** rules use the last recorded observation, and the UI
   shows "GitHub stale since <UTC>". Arming is safe on a stale observation
   because the arm call fails unless the head is the pre-checked one; a merge
@@ -927,6 +1029,64 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   event per repo with the time and the rate budget. Rules read only recorded
   observations, so a replay reaches the same verdicts (**judgment**, F6-J9,
   revised 2026-12-22; J47).
+
+### 6.1 Effects that keep failing [S]
+
+The effects are the repo settings, the token mint and revoke, the pull request,
+the arm and the disarm. A failed one is tried again after 1 s, doubling to
+5 min (a disarm to 30 s, F6-J20). What follows is **judgment**, F6-J36, and
+F6-J37 for the disarm.
+
+- **Each failure is recorded** as the input `effect.failed`, with the time since
+  the first failure and the number of refusals in a row. The effect runner
+  measures both. The rules decide on them, so a replay decides the same. The time goes
+  on after a restart, from the last failure that the earlier core recorded. The count
+  starts again. Once the alert stands, only a refusal of an effect that can still be
+  given up is recorded, so the log does not grow with an outage or with a disarm.
+- **A refusal is an answer that says no to the call itself:** status 401, 403,
+  404, 410, 422 or 451; a GraphQL answer whose every error is `FORBIDDEN`,
+  `INSUFFICIENT_SCOPES`, `NOT_FOUND` or `UNPROCESSABLE`; a settings read-back
+  that lacks a required check the config asks for; and a call the credential
+  mode cannot make. Everything else is no refusal: a rate limit, a 5xx, a lost
+  connection, an answer of the wrong shape, an unreadable PR. A 403 is a rate
+  limit when it has a `Retry-After`, an empty budget or the words "rate limit".
+  A budget that is used up is a rate limit too, also for the calls that the core holds
+  back until its reset (§6).
+- **One refusal proves nothing.** GitHub answers 404 just after it created what the
+  call names, and it can answer any of these while it fails. Time tells them
+  apart. An effect is given up after **10 refusals in a row** and **15 min** of
+  failures. Any other failure starts the count of refusals again. The time is read
+  only when a try fails. With the waits above, the first try after 15 min is the
+  12th, at about 18.5 min.
+- **The alert `effect-failing`** is raised after 15 min of failures of any kind,
+  so also when nothing is given up. That too is the try at about 18.5 min. The alert
+  names the repo, the task, the job or the PR, the effect and the reason. It keeps its
+  first reason while the later failures are not recorded. A recorded refusal with
+  another reason replaces it. Once the effect is given up, the alert also says when, and
+  names `core effect retry`. It clears when the effect succeeds or is not owed any more.
+- **`effect.given_up`** takes the effect out of the outbox. The core tries it again:
+
+  | effect | tried again after |
+  |---|---|
+  | all | a restart of the core, which is how a new token or a new config comes in; `core effect retry --reason <text>` |
+  | the arm | a new head, or a head that turns green again: that is a new arm |
+  | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98) |
+  | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up |
+  | the token revoke | nothing else. Until then the token lives to its own expiry |
+
+  The alert stands through a retry, and still says when the effect was given up, until
+  the effect succeeds or is given up again.
+- **A disarm is never given up** (F6-J37). While it fails, GitHub may merge a head
+  that nobody attested. It is tried every 30 s for as long as it is owed. After
+  2 min of failures of any kind it raises its own alert, `disarm-failing`. This is
+  the most serious alert there is: `core status` lists it first, and it needs the
+  user ([flow 8 §6](flow-08-recovery.md#6-telling-someone)), who can turn
+  auto-merge off or close the PR on GitHub. Once the alert stands, its failures are
+  not recorded any more, so it keeps its first reason.
+- **The reason is GitHub's text.** It is recorded on one line, cut at 300
+  characters, with every GitHub token in it replaced by `[token]`. A character that
+  controls the terminal, ends a line or turns the direction of the text becomes a space.
+  The reason of a lost connection does not hold the URL.
 
 ## 7. Done semantics
 
@@ -1000,19 +1160,26 @@ progress.)
 - **[MWE] The path to delete** is built by the daemon: its work root, the job id and the
   attempt number of its ledger. It reads no path from the command. The core's id must be one
   path segment. The daemon follows no link: not one in the place of the job's directory, not
-  one in the place of the attempt's, and not one inside it. A directory that is not there
-  counts as removed, so a cleanup can run twice.
+  one in the place of the attempt's, and not one inside it. A placement deletes what is left of
+  its own attempt in the same way, and a link in the place of the job's directory is a
+  `worktree-failed`. The work root itself may be a link. A directory that is not there
+  counts as removed, so a cleanup can run twice. A file system that is mounted inside the
+  directory is emptied. Root can make such a mount, and so can the daemon's own user through
+  FUSE. The rule about links covers deletions only. During a placement git and the diff are
+  written by path. When another process of the same user puts a link there meanwhile, they can
+  be written elsewhere, and nothing is deleted there.
 - **[MWE] It waits before it keeps** (**judgment**, F6-J38). A host that was away can get the
-  `Kill` of an attempt and the cleanup of its job together. The daemon waits up to 40 s for the
-  attempts of the job to end, and then up to 5 s for a process in a directory. A kill whose
-  reads of `/proc` hang can take about a minute
+  `Kill` of an attempt and the cleanup of its job together. The core sends the kill first. The
+  daemon waits up to 40 s for the attempts of the job to end, and then up to 5 s for a process
+  in a directory. A kill whose reads of `/proc` hang can take about a minute
   ([flow 5 §7.6](flow-05-jobs-and-runtimes.md#76-the-end-of-a-runs-stream)). The daemon then
   keeps the directory as below, and no limit is longer for that case.
 - **[MWE] It asks again** (**judgment**, F6-J38). When a host kept a directory of such a job,
   the core appends a new `cleanup.requested` once the daemon of that host has started anew, and
   not before. The alert `cleanup-kept` stands until the answer. A daemon from before the
-  cleanup of jobs finds no git repository in the directory and keeps it as "unreadable". The
-  daemon that replaces it is asked again and removes it.
+  cleanup of jobs keeps the directory. It finds no git repository there and answers
+  "unreadable". With its work root inside a repository it can also answer "dirty tree" or
+  "remove failed". The daemon that replaces it is asked again and removes it.
   One case is lost: for a placement that was cut off, such an old daemon knows no path and
   answers that it removed and kept nothing. The core reads that as done, and the directory
   stays.
@@ -1091,11 +1258,11 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (where it is posted: the head or the queue commit), `head_sha` (the head that was judged), `state`: `success` or `failure`, `judgment_id` (§3.3; F6-J28) [MWE] |
-| `gh.pr_observed` | input | GitHub via core | the observation of §1. The built version, v2, has no `changed_files[]`; v3 adds it [MWE] |
+| `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit |
 | `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (at the first poll that failed: GitHub's message, or the core's own words when the answer held no such PR or one of a shape the core does not read, F6-J19): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
-| `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
-| `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
+| `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining` (of the GraphQL budget), `changed: false` |
+| `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until`. A poll of the repo failed on a rate limit, and the next one waits until `until`. A used-up REST budget that a poll could do without records nothing |
 | `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P8), `binding_fact` (e.g. the deleted ids) |
 | `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
 | `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
@@ -1104,7 +1271,10 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]`. v2 [MWE] has `task_id` or `job_id`, never both. A stored v1 reads as a task's (§8; F6-J31) |
 | `cleanup.done` | input | daemon | `task_id`, `host_id`, `removed[]`, `kept[]`. v2 [MWE] as above |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-unreadable`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm` or `disarm`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
+| `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
+| `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-unreadable`, `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -1186,7 +1356,7 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 - **F6-J7** — a new head is pre-checked and re-armed.
 - **F6-J8** — the single GitHub reader: one query per repo, 60 s / 5 min
   cadence, 120 s → 15 min backoff, 20 % budget floor, conditional REST reads,
-  stale-observation rules.
+  stale-observation rules; a used-up budget (REST or GraphQL) holds back its own calls only.
 - **F6-J9** — observations recorded on change, plus a `gh.poll` heartbeat.
   Revised 2026-12-22: "change" is measured against the last recorded
   observation and against what the core believes of auto-merge.
@@ -1223,12 +1393,18 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   unknown kind are left out.
 - **F6-J20** — a failed disarm waits at most 30 s, where another effect waits
   up to 5 min; a disarm not tried yet goes before every other due effect, and
-  after a failed disarm one other effect has its turn; and every call to
-  GitHub ends after 30 s.
+  after a failed disarm one other effect has its turn; the other effects take
+  turns too; and every call to GitHub ends after 30 s.
 - **F6-J21** — `core repo add` refuses a repo name that GitHub does not allow;
   the rule is not applied to a replayed log.
-- **F6-J22** (2026-12-22): `changed_files[]` has as many paths as GitHub's changed-file count, or the
-  PR is unreadable for that poll.
+- **F6-J22** (2026-12-22, revised 2026-12-23): `changed_files` is complete, with every path
+  that the PR touches and so the old path of a renamed file, or unknown. Unknown never makes the
+  PR unreadable. A rule reads unknown as "the PR may change any file of its repo".
+- **F6-J23** (2026-12-23): the changed files are read by calls of their own, until two polls had
+  the whole list of a head, base branch and number of files. The second read rests on a guess
+  about GitHub. A read that a poll did not end goes on in the next one. A list that fails is
+  asked for ever less often, up to one poll in 32. The read before an arm or a disarm
+  does not ask for them.
 
 The next twelve are of 2026-12-23, for the `review` job. Each names the choice that was
 rejected.
@@ -1280,6 +1456,15 @@ rejected.
   and not as an exit. Rejected: the alert on the waiting job alone, which comes only after a
   worker has already run.
 
+Two more of 2026-12-23, for the effects that fail (§6.1).
+
+- **F6-J36** (2026-12-23): an effect on GitHub that fails for 15 min raises
+  `effect-failing`. One that GitHub also refused 10 times in a row is given up until the
+  core restarts, an operator asks, or the effect itself is another one (§6.1). A status
+  alone does not say that a refusal is permanent, so count and time decide. The other
+  choice was to give up at the first refusal; it would drop the work of every passing 404.
+- **F6-J37** (2026-12-23): a disarm is never given up, and after 2 min of failures it raises
+  `disarm-failing`, the most serious alert (§6.1).
 - **F6-J38** (2026-12-23): the cleanup of a judged directory waits for a run or a process that
   is ending, and a kept directory is asked for again at each new start of its daemon. F6-J31
   says that the alert clears when a later cleanup succeeds, and names nothing that asks for
@@ -1302,7 +1487,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 |---|---|---|
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. [MWE] `review`: `none`, with what holds it if condition 4 of §3.1 does, such as `none (P6)`, `none (live attempt)` or `none (unstick waits)`; `running J-41`; or the verdict on the head, `V-3 block` (F6-J26) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
-| Alerts | red and conflicting PRs (skeleton), cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge; for `pr-unjudged`, `unstick` or drop the task |
+| Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge; for `pr-unjudged`, `unstick` or drop the task |
 
 ## Open questions
 

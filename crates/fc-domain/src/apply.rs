@@ -2,26 +2,30 @@
 //! fit the state (an answer for an attempt that is not current, an unknown
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
+use crate::binding::{BindingKind, IdleReason, Waiter};
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    Applied, AttemptReason, Cause, CleanupOf, HostProperties, HostState, JobOutcome, JobState,
-    KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work, WorkerOutcome,
+    Applied, AttemptReason, Cause, CleanupOf, Effect, HostProperties, HostState, JobOutcome,
+    JobState, KillReason, LandingState, RejectReason, StopScope, TaskClass, TaskState, Work,
+    WorkerOutcome,
 };
 use crate::payload::{
-    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, JobCreated,
-    ResultApplied, TaskCreated, TaskPrLinked,
+    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
+    JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::parse_worker_result;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner, Poll, PrIntent,
-    ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings, Reservation,
-    Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
+    DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, LandingRecord, LimitHit,
+    LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration,
+    Release, Repo, RepoSettings, Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token,
+    Wait,
 };
+use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl State {
@@ -34,15 +38,21 @@ impl State {
         self.apply_body(self.last_seq + 1, body);
     }
 
+    fn apply_body(&mut self, seq: u64, body: &EventBody) {
+        self.last_seq = seq;
+        self.fold(seq, body);
+        self.drop_settled_failures();
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the fold is one match with an arm per event type"
     )]
-    fn apply_body(&mut self, seq: u64, body: &EventBody) {
-        self.last_seq = seq;
+    fn fold(&mut self, seq: u64, body: &EventBody) {
         match body {
             EventBody::CoreBooted(e) => {
                 self.now = self.now.max(e.at);
+                self.last_run_end.get_or_insert(self.now);
                 self.boot = Some(Boot {
                     core_version: e.core_version.clone(),
                     boot_id: e.boot_id.clone(),
@@ -50,6 +60,7 @@ impl State {
                     rules_version: e.rules_version,
                 });
                 self.boot_count += 1;
+                self.retry_effects();
                 self.config = e.config.clone();
                 let pools: Vec<PoolId> = e
                     .config
@@ -65,6 +76,7 @@ impl State {
             EventBody::TickClock(e) => {
                 self.tick_no = e.tick_no;
                 self.now = self.now.max(e.now);
+                self.drop_strays_of_lost_hosts();
             }
             EventBody::InputRefused(e) => self.refused_input = Some(e.clone()),
 
@@ -129,6 +141,7 @@ impl State {
             EventBody::TaskUnstickCancelled(e) => {
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
                     task.unstick = None;
+                    task.held = None;
                 }
             }
             EventBody::StopSet(e) => {
@@ -197,6 +210,9 @@ impl State {
                 if let Some(host) = self.touch(&e.host_id) {
                     host.last_cmd_acked = host.last_cmd_acked.max(e.cmd_seq);
                 }
+                if let Some(at) = e.kill_of {
+                    self.stray_answered(at, &e.host_id);
+                }
             }
             EventBody::HostSuspect(e) => self.set_host_state(&e.host_id, HostState::Suspect),
             EventBody::HostLost(e) => self.set_host_state(&e.host_id, HostState::Lost),
@@ -251,6 +267,40 @@ impl State {
                 }
             }
 
+            EventBody::QueueHeld(e) => {
+                let now = self.now;
+                if let Some(held) = self.held_mut(e.subject) {
+                    let known = held.as_ref().and_then(|hold| hold.no_room_since);
+                    let no_room_since = match e.binding.kind() {
+                        BindingKind::Reservation => known.or(Some(now)),
+                        BindingKind::Runtime => known,
+                        BindingKind::Backoff
+                        | BindingKind::Deps
+                        | BindingKind::Needs
+                        | BindingKind::Stop
+                        | BindingKind::Usage => None,
+                    };
+                    *held = Some(Hold {
+                        binding: e.binding.clone(),
+                        no_room_since,
+                    });
+                }
+            }
+            EventBody::FillStopped(e) => {
+                let last = self.fill.binding.as_ref();
+                let since = if IdleReason::of(last) == e.idle_reason {
+                    // The reset of a pool ends one time and starts another.
+                    let reset = last.and_then(|binding| self.reset_of(binding));
+                    self.fill.since.max(reset.unwrap_or_default().min(self.now))
+                } else {
+                    self.now
+                };
+                self.fill = Fill {
+                    binding: e.binding.clone(),
+                    since,
+                };
+            }
+
             EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
             EventBody::JobCreated(e) => self.job_created(e),
             EventBody::AttemptCreated(e) => self.attempt_created(e),
@@ -269,8 +319,10 @@ impl State {
             // The outbox entry of §2.2. The state already shows it: the
             // attempt is `assigned`.
             EventBody::JobAssignPending(_) => {}
+            // The end of every attempt that was live releases it.
             EventBody::ReservationReleased(e) => {
                 let now = self.now;
+                self.last_run_end = Some(now);
                 let measured = self
                     .attempt_mut(e.at)
                     .and_then(|a| a.reservation.as_mut())
@@ -297,6 +349,7 @@ impl State {
                         JobOutcome::Cancelled => JobState::Cancelled,
                     };
                 }
+                self.wait_ended(Waiter::Job { job_id: e.job_id });
             }
 
             EventBody::TokenMintOrdered(e) => {
@@ -417,6 +470,7 @@ impl State {
                     .retain(|r| !(r.at == e.at && r.request_id == e.request_id));
             }
             EventBody::ResultReceived(e) => {
+                self.stray_answered(e.at, &e.host_id);
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
                     && attempt.result.is_none()
@@ -429,6 +483,9 @@ impl State {
                 }
             }
             EventBody::ResultApplied(e) => self.result_applied(e),
+            EventBody::JudgmentRecorded(e) => {
+                self.judgments.insert(e.judgment_id, e.clone());
+            }
             EventBody::ResultRefused(e) => {
                 let failure = crate::brief::LastFailure {
                     kind: "invalid-result".into(),
@@ -437,6 +494,7 @@ impl State {
                 self.failed(e.at.job_id, failure);
             }
             EventBody::DeathReported(e) => {
+                self.stray_answered(e.at, &e.host_id);
                 let now = self.now;
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
@@ -453,8 +511,9 @@ impl State {
             }
             EventBody::AttemptKillOrdered(e) => {
                 if e.reason == KillReason::Superseded {
-                    self.strays
-                        .retain(|s| !(s.at == e.at && s.host_id == e.host_id));
+                    if let Some(stray) = self.stray_mut(e.at, &e.host_id) {
+                        stray.ordered = true;
+                    }
                 } else if let Some(attempt) = self.attempt_mut(e.at) {
                     attempt.kill_ordered = Some(e.reason);
                 }
@@ -465,6 +524,7 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
                     task.state = e.to.clone();
                 }
+                self.wait_ended(Waiter::Task { task_id: e.task_id });
             }
             EventBody::TaskPrLinked(e) => self.pr_linked(e),
             EventBody::TaskPrUnlinked(e) => {
@@ -625,6 +685,20 @@ impl State {
                 }
             }
 
+            EventBody::EffectFailed(e) => self.effect_failed(e),
+            EventBody::EffectGivenUp(e) => {
+                let given_up = GivenUp {
+                    at: self.now,
+                    retried: false,
+                };
+                for failing in &mut self.failing_effects {
+                    if failing.effect == e.effect {
+                        failing.given_up = Some(given_up);
+                    }
+                }
+            }
+            EventBody::EffectRetried(_) => self.retry_effects(),
+
             EventBody::AlertRaised(alert) => self.alerts.push(alert.clone()),
             EventBody::AlertCleared(alert) => self.alerts.retain(|a| a != alert),
         }
@@ -668,6 +742,19 @@ impl State {
         }
     }
 
+    fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Hold>> {
+        match waiter {
+            Waiter::Task { task_id } => self.tasks.get_mut(&task_id).map(|task| &mut task.held),
+            Waiter::Job { job_id } => self.wait_of_mut(job_id).map(|wait| &mut wait.held),
+        }
+    }
+
+    fn wait_ended(&mut self, waiter: Waiter) {
+        if let Some(held) = self.held_mut(waiter) {
+            *held = None;
+        }
+    }
+
     /// Keeps the hint the job's relaunch carries (flow 5 §7.1): in the
     /// brief of its task, or with the job that waits by itself.
     fn failed(&mut self, job_id: JobId, failure: crate::brief::LastFailure) {
@@ -697,7 +784,7 @@ impl State {
                 }
                 Owner::Own {
                     job: job.clone(),
-                    wait: Wait::default(),
+                    wait: Box::default(),
                     cleanups: Vec::new(),
                 }
             }
@@ -754,14 +841,87 @@ impl State {
         Some(attempt)
     }
 
-    fn note_stray(&mut self, stray: bool, at: AttemptRef, host_id: &HostId) {
-        let entry = Stray {
-            at,
-            host_id: host_id.clone(),
-        };
-        if stray && !self.strays.contains(&entry) {
-            self.strays.push(entry);
+    fn effect_failed(&mut self, e: &EffectFailed) {
+        let known = self
+            .failing_effects
+            .iter_mut()
+            .find(|failing| failing.effect == e.effect);
+        if let Some(known) = known {
+            known.refusals = e.refusals;
+            known.failing_s = known.failing_s.max(e.failing_s);
+            known.reason.clone_from(&e.reason);
+        } else {
+            self.failing_effects.push(FailingEffect {
+                effect: e.effect.clone(),
+                refusals: e.refusals,
+                failing_s: e.failing_s,
+                reason: e.reason.clone(),
+                given_up: None,
+            });
         }
+    }
+
+    /// Owes every given-up effect again. Its alert stands until it succeeds.
+    fn retry_effects(&mut self) {
+        for failing in &mut self.failing_effects {
+            if let Some(given_up) = &mut failing.given_up {
+                given_up.retried = true;
+            }
+            failing.refusals = 0;
+        }
+    }
+
+    /// Forgets the failures of an effect that is not owed any more: it
+    /// succeeded, or its head, attempt or landing moved on.
+    fn drop_settled_failures(&mut self) {
+        if self.failing_effects.is_empty() {
+            return;
+        }
+        let owed: Vec<Effect> = self.owed().iter().filter_map(Intent::effect).collect();
+        self.failing_effects
+            .retain(|failing| owed.contains(&failing.effect));
+    }
+
+    /// Every report of a stray asks for a `Kill`, also while an earlier one
+    /// is still owed: a log recorded before F5-J47 has one order per report.
+    fn note_stray(&mut self, stray: bool, at: AttemptRef, host_id: &HostId) {
+        if !stray {
+            return;
+        }
+        if let Some(known) = self.stray_mut(at, host_id) {
+            known.ordered = false;
+        } else {
+            self.strays.push(Stray {
+                at,
+                host_id: host_id.clone(),
+                ordered: false,
+            });
+        }
+    }
+
+    fn stray_mut(&mut self, at: AttemptRef, host_id: &HostId) -> Option<&mut Stray> {
+        self.strays
+            .iter_mut()
+            .find(|stray| stray.at == at && stray.host_id == *host_id)
+    }
+
+    /// The daemon applied the stray's `Kill`, or says that the attempt ended.
+    fn stray_answered(&mut self, at: AttemptRef, host_id: &HostId) {
+        self.strays
+            .retain(|stray| !(stray.at == at && stray.host_id == *host_id));
+    }
+
+    /// A lost host that is still silent has no session to send a `Kill` on.
+    /// If it returns, its `Register` names every attempt it runs, and each is
+    /// answered with KILL (flow 5 §3.6), so nothing is owed to it (F5-J47).
+    fn drop_strays_of_lost_hosts(&mut self) {
+        let mut strays = std::mem::take(&mut self.strays);
+        strays.retain(|stray| {
+            self.hosts.get(&stray.host_id).is_some_and(|host| {
+                host.state != HostState::Lost || self.silence(host) < knobs::HOST_LOST
+            })
+        });
+        self.strays = strays;
     }
 
     fn set_revoke(&mut self, at: AttemptRef, fingerprint: &str, revoke: Revoke) {
@@ -805,6 +965,7 @@ impl State {
             brief: Brief::default(),
             cleanups: Vec::new(),
             created_seq: seq,
+            held: None,
         });
     }
 
@@ -821,10 +982,16 @@ impl State {
             .flatten()
             .find(|choice| choice.runtime == e.runtime && choice.model == e.model)
             .and_then(|choice| choice.pool.clone());
-        if e.reason == AttemptReason::Unstick
-            && let Some(task) = job.task_id().and_then(|id| self.tasks.get_mut(&id))
-        {
-            task.unstick = None;
+        match &mut job.owner {
+            Owner::Task { task_id, .. } => {
+                if let Some(task) = self.tasks.get_mut(task_id) {
+                    task.held = None;
+                    if e.reason == AttemptReason::Unstick {
+                        task.unstick = None;
+                    }
+                }
+            }
+            Owner::Own { wait, .. } => wait.held = None,
         }
         job.attempts.push(Attempt {
             no: e.at.attempt,
@@ -858,6 +1025,7 @@ impl State {
     }
 
     fn attempt_rejected(&mut self, e: &AttemptRejected) {
+        self.stray_answered(e.at, &e.host_id);
         let Some(attempt) = self.attempt_of(&e.host_id, e.at) else {
             return;
         };
@@ -955,6 +1123,8 @@ impl State {
             // A review ends its job and leaves no brief behind.
             Applied::Review { .. } => {
                 attempt.state = AttemptState::Ended;
+                // The judgment holds what the core keeps of it.
+                attempt.result = None;
                 return;
             }
         };
@@ -996,6 +1166,10 @@ impl State {
             cause: e.cause,
             counted: e.counted,
         };
+        // Nothing applies it now. It is not dropped when it comes after a
+        // reported death: version 1 of the rules applied such a result, and
+        // the fold of `result.applied` reads it.
+        attempt.result = None;
         let schema_errors = attempt
             .death_report
             .as_ref()

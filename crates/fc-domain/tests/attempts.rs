@@ -2,6 +2,7 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::IdleReason;
 use fc_domain::brief::{Claim, LastFailure};
 use fc_domain::model::*;
 use fc_domain::payload::*;
@@ -117,6 +118,7 @@ fn a_reject_is_not_a_death_and_the_job_is_placed_again_on_the_next_tick() {
                 wait.clone(),
                 TransitionCause::Rejected
             ),
+            row_held(1, backoff(T0 + Span::secs(15))),
         ]
     );
     assert_eq!(same_tick, vec![]);
@@ -138,7 +140,13 @@ fn a_runtime_unavailable_reject_keeps_the_host_out_until_a_heartbeat_reports_the
     let next_tick = sim.advance(Span::secs(15)).tick();
     let after_heartbeat = sim.input(heartbeat("h1"));
 
-    assert_eq!(next_tick, vec![]);
+    assert_eq!(
+        next_tick,
+        vec![
+            row_held(1, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 0)
+        ]
+    );
     assert_eq!(
         after_heartbeat[0],
         attempt_created(at(13, 2), "h1", AttemptReason::Rejected)

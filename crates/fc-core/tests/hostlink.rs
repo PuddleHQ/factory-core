@@ -729,15 +729,19 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
         .await;
     assert_eq!(session.take(1).await, [ack(6)]);
 
-    // A second link under the same epoch is a new session: it is sent the
-    // Kill still owed, and the refreshed token, which has no secret while
+    // A second link under the same epoch is a new session: it is sent both
+    // Kills still owed, and the refreshed token, which has no secret while
     // GitHub cannot be read, is not sent.
     std::fs::write(h.fake.path(), "not json").unwrap();
     let mut session = open(&mut client, &token, first.session_epoch).await;
     session.send(7, Some(heartbeat())).await;
     assert_eq!(
-        session.take(2).await,
-        sorted(vec![ack(7), cmd(1, kill(job, "usage-limit"))])
+        session.take(3).await,
+        sorted(vec![
+            ack(7),
+            cmd(1, kill(job, "usage-limit")),
+            cmd(2, kill("J-9", "superseded"))
+        ])
     );
     std::fs::write(h.fake.path(), &github).unwrap();
 
@@ -781,6 +785,69 @@ async fn each_session_is_sent_what_the_state_owes_its_host_once() {
             seq: 7,
         }]
     );
+}
+
+fn stray_accept() -> Body {
+    Body::Accept(pb::Accept {
+        job_id: "J-9".into(),
+        attempt: 1,
+    })
+}
+
+/// The `Kill` of a stray was sent only from the broadcast of the recorded
+/// decision. A core that died between the commit and the send never sent it,
+/// and the next session found nothing owed (F5-J47).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kill_of_a_stray_outlives_the_core_and_ends_with_the_ack_of_the_daemon() {
+    let (mut h, token) = enrolled(&[]).await;
+    h.stop().await;
+    h.start(Some("accept-after-commit")).await;
+    let mut before = client(&h).await;
+    let (_, session) = link(&mut before, &token, register_request()).await;
+    session.send(1, Some(stray_accept())).await;
+    h.wait_exit().await;
+    h.start(None).await;
+
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let first = session.take(1).await;
+    // The stream ends before the daemon applied it: the next one has it too.
+    let (reply, mut session) = link(&mut client, &token, register_request()).await;
+    let again = session.take(1).await;
+    // One order is sent once a session.
+    session.send(2, Some(heartbeat())).await;
+    let after_heartbeat = session.take(1).await;
+    let cmd_ack = |cmd_seq| Some(Body::CmdAck(pb::CmdAck { cmd_seq }));
+    session.send(3, cmd_ack(1)).await;
+    let after_ack = session.take(1).await;
+    // The daemon reports the stray once more: it is owed another Kill.
+    session.send(4, Some(stray_accept())).await;
+    let reported_again = session.take(2).await;
+    session.send(5, cmd_ack(2)).await;
+    assert_eq!(session.take(1).await, [ack(5)]);
+    let mut last = open(&mut client, &token, reply.session_epoch).await;
+    last.send(6, Some(heartbeat())).await;
+
+    let killed = kill("J-9", "superseded");
+    assert_eq!(first, [cmd(1, killed.clone())]);
+    assert_eq!(again, first);
+    assert_eq!(after_heartbeat, [ack(2)]);
+    assert_eq!(after_ack, [ack(3)]);
+    assert_eq!(reported_again, sorted(vec![ack(4), cmd(2, killed)]));
+    assert_eq!(last.take(1).await, [ack(6)]);
+    let answered: Vec<Option<String>> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let fc_domain::EventBody::HostCmdAcked(acked) = e.body {
+                Some(acked.kill_of.map(|at| at.to_string()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(answered, vec![Some("J-9/1".to_owned()); 2]);
 }
 
 fn attested(repo: &str) -> pb::BranchAttestation {

@@ -108,29 +108,24 @@ pub struct RepoSnapshot {
     pub prs: Vec<PrObserved>,
     /// The tracked PRs GitHub could not read while it read the rest (F6-J17).
     pub unreadable: Vec<PrUnreadable>,
+    /// The PRs of `prs` whose changed files this poll asked for in vain, and
+    /// why (F6-J22). For the core's log only: no fact is missing but the
+    /// list, and an earlier list of the same head still stands.
+    pub unlisted: Vec<(u64, String)>,
     pub branch_runs: Vec<BranchRunObserved>,
+    /// What is left of the hourly budget that the polls are paid from.
     pub rate_remaining: u32,
 }
 
-impl RepoSnapshot {
-    /// The observation of one PR the caller tracked, for a caller that acts
-    /// on it. A PR that is not in `prs` was not read: its absence says
-    /// nothing about its auto-merge or its queue entry, so it is an error
-    /// and never "off".
-    pub fn tracked(self, pr: &PrRef) -> Result<PrObserved> {
-        if let Some(seen) = self.prs.into_iter().find(|seen| seen.pr_ref() == *pr) {
-            return Ok(seen);
-        }
-        let reason = self
-            .unreadable
-            .into_iter()
-            .find(|failed| failed.repo == pr.repo && failed.pr == pr.number)
-            .map_or_else(|| NOT_IN_ANSWER.to_owned(), |failed| failed.reason);
-        Err(GitHubError::PrUnreadable {
-            pr: pr.number,
-            reason,
-        })
-    }
+/// What an arm or a disarm reads of its PR right before it acts. It holds no
+/// changed files: no rule of an arm reads them, so an arm and a disarm do not
+/// wait for them (F6-J23).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmState {
+    pub head_sha: String,
+    pub auto_merge: bool,
+    pub queued: bool,
+    pub merged: bool,
 }
 
 /// The reason for a tracked PR that an answer has neither data nor an error for.
@@ -159,7 +154,8 @@ pub struct MintedToken {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitHubError {
-    /// A 403 or 429 with a rate-limit signal; no call before `until`.
+    /// A 403 or 429 with a rate-limit signal; the same call is refused before
+    /// `until`.
     #[error("rate limited ({status}) until {until:?}")]
     RateLimited {
         status: u16,
@@ -168,6 +164,9 @@ pub enum GitHubError {
     },
     #[error("GitHub answered {status}: {message}")]
     Api { status: u16, message: String },
+    /// An answer with status 200 that says no to the call itself.
+    #[error("GitHub refused the call: {0}")]
+    Refused(String),
     /// GitHub read the rest of the answer and not this PR (F6-J17).
     #[error("GitHub cannot read pull request {pr}: {reason}")]
     PrUnreadable { pr: u64, reason: String },
@@ -177,6 +176,59 @@ pub enum GitHubError {
     Unsupported(String),
     #[error("the fake GitHub: {0}")]
     Fake(String),
+}
+
+/// The longest error text an event records, in characters.
+const MAX_EVENT_TEXT: usize = 300;
+
+/// How every token of GitHub starts.
+const TOKEN_PREFIXES: [&str; 6] = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
+
+impl GitHubError {
+    /// Whether GitHub refused the call for what it asks, so that the same
+    /// call may get the same answer for ever: no access, no such thing, not
+    /// valid. Whether it does is for time to tell. A 404 also comes just
+    /// after a creation, and any of these while GitHub fails (F6-J36).
+    #[must_use]
+    pub fn is_refusal(&self) -> bool {
+        match self {
+            Self::Api { status, .. } => matches!(status, 401 | 403 | 404 | 410 | 422 | 451),
+            Self::Refused(_) | Self::Unsupported(_) => true,
+            Self::RateLimited { .. }
+            | Self::PrUnreadable { .. }
+            | Self::Transport(_)
+            | Self::Fake(_) => false,
+        }
+    }
+
+    /// The error as an event may hold it: on one line, no longer than 300
+    /// characters, and with no token in it, whatever GitHub put there.
+    #[must_use]
+    pub fn event_text(&self) -> String {
+        let text = self.to_string().replace(is_control, " ");
+        without_tokens(&text).chars().take(MAX_EVENT_TEXT).collect()
+    }
+}
+
+/// A control character, or one that ends a line or changes the direction of
+/// the text on a screen.
+fn is_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn without_tokens(text: &str) -> String {
+    let in_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = TOKEN_PREFIXES.iter().filter_map(|p| rest.find(p)).min() {
+        let (before, token) = rest.split_at(at);
+        out.push_str(before);
+        out.push_str("[token]");
+        rest = token.trim_start_matches(in_token);
+    }
+    out.push_str(rest);
+    out
 }
 
 pub type Result<T> = std::result::Result<T, GitHubError>;
@@ -207,14 +259,18 @@ pub trait GitHub: Send + Sync + 'static {
     /// One query per repo (F6-J8): every open PR whose head starts with
     /// `task/`, each PR in `tracked` whatever its state, and the integration
     /// branch's head runs. A tracked PR that cannot be read is reported in
-    /// the snapshot; an error is a failure of the whole poll. A caller that
-    /// acts on one PR reads it with [`RepoSnapshot::tracked`].
+    /// the snapshot; an error is a failure of the whole poll. The changed
+    /// files are read by calls of their own (F6-J23).
     fn observe(
         &self,
         repo: &RepoName,
         integration_branch: &str,
         tracked: &[u64],
     ) -> impl Future<Output = Result<RepoSnapshot>> + Send;
+
+    /// One PR as it is now, for a caller that acts on it. A PR that was not
+    /// read is [`GitHubError::PrUnreadable`] and never "auto-merge is off".
+    fn arm_state(&self, pr: &PrRef) -> impl Future<Output = Result<ArmState>> + Send;
 
     /// Turns auto-merge on if the PR's head is `expected_head` at the call
     /// (GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`). The
@@ -285,79 +341,71 @@ mod tests {
         assert_eq!(format!("{secret:?}"), "Secret(sha256:bd64091717dc440f)");
     }
 
-    fn observed(number: u64) -> PrObserved {
-        PrObserved {
-            repo: RepoName("acme/widgets".into()),
-            pr: number,
-            head_sha: "2222222222222222222222222222222222222222".into(),
-            base: "main".into(),
-            state: fc_domain::model::PrState::Open,
-            draft: false,
-            mergeable: fc_domain::model::Mergeable::Mergeable,
-            checks: Vec::new(),
-            auto_merge: true,
-            queue_entry: None,
-            merge_commit_sha: None,
-            observed_at: Timestamp(0),
-        }
+    #[test]
+    fn a_refusal_is_a_no_to_the_call_itself() {
+        let api = |status| GitHubError::Api {
+            status,
+            message: String::new(),
+        };
+        let refusals: Vec<u16> = (100..600).filter(|s| api(*s).is_refusal()).collect();
+        let others = [
+            GitHubError::RateLimited {
+                status: 403,
+                retry_after_s: None,
+                until: Timestamp(0),
+            },
+            GitHubError::PrUnreadable {
+                pr: 7,
+                reason: "gone".into(),
+            },
+            GitHubError::Transport("reset".into()),
+            GitHubError::Fake("off".into()),
+        ];
+
+        assert_eq!(refusals, [401, 403, 404, 410, 422, 451]);
+        assert!(GitHubError::Refused("no".into()).is_refusal());
+        assert!(GitHubError::Unsupported("the App".into()).is_refusal());
+        assert!(!others.iter().any(GitHubError::is_refusal));
     }
 
     #[test]
-    fn a_tracked_pr_is_its_observation_or_an_error_and_never_absent() {
-        let repo = RepoName("acme/widgets".into());
-        let pr = |number| PrRef {
-            repo: repo.clone(),
-            number,
-        };
-        let snapshot = RepoSnapshot {
-            prs: vec![observed(1), observed(2)],
-            unreadable: vec![
-                PrUnreadable {
-                    repo: RepoName("acme/other".into()),
-                    pr: 3,
-                    reason: "another repo's".into(),
-                },
-                PrUnreadable {
-                    repo: repo.clone(),
-                    pr: 4,
-                    reason: "another PR's".into(),
-                },
-                PrUnreadable {
-                    repo: repo.clone(),
-                    pr: 3,
-                    reason: "Could not resolve to a PullRequest with the number of 3.".into(),
-                },
-            ],
-            branch_runs: Vec::new(),
-            rate_remaining: 5_000,
-        };
-        let other_repo = PrRef {
-            repo: RepoName("acme/other".into()),
-            number: 1,
+    fn the_text_for_an_event_is_one_line_with_no_token_in_it() {
+        let text = |message: &str| {
+            GitHubError::Api {
+                status: 422,
+                message: message.into(),
+            }
+            .event_text()
         };
 
-        assert_eq!(snapshot.clone().tracked(&pr(2)), Ok(observed(2)));
+        assert_eq!(text("a\r\nb\tc\u{1b}d"), "GitHub answered 422: a  b c d");
+        for hidden in [
+            '\u{61c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202e}',
+            '\u{2066}', '\u{2069}',
+        ] {
+            assert_eq!(
+                text(&format!("a{hidden}b")),
+                "GitHub answered 422: a b",
+                "{hidden:?}"
+            );
+        }
+        for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"] {
+            assert_eq!(
+                text(&format!("bad \"{prefix}aZ09_b-c.d\", ok")),
+                "GitHub answered 422: bad \"[token]\", ok"
+            );
+        }
         assert_eq!(
-            snapshot.clone().tracked(&pr(3)),
-            Err(GitHubError::PrUnreadable {
-                pr: 3,
-                reason: "Could not resolve to a PullRequest with the number of 3.".into(),
-            })
+            text("ghs_1 then gho_2 and ghs_3"),
+            "GitHub answered 422: [token] then [token] and [token]"
         );
-        assert_eq!(
-            snapshot.clone().tracked(&pr(5)),
-            Err(GitHubError::PrUnreadable {
-                pr: 5,
-                reason: "the answer has no such pull request".into(),
-            })
-        );
-        assert_eq!(
-            snapshot.tracked(&other_repo),
-            Err(GitHubError::PrUnreadable {
-                pr: 1,
-                reason: "the answer has no such pull request".into(),
-            })
-        );
+    }
+
+    #[test]
+    fn the_text_for_an_event_is_cut_at_300_characters() {
+        let long = GitHubError::Transport("é".repeat(400)).event_text();
+
+        assert_eq!(long, format!("transport: {}", "é".repeat(289)));
     }
 
     #[test]

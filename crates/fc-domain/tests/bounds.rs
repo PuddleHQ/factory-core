@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use fc_domain::model::*;
-use fc_domain::placement::{Candidate, place};
+use fc_domain::placement::{Board, Candidate};
 use fc_domain::*;
 
 #[test]
@@ -74,7 +74,9 @@ fn a_host_that_reports_the_largest_sizes_and_ceiling_takes_work() {
     assert_eq!(everything.plus(WORKER_SIZE), everything);
     assert_eq!(placed[0], job_created(sim.current(1).job_id.0, 1));
     assert_eq!(
-        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(1)])).map(|p| p.host_id),
+        Board::of(&sim.state)
+            .place(&Candidate::Row(&sim.state.tasks[&TaskId(1)]))
+            .map(|p| p.host_id),
         Ok("h1".into())
     );
 }

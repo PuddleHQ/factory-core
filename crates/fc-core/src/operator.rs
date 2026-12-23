@@ -6,15 +6,20 @@ use crate::config::{OperatorToken, token_hash};
 use crate::convert::wire_name;
 use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
-use fc_domain::model::{Footprint, Priority, TaskKind, TaskSource, TaskState};
-use fc_domain::payload::{HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
-use fc_domain::state::State;
+use fc_domain::binding::Waiter;
+use fc_domain::model::{
+    Alert, AlertKind, Footprint, JobState, Priority, TaskKind, TaskSource, TaskState, TasklessWork,
+};
+use fc_domain::payload::{EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
+use fc_domain::placement::Board;
+use fc_domain::state::{Job, Owner, State};
 use fc_domain::{
-    Actor, Bp, Event, EventBody, GoalId, HostId, ParseIdError, PoolId, RepoName, TaskId,
+    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, ParseIdError, PoolId, RepoName, TaskId,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
 use fc_store::Appended;
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use tonic::{Request, Response, Status};
 
@@ -290,6 +295,25 @@ impl Operator for OperatorService {
         }))
     }
 
+    async fn effect_retry(
+        &self,
+        request: Request<pb::EffectRetryRequest>,
+    ) -> Result<Response<pb::EffectRetryReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        if r.reason.trim().is_empty() {
+            return Err(invalid("an effect retry needs --reason"));
+        }
+        let retried = EventBody::EffectRetried(EffectRetried { reason: r.reason });
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(retried)))
+            .await?;
+        Ok(Response::new(pb::EffectRetryReply {
+            event_seq: input.seq,
+            duplicate,
+        }))
+    }
+
     async fn status(
         &self,
         request: Request<pb::StatusRequest>,
@@ -307,7 +331,60 @@ fn percent(share: Bp) -> f32 {
     share.0 as f32 / 100.0
 }
 
+/// The active jobs without a task. One that ended leaves the list, and a
+/// failed one has its alert.
+fn job_statuses(state: &State, waits: &Waits) -> Vec<pb::JobStatus> {
+    let own = |job: &Job| {
+        let Owner::Own { job: taskless, .. } = &job.owner else {
+            return None;
+        };
+        let attempt = job.attempts.last();
+        Some(pb::JobStatus {
+            job_id: job.job_id.to_string(),
+            kind: wire_name(taskless.work.kind()),
+            subject: match &taskless.work {
+                TasklessWork::Review { subject } => {
+                    format!("{}#{} at {}", subject.repo, subject.pr, subject.head_sha)
+                }
+            },
+            priority: format!("{:?}", taskless.priority()),
+            wait: waits.jobs.get(&job.job_id).cloned().unwrap_or_default(),
+            attempt: attempt.map_or(0, |a| a.no),
+            attempt_state: attempt.map_or_else(String::new, |a| wire_tag(&a.state)),
+            host_id: attempt.map_or_else(String::new, |a| a.host_id.0.clone()),
+            counted_deaths: job.counted_deaths,
+        })
+    };
+    let active = state
+        .jobs
+        .values()
+        .filter(|job| job.state == JobState::Active);
+    active.filter_map(own).collect()
+}
+
+/// What holds each waiting row and job now, in words.
+#[derive(Default)]
+struct Waits {
+    tasks: BTreeMap<TaskId, String>,
+    jobs: BTreeMap<JobId, String>,
+}
+
+impl Waits {
+    fn of(state: &State) -> Self {
+        let mut waits = Self::default();
+        for held in Board::of(state).held() {
+            let reason = held.binding.to_string();
+            match held.waiter {
+                Waiter::Task { task_id } => waits.tasks.insert(task_id, reason),
+                Waiter::Job { job_id } => waits.jobs.insert(job_id, reason),
+            };
+        }
+        waits
+    }
+}
+
 fn status(state: &State) -> pb::StatusReply {
+    let waits = Waits::of(state);
     let tasks = state
         .tasks
         .values()
@@ -327,17 +404,7 @@ fn status(state: &State) -> pb::StatusReply {
                 priority: format!("{:?}", task.priority),
                 state: state_name,
                 blocked_reason,
-                wait: match task.state {
-                    TaskState::Queued {
-                        not_before: Some(t),
-                    } if t > state.now => format!("backoff until {} ms", t.0),
-                    TaskState::Queued { .. }
-                    | TaskState::Running
-                    | TaskState::Paused { .. }
-                    | TaskState::Blocked { .. }
-                    | TaskState::Done { .. }
-                    | TaskState::Dropped { .. } => String::new(),
-                },
+                wait: waits.tasks.get(&task.task_id).cloned().unwrap_or_default(),
                 current_job: current.map_or_else(String::new, |(job, _)| job.job_id.to_string()),
                 attempt: current.map_or(0, |(_, a)| a.no),
                 attempt_state: current.map_or_else(String::new, |(_, a)| wire_tag(&a.state)),
@@ -391,9 +458,11 @@ fn status(state: &State) -> pb::StatusReply {
                 .map_or(0.0, |s| percent(s.seven_d.used)),
         })
         .collect();
-    let alerts = state
-        .alerts
-        .iter()
+    let mut alerts: Vec<&Alert> = state.alerts.iter().collect();
+    // The most serious first (F6-J37).
+    alerts.sort_by_key(|alert| alert.kind != AlertKind::DisarmFailing);
+    let alerts = alerts
+        .into_iter()
         .map(|alert| pb::AlertStatus {
             kind: wire_name(alert.kind),
             subject: serde_json::to_string(&alert.subject).unwrap_or_default(),
@@ -403,6 +472,7 @@ fn status(state: &State) -> pb::StatusReply {
     pb::StatusReply {
         last_event_seq: state.last_seq,
         tasks,
+        jobs: job_statuses(state, &waits),
         hosts,
         pools,
         alerts,

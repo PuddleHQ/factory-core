@@ -2,9 +2,10 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::{Binding, IdleReason};
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::placement::{Binding, Candidate, place};
+use fc_domain::placement::{Board, Candidate};
 use fc_domain::*;
 use serde_json::json;
 
@@ -63,11 +64,21 @@ fn the_queue_orders_by_priority_then_creation() {
     let mut sim = Sim::ready();
     one_slot(&mut sim);
     let first = sim.start_task(1);
-    assert_eq!(sim.input(add_task(2, Priority::P2)), vec![]);
-    assert_eq!(sim.input(add_task(3, Priority::P0)), vec![]);
+    let full = no_slot(&["linux"]);
     assert_eq!(
-        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(2)])),
-        Err(Binding::Runtime)
+        sim.input(add_task(2, Priority::P2)),
+        vec![
+            row_held(2, full.clone()),
+            fill_stopped(IdleReason::Limit, full.clone(), 1)
+        ]
+    );
+    assert_eq!(
+        sim.input(add_task(3, Priority::P0)),
+        vec![row_held(3, full)]
+    );
+    assert_eq!(
+        Board::of(&sim.state).place(&Candidate::Row(&sim.state.tasks[&TaskId(2)])),
+        Err(no_slot(&["linux"]))
     );
 
     let finish = worker_payload(&json!({"outcome": "finish"}));
@@ -134,13 +145,17 @@ fn a_row_that_cannot_be_placed_does_not_block_the_row_behind_it() {
     // No registered host carries the tag: an alert, not a silent wait (J56).
     assert_eq!(
         waiting,
-        vec![alert(
-            AlertKind::Unfittable,
-            Subject::Task { task_id: TaskId(1) },
-            "no registered host has the tags and the capacity"
-        )]
+        vec![
+            row_held(1, no_slot(&["windows"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["windows"]), 0),
+            alert(
+                AlertKind::Unfittable,
+                Subject::Task { task_id: TaskId(1) },
+                "no registered host has the tags and the capacity"
+            ),
+        ]
     );
-    assert_eq!(decisions[0], job_created(16, 2));
+    assert_eq!(decisions[0], job_created(18, 2));
     assert_eq!(sim.task_state(1), queued(None));
 }
 
@@ -189,10 +204,16 @@ fn a_reservation_must_fit_under_the_load_ceiling() {
     let second = sim.input(add_task(2, Priority::P2));
 
     assert_eq!(first.len(), 6);
-    assert_eq!(second, vec![]);
     assert_eq!(
-        place(&sim.state, &Candidate::Row(&sim.state.tasks[&TaskId(2)])),
-        Err(Binding::Reservation)
+        second,
+        vec![
+            row_held(2, no_room()),
+            fill_stopped(IdleReason::Limit, no_room(), 1)
+        ]
+    );
+    assert_eq!(
+        Board::of(&sim.state).place(&Candidate::Row(&sim.state.tasks[&TaskId(2)])),
+        Err(no_room())
     );
 }
 
@@ -206,7 +227,13 @@ fn max_jobs_caps_the_live_attempts_of_a_host() {
     sim.input(add_task(1, Priority::P2));
     let second = sim.input(add_task(2, Priority::P2));
 
-    assert_eq!(second, vec![]);
+    assert_eq!(
+        second,
+        vec![
+            row_held(2, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 1)
+        ]
+    );
 }
 
 #[test]
@@ -223,7 +250,15 @@ fn a_row_waits_until_its_deps_are_done() {
         None,
     ));
 
-    assert_eq!(waiting, vec![]);
+    assert_eq!(
+        waiting,
+        vec![row_held(
+            2,
+            Binding::Deps {
+                tasks: [TaskId(1)].into()
+            }
+        )]
+    );
     assert!(decisions.contains(&job_created(sim.current(2).job_id.0, 2)));
     assert_eq!(sim.task_state(2), TaskState::Running);
 }
@@ -240,8 +275,18 @@ fn a_hard_stop_blocks_launches_until_it_ends() {
     let stopped = sim.input(add_task(1, Priority::P0));
     let resumed = sim.advance(Span::secs(20)).tick();
 
-    assert_eq!(stopped, vec![]);
-    assert_eq!(resumed[0], job_created(16, 1));
+    let stop = Binding::Stop {
+        scope: StopScope::Hard,
+        until: T0 + Span::secs(20),
+    };
+    assert_eq!(
+        stopped,
+        vec![
+            row_held(1, stop.clone()),
+            fill_stopped(IdleReason::Stop, stop, 0)
+        ]
+    );
+    assert_eq!(resumed[0], job_created(18, 1));
 }
 
 #[test]
@@ -252,7 +297,13 @@ fn a_host_from_before_a_core_restart_is_not_placed_on_until_it_registers() {
     let before = sim.input(add_task(1, Priority::P2));
     let after = sim.input(register("h1", 16, &[]));
 
-    assert_eq!(before, vec![]);
+    assert_eq!(
+        before,
+        vec![
+            row_held(1, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 0)
+        ]
+    );
     assert_eq!(
         after[0],
         EventBody::HostSessionOpened(HostSessionOpened {
@@ -261,5 +312,5 @@ fn a_host_from_before_a_core_restart_is_not_placed_on_until_it_registers() {
             dispositions: vec![],
         })
     );
-    assert_eq!(after[1], job_created(17, 1));
+    assert_eq!(after[1], job_created(19, 1));
 }

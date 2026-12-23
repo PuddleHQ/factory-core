@@ -69,6 +69,7 @@ fn on_h1(at: AttemptRef) -> Vec<EventBody> {
         EventBody::HostCmdAcked(HostCmdAcked {
             host_id: host_id.clone(),
             cmd_seq: 3,
+            kill_of: None,
         }),
         EventBody::UsageProbeDown(UsageProbeDown {
             host_id: host_id.clone(),
@@ -279,6 +280,24 @@ fn detours() -> Vec<Sim> {
     vec![rejected, limited, stuck, overtaken, undelivered]
 }
 
+/// Settings that GitHub refuses until an operator has them tried again.
+fn refused_settings() -> Sim {
+    let mut refused = Sim::new();
+    refused.boot(config(None));
+    refused.input(enrol_repo());
+    refused.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::RepoSettings { repo: REPO.into() },
+        refusals: 12,
+        failing_s: 1_111,
+        reason: "GitHub answered 404: Not Found".into(),
+    }));
+    refused.input(EventBody::EffectRetried(EffectRetried {
+        reason: "the token has the scope now".into(),
+    }));
+    refused.input(settings_applied());
+    refused
+}
+
 /// Three rows for a host with one slot. They run one after the other, by
 /// priority, and each finishes without a branch. T-2, the last, first runs
 /// into every counted death, is blocked, and is unstuck.
@@ -368,6 +387,81 @@ fn deadlines() -> Vec<Sim> {
     vec![silent, not_started, idle, endless, stale]
 }
 
+/// `h1` stays silent past its lease and comes back.
+fn miss_the_lease(sim: &mut Sim) {
+    sim.advance(Span::secs(40)).tick();
+    sim.input(heartbeat("h1"));
+}
+
+/// Factories in which nothing runs, or a row lacks room, until the alert for
+/// it: an empty one, one on a pool that stops and then goes stale, one under a
+/// STOP, one with a run that takes the room for as long as it may, and one whose
+/// host is too small and misses its lease.
+fn standstills() -> Vec<Sim> {
+    let mut empty = Sim::ready();
+    up_to(&mut empty, knobs::IDLE_REASON_STALE);
+
+    let mut no_usage = Sim::ready_on_subscription();
+    no_usage.input(sample(95, 10, T0));
+    no_usage.input(add_task(1, Priority::P2));
+    up_to(&mut no_usage, Span::hours(5));
+    up_to(&mut no_usage, knobs::IDLE_REASON_STALE);
+
+    let mut stopped = Sim::ready();
+    stopped.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(3),
+        reason: "maintenance".into(),
+    }));
+    stopped.input(add_task(1, Priority::P2));
+    up_to(&mut stopped, Span::hours(3));
+
+    let mut no_room = Sim::ready();
+    no_room.input(register("h1", 6, &[]));
+    let first = no_room.start_task(1);
+    no_room.input(tool_use(first, "toolu_1"));
+    no_room.input(add_task(2, Priority::P2));
+    let end = T0 + knobs::RESERVATION_WAIT_ALERT;
+    let just_before = Timestamp(end.0 - 1);
+    while no_room.clock < just_before {
+        // Within the lease, or no host takes a launch while `h1` is suspect.
+        no_room.clock = (no_room.clock + Span::secs(29)).min(just_before);
+        no_room.input(heartbeat("h1"));
+    }
+    no_room.clock = end;
+    no_room.input(heartbeat("h1"));
+    miss_the_lease(&mut no_room);
+
+    // The binding flips between room and a slot, and the reason stands.
+    let mut no_host = Sim::ready();
+    no_host.input(register("h1", 2, &[]));
+    no_host.input(add_task(1, Priority::P2));
+    up_to(&mut no_host, Span::hours(1));
+    miss_the_lease(&mut no_host);
+    up_to(&mut no_host, Span::hours(2));
+    miss_the_lease(&mut no_host);
+
+    let runs = vec![empty, no_usage, stopped, no_room, no_host];
+    let standing =
+        |sim: &Sim| -> Vec<AlertKind> { sim.state.alerts.iter().map(|a| a.kind).collect() };
+    let alerts: Vec<Vec<AlertKind>> = runs.iter().map(standing).collect();
+    assert_eq!(
+        alerts,
+        [
+            vec![AlertKind::Idle],
+            vec![AlertKind::UsageStale, AlertKind::Idle],
+            vec![],
+            vec![AlertKind::ReservationWait],
+            vec![
+                AlertKind::Unfittable,
+                AlertKind::Idle,
+                AlertKind::ReservationWait
+            ],
+        ]
+    );
+    runs
+}
+
 /// A row runs at 89 % of its pool, the next one waits at 90 %, and a limit
 /// signal that names no reset time holds the pool for the default time.
 fn usage_limits() -> Sim {
@@ -391,36 +485,152 @@ fn usage_limits() -> Sim {
     sim
 }
 
-/// A review job that dies once, waits for its backoff and gives a verdict.
+/// A review job that dies once, waits for its backoff, gives one finding too
+/// many and then a verdict. A review of the next head
+/// has a text that is too long, and then blocks it.
 fn review() -> Sim {
     let mut config = config(None);
     let choices = config.tiers.values().next().cloned().unwrap();
     config.tiers.insert(Tier::Complex, choices);
     let mut sim = Sim::ready_with(config);
-    sim.input(EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: HEAD.into(),
+    let request = |head_sha: &str| {
+        EventBody::JobRequested(JobRequested {
+            job: Taskless {
+                work: TasklessWork::Review {
+                    subject: ReviewSubject {
+                        repo: REPO.into(),
+                        pr: 7,
+                        head_sha: head_sha.into(),
+                    },
                 },
+                priority: None,
             },
-            priority: None,
-        },
-    }));
+        })
+    };
+    sim.input(request(HEAD));
     sim.start(at(13, 1));
     sim.input(death(at(13, 1), Cause::Unknown));
     up_to(&mut sim, Span::mins(6));
     sim.start(at(13, 2));
-    let verdict = json!({
-        "schema": "review/1",
-        "kind": "review",
-        "payload": {"verdict": "pass", "summary": "nothing to change"},
-        "brief_final": brief_final(),
-    });
-    sim.input(result(at(13, 2), verdict, None));
+    let verdict = |verdict: &str, findings: usize| {
+        let finding = json!({"file": "a", "what": "b", "why": "c", "way_out": "d",
+            "blocking": verdict == "block"});
+        json!({
+            "schema": "review/1",
+            "kind": "review",
+            "payload": {"verdict": verdict, "findings": vec![finding; findings], "summary": "s"},
+            "brief_final": brief_final(),
+        })
+    };
+    sim.input(result(at(13, 2), verdict("notes", 51), None));
+    sim.start(at(13, 3));
+    sim.input(result(at(13, 3), verdict("notes", 50), None));
     assert_eq!(sim.state.jobs[&JobId(13)].state, JobState::Succeeded);
+    sim.input(request(HEAD2));
+    let second = sim.state.jobs.keys().next_back().unwrap().0;
+    sim.start(at(second, 1));
+    let mut too_long = verdict("block", 1);
+    too_long["payload"]["summary"] = json!("s".repeat(2_001));
+    sim.input(result(at(second, 1), too_long, None));
+    sim.start(at(second, 2));
+    sim.input(result(at(second, 2), verdict("block", 1), None));
+    assert_eq!(sim.state.judgments.len(), 2);
+    sim
+}
+
+/// Rows that wait for a dep, for a decision, for the end of a STOP and for
+/// room on the host.
+fn holds() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(register("h1", 6, &[]));
+    let first = sim.start_task(1);
+    let mut dependent = task(2, Priority::P0);
+    dependent.deps = vec![TaskId(1)];
+    sim.input(EventBody::TaskCreated(dependent));
+    let mut undecided = task(3, Priority::P0);
+    undecided.needs = vec!["D-1".into()];
+    sim.input(EventBody::TaskCreated(undecided));
+    sim.input(add_task(4, Priority::P1));
+    let end = sim.clock + Span::mins(8);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: end,
+        reason: "maintenance".into(),
+    }));
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+    sim.input(result(first, finish, None));
+    up_to(&mut sim, Span::mins(8));
+    let kinds: BTreeSet<String> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::QueueHeld(held) = &event.body else {
+                return None;
+            };
+            let binding = serde_json::to_value(&held.binding).unwrap();
+            Some(binding["kind"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["deps", "needs", "reservation", "stop"]
+            .map(String::from)
+            .into()
+    );
+    sim
+}
+
+/// A checkpoint, and the refused results whose texts replay recomputes
+/// (F5-J35): of another kind, and of a branch without its `head_sha`.
+fn refusals() -> Sim {
+    let mut sim = Sim::ready();
+    let of_kind = |kind: &str| {
+        let mut payload = worker_payload(&json!({"outcome": "finish"}));
+        payload["kind"] = json!(kind);
+        payload
+    };
+    let no_sha = json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-1"},
+        "pr": {"title": "do the thing", "body_md": "done"}
+    });
+    let scenes = [
+        (1, of_kind("fixer")),
+        (1, worker_payload(&json!({"outcome": "checkpoint"}))),
+        (1, worker_payload(&no_sha)),
+        (1, worker_payload(&json!({"outcome": "finish"}))),
+        (2, of_kind("review")),
+        (2, worker_payload(&json!({"outcome": "finish"}))),
+    ];
+    for id in [1, 2] {
+        sim.input(add_task(id, Priority::P2));
+    }
+    for (id, payload) in scenes {
+        let at = sim.current(id);
+        sim.start(at);
+        sim.input(result(at, payload, None));
+    }
+    let reasons: Vec<&str> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::ResultRefused(refused) = &event.body else {
+                return None;
+            };
+            Some(refused.reason.as_str())
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "unknown variant `fixer`, expected `worker`",
+            "missing field `head_sha`",
+            "unknown variant `review`, expected `worker`",
+        ]
+    );
+    for id in [1, 2] {
+        assert_eq!(sim.task_state(id), TaskState::Done { finished_by: None });
+    }
     sim
 }
 
@@ -445,18 +655,35 @@ fn kept_directory() -> Sim {
     next_daemon.boot_id = "h1-boot-2".into();
     sim.input(EventBody::HostRegistered(next_daemon));
     sim.input(answer(vec![]));
-    let requests = sim
+    let requested: Vec<CleanupOf> = sim
         .log
         .iter()
-        .filter(|e| e.body.type_name() == "cleanup.requested");
-    assert_eq!((requests.count(), sim.state.alerts.len()), (2, 0));
+        .filter_map(|event| {
+            let EventBody::CleanupRequested(request) = &event.body else {
+                return None;
+            };
+            Some(request.of)
+        })
+        .collect();
+    // One for each of the two reviews, and the first again.
+    assert_eq!(requested.iter().filter(|asked| **asked == of).count(), 2);
+    assert_eq!((requested.len(), sim.state.alerts.len()), (3, 0));
     sim
 }
 
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
-    runs.extend([one_slot(), usage_limits(), kept_directory()]);
+    runs.push(refused_settings());
+    runs.extend([
+        one_slot(),
+        usage_limits(),
+        review(),
+        kept_directory(),
+        holds(),
+        refusals(),
+    ]);
     runs.extend(deadlines());
+    runs.extend(standstills());
     runs.push(lifecycle());
     runs
 }
