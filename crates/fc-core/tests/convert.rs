@@ -16,9 +16,9 @@ use fc_core::convert::{
 use fc_domain::brief::{Brief, Claim, LastFailure};
 use fc_domain::knobs;
 use fc_domain::model::{
-    AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, CoreConfig, Disposition,
-    DispositionAction, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobKind,
-    KeptPath, KillReason, Priority, ProbeDownReason, Protocol, RejectReason, Resources,
+    AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, CleanupOf, CoreConfig,
+    Disposition, DispositionAction, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties,
+    JobKind, KeptPath, KillReason, Priority, ProbeDownReason, Protocol, RejectReason, Resources,
     ResultRefusal, ReviewSubject, RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource,
     SpoolCursor, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
 };
@@ -1124,7 +1124,7 @@ fn a_cleanup_records_what_was_removed_and_kept() {
             }],
         })),
         EventBody::CleanupDone(CleanupDone {
-            task_id: TaskId(1),
+            of: CleanupOf::Task(TaskId(1)),
             host_id: host(),
             removed: vec!["/w/T-1".into()],
             kept: vec![KeptPath {
@@ -1133,13 +1133,26 @@ fn a_cleanup_records_what_was_removed_and_kept() {
             }],
         })
     );
-    assert_eq!(
-        refused(Body::CleanupDone(pb::CleanupDone {
-            task_id: "J-1".into(),
+    let of_id = |id: &str| {
+        Body::CleanupDone(pb::CleanupDone {
+            task_id: id.into(),
             removed: Vec::new(),
             kept: Vec::new(),
-        })),
-        "expected an id like T-<n>, got \"J-1\""
+        })
+    };
+    // A job without a task answers under its own id (F6-J31).
+    assert_eq!(
+        event(of_id("J-1")),
+        EventBody::CleanupDone(CleanupDone {
+            of: CleanupOf::Job(JobId(1)),
+            host_id: host(),
+            removed: Vec::new(),
+            kept: Vec::new(),
+        })
+    );
+    assert_eq!(
+        refused(of_id("J-1/a1")),
+        "expected an id like T-<n>, got \"J-1/a1\""
     );
 }
 

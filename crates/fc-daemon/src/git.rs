@@ -3,6 +3,7 @@
 //! through the job's credential helper (§3.9).
 
 use std::collections::HashMap;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -11,11 +12,15 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use fc_proto::hostlink::v1::Worktree;
 use fc_proto::judged;
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, open};
 use nix::sys::signal::{Signal, killpg};
+use nix::sys::stat::Mode;
 use nix::unistd::Pid;
 use tokio::process::Command;
 use tokio::time::Instant;
 
+use crate::attempt::{MARKER_VAR, marker};
 use crate::config::Config;
 use crate::ledger::{AttemptKey, Placed};
 
@@ -55,10 +60,37 @@ fn answer(dir: &Path, args: &[&str], out: &Output) -> anyhow::Result<String> {
             "git {} in {}: {}",
             args.join(" "),
             dir.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            failure(out)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// How many bytes an error holds of each end of a command's complaint.
+const COMPLAINT_END: usize = 2048;
+
+/// Why a command failed: what it wrote to its standard error, or its exit
+/// status when it wrote nothing. Of a long text it holds the first lines and
+/// the last, where git names the cause.
+///
+/// The text goes to the core. `rm` writes a line for each file that it cannot
+/// remove, and a message over gRPC's 4 MiB ends every session that sends it,
+/// so nothing behind it in the spool would arrive.
+fn failure(out: &Output) -> String {
+    let text = String::from_utf8_lossy(&out.stderr);
+    let text = text.trim();
+    if text.is_empty() {
+        return out.status.to_string();
+    }
+    if text.len() <= 2 * COMPLAINT_END {
+        return text.to_owned();
+    }
+    let first = &text[..text.floor_char_boundary(COMPLAINT_END)];
+    let first = first.rfind('\n').map_or(first, |end| &first[..end]);
+    let last = &text[text.ceil_char_boundary(text.len() - COMPLAINT_END)..];
+    let last = last.split_once('\n').map_or(last, |(_, whole)| whole);
+    let left_out = text.len() - first.len() - last.len();
+    format!("{first}\n... {left_out} bytes left out ...\n{last}")
 }
 
 /// Gives git our credential helper and no other: the empty value drops every
@@ -85,10 +117,14 @@ async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<S
 /// out or compares.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// When the placement of a judged head has to be over.
-struct Limit {
+/// The placement of a judged head: when it has to be over, and the attempt
+/// it is for.
+struct Placement {
     length: Duration,
     until: Instant,
+    /// The attempt's `FC_ATTEMPT`. Its git processes carry it, so the sweep
+    /// of the next daemon finds those that outlive this one (F5-J51).
+    marker: String,
 }
 
 /// Kills the process group when dropped, so no git process outlives the call
@@ -116,15 +152,15 @@ const KILLED_LIMIT: Duration = Duration::from_secs(10);
 /// hides a file's diff. It has no home directory, or a login in `~/.netrc`
 /// would go to the remote before the helper's. A git older than 2.41 has no
 /// `--attr-source` and fails here, and so places nothing.
-async fn git_judged(repo: &Path, limit: &Limit, args: &[&str]) -> anyhow::Result<String> {
-    git_judged_to(repo, limit, args, Stdio::piped()).await
+async fn git_judged(repo: &Path, placement: &Placement, args: &[&str]) -> anyhow::Result<String> {
+    git_judged_to(repo, placement, args, Stdio::piped()).await
 }
 
 /// `git_judged` with another standard output. With a file there, git puts
 /// what it prints into the file as it is, and returns nothing here.
 async fn git_judged_to(
     repo: &Path,
-    limit: &Limit,
+    placement: &Placement,
     args: &[&str],
     stdout: Stdio,
 ) -> anyhow::Result<String> {
@@ -139,6 +175,7 @@ async fn git_judged_to(
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("HOME", "/dev/null")
+        .env(MARKER_VAR, &placement.marker)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(stdout)
@@ -148,7 +185,7 @@ async fn git_judged_to(
     let pid = git.id().context("git has a pid")?;
     let group = KillGroup(Pid::from_raw(pid.try_into()?));
     let mut output = std::pin::pin!(git.wait_with_output());
-    let Ok(out) = tokio::time::timeout_at(limit.until, &mut output).await else {
+    let Ok(out) = tokio::time::timeout_at(placement.until, &mut output).await else {
         drop(group);
         // The output ends when the last process of the group has closed it,
         // and from then on none of them writes to the repository.
@@ -157,7 +194,7 @@ async fn git_judged_to(
             "git {} in {}: stopped, the placement has a limit of {} s",
             all.join(" "),
             repo.display(),
-            limit.length.as_secs()
+            placement.length.as_secs()
         );
     };
     answer(repo, &all, &out.context("running git")?)
@@ -202,7 +239,7 @@ pub async fn prepare(
 ) -> anyhow::Result<Placed> {
     let path = worktree_path(cfg, &wt.task_id, key.attempt);
     if wt.judged_head {
-        return place_judged(cfg, helper, &path, wt).await;
+        return place_judged(cfg, helper, key, &path, wt).await;
     }
     let mirror = mirror_path(cfg, &wt.repo);
     let lock = MIRROR_LOCKS
@@ -336,16 +373,76 @@ pub async fn prepare(
 /// The directory of a placement that is not over. Dropped before `placed`
 /// is set, it removes the directory: the core learns a path from `Started`
 /// only, so nothing else would ever remove it.
-struct Unfinished<'a> {
-    dir: &'a Path,
+struct Unfinished {
+    dir: JudgedDir,
     placed: bool,
 }
 
-impl Drop for Unfinished<'_> {
+impl Drop for Unfinished {
     fn drop(&mut self) {
         if !self.placed {
-            std::fs::remove_dir_all(self.dir).ok();
+            self.dir.delete().ok();
         }
+    }
+}
+
+/// The directory of one attempt that judges a head, whether it is there or
+/// not. The job's directory above it is held open, and was opened without
+/// following a link. Every deletion goes through that handle, so a link in
+/// the place of the job's directory leads nowhere, also one put there later.
+struct JudgedDir {
+    of_job: OwnedFd,
+    attempt: u32,
+}
+
+impl JudgedDir {
+    /// `None` when the job has no directory. `job_id` is one path segment
+    /// (`wire::check`).
+    fn open(cfg: &Config, job_id: &str, attempt: u32) -> anyhow::Result<Option<Self>> {
+        let path = cfg.work_root.join(job_id);
+        let flags = OFlag::from_iter([OFlag::O_DIRECTORY, OFlag::O_NOFOLLOW, OFlag::O_CLOEXEC]);
+        match open(&path, flags, Mode::empty()) {
+            Ok(of_job) => Ok(Some(Self { of_job, attempt })),
+            Err(Errno::ENOENT) => Ok(None),
+            Err(e) => bail!("opening {}: {e}", path.display()),
+        }
+    }
+
+    /// The job's directory by its handle. Named by this process's id, because
+    /// `rm` is another process.
+    fn of_job(&self) -> PathBuf {
+        let (daemon, fd) = (std::process::id(), self.of_job.as_raw_fd());
+        PathBuf::from(format!("/proc/{daemon}/fd/{fd}"))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.of_job().join(format!("a{}", self.attempt))
+    }
+
+    /// `/proc` names the working directory of a process without links, so
+    /// this looks for the directory's own name.
+    fn has_process(&self) -> std::io::Result<bool> {
+        let of_job = std::fs::read_link(self.of_job())?;
+        Ok(has_process_under(
+            &of_job.join(format!("a{}", self.attempt)),
+        ))
+    }
+
+    /// Deletes the directory, if it is there. It removes a link and never
+    /// what the link names.
+    ///
+    /// `rm` and not `remove_dir_all`, which holds a descriptor for each level
+    /// of the tree. Git checks out a head with 1,990 directories one in the
+    /// other, and under the usual limit of 1,024 that tree could never be
+    /// deleted.
+    fn delete(&self) -> anyhow::Result<()> {
+        let mut rm = std::process::Command::new("rm");
+        rm.env("LC_ALL", "C").args(["-rf", "--"]).arg(self.path());
+        let out = rm.output().context("running rm")?;
+        if !out.status.success() {
+            bail!("{}", failure(&out));
+        }
+        Ok(())
     }
 }
 
@@ -368,24 +465,31 @@ const JUDGED_BASE: &str = "refs/judged/base";
 async fn place_judged(
     cfg: &Config,
     helper: &str,
+    key: &AttemptKey,
     dir: &Path,
     wt: &Worktree,
 ) -> anyhow::Result<Placed> {
     let length = Duration::from_secs(cfg.judged_placement_s);
-    let limit = Limit {
+    let placement = Placement {
         length,
         until: Instant::now() + length,
+        marker: marker(cfg, key),
     };
     let head = wt.start_from_sha.as_str();
     let checkout = dir.join(judged::CHECKOUT);
-    if dir.exists() {
-        std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
-    }
-    let mut unfinished = Unfinished { dir, placed: false };
-    std::fs::create_dir_all(dir)?;
+    let of_job = cfg.work_root.join(&wt.task_id);
+    std::fs::create_dir_all(&of_job).with_context(|| format!("creating {}", of_job.display()))?;
+    let judged_dir = JudgedDir::open(cfg, &wt.task_id, key.attempt)?;
+    let judged_dir = judged_dir.context("the directory of the job is gone")?;
+    judged_dir.delete()?;
+    std::fs::create_dir(judged_dir.path())?;
+    let mut unfinished = Unfinished {
+        dir: judged_dir,
+        placed: false,
+    };
     // No template: a template directory can hold hooks and `info/attributes`.
     let init = ["init", "--quiet", "--template=", judged::CHECKOUT];
-    git_judged(dir, &limit, &init).await?;
+    git_judged(dir, &placement, &init).await?;
     let authed = authed(helper);
     let url = cfg.repo_url(&wt.repo);
     let base = format!("+refs/heads/{}:{JUDGED_BASE}", wt.base_branch);
@@ -402,10 +506,10 @@ async fn place_judged(
         head,
         &base,
     ]);
-    git_judged(&checkout, &limit, &fetch).await?;
+    git_judged(&checkout, &placement, &fetch).await?;
     git_judged(
         &checkout,
-        &limit,
+        &placement,
         &["checkout", "--quiet", "--detach", head],
     )
     .await?;
@@ -413,15 +517,15 @@ async fn place_judged(
     // files are compared with the index. The refresh reads a file again whose
     // times changed. With `-q` it leaves a file with other content to
     // `diff-files`, and fails only when it cannot do its work.
-    git_judged(&checkout, &limit, &["update-index", "-q", "--refresh"]).await?;
+    git_judged(&checkout, &placement, &["update-index", "-q", "--refresh"]).await?;
     let changed = ["diff-files", "--quiet", "--ignore-submodules"];
-    git_judged(&checkout, &limit, &changed)
+    git_judged(&checkout, &placement, &changed)
         .await
         .context("the checkout does not hold the files of the head")?;
     let main = &wt.base_branch;
     let bases = git_judged(
         &checkout,
-        &limit,
+        &placement,
         &["merge-base", "--all", JUDGED_BASE, head],
     )
     .await
@@ -441,7 +545,7 @@ async fn place_judged(
     let file = std::fs::File::create(&diff)?;
     // `.gitmodules` of the head can say that a submodule's change is ignored.
     let args = ["diff", "--ignore-submodules=none", &bases, head];
-    git_judged_to(&checkout, &limit, &args, file.into()).await?;
+    git_judged_to(&checkout, &placement, &args, file.into()).await?;
     if std::fs::metadata(&diff)?.len() == 0 {
         bail!("the head changes nothing against {main}");
     }
@@ -516,6 +620,25 @@ pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyh
     git(&mirror, &["branch", "-D", branch]).await.ok();
     git(&mirror, &["worktree", "prune"]).await?;
     Ok(())
+}
+
+/// Removes the directory of one attempt that judged a head (F6-J31), or says
+/// what keeps it: only a process in it does. It is no worktree, and there is
+/// nothing in it to save. One that is not there counts as removed.
+///
+/// The path is made here, from the daemon's own work root, a job id that
+/// `wire::check` held to one path segment, and a number.
+pub fn remove_judged(cfg: &Config, key: &AttemptKey) -> anyhow::Result<Option<&'static str>> {
+    let Some(dir) = JudgedDir::open(cfg, &key.job_id, key.attempt)? else {
+        return Ok(None);
+    };
+    if dir.has_process()? {
+        return Ok(Some("live process"));
+    }
+    dir.delete()?;
+    // Fails while another attempt of the job has its directory there.
+    std::fs::remove_dir(cfg.work_root.join(&key.job_id)).ok();
+    Ok(None)
 }
 
 fn has_process_under(path: &Path) -> bool {

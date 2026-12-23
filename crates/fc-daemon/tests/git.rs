@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1124,4 +1125,173 @@ async fn nothing_the_mirror_names_or_the_head_selects_reaches_a_judged_head() {
         "x\n"
     );
     assert_eq!(fired(&ran), ["hook", "monitor", "smudge"]);
+}
+
+/// A directory `name` beside the work root, with a file at `a1/file`: what a
+/// deletion of attempt 1 would take there.
+fn canary(rig: &Rig, name: &str) -> (PathBuf, PathBuf) {
+    let elsewhere = rig.dir.path().join(name);
+    let file = elsewhere.join("a1/file");
+    std::fs::create_dir_all(elsewhere.join("a1")).unwrap();
+    std::fs::write(&file, "x").unwrap();
+    (elsewhere, file)
+}
+
+#[tokio::test]
+async fn a_judged_placement_deletes_nothing_through_a_link() {
+    let rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let (elsewhere, file) = canary(&rig, "elsewhere");
+    let of_job = rig.cfg.work_root.join("J-1");
+    std::fs::create_dir_all(&rig.cfg.work_root).unwrap();
+    symlink(&elsewhere, &of_job).unwrap();
+    let of_another = worktree_path(&rig.cfg, "J-2", 1);
+    std::fs::create_dir_all(of_another.parent().unwrap()).unwrap();
+    symlink(elsewhere.join("a1"), &of_another).unwrap();
+
+    let error = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-1"),
+        &judged(&rig, "J-1", &head),
+    )
+    .await
+    .unwrap_err();
+    let beside = prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-2"),
+        &judged(&rig, "J-2", &head),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        error.to_string(),
+        format!("opening {}: ENOTDIR: Not a directory", of_job.display())
+    );
+    assert_eq!(beside.worktree, of_another);
+    assert!(!of_another.is_symlink() && of_another.join("head/NEWS").exists());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "x");
+    assert_eq!(std::fs::read_dir(elsewhere.join("a1")).unwrap().count(), 1);
+}
+
+/// The placement is dropped after its job's directory became a link.
+#[tokio::test]
+async fn a_judged_placement_that_is_dropped_deletes_its_own_directory_and_no_other() {
+    let rig = Rig::new();
+    let (url, requests) = web_remote(None);
+    let wt = Worktree {
+        repo: url,
+        ..judged(&rig, "J-1", &rig.base_sha)
+    };
+    let (elsewhere, file) = canary(&rig, "elsewhere");
+    let of_job = rig.cfg.work_root.join("J-1");
+    let moved = rig.dir.path().join("moved");
+    let key = job_key("J-1");
+    let swapped = async {
+        while requests.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::rename(&of_job, &moved).unwrap();
+        symlink(&elsewhere, &of_job).unwrap();
+        moved.join("a1/head").exists()
+    };
+
+    let was_there = tokio::select! {
+        placed = prepare(&rig.cfg, HELPER, &key, &wt) => panic!("{placed:?}"),
+        was_there = swapped => was_there,
+    };
+
+    assert!(was_there && !moved.join("a1").exists());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "x");
+}
+
+#[tokio::test]
+async fn a_judged_head_is_placed_under_a_work_root_that_is_a_link() {
+    let mut rig = Rig::new();
+    let head = rig.push("change", "NEWS");
+    let real = rig.dir.path().join("real");
+    std::fs::create_dir_all(real.join("J-1/a1")).unwrap();
+    std::fs::write(real.join("J-1/a1/left"), "x").unwrap();
+    rig.cfg.work_root = rig.dir.path().join("link");
+    symlink(&real, &rig.cfg.work_root).unwrap();
+
+    prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key("J-1"),
+        &judged(&rig, "J-1", &head),
+    )
+    .await
+    .unwrap();
+
+    assert!(real.join("J-1/a1/head/NEWS").exists());
+    assert!(!real.join("J-1/a1/left").exists());
+}
+
+/// The error of a git command that runs `script`, after the words that name
+/// the command.
+async fn complaint(script: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let alias = format!("alias.x=!{script}");
+    let error = fc_daemon::git::git(dir.path(), &["-c", &alias, "x"])
+        .await
+        .unwrap_err()
+        .to_string();
+    let named = format!("git -c {alias} x in {}: ", dir.path().display());
+    error.strip_prefix(&named).unwrap().to_owned()
+}
+
+/// The error goes to the core, and a message over 4 MiB would end every
+/// session that sends it.
+#[tokio::test]
+async fn an_error_holds_both_ends_of_a_long_complaint() {
+    let numbers = |from: u32, to: u32| {
+        let lines: Vec<String> = (from..=to).map(|n| n.to_string()).collect();
+        lines.join("\n")
+    };
+
+    assert_eq!(
+        complaint("seq 1 1000000 >&2; exit 3; :").await,
+        format!(
+            "{}\n... 6884804 bytes left out ...\n{}",
+            numbers(1, 539),
+            numbers(999_709, 1_000_000)
+        )
+    );
+    assert_eq!(
+        complaint("printf %04096d 0 >&2; exit 3; :").await,
+        "0".repeat(4096)
+    );
+    // One line, and both cuts would fall inside a character of two bytes.
+    assert_eq!(
+        complaint("printf a >&2; printf '\\303\\251%.0s' $(seq 3000) >&2; printf b >&2; exit 3; :")
+            .await,
+        format!(
+            "a{e}\n... 1908 bytes left out ...\n{e}b",
+            e = "\u{e9}".repeat(1023)
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_error_of_a_silent_command_names_its_exit_status() {
+    assert_eq!(complaint("exit 3; :").await, "exit status: 3");
+    assert_eq!(complaint("kill -9 $PPID; :").await, "signal: 9 (SIGKILL)");
+}
+
+#[tokio::test]
+async fn a_judged_placement_names_the_directory_that_it_cannot_make() {
+    let rig = Rig::new();
+    let of_job = rig.cfg.work_root.join("J-1");
+    std::fs::create_dir_all(&rig.cfg.work_root).unwrap();
+    std::fs::write(&of_job, "a file").unwrap();
+
+    let error = refused(&rig, "J-1", &judged(&rig, "J-1", &rig.base_sha)).await;
+
+    assert_eq!(
+        error,
+        format!("creating {}: File exists (os error 17)", of_job.display())
+    );
 }

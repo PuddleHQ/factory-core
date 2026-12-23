@@ -273,7 +273,9 @@ subscription pool runs the probe:
 - **Ship.** When `usage.json` is rewritten after that prompt's response, the
   daemon sends `UsageSample` with `sampled_at` = the time the status line wrote
   it. A file not rewritten since the prompt is not a sample: the daemon ships
-  nothing and reports `UsageProbe{state: NO_REFRESH}` (**judgment**, J97).
+  nothing and reports `UsageProbe{state: NO_REFRESH}` (**judgment**, J97). It
+  waits half the interval for the rewrite, and 2 min at most, or the time
+  that the daemon's setting `probe.refresh_wait_s` names (1 s to 1 h).
 - **Restart.** If the tmux session or the `claude` process is gone, or two
   prompts in a row bring no refresh, the daemon reports
   `UsageProbe{state: DOWN}`, kills what is left of the probe and starts a new
@@ -934,6 +936,11 @@ learns its path.
   START_DEADLINE (10 min), so the daemon's own reason arrives first. The size of the diff has no limit.
 
 A `Kill` does not stop a placement. It waits for the end of it (§3.8).
+
+**When the daemon dies during a placement**, its git processes run on, and a fetch from a
+remote that never answers has no limit of its own. So they carry the attempt's `FC_ATTEMPT`
+(§7.6), as the runtime's processes do (**judgment**, F5-J51). The next daemon kills them when
+the core has told it to kill the attempt.
 
 **An older daemon** is kept out by its `protocol_minor` (**judgment**, F5-J44). The core
 places a judged head only on a host whose daemon registered with the minor that the
@@ -1686,8 +1693,8 @@ A run ends when the runtime's own process exits, by itself or by a signal.
 At that exit the daemon kills the process group, takes what the stdout pipe
 holds at that moment, and reads nothing after it. It then kills every process
 that it finds with the attempt's marker in its environment. The marker is the
-variable `FC_ATTEMPT`, which the daemon gives the runtime and every child
-inherits. Then it reports the `Result` or the `Death` (**judgment**, F5-J37;
+variable `FC_ATTEMPT`, which the daemon gives the runtime (and the git processes
+that place a judged head, §3.10) and every child inherits. Then it reports the `Result` or the `Death` (**judgment**, F5-J37;
 issue 25).
 
 - All that the runtime wrote before its exit is in the pipe by then. So none
@@ -1697,8 +1704,34 @@ issue 25).
   and in what the pipe holds at the exit.
 - A process that left the group (a child that called `setsid`) still carries
   the marker. The daemon kills it at the exit. It looks three times, because one
-  look misses a child that is forked during it. It gives up after 10 s, because
-  a process that is stuck in the kernel can block the look.
+  look misses a child that is forked during it. It waits 10 s for the looks, because
+  a process that is stuck in the kernel can block one.
+- Looks that are still going on after the 10 s go on beside the daemon's other work, and
+  kill what they find when the read comes free (**judgment**, F5-J52; issue 35). So do the
+  looks for an attempt from before a restart of the daemon. Only those reach the git
+  processes of a judged head that outlived their daemon (§3.10).
+- The daemon stops such looks in one case: before it starts the result resume (§7.4). The
+  resume carries the marker of the run before it, and a kill that lands after the resume
+  began would end the attempt as a death that counts. The looks at the end of the resume
+  find what the stopped looks had not reached. When the resume cannot be started, the daemon
+  looks once more itself.
+- While the read hangs, a marked process outside the group lives on, and for good when the
+  daemon ends before the read comes free. Nothing looks for it again: the attempt's record
+  is ended, so no later `Kill` and no new start of the daemon finds the attempt. The
+  daemon's log has one line for it, with `FC_ATTEMPT=<marker>` and the pid whose read
+  hangs. The core learns of the process only when it sits in the attempt's worktree: the
+  cleanup then keeps the worktree, and the alert `cleanup-kept` follows
+  ([flow 6 §8](flow-06-landing.md#8-cleanup)). An operator finds it with the line below. It
+  compares the whole entry, so `a1` does not find `a10`, and it gives each process 1 s, so
+  the process whose read hangs does not stop it.
+  `for p in /proc/[0-9]*; do timeout -s KILL 1 grep -qzxF 'FC_ATTEMPT=<marker>' $p/environ && echo $p; done`
+- For an attempt from before a restart the daemon first asks whether the group in its
+  record still holds a marked process, and signals the group only then. Each such look has
+  the same 10 s. A look that is held up is no answer, and the group gets no signal on it:
+  no SIGTERM before the grace, and no SIGKILL after it. During the grace the group counts
+  as still there, so the grace runs to its end. The looks for the marker follow in every
+  case. A member of the group that dropped the marker then lives on: only the signal to the
+  group reaches it. With the kill's grace of 30 s such a kill takes about a minute.
 - A shared server that an attempt starts, such as a build cache for the whole
   user, carries that attempt's marker and dies with it, also when another attempt
   uses it by then.
@@ -1712,7 +1745,9 @@ issue 25).
   for as long as it lived: the core orders one kill per attempt (§7.5), and
   that kill found an empty group.
 - A process of the group that writes after the runtime's exit is not read
-  either. It is killed with the group, with or without the marker.
+  either. At the exit of a run it is killed with the group, with or without the
+  marker. For an attempt from before a restart it is killed with the group when
+  the looks at the group answered, and only by its marker when they did not.
 - stderr goes to a file that the daemon never reads, so no process holds a run
   open through it.
 
@@ -2272,6 +2307,20 @@ The next eight are of 2026-12-23, for the `review` job.
   frame announces before they arrive. A `boot_id` has at most 128 bytes, because the store
   indexes the key that holds it. Open, and without an alert: a command over MESSAGE_MAX, and a
   daemon without the rule that holds a message over MESSAGE_MAX.
+
+- **F5-J51** (2026-12-23): the git processes that place a judged head carry `FC_ATTEMPT`.
+  Rejected: their process groups in the ledger, because a group id can belong to a stranger
+  after a restart of the machine, and each git command would write the ledger. The placement of
+  a worktree keeps its git processes unmarked: they write the mirror, which all attempts share.
+- **F5-J52** (2026-12-23, issue 35): the 10 s end the daemon's wait for the looks, not the
+  looks: a read of `/proc` that hangs cannot be stopped. The looks go on and kill what they
+  find, except that the daemon stops those of a run before it starts the run's result
+  resume. The looks hold one lock over each kill, and the stop takes the same lock, so no
+  kill lands after it. Rejected: a stop at the end of every wait, because after the last run
+  and for an attempt from before a restart nothing has to live, and a marked process would
+  live on that the looks can still end. Rejected: a flag that a look reads before each kill,
+  because the resume can start between the read and the kill. Rejected: a marker of its own
+  for each run, because the kill of an attempt from before a restart has to find them all.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

@@ -1296,3 +1296,116 @@ async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
     session.send(2, Some(heartbeat())).await;
     assert_eq!(session.take(1).await, [ack(2)]);
 }
+
+/// The result of a review that passed.
+fn review_passed(job: &str) -> Body {
+    let payload = serde_json::json!({
+        "schema": "review/1", "kind": "review",
+        "payload": {"verdict": "pass", "summary": "nothing to change"},
+        "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
+            "decisions": [], "dead_ends": [], "next_step": "none"},
+    });
+    Body::Result(pb::Result {
+        job_id: job.into(),
+        attempt: 1,
+        payload_json: serde_json::to_vec(&payload).unwrap(),
+        ..pb::Result::default()
+    })
+}
+
+/// A daemon from before the cleanup of jobs looks for a git repository above
+/// the attempt's directory, finds none, and says so (F6-J38). Its answer
+/// raises one alert, and the daemon that follows it is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again() {
+    let (mut h, token) = enrolled_with(
+        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
+        &[],
+    )
+    .await;
+    h.stop().await;
+    h.request_review(BASE).await;
+    h.start(None).await;
+    let mut first = client(&h).await;
+    let (_, mut session) = link(&mut first, &token, register_request()).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign")
+    };
+    let job = assign.job_id;
+    let accept = pb::Accept {
+        job_id: job.clone(),
+        attempt: 1,
+    };
+    let started = pb::Started {
+        job_id: job.clone(),
+        attempt: 1,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: format!("/work/{job}/a1"),
+        base_sha: BASE.into(),
+        ..pb::Started::default()
+    };
+    session.send(1, Some(Body::Accept(accept))).await;
+    session.send(2, Some(Body::Started(started))).await;
+    assert_eq!(session.take(2).await, sorted(vec![ack(1), ack(2)]));
+    session.send(3, Some(review_passed(&job))).await;
+    let cleanup = |cmd_seq| {
+        let body = pb::Cleanup {
+            task_id: job.clone(),
+            paths: vec![],
+        };
+        cmd(cmd_seq, Cmd::Cleanup(body))
+    };
+    assert_eq!(session.take(2).await, sorted(vec![ack(3), cleanup(2)]));
+
+    // The core dies before the answer, and asks again in the next session.
+    h.stop().await;
+    h.start(None).await;
+    let mut second = client(&h).await;
+    let (_, mut session) = link(&mut second, &token, register_request()).await;
+    assert_eq!(session.take(1).await, [cleanup(1)]);
+    let answer = |kept: Vec<pb::KeptPath>| {
+        Some(Body::CleanupDone(pb::CleanupDone {
+            task_id: job.clone(),
+            removed: vec![],
+            kept,
+        }))
+    };
+    let unreadable = pb::KeptPath {
+        path: format!("/work/{job}/a1"),
+        reason: "unreadable: not a git repository".into(),
+    };
+    session.send(4, answer(vec![unreadable])).await;
+    session.send(5, Some(heartbeat())).await;
+    assert_eq!(session.take(2).await, sorted(vec![ack(4), ack(5)]));
+
+    // The same daemon in a new session is not asked again.
+    let (_, mut session) = link(&mut second, &token, register_request()).await;
+    session.send(6, Some(heartbeat())).await;
+    assert_eq!(session.take(1).await, [ack(6)]);
+
+    let upgraded = pb::RegisterRequest {
+        boot_id: "boot-2".into(),
+        ..register_request()
+    };
+    let (_, mut session) = link(&mut second, &token, upgraded).await;
+    assert_eq!(session.take(1).await, [cleanup(1)]);
+    session.send_as("boot-2", 1, answer(vec![])).await;
+    assert_eq!(session.take(1).await, [ack_as("boot-2", 1)]);
+
+    let about: Vec<&str> = types(&h.events().await)
+        .into_iter()
+        .filter(|name| name.starts_with("cleanup.") || name.starts_with("alert."))
+        .collect();
+    assert_eq!(
+        about,
+        [
+            "cleanup.requested",
+            "cleanup.done",
+            "alert.raised",
+            "cleanup.requested",
+            "cleanup.done",
+            "alert.cleared",
+        ]
+    );
+}

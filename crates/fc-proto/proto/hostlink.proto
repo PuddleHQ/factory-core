@@ -250,4 +250,6 @@ message Worktree { reserved 2; string repo = 1; string branch = 3;
                    string last_failure = 8; }
 message ToolProfile { repeated string tools = 1; repeated string allow = 2;
                       repeated string deny = 3; }
+// task_id is the id of a task, or of a job without one. The daemon reads no
+// path for the directory of a judged head (flow 6 §8).
 message Cleanup { string task_id = 1; repeated string paths = 2; }

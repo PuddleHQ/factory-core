@@ -148,6 +148,15 @@ fn applied(at: AttemptRef, verdict: ReviewVerdict) -> EventBody {
     })
 }
 
+/// The request to remove the directories of `job` on `h1` (F6-J31).
+fn cleanup_of(job: u64) -> EventBody {
+    EventBody::CleanupRequested(CleanupRequested {
+        of: CleanupOf::Job(JobId(job)),
+        host_id: "h1".into(),
+        paths: vec![],
+    })
+}
+
 fn died(at: AttemptRef, cause: Cause, by: AttestedBy, next: Option<Timestamp>) -> EventBody {
     EventBody::DeathClassified(DeathClassified {
         at,
@@ -266,6 +275,7 @@ fn a_pass_ends_the_job_and_touches_no_task() {
             }),
             released(at, ReleaseCause::Ended),
             job_finished(27, JobOutcome::Succeeded),
+            cleanup_of(27),
             revoke_ordered(at),
         ]
     );
@@ -487,6 +497,7 @@ fn the_third_counted_death_fails_the_job_and_raises_an_alert() {
                 job_subject(),
                 "3 counted deaths"
             ),
+            cleanup_of(13),
             revoke_ordered(third),
         ]
     );
@@ -718,7 +729,7 @@ fn a_run_of_a_job_without_a_task_replays() {
 /// The backoff and the hint of J-13, which waits in the queue itself.
 fn wait_of(sim: &Sim) -> state::Wait {
     let own = |job: &state::Job| match &job.owner {
-        state::Owner::Own { wait, .. } => Some(wait.clone()),
+        state::Owner::Own { wait, .. } => Some((**wait).clone()),
         state::Owner::Task { .. } => None,
     };
     sim.state
