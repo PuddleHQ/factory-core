@@ -96,6 +96,8 @@ What each part finds after the boot:
   tick.
 - **The last pass of a killed core** can still commit in Postgres after the kill.
   Step 2 waits for it before it reads, so the boot starts from the whole log.
+  It waits the same way for an open pass of another core that still runs. The
+  wait has no limit. The core prints one line before it waits.
 - **Repeating a boot is safe.** A crash at any step leaves the log whole,
   because each pass commits as one transaction, and the next boot starts at
   step 1 again.

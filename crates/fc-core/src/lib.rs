@@ -87,6 +87,11 @@ pub async fn run(config: Config) -> Result<(), Error> {
             }
         }));
     }
+    store.on_wait(Box::new(|| {
+        diag(format_args!(
+            "the boot waits until another core's open pass ends"
+        ));
+    }));
     // 1. Load the projection, or rebuild it, and record core.booted.
     let state = store.load_state().await?;
     let booted = CoreBooted {

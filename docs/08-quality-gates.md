@@ -312,7 +312,8 @@ therefore arms a factory pull request only on its own recorded verdict for that 
 ignores the status (**judgment**, F6-J16; not built). GitHub still accepts a forged status,
 so a pull request that something else puts in the merge queue can merge without a review.
 Pinning the required check to the factory's GitHub App (`integration_id` in the ruleset)
-would close that hole (J117). The MWE does not pin it, because the driver could then not
+would close that hole (J117). It would not stop a worker that runs as the core's own OS user
+([flow 6 §3.4](flows/flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe)). The MWE does not pin it, because the driver could then not
 post for its own pull requests, and could not repair a core that is down.
 [Flow 6 §3.2](flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe) has the
 remaining risk, which the user accepted for the MWE on 2026-12-22.
