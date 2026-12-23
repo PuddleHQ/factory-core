@@ -250,20 +250,64 @@ fn a_finish_without_a_branch_is_refused_while_one_pr_of_the_task_has_not_merged(
     );
 }
 
-#[test]
-fn a_finish_without_a_branch_on_a_task_with_no_pr_closes_it_whatever_the_branch_holds() {
-    let (mut sim, at) = Sim::running();
-
-    let decisions = sim.input(finish(at, Some(HEAD)));
-
-    assert!(decisions.contains(&changed(
+fn done() -> EventBody {
+    changed(
         1,
         TaskState::Running,
         TaskState::Done { finished_by: None },
-        TransitionCause::Finish
-    )));
+        TransitionCause::Finish,
+    )
+}
+
+#[test]
+fn a_finish_without_a_branch_closes_a_task_with_no_pr_and_no_branch_on_the_remote() {
+    let (mut sim, at) = Sim::running();
+
+    let decisions = sim.input(finish(at, None));
+
+    assert!(decisions.contains(&done()), "{decisions:?}");
     assert_eq!(sim.attempt_state(at), state::AttemptState::Ended);
     assert_eq!(reported_head(&sim, at), None);
+}
+
+#[test]
+fn a_finish_without_a_branch_closes_a_task_with_no_pr_whose_branch_is_where_it_started() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let at = sim.current(1);
+    sim.start_from(at, HEAD);
+
+    let decisions = sim.input(finish(at, Some(HEAD)));
+
+    assert!(decisions.contains(&done()), "{decisions:?}");
+    assert_eq!(reported_head(&sim, at), Some(HEAD));
+}
+
+#[test]
+fn a_finish_without_a_branch_on_a_task_with_no_pr_is_refused_when_its_branch_moved() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let at = sim.current(1);
+    sim.start_from(at, HEAD);
+
+    let decisions = sim.input(finish(at, Some(HEAD2)));
+
+    assert_eq!(
+        decisions[..2],
+        [
+            refused(
+                at,
+                &format!(
+                    "result names no branch, the attempt started from {HEAD}, the daemon \
+                     attested task/T-1 at {HEAD2}"
+                )
+            ),
+            classified(at, Cause::InvalidResult, AttestedBy::Core, true),
+        ]
+    );
+    assert!(!decisions.contains(&done()), "{decisions:?}");
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    assert_eq!(sim.current(1).attempt, 2);
 }
 
 #[test]

@@ -1312,7 +1312,7 @@ typed field):
 
 | outcome | core applies | label |
 |---|---|---|
-| `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6); `task.pr_linked` adds it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates and the row has no PR and no PR intent. A row with one stays `running`, by the rule below the table | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13); the `finish` with no branch on a row with a PR **judgment** (F5-J60) |
+| `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6); `task.pr_linked` adds it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates and the row has no PR and no PR intent, unless its branch moved under the attempt. A row with a PR stays `running`. Both by the rule below the table | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13); the `finish` with no branch on a row with a PR **judgment** (F5-J60) |
 | `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)). The typed `outcome: checkpoint` is the only checkpoint signal; there is no text marker | verified + confirmed (D-180); the typed field **judgment** (F5-J21) |
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
 | `finish-needs-decision` | follow-up carrying the context with `needs` on the decision; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
@@ -1344,6 +1344,26 @@ depends on the daemon's read of the branch after the run:
 So such a result never leaves a PR at a head that no attempt speaks for with
 nobody told. Before this rule the daemon's read alone was taken as the attempt's
 word, and a head that another run had pushed could land.
+
+**The same `finish` on a row with no PR and no PR intent** closes the row `done`,
+as the table says. One case is refused in the same way and with the same reason
+(**judgment**, F5-J60): the daemon read a head on the row's branch, and it is not
+the head that the attempt started from. Work was pushed while the attempt ran, by
+it or by another run, and `done` would leave it on the branch with nobody told.
+
+- **The daemon read no head.** The branch is not on the remote, so nothing was
+  pushed. The row closes. This is the finish of a task that needed no change.
+- **The read is the head that the attempt started from.** The row closes. The
+  attempt had that head in its worktree and ends the task without a pull request
+  for it.
+- **The read is another head.** Refused. The next attempt starts from that head.
+  It can name the branch, which opens the pull request, or finish again with no
+  branch, which closes the row by the case above.
+
+No result that flow 1 or this section names is lost by this. A worker that did not
+push reads as one of the first two cases. A worker that pushed is told by its
+prompt to name the branch (§3.10). One that pushed and names none costs one
+counted attempt, and the next one decides.
 
 ### 5.3 `investigator` payload [MWE]
 
@@ -1850,6 +1870,12 @@ the review of every later head of its pull request.
     - A push after the new run's result gives the pull request a head that no
       current attempt speaks for.
 
+    A row with no pull request yet is held to the same rule. A push while the
+    new run works makes its `finish` with no branch a refusal, so the row does
+    not close `done` over work that nobody named (§5.2). A push after the row
+    closed stays on the branch unheard, as the push of any process with a valid
+    token would.
+
     This is what holds for the zombie of a lost host too (§3.6).
   - A run that judges a head pushes nothing, and its `Result` is not applied.
 - **The alert** `kill-unanswered`, on the host: "J-13/1: no end reported 300 s
@@ -1864,6 +1890,12 @@ the review of every later head of its pull request.
     does report it is answered with KILL (§3.5), and the reservation waits for
     the `Death`.
 
+  The loss of the host ends neither the reservation nor the alert. A lost host
+  takes no placement, and its next `Register` decides. A daemon that never says
+  either keeps the reservation charged until an operator restarts it. The
+  restarted daemon registers. Either it does not report the run, or it reports
+  it, is answered with KILL and reports the `Death` after its kill (§3.5, §7.6).
+
   The release does not move the idle clock of the factory ([flow 4
   §6](flow-04-scheduling.md#6-the-pass-the-fill-mandate-and-dry-queues)): for that
   clock the run ended at its death.
@@ -1873,12 +1905,6 @@ the review of every later head of its pull request.
   process in the directory and keep it, and a task's cleanup is requested once.
   The release makes the cleanup due, in the same pass. Other hosts of the task
   are cleaned up at once.
-
-  The loss of the host ends neither. A lost host takes no placement, and its
-  next `Register` decides. A daemon that never says either keeps the reservation
-  charged until an operator restarts it. The restarted daemon registers. Either it does not report
-  the run, or it reports it, is answered with KILL and reports the `Death` after
-  its kill (§3.5, §7.6).
 - **The core sends no second `Kill`** (**judgment**, F5-J58). The outbox owes the
   `Kill` while the attempt is live, and each new session of the host is sent it
   again (§3.2). Within a session the stream delivers it once. A daemon ignores a
@@ -2525,8 +2551,10 @@ The next eight are of 2026-12-23, for the `review` job.
   head that it started from when its `finish` names no branch and the daemon reads that same
   head after the run (§3.7). No other read of the daemon becomes its `reported_head_sha`. A
   `finish` with no branch on a row with a PR, whose branch moved or was not read, is refused
-  as `unattested-head` (§5.2), unless every PR of the row has merged. Before, the daemon's
-  read after any `finish` was the attempt's word. A run that outlived its attempt (§7.7, §3.6) could push while the relaunch worked,
+  as `unattested-head` (§5.2), unless every PR of the row has merged. On a row with no PR
+  the same `finish` is refused when the daemon read a head other than the one the attempt
+  started from, and closes the row otherwise. Before, the daemon's read after any `finish`
+  was the attempt's word. A run that outlived its attempt (§7.7, §3.6) could push while the relaunch worked,
   the relaunch could end with `{"outcome": "finish"}`, and the core armed the pushed head when
   it was green. Rejected: recording no head and applying the result. The PR would then wait
   at a head that nobody speaks for, with no alert. Rejected: an alert for such a head. The

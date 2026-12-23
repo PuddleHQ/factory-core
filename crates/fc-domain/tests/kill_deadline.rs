@@ -921,3 +921,34 @@ fn a_push_of_the_run_that_may_still_live_does_not_land_by_the_finish_of_the_rela
     );
     assert_eq!(sim.state.attempt(new).unwrap().reported_head_sha, None);
 }
+
+#[test]
+fn a_push_of_the_run_that_may_still_live_does_not_go_unheard_when_the_relaunch_closes_the_row() {
+    let mut sim = hung();
+    sim.wait(Span::mins(11));
+    sim.start(J2);
+    // T-1 has no pull request. The old run pushes `HEAD3`, and the relaunch
+    // changed nothing and says so.
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+
+    let on_result = sim.input(result(J2, finish, Some(attestation("task/T-1", HEAD3))));
+
+    assert_eq!(
+        on_result[..2],
+        [
+            EventBody::ResultRefused(ResultRefused {
+                at: J2,
+                refusal: ResultRefusal::UnattestedHead,
+                reason: format!(
+                    "result names no branch, the attempt started from \
+                     0000000000000000000000000000000000000000, the daemon attested task/T-1 at \
+                     {HEAD3}"
+                ),
+            }),
+            classified(J2, Cause::InvalidResult, AttestedBy::Core, true),
+        ]
+    );
+    // The next attempt starts from `HEAD3`.
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    assert_eq!(sim.current(1).attempt, 3);
+}

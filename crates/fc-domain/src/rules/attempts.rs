@@ -344,26 +344,25 @@ fn apply_worker(
                 head_sha: claim.head_sha.clone(),
             }))
         }
-        Outcome::Finish { branch: None } if task.prs.is_empty() && task.pr_intent.is_none() => {
-            Some(transition(
-                TaskState::Done { finished_by: None },
-                TransitionCause::Finish,
-            ))
-        }
-        // A finish alone never closes a row that has a PR (flow 6 refusal 6).
-        // It speaks for the head it started from. A branch that moved while
-        // it ran holds a push that this result does not name, its own or
-        // another attempt's, and no rule would ever land or report that head
-        // (F5-J60). Once every PR has merged there is no head left to speak
-        // for, and GitHub may have deleted the branch.
+        // A `finish` that names no branch speaks for the head it started from
+        // (F5-J60). A branch that moved while it ran holds a push that this
+        // result does not name, its own or another run's, and no rule would
+        // ever land or report that head. Two rows have no such head: one with
+        // no PR whose branch is not on the remote, and one whose PRs have all
+        // merged, where GitHub may have deleted the branch.
         Outcome::Finish { branch: None } => {
+            let unlinked = task.prs.is_empty() && task.pr_intent.is_none();
             let merged = |pr: &PrRef| {
                 state
                     .landing(pr)
                     .is_some_and(|landing| landing.state == LandingState::Merged)
             };
-            let landed = task.pr_intent.is_none() && task.prs.iter().all(merged);
-            if !landed && attempt.unmoved_head().is_none() {
+            let no_head_left = if unlinked {
+                received.attestation.is_none()
+            } else {
+                task.pr_intent.is_none() && task.prs.iter().all(merged)
+            };
+            if !no_head_left && attempt.unmoved_head().is_none() {
                 let started = attempt.run.as_ref().map_or("nothing", |run| &run.base_sha);
                 let seen = received.attestation.as_ref().map_or_else(
                     || "nothing".to_owned(),
@@ -377,7 +376,13 @@ fn apply_worker(
                     ),
                 );
             }
-            None
+            // A finish alone never closes a row that has a PR (flow 6 refusal 6).
+            unlinked.then(|| {
+                transition(
+                    TaskState::Done { finished_by: None },
+                    TransitionCause::Finish,
+                )
+            })
         }
         Outcome::Hold(Hold::NotReproducible { check }) => Some(transition(
             TaskState::Blocked {

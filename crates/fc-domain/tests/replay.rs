@@ -473,6 +473,26 @@ fn unnamed_heads() -> Sim {
     sim
 }
 
+/// A `finish` that names no branch, on a task with no pull request, whose
+/// branch moved under it. It is refused, and the next attempt starts from the
+/// moved head and closes the task.
+fn unnamed_head_without_a_pr() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let finish = |at| {
+        let payload = worker_payload(&json!({"outcome": "finish"}));
+        result(at, payload, Some(attestation("task/T-1", HEAD2)))
+    };
+    let moved = sim.current(1);
+    sim.start_from(moved, HEAD);
+    sim.input(finish(moved));
+    let unmoved = sim.current(1);
+    sim.start_from(unmoved, HEAD2);
+    sim.input(finish(unmoved));
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    sim
+}
+
 /// `h1` stays silent past its lease and comes back.
 fn miss_the_lease(sim: &mut Sim) {
     sim.advance(Span::secs(40)).tick();
@@ -974,7 +994,7 @@ fn every_run() -> Vec<Sim> {
     ]);
     runs.extend(deadlines());
     runs.extend(unanswered_kills());
-    runs.push(unnamed_heads());
+    runs.extend([unnamed_heads(), unnamed_head_without_a_pr()]);
     runs.extend(standstills());
     runs.push(lifecycle());
     runs
