@@ -12,6 +12,9 @@
 mod common;
 
 use common::*;
+use fc_domain::model::{ReviewSubject, Taskless, TasklessWork, Tier, Work};
+use fc_domain::payload::JobCreated;
+use fc_domain::{JobId, knobs};
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
 use pb::core_msg::Body as Cmd;
@@ -32,7 +35,7 @@ async fn enrolled(host_add: &[&str]) -> (Harness, String) {
 
 /// As `enrolled`, with `config` at the end of the core's config.
 async fn enrolled_with(config: &str, host_add: &[&str]) -> (Harness, String) {
-    let mut h = Harness::with_config(config).await;
+    let mut h = Harness::with_config(CI, config).await;
     h.start(None).await;
     h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
         .await
@@ -75,7 +78,7 @@ fn register_request() -> pb::RegisterRequest {
         host_id: HOST.into(),
         daemon_version: "test".into(),
         protocol_major: 1,
-        protocol_minor: 0,
+        protocol_minor: 1,
         boot_id: BOOT.into(),
         tags: vec!["linux".into()],
         resources: Some(pb::Resources {
@@ -898,6 +901,18 @@ async fn wait_for_event(h: &Harness, type_name: &str) {
     panic!("no {type_name} within 30 s:\n{}", h.log());
 }
 
+/// Waits until `core status` shows an alert of `kind`.
+async fn wait_for_alert(h: &Harness, kind: &str) {
+    let line = format!("\nalert {kind} ");
+    for _ in 0..300 {
+        if h.cli(&["status"]).await.unwrap().contains(&line) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no alert {kind} within 30 s:\n{}", h.log());
+}
+
 fn cmd(cmd_seq: u64, body: Cmd) -> pb::CoreMsg {
     pb::CoreMsg {
         cmd_seq,
@@ -1297,6 +1312,74 @@ async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
     assert_eq!(session.take(1).await, [ack(2)]);
 }
 
+/// The worker is told why it runs again. The test runtime's prompt is the task
+/// text alone, so the host offers `claude-cli`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_assign_after_an_unstick_holds_its_reason_in_the_prompt() {
+    let claude = "[[tiers.standard]]\nruntime = \"claude-cli\"\nmodel = \"sonnet\"\n";
+    let (h, token) = enrolled_with(claude, &[]).await;
+    let mut request = register_request();
+    request.runtimes[0].runtime = "claude-cli".into();
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, request).await;
+    h.cli(TASK_ADD).await.unwrap();
+
+    let mut prompts = Vec::new();
+    for run in 0..4 {
+        if run == 3 {
+            wait_for_alert(&h, "relaunch-cap").await;
+            h.cli(&["task", "unstick", "T-1", "--reason", "split this"])
+                .await
+                .unwrap();
+        }
+        let assign = loop {
+            let msg = session.next().await.unwrap().unwrap();
+            if let Some(Cmd::Assign(assign)) = msg.body {
+                break assign;
+            }
+        };
+        let (job_id, attempt) = (assign.job_id, assign.attempt);
+        prompts.push(assign.rendered_prompt);
+        let accept = pb::Accept {
+            job_id: job_id.clone(),
+            attempt,
+        };
+        let death = pb::Death {
+            job_id,
+            attempt,
+            cause: pb::Cause::BudgetExceeded as i32,
+            ..pb::Death::default()
+        };
+        session.send(2 * run + 1, Some(Body::Accept(accept))).await;
+        session.send(2 * run + 2, Some(Body::Death(death))).await;
+    }
+
+    let unstuck: Vec<bool> = prompts
+        .iter()
+        .map(|prompt| prompt.ends_with("\n\n## Unstick\n\nsplit this\n"))
+        .collect();
+    assert_eq!(unstuck, [false, false, false, true], "{prompts:?}");
+}
+
+/// A review of PR 7 at `BASE`, which no rule asks for.
+fn review_created() -> fc_domain::EventBody {
+    let subject = ReviewSubject {
+        repo: REPO.into(),
+        pr: 7,
+        head_sha: BASE.into(),
+    };
+    fc_domain::EventBody::JobCreated(JobCreated {
+        job_id: JobId(900),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review { subject },
+            priority: None,
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: knobs::REVIEW_SCHEMA.into(),
+    })
+}
+
 /// The result of a review that passed.
 fn review_passed(job: &str) -> Body {
     let payload = serde_json::json!({
@@ -1318,13 +1401,9 @@ fn review_passed(job: &str) -> Body {
 /// raises one alert, and the daemon that follows it is asked again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again() {
-    let (mut h, token) = enrolled_with(
-        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
-        &[],
-    )
-    .await;
+    let (mut h, token) = enrolled_with(COMPLEX, &[]).await;
     h.stop().await;
-    h.request_review(7, BASE).await;
+    h.db.append(&[review_created()]).await;
     h.start(None).await;
     let mut first = client(&h).await;
     let (_, mut session) = link(&mut first, &token, register_request()).await;
@@ -1408,4 +1487,153 @@ async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again()
             "alert.cleared",
         ]
     );
+}
+
+/// A run of `TASK_ADD` on `HOST`, killed for a usage limit. The daemon acks
+/// the `Kill`, reports no `Death` and goes on with its heartbeats. Returns
+/// the session too, which stays open.
+async fn a_kill_taken_and_never_answered() -> (Harness, Session) {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let registered = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "token.minted").await;
+    let mut session = open(&mut client, &token, registered.session_epoch).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign")
+    };
+    let job = assign.job_id.as_str();
+    let accept = Body::Accept(pb::Accept {
+        job_id: job.into(),
+        attempt: 1,
+    });
+    let started = Body::Started(pb::Started {
+        job_id: job.into(),
+        attempt: 1,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: "/work/T-1/a1".into(),
+        branch: "task/T-1".into(),
+        base_sha: BASE.into(),
+    });
+    let limit = Body::RuntimeEvent(pb::RuntimeEvent {
+        job_id: job.into(),
+        attempt: 1,
+        job_seq: 0,
+        kind: Some(pb::runtime_event::Kind::LimitError(pb::LimitError {
+            window: "five_hour".into(),
+            reset_at: Some((std::time::SystemTime::now() + Duration::from_secs(3600)).into()),
+        })),
+    });
+    session.send(1, Some(accept)).await;
+    assert_eq!(session.take(1).await, [ack(1)]);
+    session.send(2, Some(started)).await;
+    assert_eq!(session.take(1).await, [ack(2)]);
+    session.send(3, Some(limit)).await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(3), cmd(2, kill(job, "usage-limit"))])
+    );
+    let applied = Body::CmdAck(pb::CmdAck { cmd_seq: 2 });
+    session.send(4, Some(applied)).await;
+    assert_eq!(session.take(1).await, [ack(4)]);
+    // The Kill is not sent a second time in the session.
+    for seq in 5..8 {
+        session.send(seq, Some(heartbeat())).await;
+        assert_eq!(session.take(1).await, [ack(seq)]);
+    }
+    (h, session)
+}
+
+/// Issue 64: the daemon takes the `Kill`, acks it and never reports a
+/// `Death`. The core sends the `Kill` once and keeps the run.
+///
+/// The core reads the system's clock and has none for tests, so the five
+/// minutes of the deadline do not pass in this process. The test folds the
+/// log that the core recorded and lets the clock of the rules pass over it,
+/// with the heartbeats of the host (F5-J55).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_that_the_daemon_takes_and_never_answers_ends_the_run_at_the_deadline() {
+    use fc_domain::model::{Alert, AlertKind, AttestedBy, Cause, HostLoad, KillReason, Subject};
+    use fc_domain::payload::{DeathClassified, HostHeartbeat, TickClock, TickTrigger};
+    use fc_domain::state::AttemptState;
+    use fc_domain::{AttemptRef, EventBody, HostId, Intent, Span, State, knobs, step};
+
+    let (h, _session) = a_kill_taken_and_never_answered().await;
+    let mut state: State = fc_domain::replay::fold(&h.events().await);
+    let host: HostId = HOST.into();
+    let (job, attempt) = state.live_attempts().next().expect("the run is still live");
+    let at = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+    let order = attempt.kill_ordered.clone().expect("the kill is on record");
+    let reserved = state.reserved_on(&host);
+    let owed_kill = Intent::Kill {
+        at,
+        host_id: host.clone(),
+        reason: KillReason::UsageLimit,
+    };
+    assert_eq!(
+        (attempt.state.clone(), order.reason, state.alerts.clone()),
+        (AttemptState::Running, KillReason::UsageLimit, vec![])
+    );
+    assert!(state.outbox().contains(&owed_kill));
+    let runtimes = state.hosts[&host]
+        .registration
+        .as_ref()
+        .expect("the host registered")
+        .runtimes
+        .clone();
+    let pass_at = |state: &mut State, now| {
+        let tick = EventBody::TickClock(TickClock {
+            tick_no: state.tick_no + 1,
+            now,
+            trigger: TickTrigger::Periodic,
+        });
+        let beat = EventBody::HostHeartbeat(HostHeartbeat {
+            host_id: host.clone(),
+            load: HostLoad::default(),
+            runtimes: runtimes.clone(),
+        });
+        let mut decisions = step(state, &tick).expect("the tick settles");
+        decisions.extend(step(state, &beat).expect("the heartbeat settles"));
+        decisions
+    };
+    let deadline = order.at + knobs::KILL_DEADLINE;
+    let mut before = Vec::new();
+    while state.now + Span::secs(20) < deadline {
+        let now = state.now + Span::secs(20);
+        before.extend(pass_at(&mut state, now));
+    }
+    let at_the_deadline = pass_at(&mut state, deadline);
+
+    assert_eq!(before, vec![]);
+    assert_eq!(
+        at_the_deadline.first(),
+        Some(&EventBody::DeathClassified(DeathClassified {
+            at,
+            cause: Cause::Usage,
+            attested_by: AttestedBy::Runtime,
+            counted: false,
+            next_attempt_at: None,
+        }))
+    );
+    let alert = Alert {
+        kind: AlertKind::KillUnanswered,
+        subject: Subject::Host {
+            host_id: host.clone(),
+        },
+        detail: format!(
+            "{at}: no end reported 300 s after its kill (usage-limit); the run may still \
+             live, and its reservation is kept"
+        ),
+    };
+    assert_eq!(state.alerts, [alert]);
+    assert_eq!(state.reserved_on(&host), reserved);
+    assert!(!state.outbox().contains(&owed_kill));
 }

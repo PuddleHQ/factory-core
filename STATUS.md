@@ -1247,12 +1247,15 @@ starts when the units it needs have merged. Agents build in worktrees under
 `~/repos/factory-core-wt/`, one branch `mwe/<unit>` each. An agent that did not write the
 change reviews it. The driver posts the verdict and puts the pull request in the merge
 queue. The state of a unit is the state of its pull request, so this table names no states.
-A unit is done when its pull requests have merged and none of its issues is open. Merged on 2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24),
-5 (#31), 21 (#39), and the parts of 22 (#28), 7 (#37, #38, #46) and 8 (#44, #45) below. Of
-unit 22, issue 35 is open.
+A unit is done when its pull requests have merged and none of its issues is open. Merged on
+2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24), 5 (#31), 6 (#54), 21 (#39), 22 (#28,
+#65), and parts of 7 (#37, #38, #46, #50, #52, #60) and 8 (#44, #45, #53, #61, #63, #67, #73). #68 is
+outside the units: no message of a daemon is too large to pass (issue 56). When two pull
+requests are to land together, build and test their merge first. On 2026-12-23 the queue threw
+one out, because a new test of the other called a helper with its old arguments.
 
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
-`changed_files[]`, `Binding` with `queue.held`, `fill.stopped` with its alerts, edges (built),
+`changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges (built),
 `core task remove-dep` and `core task drop` (built), scoped STOPs, pacing, overlap and the area cap,
 the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
 (F4-J33). From `fill.stopped` on, the parts are separate modules.
@@ -1292,6 +1295,7 @@ of that list removes the row.
 | 21 | `landing-gaps` | issues 29 and 30, before unit 8: what the core believes about auto-merge, and GitHub answers of the wrong shape | 4 |
 | 22 | `run-end` | issues 25 and 35: a run ends when its runtime exits, also when another process holds its stdout | 3 |
 | 23 | `gate-leftovers` | issue 33 | 1 |
+| 24 | `kill-deadline` | issue 64: a kill that an online host never answers ends at KILL_DEADLINE, with the reservation kept and the alert `kill-unanswered` until the daemon says that the run is over (flow 5 §7.7). Open for the user: whether the core gives the room up without that word | 3, 6 |
 | 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying | 3 |
 
 #### Unit 8, in order
@@ -1304,21 +1308,21 @@ core reviews by itself, and a task goes from `core task add` to its merge with n
 review. In the other order, the core would arm on GitHub's `review` status between the two,
 and a forged status would then land a PR that nobody read. In this order it arms nothing
 between the two on a repo that requires `review`, except after a verdict that a test asked
-for. A person then puts such a PR in the merge queue, and `review-mismatch` names it. The two
-do not land as one pull request, because each is large and can be tested without the other.
+for. The two do not land as one pull request, because each is large and can be tested without
+the other.
 
 | PR | builds | rules | needs |
 |---|---|---|---|
 | 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1. Merged as #45 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
-| 2 | the rejects that count. Built | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
-| 3 | the cancel. Built | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
-| 4 | the cleanup of a judged directory, with `cleanup.requested` and `cleanup.done` v2 | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 | 1 |
+| 2 | the rejects that count. Merged as #73 | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
+| 3 | the cancel. Merged as #73 | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
+| 4 | the cleanup of a judged directory, with `cleanup.requested` and `cleanup.done` v2. Merged as #63 | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 | 1 |
 | 5 | jobs without a task in `core status`, and `core judgment show` | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](docs/flows/flow-06-landing.md#14-ui-view), [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record) | 6 for the verdicts |
-| 6 | `judgment.recorded`, the cap on findings and the limit of each text | [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record), [flow 5 §5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F2-J22 to J26, F5-J43, F5-J49, F5-J50 | the rules version |
-| 7 | the GitHub calls: read and post a status, close a PR | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§7](docs/flows/flow-06-landing.md#7-done-semantics) | `gh.pr_observed` v3 |
-| 8 | the posted status. Built, and not merged yet | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§6.1](docs/flows/flow-06-landing.md#61-effects-that-keep-failing-s), F6-J28, F6-J29, F6-J42 to J45 | 6, 7 |
-| 10 | green, red and P8 from the core's own verdict, and `review-mismatch` (issue 13) | [flow 6 §1](docs/flows/flow-06-landing.md#1-objects), [§3.2](docs/flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), F6-J16, F6-J27, F6-J32 | 6, 8 |
-| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head. The subject comes from the observation, 40 lower-case hex digits | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
+| 6 | `judgment.recorded`, the cap on findings and the limit of each text. Merged as #53 | [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record), [flow 5 §5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F2-J22 to J26, F5-J43, F5-J49, F5-J50 | the rules version |
+| 7 | the GitHub calls: read and post a status, close a PR. Merged as #61 | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§7](docs/flows/flow-06-landing.md#7-done-semantics) | `gh.pr_observed` v3 |
+| 8 | the posted status. Merged as #67 | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§6.1](docs/flows/flow-06-landing.md#61-effects-that-keep-failing-s), F6-J28, F6-J29, F6-J42 to J45 | 6, 7 |
+| 10 | green, red and P8 from the core's own verdict, and `review-mismatch` (issue 13). Built, and not merged yet | [flow 6 §1](docs/flows/flow-06-landing.md#1-objects), [§3.2](docs/flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), F6-J16, F6-J27, F6-J32, F6-J60 to J63 | 6, 8 |
+| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head. The subject comes from the observation, 40 lower-case hex digits. Built | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F6-J54 to J58, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
 | 11 | the last verdict and the task as files, the checks of `previous`, `maxItems` on `previous`, a limit on the task text that the `Assign` carries, and `protocol_minor` 2 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
 | 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7, 9; `core task drop` of unit 7, for test 12.7 |
 | 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11; the live run also the user's answers to questions 1 and 2 |

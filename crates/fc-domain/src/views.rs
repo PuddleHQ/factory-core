@@ -6,12 +6,13 @@ use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timest
 use crate::knobs;
 use crate::model::{
     CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
-    TaskState,
+    ReviewSubject, TaskState,
 };
 use crate::payload::{HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
-use crate::rules::reviews;
+use crate::rules::reviews::{self, NoReview};
 use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
+use std::collections::BTreeMap;
 
 /// An effect the core decided and has no read-back for yet. The effect
 /// runner executes each idempotently (read first, then write) and records
@@ -168,11 +169,11 @@ impl State {
                         host_id: attempt.host_id.clone(),
                     });
                 }
-                if let Some(reason) = attempt.kill_ordered.filter(|_| live) {
+                if let Some(order) = attempt.kill_ordered.as_ref().filter(|_| live) {
                     out.push(Intent::Kill {
                         at,
                         host_id: attempt.host_id.clone(),
-                        reason,
+                        reason: order.reason,
                     });
                 }
                 for token in &attempt.tokens {
@@ -251,11 +252,28 @@ impl State {
         }
     }
 
-    /// The PR whose `block` holds back the `success` of `pr`, with that
-    /// verdict: both have the same head (F6-J43).
+    /// Each PR whose `success` is held back, with the PR whose `block` does it
+    /// and that verdict: both have the same head (F6-J43).
     #[must_use]
-    pub fn review_held_by(&self, pr: &PrRef) -> Option<(&PrRef, JudgmentId)> {
-        reviews::held_by(self, self.landing(pr)?)
+    pub fn reviews_held(&self) -> BTreeMap<&PrRef, (&PrRef, JudgmentId)> {
+        reviews::held(self)
+    }
+
+    /// Whether the last observation of `pr` contradicts the core's posted
+    /// status and may be older than it. The same answer to a later question is
+    /// news then: somebody posted over the core's status (F6-J62).
+    #[must_use]
+    pub fn review_unconfirmed(&self, pr: &PrRef) -> bool {
+        self.landing(pr)
+            .and_then(|record| reviews::contradiction(self, record))
+            .is_some_and(|shown| !shown.is_later)
+    }
+
+    /// Whether the current head of `pr` needs a review now, and why not when
+    /// it does not (flow 6 §3.1). `None` for a PR that the core does not track.
+    #[must_use]
+    pub fn review_due(&self, pr: &PrRef) -> Option<Result<ReviewSubject, NoReview>> {
+        Some(reviews::due(self, self.landing(pr)?))
     }
 
     /// The earliest time after `now` at which a rule may fire with no new
@@ -290,6 +308,14 @@ impl State {
         }
         for (_, attempt) in self.live_attempts() {
             due.extend(self.start_deadline(attempt));
+            if let (Some(order), Some(deadline)) =
+                (&attempt.kill_ordered, self.kill_deadline(attempt))
+            {
+                due.push(deadline);
+                // The usage feed can hold the death at the deadline until
+                // then (§7.2).
+                due.push(order.at + knobs::USAGE_FRESH);
+            }
             if let Some(report) = &attempt.death_report {
                 due.push(report.at + knobs::USAGE_FRESH);
             }
@@ -310,6 +336,14 @@ impl State {
             }
         }
         due.extend(self.stops.iter().map(|stop| stop.until));
+        due.extend(
+            self.landings
+                .iter()
+                .filter_map(|record| match reviews::due(self, record) {
+                    Err(NoReview::Failed { until, .. }) => Some(until),
+                    Ok(_) | Err(_) => None,
+                }),
+        );
         due.extend(
             self.waits()
                 .filter_map(|(_, hold)| hold.filter(|hold| hold.lacks_room())?.no_room_since)
@@ -401,7 +435,6 @@ impl State {
             | EventBody::UsageLimitHit(_)
             | EventBody::QueueHeld(_)
             | EventBody::FillStopped(_)
-            | EventBody::JobRequested(_)
             | EventBody::JobCreated(_)
             | EventBody::AttemptCreated(_)
             | EventBody::ReservationCharged(_)

@@ -59,7 +59,7 @@ core's own arm events (**judgment**, F6-J1):
 | `open` | PR exists; required checks pending on the head |
 | `green` | every required check passed on the head, with `review` read from the core's own verdict (§3) |
 | `refused` | the pre-check refused the head (§4); holds until the head changes |
-| `armed` | auto-merge enabled by the core's `lander.armed` for this head (the record keeps that head; GitHub pins none, J125) |
+| `armed` | auto-merge enabled by the core's `lander.armed` for this head (the record keeps that head; GitHub pins none, J125), and the core's own review verdict on it passes [MWE] |
 | `queued` | in the merge queue |
 | `merged` | GitHub reports it merged, with the merge commit |
 | `red` | a required check failed on the head, or the core's own review verdict on it is `block` [MWE] |
@@ -69,21 +69,23 @@ core's own arm events (**judgment**, F6-J1):
 
 **On a repo whose recorded ruleset requires `review`** [MWE] (**judgment**, F6-J27) the state
 has a second input, the core's own verdict on the record's head (§3.1). Every check or
-status named `review` in the observation is ignored, and the verdict takes its place:
+status named `review` in the observation is ignored, in any case (F6-J60), and the verdict
+takes its place:
 `block` is a failed check, `pass` and `notes` are a passed one, and no verdict is a check
 that has not reported. One pure function computes the state from the record, the ruleset and
-the verdict. Three folds call it: `gh.pr_observed`, `judgment.recorded`, and
+the verdict. Three folds call it, on every repo: `gh.pr_observed`, `judgment.recorded`, and
 `repo.settings_applied` for every landing record of the repo. So a verdict moves the PR in its
-own pass, without a new observation. And a ruleset that starts to require `review` takes
-`green` from a head without a verdict at once. Otherwise P8 would refuse that head, and
-`refused` would hold after the verdict came (§4).
+own pass, without a new observation. A PR that was seen before the ruleset was read back does
+not stay `open` until its next change. And a ruleset that starts to require `review` takes
+`green` and `armed` from a head without a verdict at once. Otherwise P8 would refuse that head, and `refused` would hold after the verdict came (§4). An arm that was requested and not
+read back is forgotten then, and one that was read back is taken back (§5, F6-J61).
 When several states fit, the first of this order holds: `merged`, `closed`, `conflict`,
 `queued`, `queue-failed`, `red`, `refused`, `armed`, `green`, `open`.
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable, checks[{name,
 required, conclusion, run_id}], auto_merge (on or off; GitHub names no head for it),
 queue_entry{state, commit_sha? [MWE]}, merge_commit_sha?, changed_files? [MWE],
-observed_at}`, recorded as an event before any rule reads it (confirmed: merges
+observed_at}`, where `observed_at` is the time at which the core asked (F6-J62), recorded as an event before any rule reads it (confirmed: merges
 reconciled from GitHub as recorded events, G9; J47).
 
 `queue_entry.commit_sha` is the head commit that GitHub names for the PR's entry in the
@@ -258,30 +260,40 @@ observation.
 1. The repo's required checks, as read from its ruleset, include `review`.
 2. Every other required check passes on the head. If `review` is the only required check,
    this holds at once.
-3. The PR is open, has no conflict and is not in the merge queue.
+3. The landing state of the PR is `open` (§1). So it has no conflict, is not in the merge
+   queue and did not fail there, and the core did not refuse the head. With condition 2 a
+   `pass` then makes the head `green`, and the lander arms it.
 4. The head passes P1, P2, P4, P6 and P7 of [§4](#4-lander-pre-check), and no live attempt
    holds the PR and no `unstick` of its row waits, because either brings a new head. So a
-   draft, or a head that nobody attested, costs no review. This reads the
-   rules and records no refusal. `core status` names what holds the review: the rule, as in
-   `none (P6)`, or `none (live attempt)` or `none (unstick waits)` ([§14](#14-ui-view)).
+   draft, or a head that no attempt speaks for (F5-J60), costs no review. P5 does not hold a
+   review, and P8 is the verdict itself. This reads the rules and records no refusal.
+   `core status` names what holds the review ([§14](#14-ui-view), F6-J54).
 5. The core has no verdict on the head.
 6. The PR has no active `review` job, for any head.
 7. The failed `review` jobs of this head allow one more (F6-J34):
    - none of them failed less than TASKLESS_RETRY_H (6 h) ago, counted from its
      `job.finished`. The core wakes at that time by itself;
-   - fewer than two of them failed at the relaunch cap. Such a job has three counted deaths,
-     so the state holds the answer and no event names the cap.
+   - they have fewer than six counted deaths in all (REVIEW_DEATHS_MAX), whichever cap each
+     job failed at. The state holds the counts, so no event names this limit.
 
-**Why the two caps differ.** A job that fails at the cap on its rejects (F5-J42) started no
-run for those rejects, and the fault is mostly the hosts'. It is tried again for as long as
-the head needs a review. A job that fails at the relaunch cap paid for three runs, and the
-cause is often the PR, for example a diff that no run can read within its budget. So one head
-gets at most two such jobs. The counts are per head, and an old head that comes back keeps
-its own.
+**Why deaths count and rejects do not.** A job that fails at the cap on its rejects (F5-J42)
+started no run for those rejects, and the fault is mostly the hosts'. It is tried again for as
+long as the head needs a review. A counted death is a run that was paid for, and its cause is
+often the PR, for example a diff that no run can read within its budget. Six are two jobs that
+fail at the relaunch cap. They are also three jobs of two dead runs and five rejects each, which
+no count of the caps would stop. One more job can start at five, so a head costs at most eight
+such runs. The counts are per head, and an old head that comes back keeps its own.
 
 A job that was cancelled is not a failed one, so condition 7 does not hold it back. J116
 reviews on every new head. Waiting for the other checks saves the review of a head that must
 change anyway.
+
+**One function reads the seven conditions** (F6-J54), `State::review_due`. It gives the subject of
+the review that is due, or the one reason why none is. The rule that creates the job, the timer
+of condition 7 and `core status` all call it, so they cannot disagree. It is a function of the
+state and stores nothing. A created job is active, a verdict ends condition 5 for ever, and a
+failed job waits by condition 7. A job is cancelled only when its head is no longer the one to
+review. So no tick without news creates a second job.
 
 **A verdict belongs to `{repo, pr, head_sha}` for ever** (F6-J24, hard to reverse). Nothing
 clears it: not a new head, and not a base that moved. The merge queue tests the merge with
@@ -291,15 +303,17 @@ verdict of a PR cannot change while a review of it runs.
 
 | situation | what happens |
 |---|---|
-| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. Then the seven conditions are read for the new head |
+| a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. It takes KILL_DEADLINE (5 min) when the host is online and never reports the death, and the alert `kill-unanswered` then names the host until it does ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)). Then the seven conditions are read for the new head |
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it |
+| a head comes back while its cancelled review still ends | the order is final (F6-J51), so the head waits for that end and then gets a job of its own. `core status` shows `none (J-41 is cancelled and has not ended)` |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
 | a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
 | a landing STOP is on | reviews run, and the status on the head is posted. Nothing is armed (P5), and no status goes on a queue commit until the STOP ends (§3.3) |
 | the review dies | as every job without a task ([flow 5 §7.3](flow-05-jobs-and-runtimes.md#73-counting-rules)): `failed` at its relaunch cap |
 | the host rejects it again and again | `failed` at the fifth counted reject ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes), F5-J42) |
-| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9) |
-| two jobs of the head failed at the relaunch cap | the standing alert `pr-unjudged`, and no third job for this head (F6-J34) |
+| the host never answers the `Kill` of a cancelled review | the job ends as `cancelled` at KILL_DEADLINE (5 min), and the new head gets its review then, although the old run may still live (F6-J56). Until then `core status` shows `none (J-41 of another head has not ended)` |
+| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9). When that job is created, the alerts of the failed one end (F6-J58) |
+| the failed jobs of the head have six counted deaths in all | the standing alert `pr-unjudged`, and no further job for this head (F6-J34) |
 | the PR merges or closes, or its row ends, while a review runs | the review is cancelled |
 
 **The verdict** is stored as a
@@ -347,11 +361,12 @@ never on the job.
 **A PR that no review can judge** (F6-J34) has a head that kills each run, or that every host
 rejects, such as one that changes nothing against its base. The PR stays `open`.
 
-- **The alert.** When the second job of the head failed at the relaunch cap, the core raises
+- **The alert.** When the failed jobs of the head have six counted deaths, the core raises
   `pr-unjudged` for the PR. It stands until the PR has a new head, merges or closes, its row
   ends, or the repo no longer requires `review`.
 - **The first exit is `core task unstick`** (§9). The driver's reason says what must change,
-  for example "split this", and it reaches the worker's prompt. The new head starts with no
+  for example "split this", and it reaches the worker's prompt, also when a STOP or a backoff
+  holds the attempt (F6-J55). It has at most 256 KB (F6-J57). The new head starts with no
   failed job.
 - **The second exit is `core task drop`**, when the work is not worth another round. It ends the
   whole row, so the core closes every PR of the row that is still open (§7), also one that a
@@ -405,17 +420,27 @@ and that includes the fix for a broken core
   way, a head pushed to an armed PR can merge before the core sees it, if that push also
   forges the status. A driver PR has no landing record, so only the unpinned status
   guards it.
+- **Also open: a ruleset that changes after the enrolment.** The core reads the ruleset of a
+  repo until `repo.settings_applied` is recorded once, and never again. A repo that starts to
+  require `review` later keeps the old rule in the core, which then lands on the status that
+  GitHub shows. So the running core does not produce the second `repo.settings_applied` of
+  tests 10.8 and 10.12 in [§3.5](#35-tests-that-the-code-must-have-mwe) yet. Reading the ruleset again is an issue of
+  its own.
 - **How it shows** (**judgment**, F6-J32). The alert `review-mismatch` names the PR in two
   cases:
-  - The core's status on the head was read back, and an observation fetched after that shows
-    any check or status named `review` on that head whose conclusion contradicts the
-    verdict. One that is missing or has not concluded contradicts nothing. The alert clears
-    when they agree again or the head changes. The PR keeps the landing state of the core's
-    verdict.
+  - The PR is open, the core's status on the head was read back, and an observation that the
+    core asked for after that (F6-J62) shows any check or status named `review` on that head,
+    in any case (F6-J60), whose conclusion contradicts the verdict. One that is missing or has
+    not concluded contradicts nothing. So a `pending` that somebody posts over the core's
+    `success` leaves the PR `green` or `armed` with no alert, while GitHub holds it back. The
+    alert clears when they agree again, the head changes, or the PR merges or closes. The PR keeps the
+    landing state of the core's verdict.
   - The observation that shows the merge finds no `pass` or `notes` of the core on the merged
     head, on a repo that requires `review`. This is judged once, at that observation, so a
     repo that starts to require `review` later raises nothing for its old PRs. The alert
-    does not clear, and the row is still `done`.
+    does not clear, and the row is still `done`. Nobody can take this alert away in the MWE,
+    because no command acknowledges an alert. It stays in `core status` and holds nothing up.
+    Whoever sees it reads the merged change, and reverts it if it is wrong.
 
   The core repairs neither. It does not post again, since a workflow could answer each post
   with another.
@@ -519,8 +544,8 @@ effect is, after every due disarm, and can be given up
   commit and context, and refuses the next one. That a required status is the newest one is
   inferred: the combined status of a commit holds the latest status of each context.
 - "This field is case-insensitive" is said of the context. So a newer `Review` covers a `review`
-  (inferred). The core compares exactly: the name of a check in an observation, and a required
-  name. So the client reads the newest status in any case, and gives its context as it was
+  (inferred). The core compares a required name exactly, and takes a check that GitHub shows for
+  `review` in any case (F6-J60). So the client reads the newest status in any case, and gives its context as it was
   posted. The effect posts unless that context is exactly `review` (**judgment**, F6-J40).
 - For a branch name, a short id and a commit that it does not know, the list is empty and no error
   (seen in the review of this change, 2026-12-23). So the client takes only a full commit id, 40
@@ -568,7 +593,7 @@ that neither table names has not been looked at.
 | the code argues with the reviewer | the reviewer reads the author's text. The prompt says that it is no instruction, which is advice and no wall | nothing fully. A second, independent review of risky changes would lower it |
 | a diff that hides | one NUL byte makes a file binary in the diff, and an ignore file hides a file from `Grep`. The prompt tells the reviewer both (F5-J33). A very long line is whole in `base.diff` (verified, 300,016 bytes). Whether the tools of the run show the end of it was not tested, and the prompt does not name it | a check in the daemon that lists such files and lines |
 | a workflow of the PR merges it | a PR of a branch in the repo can edit the `permissions` of its own workflow, and so what its `GITHUB_TOKEN` may do ([workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)). **On a repo without a merge queue** it can then forge `review` and merge the PR (inferred, not tested). **On a repo with one** it cannot by itself: "If the target branch uses a merge queue, the built-in `GITHUB_TOKEN` cannot add pull requests to the queue" ([GitHub on Dependabot with Actions](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions)). Someone else, or a workflow with another token, must queue it. The queue commit then still lacks `review`, because the core posts there only for a head that it passed and armed (§3.3). So the forgery needs a second status, on the queue commit. A workflow that runs on `merge_group` could post it (inferred, not tested) | a pinned App |
-| one commit is the head of two PRs | GitHub keeps a status per commit ([commit statuses](https://docs.github.com/en/rest/commits/statuses)), so the `success` for one PR shows on every PR with that head, also one with another base. A `block` wins while its PR is open on that head: the core posts no `success` then, and its `failure` covers one that came first, also when the PR leaves the head and comes back (F6-J43). What stays open is the time until that `failure` is on GitHub. The PR is green there until then, so the core requests its arm as well. The `failure` is the earlier call, but it can fail. On a repo without a merge queue GitHub then merges at once. Once §1 is built, the core arms the second only on its own verdict (F6-J24). Anything else that queues it meets no missing check on the head. On a repo with a merge queue the queue commit still lacks `review` | nothing in the MWE, because a status always belongs to a commit |
+| one commit is the head of two PRs | GitHub keeps a status per commit ([commit statuses](https://docs.github.com/en/rest/commits/statuses)), so the `success` for one PR shows on every PR with that head, also one with another base. A `block` wins while its PR is open on that head: the core posts no `success` then, and its `failure` covers one that came first, also when the PR leaves the head and comes back (F6-J43). The core arms each PR only on its own verdict for that PR (F6-J24), so a blocked one that is back on the head is `red` at once. What stays open is the time until its `failure` is on GitHub. The PR is green there until then, and anything else that queues it meets no missing check on the head. On a repo with a merge queue the queue commit still lacks `review` | nothing in the MWE, because a status always belongs to a commit |
 | a merge queue that tests a group by its last commit | with the grouping strategy `HEADGREEN`, GitHub merges a group when the commit of its last entry passes. The core posts on the commit of a PR that it passed and armed. A PR before it in the group, queued by something else, can then merge with no `review` on its own queue commit (inferred from the documentation, not tested). The core sets `ALLGREEN` where it adds the queue, and keeps the queue rule of a ruleset that has one | a settings step that refuses or corrects `HEADGREEN` |
 | a diff too large to read | nothing limits the size of the diff, and nothing proves that the run read all of it. A run that dies on it gives no verdict (F6-J34). One that stops reading and says `pass` is believed | a limit on the diff of one review, or a list of the read files that the core checks |
 | a verdict goes stale | the head holds a commit that is not on the integration branch yet, and a later commit of the head removes that code again. The diff of the head shows neither, so the review finds it harmless. Then the first commit lands by itself, by a merge commit or a direct push. The head now reverts it when it lands. The verdict still counts, because it belongs to the head for ever (F6-J24). This is not possible where every merge is a squash, as in factory-core: a squash makes a new commit, which the head does not hold (reasoned, not tested) | open (issue 47), before a repo that merges with merge commits is enrolled |
@@ -582,9 +607,8 @@ The first five holes are wider than the risk that the user accepted on 2026-12-2
 ### 3.5 Tests that the code must have [MWE]
 
 The group names the pull request of [the build order](../../STATUS.md#unit-8-in-order), where 10
-comes before 9. Until 9 is built, the tests start a review with `job.requested` (F5-J31). "Records"
-means the exact decisions of one input, as a literal list. Every group also replays its own
-log. The current head is `h1` unless the test says otherwise.
+comes before 9. "Records" means the exact decisions of one input, as a literal list. Every
+group also replays its own log. The current head is `h1` unless the test says otherwise.
 
 **1. A judged commit comes from GitHub** ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)),
 against a local bare repository:
@@ -728,7 +752,7 @@ against a local bare repository:
 14. A head comes back after a push: its queue commit gets nothing until the core arms it again.
 15. Two PRs have one head. `block` on the first, then `pass` on the second: `failure` and no
     `success`, and `core status` names the `block`. The first gets another head: `success`. It
-    comes back: `failure` again, before its arm. The other order: `failure` comes last, and
+    comes back: `failure` again, and no arm. The other order: `failure` comes last, and
     `success` again once the first is away. Two passes: one `success` for each PR.
 16. A verdict for the same PR number and head of another repo: no request.
 17. A merged or closed PR: no request. It is open again: one for its head. Somebody else then
@@ -762,18 +786,25 @@ against a local bare repository:
     with the tier clears the alert, and the review runs.
 11. End to end with the real daemon and the scripted runtime, from `core task add` to `done`:
     one judgment, one merge, two `review.status_posted`, and the review's directory is gone.
-12. `core status` on a PR whose other checks pass: a draft shows `review: none (P6)`, one that a
+    While the review runs, somebody posts `review: success` on the head: nothing is armed.
+12. Whatever GitHub shows of `ci`, `review` and `REVIEW`, a head that gets a review is `green`
+    and armed on its `pass`, and by nothing before. A PR that is or failed in the merge queue,
+    and a head that the core refused before its ruleset required `review`, get none.
+    `core status` on a PR whose other checks pass: a draft shows `review: none (P6)`, one that a
     live attempt holds `none (live attempt)`, and one whose `unstick` waits
     `none (unstick waits)`.
 13. J-1 dies three times `budget-exceeded` and fails: `subject-job-failed`, and J-2 for the same
     head 6 h later. J-2 fails in the same way: `pr-unjudged` names the PR, and there is no third
-    job after 6 h or after 60 h. A new head clears the alert and gets J-3.
+    job after 6 h or after 60 h. A new head clears the alert and gets J-3. Three jobs that each
+    have two dead runs and then five rejects give the same: `pr-unjudged` with the third.
 14. `unstick` with the reason "split this", after J-2 failed and also after J-1 failed: accepted,
     and the worker's prompt holds the reason. While J-2 runs: refused. While the `unstick`
     waits for a STOP: no review starts.
 15. After the unstick of a `block`, the pushed head gets a new review.
 16. Only a daemon from before PR 1 (`protocol_minor` 0) is there: the job waits as `runtime`, and
     `unfittable` names it.
+17. The checks pass before the ruleset is read back: no job. The ruleset is read back and
+    requires `review`: the job is created in that pass, without a new observation.
 
 **10. The core lands only on its own verdict** (§1, §3.2, §4):
 
@@ -793,8 +824,21 @@ against a local bare repository:
    arm. In every order of these four inputs, `lander.arm_requested` comes after the verdict or
    while the ruleset does not require `review`.
 9. Issue 13. With auto-merge on, a second head whose checks pass at once is not queued and not
-   merged until the core has judged it.
+   merged until the core has judged it. When the worker pushed that head and somebody posts
+   `review: success` on it, the core does not arm it again.
 10. `unstick` after a `block` is accepted.
+11. GitHub shows `Review` or `REVIEW`, as a status or as a check run: the state is that of the
+    core's verdict, and one that contradicts it raises `review-mismatch`. A ruleset that
+    requires `Review` and not `review` reads that check from GitHub, as before.
+12. The core armed the head, and the ruleset then starts to require `review`: `open`, and
+    `lander.disarm_requested {unreviewed}`. The same when the queue holds the head, and when the
+    queue took it out and auto-merge is still on.
+13. A record that is forced to `green` without a verdict: refused, P8.
+14. A blocked PR comes back to a head that another PR passed: `red`, and no arm of it. A PR that
+    was closed and linked again has the state of its old verdict.
+15. End to end: a status and a check run `review: success` are on the head and on the queue's
+    commit, and the core has no verdict. Ten polls later nothing is armed or merged. The core
+    passes the head: one merge.
 
 **11. The next review reads the last verdict and the task**
 ([flow 5 §5.6](flow-05-jobs-and-runtimes.md#56-review-payload-mwe)):
@@ -903,10 +947,12 @@ that has a landing record but no running task.
   is its head. The observation says only whether auto-merge is on.
 - **The core disarms** (**judgment**, J125). It appends
   `lander.disarm_requested`, removes the PR from the queue if it is there,
-  disables auto-merge, and records the read-back as `lander.disarmed`, in three
+  disables auto-merge, and records the read-back as `lander.disarmed`, in four
   cases: the head is no longer the armed one (`head-moved`); a live attempt
   holds the PR and could push a head nobody attested (`live-attempt`);
-  auto-merge is on with no arm of the core behind it (`not-armed`). No head is
+  auto-merge is on with no arm of the core behind it (`not-armed`); the core armed
+  the head, and the repo requires `review` with no passing verdict of the core on
+  it (`unreviewed`, [MWE], F6-J61). No head is
   armed while auto-merge is still on from before. After the read-back the new
   head is pre-checked like any other and armed when it is green
   (**judgment**, F6-J7). A head the core took out of the queue this way is not
@@ -1267,6 +1313,9 @@ progress.)
   kept[{path, reason}]}` (the experiment's `task-cleanup-merged.sh` keep rules,
   verified: unpushed commits, dirty tree, live process, running row). A kept
   path raises an alert, never a forced delete (**judgment**, F6-J11).
+- A host whose run died at the kill deadline and may still live is asked only once it
+  says that the run is over ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers),
+  F5-J61). This holds for a task and for a job without one.
 - **[MWE] A job without a task is cleaned up when it finishes**, whatever its outcome
   (**judgment**, F6-J31). The core appends one `cleanup.requested {job_id, host_id, paths[]}`
   for every host that got one of its attempts and did not reject it. `paths[]` is empty,
@@ -1358,6 +1407,7 @@ one, because no check failed. The command stays surgical and needs an open surge
 | `green` → `refused` | pre-check | a P-rule fails | §4 | per row of §4 |
 | `green` → `armed` | `lander.armed` | pre-check passed; no hold; auto-merge off before | auto-merge on, the armed head recorded | confirmed |
 | `armed` → `green` | `lander.disarmed` | the head moved, a live attempt holds the PR, or the core did not arm it (§5) | auto-merge off; pre-check again | judgment (J125) |
+| `green`/`armed` → `open` | `repo.settings_applied` [MWE] | the ruleset starts to require `review`, and the core has no verdict on the head | the arm is taken back (§5) | judgment (F6-J27, F6-J61) |
 | `armed` → `queued` | observation | queue entry present | — | judgment |
 | `queued` → `merged` | observation | `merged` with a merge commit | flow 1 computed `done`; cleanup | confirmed (G9) |
 | `queued` → `queue-failed` | observation | removed from the queue | §5 | verified (T-2870) |
@@ -1390,7 +1440,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P8), `binding_fact` (e.g. the deleted ids) |
 | `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
 | `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
-| `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason`: `head-moved`, `live-attempt` or `not-armed` (J125, built); `landing-stop` (J84, not built) |
+| `lander.disarm_requested` / `lander.disarmed` | decision / read-back | core | `pr`, `head_sha`, `reason`: `head-moved`, `live-attempt` or `not-armed` (J125, built); `unreviewed` (F6-J61, built); `landing-stop` (J84, not built) |
 | `lander.merge_requested` / `lander.merged` | decision / read-back | core | `pr`, `head_sha` — the fallback direct merge on a repo without a queue (J84) |
 | `ci.dispatch_requested` | decision | core | `repo`, `workflow`, `ref` (fix-done check) |
 | `cleanup.requested` | decision | core | `task_id`, `host_id`, `paths[]`. v2 [MWE] has `task_id` or `job_id`, never both. A stored v1 reads as a task's (§8; F6-J31) |
@@ -1461,7 +1511,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
     The core still starts, with the alert `unfittable` (F6-J35).
 20. **Keeping the directory of a judged head because its files changed**: no code path
     (F6-J31).
-21. **A third review of a head on which two failed at the relaunch cap**: no code path (F6-J34).
+21. **Another review of a head whose failed reviews have six counted deaths**: no code path
+    (F6-J34).
 
 ## 13. Judgments introduced by this flow
 
@@ -1564,8 +1615,11 @@ rejected.
   alert.
 - **F6-J33**: notes stay in the record. Rejected: a follow-up row per note, because a review of
   every head would fill the queue with small work that nobody asked for.
-- **F6-J34**: one head gets at most two review jobs that fail at the relaunch cap. After them
-  `pr-unjudged` stands, and the driver uses `unstick` or `core task drop`. Rejected: a new job
+- **F6-J34** (the count changed on 2026-12-23): one head gets no more review jobs once its failed
+  ones have six counted deaths in all. Then `pr-unjudged` stands, and the driver uses `unstick` or
+  `core task drop`. Rejected: to count the jobs that failed at the relaunch cap, because a job with
+  two dead runs that then fails on its rejects is not one. A head got 18 such jobs and 36 paid
+  runs in a simulated week. Rejected: a new job
   every 6 h, which pays three runs each time without end for a fault of the PR. Rejected: the
   same limit for the cap on rejects, because a long outage would then need the driver.
   Rejected: the driver closes the PR, because its row starts afresh (J80) and the worker makes
@@ -1662,6 +1716,74 @@ Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is lin
   observation. Rejected: a second record, because the rules then read
   the closed one, unlink the PR in the same pass and start another worker.
 
+Five more of 2026-12-23, for the rule that creates the review (§3.1).
+
+- **F6-J54** (2026-12-23): one function of the state says whether a head needs a review, or names
+  the one reason why not. When several hold, the first of this order is the answer: no `review`
+  required, ended, no row (P4), a verdict, six counted deaths, an active review, a
+  live attempt, a waiting `unstick`, P1, P2, P6 or P7, the other checks or a landing state
+  that is not `open`, and last a failed review younger than 6 h. Rejected: a mark on the
+  landing record that a review was asked for, because the mark and the jobs could disagree, and
+  each cancel would have to clear it. The landing state is asked for as it is, so what gets a review and what a pass
+  makes `green` (F6-J27) cannot differ. P8 is not asked for: it refuses every head that has no
+  verdict yet.
+- **F6-J55** (2026-12-23): the reason of an `unstick` stays with the job that it started, until the
+  row's next job. The `Assign` is written after the attempt exists, and an attempt that dies
+  starts another one of the same job. Before, the reason was gone once the attempt existed, and
+  no worker ever saw it. Rejected: the reason in `attempt.created`, which stores it twice.
+- **F6-J56** (2026-12-23): the next review of a PR waits until the job of its cancelled one has
+  ended, also when the host does not answer the `Kill`, because one PR has one active review
+  (F6-J25). For a running review that takes KILL_DEADLINE at most on an online host, and
+  `core status` says what the PR waits for ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)).
+  The next one then starts although the old run may still live. That run pushes nothing, and
+  its result is not applied. Rejected: to wait for the word of the host, because a host that
+  never gives it would leave each later head without a review.
+- **F6-J57** (2026-12-23): the reason of an `unstick` has at most 256 KB (256,000 bytes), and a
+  longer one is refused with both numbers. The worker's prompt holds all of it. No flow gives a
+  number for the text of a task. The number is that of an ingested document
+  ([flow 11 §5.1](flow-11-generators-goals.md#51-submitting)), the only limit of a flow on a text
+  that an operator hands to a command. Rejected: the 2,000 characters of F5-J50, because that is
+  one field of one finding, and a reason can quote every finding of a `block`.
+- **F6-J58** (2026-12-23): the alerts of a failed job without a task end once a later job has the
+  same subject: `subject-job-failed`, `host-rejected`, `start-deadline` and `infra-requeues`. This
+  narrows J109, which keeps them for good. The next job says by itself how it goes, and a head that
+  every host rejects raised 108 alerts in a simulated week. The last failed job of a head keeps
+  its alerts, also when the PR gets a new head, because that head is another subject.
+
+Four more of 2026-12-23, for landing on the core's own verdict (§1, §3.2).
+
+- **F6-J60** (2026-12-23): on a repo whose ruleset requires exactly `review`, a check or status
+  that GitHub shows as `Review` or `REVIEW` is one named `review`. It moves no landing state, and
+  it raises `review-mismatch` when it contradicts the verdict. GitHub ignores the case of a
+  context, so a newer `Review: failure` covers the core's `success` (inferred). Rejected: an
+  exact comparison, because GitHub would then hold the PR back and nothing would say why. The
+  price is an alert when a workflow has a job of that name that fails. The required name stays
+  exact, as in §3.3: a ruleset that asks for `Review` and not for `review` asks for somebody's
+  workflow. Rejected: the same rule there, because the core would then land nothing on a repo
+  that never asked for its review.
+- **F6-J61** (2026-12-23, the reason `unreviewed` is a stored word): an arm of the core on a head
+  that needs a verdict and has none is taken back, also when the queue holds the head by now.
+  This happens when a ruleset starts to require `review`, which the core does not notice after
+  the enrolment yet (§3.2), and once for each PR that a core of before this rule armed on
+  GitHub's status. Rejected: leaving it on, because GitHub would then
+  wait for a status that anybody can forge, and merge on the core's arm. An entry in the queue
+  that the core did not make stays.
+- **F6-J62** (2026-12-23): `observed_at` is the time at which the core asked GitHub, and an
+  observation contradicts the core's status only if the core asked after the read-back. An
+  answer from before is asked for again, and the next one is recorded even if it is the same.
+  Otherwise the poller would take a second `failure` of somebody else for no news (F6-J9).
+  Rejected: any observation recorded after the read-back, because a poll that began before the
+  post would raise the alert. A clock that is set back delays the alert until it has caught up.
+  Until then every poll that shows the contradiction records an observation.
+  How soon GitHub shows a new status is not known. If a poll still gets the old one, the alert
+  stands until the next poll.
+- **F6-J63** (2026-12-23): only an open PR can contradict its status. This narrows F6-J32, which
+  named no end for a PR that merges: nothing polls it afterwards, so its alert would stand for
+  good, although the core passed the head. A merge without a pass is the second case, and that
+  alert does stand for good. The core reads it from the log, so it also names a PR that merged
+  under an earlier core, if the recorded ruleset required `review` by then. Rejected: a command to
+  acknowledge it, which belongs to every alert that does not clear and to a change of its own.
+
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
 cap), J84 (the merge path: queue fallback and the landing
@@ -1674,9 +1796,13 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 
 | where | the user sees | the user can do |
 |---|---|---|
-| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. [MWE] `review`: `none`, with what holds it if condition 4 of §3.1 does, such as `none (P6)`, `none (live attempt)` or `none (unstick waits)`; `running J-41`; or the verdict on the head, `V-3 block` (F6-J26). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
+| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, was refused, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
-| Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge; for `pr-unjudged`, `unstick` or drop the task |
+| Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task |
+
+The `review` of a PR is that of its current head. A job for another head is not shown there,
+and has its own line under Jobs. `running J-41` names an active job, also while it waits, and
+the line of the job says what holds it.
 
 ## Open questions
 

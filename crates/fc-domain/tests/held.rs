@@ -80,21 +80,6 @@ fn stopped(reset_at: Timestamp) -> Binding {
     })
 }
 
-fn review_requested() -> EventBody {
-    EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: HEAD.into(),
-                },
-            },
-            priority: None,
-        },
-    })
-}
-
 #[test]
 fn a_row_with_no_free_slot_is_held_by_the_runtime_once() {
     let (mut sim, _) = full_host();
@@ -298,34 +283,37 @@ fn a_job_without_a_task_is_held_by_itself() {
     config.tiers.insert(Tier::Complex, choices);
     let mut sim = Sim::ready_with(config);
     sim.input(with_slots(1));
-    let first = sim.start_task(1);
+    sim.input(requiring(&["ci", "review"]));
+    open_pr(&mut sim, 1, 7, HEAD);
+    let first = sim.start_task(2);
     let wait = |sim: &Sim, job: u64| match &sim.state.jobs[&JobId(job)].owner {
         state::Owner::Own { wait, .. } => wait.held.clone().map(|hold| hold.binding),
         state::Owner::Task { .. } => None,
     };
 
-    let on_request = sim.input(review_requested());
-    let held = wait(&sim, 30);
+    let on_green = sim.input(green(HEAD));
+    assert_eq!(active_review(&sim, 7), Some((56, head(7, HEAD))));
+    let held = wait(&sim, 56);
     finish(&mut sim, first);
-    let launched = wait(&sim, 30);
-    let job = at(30, 1);
+    let launched = wait(&sim, 56);
+    let job = at(56, 1);
     sim.start(job);
     let on_death = sim.input(death(job, Cause::Network));
 
     let no_slot = no_slot(&[]);
     assert_eq!(
-        on_request[1..],
+        on_green[1..],
         [
-            job_held(30, no_slot.clone()),
+            job_held(56, no_slot.clone()),
             fill_stopped(IdleReason::Limit, no_slot.clone(), 1)
         ]
     );
     assert_eq!(held, Some(no_slot));
     assert_eq!(launched, None);
-    // 5 min, plus 30 s of jitter from the job id.
+    // 5 min, plus 56 s of jitter from the job id.
     assert_eq!(
         on_death.last(),
-        Some(&job_held(30, backoff(T0 + Span::secs(330))))
+        Some(&job_held(56, backoff(T0 + Span::secs(356))))
     );
     sim.assert_replays();
 }
@@ -334,14 +322,14 @@ fn a_job_without_a_task_is_held_by_itself() {
 fn a_tier_with_no_runtime_is_held_without_the_name_of_one() {
     let mut sim = Sim::ready();
 
-    let decisions = sim.input(review_requested());
+    let (_, decisions) = place_review(&mut sim, head(7, HEAD));
 
     let no_runtime = Binding::Runtime {
         runtime: None,
         tags: Tags::new(),
     };
     assert_eq!(
-        decisions[1..],
+        decisions,
         [
             job_held(13, no_runtime.clone()),
             fill_stopped(IdleReason::Limit, no_runtime, 0)

@@ -15,12 +15,12 @@ use crate::model::{
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
-    JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
+    JobCreated, Judged, ResultApplied, TaskCreated, TaskPrLinked,
 };
-use crate::result::parse_worker_result;
+use crate::result::{Outcome, parse_worker_result};
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, LandingRecord, LimitHit,
+    DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, LimitHit,
     LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration,
     Release, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray,
     Task, Token, Wait,
@@ -102,6 +102,11 @@ impl State {
                         merge_queue: e.merge_queue,
                     });
                 }
+                self.each_landing(|state, record| {
+                    if record.pr.repo == e.repo {
+                        landing::settle(state, record);
+                    }
+                });
             }
             EventBody::HostEnrolled(e) => {
                 if let Some(pool) = &e.usage_probe_pool {
@@ -127,6 +132,7 @@ impl State {
                     last_seen: None,
                     last_cmd_acked: 0,
                     session_opened_at: None,
+                    online_since: None,
                     load: None,
                 });
             }
@@ -186,12 +192,12 @@ impl State {
                         properties: e.properties,
                         runtimes: e.runtimes.clone(),
                     });
-                    host.state = HostState::Online;
                     host.last_seen = Some(now);
                     host.last_cmd_acked = e.last_cmd_seq_applied;
                     host.pending_register = Some(e.running.clone());
                     host.finished.clone_from(&e.finished);
                 }
+                self.set_host_state(&e.host_id, HostState::Online);
             }
             EventBody::HostSessionOpened(e) => {
                 let (boot_count, now) = (self.boot_count, self.now);
@@ -311,7 +317,6 @@ impl State {
                 };
             }
 
-            EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
             EventBody::JobCreated(e) => self.job_created(e),
             EventBody::AttemptCreated(e) => self.attempt_created(e),
             EventBody::ReservationCharged(e) => {
@@ -329,10 +334,18 @@ impl State {
             // The outbox entry of §2.2. The state already shows it: the
             // attempt is `assigned`.
             EventBody::JobAssignPending(_) => {}
-            // The end of every attempt that was live releases it.
+            // Every attempt that was live is released at its end. One that
+            // died at the kill deadline is released later, when its host says
+            // that the run is over. For the idle clock that run ended at its
+            // death (F5-J55).
             EventBody::ReservationReleased(e) => {
                 let now = self.now;
-                self.last_run_end = Some(now);
+                let dead = self
+                    .attempt(e.at)
+                    .is_some_and(|attempt| matches!(attempt.state, AttemptState::Dead { .. }));
+                if !dead {
+                    self.last_run_end = Some(now);
+                }
                 let measured = self
                     .attempt_mut(e.at)
                     .and_then(|a| a.reservation.as_mut())
@@ -352,7 +365,9 @@ impl State {
                 }
             }
             EventBody::JobFinished(e) => {
+                let now = self.now;
                 if let Some(job) = self.jobs.get_mut(&e.job_id) {
+                    job.finished_at = Some(now);
                     job.state = match e.outcome {
                         JobOutcome::Succeeded => JobState::Succeeded,
                         JobOutcome::Failed => JobState::Failed,
@@ -484,6 +499,7 @@ impl State {
             }
             EventBody::ResultReceived(e) => {
                 self.stray_answered(e.at, &e.host_id);
+                self.ended_late(e.at, &e.host_id);
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
                     && attempt.result.is_none()
@@ -498,6 +514,13 @@ impl State {
             EventBody::ResultApplied(e) => self.result_applied(e),
             EventBody::JudgmentRecorded(e) => {
                 self.judgments.insert(e.judgment_id, e.clone());
+                let Judged::Review { subject, .. } = &e.judged;
+                let pr = subject.pr_ref();
+                self.each_landing(|state, record| {
+                    if record.pr == pr {
+                        landing::settle(state, record);
+                    }
+                });
             }
             EventBody::ResultRefused(e) => {
                 let failure = crate::brief::LastFailure {
@@ -508,6 +531,7 @@ impl State {
             }
             EventBody::DeathReported(e) => {
                 self.stray_answered(e.at, &e.host_id);
+                self.ended_late(e.at, &e.host_id);
                 let now = self.now;
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
@@ -523,12 +547,18 @@ impl State {
                 }
             }
             EventBody::AttemptKillOrdered(e) => {
+                let now = self.now;
                 if e.reason == KillReason::Superseded {
                     if let Some(stray) = self.stray_mut(e.at, &e.host_id) {
                         stray.ordered = true;
                     }
                 } else if let Some(attempt) = self.attempt_mut(e.at) {
-                    attempt.kill_ordered = Some(e.reason);
+                    attempt.kill_ordered = Some(KillOrder {
+                        reason: e.reason,
+                        at: now,
+                        seq,
+                        ended_late: false,
+                    });
                 }
             }
             EventBody::DeathClassified(e) => self.death_classified(e),
@@ -588,15 +618,12 @@ impl State {
                 }
             }
             EventBody::GhPrObserved(e) => {
-                let required = self
-                    .repos
-                    .get(&e.repo)
-                    .and_then(|repo| repo.settings.as_ref())
-                    .map(|settings| settings.required_checks.clone());
                 let pr = e.pr_ref();
-                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
-                    landing::observe(record, seq, e, required.as_deref());
-                }
+                self.each_landing(|state, record| {
+                    if record.pr == pr {
+                        landing::observe(state, record, seq, e);
+                    }
+                });
             }
             EventBody::GhPrUnreadable(e) => {
                 let pr = PrRef {
@@ -774,8 +801,23 @@ impl State {
     }
 
     fn set_host_state(&mut self, host_id: &HostId, state: HostState) {
+        let now = self.now;
         if let Some(host) = self.hosts.get_mut(host_id) {
+            if state == HostState::Online && host.state != HostState::Online {
+                host.online_since = Some(now);
+            }
             host.state = state;
+        }
+    }
+
+    /// The host says that a run is over whose death the core classified at
+    /// the kill deadline (F5-J55).
+    fn ended_late(&mut self, at: AttemptRef, host_id: &HostId) {
+        let unanswered = self
+            .attempt_mut(at)
+            .filter(|attempt| attempt.host_id == *host_id && attempt.unanswered_kill().is_some());
+        if let Some(order) = unanswered.and_then(|attempt| attempt.kill_ordered.as_mut()) {
+            order.ended_late = true;
         }
     }
 
@@ -833,22 +875,18 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(task_id) {
                     task.current_job = Some(e.job_id);
                     task.jobs.push(e.job_id);
+                    task.unstuck_for = None;
                 }
                 Owner::Task {
                     kind: *kind,
                     task_id: *task_id,
                 }
             }
-            Work::Taskless(job) => {
-                if let Some(asked) = self.job_requests.iter().position(|r| r == job) {
-                    self.job_requests.remove(asked);
-                }
-                Owner::Own {
-                    job: job.clone(),
-                    wait: Box::default(),
-                    cleanups: Vec::new(),
-                }
-            }
+            Work::Taskless(job) => Owner::Own {
+                job: job.clone(),
+                wait: Box::default(),
+                cleanups: Vec::new(),
+            },
         };
         self.jobs.insert(
             e.job_id,
@@ -861,6 +899,7 @@ impl State {
                 state: JobState::Active,
                 counted_deaths: 0,
                 attempts: Vec::new(),
+                finished_at: None,
             },
         );
     }
@@ -994,6 +1033,15 @@ impl State {
         }
     }
 
+    /// Runs `fold` on each landing record, with the rest of the state to read.
+    fn each_landing(&mut self, mut fold: impl FnMut(&Self, &mut LandingRecord)) {
+        let mut landings = std::mem::take(&mut self.landings);
+        for record in &mut landings {
+            fold(self, record);
+        }
+        self.landings = landings;
+    }
+
     fn landing_at_head(&mut self, pr: &PrRef, head_sha: &str) -> Option<&mut LandingRecord> {
         self.landings
             .iter_mut()
@@ -1025,6 +1073,7 @@ impl State {
             prs: Vec::new(),
             pr_intent: None,
             unstick: None,
+            unstuck_for: None,
             drop: None,
             backoff_step: 0,
             infra_streak: 0,
@@ -1053,7 +1102,7 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(task_id) {
                     task.held = None;
                     if e.reason == AttemptReason::Unstick {
-                        task.unstick = None;
+                        task.unstuck_for = task.unstick.take();
                     }
                 }
             }
@@ -1212,12 +1261,17 @@ impl State {
             .attestation
             .as_ref()
             .map(|a| a.remote_head_sha.clone());
-        let last = parse_worker_result(&received.payload)
-            .ok()
-            .map(|result| result.brief_final);
-        if outcome == WorkerOutcome::Finish {
+        let parsed = parse_worker_result(&received.payload).ok();
+        // The fence of §3.7 lands the head that the attempt speaks for: the
+        // one it named, or the one it started from and left in place. Any
+        // other head on the branch is somebody else's push (F5-J60).
+        let named = parsed
+            .as_ref()
+            .is_some_and(|result| matches!(result.outcome, Outcome::Finish { branch: Some(_) }));
+        if outcome == WorkerOutcome::Finish && (named || attempt.unmoved_head().is_some()) {
             attempt.reported_head_sha.clone_from(&head);
         }
+        let last = parsed.map(|result| result.brief_final);
         if let Some(task) = self.task_of_mut(e.at.job_id) {
             if let Some(last) = last {
                 task.brief.merge_final(&last);
@@ -1232,6 +1286,9 @@ impl State {
     }
 
     fn death_classified(&mut self, e: &DeathClassified) {
+        // A death at the kill deadline releases nothing (F5-J55), and the
+        // run is over for the idle clock all the same.
+        self.last_run_end = Some(self.now);
         let Some(attempt) = self.attempt_mut(e.at) else {
             return;
         };
@@ -1239,6 +1296,7 @@ impl State {
             cause: e.cause,
             counted: e.counted,
         };
+
         // Nothing applies it now. It is not dropped when it comes after a
         // reported death: version 1 of the rules applied such a result, and
         // the fold of `result.applied` reads it.
@@ -1318,6 +1376,7 @@ impl State {
             disarm_requested: None,
             was_queued: false,
             was_armed: false,
+            merged_unreviewed: None,
             refusal: None,
             review_posts: Vec::new(),
         });

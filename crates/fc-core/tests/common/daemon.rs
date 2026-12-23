@@ -171,7 +171,7 @@ async fn session(
             host_id: config.host_id.clone(),
             daemon_version: "stub".into(),
             protocol_major: 1,
-            protocol_minor: 0,
+            protocol_minor: 1,
             boot_id: BOOT.into(),
             tags: vec!["linux".into()],
             resources: Some(pb::Resources {

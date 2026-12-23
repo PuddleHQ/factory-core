@@ -65,6 +65,13 @@ fn finish(sim: &mut Sim, n: u64) -> Vec<EventBody> {
     sim.input(result(sim.current(n), payload, None))
 }
 
+/// The work of row `n` goes on in a follow-up that waits for a decision.
+fn finish_undecided(sim: &mut Sim, n: u64) -> Vec<EventBody> {
+    let payload =
+        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"}));
+    sim.input(result(sim.current(n), payload, None))
+}
+
 /// The worker of row `n` finds that it is a duplicate of `of`.
 fn hold_duplicate(sim: &mut Sim, n: u64, of: u64) -> Vec<EventBody> {
     let hold = json!({"reason": "duplicate", "of_task": format!("T-{of}")});
@@ -168,6 +175,63 @@ fn an_edge_that_moves_to_a_done_task_releases_the_row_in_the_same_pass() {
         [moved(2, 1, &[3], DepCause::Duplicate)]
     );
     assert_eq!(sim.task_state(2), TaskState::Running);
+}
+
+/// T-3 waits for T-1, a duplicate of T-2 whose pull request is in review. The
+/// verdict ends nothing: T-2 is done with its merge.
+#[test]
+fn a_row_behind_a_reviewed_pull_request_waits_for_its_merge_and_not_for_the_verdict() {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(requiring(&["ci", "review"]));
+    open_pr(&mut sim, 2, 7, HEAD);
+    sim.start_task(1);
+    sim.input(waiting_for(3, &[1]));
+    let review = start_review(&mut sim, head(7, HEAD));
+
+    let on_move = hold_duplicate(&mut sim, 1, 2);
+    let held_by = [edges_of(&sim, 3), vec![(2, Until::Done)]];
+    let under_review = active_review(&sim, 7);
+    sim.input(verdict_of(review, "pass", &[]));
+    let after_the_verdict = [sim.task_state(2), sim.task_state(3)];
+    let mut merged = seen(7, HEAD);
+    merged.state = PrState::Merged;
+    sim.input(observed(merged));
+
+    assert!(on_move.contains(&moved(3, 1, &[2], DepCause::Duplicate)));
+    assert_eq!(held_by[0], held_by[1]);
+    assert_eq!(under_review, Some((review.job_id.0, head(7, HEAD))));
+    assert_eq!(after_the_verdict, [TaskState::Running, queued(None)]);
+    assert_eq!(
+        [sim.task_state(2), sim.task_state(3)],
+        [DONE, TaskState::Running]
+    );
+    sim.assert_replays();
+}
+
+/// The work of T-1 goes on in the follow-up T-3 while a review of its pull
+/// request runs. The merge of that pull request is not the end of the work.
+#[test]
+fn an_edge_that_moved_to_a_follow_up_is_not_met_by_the_merge_of_the_reviewed_pull_request() {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    let review = reviewed_by_the_core(&mut sim);
+    sim.input(waiting_for(2, &[1]));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    sim.start(sim.current(1));
+
+    let on_finish = finish_undecided(&mut sim, 1);
+    sim.input(death(review, Cause::Cancelled));
+    let mut merged = seen(7, HEAD);
+    merged.state = PrState::Merged;
+    sim.input(observed(merged));
+
+    assert!(on_finish.contains(&moved(2, 1, &[3], DepCause::FinishedBy)));
+    assert_eq!(sim.task_state(1), finished_by(3));
+    assert_eq!(edges_of(&sim, 2), [(3, Until::Done)]);
+    assert_eq!(sim.task_state(2), queued(None));
 }
 
 #[test]

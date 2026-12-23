@@ -235,6 +235,138 @@ fn a_run_that_outlives_the_drop_on_a_lost_host_is_killed_and_cleaned_up() {
     assert_eq!(sim.task_state(1), DROPPED);
 }
 
+/// Drops T-1 after the core gave up waiting for the end of its killed run
+/// (F5-J55). Returns the run, which may still live on `h1`.
+fn dropped_beside_its_run() -> (Sim, AttemptRef) {
+    let (mut sim, at) = Sim::running();
+    sim.wait(Span::mins(25));
+    assert!(matches!(sim.task_state(1), TaskState::Queued { .. }));
+    let waiting = sim.task_state(1);
+
+    let decisions = give(&mut sim, drop_task(1));
+
+    assert_eq!(
+        decisions,
+        [dropped(1, waiting), job_finished(13, JobOutcome::Cancelled)]
+    );
+    (sim, at)
+}
+
+/// The daemon would remove the directory under the run. So the core asks for
+/// that once the host says that the run is over, and a push that comes with it
+/// opens no pull request.
+#[test]
+fn a_run_that_may_outlive_the_drop_keeps_its_directory_and_its_push_opens_nothing() {
+    let cleanup = EventBody::CleanupRequested(CleanupRequested {
+        of: CleanupOf::Task(TaskId(1)),
+        host_id: "h1".into(),
+        paths: vec!["/work/J-13/a1".into()],
+    });
+    let ends: [fn(AttemptRef) -> EventBody; 2] = [
+        |at| death(at, Cause::Cancelled),
+        |at| finish_with_branch(at, HEAD),
+    ];
+    for end in ends {
+        let (mut sim, at) = dropped_beside_its_run();
+        assert_eq!(sim.wait(Span::mins(30)), []);
+
+        let late = sim.input(end(at));
+
+        assert_eq!(
+            late[..2],
+            [released(at, ReleaseCause::Dead), cleanup.clone()]
+        );
+        assert_eq!(names(&late[2..]), ["alert.cleared"]);
+        assert_eq!(sim.state.landings, []);
+        let of_a_pr = |intent: &Intent| matches!(intent, Intent::OpenPr { .. });
+        assert!(!sim.state.outbox().iter().any(of_a_pr));
+        assert_eq!(sim.task_state(1), DROPPED);
+        sim.assert_replays();
+    }
+}
+
+/// T-1 is queued behind a red `ci` after the run of an `unstick` died, and its
+/// pull request 7 is open on a repo that requires `review`.
+fn queued_on_a_repo_with_reviews(mut sim: Sim) -> Sim {
+    sim.input(seen(PrState::Open));
+    sim.input(unstick());
+    let worker = sim.current(1);
+    sim.start(worker);
+    sim.input(death(worker, Cause::Network));
+    assert!(matches!(sim.task_state(1), TaskState::Queued { .. }));
+    sim
+}
+
+/// The pull request of the dropped T-1 is opened again, with `ci` passing.
+fn reopened_after_the_drop(sim: &mut Sim) -> Vec<EventBody> {
+    sim.input(seen(PrState::Closed));
+    give(sim, drop_task(1));
+    let mut decisions = sim.input(green(HEAD));
+    decisions.extend(sim.wait(Span::hours(1)));
+    assert_eq!(sim.task_state(1), DROPPED);
+    let is_open = |record: &state::LandingRecord| record.is_open();
+    assert_eq!(sim.state.landing(&pr(7)).map(is_open), Some(true));
+    decisions
+}
+
+#[test]
+fn the_running_review_of_a_dropped_row_is_cancelled_and_no_other_is_created() {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    let review = reviewed_by_the_core(&mut sim);
+    let mut sim = queued_on_a_repo_with_reviews(sim);
+    assert_eq!(
+        active_review(&sim, 7),
+        Some((review.job_id.0, head(7, HEAD)))
+    );
+
+    sim.input(seen(PrState::Closed));
+    let kill = EventBody::AttemptKillOrdered(AttemptKillOrdered {
+        at: review,
+        host_id: "h1".into(),
+        reason: KillReason::Cancelled,
+    });
+    let ordered = sim.log.iter().filter(|event| event.body == kill).count();
+    give(&mut sim, drop_task(1));
+    let on_death = sim.input(death(review, Cause::Cancelled));
+    let mut later = sim.input(green(HEAD));
+    later.extend(sim.wait(Span::hours(1)));
+
+    assert_eq!(ordered, 1);
+    let end = job_finished(review.job_id.0, JobOutcome::Cancelled);
+    assert!(on_death.contains(&end), "{on_death:?}");
+    assert_eq!(reviews_created(&later), []);
+    assert_eq!(active_review(&sim, 7), None);
+    sim.assert_replays();
+}
+
+/// The head has no review yet, and only the row keeps it from one.
+#[test]
+fn a_head_that_waits_for_its_review_gets_none_after_the_drop_of_its_row() {
+    let mut sim = queued_on_a_repo_with_reviews(landing_on(&["ci", "review"]));
+
+    let decisions = reopened_after_the_drop(&mut sim);
+
+    assert_eq!(reviews_created(&decisions), []);
+    assert_eq!(active_review(&sim, 7), None);
+}
+
+/// The head has the core's `pass` and turns green after the drop.
+#[test]
+fn the_pull_request_of_a_dropped_row_is_not_armed() {
+    let mut sim = landing_on(&["ci", "review"]);
+    let review = start_review(&mut sim, head(7, HEAD));
+    sim.input(seen(PrState::Open));
+    sim.input(verdict_of(review, "pass", &[]));
+    let mut sim = queued_on_a_repo_with_reviews(sim);
+
+    reopened_after_the_drop(&mut sim);
+
+    let arms = |event: &&Event| matches!(event.body, EventBody::LanderArmRequested(_));
+    assert_eq!(sim.log.iter().filter(arms).count(), 0);
+    let owed_arm = |intent: &Intent| matches!(intent, Intent::Arm { .. });
+    assert!(!sim.state.outbox().iter().any(owed_arm));
+}
+
 #[test]
 fn a_blocked_row_is_dropped_with_the_unstick_that_waits() {
     let (mut sim, first) = Sim::running();
@@ -285,7 +417,7 @@ fn a_paused_row_is_dropped() {
 #[test]
 fn a_row_is_dropped_once_its_pull_request_is_closed() {
     let mut sim = queued_with_a_pr();
-    let review = start_review(&mut sim, head(7, HEAD));
+    let review = start_placed_review(&mut sim, head(7, HEAD));
     let while_open = verdict(&sim, &drop_task(1));
 
     sim.input(seen(PrState::Closed));

@@ -160,8 +160,8 @@ The first line that fits applies, and again if it fits the new task too:
   - The key of another command is refused, for a drop and for `core task remove-dep`. The other
     commands answer with the first record of the key. After that answer the row would still wait,
     or still run, and the driver would not know it.
-  - The reason has at most 1000 characters. `core status` shows it with the row. No prompt
-    holds it.
+  - The reason has at most 1000 characters. `core status` shows it on the line of the row, and no
+    prompt holds it. The reason of an `unstick` may be longer (F6-J57), because a worker reads it.
   - A drop is final. No command brings the row back. The driver adds the work again as a new
     task.
 - **A wait for a later milestone never ends** (**judgment**, F4-J22, issue 27). A row

@@ -8,17 +8,18 @@ use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, TaskKind, TaskSource,
-    TaskState, TasklessWork, TransitionCause,
+    Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, ReviewSubject, TaskKind,
+    TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskUnstuck,
+    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, RepoEnrolled, TaskCreated,
+    TaskDepChanged, TaskDropRequested, TaskUnstuck,
 };
 use fc_domain::placement::Board;
-use fc_domain::state::{Job, Owner, State};
+use fc_domain::state::{Job, LandingRecord, Owner, State};
 use fc_domain::{
-    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, ParseIdError, PoolId, RepoName, TaskId,
+    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
+    PrRef, RepoName, Span, TaskId, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -92,19 +93,28 @@ fn invalid(why: impl Into<String>) -> Status {
     Status::invalid_argument(why.into())
 }
 
-fn ids<T: std::str::FromStr<Err = ParseIdError>>(list: &[String]) -> Result<Vec<T>, Status> {
-    list.iter()
-        .map(|s| s.parse().map_err(|e: ParseIdError| invalid(e.to_string())))
-        .collect()
-}
-
-fn task_id(id: &str) -> Result<TaskId, Status> {
-    id.parse().map_err(|e: ParseIdError| invalid(e.to_string()))
+/// An id as the core writes it. The parser of the domain also takes `T-01` and
+/// `T-+1`. It stays so, because the log keeps the text of a result, and a
+/// replay reads the `deps` in it again.
+fn id<T>(text: &str) -> Result<T, Status>
+where
+    T: std::str::FromStr<Err = ParseIdError> + std::fmt::Display,
+{
+    let id: T = text
+        .parse()
+        .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+    let written = id.to_string();
+    if written == text {
+        Ok(id)
+    } else {
+        Err(invalid(format!("{text:?} is not an id: write {written}")))
+    }
 }
 
 /// The longest reason of a drop, in characters. `core status` shows it on the
-/// line of its task.
-const MAX_REASON: usize = 1_000;
+/// line of its task, so it is far shorter than the reason of an `unstick`,
+/// which a worker reads as its instructions.
+const MAX_DROP_REASON: usize = 1_000;
 
 /// Refuses to answer `requested` with the record of another command, which
 /// used the key first.
@@ -155,6 +165,10 @@ fn new_token() -> Result<String, Status> {
         .map_err(|e| Status::internal(format!("reading /dev/urandom: {e}")))?;
     Ok(format!("fch_{}", crate::hex(&bytes)))
 }
+
+/// The longest reason of an `unstick`, in bytes: the worker's prompt holds all
+/// of it. It is the 256 KB of an ingested document (F6-J57).
+const MAX_UNSTICK_REASON: usize = 256_000;
 
 /// GitHub's longest owner and repository names, in bytes.
 const MAX_OWNER: usize = 39;
@@ -284,7 +298,11 @@ impl Operator for OperatorService {
         if r.title.trim().is_empty() {
             return Err(invalid("a task needs a title"));
         }
-        let deps = ids(&r.deps)?.into_iter().map(Edge::done).collect();
+        let deps = r
+            .deps
+            .iter()
+            .map(|dep| id(dep).map(Edge::done))
+            .collect::<Result<_, _>>()?;
         let repo = RepoName(r.repo);
         let footprint = Footprint {
             files: r.footprint_files,
@@ -326,9 +344,15 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::TaskUnstickReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let task_id = task_id(&r.task_id)?;
+        let task_id = id(&r.task_id)?;
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
+        }
+        if r.reason.len() > MAX_UNSTICK_REASON {
+            return Err(invalid(format!(
+                "the reason of an unstick has {} bytes, at most {MAX_UNSTICK_REASON}",
+                r.reason.len()
+            )));
         }
         let unstuck = EventBody::TaskUnstuck(TaskUnstuck {
             task_id,
@@ -351,14 +375,14 @@ impl Operator for OperatorService {
         // question 2 of flow 4, and this is the place for that check.
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let task_id = task_id(&r.task_id)?;
+        let task_id = id(&r.task_id)?;
         if r.reason.trim().is_empty() {
             return Err(invalid("a drop needs --reason"));
         }
         let length = r.reason.chars().count();
-        if length > MAX_REASON {
+        if length > MAX_DROP_REASON {
             return Err(invalid(format!(
-                "a reason has at most {MAX_REASON} characters, and this one has {length}"
+                "a reason has at most {MAX_DROP_REASON} characters, and this one has {length}"
             )));
         }
         let requested = EventBody::TaskDropRequested(TaskDropRequested {
@@ -383,8 +407,8 @@ impl Operator for OperatorService {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
         let removed = EventBody::TaskDepChanged(TaskDepChanged {
-            task_id: task_id(&r.task_id)?,
-            dep: task_id(&r.dep)?,
+            task_id: id(&r.task_id)?,
+            dep: id(&r.dep)?,
             to: Vec::new(),
             cause: DepCause::Removed,
         });
@@ -425,6 +449,54 @@ impl Operator for OperatorService {
         self.actor(&request)?;
         Ok(Response::new(status(&self.writer.state())))
     }
+
+    async fn judgment_show(
+        &self,
+        request: Request<pb::JudgmentShowRequest>,
+    ) -> Result<Response<pb::JudgmentShowReply>, Status> {
+        self.actor(&request)?;
+        let id: JudgmentId = id(&request.into_inner().judgment_id)?;
+        let state = self.writer.state();
+        let judgment = state
+            .judgments
+            .get(&id)
+            .ok_or_else(|| Status::not_found(format!("no judgment {id}")))?;
+        Ok(Response::new(judgment_shown(judgment)))
+    }
+}
+
+fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
+    let id = judgment.judgment_id;
+    let Judged::Review {
+        subject,
+        verdict,
+        evidence,
+    } = &judgment.judged;
+    let findings = evidence
+        .iter()
+        .zip(1_u32..)
+        .map(|(finding, place)| pb::JudgmentFinding {
+            id: format!("{id}.{place}"),
+            file: finding.file.clone(),
+            line: finding.line,
+            what: finding.what.clone(),
+            why: finding.why.clone(),
+            way_out: finding.way_out.clone(),
+            blocking: finding.blocking,
+        });
+    pb::JudgmentShowReply {
+        judgment_id: id.to_string(),
+        kind: wire_tag(&judgment.judged),
+        job_id: judgment.job_id.to_string(),
+        subject: head_name(subject),
+        verdict: wire_name(verdict),
+        reason: judgment.reason.clone(),
+        findings: findings.collect(),
+    }
+}
+
+fn head_name(head: &ReviewSubject) -> String {
+    format!("{}#{} at {}", head.repo, head.pr, head.head_sha)
 }
 
 #[expect(
@@ -435,11 +507,18 @@ fn percent(share: Bp) -> f32 {
     share.0 as f32 / 100.0
 }
 
-/// The active jobs without a task. One that ended leaves the list, and a
-/// failed one has its alert.
-fn job_statuses(state: &State, waits: &Waits) -> Vec<pb::JobStatus> {
+/// How long a job without a task that failed stays in the status (flow 5 §11).
+const FAILED_SHOWN: Span = Span::hours(24);
+
+/// The jobs without a task that `pick` takes.
+fn job_statuses(state: &State, waits: &Waits, pick: impl Fn(&Job) -> bool) -> Vec<pb::JobStatus> {
     let own = |job: &Job| {
-        let Owner::Own { job: taskless, .. } = &job.owner else {
+        let Owner::Own {
+            job: taskless,
+            wait,
+            ..
+        } = &job.owner
+        else {
             return None;
         };
         let attempt = job.attempts.last();
@@ -447,9 +526,7 @@ fn job_statuses(state: &State, waits: &Waits) -> Vec<pb::JobStatus> {
             job_id: job.job_id.to_string(),
             kind: wire_name(taskless.work.kind()),
             subject: match &taskless.work {
-                TasklessWork::Review { subject } => {
-                    format!("{}#{} at {}", subject.repo, subject.pr, subject.head_sha)
-                }
+                TasklessWork::Review { subject } => head_name(subject),
             },
             priority: format!("{:?}", taskless.priority()),
             wait: waits.jobs.get(&job.job_id).cloned().unwrap_or_default(),
@@ -457,13 +534,11 @@ fn job_statuses(state: &State, waits: &Waits) -> Vec<pb::JobStatus> {
             attempt_state: attempt.map_or_else(String::new, |a| wire_tag(&a.state)),
             host_id: attempt.map_or_else(String::new, |a| a.host_id.0.clone()),
             counted_deaths: job.counted_deaths,
+            rejects: wait.rejects,
         })
     };
-    let active = state
-        .jobs
-        .values()
-        .filter(|job| job.state == JobState::Active);
-    active.filter_map(own).collect()
+    let picked = state.jobs.values().filter(|job| pick(job));
+    picked.filter_map(own).collect()
 }
 
 /// What holds each waiting row and job now, in words.
@@ -487,8 +562,104 @@ impl Waits {
     }
 }
 
+/// What the core has on each PR, found without a walk per row.
+struct Prs<'a> {
+    state: &'a State,
+    landings: BTreeMap<&'a PrRef, &'a LandingRecord>,
+    /// The PR and the verdict that hold back the review of the first PR.
+    held: BTreeMap<&'a PrRef, (&'a PrRef, JudgmentId)>,
+    /// The verdict on each head.
+    verdicts: BTreeMap<Head<'a>, &'a JudgmentRecorded>,
+    /// The active review of each head.
+    running: BTreeMap<Head<'a>, JobId>,
+}
+
+/// Repo, PR and commit.
+type Head<'a> = (&'a RepoName, u64, &'a str);
+
+impl<'a> Prs<'a> {
+    fn of(state: &'a State) -> Self {
+        let head = |head: &'a ReviewSubject| (&head.repo, head.pr, head.head_sha.as_str());
+        let active = state.jobs.values().filter_map(|job| match &job.owner {
+            Owner::Own { job: taskless, .. } if job.state == JobState::Active => {
+                let TasklessWork::Review { subject } = &taskless.work;
+                Some((head(subject), job.job_id))
+            }
+            Owner::Own { .. } | Owner::Task { .. } => None,
+        });
+        let verdicts = state.judgments.values().map(|judgment| {
+            let Judged::Review { subject, .. } = &judgment.judged;
+            (head(subject), judgment)
+        });
+        Self {
+            state,
+            held: state.reviews_held(),
+            landings: state.landings.iter().map(|l| (&l.pr, l)).collect(),
+            verdicts: verdicts.collect(),
+            running: active.collect(),
+        }
+    }
+
+    /// The review of the PR's current head (flow 6 §14): its verdict, its
+    /// active job, or `none` with what holds it back.
+    fn review(&self, landing: &LandingRecord) -> String {
+        let pr = &landing.pr;
+        let at = (&pr.repo, pr.number, landing.head_sha.as_str());
+        if let Some(judgment) = self.verdicts.get(&at) {
+            let Judged::Review { verdict, .. } = &judgment.judged;
+            return format!("{} {}", judgment.judgment_id, wire_name(verdict));
+        }
+        let held = match self.state.review_due(pr) {
+            // A repo that stopped to require `review` keeps the job it has.
+            None | Some(Err(NoReview::NotRequired)) => {
+                return self
+                    .running
+                    .get(&at)
+                    .map_or_else(|| "none".into(), |job_id| format!("running {job_id}"));
+            }
+            Some(Ok(_) | Err(NoReview::Ended | NoReview::NotReady | NoReview::Judged)) => {
+                return "none".into();
+            }
+            Some(Err(NoReview::Active { job_id })) => return format!("running {job_id}"),
+            Some(Err(NoReview::Cancelled { job_id })) => {
+                format!("{job_id} is cancelled and has not ended")
+            }
+            Some(Err(NoReview::OtherHead { job_id })) => {
+                format!("{job_id} of another head has not ended")
+            }
+            Some(Err(NoReview::LiveAttempt)) => "live attempt".into(),
+            Some(Err(NoReview::UnstickWaits)) => "unstick waits".into(),
+            Some(Err(NoReview::Precheck(rule))) => format!("{rule:?}"),
+            Some(Err(NoReview::Failed { job_id, until })) => {
+                format!("{job_id} failed, the next not before {} ms", until.0)
+            }
+            Some(Err(NoReview::Spent)) => format!(
+                "at least {} counted deaths in the failed reviews of the head",
+                knobs::REVIEW_DEATHS_MAX
+            ),
+        };
+        format!("none ({held})")
+    }
+
+    fn status(&self, pr: &PrRef) -> pb::PrStatus {
+        let landing = self.landings.get(pr);
+        pb::PrStatus {
+            repo: pr.repo.0.clone(),
+            number: pr.number,
+            landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
+            head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
+            review_held_by: self
+                .held
+                .get(pr)
+                .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
+            review: landing.map_or_else(|| "none".into(), |l| self.review(l)),
+        }
+    }
+}
+
 fn status(state: &State) -> pb::StatusReply {
     let waits = Waits::of(state);
+    let prs = Prs::of(state);
     let tasks = state
         .tasks
         .values()
@@ -514,22 +685,7 @@ fn status(state: &State) -> pb::StatusReply {
                 attempt_state: current.map_or_else(String::new, |(_, a)| wire_tag(&a.state)),
                 host_id: current.map_or_else(String::new, |(_, a)| a.host_id.0.clone()),
                 counted_deaths: current.map_or(0, |(job, _)| job.counted_deaths),
-                prs: task
-                    .prs
-                    .iter()
-                    .map(|pr| {
-                        let landing = state.landing(pr);
-                        pb::PrStatus {
-                            repo: pr.repo.0.clone(),
-                            number: pr.number,
-                            landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
-                            head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
-                            review_held_by: state
-                                .review_held_by(pr)
-                                .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
-                        }
-                    })
-                    .collect(),
+                prs: task.prs.iter().map(|pr| prs.status(pr)).collect(),
                 drop_reason: task.drop.clone().unwrap_or_default(),
             }
         })
@@ -580,7 +736,11 @@ fn status(state: &State) -> pb::StatusReply {
     pb::StatusReply {
         last_event_seq: state.last_seq,
         tasks,
-        jobs: job_statuses(state, &waits),
+        jobs: job_statuses(state, &waits, |job| job.state == JobState::Active),
+        failed_jobs: job_statuses(state, &waits, |job| {
+            let is_recent = |at| state.now - at < FAILED_SHOWN;
+            job.state == JobState::Failed && job.finished_at.is_some_and(is_recent)
+        }),
         hosts,
         pools,
         alerts,

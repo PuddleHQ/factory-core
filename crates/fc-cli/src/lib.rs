@@ -49,6 +49,8 @@ pub enum Command {
     Task(TaskCommand),
     #[command(subcommand)]
     Effect(EffectCommand),
+    #[command(subcommand)]
+    Judgment(JudgmentCommand),
     /// Tasks, hosts, pools and alerts as the core sees them.
     Status,
 }
@@ -93,6 +95,15 @@ pub enum EffectCommand {
     Retry {
         #[arg(long, allow_hyphen_values = true)]
         reason: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JudgmentCommand {
+    /// Print a verdict of the factory, its reason and each finding.
+    Show {
+        /// Its id, such as V-3.
+        judgment: String,
     },
 }
 
@@ -208,10 +219,15 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         clippy::print_stderr,
         reason = "the key goes to stderr so stdout stays the command's output"
     )]
-    if !matches!(cli.command, Command::Status) {
-        eprintln!("idempotency key: {key} (retry with --idem-key {key})");
+    if !matches!(cli.command, Command::Status | Command::Judgment(_)) {
+        eprint!(
+            "{}",
+            one_line(&format!(
+                "idempotency key: {key} (retry with --idem-key {key})"
+            ))
+        );
     }
-    let out = match cli.command {
+    let lines = match cli.command {
         Command::Repo(RepoCommand::Add {
             repo,
             integration_branch,
@@ -228,11 +244,11 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 })
                 .await?
                 .into_inner();
-            format!(
-                "enrolled {repo} as event {}{}\n",
+            vec![format!(
+                "enrolled {repo} as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
         Command::Host(HostCommand::Add {
             name,
@@ -241,28 +257,15 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
             max_jobs,
             usage_probe,
         }) => {
-            let reply = client
-                .host_add(pb::HostAddRequest {
-                    idempotency_key: key,
-                    name,
-                    tags,
-                    load_ceiling_pct,
-                    max_jobs,
-                    usage_probe_pool: usage_probe.unwrap_or_default(),
-                })
-                .await?
-                .into_inner();
-            if reply.duplicate {
-                format!(
-                    "host {} was enrolled by this key before; its token was shown then\n",
-                    reply.host_id
-                )
-            } else {
-                format!(
-                    "enrolled host {} as event {}\ntoken (shown once): {}\n",
-                    reply.host_id, reply.event_seq, reply.enrolment_token
-                )
-            }
+            let request = pb::HostAddRequest {
+                idempotency_key: key,
+                name,
+                tags,
+                load_ceiling_pct,
+                max_jobs,
+                usage_probe_pool: usage_probe.unwrap_or_default(),
+            };
+            host_added(&client.host_add(request).await?.into_inner())
         }
         Command::Task(command) => task(&mut client, key, command).await?,
         Command::Effect(EffectCommand::Retry { reason }) => {
@@ -273,19 +276,29 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 })
                 .await?
                 .into_inner();
-            format!(
-                "every given-up effect is tried again as event {}{}\n",
+            vec![format!(
+                "every given-up effect is tried again as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
+        Command::Judgment(JudgmentCommand::Show { judgment }) => {
+            let request = pb::JudgmentShowRequest {
+                judgment_id: judgment,
+            };
+            shown(&client.judgment_show(request).await?.into_inner())
+        }
     };
-    Ok(out)
+    Ok(lines.iter().map(|line| one_line(line)).collect())
 }
 
-async fn task(client: &mut Client, key: String, command: TaskCommand) -> Result<String, Error> {
-    let out = match command {
+async fn task(
+    client: &mut Client,
+    key: String,
+    command: TaskCommand,
+) -> Result<Vec<String>, Error> {
+    Ok(match command {
         TaskCommand::Add(add) => task_add(client, key, add).await?,
         TaskCommand::Unstick { task, reason } => {
             let reply = client
@@ -296,11 +309,11 @@ async fn task(client: &mut Client, key: String, command: TaskCommand) -> Result<
                 })
                 .await?
                 .into_inner();
-            format!(
-                "unstuck {task} as event {}{}\n",
+            vec![format!(
+                "unstuck {task} as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
         TaskCommand::Drop { task, reason } => {
             let reply = client
@@ -311,11 +324,11 @@ async fn task(client: &mut Client, key: String, command: TaskCommand) -> Result<
                 })
                 .await?
                 .into_inner();
-            format!(
-                "dropped {task} as event {}{}\n",
+            vec![format!(
+                "dropped {task} as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
         TaskCommand::RemoveDep { task, dep } => {
             let reply = client
@@ -326,17 +339,32 @@ async fn task(client: &mut Client, key: String, command: TaskCommand) -> Result<
                 })
                 .await?
                 .into_inner();
-            format!(
-                "removed the dep of {task} on {dep} as event {}{}\n",
+            vec![format!(
+                "removed the dep of {task} on {dep} as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )
+            )]
         }
-    };
-    Ok(out)
+    })
 }
 
-async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<String, Error> {
+fn host_added(reply: &pb::HostAddReply) -> Vec<String> {
+    if reply.duplicate {
+        return vec![format!(
+            "host {} was enrolled by this key before; its token was shown then",
+            reply.host_id
+        )];
+    }
+    vec![
+        format!(
+            "enrolled host {} as event {}",
+            reply.host_id, reply.event_seq
+        ),
+        format!("token (shown once): {}", reply.enrolment_token),
+    ]
+}
+
+async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<Vec<String>, Error> {
     let text = match &add.text_file {
         Some(path) => std::fs::read_to_string(path)?,
         None => String::new(),
@@ -361,24 +389,30 @@ async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<Stri
         })
         .await?
         .into_inner();
-    Ok(format!(
-        "created {} as event {}{}\n",
+    Ok(vec![format!(
+        "created {} as event {}{}",
         reply.task_id,
         reply.event_seq,
         duplicate_note(reply.duplicate)
-    ))
+    )])
 }
 
-/// Why something waits, or nothing when it does not.
+/// Why something waits, or nothing when it does not. The reason can hold the
+/// tags of a row, which a run may have written.
 fn held(wait: &str) -> String {
     if wait.is_empty() {
         String::new()
     } else {
-        format!(" held: {wait}")
+        format!(" held: {}", quoted(wait))
     }
 }
 
-fn status(reply: &pb::StatusReply) -> String {
+/// A text from outside, between quotes that it cannot close.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', r"\\").replace('"', r#"\""#))
+}
+
+fn status(reply: &pb::StatusReply) -> Vec<String> {
     let mut lines = vec![format!("last event {}", reply.last_event_seq)];
     for t in &reply.tasks {
         let blocked = if t.blocked_reason.is_empty() {
@@ -390,7 +424,7 @@ fn status(reply: &pb::StatusReply) -> String {
         let dropped = if t.drop_reason.is_empty() {
             String::new()
         } else {
-            format!(" reason: {}", t.drop_reason)
+            format!(" reason: {}", quoted(&t.drop_reason))
         };
         let job = if t.current_job.is_empty() {
             String::new()
@@ -404,44 +438,33 @@ fn status(reply: &pb::StatusReply) -> String {
             .prs
             .iter()
             .map(|pr| {
+                let review = if pr.review.is_empty() {
+                    String::new()
+                } else {
+                    format!(", review: {}", pr.review)
+                };
                 let held = if pr.review_held_by.is_empty() {
                     String::new()
                 } else {
                     format!(", review held by {}", pr.review_held_by)
                 };
                 format!(
-                    " | {}#{} {} at {}{held}",
+                    " | {}#{} {} at {}{review}{held}",
                     pr.repo, pr.number, pr.landing_state, pr.head_sha
                 )
             })
             .collect();
         lines.push(format!(
-            "task {} [{}] {} {}{blocked}{wait}{dropped}{job}{}",
+            "task {} [{}] {}{blocked}{wait}{dropped}{job}{} {}",
             t.task_id,
             t.priority,
             t.state,
-            t.title,
-            prs.concat()
+            prs.concat(),
+            quoted(&t.title)
         ));
     }
-    lines.extend(reply.jobs.iter().map(|j| {
-        let attempt = if j.attempt == 0 {
-            String::new()
-        } else {
-            format!(
-                " | {}/{} {} on {} ({} counted deaths)",
-                j.job_id, j.attempt, j.attempt_state, j.host_id, j.counted_deaths
-            )
-        };
-        format!(
-            "job {} [{}] {} {}{}{attempt}",
-            j.job_id,
-            j.priority,
-            j.kind,
-            j.subject,
-            held(&j.wait)
-        )
-    }));
+    lines.extend(reply.jobs.iter().map(|j| job(j, &held(&j.wait))));
+    lines.extend(reply.failed_jobs.iter().map(|j| job(j, " failed")));
     lines.extend(reply.hosts.iter().map(|h| {
         format!(
             "host {} {} ({} live attempts)",
@@ -460,15 +483,93 @@ fn status(reply: &pb::StatusReply) -> String {
             .iter()
             .map(|a| format!("alert {} {} {}", a.kind, a.subject, a.detail)),
     );
-    lines.iter().map(|line| one_line(line)).collect()
+    lines
 }
 
-/// A line of the status with its control characters escaped, and its end.
-/// Titles, tags and texts come from outside, and a newline in one would forge a line.
-fn one_line(line: &str) -> String {
+fn job(j: &pb::JobStatus, state: &str) -> String {
+    let rejects = if j.rejects == 0 {
+        String::new()
+    } else {
+        format!(", {} counted rejects", j.rejects)
+    };
+    let attempt = if j.attempt == 0 {
+        String::new()
+    } else {
+        format!(
+            " | {}/{} {} on {} ({} counted deaths{rejects})",
+            j.job_id, j.attempt, j.attempt_state, j.host_id, j.counted_deaths
+        )
+    };
+    format!(
+        "job {} [{}] {} {}{state}{attempt}",
+        j.job_id, j.priority, j.kind, j.subject
+    )
+}
+
+fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "{} {} {} {} from {}",
+            judgment.judgment_id,
+            judgment.kind,
+            judgment.verdict,
+            judgment.subject,
+            judgment.job_id
+        ),
+        format!("reason: {}", judgment.reason),
+    ];
+    for f in &judgment.findings {
+        let weight = if f.blocking { "blocking" } else { "note" };
+        let line = f.line.map_or_else(String::new, |line| format!(":{line}"));
+        lines.extend([
+            format!("{} {weight} {}{line}", f.id, f.file),
+            format!("  what: {}", f.what),
+            format!("  why: {}", f.why),
+            format!("  way out: {}", f.way_out),
+        ]);
+    }
+    lines
+}
+
+/// Whether a person at a terminal cannot see `c` for what it is: a control
+/// character, a space other than the ASCII one, a line separator, or one of
+/// Unicode's `Default_Ignorable_Code_Point`, which are shown as nothing. Those
+/// hold the characters that change the direction of text. The set has no
+/// exception for U+200D and U+FE0F, which build emoji: a row of them is a
+/// text that a model reads and a person does not see.
+fn is_unseen(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// A line of output with what a person would not see escaped, and its end.
+/// Every line but clap's own goes through here: titles, findings and paths
+/// come from outside, and a newline in one would forge a line.
+#[must_use]
+pub fn one_line(line: &str) -> String {
     let mut out = String::new();
     for c in line.chars() {
-        if c.is_control() {
+        if is_unseen(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);

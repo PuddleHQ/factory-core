@@ -16,8 +16,8 @@ use crate::model::{
     LimitSource, Limits, Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason, Protocol,
     QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict,
     RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope,
-    TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, TransitionCause,
-    UnlinkReason, UsageWindow, Work,
+    TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason,
+    UsageWindow, Work,
 };
 use crate::result::Finding;
 use serde::{Deserialize, Serialize};
@@ -271,15 +271,6 @@ pub struct JobCreated {
     pub tier: Tier,
     pub limits: Limits,
     pub schema: String,
-}
-
-/// A job without a task is asked for. The flows' own rules create their
-/// jobs with `job.created` directly; this input has no producer in the core
-/// and is how a test starts one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JobRequested {
-    #[serde(flatten)]
-    pub job: Taskless,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -697,6 +688,8 @@ pub struct PrObserved {
     /// `None` means that the PR may change any file of its repo, and never
     /// that it changes none.
     pub changed_files: Option<Vec<String>>,
+    /// When the core asked GitHub, not when the answer came: whatever the
+    /// core did before that time, the answer shows (F6-J62).
     pub observed_at: Timestamp,
 }
 

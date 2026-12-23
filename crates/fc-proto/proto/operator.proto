@@ -20,7 +20,9 @@ service Operator {
   rpc TaskRemoveDep(TaskRemoveDepRequest) returns (TaskRemoveDepReply);
   // Tries every given-up effect on GitHub again (F6-J36).
   rpc EffectRetry(EffectRetryRequest) returns (EffectRetryReply);
+  // The two reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
+  rpc JudgmentShow(JudgmentShowRequest) returns (JudgmentShowReply);
 }
 
 message RepoAddRequest {
@@ -96,6 +98,9 @@ message StatusReply {
   repeated PoolStatus pools = 4;
   repeated AlertStatus alerts = 5;
   repeated JobStatus jobs = 6;         // the active jobs without a task
+  // The jobs without a task that failed in the last 24 h. They have a list of
+  // their own because a CLI from before it prints each of `jobs` as active.
+  repeated JobStatus failed_jobs = 7;
 }
 message TaskStatus {
   string task_id = 1; string title = 2; string priority = 3;
@@ -112,13 +117,30 @@ message JobStatus {
   string wait = 5;                     // what holds a job with no live attempt
   uint32 attempt = 6; string attempt_state = 7; string host_id = 8;
   uint32 counted_deaths = 9;
+  uint32 rejects = 10;                 // counted rejects since the last accept (F5-J42)
 }
 message PrStatus { string repo = 1; uint64 number = 2; string landing_state = 3;
                    string head_sha = 4;
                    // the PR and the verdict that hold back a passed review
-                   string review_held_by = 5; }
+                   string review_held_by = 5;
+                   // of this head: V-3 block, running J-41, or none, with
+                   // what holds it back such as none (P6)
+                   string review = 6; }
 message HostStatus { string host_id = 1; string name = 2; string state = 3;
                      uint32 live_attempts = 4; }
 message PoolStatus { string pool = 1; string state = 2; float five_h_pct = 3;
                      float seven_d_pct = 4; }
 message AlertStatus { string kind = 1; string subject = 2; string detail = 3; }
+
+message JudgmentShowRequest { string judgment_id = 1; }
+message JudgmentShowReply {
+  string judgment_id = 1; string kind = 2; string job_id = 3;
+  string subject = 4; string verdict = 5; string reason = 6;
+  repeated JudgmentFinding findings = 7;
+}
+message JudgmentFinding {
+  string id = 1;                       // V-3.1 (F2-J23)
+  string file = 2; optional uint32 line = 3;
+  string what = 4; string why = 5; string way_out = 6;
+  bool blocking = 7;
+}

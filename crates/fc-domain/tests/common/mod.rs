@@ -81,6 +81,13 @@ impl Sim {
         self.input(started("h1", at));
     }
 
+    /// `start`, in a worktree made from `base`, the head of the task's branch.
+    pub fn start_from(&mut self, at: AttemptRef, base: &str) {
+        self.input(minted(at));
+        self.input(accept("h1", at));
+        self.input(started_from("h1", at, base));
+    }
+
     pub fn advance(&mut self, span: Span) -> &mut Self {
         self.clock = self.clock + span;
         self
@@ -244,7 +251,7 @@ pub fn registration(id: &str, cores: u32, running: &[AttemptRef]) -> HostRegiste
         host_id: id.into(),
         boot_id: format!("{id}-boot"),
         daemon_version: "0.1.0".into(),
-        protocol: Protocol { major: 1, minor: 0 },
+        protocol: Protocol { major: 1, minor: 1 },
         tags: ["linux".to_owned()].into(),
         resources: Resources {
             cores,
@@ -385,6 +392,15 @@ pub fn started(host: &str, at: AttemptRef) -> EventBody {
         branch: "task/T-1".into(),
         base_sha: "0000000000000000000000000000000000000000".into(),
     })
+}
+
+/// `started`, in a worktree made from `base`.
+pub fn started_from(host: &str, at: AttemptRef, base: &str) -> EventBody {
+    let mut event = started(host, at);
+    if let EventBody::AttemptStarted(e) = &mut event {
+        e.base_sha = base.into();
+    }
+    event
 }
 
 pub fn turn(at: AttemptRef, turn_no: u32) -> EventBody {
@@ -574,18 +590,111 @@ pub fn config_with_complex(pool: Option<&str>) -> CoreConfig {
     config
 }
 
-/// Requests a review of `subject` and drives its first attempt to `running`.
-pub fn start_review(sim: &mut Sim, subject: ReviewSubject) -> AttemptRef {
-    sim.input(EventBody::JobRequested(JobRequested {
-        job: Taskless {
+/// The `job.created` of a review as the event `job`.
+pub fn review_created(job: u64, subject: ReviewSubject) -> EventBody {
+    review_created_as(job, subject, None)
+}
+
+fn review_created_as(job: u64, subject: ReviewSubject, priority: Option<Priority>) -> EventBody {
+    EventBody::JobCreated(JobCreated {
+        job_id: JobId(job),
+        work: Work::Taskless(Taskless {
             work: TasklessWork::Review { subject },
-            priority: None,
+            priority,
+        }),
+        tier: Tier::Complex,
+        limits: Limits {
+            turn_budget: 75,
+            turn_ceiling: 150,
+            token_budget: 400_000,
+            token_ceiling: 600_000,
+            result_resume_max_tokens: 100_000,
         },
-    }));
-    let newest = sim.state.jobs.keys().next_back().map_or(0, |id| id.0);
-    let at = at(newest, 1);
-    sim.start(at);
-    at
+        schema: "review/1".into(),
+    })
+}
+
+/// A review of `subject` that the core did not decide: the subject needs
+/// none, or its repo asks for none. It is what the rest of the core has to
+/// deal with, whoever made the job. Such a log does not replay. Returns the
+/// job's id and what the core decides on it.
+pub fn place_review(sim: &mut Sim, subject: ReviewSubject) -> (u64, Vec<EventBody>) {
+    place_review_as(sim, subject, None)
+}
+
+pub fn place_review_as(
+    sim: &mut Sim,
+    subject: ReviewSubject,
+    priority: Option<Priority>,
+) -> (u64, Vec<EventBody>) {
+    let clock = sim.clock;
+    for _ in 0..2 {
+        let next = tick(sim.state.tick_no + 1, clock, TickTrigger::Input);
+        sim.pass(next);
+    }
+    let job = sim.state.last_seq + 1;
+    let decisions = sim.pass(review_created_as(job, subject, priority));
+    (job, decisions)
+}
+
+/// As [`place_review`], with the first attempt driven to `running`.
+pub fn start_placed_review(sim: &mut Sim, subject: ReviewSubject) -> AttemptRef {
+    let (job, _) = place_review(sim, subject);
+    sim.start(at(job, 1));
+    at(job, 1)
+}
+
+/// The core creates the review of `subject` by itself, at the latest when
+/// GitHub shows the head with `ci` passing, and its first attempt runs. The
+/// repo has to require `review`, and the row of the PR to have pushed the head.
+pub fn start_review(sim: &mut Sim, subject: ReviewSubject) -> AttemptRef {
+    if active_review(sim, subject.pr).is_none() {
+        let mut seen = observation(&subject.head_sha, Some(Conclusion::Success));
+        seen.pr = subject.pr;
+        sim.input(observed(seen));
+    }
+    let active = active_review(sim, subject.pr).expect("the core created a review");
+    let job = active.0;
+    assert_eq!(active, (job, subject));
+    sim.start(at(job, 1));
+    at(job, 1)
+}
+
+/// T-1's pull request 7 is open at `HEAD` on a repo that requires `ci` and
+/// `review`, and the review that the core made of it runs.
+pub fn reviewed_by_the_core(sim: &mut Sim) -> AttemptRef {
+    sim.input(requiring(&["ci", "review"]));
+    open_pr(sim, 1, 7, HEAD);
+    start_review(sim, head(7, HEAD))
+}
+
+/// The active review of a PR of `REPO`, with what it reviews.
+pub fn active_review(sim: &Sim, pr: u64) -> Option<(u64, ReviewSubject)> {
+    let active = |job: &&state::Job| job.state == JobState::Active;
+    sim.state.jobs.values().filter(active).find_map(|job| {
+        let state::Owner::Own { job: taskless, .. } = &job.owner else {
+            return None;
+        };
+        let TasklessWork::Review { subject } = &taskless.work;
+        (subject.repo.0 == REPO && subject.pr == pr).then(|| (job.job_id.0, subject.clone()))
+    })
+}
+
+/// The jobs of a log that review something, with what they review.
+pub fn reviews_created(decisions: &[EventBody]) -> Vec<(u64, ReviewSubject)> {
+    decisions
+        .iter()
+        .filter_map(|body| {
+            let EventBody::JobCreated(created) = body else {
+                return None;
+            };
+            let Work::Taskless(taskless) = &created.work else {
+                return None;
+            };
+            let TasklessWork::Review { subject } = &taskless.work;
+            Some((created.job_id.0, subject.clone()))
+        })
+        .collect()
 }
 
 /// The envelope of a `review` result.
@@ -626,8 +735,8 @@ pub fn open_pr(sim: &mut Sim, task: u64, number: u64, sha: &str) {
     }));
 }
 
-/// Runs a review of `subject` to `verdict`, with these findings by whether
-/// they block. Returns the decisions of its result.
+/// Runs the core's own review of `subject` to `verdict`, with these findings
+/// by whether they block. Returns the decisions of its result.
 pub fn judge(
     sim: &mut Sim,
     subject: ReviewSubject,
@@ -635,6 +744,22 @@ pub fn judge(
     blocking: &[bool],
 ) -> Vec<EventBody> {
     let at = start_review(sim, subject);
+    sim.input(verdict_of(at, verdict, blocking))
+}
+
+/// As [`judge`], for a subject that the core gives no review.
+pub fn judge_placed(
+    sim: &mut Sim,
+    subject: ReviewSubject,
+    verdict: &str,
+    blocking: &[bool],
+) -> Vec<EventBody> {
+    let at = start_placed_review(sim, subject);
+    sim.input(verdict_of(at, verdict, blocking))
+}
+
+/// The result of the review `at`.
+pub fn verdict_of(at: AttemptRef, verdict: &str, blocking: &[bool]) -> EventBody {
     let findings: Vec<_> = blocking
         .iter()
         .map(|blocking| {
@@ -643,7 +768,59 @@ pub fn judge(
         })
         .collect();
     let payload = json!({"verdict": verdict, "findings": findings, "summary": "reviewer's word"});
-    sim.input(result(at, review_result(&payload), None))
+    result(at, review_result(&payload), None)
+}
+
+/// T-1's pull request 7 is open at `HEAD`, on a repo with these checks.
+pub fn landing_on(checks: &[&str]) -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(requiring(checks));
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim
+}
+
+pub fn pass(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge(sim, subject, "pass", &[])
+}
+
+pub fn block(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge(sim, subject, "block", &[true, false])
+}
+
+/// As [`pass`], for a subject that the core gives no review.
+pub fn pass_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge_placed(sim, subject, "pass", &[])
+}
+
+/// As [`block`], for a subject that the core gives no review.
+pub fn block_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge_placed(sim, subject, "block", &[true, false])
+}
+
+/// The current head of PR `number`, with every required check green.
+pub fn seen(number: u64, sha: &str) -> PrObserved {
+    let mut seen = observation(sha, Some(Conclusion::Success));
+    seen.pr = number;
+    seen.checks.push(Check {
+        name: "review".into(),
+        ..check(Some(Conclusion::Success))
+    });
+    seen
+}
+
+pub fn armed(sha: &str) -> EventBody {
+    EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: sha.into(),
+    })
+}
+
+pub fn posted(status: ReviewStatus) -> EventBody {
+    EventBody::ReviewStatusPosted(status)
+}
+
+pub fn names(decisions: &[EventBody]) -> Vec<&str> {
+    decisions.iter().map(EventBody::type_name).collect()
 }
 
 // ---------- expected decisions ----------

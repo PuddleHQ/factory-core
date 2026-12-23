@@ -261,7 +261,7 @@ impl JobKind {
 
 /// The PR head a `review` job judges: the subject `review {repo, pr,
 /// head_sha}` of flow 5 §1.1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename = "review")]
 pub struct ReviewSubject {
     pub repo: RepoName,
@@ -269,9 +269,19 @@ pub struct ReviewSubject {
     pub head_sha: String,
 }
 
+impl ReviewSubject {
+    #[must_use]
+    pub fn pr_ref(&self) -> PrRef {
+        PrRef {
+            repo: self.repo.clone(),
+            number: self.pr,
+        }
+    }
+}
+
 /// What a job without a task works on: one variant per kind, each with the
 /// subject its kind has.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TasklessWork {
     Review { subject: ReviewSubject },
@@ -536,6 +546,22 @@ pub enum KillReason {
     HungWall,
     Superseded,
     UsageLimit,
+}
+
+impl KillReason {
+    /// The cause that the daemon reports for a run it killed for this reason
+    /// (§3.8). The core takes the same one when the daemon reports none
+    /// (F5-J55).
+    #[must_use]
+    pub fn cause(self) -> Cause {
+        match self {
+            Self::CoreRestart => Cause::CoreRestart,
+            Self::Cancelled | Self::Superseded => Cause::Cancelled,
+            Self::BudgetExceeded => Cause::BudgetExceeded,
+            Self::UsageLimit => Cause::Usage,
+            Self::HungIdle | Self::HungWall => Cause::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -887,6 +913,9 @@ pub enum DisarmReason {
     LiveAttempt,
     /// Auto-merge is on with no arm of the core behind it.
     NotArmed,
+    /// The core armed the head, and its repo came to require `review` before
+    /// the core had a passing verdict on it (F6-J61).
+    Unreviewed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -907,6 +936,7 @@ pub enum PrecheckRule {
     P5,
     P6,
     P7,
+    P8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -944,10 +974,18 @@ pub enum AlertKind {
     PrConflict,
     PrQueueFailed,
     PrUnreadable,
+    /// No review can judge the head (F6-J34).
+    PrUnjudged,
+    /// GitHub shows the opposite of the core's verdict on a PR, or the PR
+    /// merged without a passing one (F6-J32).
+    ReviewMismatch,
     IntegrationRed,
     CleanupKept,
     GithubStale,
     StartDeadline,
+    /// A host did not report the end of a run that it was told to kill. The
+    /// run may still live there (F5-J55).
+    KillUnanswered,
     InputRefused,
     /// A job without a task failed at its relaunch cap (flow 11 §2, F5-J1).
     SubjectJobFailed,
@@ -973,7 +1011,8 @@ pub enum Subject {
 impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
-    /// occurrence and stay.
+    /// occurrence and stay, but for those of a failed job without a task: they
+    /// end with its next job.
     #[must_use]
     pub fn clears(self) -> bool {
         match self {
@@ -987,9 +1026,12 @@ impl AlertKind {
             | Self::PrConflict
             | Self::PrQueueFailed
             | Self::PrUnreadable
+            | Self::PrUnjudged
+            | Self::ReviewMismatch
             | Self::IntegrationRed
             | Self::CleanupKept
             | Self::GithubStale
+            | Self::KillUnanswered
             | Self::EffectFailing
             | Self::DisarmFailing => true,
             Self::InfraRequeues

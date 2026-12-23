@@ -169,7 +169,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
             host_id: host.clone(),
             boot_id: "daemon-boot-1".into(),
             daemon_version: "0.1.0".into(),
-            protocol: Protocol { major: 1, minor: 0 },
+            protocol: Protocol { major: 1, minor: 1 },
             tags: ["linux".to_owned()].into(),
             resources: Resources {
                 cores: 16,
