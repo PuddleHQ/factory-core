@@ -74,7 +74,7 @@ Steps 2 to 6 are J88's order. Steps 1 and 3b are new.
 |---|---|---|---|
 | 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet | [MWE] |
 | 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5 | [S] |
-| 3 | Append `core.booted {core_version, boot_id, at, config}` | exit; §5 | [S] |
+| 3 | Append `core.booted` ([flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue)) | exit; §5 | [S] |
 | 3b | If the crash-loop marker file exists, append `core.crash_looped` from it, then rename the file (§5) | exit; §5 | [MWE] |
 | 4 | Open the listener. Take back the daemons that register, and accept operator commands | — | [S] |
 | 5 | Resume the open GitHub intents: read GitHub first, record the read-back, and repeat the call only if the read shows that it did not happen | retry with backoff, 1 s doubling to 5 min (verified, `effects.rs`) | [S] |
@@ -255,7 +255,8 @@ irreversible actions stay with the user; each surgery files a factory bug.
 records `surgery.opened` and returns an id `S-<n>`. In the same transaction the
 core creates the factory bug: a maintenance task at P2 on the factory-core repo
 with `source: surgery`. `core surgery close <S-n> --outcome
-<resolved|failed|escalated>` records `surgery.closed`.
+<resolved|failed|escalated>` records `surgery.closed`. It also cancels an `unstick` of this
+surgery that has not launched ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33).
 
 **A second surgery for the same fault.** Flow 11's exact duplicate key is
 `(repo, file, symbol, category)`. A surgery knows none of these, so the core
@@ -282,7 +283,7 @@ the fix.
 
 | command | records | use |
 |---|---|---|
-| `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). In the MWE the fixer ladder and the investigator come first |
+| `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). In the MWE the fixer ladder and the investigator come first. A STOP, the usage limits and pacing hold it as they hold a launch, and it then waits with its binding ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33) |
 | `core attempt kill <job>/<attempt> --surgery <S-n> --reason <text>` | `attempt.kill_requested`, then `attempt.kill_ordered {reason: surgery}` | a run that is stuck in a way the hung-run rules do not see. The attempt relaunches fresh, not counted |
 | `core host revoke <host> --surgery <S-n> --reason <text>` | `host.revoked` | a host that keeps breaking its attempts. They die `host-lost`, not counted |
 
@@ -439,7 +440,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 
 | event | type | producer | fields | tag |
 |---|---|---|---|---|
-| `core.booted` | input | core | `core_version`, `boot_id`, `at`, `config` | [S] |
+| `core.booted` | input | core | those of [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue) | [S] |
 | `core.crash_looped` | input | core, from the marker | `failed_at`, `core_version`, `exit_status`, `journal_tail` | [MWE] |
 | `surgery.opened` | input | driver, user | `surgery_id`, `mode` (`commands` \| `direct`), `reason`, `tried`, `same_as?`, `bug_task`, `crash_loop?` (its `failed_at`), `repair?` with `started_at`, `ended_at`, `steps[]`, `from_version`, `to_version`, `store_change` (`none` \| `projection-rebuilt` \| `restored`) and `dump_ref` | [MWE] |
 | `surgery.closed` | input | driver, user | `surgery_id`, `outcome` (`resolved` \| `failed` \| `escalated`), `detail` | [MWE] |
