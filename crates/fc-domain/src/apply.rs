@@ -2,7 +2,7 @@
 //! fit the state (an answer for an attempt that is not current, an unknown
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
-use crate::binding::{Binding, Waiter};
+use crate::binding::Waiter;
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
@@ -19,9 +19,9 @@ use crate::payload::{
 use crate::result::parse_worker_result;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner, Poll, PrIntent,
-    ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings, Reservation,
-    Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
+    DeathReport, Fill, Hold, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner, Poll,
+    PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings,
+    Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +44,7 @@ impl State {
         match body {
             EventBody::CoreBooted(e) => {
                 self.now = self.now.max(e.at);
+                self.last_run_end.get_or_insert(self.now);
                 self.boot = Some(Boot {
                     core_version: e.core_version.clone(),
                     boot_id: e.boot_id.clone(),
@@ -254,9 +255,19 @@ impl State {
             }
 
             EventBody::QueueHeld(e) => {
+                let since = self.now;
                 if let Some(held) = self.held_mut(e.subject) {
-                    *held = Some(e.binding.clone());
+                    *held = Some(Hold {
+                        binding: e.binding.clone(),
+                        since,
+                    });
                 }
+            }
+            EventBody::FillStopped(e) => {
+                self.fill = Fill {
+                    binding: e.binding.clone(),
+                    since: self.now,
+                };
             }
 
             EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
@@ -277,8 +288,10 @@ impl State {
             // The outbox entry of §2.2. The state already shows it: the
             // attempt is `assigned`.
             EventBody::JobAssignPending(_) => {}
+            // The end of every attempt that was live releases it.
             EventBody::ReservationReleased(e) => {
                 let now = self.now;
+                self.last_run_end = Some(now);
                 let measured = self
                     .attempt_mut(e.at)
                     .and_then(|a| a.reservation.as_mut())
@@ -661,7 +674,7 @@ impl State {
         }
     }
 
-    fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Binding>> {
+    fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Hold>> {
         match waiter {
             Waiter::Task { task_id } => self.tasks.get_mut(&task_id).map(|task| &mut task.held),
             Waiter::Job { job_id } => self.wait_of_mut(job_id).map(|wait| &mut wait.held),

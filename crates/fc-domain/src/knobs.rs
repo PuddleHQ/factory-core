@@ -42,6 +42,13 @@ pub const BACKOFF: [Span; 5] = [
     Span::hours(6),
 ];
 
+/// `IDLE_REASON_STALE_H`: nothing has run, and one idle reason has stood, for
+/// this long (flow 4 §6).
+pub const IDLE_REASON_STALE: Span = Span::hours(2);
+/// `RESERVATION_WAIT_ALERT_H`: a wait for room this long outlasts every run
+/// that was live when it began (flow 4 §6).
+pub const RESERVATION_WAIT_ALERT: Span = WALL_CAP_WORKER;
+
 /// Infrastructure requeues in a row that raise an alert (G12).
 pub const INFRA_REQUEUE_ALERT: u32 = 5;
 

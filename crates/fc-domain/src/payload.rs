@@ -4,7 +4,7 @@
 //! Every event a daemon message causes carries `host_id`, so the fold never
 //! reads the event envelope: any such event is a sign of life (F5-J6).
 
-use crate::binding::{Binding, Waiter};
+use crate::binding::{Binding, BindingKind, IdleReason, Waiter};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
     RuntimeName, Size, Tags, TaskId, Timestamp,
@@ -21,6 +21,7 @@ use crate::model::{
 use crate::result::Finding;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 // ---------- core ----------
 
@@ -128,6 +129,21 @@ pub struct StopCleared {
 pub struct QueueHeld {
     pub subject: Waiter,
     pub binding: Binding,
+}
+
+/// Why the pass stopped launching is another reason than the one on record
+/// (flow 4 §6). The numbers are those of this pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillStopped {
+    pub idle_reason: IdleReason,
+    /// The gate that holds most of the candidates, as it binds the first of
+    /// them. `None` for a `shortage`.
+    pub binding: Option<Binding>,
+    /// How many candidates each gate holds.
+    pub held: BTreeMap<BindingKind, u32>,
+    /// How many rows and jobs each filter holds.
+    pub waiting: BTreeMap<BindingKind, u32>,
+    pub live_attempts: u32,
 }
 
 // ---------- hosts ----------

@@ -1,7 +1,7 @@
 //! The folded state: what every event so far adds up to. It is plain data.
 //! `apply` (in `apply.rs`) is the only writer, and the rules read it.
 
-use crate::binding::{Binding, UsageHold};
+use crate::binding::{Binding, BindingKind, UsageHold, Waiter};
 use crate::brief::{Brief, LastFailure};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 19;
+pub const STATE_VERSION: u32 = 22;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -60,6 +60,29 @@ pub struct State {
     /// The measured peaks of each task class, what admission sizes the
     /// class by (§1.3).
     pub class_peaks: Vec<ClassPeaks>,
+    /// Why the last pass stopped launching.
+    pub fill: Fill,
+    /// When the last attempt that was live ended. The first boot counts as
+    /// one. `None` before it.
+    pub last_run_end: Option<Timestamp>,
+}
+
+/// What the last `queue.held` of a wait recorded. The wait has stood for this
+/// reason since then: the event is recorded only for another reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub binding: Binding,
+    pub since: Timestamp,
+}
+
+/// What the last `fill.stopped` recorded. A core that never recorded one had
+/// nothing to launch, which is the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fill {
+    /// The gate that holds most of the candidates. `None` when nothing is a
+    /// candidate: a shortage of work.
+    pub binding: Option<Binding>,
+    pub since: Timestamp,
 }
 
 /// The last `CLASS_PEAKS_KEPT` measured peaks of one task class, oldest
@@ -319,7 +342,7 @@ pub struct Task {
     /// What the last `queue.held` recorded for the wait that still lasts: of
     /// the row in the launch queue, or of its `unstick`. Never of both, since
     /// a `queued` row has its `unstick` cancelled.
-    pub held: Option<Binding>,
+    pub held: Option<Hold>,
 }
 
 impl Task {
@@ -395,7 +418,7 @@ pub struct Wait {
     /// prompt (flow 5 §7.1, J58). A task's brief keeps the same.
     pub last_failure: Option<LastFailure>,
     /// As `Task::held`.
-    pub held: Option<Binding>,
+    pub held: Option<Hold>,
 }
 
 impl Job {
@@ -826,6 +849,54 @@ impl State {
     /// launch queue.
     pub(crate) fn unsticks(&self) -> impl Iterator<Item = &Task> {
         self.tasks.values().filter(|task| task.unstick.is_some())
+    }
+
+    /// Everything that waits for an attempt, read from the facts and not from
+    /// the board: each `queued` row, each `unstick`, and each active job
+    /// without a task and without a live attempt. With what is on record for
+    /// its wait.
+    pub(crate) fn waits(&self) -> impl Iterator<Item = (Waiter, Option<&Hold>)> {
+        let rows = self
+            .tasks
+            .values()
+            .filter(|task| matches!(task.state, TaskState::Queued { .. }) || task.unstick.is_some())
+            .map(|task| {
+                let task_id = task.task_id;
+                (Waiter::Task { task_id }, task.held.as_ref())
+            });
+        let jobs = self.jobs.values().filter_map(|job| {
+            let Owner::Own { wait, .. } = &job.owner else {
+                return None;
+            };
+            let live = job.attempts.last().is_some_and(|a| a.state.is_live());
+            let job_id = job.job_id;
+            (job.state == JobState::Active && !live)
+                .then_some((Waiter::Job { job_id }, wait.held.as_ref()))
+        });
+        rows.chain(jobs)
+    }
+
+    /// Each wait for room on a host, and since when it has lasted.
+    pub(crate) fn waits_for_room(&self) -> impl Iterator<Item = (Waiter, Timestamp)> {
+        self.waits().filter_map(|(waiter, hold)| {
+            let hold = hold?;
+            (hold.binding.kind() == BindingKind::Reservation).then_some((waiter, hold.since))
+        })
+    }
+
+    /// Since when no attempt has been live and the idle reason has been the
+    /// same (F4-J32). `None` while an attempt is live, and before the first
+    /// boot.
+    pub(crate) fn idle_from(&self) -> Option<Timestamp> {
+        let since = self.last_run_end?.max(self.fill.since);
+        self.live_attempts().next().is_none().then_some(since)
+    }
+
+    #[must_use]
+    pub(crate) fn is_done(&self, task_id: TaskId) -> bool {
+        self.tasks
+            .get(&task_id)
+            .is_some_and(|task| matches!(task.state, TaskState::Done { .. }))
     }
 
     /// The checks of an `unstick` command (J86): a known task with no

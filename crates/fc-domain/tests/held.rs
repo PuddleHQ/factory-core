@@ -8,7 +8,7 @@
 
 mod common;
 use common::*;
-use fc_domain::binding::{Binding, UsageHold};
+use fc_domain::binding::{Binding, IdleReason, UsageHold};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::placement::Board;
@@ -20,7 +20,8 @@ fn holds(event: &EventBody) -> bool {
 }
 
 fn held_of(sim: &Sim, n: u64) -> Option<Binding> {
-    sim.state.tasks[&TaskId(n)].held.clone()
+    let hold = sim.state.tasks[&TaskId(n)].held.clone();
+    hold.map(|hold| hold.binding)
 }
 
 /// A registration of `h1` with `slots` slots.
@@ -105,7 +106,13 @@ fn a_row_with_no_free_slot_is_held_by_the_runtime_once() {
         cmd_seq: 1,
     }));
 
-    assert_eq!(on_add, vec![row_held(2, no_slot(&["linux"]))]);
+    assert_eq!(
+        on_add,
+        vec![
+            row_held(2, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 1)
+        ]
+    );
     assert_eq!((on_tick, on_input), (vec![], vec![]));
     assert_eq!(held_of(&sim, 2), Some(no_slot(&["linux"])));
     sim.assert_replays();
@@ -121,7 +128,13 @@ fn a_row_with_a_slot_and_no_room_is_held_by_the_reservation() {
 
     let decisions = sim.input(add_task(2, Priority::P2));
 
-    assert_eq!(decisions, vec![row_held(2, no_room())]);
+    assert_eq!(
+        decisions,
+        vec![
+            row_held(2, no_room()),
+            fill_stopped(IdleReason::Limit, no_room(), 1)
+        ]
+    );
 }
 
 #[test]
@@ -202,9 +215,15 @@ fn a_later_end_of_a_stop_is_no_new_reason() {
         scope: StopScope::Hard,
     }));
 
-    assert_eq!(on_add, vec![row_held(1, hard_stop(until))]);
+    assert_eq!(
+        on_add,
+        vec![
+            row_held(1, hard_stop(until)),
+            fill_stopped(IdleReason::Stop, hard_stop(until), 0)
+        ]
+    );
     assert_eq!(prolonged, vec![]);
-    assert_eq!(cleared[0], job_created(20, 1));
+    assert_eq!(cleared[0], job_created(21, 1));
     assert_eq!(held_of(&sim, 1), None);
 }
 
@@ -216,7 +235,13 @@ fn a_stale_and_a_stopped_pool_are_two_reasons_and_another_percentage_is_none() {
     let at_95 = sim.input(sample(95, 10, T0));
     let at_96 = sim.input(sample(96, 10, T0));
 
-    assert_eq!(no_sample, vec![row_held(1, usage(UsageHold::Stale))]);
+    assert_eq!(
+        no_sample,
+        vec![
+            row_held(1, usage(UsageHold::Stale)),
+            fill_stopped(IdleReason::Usage, usage(UsageHold::Stale), 0)
+        ]
+    );
     assert_eq!(at_95[0], row_held(1, stopped(T0 + Span::hours(5))));
     assert_eq!(at_96, vec![]);
 }
@@ -250,15 +275,16 @@ fn a_large_row_with_no_room_does_not_hold_the_small_one_behind_it() {
     let on_large = sim.input(large(7));
     sim.input(add_task(8, Priority::P3));
 
+    let no_room = Binding::Reservation {
+        size: peak,
+        tags: ["linux".to_owned()].into(),
+    };
     assert_eq!(
         on_large,
-        vec![row_held(
-            7,
-            Binding::Reservation {
-                size: peak,
-                tags: ["linux".to_owned()].into(),
-            }
-        )]
+        vec![
+            row_held(7, no_room.clone()),
+            fill_stopped(IdleReason::Limit, no_room, 1)
+        ]
     );
     assert_eq!(sim.task_state(7), queued(None));
     assert_eq!(sim.task_state(8), TaskState::Running);
@@ -273,7 +299,7 @@ fn a_job_without_a_task_is_held_by_itself() {
     sim.input(with_slots(1));
     let first = sim.start_task(1);
     let wait = |sim: &Sim, job: u64| match &sim.state.jobs[&JobId(job)].owner {
-        state::Owner::Own { wait, .. } => wait.held.clone(),
+        state::Owner::Own { wait, .. } => wait.held.clone().map(|hold| hold.binding),
         state::Owner::Task { .. } => None,
     };
 
@@ -285,8 +311,15 @@ fn a_job_without_a_task_is_held_by_itself() {
     sim.start(job);
     let on_death = sim.input(death(job, Cause::Network));
 
-    assert_eq!(on_request.last(), Some(&job_held(30, no_slot(&[]))));
-    assert_eq!(held, Some(no_slot(&[])));
+    let no_slot = no_slot(&[]);
+    assert_eq!(
+        on_request[1..],
+        [
+            job_held(30, no_slot.clone()),
+            fill_stopped(IdleReason::Limit, no_slot.clone(), 1)
+        ]
+    );
+    assert_eq!(held, Some(no_slot));
     assert_eq!(launched, None);
     // 5 min, plus 30 s of jitter from the job id.
     assert_eq!(
@@ -302,15 +335,16 @@ fn a_tier_with_no_runtime_is_held_without_the_name_of_one() {
 
     let decisions = sim.input(review_requested());
 
+    let no_runtime = Binding::Runtime {
+        runtime: None,
+        tags: Tags::new(),
+    };
     assert_eq!(
-        decisions.last(),
-        Some(&job_held(
-            13,
-            Binding::Runtime {
-                runtime: None,
-                tags: Tags::new()
-            }
-        ))
+        decisions[1..],
+        [
+            job_held(13, no_runtime.clone()),
+            fill_stopped(IdleReason::Limit, no_runtime, 0)
+        ]
     );
 }
 
@@ -442,10 +476,11 @@ fn a_core_restart_repeats_no_reason_that_still_holds() {
     let on_stop = sim.input(sample(95, 10, T0));
     let on_stopped_pool = restart(&mut sim);
 
-    assert_eq!(on_add, vec![row_held(3, no_slot(&["linux"]))]);
+    assert_eq!(on_add[..1], [row_held(3, no_slot(&["linux"]))]);
     assert!(!on_full_host.iter().any(holds), "{on_full_host:?}");
     let stop = stopped(T0 + Span::hours(5));
-    assert_eq!(on_stop, vec![row_held(1, stop.clone()), row_held(3, stop)]);
+    assert_eq!(on_stop[..2], [row_held(1, stop.clone()), row_held(3, stop)]);
+    assert_eq!(on_stop.len(), 3);
     assert!(!on_stopped_pool.iter().any(holds), "{on_stopped_pool:?}");
     sim.assert_replays();
 }
@@ -466,10 +501,22 @@ fn a_restart_changes_a_wait_for_room_until_the_host_is_back() {
         ..registration("h1", 4, &[first])
     }));
 
-    assert_eq!(on_boot, vec![row_held(2, no_slot(&["linux"]))]);
+    assert_eq!(
+        on_boot,
+        vec![
+            row_held(2, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 1)
+        ]
+    );
     // T-1 dies with the restart and takes the room again.
     assert_eq!(sim.task_state(1), TaskState::Running);
-    assert_eq!(on_register.last(), Some(&row_held(2, no_room())));
+    assert_eq!(
+        on_register[on_register.len() - 2..],
+        [
+            row_held(2, no_room()),
+            fill_stopped(IdleReason::Limit, no_room(), 1)
+        ]
+    );
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
     AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
-    GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
+    FillStopped, GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
     HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
     JobFinished, JobRequested, JudgmentRecorded, LanderArm, LanderDisarm, LanderPrecheckRefused,
     PrObserved, PrOpenRequested, PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled,
@@ -260,6 +260,7 @@ catalogue! {
     Decision "usage.limit_hit"         v 1 => UsageLimitHit(UsageLimitHit),
 
     Decision "queue.held"              v 1 => QueueHeld(QueueHeld),
+    Decision "fill.stopped"            v 1 => FillStopped(FillStopped),
 
     Input    "job.requested"           v 1 => JobRequested(JobRequested),
     Decision "job.created"             v 2 => JobCreated(JobCreated),
