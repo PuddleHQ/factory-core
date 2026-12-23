@@ -662,6 +662,48 @@ pub fn judge(
     sim.input(result(at, review_result(&payload), None))
 }
 
+/// T-1's pull request 7 is open at `HEAD`, on a repo with these checks.
+pub fn landing_on(checks: &[&str]) -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(requiring(checks));
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim
+}
+
+pub fn pass(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge(sim, subject, "pass", &[])
+}
+
+pub fn block(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge(sim, subject, "block", &[true, false])
+}
+
+/// The current head of PR `number`, with every required check green.
+pub fn seen(number: u64, sha: &str) -> PrObserved {
+    let mut seen = observation(sha, Some(Conclusion::Success));
+    seen.pr = number;
+    seen.checks.push(Check {
+        name: "review".into(),
+        ..check(Some(Conclusion::Success))
+    });
+    seen
+}
+
+pub fn armed(sha: &str) -> EventBody {
+    EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: sha.into(),
+    })
+}
+
+pub fn posted(status: ReviewStatus) -> EventBody {
+    EventBody::ReviewStatusPosted(status)
+}
+
+pub fn names(decisions: &[EventBody]) -> Vec<&str> {
+    decisions.iter().map(EventBody::type_name).collect()
+}
+
 // ---------- expected decisions ----------
 
 pub fn at(job: u64, attempt: u32) -> AttemptRef {

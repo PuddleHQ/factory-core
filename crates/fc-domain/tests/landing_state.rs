@@ -107,6 +107,26 @@ fn a_head_is_never_green_before_the_ruleset_is_read_back() {
     );
 }
 
+/// The settings can be read back after the first poll of the PR. The next poll
+/// shows nothing new, so no observation would move it.
+#[test]
+fn a_head_that_was_seen_before_the_ruleset_is_armed_when_the_ruleset_is_read_back() {
+    let mut sim = linked(false);
+
+    let on_green = sim.input(green(HEAD));
+    let on_ruleset = sim.input(settings_applied());
+
+    assert_eq!(on_green, []);
+    assert_eq!(
+        on_ruleset,
+        [EventBody::LanderArmRequested(LanderArm {
+            pr: pr(7),
+            head_sha: HEAD.into(),
+        })]
+    );
+    sim.assert_replays();
+}
+
 /// "Every required check passed" held for a head with no check at all
 /// when the ruleset required none, and the core armed it (F6-J18).
 #[test]

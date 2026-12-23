@@ -12,10 +12,10 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    BranchAttestation, Cause, CoreConfig, Effect, Exit, Footprint, HostLoad, HostProperties,
-    Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice,
-    RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
-    UsageWindow,
+    BranchAttestation, Cause, Check, Conclusion, CoreConfig, Effect, Exit, Footprint, HostLoad,
+    HostProperties, Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject,
+    RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless, TasklessWork, Tier,
+    Totals, UsageWindow,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, CoreBooted, DeathReported, EffectFailed,
@@ -253,6 +253,17 @@ impl Core {
     }
 
     async fn result(&self, at: AttemptRef, kind: &str, payload: serde_json::Value, head: &str) {
+        self.result_on("task/T-1", at, kind, payload, head).await;
+    }
+
+    async fn result_on(
+        &self,
+        branch: &str,
+        at: AttemptRef,
+        kind: &str,
+        payload: serde_json::Value,
+        head: &str,
+    ) {
         self.submit(EventBody::ResultReceived(ResultReceived {
             host_id: host(),
             at,
@@ -269,7 +280,7 @@ impl Core {
             totals: Totals::default(),
             branch_attestation: Some(BranchAttestation {
                 repo: RepoName("acme/widgets".into()),
-                branch: "task/T-1".into(),
+                branch: branch.into(),
                 remote_head_sha: head.into(),
                 read_at: now(),
             }),
@@ -282,17 +293,23 @@ impl Core {
     /// T-1 with its pull request acme/widgets#12 at `head`.
     async fn open_pr(&self, head: &str) {
         self.task_add(task("t1", "landing")).await.unwrap();
-        let at = self.start(1).await;
+        self.finish_with_pr(1, 12, head).await;
+    }
+
+    /// The worker of task `n` finishes with acme/widgets#`number` at `head`.
+    async fn finish_with_pr(&self, n: u64, number: u64, head: &str) {
+        let at = self.start(n).await;
+        let branch = format!("task/T-{n}");
         let finish = serde_json::json!({
             "outcome": "finish",
-            "branch": {"name": "task/T-1", "head_sha": head},
+            "branch": {"name": branch, "head_sha": head},
             "pr": {"title": "ignored", "body_md": "Adds GET /health."}
         });
-        self.result(at, "worker", finish, head).await;
+        self.result_on(&branch, at, "worker", finish, head).await;
         self.submit(EventBody::PrOpened(PrReadBack {
-            task_id: TaskId(1),
+            task_id: TaskId(n),
             repo: RepoName("acme/widgets".into()),
-            number: 12,
+            number,
             head_sha: head.into(),
         }))
         .await;
@@ -300,12 +317,16 @@ impl Core {
 
     /// Asks for a review of `head` of acme/widgets#12. Its job is the newest.
     async fn request_review(&self, head: &str) -> JobId {
+        self.request_review_of(12, head).await
+    }
+
+    async fn request_review_of(&self, pr: u64, head: &str) -> JobId {
         self.submit(EventBody::JobRequested(JobRequested {
             job: Taskless {
                 work: TasklessWork::Review {
                     subject: ReviewSubject {
                         repo: RepoName("acme/widgets".into()),
-                        pr: 12,
+                        pr,
                         head_sha: head.into(),
                     },
                 },
@@ -1363,6 +1384,79 @@ async fn the_status_of_a_pr_shows_the_review_of_its_head() {
     assert_ne!(again, job);
     assert_eq!(judged_again, "V-1 block");
     assert_eq!(pushed, "none");
+}
+
+/// Flow 6 §1, §3.3: on a repo that requires `review`, the state in the status
+/// follows the verdict beside it. A pass whose head another PR blocks is green,
+/// and the status says what holds it back.
+#[tokio::test]
+async fn the_state_of_a_pr_in_the_status_agrees_with_the_review_beside_it() {
+    let core = reviewing_core().await;
+    let repo = || RepoName("acme/widgets".into());
+    core.submit(EventBody::RepoSettingsApplied(RepoSettingsApplied {
+        repo: repo(),
+        ruleset: "factory".into(),
+        required_checks: vec!["ci".into(), "review".into()],
+        auto_delete_branches: true,
+        merge_queue: true,
+    }))
+    .await;
+    core.open_pr("abc").await;
+    core.task_add(task("t2", "the same head")).await.unwrap();
+    core.finish_with_pr(2, 13, "abc").await;
+    let passed = |name: &str| Check {
+        name: name.into(),
+        required: true,
+        conclusion: Some(Conclusion::Success),
+        run_id: None,
+    };
+    for pr in [12, 13] {
+        core.submit(EventBody::GhPrObserved(PrObserved {
+            repo: repo(),
+            pr,
+            head_sha: "abc".into(),
+            base: "main".into(),
+            draft: false,
+            mergeable: Mergeable::Mergeable,
+            checks: vec![passed("ci"), passed("review")],
+            auto_merge: false,
+            queue_entry: None,
+            state: PrState::Open,
+            observed_at: now(),
+            changed_files: None,
+            merge_commit_sha: None,
+        }))
+        .await;
+    }
+    let shown = async || {
+        let tasks = core.status().await.tasks;
+        let prs = tasks.into_iter().flat_map(|task| task.prs);
+        prs.map(|pr| [pr.landing_state, pr.review, pr.review_held_by])
+            .collect::<Vec<_>>()
+    };
+    let unreviewed = shown().await;
+    let pass = serde_json::json!({"verdict": "pass", "findings": [], "summary": "fine"});
+    let of_12 = core.request_review("abc").await;
+    let at = core.start_review(of_12).await;
+    core.result(at, "review", pass, "abc").await;
+    let one_passed = shown().await;
+    let of_13 = core.request_review_of(13, "abc").await;
+    let at = core.start_review(of_13).await;
+    core.result(at, "review", blocked(), "abc").await;
+    let other_blocked = shown().await;
+
+    assert_eq!(unreviewed, [["open", "none", ""], ["open", "none", ""]]);
+    assert_eq!(
+        one_passed,
+        [["green", "V-1 pass", ""], ["open", "none", ""]]
+    );
+    assert_eq!(
+        other_blocked,
+        [
+            ["green", "V-1 pass", "acme/widgets#13 (V-2 block)"],
+            ["red", "V-2 block", ""]
+        ]
+    );
 }
 
 /// F5-J42: `worktree-failed` and `other` count until an accept. The other

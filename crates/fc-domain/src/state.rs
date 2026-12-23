@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 28;
+pub const STATE_VERSION: u32 = 29;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -698,6 +698,10 @@ pub struct LandingRecord {
     /// queue did not take it out and the PR did not close. The queue turns
     /// auto-merge off, so `auto_merge` does not say it.
     pub was_armed: bool,
+    /// The merged head, if the observation that showed the merge found no
+    /// passing verdict of the core on it, on a repo that required `review`
+    /// then. It is judged once and stays (F6-J32).
+    pub merged_unreviewed: Option<String>,
     pub refusal: Option<Refusal>,
     /// The `review.status_requested` of the PR that no opposite status of
     /// another PR covered. They outlive a head: a commit gets one status per

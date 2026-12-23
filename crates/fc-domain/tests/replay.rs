@@ -844,6 +844,51 @@ fn posted_verdicts() -> Sim {
     sim
 }
 
+/// A head that the core armed before its ruleset required `review`. It is
+/// disarmed and passed, and somebody posts over the core's status. The next
+/// head has a forged status and no verdict, and somebody merges it.
+fn overruled_verdicts() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+    sim.input(requiring(&["ci", "review"]));
+    sim.input(EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::Unreviewed,
+    }));
+    judge(&mut sim, head(7, HEAD), "pass", &[]);
+    sim.input(posted(ReviewStatus {
+        repo: REPO.into(),
+        pr: 7,
+        sha: HEAD.into(),
+        head_sha: HEAD.into(),
+        state: StatusState::Success,
+        judgment_id: JudgmentId(1),
+    }));
+    let shows = |sim: &mut Sim, sha: &str, review, state| {
+        up_to(sim, Span::mins(1));
+        let mut seen = seen(7, sha);
+        seen.checks[1].conclusion = Some(review);
+        seen.state = state;
+        seen.observed_at = sim.clock;
+        sim.input(observed(seen));
+        let alerts = sim.state.alerts.iter();
+        alerts
+            .filter(|alert| alert.kind == AlertKind::ReviewMismatch)
+            .count()
+    };
+    let raised = [
+        shows(&mut sim, HEAD, Conclusion::Failure, PrState::Open),
+        shows(&mut sim, HEAD, Conclusion::Success, PrState::Open),
+        shows(&mut sim, HEAD2, Conclusion::Success, PrState::Open),
+        shows(&mut sim, HEAD2, Conclusion::Success, PrState::Merged),
+    ];
+    assert_eq!(raised, [1, 0, 0, 1]);
+    sim
+}
+
 /// Rows that wait for a dep, for a decision, for the end of a STOP and for
 /// room on the host.
 fn holds() -> Sim {
@@ -997,6 +1042,7 @@ fn every_run() -> Vec<Sim> {
     runs.extend([unnamed_heads(), unnamed_head_without_a_pr()]);
     runs.extend(standstills());
     runs.push(lifecycle());
+    runs.push(overruled_verdicts());
     runs
 }
 

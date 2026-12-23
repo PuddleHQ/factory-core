@@ -18,13 +18,13 @@ use fc_domain::model::{
     Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
     HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, QueueEntry,
     RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState,
-    Subject, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
+    StopScope, Subject, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
     GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, JobRequested, LanderArm,
     LanderDisarm, PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
-    ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
+    ResultReceived, StopSet, TaskCreated, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::{FailingEffect, Revoke};
 use fc_domain::{
@@ -70,6 +70,8 @@ struct Scripted {
     recorder: Mutex<Option<watch::Receiver<Arc<fc_domain::State>>>>,
     /// The repo of each settings call, in their order.
     configured: Mutex<Vec<RepoName>>,
+    /// While a test holds it, a poll has read GitHub and gets no answer.
+    answers: tokio::sync::Mutex<()>,
 }
 
 impl Scripted {
@@ -88,6 +90,7 @@ impl Scripted {
             hangs: Mutex::new(None),
             recorder: Mutex::new(None),
             configured: Mutex::new(Vec::new()),
+            answers: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -274,7 +277,9 @@ impl GitHub for Scripted {
             .lock()
             .unwrap()
             .push((Instant::now(), tracked.to_vec()));
-        self.fake.observe(repo, integration_branch, tracked).await
+        let seen = self.fake.observe(repo, integration_branch, tracked).await;
+        drop(self.answers.lock().await);
+        seen
     }
 
     async fn arm_state(&self, pr: &PrRef) -> fc_github::Result<ArmState> {
@@ -2716,10 +2721,14 @@ async fn open_pr_to_review(
 
 /// Starts a review of PR `number` at `TASK_HEAD`.
 async fn start_review(writer: &Writer, number: u64) -> AttemptRef {
+    start_review_of(writer, number, TASK_HEAD).await
+}
+
+async fn start_review_of(writer: &Writer, number: u64, head: &str) -> AttemptRef {
     let subject = ReviewSubject {
         repo: repo(),
         pr: number,
-        head_sha: TASK_HEAD.into(),
+        head_sha: head.into(),
     };
     input(
         writer,
@@ -2847,7 +2856,7 @@ async fn a_verdict_is_posted_on_the_head_and_on_the_queue_commit_and_the_pr_merg
     give_notes(&writer, at).await;
     until_posted(&writer).await;
     let on_head = statuses_on(&gh, TASK_HEAD);
-    observe_and_record(&gh, &writer).await;
+    // The verdict itself arms the head, with no new observation.
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
     observe_and_record(&gh, &writer).await;
     let queue_commit = the_pr(&gh).queue_commit.unwrap();
@@ -3041,6 +3050,115 @@ async fn a_status_github_refuses_is_given_up_until_the_operator_asks() {
     );
     assert_eq!(statuses_on(&gh, TASK_HEAD), [status_of(at)]);
     assert_eq!(effect_alerts(&writer.state()), []);
+}
+
+/// Somebody posts `state` as `review` on the head of T-1's PR.
+fn forge(gh: &Scripted, state: &str) {
+    let forged = FakeStatus {
+        context: "review".into(),
+        state: state.into(),
+        description: None,
+    };
+    gh.fake
+        .with_world(|world| {
+            let statuses = &mut world.repos.get_mut(&repo()).unwrap().statuses;
+            statuses.entry(TASK_HEAD.into()).or_default().push(forged);
+        })
+        .unwrap();
+}
+
+fn mismatches(writer: &Writer) -> Vec<String> {
+    let state = writer.state();
+    let alerts = state.alerts.iter();
+    alerts
+        .filter(|alert| alert.kind == AlertKind::ReviewMismatch)
+        .map(|alert| alert.detail.clone())
+        .collect()
+}
+
+/// The first poll reads somebody's status and answers after the core has
+/// posted over it. The second one shows the same as the first, and is news:
+/// somebody posted again.
+#[tokio::test]
+async fn a_status_over_the_cores_own_is_named_by_a_poll_that_asked_after_the_read_back() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    // CI has reported, and nothing arms, so only `review` changes below.
+    observed_green(&gh).await;
+    let stop = StopSet {
+        scope: StopScope::Landing,
+        until: Timestamp(now().0 + 3_600_000),
+        reason: "freeze".into(),
+    };
+    input(&writer, EventBody::StopSet(stop)).await;
+    let at = start_review(&writer, 1).await;
+    forge(&gh, "failure");
+
+    let held = gh.answers.lock().await;
+    spawn_poller_with(&gh, &writer, HOUR, HOUR);
+    poll_until(|| gh.count("observe") == 1).await;
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+    drop(held);
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::GhPrObserved(_))).await;
+    let of_the_first = (landing_of(&writer).state, mismatches(&writer));
+    forge(&gh, "failure");
+    let second = poll_once(&db, &gh, &writer).await;
+    let of_the_second = (landing_of(&writer).state, mismatches(&writer));
+    let third = poll_once(&db, &gh, &writer).await;
+
+    assert_eq!(of_the_first, (LandingState::Green, vec![]));
+    assert_eq!((second, third), ("gh.pr_observed", "gh.poll"));
+    let named = format!("GitHub shows the opposite of V-1 notes on {TASK_HEAD}");
+    assert_eq!(of_the_second, (LandingState::Green, vec![named]));
+    assert_eq!(gh.count("post_status"), 1);
+}
+
+/// Issue 13: GitHub keeps auto-merge on across a push, the checks of the new
+/// head pass at once, and here the disarm never gets through. The head still
+/// needs the core's `review` to enter the queue, and its queue commit gets
+/// none, because the core did not arm the head.
+#[tokio::test]
+async fn a_second_head_is_not_queued_before_the_core_judged_it_and_does_not_merge() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    observe_and_record(&gh, &writer).await;
+    observe_and_record(&gh, &writer).await;
+    let at = start_review(&writer, 1).await;
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    for _ in 0..100 {
+        gh.fail("arm_state", api_error());
+    }
+    gh.fake
+        .with_world(|world| world.repos.get_mut(&repo()).unwrap().ci.polls = 0)
+        .unwrap();
+    gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
+
+    let mut unjudged = Vec::new();
+    for _ in 0..10 {
+        observe_and_record(&gh, &writer).await;
+        let pr = the_pr(&gh);
+        unjudged.push((pr.auto_merge, pr.queued, pr.state));
+    }
+    let state = landing_of(&writer).state;
+    let at = start_review_of(&writer, 1, PUSHED_HEAD).await;
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+    observe_and_record(&gh, &writer).await;
+    let judged = the_pr(&gh).queued;
+    for _ in 0..3 {
+        observe_and_record(&gh, &writer).await;
+    }
+
+    assert_eq!(unjudged, [(true, false, PrState::Open); 10]);
+    assert_eq!(state, LandingState::Open);
+    assert!(judged);
+    assert_eq!(the_pr(&gh).state, PrState::Open);
+    assert_eq!(posted_on(&db).await, [TASK_HEAD, PUSHED_HEAD]);
 }
 
 /// The passed one waits with nothing else to say why.

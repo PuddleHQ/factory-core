@@ -1,23 +1,83 @@
 //! The landing record's state, computed from the latest recorded GitHub
-//! observation plus the core's own arm and pre-check events (flow 6 §1, §10).
+//! observation, the core's own arm and pre-check events, and on a repo that
+//! requires `review` the core's own verdict (flow 6 §1, §10).
 
-use crate::model::{Check, Conclusion, LandingState, Mergeable, PrState, PrecheckRule, TaskState};
-use crate::payload::PrObserved;
+use crate::ids::{PrRef, RepoName};
+use crate::model::{
+    Check, Conclusion, LandingState, Mergeable, PrState, PrecheckRule, ReviewSubject,
+    ReviewVerdict, TaskState,
+};
+use crate::payload::{Judged, JudgmentRecorded, PrObserved};
 use crate::state::{AutoMerge, LandingRecord, Repo, State, Task};
 
 /// The required check that no workflow reports: it is the core's verdict.
-pub(crate) const REVIEW: &str = "review";
+const REVIEW: &str = "review";
+
+/// Whether GitHub may take the check or status `name` for `review`: it
+/// ignores the case (F6-J60).
+pub(crate) fn is_review(name: &str) -> bool {
+    name.eq_ignore_ascii_case(REVIEW)
+}
+
+/// The required checks of the repo as read from its ruleset, or `None` while
+/// its settings are not applied yet.
+fn required_checks<'s>(state: &'s State, repo: &RepoName) -> Option<&'s [String]> {
+    let settings = state.repos.get(repo)?.settings.as_ref()?;
+    Some(&settings.required_checks)
+}
+
+fn requires_review(state: &State, repo: &RepoName) -> bool {
+    required_checks(state, repo).is_some_and(|names| names.iter().any(|name| name == REVIEW))
+}
+
+/// What the core's own review says of a head. Whoever can post a status can
+/// forge the one on GitHub, so nothing else counts as `review` (F6-J16).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OwnVerdict<'s> {
+    /// The repo does not require `review`: the checks on GitHub decide alone.
+    NotRequired,
+    Missing,
+    Passes(&'s JudgmentRecorded),
+    Blocks(&'s JudgmentRecorded),
+}
+
+impl<'s> OwnVerdict<'s> {
+    /// `judgment` finds the core's judgment of the head.
+    pub(crate) fn of(
+        state: &State,
+        repo: &RepoName,
+        judgment: impl FnOnce() -> Option<&'s JudgmentRecorded>,
+    ) -> Self {
+        if !requires_review(state, repo) {
+            return Self::NotRequired;
+        }
+        let Some(judgment) = judgment() else {
+            return Self::Missing;
+        };
+        let Judged::Review { verdict, .. } = &judgment.judged;
+        match verdict {
+            ReviewVerdict::Pass | ReviewVerdict::Notes => Self::Passes(judgment),
+            ReviewVerdict::Block => Self::Blocks(judgment),
+        }
+    }
+
+    pub(crate) fn lets_land(self) -> bool {
+        matches!(self, Self::NotRequired | Self::Passes(_))
+    }
+}
+
+pub(crate) fn own_verdict<'s>(state: &'s State, pr: &PrRef, head_sha: &str) -> OwnVerdict<'s> {
+    OwnVerdict::of(state, &pr.repo, || {
+        state.verdict_on(&ReviewSubject {
+            repo: pr.repo.clone(),
+            pr: pr.number,
+            head_sha: head_sha.to_owned(),
+        })
+    })
+}
 
 /// Folds one observation, the event `seq`, into the record.
-///
-/// `required` is the repo's required checks as read from its ruleset, or
-/// `None` while the repo settings are not applied yet.
-pub(crate) fn observe(
-    record: &mut LandingRecord,
-    seq: u64,
-    seen: &PrObserved,
-    required: Option<&[String]>,
-) {
+pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen: &PrObserved) {
     if seen.head_sha != record.head_sha || record.observation.is_none() {
         record.head_seq = Some(seq);
     }
@@ -43,22 +103,15 @@ pub(crate) fn observe(
         }
     }
     record.was_queued |= seen.queue_entry.is_some();
+    record.observation = Some(seen.clone());
+    record.unreadable = None;
 
-    record.state = match seen.state {
-        PrState::Merged => LandingState::Merged,
-        PrState::Closed => LandingState::Closed,
-        PrState::Open if seen.mergeable == Mergeable::Conflicting => LandingState::Conflict,
-        PrState::Open if seen.queue_entry.is_some() => LandingState::Queued,
-        // A head the core's own pending disarm dequeued did not fail there.
-        PrState::Open if record.was_queued && record.disarm_requested.is_none() => {
-            LandingState::QueueFailed
-        }
-        PrState::Open if required_check_failed(seen, required) => LandingState::Red,
-        PrState::Open if record.refusal.is_some() => LandingState::Refused,
-        PrState::Open if record.is_armed() => LandingState::Armed,
-        PrState::Open if is_green(seen, required) => LandingState::Green,
-        PrState::Open => LandingState::Open,
-    };
+    let known_merged = record.state == LandingState::Merged;
+    settle(state, record);
+    if record.state == LandingState::Merged && !known_merged {
+        let own = own_verdict(state, &record.pr, &record.head_sha);
+        record.merged_unreviewed = (!own.lets_land()).then(|| record.head_sha.clone());
+    }
     // Whoever opens the PR or queues the head again is not the core. Nothing
     // resets `was_queued` at a new arm, since no rule arms a head that the
     // queue took out. A rule that does so must reset `was_queued` as well, or
@@ -69,18 +122,67 @@ pub(crate) fn observe(
     ) {
         record.was_armed = false;
     }
-    record.observation = Some(seen.clone());
-    record.unreadable = None;
+}
+
+/// Computes the record's state again after one of its inputs changed: the
+/// observation, the ruleset or the core's verdict (F6-J27).
+pub(crate) fn settle(state: &State, record: &mut LandingRecord) {
+    let own = own_verdict(state, &record.pr, &record.head_sha);
+    if !own.lets_land() {
+        // The arm was asked for under a ruleset without `review`. Auto-merge
+        // that comes on now has no request of the core behind it.
+        record.arm_requested = false;
+    }
+    if let Some(seen) = &record.observation {
+        let required = required_checks(state, &record.pr.repo);
+        record.state = landing_state(record, seen, required, own);
+    }
+}
+
+fn landing_state(
+    record: &LandingRecord,
+    seen: &PrObserved,
+    required: Option<&[String]>,
+    own: OwnVerdict<'_>,
+) -> LandingState {
+    match seen.state {
+        PrState::Merged => LandingState::Merged,
+        PrState::Closed => LandingState::Closed,
+        PrState::Open if seen.mergeable == Mergeable::Conflicting => LandingState::Conflict,
+        PrState::Open if seen.queue_entry.is_some() => LandingState::Queued,
+        // A head the core's own pending disarm dequeued did not fail there.
+        PrState::Open if record.was_queued && record.disarm_requested.is_none() => {
+            LandingState::QueueFailed
+        }
+        PrState::Open if required_check_failed(seen, required, own) => LandingState::Red,
+        PrState::Open if record.refusal.is_some() => LandingState::Refused,
+        PrState::Open if record.is_armed() && own.lets_land() => LandingState::Armed,
+        PrState::Open if is_green(seen, required, own) => LandingState::Green,
+        PrState::Open => LandingState::Open,
+    }
 }
 
 fn is_required(check: &Check, required: Option<&[String]>) -> bool {
     check.required || required.is_some_and(|names| names.contains(&check.name))
 }
 
-fn required_check_failed(seen: &PrObserved, required: Option<&[String]>) -> bool {
-    seen.checks
-        .iter()
-        .any(|c| is_required(c, required) && c.conclusion.is_some_and(|done| !done.passes()))
+/// Whether the check `name` on GitHub decides. The core's own verdict takes
+/// the place of every `review` there.
+fn counts(name: &str, own: OwnVerdict<'_>) -> bool {
+    matches!(own, OwnVerdict::NotRequired) || !is_review(name)
+}
+
+fn required_check_failed(
+    seen: &PrObserved,
+    required: Option<&[String]>,
+    own: OwnVerdict<'_>,
+) -> bool {
+    let failed = |c: &Check| c.conclusion.is_some_and(|done| !done.passes());
+    matches!(own, OwnVerdict::Blocks(_))
+        || seen
+            .checks
+            .iter()
+            .any(|c| counts(&c.name, own) && is_required(c, required) && failed(c))
 }
 
 /// Green: every check the ruleset requires has a passing conclusion on the
@@ -88,7 +190,7 @@ fn required_check_failed(seen: &PrObserved, required: Option<&[String]>) -> bool
 /// rollup, so the ruleset's list is what makes "every" checkable. A ruleset
 /// that requires no check makes no head green: "every" would hold for a
 /// head with no check at all (F6-J18).
-fn is_green(seen: &PrObserved, required: Option<&[String]>) -> bool {
+fn is_green(seen: &PrObserved, required: Option<&[String]>, own: OwnVerdict<'_>) -> bool {
     let Some(required) = required.filter(|names| !names.is_empty()) else {
         return false;
     };
@@ -97,11 +199,12 @@ fn is_green(seen: &PrObserved, required: Option<&[String]>) -> bool {
             .iter()
             .any(|c| c.name == *name && passes(c.conclusion))
     };
-    required.iter().all(passed)
+    own.lets_land()
+        && required.iter().filter(|name| counts(name, own)).all(passed)
         && seen
             .checks
             .iter()
-            .filter(|c| c.required)
+            .filter(|c| c.required && counts(&c.name, own))
             .all(|c| passes(c.conclusion))
 }
 
@@ -155,6 +258,12 @@ pub(crate) fn precheck(
             PrecheckRule::P7,
             format!("{} is not an own repo", repo.repo),
         ));
+    }
+    // `green` asks for the verdict already. This one stands at the point of
+    // arming, so that no other way to `green` can pass it.
+    if !own_verdict(state, &record.pr, &record.head_sha).lets_land() {
+        let fact = format!("no passing verdict on {}", record.head_sha);
+        return Err((PrecheckRule::P8, fact));
     }
     Ok(())
 }

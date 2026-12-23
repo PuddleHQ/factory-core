@@ -7,9 +7,9 @@
 use super::{Batch, at, death, finished, name};
 use crate::event::EventBody;
 use crate::ids::{JudgmentId, PrRef};
-use crate::landing::REVIEW;
+use crate::landing::{OwnVerdict, is_review, own_verdict};
 use crate::model::{
-    AttestedBy, Cause, JobOutcome, JobState, KillReason, ReviewSubject, ReviewVerdict, StatusState,
+    AttestedBy, Cause, Conclusion, JobOutcome, JobState, KillReason, ReviewSubject, StatusState,
     StopScope, TasklessWork,
 };
 use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
@@ -40,10 +40,7 @@ pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
 /// Whether the pull request has left the head that the job reviews (F6-J30).
 /// One that the core does not track says nothing about its reviews.
 fn is_obsolete(state: &State, job: &Job, subject: &ReviewSubject) -> bool {
-    let pr = PrRef {
-        repo: subject.repo.clone(),
-        number: subject.pr,
-    };
+    let pr = subject.pr_ref();
     let Some(record) = state.landing(&pr) else {
         return false;
     };
@@ -102,13 +99,10 @@ pub(crate) fn cancel(state: &State) -> Batch {
 ///
 /// All of it on an open PR of a repo that requires `review`.
 pub(crate) fn allowed(state: &State, record: &LandingRecord) -> Vec<ReviewStatus> {
-    if !record.is_open() || !requires_review(state, &record.pr) {
+    if !record.is_open() {
         return Vec::new();
     }
-    let Some(judgment) = verdict(state, record) else {
-        return Vec::new();
-    };
-    let on = |sha: &str, status| ReviewStatus {
+    let on = |judgment: &JudgmentRecorded, sha: &str, status| ReviewStatus {
         repo: record.pr.repo.clone(),
         pr: record.pr.number,
         sha: sha.to_owned(),
@@ -116,19 +110,15 @@ pub(crate) fn allowed(state: &State, record: &LandingRecord) -> Vec<ReviewStatus
         state: status,
         judgment_id: judgment.judgment_id,
     };
-    let Judged::Review { verdict, .. } = &judgment.judged;
-    match verdict {
-        ReviewVerdict::Block => vec![on(&record.head_sha, StatusState::Failure)],
-        ReviewVerdict::Pass | ReviewVerdict::Notes if held_by(state, record).is_some() => {
-            Vec::new()
-        }
-        ReviewVerdict::Pass | ReviewVerdict::Notes => {
-            [Some(record.head_sha.as_str()), queue_commit(state, record)]
-                .into_iter()
-                .flatten()
-                .map(|sha| on(sha, StatusState::Success))
-                .collect()
-        }
+    match own_verdict(state, &record.pr, &record.head_sha) {
+        OwnVerdict::NotRequired | OwnVerdict::Missing => Vec::new(),
+        OwnVerdict::Blocks(block) => vec![on(block, &record.head_sha, StatusState::Failure)],
+        OwnVerdict::Passes(_) if held_by(state, record).is_some() => Vec::new(),
+        OwnVerdict::Passes(pass) => [Some(record.head_sha.as_str()), queue_commit(state, record)]
+            .into_iter()
+            .flatten()
+            .map(|sha| on(pass, sha, StatusState::Success))
+            .collect(),
     }
 }
 
@@ -139,7 +129,9 @@ type Holder<'s> = (&'s PrRef, JudgmentId);
 /// have the same head. GitHub keeps a status per commit and not per PR
 /// (F6-J43).
 fn held_by<'s>(state: &'s State, record: &LandingRecord) -> Option<Holder<'s>> {
-    holder(state, record, &state.landings, |of| verdict(state, of))
+    holder(record, &state.landings, |of| {
+        own_verdict(state, &of.pr, &of.head_sha)
+    })
 }
 
 /// `held_by` of every PR that is held, without a walk per PR.
@@ -158,13 +150,13 @@ pub(crate) fn held(state: &State) -> BTreeMap<&PrRef, Holder<'_>> {
         let head = (&record.pr.repo, record.head_sha.as_str());
         heads.entry(head).or_default().push(record);
     }
-    let verdict = |of: &LandingRecord| {
+    let own = |of: &LandingRecord| {
         let head = (&of.pr.repo, of.pr.number, of.head_sha.as_str());
-        verdicts.get(&head).copied()
+        OwnVerdict::of(state, &of.pr.repo, || verdicts.get(&head).copied())
     };
     let of_one_head = heads.values().flat_map(|records| {
         records.iter().filter_map(|record| {
-            let holder = holder(state, record, records.iter().copied(), verdict)?;
+            let holder = holder(record, records.iter().copied(), own)?;
             Some((&record.pr, holder))
         })
     });
@@ -172,41 +164,59 @@ pub(crate) fn held(state: &State) -> BTreeMap<&PrRef, Holder<'_>> {
 }
 
 fn holder<'s>(
-    state: &State,
     record: &LandingRecord,
     among: impl IntoIterator<Item = &'s LandingRecord>,
-    verdict: impl Fn(&LandingRecord) -> Option<&'s JudgmentRecorded>,
+    own: impl Fn(&LandingRecord) -> OwnVerdict<'s>,
 ) -> Option<Holder<'s>> {
-    if !record.is_open() || !requires_review(state, &record.pr) {
+    if !record.is_open() || !matches!(own(record), OwnVerdict::Passes(_)) {
         return None;
     }
-    verdict(record).filter(|own| !is_block(own))?;
     among
         .into_iter()
         .filter(|other| other.is_open())
         .filter(|other| other.pr.repo == record.pr.repo && other.head_sha == record.head_sha)
         .find_map(|other| {
-            let block = verdict(other).filter(|of_other| is_block(of_other))?;
+            let OwnVerdict::Blocks(block) = own(other) else {
+                return None;
+            };
             Some((&other.pr, block.judgment_id))
         })
 }
 
-fn requires_review(state: &State, pr: &PrRef) -> bool {
-    let settings = state.repos.get(&pr.repo).and_then(|r| r.settings.as_ref());
-    settings.is_some_and(|s| s.required_checks.iter().any(|name| name == REVIEW))
+/// GitHub shows the opposite of a verdict whose status the core posted.
+pub(crate) struct Contradiction<'s> {
+    pub(crate) judgment: &'s JudgmentRecorded,
+    /// Whether the core asked GitHub after it read the status back. If not,
+    /// the answer may be from before the post.
+    pub(crate) is_later: bool,
 }
 
-fn verdict<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s JudgmentRecorded> {
-    state.verdict_on(&ReviewSubject {
-        repo: record.pr.repo.clone(),
-        pr: record.pr.number,
-        head_sha: record.head_sha.clone(),
-    })
-}
-
-fn is_block(judgment: &JudgmentRecorded) -> bool {
-    let Judged::Review { verdict, .. } = &judgment.judged;
-    *verdict == ReviewVerdict::Block
+/// Any check or status that GitHub may take for `review` counts, whoever made
+/// it and in any case. One that has not concluded contradicts nothing.
+pub(crate) fn contradiction<'s>(
+    state: &'s State,
+    record: &LandingRecord,
+) -> Option<Contradiction<'s>> {
+    if !record.is_open() {
+        return None;
+    }
+    let (judgment, passes) = match own_verdict(state, &record.pr, &record.head_sha) {
+        OwnVerdict::NotRequired | OwnVerdict::Missing => return None,
+        OwnVerdict::Passes(judgment) => (judgment, true),
+        OwnVerdict::Blocks(judgment) => (judgment, false),
+    };
+    // A head has one verdict, so its commit has one post of this PR.
+    let mut posts = record.review_posts.iter();
+    let post = posts.find(|post| post.sha == record.head_sha)?;
+    let (posted_at, seen) = (post.posted_at?, record.observation.as_ref()?);
+    let is_opposite = |done: Conclusion| done.passes() != passes;
+    seen.checks
+        .iter()
+        .any(|check| is_review(&check.name) && check.conclusion.is_some_and(is_opposite))
+        .then_some(Contradiction {
+            judgment,
+            is_later: seen.observed_at > posted_at,
+        })
 }
 
 /// The commit of the PR's queue entry, if the core itself put the head there.

@@ -216,6 +216,16 @@ pub struct ReviewSubject {
     pub head_sha: String,
 }
 
+impl ReviewSubject {
+    #[must_use]
+    pub fn pr_ref(&self) -> PrRef {
+        PrRef {
+            repo: self.repo.clone(),
+            number: self.pr,
+        }
+    }
+}
+
 /// What a job without a task works on: one variant per kind, each with the
 /// subject its kind has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -850,6 +860,9 @@ pub enum DisarmReason {
     LiveAttempt,
     /// Auto-merge is on with no arm of the core behind it.
     NotArmed,
+    /// The core armed the head, and its repo came to require `review` before
+    /// the core had a passing verdict on it (F6-J61).
+    Unreviewed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -870,6 +883,7 @@ pub enum PrecheckRule {
     P5,
     P6,
     P7,
+    P8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -905,6 +919,9 @@ pub enum AlertKind {
     PrConflict,
     PrQueueFailed,
     PrUnreadable,
+    /// GitHub shows the opposite of the core's verdict on a PR, or the PR
+    /// merged without a passing one (F6-J32).
+    ReviewMismatch,
     IntegrationRed,
     CleanupKept,
     GithubStale,
@@ -950,6 +967,7 @@ impl AlertKind {
             | Self::PrConflict
             | Self::PrQueueFailed
             | Self::PrUnreadable
+            | Self::ReviewMismatch
             | Self::IntegrationRed
             | Self::CleanupKept
             | Self::GithubStale
