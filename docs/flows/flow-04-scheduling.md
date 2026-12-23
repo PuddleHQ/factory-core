@@ -105,6 +105,8 @@ The first line that fits applies, and again if it fits the new task too:
   `core task remove-dep <task> <dep>` when the work is not needed, or dropping the
   waiting row. The core does not guess, because only the one who dropped the task
   knows whether it is still needed. Both commands are built.
+  A row behind a follow-up that has `needs` has the same way out, because no decision can be
+  answered yet. That row gets no alert while other work runs (F4-J43).
 - **Successors that go round** (**judgment**, F4-J40). Two tasks can each be dropped as a
   duplicate of the other, or a follow-up as a duplicate of the task that it finishes. Then no
   task does the work, and an edge would move round for ever. An edge whose task leads into such
@@ -516,17 +518,25 @@ same pass changes nothing, because the core records after the walk.
   for room (`reservation`), a small job that takes the last slot changes them all to
   `runtime`, and the end of that job changes them all back.
 - **The limit.** A pass may make 10,000 decisions, and every decision of the pass counts, not
-  only `queue.held`. An alert per row halves the number of rows: when a host registers with
-  too little room for them, each row gets `queue.held` and the alert `unfittable`, so about
-  5,000 rows reach the limit. The same number does when they all wait for one task that ends as a
-  duplicate: each row gets `task.dep_changed` and `queue.held`. An input over the limit is
-  refused (J124), and a tick over it stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
-  its place, and the core runs on without the config of that boot (read from the code, not
-  run). The first boot of this version with more than 10,000 waiting rows does not start at
-  all: the pass of the refusal has to record the same reasons, so it is over the limit too.
-  An alert `reservation-wait` on each row does the same as `unfittable`: when a shared fact
-  then takes those rows to another gate, each one gets `queue.held` and an `alert.cleared`.
-  Unit 18 of the build plan has the limit in its scope.
+  only `queue.held`. So fewer than 10,000 waiting rows can reach it:
+  - *An alert per row.* When a host registers with too little room for the rows, each row gets
+    `queue.held` and the alert `unfittable`. About 5,000 rows reach the limit. An alert
+    `reservation-wait` on each row does the same: when a shared fact then takes those rows to
+    another gate, each one gets `queue.held` and an `alert.cleared`.
+  - *Edges that move.* Each row gets one `task.dep_changed` for each step of the chain, and one
+    `queue.held`. Measured with 1,700 rows behind one task that ends as a duplicate: 3,407
+    decisions when the original has no successor, and 8,507 when three more follow it. With four
+    more the pass does not settle.
+  - *Edges that are lost.* Each lost edge is one alert `dep-dropped`. Measured with 1,700 rows
+    that lose their edges in one pass: four edges a row give 8,500 decisions, and five do not
+    settle.
+- **What happens over the limit.** A tick over it stops the core (J131). An input over it is
+  refused (J124): `input.refused` takes its place, and the core runs on without what the input
+  said. A refused result leaves its task `running`, and the same result sent again is a duplicate
+  and not a second try. A refused `core.booted` leaves the core without the config of that boot
+  (read from the code, not run). When the pass of the refusal is over the limit too, the core
+  stops. The first boot of this version with more than 10,000 waiting rows does that, because the
+  refusal has to record the same reasons. Unit 18 of the build plan has the limit in its scope.
 
 **The idle reason** is one of the four facts of
 [§1.2](../05-glossary.md#12-launch_queue) (verified, T-3316):
