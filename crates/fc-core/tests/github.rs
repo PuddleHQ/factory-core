@@ -31,8 +31,8 @@ use fc_domain::{
     Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
 };
 use fc_github::{
-    AppliedSettings, ArmState, ClosedPr, FileFake, GitHub, GitHubError, MintedToken, NewPr,
-    PrHandle, RepoSnapshot, Secret, SeenStatus,
+    AppliedSettings, ArmState, ClosedPr, FakeQueue, FileFake, GitHub, GitHubError, MintedToken,
+    NewPr, PrHandle, RepoSnapshot, Secret, SeenStatus,
 };
 use fc_proto::operator::v1::StatusRequest;
 use fc_proto::operator::v1::operator_server::Operator as _;
@@ -2561,7 +2561,7 @@ async fn another_commit_of_the_queue_entry_alone_is_news() {
         gh.fake
             .with_world(|world| {
                 let fake = world.repos.get_mut(&repo()).unwrap();
-                fake.queue_holds = true;
+                fake.queue = FakeQueue::Holds;
                 fake.prs[0].queued = true;
                 fake.prs[0].queue_commit = Some(sha.to_owned());
             })

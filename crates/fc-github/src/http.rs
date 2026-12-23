@@ -14,7 +14,7 @@ use crate::{
     AppliedSettings, ArmState, BranchRunObserved, ClosedPr, Credentials, GitHub, GitHubError,
     MintedToken, NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, REVIEW, RULESET,
     RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Span, StatusState,
-    Timestamp, WRONG_SHAPE, check_description, is_factory_branch, is_review,
+    Timestamp, WRONG_SHAPE, check_commit, check_description, is_factory_branch, is_review,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -167,6 +167,12 @@ impl Path {
             }
         }
         Ok(self)
+    }
+
+    /// Adds a full commit id, and refuses anything else.
+    fn commit(self, sha: &str) -> Result<Self> {
+        check_commit(sha)?;
+        self.name(sha)
     }
 
     fn number(mut self, number: u64) -> Self {
@@ -1219,7 +1225,7 @@ impl GitHub for HttpGitHub {
         for page in 1..=MAX_STATUS_PAGES {
             let path = Path::repo(repo)?
                 .then("/commits/")
-                .name(sha)?
+                .commit(sha)?
                 .then("/statuses?per_page=100&page=")
                 .number(page as u64);
             // Read once or twice for each commit that gets a verdict.
@@ -1232,7 +1238,8 @@ impl GitHub for HttpGitHub {
                 if is_review(context) {
                     let state =
                         str_at(status, "/state").ok_or_else(|| missing("state of a status"))?;
-                    return Ok(Some(SeenStatus::new(state, str_at(status, "/description"))));
+                    let description = str_at(status, "/description");
+                    return Ok(Some(SeenStatus::new(context, state, description)));
                 }
             }
             if statuses.len() < PAGE {
@@ -1250,7 +1257,7 @@ impl GitHub for HttpGitHub {
         description: &str,
     ) -> Result<()> {
         check_description(description)?;
-        let path = Path::repo(repo)?.then("/statuses/").name(sha)?;
+        let path = Path::repo(repo)?.then("/statuses/").commit(sha)?;
         let body = json!({"state": state, "context": REVIEW, "description": description});
         let posted = self.call(Method::POST, &path, Some(&body)).await?;
         if posted.get("state") == body.get("state") {

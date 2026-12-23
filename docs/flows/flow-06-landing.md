@@ -453,8 +453,8 @@ PR shows a new one, the arm condition stops the post, because the core has not a
 new head. That `commit_sha` is the commit of the queue's ref is verified (2026-12-23, pull
 request 34 of factory-core in the state `AWAITING_CHECKS`), so the core reads no ref for it.
 
-**The effect** reads the newest `review` status on the commit first. If its state and
-description are already right, it records the read-back and posts nothing. A crash between the
+**The effect** reads the newest `review` status on the commit first. If its context is exactly
+`review`, and its state and description are already right, it records the read-back and posts nothing. A crash between the
 post and the read-back therefore gives at most one status more, equal to the first.
 An intent leaves the outbox without a read-back when its commit is neither the current head
 nor the current queue commit. After a read-back the core never posts on that commit again for
@@ -470,9 +470,16 @@ as long as the head stays, also when the status then changes
   commit and context, and refuses the next one. That a required status is the newest one is
   inferred: the combined status of a commit holds the latest status of each context.
 - "This field is case-insensitive" is said of the context. So a newer `Review` covers a `review`
-  (inferred), and the client reads both as `review` (**judgment**, F6-J40).
+  (inferred). The core compares exactly: the name of a check in an observation, and a required
+  name. So the client reads the newest status in any case, and gives its context as it was
+  posted. The effect posts unless that context is exactly `review` (**judgment**, F6-J40).
+- For a branch name, a short id and a commit that it does not know, the list is empty and no error
+  (seen in the review of this change, 2026-12-23). So the client takes only a full commit id, 40
+  lower-case hex digits, and "no status" does not mean that the commit exists. That GitHub
+  refuses a post on a commit it does not know is expected and not verified.
 - The documentation gives no limit for the description. Other clients found 140 characters. The
-  client refuses a longer one before the call, and does not cut it (**judgment**, F6-J39).
+  client refuses a longer one before the call, and does not cut it. It also refuses an empty
+  text, a control character and a GitHub token (**judgment**, F6-J39).
 - The client reads 10 pages of 100 statuses at most. If all are full and none is `review`, the
   read fails and does not say "no status" (F6-J40). The statuses of other contexts have no limit
   together, and every other effect waits for this read.
@@ -622,8 +629,11 @@ against a local bare repository:
    without `review` on the head nothing is queued, and without it on the queue commit nothing
    is merged.
 6. Closing a merged PR changes nothing, and the answer holds its merge commit.
-7. A description of 141 characters is refused with no call to GitHub.
+7. A description of 141 characters is refused with no call to GitHub. So is an empty one, one
+   with a control character or a token, and a commit that is no full commit id.
 8. A used-up REST budget holds back all three calls, and none of them counts as refused.
+9. The newest status has the context `Review`: the read says `Review`, not `review`.
+10. The fake GitHub takes a PR out of the queue when a required name fails on the queue commit.
 
 **8. The core posts the verdict** (§3.3):
 
@@ -1459,11 +1469,15 @@ Two more of 2026-12-23, for the effects that fail (§6.1).
 
 Three of 2026-12-23, for the calls of the `review` status and the close.
 
-- **F6-J39**: the client refuses a status description over 140 characters. Rejected: cutting it,
+- **F6-J39**: the client refuses a status description that is over 140 characters or empty, or
+  that holds a control character or a token. Rejected: cutting or cleaning it,
   because the read before the next post would then never find the text that the core wants, and
-  each try would post again.
-- **F6-J40**: the read of the `review` status ignores the case of the context, and it fails after
-  10 full pages without one. Rejected: the combined status of a commit, which gives one status
+  each try would post again. An empty text may read back as null, with the same end.
+- **F6-J40**: the read of the `review` status finds it in any case and gives the context as it was
+  posted, and it fails after 10 full pages without one. Only `review` itself is the core's own.
+  Rejected: reading `Review` as `review`. The core would take another poster's status for its own
+  and never post, while its rules see no `review`. Rejected: looking for `review` alone, which
+  would miss the newer `Review` that covers it. Rejected: the combined status of a commit, which gives one status
   per context but no order that the documentation states. Rejected: "no status" after 10 pages,
   which would be a fact that GitHub never stated.
 - **F6-J41**: closing a PR that is closed or merged is no failure, and the answer says which. A

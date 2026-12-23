@@ -928,6 +928,11 @@ async fn post(fake: &FileFake, sha: &str, state: StatusState) {
     fake.post_status(&repo(), sha, state, "V-1").await.unwrap();
 }
 
+fn set_queue(fake: &FileFake, queue: FakeQueue) {
+    fake.with_world(|world| world.repos.get_mut(&repo()).unwrap().queue = queue)
+        .unwrap();
+}
+
 fn queue_commit(fake: &FileFake) -> Option<String> {
     fake.world().unwrap().repos[&repo()].prs[0]
         .queue_commit
@@ -949,14 +954,117 @@ async fn a_pr_merges_only_when_each_required_name_passes_on_the_queue_commit_too
     post(&fake, HEAD, StatusState::Success).await;
     assert_eq!(three_steps(&fake).await, queued, "a review of the head");
     let commit = queue_commit(&fake).unwrap();
-    post(&fake, &commit, StatusState::Failure).await;
-    assert_eq!(three_steps(&fake).await, queued, "a failure on the queue");
-
     post(&fake, &commit, StatusState::Success).await;
     assert_eq!(
         three_steps(&fake).await,
         [(false, PrState::Merged); 3],
         "a review of both"
+    );
+}
+
+/// "If there are failed required status checks", GitHub takes the PR out.
+#[tokio::test]
+async fn a_required_name_that_fails_on_the_queue_commit_ends_the_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_and_unreviewed(&dir).await;
+    set_ci(
+        &fake,
+        &[("ci", Conclusion::Success), ("lint", Conclusion::Failure)],
+    );
+    post(&fake, HEAD, StatusState::Success).await;
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+    assert_eq!(
+        three_steps(&fake).await,
+        [(true, PrState::Open); 3],
+        "a check that is not required fails, and the review is missing"
+    );
+    let failed = queue_commit(&fake).unwrap();
+    post(&fake, &failed, StatusState::Failure).await;
+
+    set_queue(&fake, FakeQueue::Holds);
+    assert_eq!(
+        three_steps(&fake).await,
+        [(true, PrState::Open); 3],
+        "a queue that holds its entries"
+    );
+    set_queue(&fake, FakeQueue::Runs);
+    assert_eq!(three_steps(&fake).await, [(false, PrState::Open); 3]);
+    assert_eq!(queue_commit(&fake), None);
+
+    // Armed again, the same head gets an entry with a commit of its own.
+    fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    assert_eq!(three_steps(&fake).await, [(true, PrState::Open); 3]);
+    assert_ne!(queue_commit(&fake).unwrap(), failed);
+}
+
+/// GitHub names no commit for an entry until it has built one.
+#[tokio::test]
+async fn an_entry_without_a_commit_waits_until_the_queue_names_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    set_queue(&fake, FakeQueue::NamesNoCommit);
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+
+    assert_eq!(three_steps(&fake).await, [(true, PrState::Open); 3]);
+    let seen = fake.observe(&repo(), "master", &[]).await.unwrap();
+    assert_eq!(
+        seen.prs[0].queue_entry,
+        Some(QueueEntry {
+            state: "QUEUED".into(),
+            commit_sha: None,
+        })
+    );
+
+    set_queue(&fake, FakeQueue::Runs);
+    fake.observe(&repo(), "master", &[1]).await.unwrap();
+    assert_eq!(
+        fake.world().unwrap().repos[&repo()].prs[0].state,
+        PrState::Merged
+    );
+}
+
+/// A commit stays known after its branch moved on, as on GitHub.
+#[tokio::test]
+async fn a_status_is_taken_only_on_a_commit_that_the_repo_knows() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    let post = |sha: &str| {
+        let (fake, repo, sha) = (&fake, repo(), sha.to_owned());
+        async move {
+            fake.post_status(&repo, &sha, StatusState::Success, "V-1")
+                .await
+        }
+    };
+    let unknown = Err(GitHubError::Api {
+        status: 422,
+        message: format!("no commit {MOVED}"),
+    });
+
+    assert_eq!(post(MOVED).await, unknown);
+    assert_eq!(fake.review_status(&repo(), MOVED).await, Ok(None));
+    fake.push(&repo(), "task/T-1", MOVED).unwrap();
+    for sha in [HEAD, MOVED, BASE] {
+        assert_eq!(post(sha).await, Ok(()), "{sha}");
+    }
+    three_steps(&fake).await;
+    let merged = fake.world().unwrap().repos[&repo()].prs[0].clone();
+    assert_eq!(post(&merged.merge_commit.unwrap()).await, Ok(()));
+}
+
+#[tokio::test]
+async fn the_fake_takes_only_a_full_commit_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    let refused = GitHubError::Unsupported("\"master\" is not a full commit id".into());
+
+    assert_eq!(
+        fake.review_status(&repo(), "master").await,
+        Err(refused.clone())
+    );
+    assert_eq!(
+        fake.post_status(&repo(), "master", StatusState::Success, "V-1")
+            .await,
+        Err(refused)
     );
 }
 
@@ -980,7 +1088,7 @@ async fn an_observation_holds_the_newest_status_of_each_context_on_the_head() {
     let fake = armed_and_unreviewed(&dir).await;
     post(&fake, HEAD, StatusState::Success).await;
     post(&fake, HEAD, StatusState::Failure).await;
-    post(&fake, MOVED, StatusState::Success).await;
+    post(&fake, BASE, StatusState::Success).await;
     fake.with_world(|world| {
         let statuses = &mut world.repos.get_mut(&repo()).unwrap().statuses;
         statuses.get_mut(HEAD).unwrap().push(FakeStatus {
@@ -1045,6 +1153,7 @@ async fn a_status_posted_twice_is_kept_twice_and_the_newest_is_read() {
     let twice = read().await;
 
     let success = Ok(Some(SeenStatus {
+        context: "review".into(),
         state: Some(StatusState::Success),
         description: Some("V-1".into()),
     }));

@@ -3083,12 +3083,17 @@ async fn a_call_that_github_never_answers_fails_after_thirty_seconds() {
     assert!((30..=32).contains(&waited), "{waited}");
 }
 
+/// Two full commit ids.
+const C1: &str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
+const Q1: &str = "0123456789abcdef0123456789abcdef01234567";
+
 fn status(context: &str, state: &str, description: &str) -> serde_json::Value {
     json!({"context": context, "state": state, "description": description, "id": 1})
 }
 
 fn seen(state: Option<StatusState>, description: &str) -> SeenStatus {
     SeenStatus {
+        context: "review".into(),
         state,
         description: Some(description.into()),
     }
@@ -3103,7 +3108,7 @@ fn others(count: usize) -> Vec<serde_json::Value> {
 /// answers with `pages`.
 async fn review_in(pages: &[serde_json::Value]) -> Result<Option<SeenStatus>> {
     let (base, _) = serve(pages.iter().map(ok).collect()).await;
-    client(&base).review_status(&repo(), "c1").await
+    client(&base).review_status(&repo(), C1).await
 }
 
 #[tokio::test]
@@ -3138,13 +3143,16 @@ async fn the_newest_review_status_is_read_past_those_of_other_contexts() {
     assert_eq!(review_in(&[json!(others(99))]).await, Ok(None));
 }
 
-/// GitHub ignores the case of a context, so this one covers a `review`.
-/// The core posts neither `pending` nor `error`, and a description.
+/// GitHub ignores the case of a context, and the rules of the core do not. So
+/// the read finds this one and names it as it was posted: a caller that took
+/// it for its own would never post `review`. The core posts neither `pending`
+/// nor `error`, and always a description.
 #[tokio::test]
 async fn a_review_status_that_the_core_did_not_post_is_read_as_one() {
     let page = |state: &str| json!([{"context": "Review", "state": state, "description": null}]);
     let read = |state| {
         Ok(Some(SeenStatus {
+            context: "Review".into(),
             state,
             description: None,
         }))
@@ -3167,7 +3175,7 @@ async fn a_second_page_of_statuses_is_read_when_the_first_has_no_review() {
     ])
     .await;
 
-    let read = client(&base).review_status(&repo(), "c1").await;
+    let read = client(&base).review_status(&repo(), C1).await;
 
     assert_eq!(
         read,
@@ -3176,8 +3184,8 @@ async fn a_second_page_of_statuses_is_read_when_the_first_has_no_review() {
     assert_eq!(
         request_lines(&requests.lock().unwrap()),
         [
-            "GET /repos/PuddleHQ/factory-core/commits/c1/statuses?per_page=100&page=1 HTTP/1.1",
-            "GET /repos/PuddleHQ/factory-core/commits/c1/statuses?per_page=100&page=2 HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/commits/c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1/statuses?per_page=100&page=1 HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/commits/c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1/statuses?per_page=100&page=2 HTTP/1.1",
         ]
     );
 }
@@ -3225,8 +3233,8 @@ async fn a_page_of_statuses_is_not_kept_after_it_was_read() {
     let (base, requests) = serve(vec![tagged.clone(), tagged]).await;
     let gh = client(&base);
 
-    gh.review_status(&repo(), "c1").await.unwrap();
-    gh.review_status(&repo(), "c1").await.unwrap();
+    gh.review_status(&repo(), C1).await.unwrap();
+    gh.review_status(&repo(), C1).await.unwrap();
 
     assert!(!requests.lock().unwrap()[1].contains("if-none-match"));
 }
@@ -3241,10 +3249,10 @@ async fn a_status_is_posted_as_review_on_its_commit() {
     let gh = client(&base);
 
     let passes = "V-3 notes by J-41: 2 findings, 0 blocking";
-    gh.post_status(&repo(), "c1", StatusState::Success, passes)
+    gh.post_status(&repo(), C1, StatusState::Success, passes)
         .await
         .unwrap();
-    gh.post_status(&repo(), "q/1", StatusState::Failure, "V-4 block")
+    gh.post_status(&repo(), Q1, StatusState::Failure, "V-4 block")
         .await
         .unwrap();
 
@@ -3252,8 +3260,8 @@ async fn a_status_is_posted_as_review_on_its_commit() {
     assert_eq!(
         request_lines(&requests),
         [
-            "POST /repos/PuddleHQ/factory-core/statuses/c1 HTTP/1.1",
-            "POST /repos/PuddleHQ/factory-core/statuses/q%2F1 HTTP/1.1",
+            "POST /repos/PuddleHQ/factory-core/statuses/c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1 HTTP/1.1",
+            "POST /repos/PuddleHQ/factory-core/statuses/0123456789abcdef0123456789abcdef01234567 HTTP/1.1",
         ]
     );
     assert_eq!(
@@ -3273,7 +3281,7 @@ async fn an_answer_that_does_not_hold_the_posted_state_is_an_error() {
         let (base, _) = serve(vec![ok(&answer)]).await;
 
         let posted = client(&base)
-            .post_status(&repo(), "c1", StatusState::Success, "V-1")
+            .post_status(&repo(), C1, StatusState::Success, "V-1")
             .await;
 
         assert_eq!(posted, Err(no("status that was posted")));
@@ -3287,7 +3295,7 @@ async fn a_description_over_140_characters_is_refused_before_any_call() {
     let post = |length: usize| {
         let gh = &gh;
         async move {
-            gh.post_status(&repo(), "c1", StatusState::Success, &"é".repeat(length))
+            gh.post_status(&repo(), C1, StatusState::Success, &"é".repeat(length))
                 .await
         }
     };
@@ -3368,13 +3376,13 @@ async fn statuses_and_the_close_are_paid_from_the_rest_budget() {
     let gh = client(&base);
     gh.arm_state(&pr_ref(7)).await.unwrap_err();
 
-    assert_eq!(gh.review_status(&repo(), "c1").await, Ok(None));
+    assert_eq!(gh.review_status(&repo(), C1).await, Ok(None));
     let errors = [
-        gh.post_status(&repo(), "c1", StatusState::Success, "V-1")
+        gh.post_status(&repo(), C1, StatusState::Success, "V-1")
             .await
             .unwrap_err(),
-        gh.review_status(&repo(), "c1").await.unwrap_err(),
-        gh.post_status(&repo(), "c1", StatusState::Success, "V-1")
+        gh.review_status(&repo(), C1).await.unwrap_err(),
+        gh.post_status(&repo(), C1, StatusState::Success, "V-1")
             .await
             .unwrap_err(),
         gh.close_pr(&pr_ref(7)).await.unwrap_err(),
@@ -3415,4 +3423,56 @@ async fn a_failed_tls_handshake_is_told_from_a_refused_connection() {
         !cause.is_empty() && !cause.contains("tcp connect error"),
         "{text}"
     );
+}
+
+/// Each of these once went to GitHub as it was. An empty one may read back as
+/// null, and a caller that compares would post it for ever.
+#[tokio::test]
+async fn a_description_that_must_not_go_out_is_refused_before_any_call() {
+    let gh = client("http://127.0.0.1:9");
+    let control = "a status description with a control character";
+    let token = "a status description with a token";
+
+    for (description, reason) in [
+        ("", "an empty status description"),
+        ("  ", "an empty status description"),
+        ("V-1\0pass", control),
+        ("V-1 pass\n", control),
+        ("V-1 \u{202e}pass", control),
+        ("V-1 \u{2028}pass", control),
+        ("V-1 ghp_abc", token),
+        ("V-1 github_pat_abc", token),
+    ] {
+        assert_eq!(
+            gh.post_status(&repo(), C1, StatusState::Success, description)
+                .await,
+            Err(GitHubError::Unsupported(reason.into())),
+            "{description:?}"
+        );
+    }
+}
+
+/// GitHub answers each of these with an empty list, as it does for a commit
+/// without a status.
+#[tokio::test]
+async fn a_name_that_is_no_full_commit_id_is_refused_before_any_call() {
+    let gh = client("http://127.0.0.1:9");
+    let upper = C1.to_uppercase();
+    let long = format!("{C1}0");
+    let not_hex = C1.replace('c', "g");
+
+    for sha in ["", "master", "c1c1c1c", &C1[1..], &long, &upper, &not_hex] {
+        let refused = GitHubError::Unsupported(format!("{sha:?} is not a full commit id"));
+        assert_eq!(
+            gh.review_status(&repo(), sha).await,
+            Err(refused.clone()),
+            "{sha}"
+        );
+        assert_eq!(
+            gh.post_status(&repo(), sha, StatusState::Success, "V-1")
+                .await,
+            Err(refused),
+            "{sha}"
+        );
+    }
 }

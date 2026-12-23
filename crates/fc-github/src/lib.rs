@@ -10,7 +10,7 @@
 mod fake;
 mod http;
 
-pub use fake::{CiScript, FakePr, FakeRepo, FakeRuleset, FakeStatus, FileFake, World};
+pub use fake::{CiScript, FakePr, FakeQueue, FakeRepo, FakeRuleset, FakeStatus, FileFake, World};
 pub use http::{HttpGitHub, install_crypto_provider};
 
 use fc_domain::model::{RevokeOutcome, StatusState};
@@ -132,7 +132,7 @@ pub struct ArmState {
 pub(crate) const REVIEW: &str = "review";
 
 /// Whether GitHub takes the context of a status for `review`: it ignores the
-/// case, so a newer `Review` covers a `review`.
+/// case.
 pub(crate) fn is_review(context: &str) -> bool {
     context.eq_ignore_ascii_case(REVIEW)
 }
@@ -140,14 +140,19 @@ pub(crate) fn is_review(context: &str) -> bool {
 /// The newest `review` status on a commit, whoever posted it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenStatus {
+    /// As it was posted, so perhaps `Review`. The core posts `review`, and an
+    /// observation and a required name are compared exactly, so a status of
+    /// another case is never the core's own (F6-J40).
+    pub context: String,
     /// `None` for a state that the core never posts, such as `pending`.
     pub state: Option<StatusState>,
     pub description: Option<String>,
 }
 
 impl SeenStatus {
-    pub(crate) fn new(state: &str, description: Option<&str>) -> Self {
+    pub(crate) fn new(context: &str, state: &str, description: Option<&str>) -> Self {
         Self {
+            context: context.to_owned(),
             state: match state {
                 "success" => Some(StatusState::Success),
                 "failure" => Some(StatusState::Failure),
@@ -162,15 +167,37 @@ impl SeenStatus {
 /// no limit; other clients found that it refuses more than 140 (F6-J39).
 pub(crate) const MAX_DESCRIPTION: usize = 140;
 
-/// Refuses a description that GitHub would refuse, before any call.
+/// Refuses a description that must not go out, before any call: one that
+/// GitHub would refuse, one that may read back as no description, and one with
+/// a control character or a token in it. The text is public. It is not
+/// changed, or the next read would not find what the caller posted.
 pub(crate) fn check_description(description: &str) -> Result<()> {
     let length = description.chars().count();
-    if length > MAX_DESCRIPTION {
-        return Err(GitHubError::Unsupported(format!(
-            "a status description of {length} characters, at most {MAX_DESCRIPTION}"
-        )));
+    let refused = if length > MAX_DESCRIPTION {
+        format!("a status description of {length} characters, at most {MAX_DESCRIPTION}")
+    } else if description.trim().is_empty() {
+        "an empty status description".into()
+    } else if description.contains(is_control) {
+        "a status description with a control character".into()
+    } else if TOKEN_PREFIXES.iter().any(|p| description.contains(p)) {
+        "a status description with a token".into()
+    } else {
+        return Ok(());
+    };
+    Err(GitHubError::Unsupported(refused))
+}
+
+/// Refuses all but a full commit id, 40 lower-case hex digits. GitHub answers
+/// a branch name, a short id and an id it does not know with an empty list of
+/// statuses, which reads as "no status".
+pub(crate) fn check_commit(sha: &str) -> Result<()> {
+    if sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(())
+    } else {
+        Err(GitHubError::Unsupported(format!(
+            "{sha:?} is not a full commit id"
+        )))
     }
-    Ok(())
 }
 
 /// A PR that is closed, as GitHub answers the call that closes it.
@@ -343,7 +370,11 @@ pub trait GitHub: Send + Sync + 'static {
     /// `sha`. Returns the merge commit.
     fn merge(&self, pr: &PrRef, sha: &str) -> impl Future<Output = Result<String>> + Send;
 
-    /// The newest status on commit `sha` with the context `review`, if any.
+    /// The newest status on commit `sha` with the context `review` in any
+    /// case, if any. `None` does not mean that the commit exists: GitHub gives
+    /// the same answer for a commit it does not know. A `sha` that is no full
+    /// commit id is refused before any call, here and in
+    /// [`post_status`](Self::post_status).
     fn review_status(
         &self,
         repo: &RepoName,
@@ -354,7 +385,8 @@ pub trait GitHub: Send + Sync + 'static {
     /// arguments is safe: GitHub keeps both statuses, and the newest one
     /// counts. It takes 1,000 per commit and context and refuses the next, so
     /// the caller reads [`review_status`](Self::review_status) first. A
-    /// `description` over 140 characters is refused before any call.
+    /// `description` that is empty, is over 140 characters, or holds a control
+    /// character or a token is refused before any call.
     fn post_status(
         &self,
         repo: &RepoName,
