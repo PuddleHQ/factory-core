@@ -1807,7 +1807,10 @@ the line of the job says what holds it.
 ## Open questions
 
 Four are the user's. The default is what the code does until the user answers. It is not a
-decision.
+decision. **Questions 1 and 2 were answered on 2026-12-23.** The driver asked for the live run
+in a public scratch repository and named the default of question 1 as still open. The whole
+answer was: "Ok for the trail once things are in place, the things you ask for were explicitly
+allowed for this driver session". It is read as a yes to both, within the limits below.
 
 1. **May the factory run its workers as the same OS user as the daemon and the core?** On one
    machine with one user, a worker can reach everything that the user can reach.
@@ -1833,8 +1836,8 @@ decision.
      `dev` mode ("gh token stand-in, App later", 2026-12-20) and this machine for the database
      ("This machine is good", 2026-12-22). Neither question said what a worker can reach.
 
-   **Default:** yes for the MWE, on the user's own repositories only. A separate OS user for
-   the workers is then the first work after it.
+   **Answer:** yes for the MWE, on the user's own repositories only (confirmed 2026-12-23). A
+   separate OS user for the workers is the first work after it.
 2. **May the factory do one live run with a real review?** It runs a worker on this machine, so it
    needs the answer to question 1, or it runs under the default of question 1. It also needs four
    things from the user:
@@ -1847,7 +1850,9 @@ decision.
      review blocks. No run goes up to a usage limit;
    - the model of question 3.
 
-   **Default:** none. The live run waits, and everything before it does not.
+   **Answer:** yes (confirmed 2026-12-23), once what it needs is on `master`. The driver told
+   the user the plan: a new public repository in the organization of factory-core, three tasks
+   and one forged status. The run up to a usage limit (J90) is not part of it.
 3. **Which model reviews?** The tier `complex` has no model in the local setup. A review of
    every head that passes its other checks costs one run of that model.
    **Default:** `opus`, on the subscription.
