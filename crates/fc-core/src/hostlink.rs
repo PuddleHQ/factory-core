@@ -82,13 +82,20 @@ fn repo_names(body: &mut EventBody, remotes: &Remotes) {
 }
 
 /// The core's log line for a session whose stream ended on `status`, when
-/// the status is that of a message over `link::MESSAGE_MAX` (F5-J53). Only
-/// a daemon from before the size check sends one. gRPC names no message, so
-/// the core cannot ack it. Any other status is a connection that broke, and
-/// is no fault of what the daemon sent.
+/// the status is gRPC's verdict on a message of the daemon (F5-J53): one
+/// over `link::MESSAGE_MAX` (`OutOfRange`), which only a daemon from before
+/// the size check sends, or one that does not decode (`Internal`), such as
+/// a string that is no UTF-8. gRPC names no message, so the core cannot ack
+/// it, and the daemon sends it again.
+///
+/// A connection that broke ends the stream on a status too, and some of
+/// those are `Internal`. Each has the transport's error as its source, and
+/// a verdict on a message has none.
 #[must_use]
-pub fn over_the_read_limit(host: &HostId, status: &Status) -> Option<String> {
-    (status.code() == Code::OutOfRange).then(|| {
+pub fn unreadable_message(host: &HostId, status: &Status) -> Option<String> {
+    let verdict = matches!(status.code(), Code::OutOfRange | Code::Internal)
+        && std::error::Error::source(status).is_none();
+    verdict.then(|| {
         format!(
             "the session of {host} ends on what it sent: {}",
             status.message()
@@ -282,7 +289,7 @@ impl<G: GitHub> Session<G> {
                         }
                     }
                     Some(Err(status)) => {
-                        if let Some(note) = over_the_read_limit(&self.host, &status) {
+                        if let Some(note) = unreadable_message(&self.host, &status) {
                             crate::diag(format_args!("{note}"));
                             // The daemon is told why. It may be gone already.
                             self.out.send(Err(status)).await.ok();

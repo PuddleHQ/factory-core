@@ -618,10 +618,14 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
   enrolled host makes the core read a message of up to MESSAGE_MAX.
 
   Two ends are open, and neither raises an alert:
-  - A daemon without the rule that holds a message over MESSAGE_MAX. The core
-    ends that session with the status of gRPC, which names both sizes, and
-    writes the same line to its own log. A daemon with the rule makes the
-    message fit when it opens its spool.
+  - A daemon without the rule that holds a message over MESSAGE_MAX, and any
+    daemon whose message does not decode, such as a string that is no UTF-8.
+    gRPC gives the core a status and no message. The core ends that session
+    with the status, which says what was wrong, and writes the same line to
+    its own log. A connection that broke also ends on a status. That one has
+    the transport's error as its source, and the core logs nothing for it. A
+    daemon with the rule makes a message over the limit fit when it opens its
+    spool.
   - A command over MESSAGE_MAX. The daemon reads a command of up to
     MESSAGE_MAX and ends its session on a longer one. The core sends an
     `Assign` again in every session while no `Accept` is recorded, and writes

@@ -597,12 +597,13 @@ async fn a_message_over_what_the_core_reads_ends_the_session_with_both_sizes() {
     );
 }
 
-/// A connection that breaks also ends the stream on a status. Only the
-/// status of a message over the limit is about what the daemon sent.
+/// A connection that breaks also ends the stream on a status, and some of
+/// those are `Internal` too. Only gRPC's own verdict on a message is about
+/// what the daemon sent, and it has no source.
 #[test]
-fn only_a_message_over_the_read_limit_is_laid_to_what_the_daemon_sent() {
+fn only_a_verdict_of_grpc_on_a_message_is_laid_to_what_the_daemon_sent() {
     let host = fc_domain::HostId::from(HOST);
-    let said = |status| fc_core::hostlink::over_the_read_limit(&host, &status);
+    let said = |status| fc_core::hostlink::unreadable_message(&host, &status);
     assert_eq!(
         said(tonic::Status::out_of_range(
             "found 17 bytes, the limit is: 16 bytes"
@@ -612,8 +613,90 @@ fn only_a_message_over_the_read_limit_is_laid_to_what_the_daemon_sent() {
                 .to_owned()
         )
     );
-    assert_eq!(said(tonic::Status::unknown("h2 protocol error")), None);
+    assert_eq!(
+        said(tonic::Status::internal("invalid string value")),
+        Some("the session of work-1 ends on what it sent: invalid string value".to_owned())
+    );
+    let broken = |mut status: tonic::Status| {
+        status.set_source(std::sync::Arc::new(std::io::Error::other("the transport")));
+        status
+    };
+    // A daemon that is killed ends its stream like this (measured).
+    let killed = tonic::Status::unknown("h2 protocol error: error reading a body from connection");
+    assert_eq!(said(broken(killed)), None);
+    // A stream that the peer reset without a status.
+    let reset = tonic::Status::internal("h2 protocol error: stream error received");
+    assert_eq!(said(broken(reset)), None);
+    assert_eq!(said(tonic::Status::unknown("broken pipe")), None);
     assert_eq!(said(tonic::Status::cancelled("the daemon hung up")), None);
+}
+
+/// A `DaemonMsg` whose `boot_id` is any bytes: what a broken daemon sends.
+#[derive(Clone, PartialEq, prost::Message)]
+struct RawDaemonMsg {
+    #[prost(bytes = "vec", tag = "1")]
+    boot_id: Vec<u8>,
+}
+
+/// gRPC ends the stream on a message that does not decode, as on one that
+/// is too large. The session ended with no trace on either side.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_does_not_decode_ends_the_session_and_both_sides_are_told() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let reply = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    let channel = Endpoint::from_shared(h.endpoint())
+        .unwrap()
+        .tls_config(
+            ClientTlsConfig::new()
+                .ca_certificate(Certificate::from_pem(std::fs::read(h.ca()).unwrap()))
+                .domain_name("127.0.0.1"),
+        )
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut raw = tonic::client::Grpc::new(channel);
+    raw.ready().await.unwrap();
+    let (out, rx) = mpsc::channel(4);
+    let mut request = bearer(ReceiverStream::new(rx), &token);
+    request
+        .metadata_mut()
+        .insert("x-session-epoch", reply.session_epoch.into());
+    let mut inbound = raw
+        .streaming(
+            request,
+            "/factory.hostlink.v1.HostLink/Link".parse().unwrap(),
+            tonic_prost::ProstCodec::<RawDaemonMsg, pb::CoreMsg>::default(),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+
+    out.send(RawDaemonMsg {
+        boot_id: vec![0xff, 0xfe],
+    })
+    .await
+    .unwrap();
+
+    let reason = "failed to decode Protobuf message: DaemonMsg.boot_id: invalid string value: \
+                  data is not UTF-8 encoded";
+    let status = tokio::time::timeout(Duration::from_secs(30), inbound.message())
+        .await
+        .expect("the core answers within 30 s")
+        .expect_err("the session ends");
+    assert_eq!((status.code(), status.message()), (Code::Internal, reason));
+    assert!(
+        h.log().contains(&format!(
+            "factory-core: the session of work-1 ends on what it sent: {reason}"
+        )),
+        "{}",
+        h.log()
+    );
 }
 
 /// The server read a body of up to 16 MiB and then looked at the token.

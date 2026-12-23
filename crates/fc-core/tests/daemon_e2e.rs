@@ -592,6 +592,13 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
     .await;
     rig.daemon.kill().await.unwrap();
     rig.h.stop().await;
+    // The kill breaks the connection. The core lays that to nothing the
+    // daemon sent.
+    assert!(
+        !rig.h.log().contains("ends on what it sent"),
+        "{}",
+        rig.h.log()
+    );
 
     let state = store.rebuild().await.unwrap();
     let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
