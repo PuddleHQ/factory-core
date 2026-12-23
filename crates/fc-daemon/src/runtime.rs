@@ -118,6 +118,15 @@ fn nested_memory_excludes(dir: &Path) -> Vec<String> {
         .into()
 }
 
+/// The `env` block in the `--settings` of every `claude` the daemon starts:
+/// no auto-memory. It stands there and not in the environment of the process,
+/// because a value in `--settings` wins over the settings of the repo and over
+/// an inherited variable (F5-J75).
+#[must_use]
+pub fn settings_env() -> serde_json::Value {
+    serde_json::json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
+}
+
 /// The `claude -p` argv of flow 5 §4.1, as corrected by the 2026-12-20 checks.
 #[must_use]
 pub fn claude_args(
@@ -137,7 +146,7 @@ pub fn claude_args(
     } else {
         "project,local"
     };
-    let settings = serde_json::json!({"claudeMdExcludes": excludes});
+    let settings = serde_json::json!({"claudeMdExcludes": excludes, "env": settings_env()});
     let limits = assign.limits.unwrap_or_default();
     let tools = assign.tools.clone().unwrap_or_default();
     let max_turns = match resume_session {

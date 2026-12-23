@@ -40,7 +40,8 @@ fn the_claude_argv_follows_flow_5_section_4_1() {
          \"/w/T-1/CLAUDE.md\",\"/w/T-1/CLAUDE.local.md\",\"/w/T-1/.claude/CLAUDE.md\",\
          \"/w/T-1/.claude/rules/**\",\"/w/T-1/AGENTS.md\",\"/w/T-1/.claude/AGENTS.md\",\
          \"/w/CLAUDE.md\",\"/w/CLAUDE.local.md\",\"/w/.claude/CLAUDE.md\",\
-         \"/w/.claude/rules/**\",\"/w/AGENTS.md\",\"/w/.claude/AGENTS.md\"]} \
+         \"/w/.claude/rules/**\",\"/w/AGENTS.md\",\"/w/.claude/AGENTS.md\"],\
+         \"env\":{\"CLAUDE_CODE_DISABLE_AUTO_MEMORY\":\"1\"}} \
          --mcp-config /s/runs/J-1.a1/mcp.json --strict-mcp-config --permission-mode dontAsk --tools Read,Bash \
          --allowedTools Read,mcp__factory__brief_update --disallowedTools WebFetch,Bash(gh *)"
     );
@@ -85,7 +86,8 @@ fn the_claude_argv_of_a_judged_head_loads_nothing_from_the_checkout() {
          \"/w/CLAUDE.md\",\"/w/CLAUDE.local.md\",\"/w/.claude/CLAUDE.md\",\
          \"/w/.claude/rules/**\",\"/w/AGENTS.md\",\"/w/.claude/AGENTS.md\",\
          \"/w/a1/**/CLAUDE.md\",\"/w/a1/**/CLAUDE.local.md\",\"/w/a1/**/.claude/CLAUDE.md\",\
-         \"/w/a1/**/.claude/rules/**\",\"/w/a1/**/AGENTS.md\",\"/w/a1/**/.claude/AGENTS.md\"]} \
+         \"/w/a1/**/.claude/rules/**\",\"/w/a1/**/AGENTS.md\",\"/w/a1/**/.claude/AGENTS.md\"],\
+         \"env\":{\"CLAUDE_CODE_DISABLE_AUTO_MEMORY\":\"1\"}} \
          --mcp-config /s/runs/J-1.a1/mcp.json --strict-mcp-config --permission-mode dontAsk \
          --tools Read,Glob,Grep"
     );

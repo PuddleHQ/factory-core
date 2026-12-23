@@ -223,8 +223,8 @@ async fn reports(link: &mut Link, n: usize) -> Vec<(State, String)> {
     got
 }
 
-/// Starts, paints, and ends a second later, every time.
-const SHORT_LIVED: &str = "#!/bin/bash\necho ready\nsleep 1\n";
+/// Starts, paints, and ends before the probe looks at its pane, every time.
+const SHORT_LIVED: &str = "#!/bin/bash\necho ready\n";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_keeps_dying_is_restarted_with_a_doubling_capped_backoff() {
@@ -337,6 +337,48 @@ async fn a_session_that_answers_no_prompt_is_reported_twice_and_restarted() {
     );
 }
 
+/// Records how it was started, and takes no prompt.
+const RECORDER: &str = "#!/bin/bash\n\
+    printf '%s\\n' \"$@\" > \"$0.args.tmp\"\n\
+    mv \"$0.args.tmp\" \"$0.args\"\n\
+    echo ready\n\
+    while IFS= read -r line; do :; done\n";
+
+/// The probe has no tools and nothing of the user (flow 5 §1.6, F5-J75).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_probe_starts_claude_without_auto_memory_and_the_accounts_mcp_servers() {
+    let mut core = Core::start().await;
+    let scripts = tempfile::tempdir().unwrap();
+    let fake = fake_claude(scripts.path(), RECORDER);
+    let host = Host::with_config(
+        &core,
+        &format!("[probe]\ncommand = \"{}\"\n", fake.display()),
+    );
+    let _tmux = host.probe_tmux();
+    let _probing = probing(&mut core, &host).await;
+
+    let args = scripts.path().join("fake-claude.args");
+    assert!(
+        eventually(|| args.exists()).await,
+        "the probe starts claude"
+    );
+    let settings = host.dir.path().join("state/probe/settings.json");
+    assert_eq!(
+        std::fs::read_to_string(&args).unwrap(),
+        format!(
+            "--settings\n{}\n--setting-sources\nproject,local\n--strict-mcp-config\n\
+             --model\nhaiku\n--tools\n\n",
+            settings.display()
+        )
+    );
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+    assert_eq!(
+        settings["env"],
+        serde_json::json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_probe_without_claude_or_its_files_is_down() {
     let mut core = Core::start().await;
@@ -363,6 +405,32 @@ async fn a_probe_without_claude_or_its_files_is_down() {
     );
 }
 
+/// The probe reports at once here, as there is no `claude`. A probe that ran
+/// before the core named a pool would report first, and without a pool.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_host_with_a_pool_runs_the_probe() {
+    let mut core = Core::start().await;
+    let host = Host::with_config(
+        &core,
+        "[runtimes.claude-cli]\nbin = \"/nonexistent/claude\"\n",
+    );
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    drop(core.reply(register_reply(1)).await);
+    core.register().await;
+    let reply = RegisterReply {
+        usage_probe_pool: "subscription:t".into(),
+        ..register_reply(2)
+    };
+    let mut link = core.reply(reply).await;
+
+    // `reports` fails on a report of another pool.
+    assert_eq!(
+        reports(&mut link, 1).await,
+        [(State::Down, "no claude binary for the probe".to_owned())]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs the real interactive claude and spends one cheap prompt"]
 async fn the_real_probe_ships_a_sample() {
@@ -372,6 +440,8 @@ async fn the_real_probe_ships_a_sample() {
         "[probe]\ninterval_s = 20\ntmux_session = \"real-probe\"\n",
     );
     let _tmux = host.probe_tmux();
+    let cwd = host.dir.path().join("state/probe");
+    let _memory = plant_auto_memory(&cwd);
     let _daemon = Daemon(host.spawn_daemon(1));
     core.register().await;
     let reply = RegisterReply {
@@ -387,4 +457,5 @@ async fn the_real_probe_ships_a_sample() {
     assert!(
         matches!(body, Body::UsageSample(s) if s.source == Source::Probe as i32 && s.pool == "subscription:real")
     );
+    assert_eq!(context_sources(&cwd), ["session userEmail"]);
 }

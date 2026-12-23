@@ -267,7 +267,8 @@ subscription pool runs the probe:
   checklist).
 - **Refresh.** Every USAGE_PROBE_MIN (default 10 min, confirmed) the daemon
   clears the probe's context (`/clear`) and sends one cheap prompt, so a new
-  API response refreshes the numbers. The probe has no tools and no
+  API response refreshes the numbers. The probe has no tools, no MCP servers,
+  no auto-memory (F5-J75) and no
   repository; its prompts count as the user's own use, inside the reserve
   ([§1.14](../05-glossary.md#114-usage_state)).
 - **Ship.** When `usage.json` is rewritten after that prompt's response, the
@@ -282,6 +283,18 @@ subscription pool runs the probe:
   one, then reports `UsageProbe{state: RESTARTED}`; restarts back off 1, 2, 4 …
   up to 10 min (confirmed: the daemon restarts a dead probe; the schedule
   **judgment**, J97).
+- **Start.** `claude` asks once whether to trust the probe's own folder, with
+  "No, exit" selected. The daemon sends the arrow key, and Enter only once the
+  pane shows "Yes" as selected. A key without an effect is sent again after
+  3 s. A `claude` that shows no prompt within 30 s is a failed start: `DOWN`,
+  and a restart with the backoff above (**judgment**, F5-J78).
+- **Stop.** A daemon that gets SIGTERM or SIGINT ends its probe's session and
+  exits with 0. It waits 5 s for tmux, and a tmux that is stuck leaves a line
+  in the log and not a daemon that runs on. A daemon that crashes leaves the
+  session. The next start of the same daemon replaces it: it kills what is
+  left and starts a new one, as after a lost session. The tmux server listens
+  on `tmux.sock` in the daemon's `state_dir`, so two daemons with the same
+  host name do not meet (**judgment**, F5-J77).
 - **Hard fail in the core.** The core marks the pool `stale` when its newest
   `usage.sampled` is older than USAGE_FRESH_MIN (default 2 × USAGE_PROBE_MIN =
   20 min) by `tick.clock`, or none exists. A `stale` pool launches no new job,
@@ -1046,7 +1059,8 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   --json-schema "$RESULT_SCHEMA_JSON" \ # typed result in structured_output
   --max-turns "$TURN_CEILING" \         # 150, the hard ceiling (§8)
   --setting-sources project,local \     # no user hooks, plugins or skills
-  --settings '{"claudeMdExcludes":[…]}' \ # no instruction files above the worktree
+  --settings '{"claudeMdExcludes":[…],"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}}' \
+                                        # no instruction files above the worktree, no auto-memory
   --mcp-config "$ATTEMPT_DIR/mcp.json" --strict-mcp-config \
   --permission-mode dontAsk \           # anything not pre-approved is denied
   --tools "$PROFILE_TOOLS" \            # the built-in tools that exist at all
@@ -1079,6 +1093,31 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   (**judgment**, J110). `--bare` and `--safe-mode` were rejected: the first
   refuses the subscription login, the second drops the repo's own
   `CLAUDE.md` too.
+- **Auto-memory.** The notes that `claude` keeps for the user per repository
+  (`MEMORY.md`) are off in every run and in the usage probe. The switch is
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in the `env` block of `--settings`
+  (verified: Claude Code docs, "Environment variables" and "Settings
+  reference, `autoMemoryEnabled`", 2026-12-23; **judgment**, F5-J75). With
+  auto-memory off, `claude` neither reads nor writes the notes. Verified on
+  2.1.355 with two real runs that judge a head, 2026-12-23. A memory was
+  planted for the project of each run. With the switch, the transcript holds
+  no memory file. Without it, it holds the planted one.
+- **The email address of the login** is in the context of every run and of
+  the probe, and `claude` documents no switch for it (docs, 2026-12-23). The
+  factory accepts that for now (**judgment**, F5-J76).
+- **What else the user's machine could add.** A run is a worker or a review
+  here.
+
+  | source | in a run | in the probe | why |
+  |---|---|---|---|
+  | user instructions and rules (`~/.claude/CLAUDE.md`, `~/.claude/rules/`) | no | no | `--setting-sources` without `user`, and `claudeMdExcludes` |
+  | user hooks, output style, plugins and skills | no | no | `--setting-sources` without `user` |
+  | plugins and skills of the claude.ai account | no | no | they load only in a session that reads the user's settings (docs, "Sign-in requirements for terminal sync" and "Where synced skills load") |
+  | MCP servers of the user and of the claude.ai account | no | no, since F5-J75 | `--strict-mcp-config` |
+  | git status: branch, git user name, changed files, last commits | a worker: yes. A review: no, unless its folder is inside some repository | no, as the probe trusts only a folder outside a repository | it describes the worktree |
+
+  The rows were checked against the transcripts of the live trial and of the
+  runs above (2.1.355, 2026-12-23).
 - **Stdin.** Each message the daemon writes is one stream-json line,
   `{"type":"user","message":{"role":"user","content":"…"},"parent_tool_use_id":null}`
   (verified, docs, 2026-12-20: the SDK user message carries
@@ -2669,6 +2708,48 @@ The next eight are of 2026-12-23, for the `review` job.
   daemon that cannot place it. An older core placed it, or the daemon was replaced by an older
   one. Rejected: to send the `Assign` again, because the run would be paid for and its result
   refused.
+- **F5-J75** (2026-12-23, issue 99; extends J110): every run and the usage probe start without
+  the user's auto-memory, and the probe without the MCP servers of the user and of the account.
+  A note in the memory could steer a worker or a verdict, the log would not show it, and the
+  same task could end differently on another machine. The switch is an environment variable
+  that stands in the `env` block of `--settings`. There it wins over the settings of the target
+  repo and over a variable that the probe inherits from the daemon, and one text serves the
+  runs and the probe. Rejected: `autoMemoryEnabled: false`, because the variable in a repo's
+  own `env` block would win over it. Rejected: the variable in the process environment only,
+  because an `env` block replaces it. The probe held the tools of the account's MCP servers in
+  the live trial, because `--tools ""` removes only the built-in tools. It now has
+  `--strict-mcp-config`, as the runs do.
+- **F5-J76** (2026-12-23, issue 99): the email address of the login stays in the context of a
+  run. `claude` adds it by itself, and the docs name no setting, variable or flag that leaves it
+  out. `IS_DEMO` hides it from the header and from `/status`, and the docs say nothing of the
+  context. Why it is accepted: a worker runs as the user, so it can read the address from the
+  user's files and from git anyway. A review has no tool that sends anything, and the status
+  that the core posts for it holds the core's own words (F6-J28). What stays possible is a
+  worker that writes the address into a commit or into the text of its PR. The live trial had no
+  such case (checked: commits, diffs and descriptions, issue 99). Rejected: an API key in place
+  of the login, because the factory runs on the subscription. An ignored test names the sources
+  of a real run and fails when `claude` adds one or drops this one.
+- **F5-J77** (2026-12-23, issue 100; extends J97): the probe's session ends with a daemon that
+  stops on purpose, and its tmux socket is in `state_dir`. The flow said that the daemon owns
+  the session, and nothing about its end. Under systemd the stop of the unit ends the session
+  anyway ([flow 8 §1](flow-08-recovery.md#1-where-the-parts-run-mwe)), but a daemon that was started by hand left a
+  logged-in `claude` behind. The socket was named after the host, so the second daemon with that
+  name killed the probe of the first. Rejected: to take over a session that a crash left,
+  because its settings and its `claude` can be those of an older daemon. Rejected: a `stop` of
+  `tools/dev-live.sh` that ends the session, because every other way to stop the daemon would
+  still leave it. A run in progress is not ended by the stop. The next start reports it, and
+  the core has it killed (§3.5).
+  A signal that comes before the daemon links ends the process at once, because no probe runs
+  yet and the start can hang. The config refuses a `state_dir` that makes the path of a socket
+  longer than the 107 bytes that Linux takes. **At the upgrade** from a daemon without this
+  rule, end its session once by hand: `tmux -L fc-probe-<host> kill-server`. The new daemon
+  looks only in its `state_dir` and does not find it.
+- **F5-J78** (2026-12-23; extends J97): the keys for the trust dialog wait for what the pane
+  shows. Before, Enter followed the arrow after 300 ms. On a real `claude`, an Enter at
+  "No, exit" ended the session within 200 ms, and the probe reported only at its next interval
+  that the session was gone. A `claude` that has painted the dialog and does not read its keys
+  yet can miss the arrow. Rejected: a longer fixed wait, because a loaded machine outlasts it.
+  Rejected: to write the trust into `~/.claude.json`, because that file is the user's.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

@@ -119,8 +119,9 @@ the first difference and exits 0.
   checks** (STATUS): stdin message carries `parent_tool_use_id: null`; stdin
   is closed after the `result`; `--tools` sets the built-in tool set;
   `--setting-sources project,local`; `claudeMdExcludes` for the instruction
-  files above the worktree (J110); the resolved binary path is exec'd; a
-  missing `structured_output` is no valid result whatever the subtype;
+  files above the worktree (J110); no auto-memory (F5-J75); the resolved
+  binary path is exec'd; a missing `structured_output` is no valid result
+  whatever the subtype;
   `rate_limit_event` windows become a `UsageSample` (source `job-stream`);
   `system/api_retry` `usage_limit` becomes a `LimitError`.
 - `fake` adapter: a scripted runtime for tests (emit turns, write a commit,

@@ -116,7 +116,7 @@ model = "scripted"
     }
 
     /// Starts `factory-core`, with `kill_at` armed when given, and waits
-    /// until it answers.
+    /// until it answers. Only a core that hangs reaches the limit of 2 min.
     pub async fn start(&mut self, kill_at: Option<&str>) {
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -137,7 +137,8 @@ model = "scripted"
         }
         let logged = self.log().len();
         self.core = Some(command.spawn().expect("factory-core starts"));
-        for _ in 0..200 {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(120) {
             if self.port == 0 {
                 self.learn_port(logged);
             }
