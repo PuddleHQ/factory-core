@@ -1557,7 +1557,13 @@ async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off(
         .unwrap();
     let on_again = poll_once(&db, &gh, &writer).await;
     assert_eq!((pushed, on_again), ("gh.pr_observed", "gh.pr_observed"));
-    until(&writer, |_| !the_pr(&gh).auto_merge).await;
+    // The runner records the disarm after GitHub did it.
+    let is_disarm = |b: &EventBody| matches!(b, EventBody::LanderDisarmed(_));
+    let mut wait = Wait::start();
+    let mut watch = writer.watch();
+    while recorded(&db, is_disarm).await.len() < 2 {
+        wait.next_state(&mut watch).await;
+    }
 
     assert_eq!(disarmed, (false, fc_domain::state::AutoMerge::Off));
     let (before, after) = last_two_observations(&db).await;
@@ -1573,7 +1579,8 @@ async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off(
         })
         .collect();
     assert_eq!(reasons, [DisarmReason::HeadMoved, DisarmReason::NotArmed]);
-    assert_eq!(the_pr(&gh).state, PrState::Open);
+    let after = the_pr(&gh);
+    assert_eq!((after.state, after.auto_merge), (PrState::Open, false));
 }
 
 /// The other way round: the core's arm moved its belief to "on", and the
