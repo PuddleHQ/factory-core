@@ -8,7 +8,7 @@
 #   tools/dev-live.sh core           start factory-core (needs `gh auth login`)
 #   tools/dev-live.sh daemon         start factory-daemon (after `host add`)
 #   tools/dev-live.sh cli <args>     run the `core` CLI against this instance
-#   tools/dev-live.sh replay-check   check the log against the projection
+#   tools/dev-live.sh replay-check   check the log against the projection (--diff: with today's rules; --to <seq>: only up to there)
 #   tools/dev-live.sh stop [core|daemon|postgres]
 #
 # Edit .local/live/core.toml and daemon.toml after they are written; they are
@@ -120,7 +120,7 @@ cli)
     --token-file "$live/operator.token" "$@"
   ;;
 replay-check)
-  exec "$bin/fc-dev" replay-check --url-file "$live/pg/url"
+  exec "$bin/fc-dev" replay-check --url-file "$live/pg/url" "${@:2}"
   ;;
 stop)
   case ${2:-all} in

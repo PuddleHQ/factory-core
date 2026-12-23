@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use fc_domain::replay::{ReplayError, replay};
+use fc_domain::replay::ReplayError;
 use fc_domain::*;
 
 #[test]
@@ -12,7 +12,7 @@ fn a_log_with_a_gap_is_refused_at_the_gap() {
     let mut log = sim.log;
     log.remove(2);
 
-    let error = replay(&log).unwrap_err();
+    let error = replay_error(&log).unwrap();
 
     assert_eq!(
         error,
@@ -34,7 +34,7 @@ fn a_log_that_opens_with_a_decision_is_refused() {
         body: job_created(1, 1),
     }];
 
-    let error = replay(&log).unwrap_err();
+    let error = replay_error(&log).unwrap();
 
     assert_eq!(error, ReplayError::DecisionBeforeInput { seq: 1 });
     assert_eq!(

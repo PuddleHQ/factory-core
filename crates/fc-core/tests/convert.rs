@@ -75,6 +75,7 @@ fn state_with(probe_pool: Option<&str>) -> State {
             core_version: "0.1.0".into(),
             boot_id: "core-boot".into(),
             at: Timestamp(0),
+            rules_version: fc_domain::RULES_VERSION,
             config: CoreConfig {
                 tiers: [(
                     Tier::Standard,

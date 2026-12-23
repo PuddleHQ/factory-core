@@ -30,6 +30,9 @@ pub struct CoreBooted {
     /// so no `tick.clock` precedes it; host silence is counted from here.
     pub at: Timestamp,
     pub config: CoreConfig,
+    /// The [`RULES_VERSION`](crate::RULES_VERSION) that decides from this
+    /// boot to the next.
+    pub rules_version: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -279,13 +279,14 @@ async fn start(db: &TestDb) -> Writer {
 }
 
 async fn start_with(db: &TestDb, config: CoreConfig) -> Writer {
-    let store = db.store().await;
+    let mut store = db.store().await;
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
         at: now(),
         config,
+        rules_version: fc_domain::RULES_VERSION,
     };
     Writer::start(store, state, booted).await.unwrap()
 }

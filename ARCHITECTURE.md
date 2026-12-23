@@ -16,9 +16,17 @@ and calls `decide`, which returns decision events. Input and decisions are
 appended in **one transaction**. Effects (send `Assign`, call GitHub) are
 driven by decision events that are *intents*; their outcomes come back as
 new input events (read-backs). Replay = refold the inputs, recompute every
-decision, compare with the recorded ones byte for byte. What was decided
-before the last change of the rules is folded as recorded instead
+decision, compare with the recorded ones byte for byte. `core.booted` records
+the version of the rules (`RULES_VERSION`). A replay recomputes each part of the
+log, from one boot to the next, that its own version decided. It folds every
+other part, older or newer, as recorded
 ([flow 5 §9](docs/flows/flow-05-jobs-and-runtimes.md#9-event-catalogue), F5-J38).
+`fc-dev replay-check` prints how many inputs it recomputed and which parts it
+folded. It exits 0 for a pass, 1 for a failure, and 2 with `NOT CHECKED` when it
+recomputed nothing. `--to <seq>` leaves out later events and the comparison with
+the projection. It also exits 2 when the last input that is left lacks decisions.
+`--diff` recomputes the whole log with the current rules, reports
+the first difference and exits 0.
 
 ```
  input ─▶ append(input) ─▶ fold ─▶ decide(state) ─▶ append(decisions) ─▶ commit
