@@ -1010,7 +1010,7 @@ that has a landing record but no running task.
   the core turns it off and reads again. If the last read shows a queue entry, the core takes it
   out. While auto-merge is on, GitHub can queue the head at any moment, so only a read from after
   that moment says whether there is an entry. That read decides, and not the answer to the call:
-  GitHub refuses the call when auto-merge is off already (inferred), and then nothing is wrong.
+  GitHub refuses the call when auto-merge is off already (observed once, 2026-12-23), and then nothing is wrong.
   Auto-merge can go off by itself in the queue: 12 queued PRs of ClickHouse and Kibana all showed
   it off, and 7 of them had it on before (observed 2026-12-23, not documented). While that read
   shows auto-merge on and no merge, the disarm has failed and is tried again (§6.1), also when
@@ -2007,8 +2007,9 @@ One of 2026-12-23, for an arm whose facts are gone (§5, issue 82).
   because a draft, a new base and a row that ends leave the same request. Rejected: a new
   reason for the arm that outlived its row, because `not-armed` says what holds then: no arm of
   the core stands behind that auto-merge.
-  Not covered: an arm that was read back stays on when its PR becomes a draft or gets another
-  base. GitHub merges no draft (inferred, not tested). A new base after the arm is open.
+  Not covered: an arm that was read back stands in the core when its PR becomes a draft or gets
+  another base. For a draft, GitHub turned auto-merge off by itself (observed once, in the live run
+  of 2026-12-23), so the core then refuses the head (P6). A new base after the arm is open.
   Not covered: a read-back that is lost. The core stops after its call to GitHub and before
   `lander.armed`, the request is taken back, for example by a landing STOP, and GitHub queues the
   head before the next poll. The log then shows an entry in the queue and no arm behind it, like
@@ -2097,7 +2098,7 @@ the line of the job says what holds it.
 
 ## Open questions
 
-Questions 3 and 4 are open. Their default is what the code does until the user answers, and it is
+Questions 3, 4 and 5 are open. Their default is what the code does until the user answers, and it is
 not a decision. **Questions 1 and 2 were answered on 2026-12-23.** The driver asked for the live run
 in a public scratch repository and named the default of question 1 as still open. The whole
 answer was: "Ok for the trail once things are in place, the things you ask for were explicitly
@@ -2157,6 +2158,11 @@ after the MWE.
    review can call the old finding fixed and say why (F5-J46). An overrule command is shorter.
    It would also let the driver put its own judgment in place of the review.
    **Default:** nobody can.
+5. **How does the user tell the core that a repo no longer requires `review`?** Once a poll has
+   shown `review` as required, the core asks for its own verdict there for good (F6-J65), so that
+   nobody can take the review away by editing the ruleset. After a removal on purpose, the core
+   still pays for a review of every head, and `ruleset-mismatch` stands.
+   **Default:** no command takes it back.
 
 The user confirmed two others on 2026-12-22: the core runs the
 `review` job ([§3.1](#31-the-review-job-mwe)), and the risk of the unpinned check is
