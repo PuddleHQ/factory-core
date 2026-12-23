@@ -1247,8 +1247,21 @@ starts when the units it needs have merged. Agents build in worktrees under
 `~/repos/factory-core-wt/`, one branch `mwe/<unit>` each. An agent that did not write the
 change reviews it. The driver posts the verdict and puts the pull request in the merge
 queue. The state of a unit is the state of its pull request, so this table names no states.
-A unit is done when its pull requests have merged and none of its issues is open. Merged on 2026-12-22: 2 (#23), 3
-(#26) and 4 (#24).
+A unit is done when its pull requests have merged and none of its issues is open. Merged on 2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24),
+5 (#31), 21 (#39), and the parts of 22 (#28), 7 (#37, #38, #46) and 8 (#44, #45) below. Of
+unit 22, issue 35 is open.
+
+**Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
+`changed_files[]`, `Binding` with `queue.held`, `fill.stopped` with its alerts, edges,
+`core task remove-dep` and `core task drop`, scoped STOPs, pacing, overlap and the area cap,
+the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
+(F4-J33). From `fill.stopped` on, the parts are separate modules.
+
+**Versions.** `STATE_VERSION` and `RULES_VERSION` are taken in the order of landing: a branch
+takes the next free number when it is rebased. After the first raise of `RULES_VERSION`, run
+`tools/dev-live.sh replay-check` again on the log of 2026-12-20. On 2026-12-23 it differed at
+event 77: clearing an alert came after that log, and the log still counts as version 1. After
+the raise the check says NOT CHECKED (exit 2) there, which is expected and is no pass.
 
 The rules for every agent are in `.audit/mwe-standing-orders.md`, and the reviewers' brief is
 `.audit/mwe-review-brief.md`. What the code lacks is listed in
@@ -1296,7 +1309,7 @@ do not land as one pull request, because each is large and can be tested without
 
 | PR | builds | rules | needs |
 |---|---|---|---|
-| 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
+| 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1. Merged as #45 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
 | 2 | the rejects that count | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
 | 3 | the cancel | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
 | 4 | the cleanup of a judged directory, with `cleanup.requested` and `cleanup.done` v2 | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 | 1 |
