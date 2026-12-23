@@ -16,11 +16,11 @@ use crate::payload::{
     LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
     PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
     ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
-    ReviewStatus, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult,
-    RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked,
-    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
-    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
-    UsageProbeRestarted, UsageSampled,
+    ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
+    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated,
+    TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
+    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -329,6 +329,7 @@ catalogue! {
     Input    "gh.pr_observed"          v 3 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
+    Input    "gh.rules_observed"       v 1 => GhRulesObserved(RulesObserved),
     Input    "gh.poll"                 v 1 => GhPoll(GhPoll),
     Input    "gh.rate_limited"         v 1 => GhRateLimited(GhRateLimited),
     Decision "lander.precheck_refused" v 1 => LanderPrecheckRefused(LanderPrecheckRefused),

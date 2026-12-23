@@ -113,6 +113,10 @@ pub struct RepoSnapshot {
     /// list, and an earlier list of the same head still stands.
     pub unlisted: Vec<(u64, String)>,
     pub branch_runs: Vec<BranchRunObserved>,
+    /// The checks that the rules in force on the integration branch require,
+    /// read whole in this poll or, under a rate limit, in the last one that
+    /// could (F6-J64).
+    pub required_checks: Vec<String>,
     /// What is left of the hourly budget that the polls are paid from.
     pub rate_remaining: u32,
 }

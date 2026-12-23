@@ -312,6 +312,30 @@ fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
     }
 }
 
+/// The core's pass alone arms nothing. The attempt ended with its word on
+/// `HEAD`, and somebody pushed `HEAD3` afterwards.
+#[test]
+fn a_passed_head_that_the_ended_attempt_did_not_attest_is_refused() {
+    let mut sim = landing_on(&["ci", "review"]);
+    sim.input(observed(shows(&sim, HEAD3, &[("review", PASS)])));
+
+    let on_verdict = pass(&mut sim, head(7, HEAD3));
+
+    let refused = EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
+        pr: pr(7),
+        head_sha: HEAD3.into(),
+        rule: PrecheckRule::P1,
+        binding_fact: format!("the current attempt attested {HEAD}"),
+    });
+    assert!(on_verdict.contains(&refused), "{on_verdict:?}");
+    assert!(!on_verdict.contains(&arm_requested(HEAD3)));
+    assert_eq!(
+        (state_of(&sim, 7), owed_arms(&sim)),
+        (Some(LandingState::Refused), 0)
+    );
+    sim.assert_replays();
+}
+
 /// GitHub shows the pass of PR 7 on PR 8 too, since both have its commit.
 #[test]
 fn a_blocked_pull_request_is_red_at_once_when_it_is_back_on_a_shared_head() {
@@ -534,15 +558,132 @@ fn a_queue_entry_that_the_core_did_not_make_is_left_alone() {
     assert_eq!(state_of(&sim, 7), Some(LandingState::Queued));
 }
 
+fn ruleset_mismatch(lapsed: &str) -> Alert {
+    Alert {
+        kind: AlertKind::RulesetMismatch,
+        subject: Subject::Repo { repo: REPO.into() },
+        detail: format!(
+            "the rules in force on main no longer require {lapsed}, and the core still does"
+        ),
+    }
+}
+
+/// A read that lost a rule looks the same as a ruleset without `review`, and
+/// the forged status would then be all that the head needs (F6-J65).
 #[test]
-fn a_ruleset_that_stops_to_require_review_gives_the_word_back_to_github() {
+fn a_poll_that_no_longer_shows_review_is_not_believed_and_raises_an_alert_until_it_does() {
     let mut sim = landing_on(&["ci", "review"]);
-    let seen = shows(&sim, HEAD, &[("review", PASS)]);
-    sim.input(observed(seen));
+    sim.input(observed(shows(&sim, HEAD, &[("review", PASS)])));
 
-    let on_ruleset = sim.input(requiring(&["ci"]));
+    let on_removal = sim.input(requiring(&["ci"]));
+    let held = sim.state.repos[&RepoName::from(REPO)]
+        .settings
+        .clone()
+        .unwrap();
+    let on_verdict = pass(&mut sim, head(7, HEAD));
+    let on_return = sim.input(requiring(&["ci", "review"]));
 
-    assert_eq!(on_ruleset, [arm_requested(HEAD)]);
+    let alert = ruleset_mismatch("review");
+    assert_eq!(on_removal, [EventBody::AlertRaised(alert.clone())]);
+    assert_eq!(held.in_force().collect::<Vec<_>>(), ["ci"]);
+    assert_eq!(
+        (held.required_checks, held.lapsed),
+        (
+            vec!["ci".to_owned(), "review".to_owned()],
+            vec!["review".to_owned()]
+        )
+    );
+    assert!(on_verdict.contains(&arm_requested(HEAD)));
+    assert_eq!(on_return, [EventBody::AlertCleared(alert)]);
+    sim.assert_replays();
+}
+
+/// A read with no required check at all drops nothing. The checks that it
+/// named before stand, and the next read that names some is believed.
+#[test]
+fn a_poll_that_shows_no_required_check_drops_none() {
+    let mut sim = landing_on(&["ci", "lint", "review"]);
+    sim.input(observed(shows(&sim, HEAD, &[])));
+    pass(&mut sim, head(7, HEAD));
+
+    let on_empty = sim.input(requiring(&[]));
+    let unarmed = (state_of(&sim, 7), owed_arms(&sim));
+    let on_rules = sim.input(requiring(&["ci"]));
+
+    let all = ruleset_mismatch("ci, lint, review");
+    assert_eq!(on_empty, [EventBody::AlertRaised(all.clone())]);
+    assert_eq!(unarmed, (Some(LandingState::Open), 0));
+    assert_eq!(
+        on_rules,
+        [
+            arm_requested(HEAD),
+            EventBody::AlertCleared(all),
+            EventBody::AlertRaised(ruleset_mismatch("review")),
+        ]
+    );
+}
+
+/// GitHub holds a pull request to its own rules, so the core follows them
+/// for every check but `review`.
+#[test]
+fn a_check_that_the_ruleset_gains_or_drops_is_required_or_not_at_once() {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "freeze".into(),
+    }));
+    sim.input(green(HEAD));
+    let before = state_of(&sim, 7);
+
+    let on_gain = sim.input(requiring(&["ci", "lint"]));
+    let gained = state_of(&sim, 7);
+    let on_drop = sim.input(requiring(&["lint"]));
+    let dropped = state_of(&sim, 7);
+    let on_rename = sim.input(requiring(&["ci"]));
+
+    assert_eq!((on_gain, on_drop, on_rename), (vec![], vec![], vec![]));
+    assert_eq!(
+        (before, gained, dropped, state_of(&sim, 7)),
+        (
+            Some(LandingState::Green),
+            Some(LandingState::Open),
+            Some(LandingState::Open),
+            Some(LandingState::Green)
+        )
+    );
+    assert_eq!(sim.state.alerts, []);
+}
+
+/// One event is the news of a repo, for each of its pull requests.
+#[test]
+fn every_armed_pull_request_of_the_repo_is_disarmed_when_it_starts_to_require_review() {
+    let mut sim = landing_on(&["ci"]);
+    open_pr(&mut sim, 2, 8, HEAD3);
+    for (number, sha) in [(7, HEAD), (8, HEAD3)] {
+        let mut seen = shows(&sim, sha, &[]);
+        seen.pr = number;
+        sim.input(observed(seen));
+        sim.input(EventBody::LanderArmed(LanderArm {
+            pr: pr(number),
+            head_sha: sha.into(),
+        }));
+    }
+
+    let on_ruleset = sim.input(requiring(&["ci", "review"]));
+
+    let unreviewed = |number: u64, sha: &str| {
+        EventBody::LanderDisarmRequested(LanderDisarm {
+            pr: pr(number),
+            head_sha: sha.into(),
+            reason: DisarmReason::Unreviewed,
+        })
+    };
+    assert_eq!(on_ruleset, [unreviewed(7, HEAD), unreviewed(8, HEAD3)]);
+    assert_eq!(
+        (state_of(&sim, 7), state_of(&sim, 8)),
+        (Some(LandingState::Open), Some(LandingState::Open))
+    );
 }
 
 // ---------- P8 ----------

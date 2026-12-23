@@ -5,7 +5,7 @@
 
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
-use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved};
+use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved, RulesObserved};
 use fc_domain::state::{AutoMerge, BranchRun, LandingRecord, Repo, State};
 use fc_domain::{Actor, EventBody, PrRef, RepoName, Timestamp};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};
@@ -142,9 +142,10 @@ async fn poll<G: GitHub>(
     }
 }
 
-/// The observations that are news to the core (F6-J9): a PR the core
-/// tracks, read or not, and the newest run per workflow on the integration
-/// branch. `state` must be older than the snapshot, so that the snapshot is
+/// The observations that are news to the core (F6-J9): other required checks
+/// of the rules in force, and with the same ones a PR the core tracks, read or
+/// not, and the newest run per workflow on the integration branch. `state`
+/// must be older than the snapshot, so that the snapshot is
 /// the later word wherever the two differ. `asked_at` is when GitHub was asked
 /// for it.
 fn changes(
@@ -154,6 +155,17 @@ fn changes(
     asked_at: Timestamp,
 ) -> Vec<EventBody> {
     let mut out = Vec::new();
+    // Other rules are the only news of their poll. The core acts on them at
+    // once, and an observation of this poll, asked before that, would show
+    // the auto-merge that the core just turned off as somebody else's. Before
+    // the settings are read back there is nothing to compare with (F6-J18).
+    let held = record.settings.as_ref();
+    if held.is_some_and(|held| !held.in_force().eq(&snapshot.required_checks)) {
+        return vec![EventBody::GhRulesObserved(RulesObserved {
+            repo: record.repo.clone(),
+            required_checks: snapshot.required_checks.clone(),
+        })];
+    }
     for seen in &snapshot.prs {
         let Some(record) = state.landing(&seen.pr_ref()) else {
             continue;

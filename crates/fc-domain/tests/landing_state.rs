@@ -160,3 +160,21 @@ fn auto_merge_on_at_github_does_not_make_a_head_armed() {
 
     assert_eq!(state_after(&sim, auto_merge_on), LandingState::Green);
 }
+
+/// No poll records the rules of a repo before its settings are read back
+/// (F6-J18). The fold takes any log, and such a record sets nothing.
+#[test]
+fn rules_observed_before_the_settings_are_read_back_set_nothing() {
+    let mut sim = linked(false);
+    let before = sim.state.landings.clone();
+
+    let decisions = sim.input(EventBody::GhRulesObserved(RulesObserved {
+        repo: REPO.into(),
+        required_checks: vec!["ci".into(), "review".into()],
+    }));
+
+    assert_eq!(decisions, []);
+    assert_eq!(sim.state.repos[&RepoName::from(REPO)].settings, None);
+    assert_eq!(sim.state.landings, before);
+    sim.assert_replays();
+}

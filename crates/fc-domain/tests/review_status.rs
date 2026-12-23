@@ -626,12 +626,12 @@ fn a_block_in_another_repo_with_the_same_head_holds_nothing_back() {
         spec_paths: vec![],
         own: true,
     }));
-    let EventBody::RepoSettingsApplied(settings) = requiring(&["ci", "review"]) else {
-        unreachable!()
-    };
     sim.input(EventBody::RepoSettingsApplied(RepoSettingsApplied {
         repo: gadgets.clone(),
-        ..settings
+        ruleset: "factory".into(),
+        required_checks: vec!["ci".into(), "review".into()],
+        auto_delete_branches: true,
+        merge_queue: true,
     }));
     let mut second = task(2, Priority::P2);
     second.repo = gadgets.clone();

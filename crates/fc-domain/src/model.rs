@@ -922,6 +922,9 @@ pub enum AlertKind {
     /// GitHub shows the opposite of the core's verdict on a PR, or the PR
     /// merged without a passing one (F6-J32).
     ReviewMismatch,
+    /// The rules in force no longer name a check that the core holds for
+    /// required (F6-J65).
+    RulesetMismatch,
     IntegrationRed,
     CleanupKept,
     GithubStale,
@@ -968,6 +971,7 @@ impl AlertKind {
             | Self::PrQueueFailed
             | Self::PrUnreadable
             | Self::ReviewMismatch
+            | Self::RulesetMismatch
             | Self::IntegrationRed
             | Self::CleanupKept
             | Self::GithubStale

@@ -8,7 +8,7 @@ use crate::model::{
     ReviewVerdict, TaskState,
 };
 use crate::payload::{Judged, JudgmentRecorded, PrObserved};
-use crate::state::{AutoMerge, LandingRecord, Repo, State, Task};
+use crate::state::{AutoMerge, LandingRecord, Repo, RepoSettings, State, Task};
 
 /// The required check that no workflow reports: it is the core's verdict.
 const REVIEW: &str = "review";
@@ -28,6 +28,26 @@ fn required_checks<'s>(state: &'s State, repo: &RepoName) -> Option<&'s [String]
 
 fn requires_review(state: &State, repo: &RepoName) -> bool {
     required_checks(state, repo).is_some_and(|names| names.iter().any(|name| name == REVIEW))
+}
+
+/// Folds one whole read of the rules in force into what the core holds for
+/// required. A check that the read names is required from now on, and one
+/// that it leaves out is not. Two things are not believed of a poll, because
+/// a read that lost a rule looks the same: that `review` is gone, and that
+/// nothing is required. The checks that are held on to are `lapsed` (F6-J65).
+pub(crate) fn observe_rules(settings: &mut RepoSettings, seen: &[String]) {
+    let names = |checks: &[String], name: &str| checks.iter().any(|check| check == name);
+    if seen.is_empty() {
+        settings.lapsed.clone_from(&settings.required_checks);
+        return;
+    }
+    let keeps_review = names(&settings.required_checks, REVIEW) && !names(seen, REVIEW);
+    settings.required_checks = seen.to_vec();
+    settings.lapsed.clear();
+    if keeps_review {
+        settings.required_checks.push(REVIEW.to_owned());
+        settings.lapsed.push(REVIEW.to_owned());
+    }
 }
 
 /// What the core's own review says of a head. Whoever can post a status can

@@ -734,34 +734,63 @@ impl HttpGitHub {
     /// The checks the rules in force on `branch` require, and whether one of
     /// them is the merge queue. Conditional, so an unchanged answer is free.
     async fn branch_rules(&self, repo: &RepoName, branch: &str) -> Result<(Vec<String>, bool)> {
-        let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
-        read_rules(&self.call(Method::GET, &path, None).await?)
+        read_rules(&self.rules_in_force(repo, branch, false).await?)
     }
 
     /// The checks a poll holds for required. The rules are a REST read, and
     /// the rest of the poll is GraphQL. So while the REST budget is used up
     /// the last rules read stand: a poll that failed here would see no push.
     async fn required_checks(&self, repo: &RepoName, branch: &str) -> Result<Vec<String>> {
-        let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
-        let rules = match self.call(Method::GET, &path, None).await {
-            Err(limited @ GitHubError::RateLimited { .. }) => {
-                let url = format!("{}{}", self.api, path.0);
-                let budget = self.budget();
-                let (_, last) = budget.etags.get(&url).ok_or(limited)?;
-                last.clone()
+        Ok(read_rules(&self.rules_in_force(repo, branch, true).await?)?.0)
+    }
+
+    /// Every rule in force on `branch`. GitHub answers in pages, and a rule
+    /// on a page that nobody read would be a check that is not required
+    /// (F6-J66). So a full page is followed by the next one. With `or_last`
+    /// a page that the rate limit refuses is the last read of it.
+    async fn rules_in_force(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+        or_last: bool,
+    ) -> Result<Vec<Value>> {
+        let mut rules = Vec::new();
+        for page in 1.. {
+            let path = Path::repo(repo)?
+                .then("/rules/branches/")
+                .name(branch)?
+                .then("?per_page=")
+                .number(RULES_PAGE as u64)
+                .then("&page=")
+                .number(page);
+            let answer = match self.call(Method::GET, &path, None).await {
+                Err(limited @ GitHubError::RateLimited { .. }) if or_last => {
+                    let url = format!("{}{}", self.api, path.0);
+                    let budget = self.budget();
+                    let (_, last) = budget.etags.get(&url).ok_or(limited)?;
+                    last.clone()
+                }
+                answer => answer?,
+            };
+            let listed = array_at(&answer, "", "list of branch rules")?;
+            rules.extend(listed.iter().cloned());
+            if listed.len() < RULES_PAGE {
+                break;
             }
-            answer => answer?,
-        };
-        Ok(read_rules(&rules)?.0)
+        }
+        Ok(rules)
     }
 }
 
+/// How many rules the reader asks for in one answer, GitHub's most.
+const RULES_PAGE: usize = 100;
+
 /// The required checks that `rules` hold, and whether they hold the merge
 /// queue.
-fn read_rules(rules: &Value) -> Result<(Vec<String>, bool)> {
+fn read_rules(rules: &[Value]) -> Result<(Vec<String>, bool)> {
     let mut required = Vec::new();
     let mut merge_queue = false;
-    for rule in array_at(rules, "", "list of branch rules")? {
+    for rule in rules {
         match str_at(rule, "/type").ok_or_else(|| missing("rule type"))? {
             "merge_queue" => merge_queue = true,
             "required_status_checks" => {
@@ -1161,6 +1190,7 @@ impl GitHub for HttpGitHub {
             unreadable,
             unlisted,
             branch_runs,
+            required_checks: required,
             rate_remaining: self.budget().remaining.unwrap_or(u32::MAX),
         })
     }

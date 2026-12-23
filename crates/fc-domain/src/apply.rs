@@ -98,6 +98,7 @@ impl State {
                     repo.settings = Some(RepoSettings {
                         ruleset: e.ruleset.clone(),
                         required_checks: e.required_checks.clone(),
+                        lapsed: Vec::new(),
                         auto_delete_branches: e.auto_delete_branches,
                         merge_queue: e.merge_queue,
                     });
@@ -612,6 +613,20 @@ impl State {
                 };
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
                     record.unreadable = Some(e.reason.clone());
+                }
+            }
+            EventBody::GhRulesObserved(e) => {
+                let settings = self
+                    .repos
+                    .get_mut(&e.repo)
+                    .and_then(|r| r.settings.as_mut());
+                if let Some(settings) = settings {
+                    landing::observe_rules(settings, &e.required_checks);
+                    self.each_landing(|state, record| {
+                        if record.pr.repo == e.repo {
+                            landing::settle(state, record);
+                        }
+                    });
                 }
             }
             EventBody::GhBranchRunObserved(e) => {

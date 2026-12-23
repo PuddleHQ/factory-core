@@ -614,13 +614,12 @@ pub fn review_result(payload: &Value) -> Value {
     })
 }
 
+/// A poll read that the rules in force require `checks`. The repo was
+/// enrolled with `ci` alone.
 pub fn requiring(checks: &[&str]) -> EventBody {
-    EventBody::RepoSettingsApplied(RepoSettingsApplied {
+    EventBody::GhRulesObserved(RulesObserved {
         repo: REPO.into(),
-        ruleset: "factory".into(),
         required_checks: checks.iter().map(ToString::to_string).collect(),
-        auto_delete_branches: true,
-        merge_queue: true,
     })
 }
 
@@ -665,7 +664,9 @@ pub fn judge(
 /// T-1's pull request 7 is open at `HEAD`, on a repo with these checks.
 pub fn landing_on(checks: &[&str]) -> Sim {
     let mut sim = Sim::ready_with(config_with_complex(None));
-    sim.input(requiring(checks));
+    if checks != ["ci"] {
+        sim.input(requiring(checks));
+    }
     open_pr(&mut sim, 1, 7, HEAD);
     sim
 }

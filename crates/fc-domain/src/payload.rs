@@ -706,6 +706,14 @@ pub struct PrUnreadable {
     pub reason: String,
 }
 
+/// The checks that the rules in force on the integration branch require, as
+/// one poll read them whole (F6-J64).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesObserved {
+    pub repo: RepoName,
+    pub required_checks: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchRunObserved {
     pub repo: RepoName,
