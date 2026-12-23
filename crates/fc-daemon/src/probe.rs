@@ -15,7 +15,8 @@ use crate::attempt::Ctx;
 use crate::config::ProbeConfig;
 use crate::stream::epoch_ts;
 
-/// How long one prompt may take to refresh the status line.
+/// How long one prompt may take to refresh the status line, at most, when
+/// the config does not say it.
 const REFRESH_WAIT_MAX: Duration = Duration::from_secs(120);
 
 struct Probe {
@@ -314,7 +315,11 @@ impl Probe {
         let before = self.read();
         let prompt_at = SystemTime::now();
         self.keys(&self.cfg.prompt).await;
-        let deadline = tokio::time::Instant::now() + (interval / 2).min(REFRESH_WAIT_MAX);
+        let wait = match self.cfg.refresh_wait_s {
+            Some(s) => Duration::from_secs(s),
+            None => (interval / 2).min(REFRESH_WAIT_MAX),
+        };
+        let deadline = tokio::time::Instant::now() + wait;
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(500)).await;
             if let Some(after) = self.read()

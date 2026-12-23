@@ -60,6 +60,7 @@ fn a_config_with_only_the_required_keys_takes_every_default() {
             p.tmux_session.as_str(),
             p.command.clone(),
             p.prompt.as_str(),
+            p.refresh_wait_s,
         ),
         (
             600,
@@ -67,7 +68,8 @@ fn a_config_with_only_the_required_keys_takes_every_default() {
             60,
             "fc-usage-probe",
             None,
-            "Reply with the single word ok."
+            "Reply with the single word ok.",
+            None
         )
     );
     assert_eq!(

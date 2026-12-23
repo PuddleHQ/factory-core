@@ -88,6 +88,9 @@ pub struct ProbeConfig {
     /// The prompt sent each interval.
     #[serde(default = "default_probe_prompt")]
     pub prompt: String,
+    /// How long one prompt may take to refresh the status line, in seconds.
+    /// Without it: half the interval, and 120 s at most.
+    pub refresh_wait_s: Option<u64>,
 }
 
 impl Default for ProbeConfig {
