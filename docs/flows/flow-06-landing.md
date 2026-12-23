@@ -957,7 +957,8 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   - A list that the reader asked for in vain is asked for by the next poll, then by the second
     poll after that, the fourth, and so on, up to one poll in 32. This bounds what a list that
     never completes costs: at most 30 pages and one read of the head in 32 polls, about half an
-    hour at 60 s. A new head, base branch or number of files starts from the first try, and so does
+    hour at 60 s. So after an outage a list can stay unknown for about as many polls as the outage
+    lasted, and never for more than 32. At the 5-minute cadence that is up to 2 h 40. A new head, base branch or number of files starts from the first try, and so does
     a restart of the core. A call that a backoff refused does not count, and neither does a list
     that kept its place in the order.
   - The reader keeps nothing of a PR that is closed or merged.
