@@ -1010,7 +1010,7 @@ that has a landing record but no running task.
   the core turns it off and reads again. If the last read shows a queue entry, the core takes it
   out. While auto-merge is on, GitHub can queue the head at any moment, so only a read from after
   that moment says whether there is an entry. That read decides, and not the answer to the call:
-  GitHub refuses the call when auto-merge is off already (inferred), and then nothing is wrong.
+  GitHub refuses the call when auto-merge is off already (observed once, 2026-12-23), and then nothing is wrong.
   Auto-merge can go off by itself in the queue: 12 queued PRs of ClickHouse and Kibana all showed
   it off, and 7 of them had it on before (observed 2026-12-23, not documented). While that read
   shows auto-merge on and no merge, the disarm has failed and is tried again (§6.1), also when

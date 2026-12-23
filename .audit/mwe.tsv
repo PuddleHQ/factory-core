@@ -42,5 +42,5 @@ time	decision	why	evidence	result
 2026-12-23T20:00:00Z	a branch whose history says Closes for an issue that stays open lands as one new commit with the same tree	the squash text of the queue holds every commit message	#91: an old message would have closed issue 77	git diff of both trees is empty
 2026-12-23T20:00:00Z	the trial repo was enrolled after #94 had merged, on a build with the same tree	the plan asked for every fix on master first	tree 0b5bbe3a on both sides	docs/trial-run-2026-12-23.md
 2026-12-23T20:00:00Z	auto-merge of trial pull request 1 was turned off by hand after 19 minutes	one experiment had to say whether an arm on a CLEAN head is queued	GitHub queued it at once after the core's second arm	issue 96
-2026-12-23T20:00:00Z	the trial's log and database stay, and the instance is stopped	they are the evidence of the record, and the fix of issue 96 can be tried on them	replay-check passed on 1,815 events	docs/trial-run-2026-12-23.md
+2026-12-23T20:00:00Z	the trial's log and database stay, and the instance is stopped	they are the evidence of the record, and the fix of issue 96 can be tried on them	replay-check passed on 1,823 events	docs/trial-run-2026-12-23.md
 2026-12-23T20:00:00Z	the coverage baseline rises to 99.1 and 97.3	the nightly run fails while it can rise by 0.1	CI of #94: lines 99.19, regions 97.32	scripts/coverage-baseline.json
