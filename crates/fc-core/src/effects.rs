@@ -366,3 +366,61 @@ fn pr_text(state: &State, task_id: TaskId) -> (String, String) {
         format!("{body}\n\nTask: {task_id}\n"),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_after_the_alert_is_recorded_only_if_it_can_give_the_effect_up() {
+        let settings = Effect::RepoSettings {
+            repo: "acme/widgets".into(),
+        };
+        let disarm = Effect::Disarm {
+            pr: PrRef {
+                repo: "acme/widgets".into(),
+                number: 1,
+            },
+        };
+        let worth = |effect: &Effect, last_failing_s: Option<u32>, refusals| {
+            let state = State {
+                failing_effects: last_failing_s
+                    .map(|failing_s| FailingEffect {
+                        effect: effect.clone(),
+                        refusals: 0,
+                        failing_s,
+                        reason: "GitHub answered 502".into(),
+                        given_up: None,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..State::default()
+            };
+            let event = EffectFailed {
+                effect: effect.clone(),
+                refusals,
+                failing_s: 5_000,
+                reason: "GitHub answered 502".into(),
+            };
+            worth_recording(&state, &event)
+        };
+        // An effect alerts at 900 s, and a disarm at 120 s (F6-J36, F6-J37).
+        let of = |effect: &Effect, alerted_at: u32| {
+            [None, Some(alerted_at - 1), Some(alerted_at)]
+                .map(|last| [0, 1, 2].map(|refusals| worth(effect, last, refusals)))
+        };
+
+        assert_eq!(
+            of(&settings, 900),
+            [[true, true, true], [true, true, true], [false, true, true]]
+        );
+        assert_eq!(
+            of(&disarm, 120),
+            [
+                [true, true, true],
+                [true, true, true],
+                [false, false, false]
+            ]
+        );
+    }
+}

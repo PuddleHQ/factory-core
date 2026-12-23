@@ -8,13 +8,17 @@ use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, Footprint, JobState, Priority, TaskKind, TaskSource, TaskState, TasklessWork,
+    Alert, AlertKind, Footprint, JobState, Priority, ReviewSubject, TaskKind, TaskSource,
+    TaskState, TasklessWork,
 };
-use fc_domain::payload::{EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
+use fc_domain::payload::{
+    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, RepoEnrolled, TaskCreated, TaskUnstuck,
+};
 use fc_domain::placement::Board;
-use fc_domain::state::{Job, Owner, State};
+use fc_domain::state::{Job, LandingRecord, Owner, State};
 use fc_domain::{
-    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, ParseIdError, PoolId, RepoName, TaskId,
+    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, JudgmentId, ParseIdError, PoolId, PrRef,
+    RepoName, Span, TaskId, Timestamp,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -77,10 +81,22 @@ fn invalid(why: impl Into<String>) -> Status {
     Status::invalid_argument(why.into())
 }
 
-fn ids<T: std::str::FromStr<Err = ParseIdError>>(list: &[String]) -> Result<Vec<T>, Status> {
-    list.iter()
-        .map(|s| s.parse().map_err(|e: ParseIdError| invalid(e.to_string())))
-        .collect()
+/// An id as the core writes it. The parser of the domain also takes `T-01` and
+/// `T-+1`. It stays so, because the log keeps the text of a result, and a
+/// replay reads the `deps` in it again.
+fn id<T>(text: &str) -> Result<T, Status>
+where
+    T: std::str::FromStr<Err = ParseIdError> + std::fmt::Display,
+{
+    let id: T = text
+        .parse()
+        .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+    let written = id.to_string();
+    if written == text {
+        Ok(id)
+    } else {
+        Err(invalid(format!("{text:?} is not an id: write {written}")))
+    }
 }
 
 /// A host name is also its id and a key segment.
@@ -233,7 +249,11 @@ impl Operator for OperatorService {
         if r.title.trim().is_empty() {
             return Err(invalid("a task needs a title"));
         }
-        let deps = ids::<TaskId>(&r.deps)?;
+        let deps = r
+            .deps
+            .iter()
+            .map(|dep| id(dep))
+            .collect::<Result<Vec<TaskId>, _>>()?;
         let repo = RepoName(r.repo);
         let footprint = Footprint {
             files: r.footprint_files,
@@ -275,10 +295,7 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::TaskUnstickReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let task_id: TaskId = r
-            .task_id
-            .parse()
-            .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+        let task_id: TaskId = id(&r.task_id)?;
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
         }
@@ -321,6 +338,54 @@ impl Operator for OperatorService {
         self.actor(&request)?;
         Ok(Response::new(status(&self.writer.state())))
     }
+
+    async fn judgment_show(
+        &self,
+        request: Request<pb::JudgmentShowRequest>,
+    ) -> Result<Response<pb::JudgmentShowReply>, Status> {
+        self.actor(&request)?;
+        let id: JudgmentId = id(&request.into_inner().judgment_id)?;
+        let state = self.writer.state();
+        let judgment = state
+            .judgments
+            .get(&id)
+            .ok_or_else(|| Status::not_found(format!("no judgment {id}")))?;
+        Ok(Response::new(judgment_shown(judgment)))
+    }
+}
+
+fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
+    let id = judgment.judgment_id;
+    let Judged::Review {
+        subject,
+        verdict,
+        evidence,
+    } = &judgment.judged;
+    let findings = evidence
+        .iter()
+        .zip(1_u32..)
+        .map(|(finding, place)| pb::JudgmentFinding {
+            id: format!("{id}.{place}"),
+            file: finding.file.clone(),
+            line: finding.line,
+            what: finding.what.clone(),
+            why: finding.why.clone(),
+            way_out: finding.way_out.clone(),
+            blocking: finding.blocking,
+        });
+    pb::JudgmentShowReply {
+        judgment_id: id.to_string(),
+        kind: wire_tag(&judgment.judged),
+        job_id: judgment.job_id.to_string(),
+        subject: head_name(subject),
+        verdict: wire_name(verdict),
+        reason: judgment.reason.clone(),
+        findings: findings.collect(),
+    }
+}
+
+fn head_name(head: &ReviewSubject) -> String {
+    format!("{}#{} at {}", head.repo, head.pr, head.head_sha)
 }
 
 #[expect(
@@ -331,11 +396,18 @@ fn percent(share: Bp) -> f32 {
     share.0 as f32 / 100.0
 }
 
-/// The active jobs without a task. One that ended leaves the list, and a
-/// failed one has its alert.
-fn job_statuses(state: &State, waits: &Waits) -> Vec<pb::JobStatus> {
+/// How long a job without a task that failed stays in the status (flow 5 §11).
+const FAILED_SHOWN: Span = Span::hours(24);
+
+/// The jobs without a task that `pick` takes.
+fn job_statuses(state: &State, waits: &Waits, pick: impl Fn(&Job) -> bool) -> Vec<pb::JobStatus> {
     let own = |job: &Job| {
-        let Owner::Own { job: taskless, .. } = &job.owner else {
+        let Owner::Own {
+            job: taskless,
+            wait,
+            ..
+        } = &job.owner
+        else {
             return None;
         };
         let attempt = job.attempts.last();
@@ -343,9 +415,7 @@ fn job_statuses(state: &State, waits: &Waits) -> Vec<pb::JobStatus> {
             job_id: job.job_id.to_string(),
             kind: wire_name(taskless.work.kind()),
             subject: match &taskless.work {
-                TasklessWork::Review { subject } => {
-                    format!("{}#{} at {}", subject.repo, subject.pr, subject.head_sha)
-                }
+                TasklessWork::Review { subject } => head_name(subject),
             },
             priority: format!("{:?}", taskless.priority()),
             wait: waits.jobs.get(&job.job_id).cloned().unwrap_or_default(),
@@ -353,13 +423,20 @@ fn job_statuses(state: &State, waits: &Waits) -> Vec<pb::JobStatus> {
             attempt_state: attempt.map_or_else(String::new, |a| wire_tag(&a.state)),
             host_id: attempt.map_or_else(String::new, |a| a.host_id.0.clone()),
             counted_deaths: job.counted_deaths,
+            rejects: wait.rejects,
         })
     };
-    let active = state
-        .jobs
-        .values()
-        .filter(|job| job.state == JobState::Active);
-    active.filter_map(own).collect()
+    let picked = state.jobs.values().filter(|job| pick(job));
+    picked.filter_map(own).collect()
+}
+
+/// When a failed job failed: the pass that fails it releases its last attempt.
+fn failed_at(job: &Job) -> Option<Timestamp> {
+    let last = job
+        .attempts
+        .last()
+        .filter(|_| job.state == JobState::Failed)?;
+    Some(last.reservation.as_ref()?.released.as_ref()?.at)
 }
 
 /// What holds each waiting row and job now, in words.
@@ -383,8 +460,60 @@ impl Waits {
     }
 }
 
+/// What the core has on each PR, found without a walk per row.
+struct Prs<'a> {
+    landings: BTreeMap<&'a PrRef, &'a LandingRecord>,
+    /// The PR and the verdict that hold back the review of the first PR.
+    held: BTreeMap<&'a PrRef, (&'a PrRef, JudgmentId)>,
+    /// By repo, PR and head: the verdict, or the active job that will give one.
+    reviews: BTreeMap<(&'a RepoName, u64, &'a str), String>,
+}
+
+impl<'a> Prs<'a> {
+    fn of(state: &'a State) -> Self {
+        let head = |head: &'a ReviewSubject| (&head.repo, head.pr, head.head_sha.as_str());
+        let active = state.jobs.values().filter_map(|job| match &job.owner {
+            Owner::Own { job: taskless, .. } if job.state == JobState::Active => {
+                let TasklessWork::Review { subject } = &taskless.work;
+                Some((head(subject), format!("running {}", job.job_id)))
+            }
+            Owner::Own { .. } | Owner::Task { .. } => None,
+        });
+        let verdicts = state.judgments.values().map(|judgment| {
+            let Judged::Review {
+                subject, verdict, ..
+            } = &judgment.judged;
+            let verdict = format!("{} {}", judgment.judgment_id, wire_name(verdict));
+            (head(subject), verdict)
+        });
+        Self {
+            held: state.reviews_held(),
+            landings: state.landings.iter().map(|l| (&l.pr, l)).collect(),
+            // The later entry of a head stands, so a verdict goes before a job.
+            reviews: active.chain(verdicts).collect(),
+        }
+    }
+
+    fn status(&self, pr: &PrRef) -> pb::PrStatus {
+        let landing = self.landings.get(pr);
+        let review = landing.and_then(|l| self.reviews.get(&(&pr.repo, pr.number, &l.head_sha)));
+        pb::PrStatus {
+            repo: pr.repo.0.clone(),
+            number: pr.number,
+            landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
+            head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
+            review_held_by: self
+                .held
+                .get(pr)
+                .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
+            review: review.map_or_else(|| "none".to_owned(), String::clone),
+        }
+    }
+}
+
 fn status(state: &State) -> pb::StatusReply {
     let waits = Waits::of(state);
+    let prs = Prs::of(state);
     let tasks = state
         .tasks
         .values()
@@ -410,22 +539,7 @@ fn status(state: &State) -> pb::StatusReply {
                 attempt_state: current.map_or_else(String::new, |(_, a)| wire_tag(&a.state)),
                 host_id: current.map_or_else(String::new, |(_, a)| a.host_id.0.clone()),
                 counted_deaths: current.map_or(0, |(job, _)| job.counted_deaths),
-                prs: task
-                    .prs
-                    .iter()
-                    .map(|pr| {
-                        let landing = state.landing(pr);
-                        pb::PrStatus {
-                            repo: pr.repo.0.clone(),
-                            number: pr.number,
-                            landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
-                            head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
-                            review_held_by: state
-                                .review_held_by(pr)
-                                .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
-                        }
-                    })
-                    .collect(),
+                prs: task.prs.iter().map(|pr| prs.status(pr)).collect(),
             }
         })
         .collect();
@@ -475,7 +589,10 @@ fn status(state: &State) -> pb::StatusReply {
     pb::StatusReply {
         last_event_seq: state.last_seq,
         tasks,
-        jobs: job_statuses(state, &waits),
+        jobs: job_statuses(state, &waits, |job| job.state == JobState::Active),
+        failed_jobs: job_statuses(state, &waits, |job| {
+            failed_at(job).is_some_and(|at| state.now - at < FAILED_SHOWN)
+        }),
         hosts,
         pools,
         alerts,

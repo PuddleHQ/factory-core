@@ -12,18 +12,21 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Cause, CoreConfig, Effect, Exit, Footprint, HostProperties, Priority, Protocol, Resources,
-    ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless,
-    TasklessWork, Tier, UsageWindow,
+    BranchAttestation, Cause, CoreConfig, Effect, Exit, Footprint, HostLoad, HostProperties,
+    Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice,
+    RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
+    UsageWindow,
 };
 use fc_domain::payload::{
-    AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, EffectFailed, EffectRetried,
-    HostEnrolled, HostRegistered, JobRequested, RepoEnrolled, RepoSettingsApplied, TaskCreated,
-    TaskUnstuck, TokenMinted, UsageSampled,
+    AttemptAccepted, AttemptRejected, AttemptStarted, CoreBooted, DeathReported, EffectFailed,
+    EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered, JobRequested, PrObserved,
+    PrReadBack, RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TaskUnstuck,
+    TickClock, TickTrigger, TokenMinted, UsageSampled,
 };
+use fc_domain::state::Owner;
 use fc_domain::{
-    Actor, AttemptRef, Bp, Event, EventBody, HostId, PoolId, RepoName, RuntimeName, TaskId,
-    Timestamp,
+    Actor, AttemptRef, Bp, Event, EventBody, HostId, JobId, PoolId, RepoName, RuntimeName, Span,
+    TaskId, Timestamp,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -44,7 +47,7 @@ struct Core {
     service: OperatorService,
 }
 
-async fn core_in(dev_mode: bool) -> Core {
+async fn core_in(dev_mode: bool, tiers: &[Tier]) -> Core {
     let db = fc_testkit::test_db().await;
     let mut store = db.store().await;
     let state = store.load_state().await.unwrap();
@@ -54,15 +57,17 @@ async fn core_in(dev_mode: bool) -> Core {
         at: now(),
         rules_version: fc_domain::RULES_VERSION,
         config: CoreConfig {
-            tiers: [(
-                Tier::Standard,
-                vec![RuntimeChoice {
-                    runtime: RuntimeName("claude-cli".into()),
-                    model: "sonnet".into(),
-                    pool: None,
-                }],
-            )]
-            .into(),
+            tiers: tiers
+                .iter()
+                .map(|tier| {
+                    let choice = RuntimeChoice {
+                        runtime: RuntimeName("claude-cli".into()),
+                        model: "sonnet".into(),
+                        pool: None,
+                    };
+                    (*tier, vec![choice])
+                })
+                .collect(),
         },
     };
     let writer = Writer::start(store, state, booted).await.unwrap();
@@ -85,7 +90,14 @@ async fn core_in(dev_mode: bool) -> Core {
 }
 
 async fn core() -> Core {
-    core_in(true).await
+    core_in(true, &[Tier::Standard]).await
+}
+
+/// A core with a runtime for reviews too, and a host for them.
+async fn reviewing_core() -> Core {
+    let core = core_in(true, &[Tier::Standard, Tier::Complex]).await;
+    core.ready().await;
+    core
 }
 
 fn request<T>(token: &str, message: T) -> Request<T> {
@@ -183,7 +195,10 @@ impl Core {
 
     /// Drives the current attempt of task `n` to running.
     async fn start(&self, n: u64) -> AttemptRef {
-        let at = self.current(n);
+        self.start_at(self.current(n), &format!("task/T-{n}")).await
+    }
+
+    async fn start_at(&self, at: AttemptRef, branch: &str) -> AttemptRef {
         self.submit(EventBody::TokenMinted(TokenMinted {
             at,
             repo: RepoName("acme/widgets".into()),
@@ -204,7 +219,7 @@ impl Core {
             pgid: 4242,
             pid: 4243,
             worktree_path: format!("/work/{at}"),
-            branch: format!("task/T-{n}"),
+            branch: branch.into(),
             base_sha: "0000".into(),
         }))
         .await;
@@ -235,6 +250,145 @@ impl Core {
             let at = self.start(n).await;
             self.die(at, Cause::InvalidResult).await;
         }
+    }
+
+    async fn result(&self, at: AttemptRef, kind: &str, payload: serde_json::Value, head: &str) {
+        self.submit(EventBody::ResultReceived(ResultReceived {
+            host_id: host(),
+            at,
+            payload: serde_json::json!({
+                "schema": format!("{kind}/1"),
+                "kind": kind,
+                "payload": payload,
+                "brief_final": {
+                    "finished": "", "done": [], "verified": [], "decisions": [],
+                    "dead_ends": [], "next_step": "none"
+                }
+            }),
+            exit: Exit::default(),
+            totals: Totals::default(),
+            branch_attestation: Some(BranchAttestation {
+                repo: RepoName("acme/widgets".into()),
+                branch: "task/T-1".into(),
+                remote_head_sha: head.into(),
+                read_at: now(),
+            }),
+            result_resumed: false,
+            raw_tail_ref: None,
+        }))
+        .await;
+    }
+
+    /// T-1 with its pull request acme/widgets#12 at `head`.
+    async fn open_pr(&self, head: &str) {
+        self.task_add(task("t1", "landing")).await.unwrap();
+        let at = self.start(1).await;
+        let finish = serde_json::json!({
+            "outcome": "finish",
+            "branch": {"name": "task/T-1", "head_sha": head},
+            "pr": {"title": "ignored", "body_md": "Adds GET /health."}
+        });
+        self.result(at, "worker", finish, head).await;
+        self.submit(EventBody::PrOpened(PrReadBack {
+            task_id: TaskId(1),
+            repo: RepoName("acme/widgets".into()),
+            number: 12,
+            head_sha: head.into(),
+        }))
+        .await;
+    }
+
+    /// Asks for a review of `head` of acme/widgets#12. Its job is the newest.
+    async fn request_review(&self, head: &str) -> JobId {
+        self.submit(EventBody::JobRequested(JobRequested {
+            job: Taskless {
+                work: TasklessWork::Review {
+                    subject: ReviewSubject {
+                        repo: RepoName("acme/widgets".into()),
+                        pr: 12,
+                        head_sha: head.into(),
+                    },
+                },
+                priority: None,
+            },
+        }))
+        .await;
+        *self.writer.state().jobs.keys().next_back().unwrap()
+    }
+
+    /// The newest attempt of `job`, driven to running.
+    async fn start_review(&self, job: JobId) -> AttemptRef {
+        self.start_at(self.newest(job), "").await
+    }
+
+    fn newest(&self, job: JobId) -> AttemptRef {
+        AttemptRef {
+            job_id: job,
+            attempt: self.writer.state().jobs[&job].attempts.last().unwrap().no,
+        }
+    }
+
+    async fn reject(&self, at: AttemptRef, reason: RejectReason) {
+        self.submit(EventBody::AttemptRejected(AttemptRejected {
+            host_id: host(),
+            at,
+            reason,
+            detail: "fatal: could not read from remote".into(),
+        }))
+        .await;
+    }
+
+    /// Moves the core's clock to `at`. It never goes back.
+    async fn clock(&self, at: Timestamp) {
+        self.submit(EventBody::TickClock(TickClock {
+            tick_no: self.writer.state().tick_no + 1,
+            now: at,
+            trigger: TickTrigger::Periodic,
+        }))
+        .await;
+    }
+
+    /// Moves the clock to the end of `job`'s backoff. The host sends
+    /// heartbeats meanwhile, since a silent one gets no attempt.
+    async fn wait_out_backoff(&self, job: JobId) {
+        let end = self.backoff_of(job);
+        while self.writer.state().now < end {
+            let state = self.writer.state();
+            let registration = state.hosts[&host()].registration.as_ref().unwrap();
+            self.clock(end.min(state.now + Span::mins(5))).await;
+            self.submit(EventBody::HostHeartbeat(HostHeartbeat {
+                host_id: host(),
+                load: HostLoad::default(),
+                runtimes: registration.runtimes.clone(),
+            }))
+            .await;
+        }
+    }
+
+    /// When the backoff of `job` ends.
+    fn backoff_of(&self, job: JobId) -> Timestamp {
+        let state = self.writer.state();
+        let not_before = match &state.jobs[&job].owner {
+            Owner::Own { wait, .. } => wait.not_before,
+            Owner::Task { .. } => None,
+        };
+        not_before.unwrap()
+    }
+
+    async fn review_of_the_pr(&self) -> String {
+        self.status().await.tasks[0].prs[0].review.clone()
+    }
+
+    async fn judgment_show(&self, id: &str) -> Result<pb::JudgmentShowReply, tonic::Status> {
+        self.service
+            .judgment_show(request(
+                DRIVER,
+                pb::JudgmentShowRequest {
+                    judgment_id: id.into(),
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
     }
 
     async fn repo_add(&self, key: &str, repo: &str) -> Result<pb::RepoAddReply, tonic::Status> {
@@ -546,7 +700,7 @@ async fn an_installation_id_is_refused_in_the_dev_mode_and_kept_otherwise() {
             },
         )
     };
-    let dev = core_in(true).await;
+    let dev = core_in(true, &[Tier::Standard]).await;
     assert_eq!(
         refusal(dev.service.repo_add(with_installation("k1")).await),
         (
@@ -554,7 +708,7 @@ async fn an_installation_id_is_refused_in_the_dev_mode_and_kept_otherwise() {
             "the dev credential mode takes no --installation-id (J105)".into()
         )
     );
-    let app = core_in(false).await;
+    let app = core_in(false, &[Tier::Standard]).await;
     app.service.repo_add(with_installation("k1")).await.unwrap();
     assert_eq!(
         app.recorded("k1").await.body,
@@ -1073,6 +1227,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
                 detail: format!("{}: 3 counted deaths", blocked.job_id),
             }],
             jobs: Vec::new(),
+            failed_jobs: Vec::new(),
         }
     );
 }
@@ -1114,6 +1269,7 @@ async fn the_status_shows_an_active_job_without_a_task_and_what_holds_it() {
         attempt_state: String::new(),
         host_id: String::new(),
         counted_deaths: 0,
+        rejects: 0,
     };
     assert_eq!(
         core.status().await.jobs,
@@ -1122,6 +1278,252 @@ async fn the_status_shows_an_active_job_without_a_task_and_what_holds_it() {
             job(second, "acme/widgets#8 at abc", "P0"),
         ]
     );
+}
+
+/// The one line of a review in the status, before its attempt says more.
+fn review_job(job: JobId, attempt: u32, attempt_state: &str) -> pb::JobStatus {
+    pb::JobStatus {
+        job_id: job.to_string(),
+        kind: "review".into(),
+        subject: "acme/widgets#12 at abc".into(),
+        priority: "P1".into(),
+        wait: String::new(),
+        attempt,
+        attempt_state: attempt_state.into(),
+        host_id: "work-1".into(),
+        counted_deaths: 0,
+        rejects: 0,
+    }
+}
+
+fn blocked() -> serde_json::Value {
+    serde_json::json!({
+        "verdict": "block",
+        "findings": [
+            {
+                "file": "src/lib.rs", "line": 7, "what": "unchecked index",
+                "why": "panics on an empty list", "way_out": "use get", "blocking": true
+            },
+            {
+                "file": "README.md", "what": "stale command",
+                "why": "the flag was renamed", "way_out": "write --all", "blocking": false
+            }
+        ],
+        "summary": "one panic"
+    })
+}
+
+/// Flow 6 §14: the review of a PR is that of its current head.
+#[tokio::test]
+async fn the_status_of_a_pr_shows_the_review_of_its_head() {
+    let core = reviewing_core().await;
+    core.open_pr("abc").await;
+    let before = core.review_of_the_pr().await;
+
+    let job = core.request_review("abc").await;
+    let at = core.start_review(job).await;
+    let running = core.status().await;
+    core.result(at, "review", blocked(), "abc").await;
+    let judged = core.status().await;
+    let again = core.request_review("abc").await;
+    let judged_again = core.review_of_the_pr().await;
+    core.submit(EventBody::GhPrObserved(PrObserved {
+        repo: RepoName("acme/widgets".into()),
+        pr: 12,
+        head_sha: "def".into(),
+        base: "main".into(),
+        draft: false,
+        mergeable: Mergeable::Mergeable,
+        checks: Vec::new(),
+        auto_merge: false,
+        queue_entry: None,
+        state: PrState::Open,
+        observed_at: now(),
+        changed_files: None,
+        merge_commit_sha: None,
+    }))
+    .await;
+    let pushed = core.review_of_the_pr().await;
+
+    assert_eq!(before, "none");
+    assert_eq!(running.jobs, [review_job(job, 1, "running")]);
+    assert_eq!(
+        running.tasks[0].prs,
+        [pb::PrStatus {
+            repo: "acme/widgets".into(),
+            number: 12,
+            landing_state: "open".into(),
+            head_sha: "abc".into(),
+            review: format!("running {job}"),
+            review_held_by: String::new(),
+        }]
+    );
+    assert_eq!((judged.jobs, judged.failed_jobs), (vec![], vec![]));
+    assert_eq!(judged.tasks[0].prs[0].review, "V-1 block");
+    assert_ne!(again, job);
+    assert_eq!(judged_again, "V-1 block");
+    assert_eq!(pushed, "none");
+}
+
+/// F5-J42: `worktree-failed` and `other` count until an accept. The other
+/// reasons neither count nor end the count.
+#[tokio::test]
+async fn the_status_shows_the_backoff_and_the_counted_rejects_of_a_review() {
+    let core = reviewing_core().await;
+    let job = core.request_review("abc").await;
+    let mut seen = Vec::new();
+    for reason in [
+        RejectReason::WorktreeFailed,
+        RejectReason::Capacity,
+        RejectReason::Other,
+    ] {
+        core.reject(core.newest(job), reason).await;
+        seen.push(core.status().await.jobs);
+        core.wait_out_backoff(job).await;
+    }
+    let third = core.backoff_of(job);
+    let at = core.start_review(job).await;
+    seen.push(core.status().await.jobs);
+    core.die(at, Cause::Network).await;
+    let last = core.status().await.jobs;
+
+    let [first, second, both, started] = seen.as_slice() else {
+        panic!("four statuses: {seen:?}");
+    };
+    let rejects: Vec<u32> = [first, second, both, started, &last]
+        .iter()
+        .map(|jobs| jobs[0].rejects)
+        .collect();
+    assert_eq!(rejects, [1, 1, 2, 0, 0]);
+    assert_eq!(
+        *both,
+        [pb::JobStatus {
+            wait: format!("backoff until {} ms", third.0),
+            rejects: 2,
+            ..review_job(job, 3, "rejected")
+        }]
+    );
+    assert_eq!(
+        last,
+        [pb::JobStatus {
+            wait: format!("backoff until {} ms", core.backoff_of(job).0),
+            ..review_job(job, 4, "dead")
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_review_stays_in_the_status_for_a_day_and_leaves_its_pr_with_none() {
+    let core = reviewing_core().await;
+    core.open_pr("abc").await;
+    let job = core.request_review("abc").await;
+    for _ in 0..3 {
+        let at = core.start_review(job).await;
+        core.die(at, Cause::InvalidResult).await;
+    }
+    let failed = core.status().await;
+    let state = core.writer.state();
+    let last = state.jobs[&job].attempts[2].reservation.as_ref().unwrap();
+    let failed_at = last.released.as_ref().unwrap().at;
+
+    let day = Span::hours(24);
+    core.clock(failed_at + Span(day.0 - 1)).await;
+    let within_the_day = core.status().await.failed_jobs;
+    core.clock(failed_at + day).await;
+    let after_it = core.status().await.failed_jobs;
+
+    let line = [pb::JobStatus {
+        counted_deaths: 3,
+        ..review_job(job, 3, "dead")
+    }];
+    assert_eq!(failed.jobs, []);
+    assert_eq!(failed.failed_jobs, line);
+    assert_eq!(failed.tasks[0].prs[0].review, "none");
+    assert_eq!(within_the_day, line);
+    assert_eq!(after_it, []);
+}
+
+#[tokio::test]
+async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
+    let core = reviewing_core().await;
+    let job = core.request_review("abc").await;
+    let at = core.start_review(job).await;
+    core.result(at, "review", blocked(), "abc").await;
+    let recorded = core.writer.state().last_seq;
+
+    let shown = core.judgment_show("V-1").await.unwrap();
+    let unknown = refusal(core.judgment_show("V-9").await);
+    let no_id = refusal(core.judgment_show("J-1").await);
+    let other_spellings = [
+        refusal(core.judgment_show("V-01").await),
+        refusal(core.judgment_show("V-+1").await),
+        refusal(core.unstick("u1", "T-01", "r").await),
+        refusal(
+            core.task_add(pb::TaskAddRequest {
+                deps: vec!["T-+1".into()],
+                ..task("t9", "dep")
+            })
+            .await,
+        ),
+    ];
+    let stranger = pb::JudgmentShowRequest {
+        judgment_id: "V-1".into(),
+    };
+    let stranger = refusal(core.service.judgment_show(request("fco_x", stranger)).await);
+
+    let finding = |id: &str, file: &str, line, blocking, texts: [&str; 3]| pb::JudgmentFinding {
+        id: id.into(),
+        file: file.into(),
+        line,
+        what: texts[0].into(),
+        why: texts[1].into(),
+        way_out: texts[2].into(),
+        blocking,
+    };
+    assert_eq!(
+        shown,
+        pb::JudgmentShowReply {
+            judgment_id: "V-1".into(),
+            kind: "review".into(),
+            job_id: job.to_string(),
+            subject: "acme/widgets#12 at abc".into(),
+            verdict: "block".into(),
+            reason: "one panic".into(),
+            findings: vec![
+                finding(
+                    "V-1.1",
+                    "src/lib.rs",
+                    Some(7),
+                    true,
+                    ["unchecked index", "panics on an empty list", "use get"]
+                ),
+                finding(
+                    "V-1.2",
+                    "README.md",
+                    None,
+                    false,
+                    ["stale command", "the flag was renamed", "write --all"]
+                ),
+            ],
+        }
+    );
+    assert_eq!(unknown, (Code::NotFound, "no judgment V-9".into()));
+    assert_eq!(no_id.0, Code::InvalidArgument);
+    assert_eq!(
+        other_spellings,
+        [
+            r#""V-01" is not an id: write V-1"#,
+            r#""V-+1" is not an id: write V-1"#,
+            r#""T-01" is not an id: write T-1"#,
+            r#""T-+1" is not an id: write T-1"#,
+        ]
+        .map(|why| (Code::InvalidArgument, why.to_owned()))
+    );
+    assert_eq!(
+        stranger,
+        (Code::Unauthenticated, "unknown operator token".into())
+    );
+    assert_eq!(core.writer.state().last_seq, recorded);
 }
 
 #[tokio::test]
