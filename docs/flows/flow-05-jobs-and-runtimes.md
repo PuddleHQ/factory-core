@@ -1626,9 +1626,10 @@ attempt gets it. Without a limit such a job would be placed every 15 s for ever.
 - **What the operator sees.** Each reject raises `host-rejected` with the attempt and the
   reason, and the job is held by `backoff` until its next attempt. That wait has an end, so
   it raises no `idle`. The fifth raises `subject-job-failed`, "5 rejects in a row that count,
-  the last worktree-failed". Both stay until the next job of the same subject exists (J109,
-  F6-J58). The daemon's own words are in
-  `attempt.rejected`.
+  the last worktree-failed". `subject-job-failed` stays until the next job of the same subject
+  exists. `host-rejected` stays until that host starts an attempt of the subject, until it
+  rejects or misses an attempt of a later job of the subject, or until nobody needs the
+  subject any more (J109, F6-J58). The daemon's own words are in `attempt.rejected`.
 - **How the work is asked for again.** No command does it. For a review the core creates a
   new job 6 h after the failure, if the head still needs one, or at once for a new head
   ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7).
@@ -1743,16 +1744,35 @@ judgment):
   showing the pool at the line, makes it `usage`.
 - Both clocks read `tick.clock` events and the recorded runtime events, so a
   replay reaches the same kill.
-- **Start deadline:** an `assigned` or `accepted` attempt whose host is
-  `online` in a session of this core boot, but which has no `Started`,
-  `Result` or `Death`, ends START_DEADLINE (default 10 min) after its `Accept`,
-  or after its dispatch while it has none. The clock runs from no earlier than
-  the opening of the host's current session, since a new session sends the
-  `Assign` again. The core records `death.classified {cause: runtime-dropped,
-  attested_by: core, counted: false}` with the usual release and relaunch, and
-  the alert `start-deadline` on the host. It sends no `Kill`: a `Started` that
-  comes later is a stray and is killed (refusal 2). A silent host is left to
-  host loss (§3.6) (**judgment**, J111).
+- **Start deadline:** an `assigned` or `accepted` attempt whose host is `online` in a session of
+  this core boot, but which has no `Started`, `Result` or `Death`, ends START_DEADLINE (default
+  10 min) after its `Accept`, or after its dispatch while it has none. The clock runs from no
+  earlier than the opening of the host's current session, since a new session sends the `Assign`
+  again. The core records `death.classified {cause: runtime-dropped, attested_by: core, counted:
+  false}` with the usual release and relaunch, and the alert `start-deadline` on the host, once
+  per job and host while it stands. It ends when that host starts an attempt on the same
+  runtime, of whichever job (F6-J58). The core sends no `Kill`: a `Started` that comes later is
+  a stray and is killed (refusal 2). A silent host is left to host loss (§3.6) (**judgment**,
+  J111).
+- **The fifth missed start in a row fails a job without a task** (**judgment**,
+  F5-J62; issue 85). A missed start is an attempt that ended at its start deadline
+  after the core had a token for it, so its `Assign` was owed to the host. An attempt
+  that its daemon reports as `runtime-dropped` was answered, so it is none. Only an
+  attempt that starts sets the count back. A death of another cause before a start,
+  or a reject, leaves it as it is. The waits between them are those of the counted
+  rejects (§7.1): 5, 15, 45 and 120 min. So the fifth is about 4 h after the first
+  dispatch, and a host that is stuck for less fails no review. The job raises
+  `subject-job-failed`, "5 missed starts in a row". A `review` is created again
+  6 h later while the head needs one
+  ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7), for as
+  long as that lasts. `counted_deaths` stays as it is, because no run was paid for.
+- **A job with a task goes on** after every missed start, at once, as after every
+  infrastructure death (G12, §7.1). The fifth requeue in a row raises
+  `infra-requeues`.
+- **A token that does not come** is not the host's fault (**judgment**, F5-J63). An attempt
+  without one still ends at its start deadline. It is no missed start and raises no
+  `start-deadline`, also when the token comes after that end. The alert `effect-failing` names
+  the job and the token, and clears when an attempt of the job has its token or the job ends.
 - **Kill deadline:** a `running` attempt whose kill the core ordered, on a host that
   is `online` in a session of this core boot, ends KILL_DEADLINE (default 5 min)
   after the order when the daemon has reported no `Result` and no `Death`
@@ -2084,7 +2104,7 @@ after which a recorded input gives other decisions raises the version.
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples. It follows the end of its attempt at once, except after a death at the kill deadline: then it waits for the daemon's word that the run is over (§7.7, F5-J55) |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
 | `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
-| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), but for those of a failed job without a task, which end with the next job of its subject (F6-J58) | UI alert removed |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected`, `start-deadline` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -2567,6 +2587,32 @@ The next eight are of 2026-12-23, for the `review` job.
   requesting it at the end of the task or job as always. The daemon keeps a directory with
   a live process, a task's cleanup is requested once, and `cleanup-kept` would then stand
   after the run is long over.
+- **F5-J62** (2026-12-23, issue 85; extends J111): a host that is online and never starts a job
+  gets one `start-deadline` alert for it, and the fifth missed start in a row ends a job without
+  a task as `failed` (§7.5). Before, each attempt raised an alert, one every 10 min, and such a
+  job never ended. The limit and the waits are those of the counted rejects (REJECTS_MAX,
+  F5-J42), because both say that no host would start the job. Rejected: a relaunch at once,
+  because a host that is stuck for 50 min would then cost a review 6 h. A missed start is no
+  counted death: no run was paid for, and six counted deaths would end the reviews of a head
+  whose only fault is its host. So nothing ends the reviews of such a head for good. Each costs
+  50 min of a reservation and no usage, and they come 6 h apart. A person hears of it all the
+  time: `start-deadline` names the host until it starts that runtime again (F6-J58), and
+  `subject-job-failed` stands between two of them. Rejected: the same end for a task, whose row
+  would then wait `blocked` for the driver. G12 is confirmed and says "an alert, never a stop",
+  so that is a question for the user
+  ([07-open-questions.md](../07-open-questions.md#the-review-job-before-the-code-2026-12-23)).
+  Rejected: a limit per head, because the head would stay without a verdict when the host is
+  well again. Rejected: another host after a missed start, because the placement would need a
+  memory of hosts, and with one host it changes nothing.
+- **F5-J63** (2026-12-23): an attempt that waits for its token is no missed start, and its alert
+  names the token. No `Assign` goes out before the token, so the core asked the host nothing. An
+  outage of GitHub of an hour would otherwise fail every review that is launched in it. The alert
+  is `effect-failing` on the job, from the first start deadline without a token until the next
+  token. The rule of 15 min ([flow 6 §6.1](flow-06-landing.md#61-effects-that-keep-failing-s))
+  cannot raise it: each attempt is another mint, and it ends after 10 min. A token can come
+  after its attempt has ended, when GitHub answers late. The state then keeps that mint as
+  pending for good, which says that no host was asked. Rejected: `start-deadline`, which blames
+  the host.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

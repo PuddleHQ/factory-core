@@ -1016,8 +1016,8 @@ pub enum Subject {
 impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
-    /// occurrence and stay, but for those of a failed job without a task: they
-    /// end with its next job.
+    /// occurrence and stay, but for those on a host and those on a job
+    /// (F6-J58).
     #[must_use]
     pub fn clears(self) -> bool {
         match self {

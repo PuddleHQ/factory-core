@@ -337,6 +337,10 @@ fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
         assert_ne!(moved, speaks);
         assert!(!one.contains(&arm_requested(HEAD3)), "{verdict_first}");
         assert!(both.contains(&arm_requested(HEAD3)), "{verdict_first}");
+        // The rules did not ask for the review that `pass_placed` places.
+        if !verdict_first {
+            sim.assert_replays();
+        }
     }
 }
 

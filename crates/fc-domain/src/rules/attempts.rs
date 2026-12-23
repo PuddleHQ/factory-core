@@ -714,8 +714,9 @@ pub(crate) fn released_late(state: &State) -> Batch {
 }
 
 /// J111: an attempt its online host holds but never starts ends uncounted,
-/// cause `runtime-dropped`, and the host is alerted. A late `Started` for it
-/// is a stray and is killed.
+/// cause `runtime-dropped`. A late `Started` for it is a stray and is killed.
+/// The host is alerted once per job, if the core had a token and so asked it.
+/// The fifth such end in a row fails a job without a task (F5-J62).
 pub(crate) fn not_started(state: &State) -> Batch {
     for (job, attempt) in state.live_attempts() {
         let Some(deadline) = state.start_deadline(attempt) else {
@@ -732,21 +733,20 @@ pub(crate) fn not_started(state: &State) -> Batch {
             AttestedBy::Core,
             None,
         );
-        out.push(EventBody::AlertRaised(Alert {
+        let alert = Alert {
             kind: AlertKind::StartDeadline,
             subject: Subject::Host {
                 host_id: attempt.host_id.clone(),
             },
             detail: format!(
-                "{}: not started {} s after its {}",
-                at(job, attempt),
+                "{}: an attempt was not started in {} s",
+                job.job_id,
                 knobs::START_DEADLINE.as_secs(),
-                match attempt.accepted_at {
-                    Some(_) => "accept",
-                    None => "assign",
-                },
             ),
-        }));
+        };
+        if !attempt.tokens.is_empty() && !state.alerts.contains(&alert) {
+            out.push(EventBody::AlertRaised(alert));
+        }
         return out;
     }
     Vec::new()

@@ -185,13 +185,18 @@ fn is_unjudged(state: &State, record: &LandingRecord) -> bool {
 /// Whether the end of a review's run, whatever it is, ends the job too
 /// (F6-J51). An order to cancel stands, also when the head comes back.
 pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
-    subject(job).is_some_and(|subject| cancel_ordered(job) || is_obsolete(state, job, subject))
+    subject(job).is_some() && (cancel_ordered(job) || has_left_its_head(state, job))
 }
 
 fn cancel_ordered(job: &Job) -> bool {
     job.attempts
         .last()
         .is_some_and(|attempt| attempt.kill_ordered_for(KillReason::Cancelled))
+}
+
+/// Whether the job is a review that nobody needs any more.
+pub(super) fn has_left_its_head(state: &State, job: &Job) -> bool {
+    subject(job).is_some_and(|subject| is_obsolete(state, job, subject))
 }
 
 /// Whether the pull request has left the head that the job reviews (F6-J30).
@@ -224,7 +229,7 @@ pub(crate) fn cancel(state: &State) -> Batch {
         .jobs
         .values()
         .filter(|job| job.state == JobState::Active)
-        .filter(|job| subject(job).is_some_and(|subject| is_obsolete(state, job, subject)))
+        .filter(|job| has_left_its_head(state, job))
         .find_map(|job| {
             let Some(attempt) = job.attempts.last().filter(|a| a.state.is_live()) else {
                 return Some(vec![finished(job, JobOutcome::Cancelled)]);

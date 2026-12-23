@@ -173,7 +173,9 @@ commit or an edit after the tests needs a new test run.
   with zero hits fails the gate, unless `scripts/coverage-exclusions.tsv`
   names it (a11). An added file under `crates/*/src/` that defines a function
   and has no record in the report also fails: no instrumented test binary
-  compiled it, so nothing in it was measured.
+  compiled it, so nothing in it was measured. The diff ends at HEAD, so the gate
+  first fails when a tracked file differs from HEAD or a `*.rs` file is not
+  tracked, and names the files.
 
 ### mutants
 

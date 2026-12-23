@@ -1,25 +1,28 @@
 //! Alerts for conditions that hold over time. Each is raised once per
 //! instance of its condition: the alert's `detail` names the instance, and
 //! an alert already in the state is not raised again. It is cleared once
-//! its instance no longer holds. The alerts of a failed job without a task end
-//! with the next job of its subject.
+//! its instance no longer holds. A report of one occurrence stays, with two
+//! exceptions (F6-J58). One on a job ends with a later job of its subject. One
+//! on a host ends when that host shows that it is over.
 
 use super::reviews::{self, NoReview};
 use super::{Batch, edges, fill, name};
 use crate::event::EventBody;
-use crate::ids::JobId;
+use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing::{owns, requires_review};
-use crate::model::{Alert, AlertKind, JobState, LandingState, PoolState, Subject, Tier};
+use crate::model::{
+    Alert, AlertKind, JobState, LandingState, PoolState, RejectReason, Subject, TasklessWork, Tier,
+};
 use crate::payload::Judged;
 use crate::placement::{Board, Candidate};
-use crate::state::{GivenUp, LandingRecord, Owner, Repo, State};
+use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, State};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn raise(state: &State) -> Batch {
     let wanted = wanted(state);
     let holds: BTreeSet<&Alert> = wanted.iter().collect();
-    let replaced = replaced_jobs(state);
+    let later = Later::of(state);
     let ended = state
         .alerts
         .iter()
@@ -27,7 +30,7 @@ pub(crate) fn raise(state: &State) -> Batch {
             if alert.kind.clears() {
                 !holds.contains(alert)
             } else {
-                job_of(alert).is_some_and(|job| replaced.contains(&job))
+                later.ends(alert)
             }
         })
         .cloned()
@@ -41,31 +44,132 @@ pub(crate) fn raise(state: &State) -> Batch {
     ended.chain(new).collect()
 }
 
-/// The failed jobs without a task whose subject has a later job (F6-J58).
-fn replaced_jobs(state: &State) -> BTreeSet<JobId> {
-    let mut newest = BTreeMap::new();
-    state
-        .jobs
-        .values()
-        .filter_map(|job| {
-            let Owner::Own { job: taskless, .. } = &job.owner else {
-                return None;
-            };
-            newest.insert(&taskless.work, job)
-        })
-        .filter(|before| before.state == JobState::Failed)
-        .map(|before| before.job_id)
-        .collect()
+/// What a job works for. A later job of the same subject does the same work.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Of<'s> {
+    Task(TaskId),
+    Work(&'s TasklessWork),
 }
 
-/// The job that a report of one occurrence is about. The alert on a host names
-/// the attempt first in its detail.
-fn job_of(alert: &Alert) -> Option<JobId> {
-    if let Subject::Job { job_id } = &alert.subject {
-        return Some(*job_id);
+impl<'s> From<&'s Owner> for Of<'s> {
+    fn from(owner: &'s Owner) -> Self {
+        match owner {
+            Owner::Task { task_id, .. } => Self::Task(*task_id),
+            Owner::Own { job, .. } => Self::Work(&job.work),
+        }
     }
-    let (job_id, _) = alert.detail.split_once('/')?;
-    job_id.parse().ok()
+}
+
+/// What came after the reports of one occurrence.
+struct Later<'s> {
+    state: &'s State,
+    /// In the order of creation.
+    jobs: BTreeMap<Of<'s>, Vec<&'s Job>>,
+}
+
+impl<'s> Later<'s> {
+    fn of(state: &'s State) -> Self {
+        let mut jobs: BTreeMap<_, Vec<&Job>> = BTreeMap::new();
+        for job in state.jobs.values() {
+            jobs.entry(Of::from(&job.owner)).or_default().push(job);
+        }
+        Self { state, jobs }
+    }
+
+    /// Whether the report of one occurrence is over.
+    fn ends(&self, alert: &Alert) -> bool {
+        match &alert.subject {
+            Subject::Job { job_id } => self.replaces(*job_id),
+            Subject::Host { host_id } => self.clears_host(host_id, alert).unwrap_or(false),
+            Subject::Task { .. }
+            | Subject::Pool { .. }
+            | Subject::Pr { .. }
+            | Subject::Repo { .. }
+            | Subject::Core => false,
+        }
+    }
+
+    fn jobs_of(&self, job: &'s Job) -> impl Iterator<Item = &'s Job> {
+        let jobs = self.jobs.get(&Of::from(&job.owner));
+        jobs.into_iter().flatten().copied()
+    }
+
+    /// A later job says by itself how the work of the one before it goes.
+    fn replaces(&self, job_id: JobId) -> bool {
+        let before = self.state.jobs.get(&job_id);
+        before.is_some_and(|before| self.jobs_of(before).any(|job| job.job_id > job_id))
+    }
+
+    /// Whether what `host_id` did to an attempt says nothing about the host any
+    /// more. `None` when no attempt of the state is the one of the report.
+    fn clears_host(&self, host_id: &HostId, alert: &Alert) -> Option<bool> {
+        let (job, attempt) = self.reported(host_id, alert)?;
+        let since = attempt.reservation.as_ref()?.released.as_ref()?.at;
+        // The later job has a report of its own.
+        let is_newer = self
+            .jobs_of(job)
+            .filter(|later| later.job_id > job.job_id)
+            .flat_map(|later| &later.attempts)
+            .any(|later| later.host_id == *host_id && later.blames_host());
+        let reason = match attempt.state {
+            AttemptState::Rejected { reason } => Some(reason),
+            AttemptState::Assigned
+            | AttemptState::Accepted
+            | AttemptState::Running
+            | AttemptState::Ended
+            | AttemptState::Dead { .. } => None,
+        };
+        let is_well = if reason.is_some_and(RejectReason::counts) {
+            // What the job asks for can cause these, so the start of another
+            // job is no answer.
+            starts(self.jobs_of(job), host_id, since).next().is_some() || self.has_ended(job)
+        } else {
+            // One runtime of a host can hang while another works.
+            let of_a_runtime = matches!(reason, None | Some(RejectReason::RuntimeUnavailable));
+            starts(self.state.jobs.values(), host_id, since)
+                .any(|run| !of_a_runtime || run.runtime == attempt.runtime)
+        };
+        Some(is_newer || is_well)
+    }
+
+    /// The attempt that a report on a host is about: the one that its detail
+    /// names, or the last start that the host missed of the job that it names.
+    fn reported(&self, host_id: &HostId, alert: &Alert) -> Option<(&'s Job, &'s Attempt)> {
+        let (named, _) = alert.detail.split_once(':')?;
+        let (job_id, no) = match named.split_once('/') {
+            Some((job_id, no)) => (job_id, Some(no.parse::<u32>().ok()?)),
+            None => (named, None),
+        };
+        let job = self.state.jobs.get(&job_id.parse().ok()?)?;
+        let is_it = |attempt: &&Attempt| match no {
+            Some(no) => attempt.no == no,
+            None => attempt.host_id == *host_id && attempt.missed_start(),
+        };
+        Some((job, job.attempts.iter().rfind(is_it)?))
+    }
+
+    /// Whether nobody needs the work of `job` any more.
+    fn has_ended(&self, job: &Job) -> bool {
+        match &job.owner {
+            Owner::Task { task_id, .. } => {
+                let task = self.state.tasks.get(task_id);
+                task.is_some_and(|task| task.state.is_terminal())
+            }
+            Owner::Own { .. } => reviews::has_left_its_head(self.state, job),
+        }
+    }
+}
+
+/// The attempts of `jobs` that `host_id` started at `since` or later.
+fn starts<'s>(
+    jobs: impl Iterator<Item = &'s Job>,
+    host_id: &HostId,
+    since: Timestamp,
+) -> impl Iterator<Item = &'s Attempt> {
+    jobs.flat_map(|job| &job.attempts).filter(move |attempt| {
+        let run = attempt.run.as_ref();
+        attempt.host_id == *host_id && run.is_some_and(|run| run.started_at >= since)
+    })
 }
 
 /// J124: a refused input is recorded and raises one alert. A refusal with
@@ -172,6 +276,24 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 ),
                 None => format!("{}: {}", failing.effect, failing.reason),
             },
+        })
+}
+
+/// A job that cannot start because the core gets no token for it, until it has
+/// one. Its attempts end at the start deadline, before the mint of one of them
+/// has failed for long enough to be in `failing_effects` as lasting (F5-J63).
+fn jobs_without_a_token(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state
+        .jobs
+        .values()
+        .filter(|job| job.state == JobState::Active && job.lacks_token())
+        .map(|job| Alert {
+            kind: AlertKind::EffectFailing,
+            subject: Subject::Job { job_id: job.job_id },
+            detail: format!(
+                "no GitHub token {} s after a launch; the last launch was not sent to a host",
+                knobs::START_DEADLINE.as_secs()
+            ),
         })
 }
 
@@ -309,6 +431,7 @@ fn wanted(state: &State) -> Vec<Alert> {
         }
     }
 
+    out.extend(jobs_without_a_token(state));
     out.extend(unanswered_kills(state));
     out.extend(refused_prs(state));
     out.extend(unreadable_prs(state));

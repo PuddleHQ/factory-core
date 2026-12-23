@@ -69,6 +69,8 @@ pub(crate) fn backoff(step: u32, id_no: u64) -> Span {
 
 /// Rejects in a row that count, and end a job without a task (F5-J42). The
 /// waits before the fifth are 3 h 5 min, so a shorter outage fails no job.
+/// Also how many starts in a row that the hosts miss end such a job, with the
+/// same waits (F5-J62).
 pub const REJECTS_MAX: u32 = 5;
 
 /// `TASKLESS_RETRY_H`: how long after a review of a head failed the next one

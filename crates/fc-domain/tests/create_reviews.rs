@@ -905,6 +905,69 @@ fn a_head_that_its_host_rejects_is_reviewed_again_every_6_hours() {
     sim.assert_replays();
 }
 
+/// No run is paid for, so nothing ends the reviews of the head for good. The
+/// host has an alert all the time from its first missed start.
+#[test]
+fn a_head_whose_review_its_host_never_starts_is_reviewed_again_every_6_hours() {
+    let (mut sim, mut job) = reviewed();
+    let on_host = |job: u64| Alert {
+        kind: AlertKind::StartDeadline,
+        subject: Subject::Host {
+            host_id: "h1".into(),
+        },
+        detail: format!("J-{job}: an attempt was not started in 600 s"),
+    };
+
+    for round in 1..=5 {
+        let mut on_fifth = vec![];
+        for attempt in 1..=5 {
+            while sim.state.attempt(at(job, attempt)).is_none() {
+                leap(&mut sim, Span::mins(5));
+            }
+            sim.input(minted(at(job, attempt)));
+            on_fifth = sim.wait(Span::mins(10));
+        }
+        let until = sim.clock + Span::hours(6);
+
+        assert_eq!(
+            on_fifth[..4],
+            [
+                EventBody::DeathClassified(DeathClassified {
+                    at: at(job, 5),
+                    cause: Cause::RuntimeDropped,
+                    attested_by: AttestedBy::Core,
+                    counted: false,
+                    next_attempt_at: None,
+                }),
+                released(at(job, 5), ReleaseCause::Dead),
+                job_finished(job, JobOutcome::Failed),
+                failed_alert(job, "5 missed starts in a row"),
+            ]
+        );
+        assert_eq!(
+            alert_kinds(&sim),
+            [AlertKind::StartDeadline, AlertKind::SubjectJobFailed],
+            "round {round}"
+        );
+        assert_eq!(sim.state.alerts[0], on_host(job));
+        assert_eq!(
+            due(&sim),
+            held(NoReview::Failed {
+                job_id: JobId(job),
+                until
+            })
+        );
+        let (before, at_the_end) = around_the_end(&mut sim, Span::hours(6));
+        assert_eq!(reviews_created(&before), vec![], "round {round}");
+        assert_eq!(reviews_created(&at_the_end).len(), 1, "round {round}");
+        assert_eq!(sim.state.alerts, [on_host(job)], "round {round}");
+        job = review_of(&sim, HEAD);
+    }
+
+    assert_eq!(all_reviews(&sim).len(), 6);
+    sim.assert_replays();
+}
+
 /// The core sets its timer to that time, so no poll and no host is needed.
 #[test]
 fn the_core_wakes_by_itself_for_the_next_review_of_a_head() {
@@ -1057,43 +1120,232 @@ fn a_head_with_six_counted_deaths_in_rejected_reviews_gets_no_more() {
     sim.assert_replays();
 }
 
-/// Every retry raises alerts of its own, so those of the job before it end.
+/// As the case above, where the runs that died are 2, 2 and 1. The limit is on
+/// the deaths and not on the reviews.
 #[test]
-fn the_alerts_of_a_failed_review_end_with_the_next_review_of_the_head() {
+fn a_head_with_five_counted_deaths_gets_one_more_review_and_is_spent_after_it() {
+    let (mut sim, first) = reviewed();
+    let mut job = first;
+    for deaths in [2, 2, 1] {
+        for attempt in 1..=deaths {
+            sim.start(at(job, attempt));
+            sim.input(death(at(job, attempt), Cause::BudgetExceeded));
+        }
+        rejected_from(&mut sim, job, deaths + 1);
+        assert_eq!(sim.state.jobs[&JobId(job)].counted_deaths, deaths);
+        leap(&mut sim, Span::hours(6));
+        job = review_of(&sim, HEAD);
+    }
+
+    let reviews_at_five = all_reviews(&sim).len();
+    let unjudged_at_five = sim.state.alerts.contains(&unjudged(HEAD));
+    let on_last = runs_out_of_budget(&mut sim, job);
+
+    assert_eq!(reviews_at_five, 4);
+    assert!(!unjudged_at_five);
+    assert!(
+        on_last.contains(&EventBody::AlertRaised(unjudged(HEAD))),
+        "{on_last:?}"
+    );
+    assert_eq!(due(&sim), held(NoReview::Spent));
+    sim.assert_replays();
+}
+
+// ---------- the alerts of a failed review (F6-J58) ----------
+
+/// The alerts that `decisions` clear. The core was idle until the new review
+/// ran.
+fn cleared(decisions: &[EventBody]) -> Vec<Alert> {
+    let alerts = decisions.iter().filter_map(|body| {
+        let EventBody::AlertCleared(alert) = body else {
+            return None;
+        };
+        Some(alert.clone())
+    });
+    alerts.filter(|a| a.kind != AlertKind::Idle).collect()
+}
+
+fn alert_kinds(sim: &Sim) -> Vec<AlertKind> {
+    sim.state.alerts.iter().map(|a| a.kind).collect()
+}
+
+/// What the state holds after `rejected_five_times` of `job`.
+fn five_rejects(job: u64) -> Vec<Alert> {
+    let mut alerts: Vec<Alert> = (1..=5)
+        .map(|attempt| Alert {
+            kind: AlertKind::HostRejected,
+            subject: Subject::Host {
+                host_id: "h1".into(),
+            },
+            detail: format!("J-{job}/{attempt}: worktree-failed"),
+        })
+        .collect();
+    alerts.push(Alert {
+        kind: AlertKind::SubjectJobFailed,
+        subject: Subject::Job { job_id: JobId(job) },
+        detail: "5 rejects in a row that count, the last worktree-failed".into(),
+    });
+    alerts
+}
+
+#[test]
+fn the_alerts_of_a_failed_review_on_a_host_end_when_it_starts_the_next_one() {
     let (mut sim, first) = reviewed();
     rejected_five_times(&mut sim, first);
-    let of_first = sim.state.alerts.clone();
+    let of_first = five_rejects(first);
+    assert_eq!(sim.state.alerts, of_first);
 
-    let (before, at_the_end) = around_the_end(&mut sim, Span::hours(6));
+    let (before, on_create) = around_the_end(&mut sim, Span::hours(6));
+    let second = review_of(&sim, HEAD);
+    sim.input(minted(at(second, 1)));
+    let on_accept = sim.input(accept("h1", at(second, 1)));
+    let on_start = sim.input(started("h1", at(second, 1)));
 
-    let kinds: Vec<AlertKind> = of_first.iter().map(|a| a.kind).collect();
-    let mut expected = vec![AlertKind::HostRejected; 5];
-    expected.push(AlertKind::SubjectJobFailed);
-    assert_eq!(kinds, expected);
-    let cleared = |decisions: Vec<EventBody>| -> Vec<Alert> {
-        let alerts = decisions.into_iter().filter_map(|body| {
-            let EventBody::AlertCleared(alert) = body else {
-                return None;
-            };
-            Some(alert)
-        });
-        // The core was idle until the new review ran.
-        alerts.filter(|a| a.kind != AlertKind::Idle).collect()
-    };
-    assert_eq!(cleared(before), vec![]);
-    assert_eq!(cleared(at_the_end), of_first);
+    assert_eq!(cleared(&before), vec![]);
+    assert_eq!(cleared(&on_create), of_first[5..]);
+    assert_eq!(on_accept, vec![]);
+    assert_eq!(cleared(&on_start), of_first[..5]);
     assert_eq!(sim.state.alerts, vec![]);
-    // The next head is another subject, so the last failed review keeps its own.
+    sim.assert_replays();
+}
+
+/// Every retry raises alerts of its own, so those of the job before it end.
+#[test]
+fn a_host_that_rejects_the_next_review_too_has_the_alerts_of_that_one_only() {
+    let (mut sim, first) = reviewed();
+    rejected_five_times(&mut sim, first);
+    leap(&mut sim, Span::hours(6));
     let second = review_of(&sim, HEAD);
     rejected_five_times(&mut sim, second);
+    assert_eq!(sim.state.alerts, five_rejects(second));
+
+    // The next head is another subject, so the failed review keeps its own
+    // alert. What the host said about the old head is over.
     push_by_unstick(&mut sim, HEAD2);
     sim.input(green(HEAD2));
+
+    assert_eq!(sim.state.alerts, five_rejects(second)[5..]);
+    sim.assert_replays();
+}
+
+/// The bad host is still bad when another one runs the review.
+#[test]
+fn the_alerts_on_a_host_stay_when_the_next_review_runs_on_another_one() {
+    let (mut sim, first) = reviewed();
+    rejected_five_times(&mut sim, first);
+    // `h1` has no room any more, and `h2` has.
+    sim.input(register("h1", 2, &[]));
+    sim.input(enrol_host("h2"));
+    let end = sim.clock + Span::hours(6);
+    sim.wait(Span(end.0 - sim.clock.0 - 1));
+    sim.input(register("h2", 16, &[]));
+    sim.advance(Span(1)).tick();
+
+    let second = review_of(&sim, HEAD);
+    let placed_on = sim.state.attempt(at(second, 1)).unwrap().host_id.clone();
+    sim.input(minted(at(second, 1)));
+    sim.input(accept("h2", at(second, 1)));
+    sim.input(started("h2", at(second, 1)));
+
+    assert_eq!(placed_on, "h2".into());
+    assert_eq!(sim.state.alerts, five_rejects(first)[..5]);
+    sim.assert_replays();
+}
+
+/// A host that is lost before it answers has not shown that it is well.
+#[test]
+fn the_alerts_on_a_host_stay_when_it_is_lost_with_the_next_review() {
+    let (mut sim, first) = reviewed();
+    rejected_five_times(&mut sim, first);
+    leap(&mut sim, Span::hours(6));
+    let second = review_of(&sim, HEAD);
+
+    sim.advance(Span::secs(30)).tick();
+    sim.advance(Span::mins(10)).tick();
+
     assert_eq!(
-        review_of(&sim, HEAD2),
-        sim.state.jobs.last_key_value().unwrap().0.0
+        sim.attempt_state(at(second, 1)),
+        AttemptState::Dead {
+            cause: Cause::HostLost,
+            counted: false
+        }
     );
-    let kept: Vec<AlertKind> = sim.state.alerts.iter().map(|a| a.kind).collect();
-    assert_eq!(kept, expected);
+    assert_eq!(sim.state.alerts[..5], five_rejects(first)[..5]);
+    sim.assert_replays();
+}
+
+/// `start-deadline` is about the host, and `infra-requeues` about the job.
+#[test]
+fn the_other_alerts_of_a_failed_review_end_too() {
+    let (mut sim, first) = reviewed();
+    for attempt in 1..=4 {
+        sim.start(at(first, attempt));
+        sim.input(register("h1", 16, &[at(first, attempt)]));
+    }
+    sim.input(minted(at(first, 5)));
+    leap(&mut sim, Span::mins(10));
+    rejected_from(&mut sim, first, 6);
+    let mut of_first = alert_kinds(&sim);
+    of_first.dedup();
+
+    let on_create = leap(&mut sim, Span::hours(6));
+    let second = review_of(&sim, HEAD);
+    let mut while_it_waits = alert_kinds(&sim);
+    while_it_waits.dedup();
+    // The host misses this start too.
+    sim.input(minted(at(second, 1)));
+    leap(&mut sim, Span::mins(10));
+    let on_h1: Vec<bool> = sim
+        .state
+        .alerts
+        .iter()
+        .map(|alert| alert.detail.starts_with(&format!("J-{second}")))
+        .collect();
+
+    assert_eq!(
+        of_first,
+        [
+            AlertKind::InfraRequeues,
+            AlertKind::StartDeadline,
+            AlertKind::HostRejected,
+            AlertKind::SubjectJobFailed
+        ]
+    );
+    let kinds: Vec<AlertKind> = cleared(&on_create).iter().map(|a| a.kind).collect();
+    assert_eq!(
+        kinds,
+        [AlertKind::InfraRequeues, AlertKind::SubjectJobFailed]
+    );
+    assert_eq!(
+        while_it_waits,
+        [AlertKind::StartDeadline, AlertKind::HostRejected]
+    );
+    assert_eq!(alert_kinds(&sim), [AlertKind::StartDeadline]);
+    assert_eq!(on_h1, [true]);
+    sim.assert_replays();
+}
+
+/// The head comes back by a force-push, so its next review is of the same
+/// subject.
+#[test]
+fn the_alert_of_a_cancelled_review_ends_with_the_next_one_of_its_head() {
+    let (mut sim, first) = reviewed();
+    for attempt in 1..=5 {
+        sim.start(at(first, attempt));
+        sim.input(register("h1", 16, &[at(first, attempt)]));
+    }
+    sim.input(observed(observation(HEAD2, None)));
+    let after_the_cancel = alert_kinds(&sim);
+
+    let decisions = sim.input(green(HEAD));
+
+    assert_eq!(sim.state.jobs[&JobId(first)].state, JobState::Cancelled);
+    assert_eq!(after_the_cancel, [AlertKind::InfraRequeues]);
+    assert_eq!(
+        reviews_created(&decisions),
+        [(review_of(&sim, HEAD), head(7, HEAD))]
+    );
+    assert_eq!(alert_kinds(&sim), []);
     sim.assert_replays();
 }
 
