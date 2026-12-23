@@ -25,12 +25,23 @@ pub(super) struct HostRoom<'a> {
 
 pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
     let mut live: BTreeMap<&HostId, BTreeMap<&RuntimeName, usize>> = BTreeMap::new();
-    for (_, attempt) in state.live_attempts() {
-        *live
-            .entry(&attempt.host_id)
-            .or_default()
-            .entry(&attempt.runtime)
-            .or_default() += 1;
+    let mut reserved: BTreeMap<&HostId, Size> = BTreeMap::new();
+    for (_, attempt) in state.current_attempts() {
+        if attempt.state.is_live() {
+            *live
+                .entry(&attempt.host_id)
+                .or_default()
+                .entry(&attempt.runtime)
+                .or_default() += 1;
+        }
+        if let Some(r) = attempt
+            .reservation
+            .as_ref()
+            .filter(|r| r.released.is_none())
+        {
+            let sum = reserved.entry(&r.host_id).or_default();
+            *sum = sum.plus(r.size);
+        }
     }
     let room = |host: &'a Host| {
         let registration = host.registration.as_ref()?;
@@ -43,7 +54,7 @@ pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
                 .capacity()
                 .scaled(host.load_ceiling_pct()),
             live: live.remove(&host.host_id).unwrap_or_default(),
-            reserved: state.reserved_on(&host.host_id),
+            reserved: reserved.remove(&host.host_id).unwrap_or_default(),
         })
     };
     state.hosts.values().filter_map(room).collect()
