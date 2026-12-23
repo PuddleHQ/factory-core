@@ -258,6 +258,16 @@ impl State {
         reviews::held_by(self, self.landing(pr)?)
     }
 
+    /// Whether the last observation of `pr` contradicts the core's posted
+    /// status and may be older than it. The same answer to a later question is
+    /// news then: somebody posted over the core's status (F6-J62).
+    #[must_use]
+    pub fn review_unconfirmed(&self, pr: &PrRef) -> bool {
+        self.landing(pr)
+            .and_then(|record| reviews::contradiction(self, record))
+            .is_some_and(|shown| !shown.is_later)
+    }
+
     /// The earliest time after `now` at which a rule may fire with no new
     /// input: the writer sets its timer to it, with `TICK_S` as the backstop
     /// (J87).

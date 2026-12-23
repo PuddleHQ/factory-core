@@ -15,7 +15,7 @@ use crate::model::{
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
-    JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
+    JobCreated, Judged, ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::parse_worker_result;
 use crate::state::{
@@ -94,12 +94,20 @@ impl State {
                 });
             }
             EventBody::RepoSettingsApplied(e) => {
+                let required_review = landing::requires_review(self, &e.repo);
                 if let Some(repo) = self.repos.get_mut(&e.repo) {
                     repo.settings = Some(RepoSettings {
                         ruleset: e.ruleset.clone(),
                         required_checks: e.required_checks.clone(),
                         auto_delete_branches: e.auto_delete_branches,
                         merge_queue: e.merge_queue,
+                    });
+                }
+                if required_review || landing::requires_review(self, &e.repo) {
+                    self.each_landing(|state, record| {
+                        if record.pr.repo == e.repo {
+                            landing::settle(state, record);
+                        }
                     });
                 }
             }
@@ -488,6 +496,13 @@ impl State {
             EventBody::ResultApplied(e) => self.result_applied(e),
             EventBody::JudgmentRecorded(e) => {
                 self.judgments.insert(e.judgment_id, e.clone());
+                let Judged::Review { subject, .. } = &e.judged;
+                let pr = subject.pr_ref();
+                self.each_landing(|state, record| {
+                    if record.pr == pr {
+                        landing::settle(state, record);
+                    }
+                });
             }
             EventBody::ResultRefused(e) => {
                 let failure = crate::brief::LastFailure {
@@ -569,15 +584,12 @@ impl State {
                 }
             }
             EventBody::GhPrObserved(e) => {
-                let required = self
-                    .repos
-                    .get(&e.repo)
-                    .and_then(|repo| repo.settings.as_ref())
-                    .map(|settings| settings.required_checks.clone());
                 let pr = e.pr_ref();
-                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
-                    landing::observe(record, seq, e, required.as_deref());
-                }
+                self.each_landing(|state, record| {
+                    if record.pr == pr {
+                        landing::observe(state, record, seq, e);
+                    }
+                });
             }
             EventBody::GhPrUnreadable(e) => {
                 let pr = PrRef {
@@ -975,6 +987,15 @@ impl State {
         }
     }
 
+    /// Runs `fold` on each landing record, with the rest of the state to read.
+    fn each_landing(&mut self, mut fold: impl FnMut(&Self, &mut LandingRecord)) {
+        let mut landings = std::mem::take(&mut self.landings);
+        for record in &mut landings {
+            fold(self, record);
+        }
+        self.landings = landings;
+    }
+
     fn landing_at_head(&mut self, pr: &PrRef, head_sha: &str) -> Option<&mut LandingRecord> {
         self.landings
             .iter_mut()
@@ -1294,6 +1315,7 @@ impl State {
             disarm_requested: None,
             was_queued: false,
             was_armed: false,
+            merged_unreviewed: None,
             refusal: None,
             review_posts: Vec::new(),
         });

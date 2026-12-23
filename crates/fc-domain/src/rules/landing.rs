@@ -3,7 +3,7 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef};
-use crate::landing::precheck;
+use crate::landing::{own_verdict, precheck};
 use crate::model::{
     BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, StopScope,
     TaskState, TransitionCause, UnlinkReason,
@@ -105,6 +105,10 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// be on only for a head the core armed and only while no attempt can push
 /// another. Anything else is turned off, and the head is armed afresh after
 /// its own pre-check (the P1 fence).
+///
+/// An arm from before the ruleset required `review` is turned off too, also
+/// once the queue holds the head: only the status on GitHub would then stand
+/// between that head and its merge, and anybody can forge it (F6-J61).
 pub(crate) fn disarm(state: &State) -> Batch {
     for record in state
         .landings
@@ -116,9 +120,12 @@ pub(crate) fn disarm(state: &State) -> Batch {
             .tasks
             .get(&record.task_id)
             .is_some_and(|task| state.has_live_attempt(task));
+        let armed_unreviewed = (record.is_armed() || record.was_armed)
+            && !own_verdict(state, &record.pr, &record.head_sha).lets_land();
         let reason = match &record.auto_merge {
             AutoMerge::Armed { head } if *head != record.head_sha => DisarmReason::HeadMoved,
             AutoMerge::Unarmed | AutoMerge::Armed { .. } if live => DisarmReason::LiveAttempt,
+            _ if armed_unreviewed => DisarmReason::Unreviewed,
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
             AutoMerge::Off | AutoMerge::Unarmed | AutoMerge::Armed { .. } => continue,

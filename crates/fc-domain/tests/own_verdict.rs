@@ -1,0 +1,691 @@
+//! Flow 6 §3.5, group 10: on a repo that requires `review`, only the core's
+//! own verdict makes a pull request green, red or armed, and `review-mismatch`
+//! names one where GitHub says otherwise.
+
+mod common;
+use common::*;
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::state::AutoMerge;
+use fc_domain::*;
+
+const Q1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+const PASS: Option<Conclusion> = Some(Conclusion::Success);
+const FAIL: Option<Conclusion> = Some(Conclusion::Failure);
+
+/// PR 7 at `sha` with `ci` green and these other checks, as GitHub shows them
+/// to a poll that asks now.
+fn shows(sim: &Sim, sha: &str, others: &[(&str, Option<Conclusion>)]) -> PrObserved {
+    let mut seen = observation(sha, PASS);
+    seen.checks
+        .extend(others.iter().map(|(name, conclusion)| Check {
+            name: (*name).into(),
+            required: *name == "review",
+            conclusion: *conclusion,
+            run_id: None,
+        }));
+    seen.observed_at = sim.clock;
+    seen
+}
+
+fn state_of(sim: &Sim, number: u64) -> Option<LandingState> {
+    sim.state.landing(&pr(number)).map(|record| record.state)
+}
+
+fn arm_requested(sha: &str) -> EventBody {
+    EventBody::LanderArmRequested(LanderArm {
+        pr: pr(7),
+        head_sha: sha.into(),
+    })
+}
+
+fn disarm_requested(reason: DisarmReason) -> EventBody {
+    EventBody::LanderDisarmRequested(LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason,
+    })
+}
+
+fn owed_arms(sim: &Sim) -> usize {
+    let outbox = sim.state.outbox();
+    let is_arm = |intent: &&Intent| matches!(intent, Intent::Arm { .. });
+    outbox.iter().filter(is_arm).count()
+}
+
+/// The status of V-`judgment` on `HEAD` for PR 7.
+fn on_head(judgment: u64, state: StatusState) -> ReviewStatus {
+    ReviewStatus {
+        repo: REPO.into(),
+        pr: 7,
+        sha: HEAD.into(),
+        head_sha: HEAD.into(),
+        state,
+        judgment_id: JudgmentId(judgment),
+    }
+}
+
+fn mismatch(detail: String) -> Alert {
+    Alert {
+        kind: AlertKind::ReviewMismatch,
+        subject: Subject::Pr { pr: pr(7) },
+        detail,
+    }
+}
+
+fn mismatches(sim: &Sim) -> Vec<Alert> {
+    let alerts = sim.state.alerts.iter();
+    alerts
+        .filter(|alert| alert.kind == AlertKind::ReviewMismatch)
+        .cloned()
+        .collect()
+}
+
+/// PR 7 at `HEAD` with the verdict V-1, whose status was read back a second
+/// ago.
+fn posted_verdict(verdict: &str) -> Sim {
+    let mut sim = landing_on(&["ci", "review"]);
+    judge(&mut sim, head(7, HEAD), verdict, &[verdict == "block"]);
+    let state = if verdict == "block" {
+        StatusState::Failure
+    } else {
+        StatusState::Success
+    };
+    sim.input(posted(on_head(1, state)));
+    sim.advance(Span::secs(1));
+    sim
+}
+
+// ---------- green, red and armed ----------
+
+/// GitHub ignores the case of a context, and a workflow can make a check run
+/// of the same name. None of them is the core's word.
+#[test]
+fn whatever_github_shows_as_review_an_unreviewed_head_stays_open_and_unarmed() {
+    for name in ["review", "Review", "REVIEW"] {
+        for conclusion in [PASS, FAIL, None] {
+            for run_id in [None, Some(4)] {
+                let mut sim = landing_on(&["ci", "review"]);
+                let mut forged = shows(&sim, HEAD, &[(name, conclusion)]);
+                forged.checks[1].run_id = run_id;
+                forged.checks[1].required = true;
+
+                let decisions = sim.input(observed(forged));
+
+                assert_eq!(decisions, [], "{name} {conclusion:?}");
+                assert_eq!(state_of(&sim, 7), Some(LandingState::Open));
+                assert_eq!(owed_arms(&sim), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_passing_verdict_arms_the_head_in_its_own_pass() {
+    for verdict in ["pass", "notes"] {
+        let mut sim = landing_on(&["ci", "review"]);
+        let on_poll = sim.input(green(HEAD));
+
+        let on_verdict = judge(&mut sim, head(7, HEAD), verdict, &[]);
+
+        assert_eq!(on_poll, []);
+        assert_eq!(
+            names(&on_verdict),
+            [
+                "result.applied",
+                "judgment.recorded",
+                "reservation.released",
+                "job.finished",
+                "lander.arm_requested",
+                "review.status_requested",
+                "cleanup.requested",
+                "token.revoke_ordered"
+            ]
+        );
+        assert_eq!(on_verdict[4], arm_requested(HEAD));
+        assert_eq!(state_of(&sim, 7), Some(LandingState::Green));
+        assert_eq!(owed_arms(&sim), 1);
+        sim.assert_replays();
+    }
+}
+
+#[test]
+fn a_block_makes_the_pull_request_red_in_its_own_pass_whatever_github_shows() {
+    for others in [&[][..], &[("review", PASS)], &[("Review", PASS)]] {
+        let mut sim = landing_on(&["ci", "review"]);
+        let seen = shows(&sim, HEAD, others);
+        sim.input(observed(seen));
+
+        let on_verdict = block(&mut sim, head(7, HEAD));
+
+        assert_eq!(state_of(&sim, 7), Some(LandingState::Red));
+        assert!(on_verdict.contains(&alert(AlertKind::PrRed, Subject::Pr { pr: pr(7) }, HEAD)));
+        assert_eq!(owed_arms(&sim), 0);
+        let seen = shows(&sim, HEAD, others);
+        sim.input(observed(seen));
+        assert_eq!(state_of(&sim, 7), Some(LandingState::Red));
+        assert_eq!(sim.state.can_unstick(TaskId(1)), Ok(()));
+        sim.assert_replays();
+    }
+}
+
+#[test]
+fn a_passing_verdict_stands_for_review_alone_and_not_for_another_check() {
+    let mut sim = landing_on(&["ci", "review"]);
+    pass(&mut sim, head(7, HEAD));
+
+    let before_any_poll = state_of(&sim, 7);
+    sim.input(observed(observation(HEAD, None)));
+    let ci_runs = state_of(&sim, 7);
+    let mut another_runs = shows(&sim, HEAD, &[("codeql", None)]);
+    another_runs.checks[1].required = true;
+    sim.input(observed(another_runs));
+    let codeql_runs = state_of(&sim, 7);
+    sim.input(observed(observation(HEAD, FAIL)));
+
+    assert_eq!(before_any_poll, Some(LandingState::Open));
+    assert_eq!(ci_runs, Some(LandingState::Open));
+    assert_eq!(codeql_runs, Some(LandingState::Open));
+    assert_eq!(state_of(&sim, 7), Some(LandingState::Red));
+}
+
+#[test]
+fn a_head_whose_only_required_check_is_review_is_green_on_the_verdict() {
+    let mut sim = landing_on(&["review"]);
+    let mut no_check = observation(HEAD, None);
+    no_check.checks.clear();
+    sim.input(observed(no_check));
+    let unreviewed = state_of(&sim, 7);
+
+    let on_verdict = pass(&mut sim, head(7, HEAD));
+
+    assert_eq!(unreviewed, Some(LandingState::Open));
+    assert!(on_verdict.contains(&arm_requested(HEAD)));
+}
+
+/// `Review` in a ruleset is the check of somebody's workflow (F6-J60).
+#[test]
+fn a_repo_that_requires_another_spelling_reads_it_from_github_as_before() {
+    let mut sim = landing_on(&["ci", "Review"]);
+    let without = sim.input(green(HEAD));
+    let seen = shows(&sim, HEAD, &[("Review", PASS)]);
+
+    let with = sim.input(observed(seen));
+
+    assert_eq!(without, []);
+    assert_eq!(with, [arm_requested(HEAD)]);
+}
+
+#[test]
+fn a_head_pushed_after_a_pass_needs_a_verdict_of_its_own() {
+    let mut sim = landing_on(&["ci", "review"]);
+    pass(&mut sim, head(7, HEAD));
+    let forged = shows(&sim, HEAD2, &[("review", PASS)]);
+
+    let on_push = sim.input(observed(forged));
+    let after_push = state_of(&sim, 7);
+    let back = sim.input(green(HEAD));
+
+    assert_eq!(on_push, []);
+    assert_eq!(after_push, Some(LandingState::Open));
+    assert_eq!(back, [arm_requested(HEAD)]);
+}
+
+/// GitHub shows the pass of PR 7 on PR 8 too, since both have its commit.
+#[test]
+fn a_blocked_pull_request_is_red_at_once_when_it_is_back_on_a_shared_head() {
+    let mut sim = landing_on(&["ci", "review"]);
+    open_pr(&mut sim, 2, 8, HEAD);
+    block(&mut sim, head(8, HEAD));
+    let of_8 = |sim: &Sim, sha: &str| {
+        let mut seen = shows(sim, sha, &[("review", PASS)]);
+        seen.pr = 8;
+        observed(seen)
+    };
+    sim.input(of_8(&sim, HEAD2));
+    pass(&mut sim, head(7, HEAD));
+    sim.input(posted(on_head(2, StatusState::Success)));
+    sim.input(green(HEAD));
+
+    let back = sim.input(of_8(&sim, HEAD));
+
+    assert_eq!(state_of(&sim, 8), Some(LandingState::Red));
+    assert_eq!(names(&back), ["review.status_requested", "alert.raised"]);
+    let armed_prs: Vec<u64> = sim
+        .state
+        .outbox()
+        .iter()
+        .filter_map(|intent| {
+            let Intent::Arm { pr, .. } = intent else {
+                return None;
+            };
+            Some(pr.number)
+        })
+        .collect();
+    assert_eq!(armed_prs, [7]);
+}
+
+/// The verdict belongs to the head for ever, and a new link starts afresh.
+#[test]
+fn a_pull_request_that_was_closed_and_linked_again_keeps_its_verdict() {
+    for (verdict, state) in [("pass", LandingState::Green), ("block", LandingState::Red)] {
+        let mut sim = posted_verdict(verdict);
+        let mut closed = shows(&sim, HEAD, &[("review", PASS)]);
+        closed.state = PrState::Closed;
+        sim.input(observed(closed));
+        let worker = sim.current(1);
+        sim.start(worker);
+        sim.input(finish_with_branch(worker, HEAD));
+        sim.input(pr_opened(7, HEAD));
+        let linked = state_of(&sim, 7);
+
+        // GitHub shows the opposite, and the new record waits for its post.
+        let opposite = if verdict == "pass" { FAIL } else { PASS };
+        let seen = shows(&sim, HEAD, &[("review", opposite)]);
+        sim.input(observed(seen));
+
+        assert_eq!(linked, Some(LandingState::Open));
+        assert_eq!(state_of(&sim, 7), Some(state), "{verdict}");
+        assert_eq!(mismatches(&sim), []);
+    }
+}
+
+// ---------- the ruleset starts or stops to require `review` ----------
+
+/// A landing STOP keeps an unreviewed head green while the ruleset changes.
+/// P8 must not refuse it, because a refusal would outlast the verdict.
+#[test]
+fn in_every_order_the_arm_follows_the_verdict_or_a_ruleset_without_review() {
+    let orders = permutations(&["green", "ruleset", "stop ends", "verdict"]);
+    assert_eq!(orders.len(), 24);
+    for order in orders {
+        let mut sim = landing_on(&["ci"]);
+        sim.input(EventBody::StopSet(StopSet {
+            scope: StopScope::Landing,
+            until: T0 + Span::hours(1),
+            reason: "freeze".into(),
+        }));
+        let (mut reviewed, mut required) = (false, false);
+        for step in &order {
+            let decisions = match *step {
+                "green" => sim.input(green(HEAD)),
+                "ruleset" => {
+                    required = true;
+                    sim.input(requiring(&["ci", "review"]))
+                }
+                "stop ends" => sim.input(EventBody::StopCleared(StopCleared {
+                    scope: StopScope::Landing,
+                })),
+                _ => {
+                    reviewed = true;
+                    pass(&mut sim, head(7, HEAD))
+                }
+            };
+            if decisions.contains(&arm_requested(HEAD)) {
+                assert!(reviewed || !required, "{order:?} at {step}");
+            }
+            assert!(!names(&decisions).contains(&"lander.precheck_refused"));
+        }
+        assert_eq!(
+            state_of(&sim, 7),
+            Some(LandingState::Green),
+            "after {order:?}"
+        );
+        assert_eq!(owed_arms(&sim), 1, "after {order:?}");
+    }
+}
+
+fn permutations<'s>(items: &[&'s str]) -> Vec<Vec<&'s str>> {
+    if items.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for (at, first) in items.iter().enumerate() {
+        let mut rest = items.to_vec();
+        rest.remove(at);
+        for mut order in permutations(&rest) {
+            order.insert(0, first);
+            out.push(order);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_ruleset_that_starts_to_require_review_takes_an_arm_back_that_is_not_read_back() {
+    let mut sim = landing_on(&["ci"]);
+    let on_green = sim.input(green(HEAD));
+
+    let on_ruleset = sim.input(requiring(&["ci", "review"]));
+    let unreviewed = (state_of(&sim, 7), owed_arms(&sim));
+    let mut turned_on = shows(&sim, HEAD, &[("review", PASS)]);
+    turned_on.auto_merge = true;
+    let on_auto_merge = sim.input(observed(turned_on));
+
+    assert_eq!(on_green, [arm_requested(HEAD)]);
+    assert_eq!(on_ruleset, []);
+    assert_eq!(unreviewed, (Some(LandingState::Open), 0));
+    assert_eq!(on_auto_merge, [disarm_requested(DisarmReason::NotArmed)]);
+}
+
+/// Otherwise the forged status alone would stand between this head and its
+/// merge, and the core armed it (F6-J61).
+#[test]
+fn a_head_armed_before_the_ruleset_required_review_is_disarmed() {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+
+    let on_ruleset = sim.input(requiring(&["ci", "review"]));
+    let unreviewed = state_of(&sim, 7);
+    let on_read_back = sim.input(EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::Unreviewed,
+    }));
+    let on_verdict = pass(&mut sim, head(7, HEAD));
+
+    assert_eq!(on_ruleset, [disarm_requested(DisarmReason::Unreviewed)]);
+    assert_eq!(unreviewed, Some(LandingState::Open));
+    assert_eq!(on_read_back, []);
+    assert!(on_verdict.contains(&arm_requested(HEAD)));
+    sim.assert_replays();
+}
+
+/// The queue turns auto-merge off, and the head is there by the core's arm.
+#[test]
+fn a_queued_head_that_the_core_armed_without_a_verdict_is_taken_out() {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+    let mut queued = shows(&sim, HEAD, &[]);
+    queued.queue_entry = Some(QueueEntry {
+        state: "AWAITING_CHECKS".into(),
+        commit_sha: Some(Q1.into()),
+    });
+    sim.input(observed(queued));
+    let auto_merge = sim.state.landings[0].auto_merge.clone();
+
+    let on_ruleset = sim.input(requiring(&["ci", "review"]));
+
+    assert_eq!(auto_merge, AutoMerge::Off);
+    assert_eq!(on_ruleset, [disarm_requested(DisarmReason::Unreviewed)]);
+}
+
+/// The queue took the head out and auto-merge is still on, so GitHub may
+/// queue it again.
+#[test]
+fn a_head_that_failed_in_the_queue_is_disarmed_when_it_has_no_verdict() {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(green(HEAD));
+    let mut queued = shows(&sim, HEAD, &[]);
+    queued.auto_merge = true;
+    queued.queue_entry = Some(QueueEntry {
+        state: "AWAITING_CHECKS".into(),
+        commit_sha: Some(Q1.into()),
+    });
+    sim.input(observed(queued.clone()));
+    sim.input(armed(HEAD));
+    queued.queue_entry = None;
+    sim.input(observed(queued));
+    let failed = (state_of(&sim, 7), sim.state.landings[0].was_armed);
+
+    let on_ruleset = sim.input(requiring(&["ci", "review"]));
+
+    assert_eq!(failed, (Some(LandingState::QueueFailed), false));
+    assert_eq!(on_ruleset, [disarm_requested(DisarmReason::Unreviewed)]);
+}
+
+/// A person who queues an unreviewed head is not the core, so the core leaves
+/// it in the queue.
+#[test]
+fn a_queue_entry_that_the_core_did_not_make_is_left_alone() {
+    let mut sim = landing_on(&["ci", "review"]);
+    let mut queued = shows(&sim, HEAD, &[("review", PASS)]);
+    queued.queue_entry = Some(QueueEntry {
+        state: "AWAITING_CHECKS".into(),
+        commit_sha: Some(Q1.into()),
+    });
+
+    let decisions = sim.input(observed(queued));
+
+    assert_eq!(decisions, []);
+    assert_eq!(state_of(&sim, 7), Some(LandingState::Queued));
+}
+
+#[test]
+fn a_ruleset_that_stops_to_require_review_gives_the_word_back_to_github() {
+    let mut sim = landing_on(&["ci", "review"]);
+    let seen = shows(&sim, HEAD, &[("review", PASS)]);
+    sim.input(observed(seen));
+
+    let on_ruleset = sim.input(requiring(&["ci"]));
+
+    assert_eq!(on_ruleset, [arm_requested(HEAD)]);
+}
+
+// ---------- P8 ----------
+
+/// No input leads here. P8 stands in case a later rule finds another way to
+/// `green`.
+#[test]
+fn a_record_forced_to_green_without_a_verdict_is_refused() {
+    for blocked in [false, true] {
+        let mut sim = landing_on(&["ci", "review"]);
+        sim.input(green(HEAD));
+        if blocked {
+            block(&mut sim, head(7, HEAD));
+        }
+        sim.state.landings[0].state = LandingState::Green;
+
+        let decisions = decide(&sim.state).unwrap();
+
+        assert_eq!(
+            decisions[0],
+            EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
+                pr: pr(7),
+                head_sha: HEAD.into(),
+                rule: PrecheckRule::P8,
+                binding_fact: format!("no passing verdict on {HEAD}"),
+            })
+        );
+        assert!(!names(&decisions).contains(&"lander.arm_requested"));
+    }
+}
+
+// ---------- `review-mismatch` ----------
+
+#[test]
+fn a_status_over_the_cores_own_leaves_the_state_and_raises_the_alert_until_they_agree() {
+    let opposite_of_pass = mismatch(format!("GitHub shows the opposite of V-1 pass on {HEAD}"));
+    let opposite_of_block = mismatch(format!("GitHub shows the opposite of V-1 block on {HEAD}"));
+    for (verdict, ours, theirs, state, raised) in [
+        ("pass", PASS, FAIL, LandingState::Green, opposite_of_pass),
+        ("block", FAIL, PASS, LandingState::Red, opposite_of_block),
+    ] {
+        for name in ["review", "Review"] {
+            let mut sim = posted_verdict(verdict);
+            let agree = shows(&sim, HEAD, &[("review", ours)]);
+            sim.input(observed(agree.clone()));
+            let before = mismatches(&sim);
+
+            // A check run beside the core's status is enough.
+            let forged = shows(&sim, HEAD, &[("review", ours), (name, theirs)]);
+            let on_forged = sim.input(observed(forged));
+            let while_forged = state_of(&sim, 7);
+            let on_agree = sim.input(observed(agree));
+
+            assert_eq!(before, []);
+            assert_eq!(on_forged, [EventBody::AlertRaised(raised.clone())]);
+            assert_eq!(while_forged, Some(state), "{verdict}");
+            assert_eq!(on_agree, [EventBody::AlertCleared(raised.clone())]);
+            sim.assert_replays();
+        }
+    }
+}
+
+#[test]
+fn a_review_check_that_is_missing_or_still_runs_contradicts_nothing() {
+    for verdict in ["pass", "block"] {
+        for others in [&[][..], &[("review", None)], &[("lint", FAIL)]] {
+            let mut sim = posted_verdict(verdict);
+            let seen = shows(&sim, HEAD, others);
+
+            sim.input(observed(seen));
+
+            assert_eq!(mismatches(&sim), [], "{verdict} {others:?}");
+        }
+    }
+}
+
+/// The poll asked before the core had read its own status back, so its answer
+/// may be from before the post. The same answer to a later question is not.
+#[test]
+fn an_answer_to_a_question_from_before_the_read_back_raises_nothing() {
+    let mut sim = landing_on(&["ci", "review"]);
+    let asked_before = shows(&sim, HEAD, &[("review", FAIL)]);
+    pass(&mut sim, head(7, HEAD));
+    sim.input(observed(asked_before));
+    let before_the_post = (mismatches(&sim), sim.state.review_unconfirmed(&pr(7)));
+    sim.advance(Span::secs(1));
+    let asked_during = shows(&sim, HEAD, &[("review", FAIL)]);
+
+    sim.input(posted(on_head(1, StatusState::Success)));
+    let on_read_back = (mismatches(&sim), sim.state.review_unconfirmed(&pr(7)));
+    sim.input(observed(asked_during));
+    let asked_in_the_same_ms = (mismatches(&sim), sim.state.review_unconfirmed(&pr(7)));
+    sim.advance(Span(1));
+    let asked_after = shows(&sim, HEAD, &[("review", FAIL)]);
+    sim.input(observed(asked_after));
+
+    assert_eq!(before_the_post, (vec![], false));
+    assert_eq!(on_read_back, (vec![], true));
+    assert_eq!(asked_in_the_same_ms, (vec![], true));
+    assert_eq!(
+        mismatches(&sim),
+        [mismatch(format!(
+            "GitHub shows the opposite of V-1 pass on {HEAD}"
+        ))]
+    );
+    assert!(!sim.state.review_unconfirmed(&pr(7)));
+}
+
+/// The status of another commit says nothing of the head's own.
+#[test]
+fn the_status_of_the_queue_commit_does_not_stand_for_that_of_the_head() {
+    let mut sim = landing_on(&["ci", "review"]);
+    pass(&mut sim, head(7, HEAD));
+    sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+    let mut queued = shows(&sim, HEAD, &[("review", FAIL)]);
+    queued.queue_entry = Some(QueueEntry {
+        state: "AWAITING_CHECKS".into(),
+        commit_sha: Some(Q1.into()),
+    });
+    sim.input(observed(queued.clone()));
+    sim.input(posted(ReviewStatus {
+        sha: Q1.into(),
+        ..on_head(1, StatusState::Success)
+    }));
+    sim.advance(Span::secs(1));
+    queued.observed_at = sim.clock;
+
+    sim.input(observed(queued));
+
+    assert_eq!(mismatches(&sim), []);
+}
+
+#[test]
+fn a_new_head_or_the_end_of_the_pull_request_clears_the_mismatch() {
+    let forged = || {
+        let mut sim = posted_verdict("pass");
+        let seen = shows(&sim, HEAD, &[("review", FAIL)]);
+        sim.input(observed(seen));
+        assert_eq!(mismatches(&sim).len(), 1);
+        sim
+    };
+    let mut pushed = forged();
+    let mut merged = forged();
+    let mut closed = forged();
+
+    let seen = shows(&pushed, HEAD2, &[("review", FAIL)]);
+    pushed.input(observed(seen));
+    for (sim, over) in [
+        (&mut merged, PrState::Merged),
+        (&mut closed, PrState::Closed),
+    ] {
+        let mut ended = shows(sim, HEAD, &[("review", FAIL)]);
+        ended.state = over;
+        sim.input(observed(ended));
+    }
+
+    for sim in [pushed, merged, closed] {
+        assert_eq!(mismatches(&sim), []);
+    }
+}
+
+#[test]
+fn a_repo_without_review_has_no_mismatch() {
+    let mut sim = landing_on(&["ci"]);
+    pass(&mut sim, head(7, HEAD));
+    let mut merged = shows(&sim, HEAD, &[("review", FAIL)]);
+    sim.input(observed(merged.clone()));
+    merged.state = PrState::Merged;
+
+    sim.input(observed(merged));
+
+    assert_eq!(mismatches(&sim), []);
+}
+
+/// Somebody else merged it. The row is done all the same, and the alert is on
+/// record for good.
+#[test]
+fn a_merge_without_a_passing_verdict_is_done_and_leaves_an_alert() {
+    for blocked in [false, true] {
+        let mut sim = landing_on(&["ci", "review"]);
+        if blocked {
+            block(&mut sim, head(7, HEAD));
+        }
+        let mut merged = shows(&sim, HEAD, &[("review", PASS)]);
+        merged.state = PrState::Merged;
+
+        let on_merge = sim.input(observed(merged.clone()));
+        sim.input(observed(merged));
+        sim.boot(config_with_complex(None));
+
+        let raised = mismatch(format!(
+            "merged at {HEAD} without a passing verdict of the core"
+        ));
+        assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+        assert!(on_merge.contains(&EventBody::AlertRaised(raised.clone())));
+        assert_eq!(mismatches(&sim), [raised]);
+        sim.assert_replays();
+    }
+}
+
+#[test]
+fn a_merge_of_a_head_that_the_core_passed_raises_nothing() {
+    let mut sim = posted_verdict("pass");
+    let mut merged = shows(&sim, HEAD, &[("review", PASS)]);
+    merged.state = PrState::Merged;
+
+    sim.input(observed(merged));
+
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    assert_eq!(mismatches(&sim), []);
+}
+
+#[test]
+fn a_repo_that_requires_review_after_a_merge_raises_nothing_for_it() {
+    let mut sim = landing_on(&["ci"]);
+    let mut merged = shows(&sim, HEAD, &[]);
+    merged.state = PrState::Merged;
+    sim.input(observed(merged.clone()));
+
+    sim.input(requiring(&["ci", "review"]));
+    sim.input(observed(merged));
+
+    assert_eq!(state_of(&sim, 7), Some(LandingState::Merged));
+    assert_eq!(mismatches(&sim), []);
+}
