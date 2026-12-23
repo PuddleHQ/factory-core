@@ -51,6 +51,10 @@ exclude_re = [
     # are the sequence numbers of two different events in a gap-free log, so
     # they are never equal.
     "replace > with >= in classify$",
+    # `head_seq > job_id` against `>=` in the rule that cancels a review: one
+    # is the number of a `gh.pr_observed`, the other that of a `job.created`,
+    # so they are never equal.
+    "replace > with >= in is_obsolete$",
     # The poller waking exactly at its deadline: timers fire after it, never
     # on it, so `<` and `<=` behave the same.
     "replace < with <= in run$",

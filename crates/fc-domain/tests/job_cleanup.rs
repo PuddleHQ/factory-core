@@ -217,6 +217,8 @@ fn an_attempt_that_was_rejected_leaves_nothing_to_ask_for() {
     };
     sim.input(enrol_host("h2"));
     sim.input(reject(1));
+    // The reject counts: the job waits 5 min and its jitter of 13 s.
+    sim.wait(Span::mins(5));
     let mut unavailable = registration("h1", 16, &[]);
     unavailable.runtimes = vec![runtime(false, 4)];
     sim.input(EventBody::HostRegistered(unavailable));

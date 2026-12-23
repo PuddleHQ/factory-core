@@ -475,6 +475,7 @@ impl<G: GitHub> Session<G> {
                     if !self.sent.insert(Sent::Kill(at, reason)) {
                         continue;
                     }
+                    kill::at("kill-before-send");
                     if reason == KillReason::Superseded {
                         self.stray_kills.insert(self.next_cmd, at);
                     }

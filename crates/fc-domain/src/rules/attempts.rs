@@ -2,7 +2,7 @@
 //! deaths, hung runs, limits and tokens (flow 5 §5, §7, §3.9).
 
 use super::dispatch::token_scope;
-use super::{Batch, at, death, name, release};
+use super::{Batch, at, death, finished, name, release, reviews, subject_job_failed};
 use crate::event::EventBody;
 use crate::ids::{TaskId, Timestamp};
 use crate::knobs;
@@ -88,7 +88,7 @@ fn host_rejected(job: &Job, attempt: &Attempt, reason: RejectReason) -> EventBod
 ///
 /// A job without a task has no row to requeue. Its delay is set when its
 /// `attempt.rejected` is folded, and the released reservation marks the
-/// reject as handled.
+/// reject as handled. The fifth reject in a row that counts fails it (F5-J42).
 pub(crate) fn rejects(state: &State) -> Batch {
     for task in state
         .tasks
@@ -118,14 +118,27 @@ pub(crate) fn rejects(state: &State) -> Batch {
     state
         .jobs
         .values()
-        .filter(|job| matches!(job.owner, Owner::Own { .. }))
         .find_map(|job| {
+            let Owner::Own { wait, .. } = &job.owner else {
+                return None;
+            };
             let attempt = job.attempts.last()?;
             let AttemptState::Rejected { reason } = attempt.state else {
                 return None;
             };
             let released = release(job, attempt, ReleaseCause::Rejected)?;
-            Some(vec![released, host_rejected(job, attempt, reason)])
+            let mut out = vec![released, host_rejected(job, attempt, reason)];
+            if reviews::is_cancelled(state, job) {
+                out.push(finished(job, JobOutcome::Cancelled));
+            } else if wait.rejects >= knobs::REJECTS_MAX {
+                let why = format!(
+                    "{} rejects in a row that count, the last {}",
+                    wait.rejects,
+                    name(reason)
+                );
+                out.extend(subject_job_failed(job, why));
+            }
+            Some(out)
         })
         .unwrap_or_default()
 }

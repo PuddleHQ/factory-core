@@ -238,8 +238,8 @@ pub(crate) fn cleanup(state: &State) -> Batch {
 }
 
 /// Once a job without a task has finished, whatever its outcome, one cleanup
-/// request per host that got one of its attempts and did not reject it
-/// (F6-J31). It names no path: the daemon removes what its ledger holds for
+/// request per host on which an attempt was placed, unless the host rejected
+/// it (F6-J31). A host that never got the `Assign` answers that it has nothing. It names no path: the daemon removes what its ledger holds for
 /// the job, also the directory of an attempt that never started.
 ///
 /// A host that kept something is asked again once its daemon has started
