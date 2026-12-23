@@ -1218,6 +1218,8 @@ impl State {
             .unwrap_or_default();
         task.prs.push(pr.clone());
         task.brief.state.pr = Some(pr.clone());
+        // A PR that was closed and opened again starts afresh (F6-J53).
+        self.landings.retain(|landing| landing.pr != pr);
         self.landings.push(LandingRecord {
             pr,
             task_id: e.task_id,

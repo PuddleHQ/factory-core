@@ -1120,7 +1120,8 @@ F6-J37 for the disarm.
   the rule **judgment**, J80): `task.pr_unlinked` removes it from `prs`, and the
   task requeues fresh from its brief, so its next attempt opens a new PR. The
   requeue does not count toward RELAUNCH_MAX and has no backoff. A close is this
-  case unless the core requested it (next item).
+  case unless the core requested it (next item). If somebody opens the PR again and
+  the row links it again, a fresh landing record replaces the closed one (F6-J53).
 - **[MWE] The core closes the PRs of a row that ends without merging them**
   (**judgment**, F6-J14). A row can end with an open PR in two ways: it closes
   `done` with `finished_by`, for example after a redesign, or it is dropped. Its
@@ -1451,7 +1452,7 @@ Two more of 2026-12-23, for the effects that fail (§6.1).
 - **F6-J37** (2026-12-23): a disarm is never given up, and after 2 min of failures it raises
   `disarm-failing`, the most serious alert (§6.1).
 
-Three more of 2026-12-23, for the cancel of a review (§3.1).
+Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is linked again (§7).
 
 - **F6-J50** (2026-12-23): another head makes a review obsolete only if GitHub first showed it
   after the job was created. The landing record keeps the event that first showed its head.
@@ -1465,6 +1466,11 @@ Three more of 2026-12-23, for the cancel of a review (§3.1).
 - **F6-J52** (2026-12-23): an attempt without a token ends without a kill order. Its `Assign`
   waits for the token, so a `Kill` would reach the host first. The host would ignore it, and
   the later `Assign` would start a run that nobody needs.
+- **F6-J53** (2026-12-23): a PR has one landing record. A link of a PR that was closed and
+  opened again replaces the old record, and the next observation fills the new one. Nothing
+  of the old one is needed: GitHub's word brings back an auto-merge that is still on, and a
+  `review` status is requested again. Rejected: a second record, because the rules then read
+  the closed one, unlink the PR in the same pass and start another worker.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

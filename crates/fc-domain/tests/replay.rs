@@ -645,6 +645,27 @@ fn obsolete_reviews() -> Sim {
     sim
 }
 
+/// A pull request that is closed, opened again, linked again and armed.
+fn relinked() -> Sim {
+    let mut sim = Sim::ready();
+    for state in [PrState::Closed, PrState::Open] {
+        let worker = if sim.state.tasks.is_empty() {
+            sim.start_task(1)
+        } else {
+            let worker = sim.current(1);
+            sim.start(worker);
+            worker
+        };
+        sim.input(finish_with_branch(worker, HEAD));
+        sim.input(pr_opened(7, HEAD));
+        let mut seen = observation(HEAD, Some(Conclusion::Success));
+        seen.state = state;
+        sim.input(observed(seen));
+    }
+    assert_eq!(sim.state.landings.len(), 1);
+    sim
+}
+
 /// Rows that wait for a dep, for a decision, for the end of a STOP and for
 /// room on the host.
 fn holds() -> Sim {
@@ -750,6 +771,7 @@ fn every_run() -> Vec<Sim> {
         rejects(),
         review(),
         obsolete_reviews(),
+        relinked(),
         holds(),
         refusals(),
     ]);
