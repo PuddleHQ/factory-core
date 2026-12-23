@@ -166,6 +166,12 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| with_field(old, "next_attempt_at", Value::Null),
     },
+    // v1 did not say which command it acked.
+    Upcaster {
+        event_type: "host.cmd_acked",
+        from_version: 1,
+        apply: |old| with_field(old, "kill_of", Value::Null),
+    },
 ];
 
 fn with_field(mut payload: Value, name: &str, value: Value) -> Value {
@@ -235,7 +241,7 @@ catalogue! {
     Decision "host.session_opened"     v 1 => HostSessionOpened(HostSessionOpened),
     Input    "host.spool_acked"        v 1 => HostSpoolAcked(HostSpoolAcked),
     Input    "host.heartbeat"          v 1 => HostHeartbeat(HostHeartbeat),
-    Input    "host.cmd_acked"          v 1 => HostCmdAcked(HostCmdAcked),
+    Input    "host.cmd_acked"          v 2 => HostCmdAcked(HostCmdAcked),
     Decision "host.suspect"            v 1 => HostSuspect(HostSilence),
     Decision "host.lost"               v 1 => HostLost(HostSilence),
     Decision "host.recovered"          v 1 => HostRecovered(HostSilence),

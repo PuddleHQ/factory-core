@@ -82,6 +82,9 @@ before the last change of the rules is folded as recorded instead
   runner executes them idempotently (read first, then write; flow 6 §2 step 5)
   and submits the read-back as an input. After a restart the outbox is
   re-driven (J88 step 3).
+- Every command of the host stream comes from the outbox, the `Kill` of a stray
+  (flow 5 refusal 2) included. That one is owed until the daemon answers it
+  (F5-J47).
 - `Assign` sending is not an event (flow 5 §2.2): the link handler sends every
   `assigned`, not `accepted` attempt of its host when the stream opens and
   when one appears.

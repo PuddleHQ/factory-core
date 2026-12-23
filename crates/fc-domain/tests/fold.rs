@@ -257,6 +257,7 @@ fn a_start_or_accept_for_an_ended_current_attempt_is_a_stray_and_writes_no_brief
     expected.strays = vec![Stray {
         at,
         host_id: "h1".into(),
+        ordered: false,
     }];
 
     assert_eq!(fold(&dead, late), expected);
@@ -464,12 +465,17 @@ fn a_refusal_answer_or_a_superseded_kill_settles_only_its_own_entry() {
         request_id: request.into(),
         errors: vec![],
     };
-    let stray = |n: u32, host: &str| Stray {
+    let stray = |n: u32, host: &str, ordered: bool| Stray {
         at: at(13, n),
         host_id: host.into(),
+        ordered,
     };
     state.brief_refusals = vec![refusal(1, "r1"), refusal(1, "r2"), refusal(2, "r1")];
-    state.strays = vec![stray(1, "h1"), stray(1, "h2"), stray(2, "h1")];
+    state.strays = vec![
+        stray(1, "h1", false),
+        stray(1, "h2", false),
+        stray(2, "h1", false),
+    ];
 
     let answered = fold(
         &state,
@@ -493,7 +499,14 @@ fn a_refusal_answer_or_a_superseded_kill_settles_only_its_own_entry() {
         answered.brief_refusals,
         vec![refusal(1, "r2"), refusal(2, "r1")]
     );
-    assert_eq!(killed.strays, vec![stray(1, "h2"), stray(2, "h1")]);
+    assert_eq!(
+        killed.strays,
+        vec![
+            stray(1, "h1", true),
+            stray(1, "h2", false),
+            stray(2, "h1", false),
+        ]
+    );
 }
 
 #[test]

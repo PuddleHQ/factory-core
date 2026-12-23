@@ -63,6 +63,7 @@ fn on_h1(at: AttemptRef) -> Vec<EventBody> {
         EventBody::HostCmdAcked(HostCmdAcked {
             host_id: host_id.clone(),
             cmd_seq: 3,
+            kill_of: None,
         }),
         EventBody::UsageProbeDown(UsageProbeDown {
             host_id: host_id.clone(),

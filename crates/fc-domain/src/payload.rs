@@ -161,6 +161,10 @@ pub struct HostHeartbeat {
 pub struct HostCmdAcked {
     pub host_id: HostId,
     pub cmd_seq: u64,
+    /// Set when the command was the `Kill` of a stray (refusal 2): the
+    /// attempt it named. Commands are not events, so only the session that
+    /// sent the command knows this.
+    pub kill_of: Option<AttemptRef>,
 }
 
 /// `host.suspect`, `host.lost` and `host.recovered`.

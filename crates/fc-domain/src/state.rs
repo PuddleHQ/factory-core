@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 14;
+pub const STATE_VERSION: u32 = 17;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -47,8 +47,8 @@ pub struct State {
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
     pub alerts: Vec<Alert>,
-    /// Answers from a host for an attempt it does not hold, each waiting for
-    /// its `Kill` (refusal 2).
+    /// Attempts a host reported that it may not run (refusal 2), each until
+    /// the daemon answers its `Kill` (F5-J47).
     pub strays: Vec<Stray>,
     /// The last `input.refused`. Its alert is raised once (J124).
     pub refused_input: Option<InputRefused>,
@@ -580,6 +580,8 @@ pub struct Stop {
 pub struct Stray {
     pub at: AttemptRef,
     pub host_id: HostId,
+    /// Whether the newest report of the stray has its `attempt.kill_ordered`.
+    pub ordered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -64,6 +64,7 @@ impl State {
             EventBody::TickClock(e) => {
                 self.tick_no = e.tick_no;
                 self.now = self.now.max(e.now);
+                self.drop_strays_of_lost_hosts();
             }
             EventBody::InputRefused(e) => self.refused_input = Some(e.clone()),
 
@@ -195,6 +196,9 @@ impl State {
             EventBody::HostCmdAcked(e) => {
                 if let Some(host) = self.touch(&e.host_id) {
                     host.last_cmd_acked = host.last_cmd_acked.max(e.cmd_seq);
+                }
+                if let Some(at) = e.kill_of {
+                    self.stray_answered(at, &e.host_id);
                 }
             }
             EventBody::HostSuspect(e) => self.set_host_state(&e.host_id, HostState::Suspect),
@@ -416,6 +420,7 @@ impl State {
                     .retain(|r| !(r.at == e.at && r.request_id == e.request_id));
             }
             EventBody::ResultReceived(e) => {
+                self.stray_answered(e.at, &e.host_id);
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
                     && attempt.result.is_none()
@@ -436,6 +441,7 @@ impl State {
                 self.failed(e.at.job_id, failure);
             }
             EventBody::DeathReported(e) => {
+                self.stray_answered(e.at, &e.host_id);
                 let now = self.now;
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
@@ -452,8 +458,9 @@ impl State {
             }
             EventBody::AttemptKillOrdered(e) => {
                 if e.reason == KillReason::Superseded {
-                    self.strays
-                        .retain(|s| !(s.at == e.at && s.host_id == e.host_id));
+                    if let Some(stray) = self.stray_mut(e.at, &e.host_id) {
+                        stray.ordered = true;
+                    }
                 } else if let Some(attempt) = self.attempt_mut(e.at) {
                     attempt.kill_ordered = Some(e.reason);
                 }
@@ -732,14 +739,46 @@ impl State {
         Some(attempt)
     }
 
+    /// Every report of a stray asks for a `Kill`, also while an earlier one
+    /// is still owed: a log recorded before F5-J47 has one order per report.
     fn note_stray(&mut self, stray: bool, at: AttemptRef, host_id: &HostId) {
-        let entry = Stray {
-            at,
-            host_id: host_id.clone(),
-        };
-        if stray && !self.strays.contains(&entry) {
-            self.strays.push(entry);
+        if !stray {
+            return;
         }
+        if let Some(known) = self.stray_mut(at, host_id) {
+            known.ordered = false;
+        } else {
+            self.strays.push(Stray {
+                at,
+                host_id: host_id.clone(),
+                ordered: false,
+            });
+        }
+    }
+
+    fn stray_mut(&mut self, at: AttemptRef, host_id: &HostId) -> Option<&mut Stray> {
+        self.strays
+            .iter_mut()
+            .find(|stray| stray.at == at && stray.host_id == *host_id)
+    }
+
+    /// The daemon applied the stray's `Kill`, or says that the attempt ended.
+    fn stray_answered(&mut self, at: AttemptRef, host_id: &HostId) {
+        self.strays
+            .retain(|stray| !(stray.at == at && stray.host_id == *host_id));
+    }
+
+    /// A lost host that is still silent has no session to send a `Kill` on.
+    /// If it returns, its `Register` names every attempt it runs, and each is
+    /// answered with KILL (flow 5 §3.6), so nothing is owed to it (F5-J47).
+    fn drop_strays_of_lost_hosts(&mut self) {
+        let mut strays = std::mem::take(&mut self.strays);
+        strays.retain(|stray| {
+            self.hosts.get(&stray.host_id).is_some_and(|host| {
+                host.state != HostState::Lost || self.silence(host) < knobs::HOST_LOST
+            })
+        });
+        self.strays = strays;
     }
 
     fn set_revoke(&mut self, at: AttemptRef, fingerprint: &str, revoke: Revoke) {
@@ -836,6 +875,7 @@ impl State {
     }
 
     fn attempt_rejected(&mut self, e: &AttemptRejected) {
+        self.stray_answered(e.at, &e.host_id);
         let Some(attempt) = self.attempt_of(&e.host_id, e.at) else {
             return;
         };

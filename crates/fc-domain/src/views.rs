@@ -26,7 +26,8 @@ pub enum Intent {
     /// Send `Assign`; it goes out once the attempt's token is minted (J100).
     /// Closed by the daemon's `Accept` or `Reject`.
     Assign { at: AttemptRef, host_id: HostId },
-    /// Send `Kill`. Closed by the attempt's death.
+    /// Send `Kill`. Closed by the attempt's death; one of a stray is closed
+    /// by the daemon's `CmdAck` or by the attempt's end (F5-J47).
     Kill {
         at: AttemptRef,
         host_id: HostId,
@@ -173,6 +174,13 @@ impl State {
                     reason: asked.reason,
                 });
             }
+        }
+        for stray in &self.strays {
+            out.push(Intent::Kill {
+                at: stray.at,
+                host_id: stray.host_id.clone(),
+                reason: KillReason::Superseded,
+            });
         }
         out
     }

@@ -44,6 +44,7 @@ fn ack(seq: u64) -> NewEvent {
         EventBody::HostCmdAcked(HostCmdAcked {
             host_id: HostId("h1".into()),
             cmd_seq: seq,
+            kill_of: None,
         }),
     )
 }
