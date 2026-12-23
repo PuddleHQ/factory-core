@@ -26,7 +26,7 @@ fn required_checks<'s>(state: &'s State, repo: &RepoName) -> Option<&'s [String]
     Some(&settings.required_checks)
 }
 
-pub(crate) fn requires_review(state: &State, repo: &RepoName) -> bool {
+fn requires_review(state: &State, repo: &RepoName) -> bool {
     required_checks(state, repo).is_some_and(|names| names.iter().any(|name| name == REVIEW))
 }
 
