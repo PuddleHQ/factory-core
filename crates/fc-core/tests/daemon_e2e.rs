@@ -593,6 +593,18 @@ fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
     );
 }
 
+/// The verdict of `review_result` as `core judgment show` prints it.
+fn review_result_as_shown(job_id: JobId, head: &str) -> String {
+    format!(
+        "V-1 review notes {REPO}#7 at {head} from {job_id}\n\
+         reason: one note\n\
+         V-1.1 note README\n  \
+           what: one word\n  \
+           why: it says little\n  \
+           way out: say what the repo is\n"
+    )
+}
+
 /// What the CLI prints of V-1. No other verdict is there to show.
 async fn shown_verdict(rig: &Rig) -> String {
     let show = ["judgment", "show", "V-1"];
@@ -691,18 +703,7 @@ async fn a_review_ends_with_one_verdict(kill_at: Option<&str>) {
         })
     );
     assert_one_judgment(&bodies, job.job_id, &head);
-    assert_eq!(
-        shown,
-        format!(
-            "V-1 review notes {REPO}#7 at {head} from {}\n\
-             reason: one note\n\
-             V-1.1 note README\n  \
-               what: one word\n  \
-               why: it says little\n  \
-               way out: say what the repo is\n",
-            job.job_id
-        )
-    );
+    assert_eq!(shown, review_result_as_shown(job.job_id, &head));
     assert_eq!(
         bodies.iter().find_map(|body| {
             let EventBody::CleanupDone(done) = body else {
