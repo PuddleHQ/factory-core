@@ -585,6 +585,7 @@ name = "fc-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fc-domain",
  "fc-proto",
  "nix",
  "prost",

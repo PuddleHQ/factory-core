@@ -9,6 +9,7 @@
 )]
 
 use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -521,4 +522,32 @@ pub fn shape(m: &DaemonMsg) -> String {
 
 pub fn shapes(ms: &[DaemonMsg]) -> Vec<String> {
     ms.iter().map(shape).collect()
+}
+
+/// The answer of a web server that asks for a login.
+pub const LOG_IN: &str = "HTTP/1.1 401 Unauthorized\r\n\
+    WWW-Authenticate: Basic realm=\"r\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// A web server that takes every request and gives `reply` to each, or no
+/// answer at all. Returns the URL of a repository on it, and the requests.
+pub fn web_remote(reply: Option<&'static str>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/acme/api.git", server.local_addr().unwrap());
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            while lines.read_line(&mut request).unwrap() > 2 {}
+            seen.lock().unwrap().push(request);
+            match reply {
+                Some(reply) => stream.write_all(reply.as_bytes()).unwrap(),
+                None => held.push(stream),
+            }
+        }
+    });
+    (url, requests)
 }

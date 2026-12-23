@@ -41,6 +41,11 @@ pub struct Config {
     /// How often a running attempt's process group and worktree are sampled.
     #[serde(default = "default_resource_sample_ms")]
     pub resource_sample_ms: u64,
+    /// The limit on the placement of a judged head, in seconds: the fetch,
+    /// the checkout and the diff together (default 5 min, F5-J41). From 1 to
+    /// 540.
+    #[serde(default = "default_judged_placement_s")]
+    pub judged_placement_s: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -95,11 +100,24 @@ impl Default for ProbeConfig {
     }
 }
 
+/// The core's `knobs::START_DEADLINE`, which a test ties to this. It ends an
+/// attempt that has not started by then.
+pub const START_DEADLINE_S: u64 = 600;
+
+/// The highest `judged_placement_s`. The daemon has to say why a placement
+/// ended before the core's deadline does it. The 60 s between them are for
+/// the 10 s that the daemon waits for the git processes it killed, for the
+/// removal of the directory and for the way to the core.
+const JUDGED_PLACEMENT_MAX_S: u64 = START_DEADLINE_S - 60;
+
 fn default_repo_url() -> String {
     "https://github.com/{repo}.git".to_owned()
 }
 fn default_resource_sample_ms() -> u64 {
     10_000
+}
+fn default_judged_placement_s() -> u64 {
+    300
 }
 
 fn yes() -> bool {
@@ -132,6 +150,13 @@ impl Config {
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         if !cfg.core_url.starts_with("https://") {
             bail!("core_url must be https:// (the stream carries tokens, J91)");
+        }
+        if !(1..=JUDGED_PLACEMENT_MAX_S).contains(&cfg.judged_placement_s) {
+            bail!(
+                "judged_placement_s is {}, and must be from 1 to {JUDGED_PLACEMENT_MAX_S}: the \
+                 core ends an attempt that has not started after {START_DEADLINE_S} s",
+                cfg.judged_placement_s
+            );
         }
         for (name, rt) in &cfg.runtimes {
             match name.as_str() {
