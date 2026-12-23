@@ -68,8 +68,9 @@ pub const REJECTS_MAX: u32 = 5;
 /// `TASKLESS_RETRY_H`: how long after a review of a head failed the next one
 /// of the same head starts (F6-J34).
 pub const TASKLESS_RETRY: Span = Span::hours(6);
-/// How many reviews of one head may fail at the relaunch cap (F6-J34).
-pub const REVIEWS_AT_CAP_MAX: usize = 2;
+/// How many counted deaths the failed reviews of one head may have in all
+/// before it gets no more (F6-J34): two reviews at the relaunch cap.
+pub const REVIEW_DEATHS_MAX: u32 = 2 * (RELAUNCH_MAX + 1);
 /// The `protocol_minor` from which a daemon fetches a judged head from GitHub
 /// (flow 5 §3.10, F5-J44).
 pub const JUDGED_HEAD_MINOR: u32 = 1;

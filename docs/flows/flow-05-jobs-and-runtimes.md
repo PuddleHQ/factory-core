@@ -1497,7 +1497,8 @@ attempt gets it. Without a limit such a job would be placed every 15 s for ever.
 - **What the operator sees.** Each reject raises `host-rejected` with the attempt and the
   reason, and the job is held by `backoff` until its next attempt. That wait has an end, so
   it raises no `idle`. The fifth raises `subject-job-failed`, "5 rejects in a row that count,
-  the last worktree-failed". Neither alert clears (J109). The daemon's own words are in
+  the last worktree-failed". Both stay until the next job of the same subject exists (J109,
+  F6-J58). The daemon's own words are in
   `attempt.rejected`.
 - **How the work is asked for again.** No command does it. For a review the core creates a
   new job 6 h after the failure, if the head still needs one, or at once for a new head
@@ -1803,7 +1804,7 @@ after which a recorded input gives other decisions raises the version.
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
 | `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
-| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109) | UI alert removed |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), but for those of a failed job without a task, which end with the next job of its subject (F6-J58) | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -1976,8 +1977,9 @@ Reversible defaults, for the register in
   the mirror, where the fetch runs it.
 - **F5-J31** (ended 2026-12-23) — each kind without a task has a rule that appends its
   `job.created` (flow 6 §3.1 for `review`), and no input asks for a job. The event
-  `job.requested`, which was the test path until then, is gone from the catalogue. A log that
-  holds one does not load.
+  `job.requested`, which was the test path until then, is gone from the catalogue. No log of a
+  core that ran can hold one, because no command, daemon message or rule ever recorded it: only
+  tests did, each in a database of its own. A log with one would not load.
 - **F5-J32** — the backoff of a job without a task. Its `death.classified`
   carries `next_attempt_at`; the job of a task leaves the field null, because
   its row's `queued.not_before` holds the time. After a `Reject` (J81) the job

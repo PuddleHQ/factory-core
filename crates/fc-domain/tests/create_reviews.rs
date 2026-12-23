@@ -184,7 +184,7 @@ fn unjudged(sha: &str) -> Alert {
     Alert {
         kind: AlertKind::PrUnjudged,
         subject: Subject::Pr { pr: pr(7) },
-        detail: format!("{sha}: 2 reviews failed at the relaunch cap"),
+        detail: format!("{sha}: at least 6 counted deaths in its failed reviews"),
     }
 }
 
@@ -248,13 +248,7 @@ fn the_last_other_check_that_passes_creates_and_launches_the_review() {
             }
         }))
     );
-    assert_eq!(
-        due(&sim),
-        held(NoReview::Active {
-            job_id: JobId(job),
-            of_head: true
-        })
-    );
+    assert_eq!(due(&sim), held(NoReview::Active { job_id: JobId(job) }));
     sim.assert_replays();
 }
 
@@ -480,20 +474,17 @@ fn a_created_review_holds_back_the_next_one_until_it_ends() {
         });
         state.review_due(&pr(7)).unwrap()
     };
-    let active = |job, of_head| {
-        Err(NoReview::Active {
-            job_id: JobId(job),
-            of_head,
-        })
-    };
 
     assert_eq!(fold(green(HEAD)), Ok(head(7, HEAD)));
-    assert_eq!(fold(review_created(900, head(7, HEAD))), active(900, true));
+    assert_eq!(
+        fold(review_created(900, head(7, HEAD))),
+        Err(NoReview::Active { job_id: JobId(900) })
+    );
     let cancelled = |job| job_finished(job, JobOutcome::Cancelled);
     assert_eq!(fold(cancelled(900)), Ok(head(7, HEAD)));
     assert_eq!(
         fold(review_created(901, head(7, HEAD2))),
-        active(901, false)
+        Err(NoReview::OtherHead { job_id: JobId(901) })
     );
     assert_eq!(fold(cancelled(901)), Ok(head(7, HEAD)));
 }
@@ -512,14 +503,36 @@ fn the_review_of_the_next_head_is_created_in_the_pass_that_ends_the_old_one() {
     assert_eq!(reviews_created(&on_new_head), vec![]);
     assert_eq!(
         while_it_ends,
-        held(NoReview::Active {
-            job_id: JobId(first),
-            of_head: false
+        held(NoReview::OtherHead {
+            job_id: JobId(first)
         })
     );
     assert!(on_death.contains(&job_finished(first, JobOutcome::Cancelled)));
     let created = reviews_created(&on_death);
     assert_eq!(created, [(review_of(&sim, HEAD2), head(7, HEAD2))]);
+    sim.assert_replays();
+}
+
+/// The order to cancel is final (F6-J51), so the head waits for the end of the
+/// run and then gets a review of its own.
+#[test]
+fn a_head_that_comes_back_during_the_cancel_of_its_review_waits_for_the_end() {
+    let (mut sim, first) = reviewed();
+    sim.start(at(first, 1));
+    sim.input(green(HEAD2));
+    let while_away = due(&sim);
+
+    sim.input(green(HEAD));
+    let while_it_ends = due(&sim);
+    let on_death = sim.input(death(at(first, 1), Cause::Cancelled));
+
+    let job_id = JobId(first);
+    assert_eq!(while_away, held(NoReview::OtherHead { job_id }));
+    assert_eq!(while_it_ends, held(NoReview::Cancelled { job_id }));
+    assert_eq!(
+        reviews_created(&on_death),
+        [(review_of(&sim, HEAD), head(7, HEAD))]
+    );
     sim.assert_replays();
 }
 
@@ -808,24 +821,77 @@ fn a_review_that_its_host_rejected_does_not_count_as_one_at_the_relaunch_cap() {
     assert!(sim.state.alerts.contains(&unjudged(HEAD)));
 }
 
-/// Two runs died before the rejects, which is one death below the cap.
+/// Two runs of each review died, and then its host rejected it. No review
+/// failed at the relaunch cap, but the head has cost as many runs as two that
+/// did.
 #[test]
-fn a_rejected_review_with_two_dead_runs_did_not_fail_at_the_relaunch_cap() {
+fn a_head_with_six_counted_deaths_in_rejected_reviews_gets_no_more() {
     let (mut sim, first) = reviewed();
     let mut job = first;
-    for _ in 1..=2 {
+    let mut deaths = vec![];
+    for round in 1..=3 {
         for attempt in 1..=2 {
             sim.start(at(job, attempt));
             sim.input(death(at(job, attempt), Cause::BudgetExceeded));
         }
         rejected_from(&mut sim, job, 3);
-        assert_eq!(sim.state.jobs[&JobId(job)].counted_deaths, 2);
-        leap(&mut sim, Span::hours(6));
-        job = review_of(&sim, HEAD);
+        deaths.push(sim.state.jobs[&JobId(job)].counted_deaths);
+        assert_eq!(
+            sim.state.alerts.contains(&unjudged(HEAD)),
+            round == 3,
+            "round {round}"
+        );
+        if round < 3 {
+            leap(&mut sim, Span::hours(6));
+            job = review_of(&sim, HEAD);
+        }
     }
 
+    assert_eq!(deaths, [2, 2, 2]);
+    assert_eq!(due(&sim), held(NoReview::Spent));
+    leap(&mut sim, Span::hours(60));
     assert_eq!(all_reviews(&sim).len(), 3);
-    assert!(!sim.state.alerts.contains(&unjudged(HEAD)));
+    sim.assert_replays();
+}
+
+/// Every retry raises alerts of its own, so those of the job before it end.
+#[test]
+fn the_alerts_of_a_failed_review_end_with_the_next_review_of_the_head() {
+    let (mut sim, first) = reviewed();
+    rejected_five_times(&mut sim, first);
+    let of_first = sim.state.alerts.clone();
+
+    let (before, at_the_end) = around_the_end(&mut sim, Span::hours(6));
+
+    let kinds: Vec<AlertKind> = of_first.iter().map(|a| a.kind).collect();
+    let mut expected = vec![AlertKind::HostRejected; 5];
+    expected.push(AlertKind::SubjectJobFailed);
+    assert_eq!(kinds, expected);
+    let cleared = |decisions: Vec<EventBody>| -> Vec<Alert> {
+        let alerts = decisions.into_iter().filter_map(|body| {
+            let EventBody::AlertCleared(alert) = body else {
+                return None;
+            };
+            Some(alert)
+        });
+        // The core was idle until the new review ran.
+        alerts.filter(|a| a.kind != AlertKind::Idle).collect()
+    };
+    assert_eq!(cleared(before), vec![]);
+    assert_eq!(cleared(at_the_end), of_first);
+    assert_eq!(sim.state.alerts, vec![]);
+    // The next head is another subject, so the last failed review keeps its own.
+    let second = review_of(&sim, HEAD);
+    rejected_five_times(&mut sim, second);
+    push_by_unstick(&mut sim, HEAD2);
+    sim.input(green(HEAD2));
+    assert_eq!(
+        review_of(&sim, HEAD2),
+        sim.state.jobs.last_key_value().unwrap().0.0
+    );
+    let kept: Vec<AlertKind> = sim.state.alerts.iter().map(|a| a.kind).collect();
+    assert_eq!(kept, expected);
+    sim.assert_replays();
 }
 
 // ---------- the way out: `unstick` (F6-J34) ----------

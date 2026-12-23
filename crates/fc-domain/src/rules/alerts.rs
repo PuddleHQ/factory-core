@@ -1,24 +1,33 @@
 //! Alerts for conditions that hold over time. Each is raised once per
 //! instance of its condition: the alert's `detail` names the instance, and
 //! an alert already in the state is not raised again. It is cleared once
-//! its instance no longer holds.
+//! its instance no longer holds. The alerts of a failed job without a task end
+//! with the next job of its subject.
 
 use super::reviews::{self, NoReview};
 use super::{Batch, fill};
 use crate::event::EventBody;
+use crate::ids::JobId;
 use crate::knobs;
-use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject, Tier};
+use crate::model::{Alert, AlertKind, JobState, LandingState, PoolState, Subject, Tier};
 use crate::placement::{Board, Candidate};
-use crate::state::{GivenUp, LandingRecord, State};
-use std::collections::BTreeSet;
+use crate::state::{GivenUp, LandingRecord, Owner, State};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn raise(state: &State) -> Batch {
     let wanted = wanted(state);
     let holds: BTreeSet<&Alert> = wanted.iter().collect();
+    let replaced = replaced_jobs(state);
     let ended = state
         .alerts
         .iter()
-        .filter(|alert| alert.kind.clears() && !holds.contains(alert))
+        .filter(|alert| {
+            if alert.kind.clears() {
+                !holds.contains(alert)
+            } else {
+                job_of(alert).is_some_and(|job| replaced.contains(&job))
+            }
+        })
         .cloned()
         .map(EventBody::AlertCleared);
     let mut known: BTreeSet<&Alert> = state.alerts.iter().collect();
@@ -28,6 +37,33 @@ pub(crate) fn raise(state: &State) -> Batch {
         .cloned()
         .map(EventBody::AlertRaised);
     ended.chain(new).collect()
+}
+
+/// The failed jobs without a task whose subject has a later job (F6-J58).
+fn replaced_jobs(state: &State) -> BTreeSet<JobId> {
+    let mut newest = BTreeMap::new();
+    state
+        .jobs
+        .values()
+        .filter_map(|job| {
+            let Owner::Own { job: taskless, .. } = &job.owner else {
+                return None;
+            };
+            newest.insert(&taskless.work, job)
+        })
+        .filter(|before| before.state == JobState::Failed)
+        .map(|before| before.job_id)
+        .collect()
+}
+
+/// The job that a report of one occurrence is about. The alert on a host names
+/// the attempt first in its detail.
+fn job_of(alert: &Alert) -> Option<JobId> {
+    if let Subject::Job { job_id } = &alert.subject {
+        return Some(*job_id);
+    }
+    let (job_id, _) = alert.detail.split_once('/')?;
+    job_id.parse().ok()
 }
 
 /// J124: a refused input is recorded and raises one alert. A refusal with
@@ -85,7 +121,7 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
         })
 }
 
-/// A head that gets no third review (F6-J34).
+/// A head that gets no more reviews (F6-J34).
 fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let spent = |record: &&LandingRecord| reviews::due(state, record) == Err(NoReview::Spent);
     state.landings.iter().filter(spent).map(|record| Alert {
@@ -94,9 +130,9 @@ fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             pr: record.pr.clone(),
         },
         detail: format!(
-            "{}: {} reviews failed at the relaunch cap",
+            "{}: at least {} counted deaths in its failed reviews",
             record.head_sha,
-            knobs::REVIEWS_AT_CAP_MAX
+            knobs::REVIEW_DEATHS_MAX
         ),
     })
 }

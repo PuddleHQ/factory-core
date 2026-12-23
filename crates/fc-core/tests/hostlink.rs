@@ -567,6 +567,18 @@ async fn wait_for_event(h: &Harness, type_name: &str) {
     panic!("no {type_name} within 30 s:\n{}", h.log());
 }
 
+/// Waits until `core status` shows an alert of `kind`.
+async fn wait_for_alert(h: &Harness, kind: &str) {
+    let line = format!("\nalert {kind} ");
+    for _ in 0..300 {
+        if h.cli(&["status"]).await.unwrap().contains(&line) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no alert {kind} within 30 s:\n{}", h.log());
+}
+
 fn cmd(cmd_seq: u64, body: Cmd) -> pb::CoreMsg {
     pb::CoreMsg {
         cmd_seq,
@@ -964,6 +976,55 @@ async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
     assert_eq!(session.take(1).await, [ack(1)]);
     session.send(2, Some(heartbeat())).await;
     assert_eq!(session.take(1).await, [ack(2)]);
+}
+
+/// The worker is told why it runs again. The test runtime's prompt is the task
+/// text alone, so the host offers `claude-cli`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_assign_after_an_unstick_holds_its_reason_in_the_prompt() {
+    let claude = "[[tiers.standard]]\nruntime = \"claude-cli\"\nmodel = \"sonnet\"\n";
+    let (h, token) = enrolled_with(claude, &[]).await;
+    let mut request = register_request();
+    request.runtimes[0].runtime = "claude-cli".into();
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, request).await;
+    h.cli(TASK_ADD).await.unwrap();
+
+    let mut prompts = Vec::new();
+    for run in 0..4 {
+        if run == 3 {
+            wait_for_alert(&h, "relaunch-cap").await;
+            h.cli(&["task", "unstick", "T-1", "--reason", "split this"])
+                .await
+                .unwrap();
+        }
+        let assign = loop {
+            let msg = session.next().await.unwrap().unwrap();
+            if let Some(Cmd::Assign(assign)) = msg.body {
+                break assign;
+            }
+        };
+        let (job_id, attempt) = (assign.job_id, assign.attempt);
+        prompts.push(assign.rendered_prompt);
+        let accept = pb::Accept {
+            job_id: job_id.clone(),
+            attempt,
+        };
+        let death = pb::Death {
+            job_id,
+            attempt,
+            cause: pb::Cause::BudgetExceeded as i32,
+            ..pb::Death::default()
+        };
+        session.send(2 * run + 1, Some(Body::Accept(accept))).await;
+        session.send(2 * run + 2, Some(Body::Death(death))).await;
+    }
+
+    let unstuck: Vec<bool> = prompts
+        .iter()
+        .map(|prompt| prompt.ends_with("\n\n## Unstick\n\nsplit this\n"))
+        .collect();
+    assert_eq!(unstuck, [false, false, false, true], "{prompts:?}");
 }
 
 /// A review of PR 7 at `BASE`, which no rule asks for.

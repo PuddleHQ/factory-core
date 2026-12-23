@@ -599,3 +599,35 @@ status_kill_point!(
     statuses: 2,
     read_backs: 1
 );
+
+/// F6-J35: the ruleset of one repo stops no core. The alert names what is
+/// missing, before any review waits, and a restart keeps the one alert.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_without_a_complex_tier_starts_and_names_the_repo_that_requires_review() {
+    let alert = format!(
+        "alert unfittable {{\"kind\":\"repo\",\"repo\":\"{REPO}\"}} the ruleset requires \
+         `review`, and `tiers.complex` names no runtime"
+    );
+    let alerts = async |h: &Harness| -> Vec<String> {
+        let status = h.cli(&["status"]).await.unwrap();
+        let lines = status.lines().filter(|line| line.starts_with("alert "));
+        lines.map(str::to_owned).collect()
+    };
+    let mut h = Harness::with_config(CI_AND_REVIEW, "").await;
+    h.start(None).await;
+    h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
+        .await
+        .unwrap();
+    wait_for("the alert of the repo", &mut h, async |h| {
+        !alerts(h).await.is_empty()
+    })
+    .await;
+    let raised = alerts(&h).await;
+
+    h.stop().await;
+    h.start(None).await;
+
+    assert_eq!(raised, [alert]);
+    assert_eq!(alerts(&h).await, raised);
+    assert_eq!(h.deaths, 0);
+}

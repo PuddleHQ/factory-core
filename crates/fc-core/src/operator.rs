@@ -18,7 +18,7 @@ use fc_domain::placement::Board;
 use fc_domain::state::{Job, Owner, State};
 use fc_domain::{
     Actor, Bp, Event, EventBody, GoalId, HostId, JobId, NoReview, ParseIdError, PoolId, PrRef,
-    RepoName, TaskId,
+    RepoName, TaskId, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -108,6 +108,10 @@ fn new_token() -> Result<String, Status> {
         .map_err(|e| Status::internal(format!("reading /dev/urandom: {e}")))?;
     Ok(format!("fch_{}", crate::hex(&bytes)))
 }
+
+/// The longest reason of an `unstick`, in bytes: the worker's prompt holds all
+/// of it. It is the 256 KB of an ingested document (F6-J57).
+const MAX_REASON: usize = 256_000;
 
 /// GitHub's longest owner and repository names, in bytes.
 const MAX_OWNER: usize = 39;
@@ -286,6 +290,12 @@ impl Operator for OperatorService {
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
         }
+        if r.reason.len() > MAX_REASON {
+            return Err(invalid(format!(
+                "the reason of an unstick has {} bytes, at most {MAX_REASON}",
+                r.reason.len()
+            )));
+        }
         let unstuck = EventBody::TaskUnstuck(TaskUnstuck {
             task_id,
             reason: r.reason,
@@ -406,11 +416,11 @@ fn review(state: &State, pr: &PrRef) -> String {
         Some(Ok(_) | Err(NoReview::Ended | NoReview::NotReady | NoReview::Judged)) => {
             return "none".into();
         }
-        Some(Err(NoReview::Active {
-            job_id,
-            of_head: true,
-        })) => return format!("running {job_id}"),
-        Some(Err(NoReview::Active { job_id, .. })) => {
+        Some(Err(NoReview::Active { job_id })) => return format!("running {job_id}"),
+        Some(Err(NoReview::Cancelled { job_id })) => {
+            format!("{job_id} is cancelled and has not ended")
+        }
+        Some(Err(NoReview::OtherHead { job_id })) => {
             format!("{job_id} of another head has not ended")
         }
         Some(Err(NoReview::LiveAttempt)) => "live attempt".into(),
@@ -419,7 +429,10 @@ fn review(state: &State, pr: &PrRef) -> String {
         Some(Err(NoReview::Failed { job_id, until })) => {
             format!("{job_id} failed, the next not before {} ms", until.0)
         }
-        Some(Err(NoReview::Spent)) => "every review failed at the relaunch cap".into(),
+        Some(Err(NoReview::Spent)) => format!(
+            "at least {} counted deaths in the failed reviews of the head",
+            knobs::REVIEW_DEATHS_MAX
+        ),
     };
     format!("none ({held})")
 }

@@ -208,7 +208,7 @@ impl JobKind {
 
 /// The PR head a `review` job judges: the subject `review {repo, pr,
 /// head_sha}` of flow 5 §1.1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename = "review")]
 pub struct ReviewSubject {
     pub repo: RepoName,
@@ -218,7 +218,7 @@ pub struct ReviewSubject {
 
 /// What a job without a task works on: one variant per kind, each with the
 /// subject its kind has.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TasklessWork {
     Review { subject: ReviewSubject },
@@ -920,7 +920,8 @@ pub enum Subject {
 impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
-    /// occurrence and stay.
+    /// occurrence and stay, but for those of a failed job without a task: they
+    /// end with its next job.
     #[must_use]
     pub fn clears(self) -> bool {
         match self {

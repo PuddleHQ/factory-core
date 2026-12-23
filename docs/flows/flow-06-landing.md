@@ -269,26 +269,27 @@ observation.
 7. The failed `review` jobs of this head allow one more (F6-J34):
    - none of them failed less than TASKLESS_RETRY_H (6 h) ago, counted from its
      `job.finished`. The core wakes at that time by itself;
-   - fewer than two of them failed at the relaunch cap. Such a job has three counted deaths,
-     so the state holds the answer and no event names the cap.
+   - they have fewer than six counted deaths in all (REVIEW_DEATHS_MAX), whichever cap each
+     job failed at. The state holds the counts, so no event names this limit.
 
-**Why the two caps differ.** A job that fails at the cap on its rejects (F5-J42) started no
-run for those rejects, and the fault is mostly the hosts'. It is tried again for as long as
-the head needs a review. A job that fails at the relaunch cap paid for three runs, and the
-cause is often the PR, for example a diff that no run can read within its budget. So one head
-gets at most two such jobs. The counts are per head, and an old head that comes back keeps
-its own.
+**Why deaths count and rejects do not.** A job that fails at the cap on its rejects (F5-J42)
+started no run for those rejects, and the fault is mostly the hosts'. It is tried again for as
+long as the head needs a review. A counted death is a run that was paid for, and its cause is
+often the PR, for example a diff that no run can read within its budget. Six are two jobs that
+fail at the relaunch cap. They are also three jobs of two dead runs and five rejects each, which
+no count of the caps would stop. One more job can start at five, so a head costs at most eight
+such runs. The counts are per head, and an old head that comes back keeps its own.
 
 A job that was cancelled is not a failed one, so condition 7 does not hold it back. J116
-reviews on every new head.
+reviews on every new head. Waiting for the other checks saves the review of a head that must
+change anyway.
 
 **One function reads the seven conditions** (F6-J54), `State::review_due`. It gives the subject of
 the review that is due, or the one reason why none is. The rule that creates the job, the timer
 of condition 7 and `core status` all call it, so they cannot disagree. It is a function of the
 state and stores nothing. A created job is active, a verdict ends condition 5 for ever, and a
 failed job waits by condition 7. A job is cancelled only when its head is no longer the one to
-review. So no tick without news creates a second job. Waiting for the other checks saves the review of a head that must
-change anyway.
+review. So no tick without news creates a second job.
 
 **A verdict belongs to `{repo, pr, head_sha}` for ever** (F6-J24, hard to reverse). Nothing
 clears it: not a new head, and not a base that moved. The merge queue tests the merge with
@@ -300,14 +301,15 @@ verdict of a PR cannot change while a review of it runs.
 |---|---|
 | a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host and does not clear. Then the seven conditions are read for the new head |
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it |
+| a head comes back while its cancelled review still ends | the order is final (F6-J51), so the head waits for that end and then gets a job of its own. `core status` shows `none (J-41 is cancelled and has not ended)` |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
 | a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
 | a landing STOP is on | reviews run, and the status on the head is posted. Nothing is armed (P5), and no status goes on a queue commit until the STOP ends (§3.3) |
 | the review dies | as every job without a task ([flow 5 §7.3](flow-05-jobs-and-runtimes.md#73-counting-rules)): `failed` at its relaunch cap |
 | the host rejects it again and again | `failed` at the fifth counted reject ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes), F5-J42) |
-| the host never answers the `Kill` of a cancelled review (issue 64) | the PR gets no review while that host is online. `core status` shows `none (J-41 of another head has not ended)`, and no alert names it (F6-J56) |
-| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9) |
-| two jobs of the head failed at the relaunch cap | the standing alert `pr-unjudged`, and no third job for this head (F6-J34) |
+| the host never answers the `Kill` of a cancelled review (issue 64) | the PR gets no review until that run has ended. `core status` shows `none (J-41 of another head has not ended)`, and no alert names it (F6-J56) |
+| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9). When that job is created, the alerts of the failed one end (F6-J58) |
+| the failed jobs of the head have six counted deaths in all | the standing alert `pr-unjudged`, and no further job for this head (F6-J34) |
 | the PR merges or closes, or its row ends, while a review runs | the review is cancelled |
 
 **The verdict** is stored as a
@@ -355,12 +357,12 @@ never on the job.
 **A PR that no review can judge** (F6-J34) has a head that kills each run, or that every host
 rejects, such as one that changes nothing against its base. The PR stays `open`.
 
-- **The alert.** When the second job of the head failed at the relaunch cap, the core raises
+- **The alert.** When the failed jobs of the head have six counted deaths, the core raises
   `pr-unjudged` for the PR. It stands until the PR has a new head, merges or closes, its row
   ends, or the repo no longer requires `review`.
 - **The first exit is `core task unstick`** (§9). The driver's reason says what must change,
   for example "split this", and it reaches the worker's prompt, also when a STOP or a backoff
-  holds the attempt (F6-J55). The new head starts with no
+  holds the attempt (F6-J55). It has at most 256 KB (F6-J57). The new head starts with no
   failed job.
 - **The second exit is `core task drop`**, when the work is not worth another round. It ends the
   whole row, so the core closes every PR of the row that is still open (§7), also one that a
@@ -775,7 +777,8 @@ against a local bare repository:
     `none (unstick waits)`.
 13. J-1 dies three times `budget-exceeded` and fails: `subject-job-failed`, and J-2 for the same
     head 6 h later. J-2 fails in the same way: `pr-unjudged` names the PR, and there is no third
-    job after 6 h or after 60 h. A new head clears the alert and gets J-3.
+    job after 6 h or after 60 h. A new head clears the alert and gets J-3. Three jobs that each
+    have two dead runs and then five rejects give the same: `pr-unjudged` with the third.
 14. `unstick` with the reason "split this", after J-2 failed and also after J-1 failed: accepted,
     and the worker's prompt holds the reason. While J-2 runs: refused. While the `unstick`
     waits for a STOP: no review starts.
@@ -1467,7 +1470,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
     The core still starts, with the alert `unfittable` (F6-J35).
 20. **Keeping the directory of a judged head because its files changed**: no code path
     (F6-J31).
-21. **A third review of a head on which two failed at the relaunch cap**: no code path (F6-J34).
+21. **Another review of a head whose failed reviews have six counted deaths**: no code path
+    (F6-J34).
 
 ## 13. Judgments introduced by this flow
 
@@ -1570,8 +1574,11 @@ rejected.
   alert.
 - **F6-J33**: notes stay in the record. Rejected: a follow-up row per note, because a review of
   every head would fill the queue with small work that nobody asked for.
-- **F6-J34**: one head gets at most two review jobs that fail at the relaunch cap. After them
-  `pr-unjudged` stands, and the driver uses `unstick` or `core task drop`. Rejected: a new job
+- **F6-J34** (the count changed on 2026-12-23): one head gets no more review jobs once its failed
+  ones have six counted deaths in all. Then `pr-unjudged` stands, and the driver uses `unstick` or
+  `core task drop`. Rejected: to count the jobs that failed at the relaunch cap, because a job with
+  two dead runs that then fails on its rejects is not one. A head got 18 such jobs and 36 paid
+  runs in a simulated week. Rejected: a new job
   every 6 h, which pays three runs each time without end for a fault of the PR. Rejected: the
   same limit for the cap on rejects, because a long outage would then need the driver.
   Rejected: the driver closes the PR, because its row starts afresh (J80) and the worker makes
@@ -1667,11 +1674,11 @@ Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is lin
   `review` status is requested again. Rejected: a second record, because the rules then read
   the closed one, unlink the PR in the same pass and start another worker.
 
-Three more of 2026-12-23, for the rule that creates the review (§3.1).
+Five more of 2026-12-23, for the rule that creates the review (§3.1).
 
 - **F6-J54** (2026-12-23): one function of the state says whether a head needs a review, or names
   the one reason why not. When several hold, the first of this order is the answer: no `review`
-  required, ended, no row (P4), a verdict, two failed at the relaunch cap, an active review, a
+  required, ended, no row (P4), a verdict, six counted deaths, an active review, a
   live attempt, a waiting `unstick`, P1, P2, P6 or P7, the other checks, a conflict or the queue,
   and last a failed review younger than 6 h. Rejected: a mark on the landing record that a review
   was asked for, because the mark and the jobs could disagree, and each cancel would have to
@@ -1681,9 +1688,21 @@ Three more of 2026-12-23, for the rule that creates the review (§3.1).
   starts another one of the same job. Before, the reason was gone once the attempt existed, and
   no worker ever saw it. Rejected: the reason in `attempt.created`, which stores it twice.
 - **F6-J56** (2026-12-23): a cancelled review whose host never answers the `Kill` holds back the
-  next review of its PR, and only `core status` says so. The run may still be alive, and one PR
+  next review of its PR until that run has ended, and only `core status` says so. The run may still be alive, and one PR
   has one active review (F6-J25). Rejected here: a deadline or an alert, because issue 64 is
   about every kill and not only the kill of a review.
+
+- **F6-J57** (2026-12-23): the reason of an `unstick` has at most 256 KB (256,000 bytes), and a
+  longer one is refused with both numbers. The worker's prompt holds all of it. No flow gives a
+  number for the text of a task. The number is that of an ingested document
+  ([flow 11 §5.1](flow-11-generators-goals.md#51-submitting)), the only limit of a flow on a text
+  that an operator hands to a command. Rejected: the 2,000 characters of F5-J50, because that is
+  one field of one finding, and a reason can quote every finding of a `block`.
+- **F6-J58** (2026-12-23): the alerts of a failed job without a task end once a later job has the
+  same subject: `subject-job-failed`, `host-rejected`, `start-deadline` and `infra-requeues`. This
+  narrows J109, which keeps them for good. The next job says by itself how it goes, and a head that
+  every host rejects raised 108 alerts in a simulated week. The last failed job of a head keeps
+  its alerts, also when the PR gets a new head, because that head is another subject.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
@@ -1697,7 +1716,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 
 | where | the user sees | the user can do |
 |---|---|---|
-| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`, if the repo requires it: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)` or `(every review failed at the relaunch cap)`. `none` alone means that the other checks have not passed, or that the PR has a conflict, is in the merge queue or has ended (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
+| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`, if the repo requires it: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, or that the PR has a conflict, is in the merge queue or has ended (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
 | Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge; for `pr-unjudged`, `unstick` or drop the task |
 

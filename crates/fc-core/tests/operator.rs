@@ -425,6 +425,17 @@ impl Core {
         .await;
     }
 
+    /// The review `at` ends as `block` with one finding.
+    async fn block(&self, at: AttemptRef) {
+        let finding = serde_json::json!({
+            "file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": true
+        });
+        let block = serde_json::json!({
+            "verdict": "block", "findings": [finding], "summary": "one finding"
+        });
+        self.result(at, "review", &block, None).await;
+    }
+
     /// GitHub shows the PR `pr` at `sha` with this outcome of `ci`.
     async fn observe(&self, pr: u64, sha: &str, ci: Option<Conclusion>, draft: bool) {
         self.submit(EventBody::GhPrObserved(PrObserved {
@@ -1044,6 +1055,15 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
         (Code::FailedPrecondition, "T-1 has a live attempt".into())
     );
     core.block_at_relaunch_cap(1).await;
+    // 256,001 bytes in fewer characters.
+    let too_long = format!("{}x", "é".repeat(128_000));
+    assert_eq!(
+        refusal(core.unstick("u1", "T-1", &too_long).await),
+        (
+            Code::InvalidArgument,
+            "the reason of an unstick has 256001 bytes, at most 256000".into()
+        )
+    );
     let first = core
         .unstick("u1", "T-1", "the flake is fixed")
         .await
@@ -1081,6 +1101,22 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
         prompt.ends_with("## Unstick\n\nthe flake is fixed\n"),
         "{prompt}"
     );
+}
+
+#[tokio::test]
+async fn an_unstick_takes_a_reason_of_256_000_bytes() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "add a health endpoint"))
+        .await
+        .unwrap();
+    core.block_at_relaunch_cap(1).await;
+    let longest = "x".repeat(256_000);
+
+    core.unstick("u1", "T-1", &longest).await.unwrap();
+
+    let state = core.writer.state();
+    assert_eq!(state.tasks[&TaskId(1)].unstuck_for, Some(longest));
 }
 
 fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
@@ -1334,7 +1370,7 @@ async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
                 "none ({first} failed, the next not before {} ms)",
                 failed_at.0 + 21_600_000
             ),
-            "none (every review failed at the relaunch cap)".into(),
+            "none (at least 6 counted deaths in the failed reviews of the head)".into(),
         ]
     );
 
@@ -1349,25 +1385,23 @@ async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
     core.push(2, "bbb").await;
     core.observe(2, "bbb", PASSED, false).await;
     let another_head = core.review_status(2).await;
+    core.observe(2, "aaa", PASSED, false).await;
+    let came_back = core.review_status(2).await;
+    core.observe(2, "bbb", PASSED, false).await;
     core.die(old, Cause::Cancelled).await;
     let next = AttemptRef {
         job_id: core.review_of(2),
         attempt: 1,
     };
     core.run(next, String::new()).await;
-    let finding = serde_json::json!({
-        "file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": true
-    });
-    let block = serde_json::json!({
-        "verdict": "block", "findings": [finding], "summary": "one finding"
-    });
-    core.result(next, "review", &block, None).await;
+    core.block(next).await;
     let judged = core.review_status(2).await;
 
     assert_eq!(
-        [another_head, judged],
+        [another_head, came_back, judged],
         [
             format!("none ({} of another head has not ended)", old.job_id),
+            format!("none ({} is cancelled and has not ended)", old.job_id),
             "V-1 block".into()
         ]
     );

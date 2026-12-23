@@ -49,12 +49,21 @@ pub enum NoReview {
     Ended,
     /// The core has its verdict on the head.
     Judged,
-    /// Reviews of the head failed at the relaunch cap, and it gets no more.
+    /// The failed reviews of the head had so many counted deaths that it gets
+    /// no more.
     Spent,
-    /// The PR has an active review. One of another head is still ending.
+    /// The PR has an active review of the head.
     Active {
         job_id: JobId,
-        of_head: bool,
+    },
+    /// The PR has an active review of the head, which came back after the order
+    /// to cancel it. The order is final (F6-J51).
+    Cancelled {
+        job_id: JobId,
+    },
+    /// The PR has an active review of another head.
+    OtherHead {
+        job_id: JobId,
     },
     LiveAttempt,
     UnstickWaits,
@@ -87,16 +96,20 @@ pub(crate) fn due(state: &State, record: &LandingRecord) -> Result<ReviewSubject
         })
         .map(|(_, job)| job)
         .collect();
-    let at_cap = |job: &&&Job| job.counted_deaths > knobs::RELAUNCH_MAX;
-    if failed.iter().filter(at_cap).count() >= knobs::REVIEWS_AT_CAP_MAX {
+    let deaths: u32 = failed.iter().map(|job| job.counted_deaths).sum();
+    if deaths >= knobs::REVIEW_DEATHS_MAX {
         return Err(NoReview::Spent);
     }
     if let Some((subject, job)) =
         reviews_of(state, &record.pr).find(|(_, job)| job.state == JobState::Active)
     {
-        return Err(NoReview::Active {
-            job_id: job.job_id,
-            of_head: subject.head_sha == record.head_sha,
+        let job_id = job.job_id;
+        return Err(if subject.head_sha != record.head_sha {
+            NoReview::OtherHead { job_id }
+        } else if cancel_ordered(job) {
+            NoReview::Cancelled { job_id }
+        } else {
+            NoReview::Active { job_id }
         });
     }
     if state.has_live_attempt(task) {
@@ -160,11 +173,13 @@ pub(crate) fn has_failed(state: &State, record: &LandingRecord) -> bool {
 /// Whether the end of a review's run, whatever it is, ends the job too
 /// (F6-J51). An order to cancel stands, also when the head comes back.
 pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
-    let ordered = job
-        .attempts
+    subject(job).is_some_and(|subject| cancel_ordered(job) || is_obsolete(state, job, subject))
+}
+
+fn cancel_ordered(job: &Job) -> bool {
+    job.attempts
         .last()
-        .is_some_and(|attempt| attempt.kill_ordered == Some(KillReason::Cancelled));
-    subject(job).is_some_and(|subject| ordered || is_obsolete(state, job, subject))
+        .is_some_and(|attempt| attempt.kill_ordered == Some(KillReason::Cancelled))
 }
 
 /// Whether the pull request has left the head that the job reviews (F6-J30).
