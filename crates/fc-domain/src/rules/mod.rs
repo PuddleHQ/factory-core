@@ -16,6 +16,7 @@ use serde::Serialize;
 pub(crate) mod alerts;
 pub(crate) mod attempts;
 pub(crate) mod dispatch;
+pub(crate) mod effects;
 pub(crate) mod hosts;
 pub(crate) mod landing;
 
@@ -69,6 +70,7 @@ pub(crate) const RULES: &[Rule] = &[
     dispatch::unstick,
     dispatch::launch,
     dispatch::held,
+    effects::give_up,
     alerts::raise,
     alerts::refused_input,
 ];

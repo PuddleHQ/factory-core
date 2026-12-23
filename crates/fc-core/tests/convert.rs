@@ -1145,6 +1145,7 @@ fn a_command_ack_records_its_sequence() {
         EventBody::HostCmdAcked(HostCmdAcked {
             host_id: host(),
             cmd_seq: 12,
+            kill_of: None,
         })
     );
 }

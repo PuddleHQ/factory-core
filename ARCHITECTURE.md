@@ -44,7 +44,7 @@ the first difference and exits 0.
 | `fc-github` | lib | `GitHub` trait (find/create PR, observe repo, arm, disarm, merge, settings, tokens); `Credentials` (`dev` = the user's gh token, `app` = GitHub App); `HttpGitHub` (REST + GraphQL) and `FileFake` (a JSON-file GitHub for tests, survives kill -9) | reqwest |
 | `fc-core` | bin `factory-core` | the single-writer loop, the gRPC servers (HostLink, Operator), TLS, the effect runner, the periodic tick, boot reconciliation (J88) | all of the above |
 | `fc-daemon` | bin `factory-daemon` | register/link, the spool, `(job, attempt)` dedupe, worktrees, runtime adapters (`claude-cli`, `fake`), the credential helper, the MCP server `brief_update` (J112), resource samples (J108), the usage probe | fc-proto |
-| `fc-cli` | bin `core` | operator commands (`repo add`, `host add`, `task add`, `task unstick`, `status`) | fc-proto |
+| `fc-cli` | bin `core` | operator commands (`repo add`, `host add`, `task add`, `task unstick`, `effect retry`, `status`) | fc-proto |
 | `fc-testkit` | lib (dev) | embedded Postgres (`postgresql_embedded`, bundled), process spawning, kill -9 helpers, the replay checker | all |
 
 ## Domain shape (`fc-domain`)
@@ -90,6 +90,12 @@ the first difference and exits 0.
   runner executes them idempotently (read first, then write; flow 6 §2 step 5)
   and submits the read-back as an input. After a restart the outbox is
   re-driven (J88 step 3).
+- Each failed try of an effect is an input too. An effect on GitHub that keeps
+  failing raises an alert, and one that GitHub refuses for good leaves the
+  outbox until something changes. A disarm never does (flow 6 §6.1).
+- Every command of the host stream comes from the outbox, the `Kill` of a stray
+  (flow 5 refusal 2) included. That one is owed until the daemon answers it
+  (F5-J47).
 - `Assign` sending is not an event (flow 5 §2.2): the link handler sends every
   `assigned`, not `accepted` attempt of its host when the stream opens and
   when one appears.

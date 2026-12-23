@@ -47,6 +47,8 @@ pub enum Command {
     Host(HostCommand),
     #[command(subcommand)]
     Task(TaskCommand),
+    #[command(subcommand)]
+    Effect(EffectCommand),
     /// Tasks, hosts, pools and alerts as the core sees them.
     Status,
 }
@@ -85,10 +87,20 @@ pub enum HostCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum EffectCommand {
+    /// Try every effect on GitHub that the core gave up again, after its
+    /// cause is gone.
+    Retry {
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum TaskCommand {
     Add(TaskAdd),
-    /// Clear a red, conflicting or queue-failed PR, or a relaunch-cap block,
-    /// with a new worker job.
+    /// Clear a red, conflicting or queue-failed PR, one that cannot be
+    /// opened, or a relaunch-cap block, with a new worker job.
     Unstick {
         task: String,
         #[arg(long)]
@@ -251,6 +263,20 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 .into_inner();
             format!(
                 "unstuck {task} as event {}{}\n",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )
+        }
+        Command::Effect(EffectCommand::Retry { reason }) => {
+            let reply = client
+                .effect_retry(pb::EffectRetryRequest {
+                    idempotency_key: key,
+                    reason,
+                })
+                .await?
+                .into_inner();
+            format!(
+                "every given-up effect is tried again as event {}{}\n",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
             )

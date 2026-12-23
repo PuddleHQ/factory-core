@@ -9,7 +9,9 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::effects;
+use fc_core::operator::OperatorService;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
@@ -19,12 +21,12 @@ use fc_domain::model::{
     TaskSource, Tier, Totals,
 };
 use fc_domain::payload::{
-    AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, GhPoll,
-    GhRateLimited, HostEnrolled, HostRegistered, LanderArm, LanderDisarm, PrObserved, PrReadBack,
-    PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived, TaskCreated, TokenMinted,
-    TokenRevoked,
+    AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
+    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm, LanderDisarm,
+    PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived,
+    TaskCreated, TokenMinted, TokenRevoked,
 };
-use fc_domain::state::Revoke;
+use fc_domain::state::{FailingEffect, Revoke};
 use fc_domain::{
     Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
 };
@@ -32,11 +34,15 @@ use fc_github::{
     AppliedSettings, ArmState, FileFake, GitHub, GitHubError, MintedToken, NewPr, PrHandle,
     RepoSnapshot, Secret,
 };
+use fc_proto::operator::v1::StatusRequest;
+use fc_proto::operator::v1::operator_server::Operator as _;
 use fc_store::NewEvent;
 use fc_testkit::TestDb;
 use std::collections::VecDeque;
+use std::slice;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 const MAIN_HEAD: &str = "1111111111111111111111111111111111111111";
@@ -59,6 +65,10 @@ struct Scripted {
     arm_reads: Mutex<Vec<u64>>,
     /// How long `arm_state` and `apply_settings` hang before they fail.
     hangs: Mutex<Option<Duration>>,
+    /// Where the failures of effects are recorded, once a test measures time.
+    recorder: Mutex<Option<watch::Receiver<Arc<fc_domain::State>>>>,
+    /// The repo of each settings call, in their order.
+    configured: Mutex<Vec<RepoName>>,
 }
 
 impl Scripted {
@@ -75,6 +85,8 @@ impl Scripted {
             observed: Mutex::new(Vec::new()),
             arm_reads: Mutex::new(Vec::new()),
             hangs: Mutex::new(None),
+            recorder: Mutex::new(None),
+            configured: Mutex::new(Vec::new()),
         })
     }
 
@@ -91,6 +103,7 @@ impl Scripted {
         // This is no wait for a condition: it is how long the call takes
         // before the client gives up, and the test's paused clock jumps it.
         tokio::time::sleep(timeout).await;
+        self.hold_clock();
         Err(GitHubError::Transport("operation timed out".into()))
     }
 
@@ -102,9 +115,38 @@ impl Scripted {
         self.calls.lock().unwrap().push((call, Instant::now()));
         let mut failures = self.failures.lock().unwrap();
         match failures.front() {
-            Some((next, _)) if *next == call => Err(failures.pop_front().unwrap().1),
+            Some((next, _)) if *next == call => {
+                self.hold_clock();
+                Err(failures.pop_front().unwrap().1)
+            }
             _ => Ok(()),
         }
+    }
+
+    /// Has the clock stand still while the core records a failure of an
+    /// effect, from now on.
+    fn hold_clock_for(&self, writer: &Writer) {
+        *self.recorder.lock().unwrap() = Some(writer.watch());
+    }
+
+    /// The paused clock jumps to the next timer whenever every task waits,
+    /// also when one waits for Postgres. It does not while a blocking task
+    /// runs, so one runs until the failure is in the state. A failure after
+    /// the effect's alert may never be recorded, so it holds nothing.
+    fn hold_clock(&self) {
+        let Some(state) = self.recorder.lock().unwrap().clone() else {
+            return;
+        };
+        let before = state.borrow().failing_effects.clone();
+        if before.iter().any(FailingEffect::is_lasting) {
+            return;
+        }
+        tokio::task::spawn_blocking(move || {
+            let since = std::time::Instant::now();
+            while state.borrow().failing_effects == before && since.elapsed() < PATIENCE {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
     }
 
     fn lose(&self, call: &'static str) {
@@ -220,7 +262,11 @@ impl GitHub for Scripted {
         self.enter("arm_state")?;
         self.arm_reads.lock().unwrap().push(pr.number);
         self.hung().await?;
-        self.fake.arm_state(pr).await
+        let seen = self.fake.arm_state(pr).await;
+        if seen.is_err() {
+            self.hold_clock();
+        }
+        seen
     }
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> fc_github::Result<()> {
@@ -252,6 +298,7 @@ impl GitHub for Scripted {
         required_checks: &[String],
     ) -> fc_github::Result<AppliedSettings> {
         self.enter("apply_settings")?;
+        self.configured.lock().unwrap().push(repo.clone());
         self.hung().await?;
         self.fake
             .apply_settings(repo, integration_branch, required_checks)
@@ -342,7 +389,7 @@ impl Wait {
     }
 
     /// The writer's next state.
-    async fn next_state<T>(&mut self, watch: &mut tokio::sync::watch::Receiver<T>) {
+    async fn next_state<T>(&mut self, watch: &mut watch::Receiver<T>) {
         tokio::select! {
             changed = watch.changed() => changed.unwrap(),
             _ = &mut self.expired => panic!("the core did not get there in {PATIENCE:?}"),
@@ -439,6 +486,7 @@ async fn a_failed_effect_is_retried_with_a_wait_doubling_to_five_minutes() {
         gh.fail("apply_settings", api_error());
     }
     enrol(&writer).await;
+    gh.hold_clock_for(&writer);
     tokio::time::pause();
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     until(&writer, settings_applied).await;
@@ -463,6 +511,7 @@ async fn a_rate_limited_effect_waits_until_the_limit_ends() {
     gh.fail("apply_settings", rate_limited(Timestamp(now().0 + 60_000)));
     gh.fail("apply_settings", api_error());
     enrol(&writer).await;
+    gh.hold_clock_for(&writer);
     tokio::time::pause();
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     until(&writer, settings_applied).await;
@@ -1413,7 +1462,7 @@ async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not
     );
 }
 
-const HOUR: Duration = Duration::from_secs(3_600);
+const HOUR: Duration = Duration::from_hours(1);
 
 /// One poll of the repo: a poller polls at once when it starts, and at this
 /// cadence not again within a test. Returns the kind of what the poll
@@ -1595,6 +1644,7 @@ async fn disarms_that_fail_slowly_leave_every_other_effect_its_turn() {
     let before = gh.calls().len();
     let read_before = gh.arm_reads.lock().unwrap().len();
 
+    gh.hold_clock_for(&writer);
     tokio::time::pause();
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     poll_until(|| gh.calls().len() >= before + 7).await;
@@ -1621,6 +1671,31 @@ async fn disarms_that_fail_slowly_leave_every_other_effect_its_turn() {
     assert_eq!(gh.secs_from(before)[..7], [0, 30, 60, 90, 120, 150, 180]);
 }
 
+/// The runner took the due effects in the order of the outbox. Eight calls
+/// that each hang for 30 s take longer than the waits between their tries,
+/// so the first ones were due again and the last ones never ran.
+#[tokio::test]
+async fn effects_that_fail_slowly_all_have_their_turn() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    let repos: Vec<RepoName> = (1..=8)
+        .map(|n| RepoName(format!("acme/widgets-{n}")))
+        .collect();
+    for repo in &repos {
+        enrol_repo(&writer, repo.clone()).await;
+    }
+    gh.hang(Duration::from_secs(30));
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    poll_until(|| gh.count("apply_settings") >= 16).await;
+
+    let configured = gh.configured.lock().unwrap().clone();
+    assert_eq!(configured[..16], [repos.clone(), repos].concat());
+    assert_eq!(gh.secs_from(0)[7], 210);
+}
+
 /// The waits between the runner's reads of the PR for its disarm, in whole
 /// seconds. The read before them was for the arm.
 fn disarm_read_gaps(gh: &Scripted) -> Vec<u128> {
@@ -1643,6 +1718,7 @@ async fn a_disarm_is_never_more_than_thirty_seconds_away_while_github_fails() {
     // A rate limit is the one wait that outlasts the cap. Its end is a time
     // on the real clock, which runs on while the paused one jumps.
     gh.fail("arm_state", rate_limited(Timestamp(now().0 + 120_000)));
+    gh.hold_clock_for(&writer);
     tokio::time::pause();
     let pushed = PrObserved {
         observed_at: now(),
@@ -1681,6 +1757,7 @@ async fn a_disarm_is_never_more_than_thirty_seconds_away_while_its_pr_is_unreada
         Some("Could not resolve to a PullRequest with the number of 1."),
     );
     let reads = gh.count("arm_state");
+    gh.hold_clock_for(&writer);
     tokio::time::pause();
     let pushed = PrObserved {
         observed_at: now(),
@@ -1887,6 +1964,457 @@ async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_land
             .collect::<Vec<_>>(),
         vec![EventBody::AlertCleared(unreadable)]
     );
+}
+
+fn not_found() -> GitHubError {
+    GitHubError::Api {
+        status: 404,
+        message: r#"{"message":"Not Found"}"#.into(),
+    }
+}
+
+fn effect_alerts(state: &fc_domain::State) -> Vec<Alert> {
+    state
+        .alerts
+        .iter()
+        .filter(|a| matches!(a.kind, AlertKind::EffectFailing | AlertKind::DisarmFailing))
+        .cloned()
+        .collect()
+}
+
+async fn failures(db: &TestDb) -> Vec<(u32, u32)> {
+    recorded(db, |b| matches!(b, EventBody::EffectFailed(_)))
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            if let EventBody::EffectFailed(e) = e.body {
+                Some((e.refusals, e.failing_s))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// When the one effect that was given up was, as its alert says it.
+async fn given_up_at(db: &TestDb) -> i64 {
+    let given_up = recorded(db, |b| matches!(b, EventBody::EffectGivenUp(_))).await;
+    assert_eq!(given_up.len(), 1);
+    given_up[0].recorded_at.0
+}
+
+/// Issues 6 and 43. The settings of a repo the token cannot see were tried
+/// for ever, and only a line on stderr said so.
+#[tokio::test]
+async fn an_effect_github_refuses_for_good_is_recorded_alerts_and_stops_until_a_restart() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    for _ in 0..13 {
+        gh.fail("apply_settings", not_found());
+    }
+    enrol(&writer).await;
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::EffectGivenUp(_))).await;
+    let gaps = gh.gap_secs("apply_settings");
+    let recorded_failures = failures(&db).await;
+    // The wait shows that no try follows, so there is no condition to poll
+    // for. It passes at once on the paused clock.
+    tokio::time::sleep(Duration::from_hours(24)).await;
+    let a_day_later = gh.count("apply_settings");
+    let alerts = effect_alerts(&writer.state());
+
+    // The core stops and starts. It tries once more, GitHub still refuses,
+    // and then the repo is there.
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    drop(writer);
+    tokio::time::resume();
+    let writer = start(&db).await;
+    let on_restart = effect_alerts(&writer.state());
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, settings_applied).await;
+
+    assert_eq!(gaps, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+    let since_first = [0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 811, 1_111];
+    assert_eq!(
+        recorded_failures
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>(),
+        (1..=12).collect::<Vec<_>>()
+    );
+    assert!(
+        recorded_failures
+            .iter()
+            .zip(since_first)
+            .all(|((_, s), at)| s.abs_diff(at) <= 1),
+        "{recorded_failures:?}"
+    );
+    assert_eq!(a_day_later, 12);
+    let alert = Alert {
+        kind: AlertKind::EffectFailing,
+        subject: Subject::Repo { repo: repo() },
+        detail: format!(
+            "apply the repo settings (given up at {}; `core effect retry` tries it again): \
+             GitHub answered 404: {{\"message\":\"Not Found\"}}",
+            given_up_at(&db).await
+        ),
+    };
+    assert_eq!(alerts, slice::from_ref(&alert));
+    assert_eq!(on_restart, [alert]);
+    assert_eq!(gh.count("apply_settings"), 14);
+    assert_eq!(effect_alerts(&writer.state()), []);
+}
+
+/// GitHub answers with refusals too while it fails. Ten minutes of them are
+/// ten tries, and the eleventh succeeds.
+#[tokio::test]
+async fn an_outage_of_ten_minutes_gives_nothing_up_and_raises_no_alert() {
+    for error in [not_found(), api_error()] {
+        let db = fc_testkit::test_db().await;
+        let writer = start(&db).await;
+        let gh = Scripted::new();
+        for _ in 0..10 {
+            gh.fail("apply_settings", error.clone());
+        }
+        enrol(&writer).await;
+        gh.hold_clock_for(&writer);
+        tokio::time::pause();
+        tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+        until(&writer, settings_applied).await;
+
+        assert_eq!(gh.count("apply_settings"), 11, "{error}");
+        let decided = recorded(&db, |b| {
+            matches!(b, EventBody::EffectGivenUp(_) | EventBody::AlertRaised(_))
+        })
+        .await;
+        assert_eq!(decided, [], "{error}");
+        tokio::time::resume();
+    }
+}
+
+/// Only refusals in a row count. A failure of another kind keeps the time
+/// and ends the count, so GitHub gets ten more tries to change its answer. A
+/// used-up budget is such a failure.
+#[tokio::test]
+async fn an_outage_among_the_refusals_starts_their_count_again() {
+    for passing in [api_error(), rate_limited(Timestamp(now().0 + 60_000))] {
+        let db = fc_testkit::test_db().await;
+        let writer = start(&db).await;
+        let gh = Scripted::new();
+        for error in [not_found(), not_found(), passing.clone(), not_found()] {
+            gh.fail("apply_settings", error);
+        }
+        enrol(&writer).await;
+        gh.hold_clock_for(&writer);
+        tokio::time::pause();
+        tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+        until(&writer, settings_applied).await;
+
+        let counts: Vec<u32> = failures(&db).await.iter().map(|(n, _)| *n).collect();
+        assert_eq!(counts, [1, 2, 0, 1], "{passing}");
+        tokio::time::resume();
+    }
+}
+
+/// Once its alert stands, a failure of another kind adds nothing to the log.
+#[tokio::test]
+async fn an_outage_that_lasts_raises_one_alert_and_the_retries_go_on() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    for _ in 0..30 {
+        gh.fail("apply_settings", api_error());
+    }
+    enrol(&writer).await;
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, settings_applied).await;
+
+    assert_eq!(gh.count("apply_settings"), 31);
+    assert_eq!(failures(&db).await.len(), 12);
+    let alerts = recorded(&db, |b| {
+        matches!(b, EventBody::AlertRaised(_) | EventBody::AlertCleared(_))
+    })
+    .await;
+    let kinds: Vec<&str> = alerts.iter().map(|e| e.body.type_name()).collect();
+    assert_eq!(kinds, ["alert.raised", "alert.cleared"]);
+}
+
+/// The failures of an effect, as their count of refusals, with the give-up
+/// and the alerts between them, in the order of the log.
+async fn failure_log(db: &TestDb) -> Vec<String> {
+    let told = recorded(db, |b| {
+        let name = b.type_name();
+        name.starts_with("effect.") || name.starts_with("alert.")
+    });
+    let step = |event: Event| {
+        if let EventBody::EffectFailed(e) = event.body {
+            e.refusals.to_string()
+        } else {
+            event.body.type_name().to_owned()
+        }
+    };
+    told.await.into_iter().map(step).collect()
+}
+
+/// The alert of an outage stands when GitHub starts to refuse. Only recorded
+/// refusals give the effect up, so each of them is recorded all the same.
+/// After the last scripted failure the call succeeds, so a runner that does
+/// not give up ends the test too.
+#[tokio::test]
+async fn refusals_after_the_alert_of_an_outage_are_recorded_and_give_the_effect_up() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let gh = Scripted::new();
+    for error in [vec![api_error(); 12], vec![not_found(); 10]].concat() {
+        gh.fail("apply_settings", error);
+    }
+    enrol(&writer).await;
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, |state| {
+        settings_applied(state) || state.failing_effects.iter().any(FailingEffect::is_given_up)
+    })
+    .await;
+
+    let outage = ["0"; 12];
+    let first_refusal = ["alert.raised", "1", "alert.cleared", "alert.raised"];
+    let refusals = ["2", "3", "4", "5", "6", "7", "8", "9", "10"];
+    let end = ["effect.given_up", "alert.cleared", "alert.raised"];
+    assert_eq!(
+        failure_log(&db).await,
+        [&outage[..], &first_refusal, &refusals, &end].concat()
+    );
+    assert_eq!(gh.count("apply_settings"), 22);
+}
+
+/// A task whose pull request GitHub refuses waited for ever, with nothing in
+/// the log. The operator's command has it opened.
+#[tokio::test]
+async fn a_pull_request_github_refuses_is_given_up_until_the_operator_asks() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    for _ in 0..12 {
+        gh.fail("create_pr", GitHubError::Refused("no commits".into()));
+    }
+    let writer = start_with(&db, standard_tier()).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let at = dispatch_one(&writer).await;
+    report_finish(&writer, &gh, at, 1, serde_json::json!([])).await;
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::EffectGivenUp(_))).await;
+    // The wait shows that no try follows, so there is no condition to poll
+    // for. It passes at once on the paused clock.
+    tokio::time::sleep(Duration::from_hours(1)).await;
+    let tries = gh.count("create_pr");
+    let alerts = effect_alerts(&writer.state());
+
+    input(
+        &writer,
+        EventBody::EffectRetried(EffectRetried {
+            reason: "the branch has commits now".into(),
+        }),
+    )
+    .await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+
+    assert_eq!(tries, 12);
+    assert_eq!(
+        alerts,
+        [Alert {
+            kind: AlertKind::EffectFailing,
+            subject: Subject::Task { task_id: TaskId(1) },
+            detail: format!(
+                "open the pull request of {at} (given up at {}; `core effect retry` tries it \
+                 again): GitHub refused the call: no commits",
+                given_up_at(&db).await
+            ),
+        }]
+    );
+    assert_eq!(gh.count("create_pr"), 13);
+    assert_eq!(effect_alerts(&writer.state()), []);
+}
+
+/// The kinds of the alerts in the order `core status` shows them.
+async fn alert_kinds_of_status(writer: &Writer) -> Vec<String> {
+    let token = OperatorToken {
+        actor: OperatorActor::User,
+        hash: token_hash("fco_user"),
+    };
+    let service = OperatorService::new(writer.clone(), vec![token], true);
+    let mut request = tonic::Request::new(StatusRequest {});
+    request
+        .metadata_mut()
+        .insert("authorization", "Bearer fco_user".parse().unwrap());
+    let reply = service.status(request).await.unwrap().into_inner();
+    reply.alerts.into_iter().map(|a| a.kind).collect()
+}
+
+/// F6-J37: a disarm GitHub refuses is tried every thirty seconds for as long
+/// as it takes, also by a core that starts in the middle, and its alert
+/// stands until it succeeds.
+#[tokio::test]
+async fn a_disarm_github_refuses_is_never_given_up_and_raises_the_gravest_alert() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    for _ in 0..60 {
+        gh.fail("disable_auto_merge", not_found());
+    }
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    let pushed = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    let refused = InputRefused {
+        input: "LimitError".into(),
+        reason: "an older alert".into(),
+    };
+    input(&writer, EventBody::InputRefused(refused)).await;
+    input(&writer, EventBody::GhPrObserved(pushed)).await;
+    poll_until(|| gh.count("disable_auto_merge") >= 40).await;
+    // The runner stops before the reads of the log below: while one waits for
+    // Postgres the clock jumps, and the runner would reach the last failure.
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    let alerts = effect_alerts(&writer.state());
+    let before_restart = failures(&db).await.len();
+    let listed = alert_kinds_of_status(&writer).await;
+    let tries_before_restart = gh.count("disable_auto_merge");
+
+    drop(writer);
+    tokio::time::resume();
+    let writer = start_with(&db, standard_tier()).await;
+    let on_restart = effect_alerts(&writer.state());
+    tokio::time::pause();
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    let alert = Alert {
+        kind: AlertKind::DisarmFailing,
+        subject: Subject::Pr { pr: pr() },
+        detail: r#"turn auto-merge off: GitHub answered 404: {"message":"Not Found"}"#.into(),
+    };
+    assert_eq!(alerts, slice::from_ref(&alert));
+    assert_eq!(on_restart, [alert]);
+    assert_eq!(listed, ["disarm-failing", "input-refused"]);
+    // Failures at 0, 1, 3, 7, 15, 31, 61, 91 and 121 s: the last one raised
+    // the alert, and the log does not grow with the tries after it.
+    assert_eq!(before_restart, 9);
+    assert_eq!(failures(&db).await.len(), 9);
+    assert_eq!(gh.count("disable_auto_merge"), 61);
+    // The wait across the restart holds the time the core was down.
+    let mut gaps = gh.gap_secs("disable_auto_merge");
+    gaps.remove(tries_before_restart - 1);
+    assert_eq!(gaps.iter().max(), Some(&30), "{gaps:?}");
+    assert_eq!(effect_alerts(&writer.state()), []);
+    assert!(!the_pr(&gh).auto_merge);
+}
+
+/// A core runs until its one failing effect has failed for `failing_s`, and
+/// then it stops.
+async fn run_until_failing_for(gh: &Arc<Scripted>, writer: Writer, failing_s: u32) {
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, |state| {
+        let failing = state.failing_effects.first();
+        failing.is_some_and(|f| f.failing_s >= failing_s)
+    })
+    .await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    tokio::time::resume();
+}
+
+/// Runs `writer`, then a new core for each further entry of `stops`, and
+/// asserts that the alert `kind` comes with the last failure of the last one.
+async fn assert_alerts_at_last(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    writer: Writer,
+    stops: [u32; 3],
+    kind: AlertKind,
+) {
+    let mut writer = Some(writer);
+    for (core, stop) in stops.into_iter().enumerate() {
+        let writer = match writer.take() {
+            Some(first) => first,
+            None => start_with(db, standard_tier()).await,
+        };
+        run_until_failing_for(gh, writer.clone(), stop).await;
+        let kinds: Vec<AlertKind> = effect_alerts(&writer.state())
+            .iter()
+            .map(|a| a.kind)
+            .collect();
+        let expected = if core == 2 { vec![kind] } else { vec![] };
+        assert_eq!(kinds, expected, "core {core}, {stop} s");
+    }
+}
+
+/// Asserts the `failing_s` of every recorded failure, to the second.
+async fn assert_failed_at(db: &TestDb, expected: &[u32]) {
+    let seconds: Vec<u32> = failures(db).await.into_iter().map(|(_, s)| s).collect();
+    assert_eq!(seconds.len(), expected.len(), "{seconds:?}");
+    let near = |(a, b): (&u32, &u32)| a.abs_diff(*b) <= 1;
+    assert!(seconds.iter().zip(expected).all(near), "{seconds:?}");
+}
+
+/// Each core used to measure from its own first failure, so an effect that
+/// failed just short of the limit before each restart never alerted.
+///
+/// The failures are refusals: their count starts again with each core, so
+/// every failure changes the state, which is what `hold_clock` waits for.
+#[tokio::test]
+async fn the_time_to_the_alert_goes_on_across_restarts() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    for _ in 0..40 {
+        gh.fail("apply_settings", not_found());
+    }
+    let writer = start(&db).await;
+    enrol(&writer).await;
+
+    let stops = [811, 842, 900];
+    assert_alerts_at_last(&db, &gh, writer, stops, AlertKind::EffectFailing).await;
+
+    let first = [0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 811];
+    let second = [811, 812, 814, 818, 826, 842];
+    let third = [842, 843, 845, 849, 857, 873, 905];
+    assert_failed_at(&db, &[&first[..], &second, &third].concat()).await;
+}
+
+#[tokio::test]
+async fn the_time_to_the_alert_of_a_disarm_goes_on_across_restarts() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    for _ in 0..40 {
+        gh.fail("disable_auto_merge", not_found());
+    }
+    observe_and_record(&gh, &writer).await;
+
+    let stops = [91, 106, 120];
+    assert_alerts_at_last(&db, &gh, writer, stops, AlertKind::DisarmFailing).await;
+
+    let first = [0, 1, 3, 7, 15, 31, 61, 91];
+    let second = [91, 92, 94, 98, 106];
+    let third = [106, 107, 109, 113, 121];
+    assert_failed_at(&db, &[&first[..], &second, &third].concat()).await;
 }
 
 /// What GitHub lists as the changed files of PR 1, or `None` while it gives

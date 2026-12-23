@@ -103,6 +103,7 @@ fn a_row_with_no_free_slot_is_held_by_the_runtime_once() {
     let on_input = sim.input(EventBody::HostCmdAcked(HostCmdAcked {
         host_id: "h1".into(),
         cmd_seq: 1,
+        kill_of: None,
     }));
 
     assert_eq!(on_add, vec![row_held(2, no_slot(&["linux"]))]);

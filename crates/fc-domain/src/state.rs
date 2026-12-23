@@ -9,7 +9,7 @@ use crate::ids::{
 };
 use crate::knobs;
 use crate::model::{
-    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig,
+    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Conclusion, CoreConfig, Effect,
     FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState, KeptPath,
     KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 19;
+pub const STATE_VERSION: u32 = 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -50,13 +50,15 @@ pub struct State {
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
     pub alerts: Vec<Alert>,
-    /// Answers from a host for an attempt it does not hold, each waiting for
-    /// its `Kill` (refusal 2).
+    /// Attempts a host reported that it may not run (refusal 2), each until
+    /// the daemon answers its `Kill` (F5-J47).
     pub strays: Vec<Stray>,
     /// The last `input.refused`. Its alert is raised once (J124).
     pub refused_input: Option<InputRefused>,
     /// Refused `brief_update` calls waiting for `brief.update_refused`.
     pub brief_refusals: Vec<BriefRefusal>,
+    /// Each owed effect on GitHub whose last try failed (F6-J36).
+    pub failing_effects: Vec<FailingEffect>,
     /// The measured peaks of each task class, what admission sizes the
     /// class by (§1.3).
     pub class_peaks: Vec<ClassPeaks>,
@@ -613,6 +615,8 @@ pub struct Stop {
 pub struct Stray {
     pub at: AttemptRef,
     pub host_id: HostId,
+    /// Whether the newest report of the stray has its `attempt.kill_ordered`.
+    pub ordered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -621,6 +625,46 @@ pub struct BriefRefusal {
     pub brief_key: String,
     pub request_id: String,
     pub errors: Vec<String>,
+}
+
+/// An effect that failed and is still owed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailingEffect {
+    pub effect: Effect,
+    pub refusals: u32,
+    /// The time from its first failure to its last, without the time from a
+    /// core's last try to the first of the next core.
+    pub failing_s: u32,
+    pub reason: String,
+    pub given_up: Option<GivenUp>,
+}
+
+/// Outlives the retry, so that the alert stands unchanged until the effect
+/// succeeds or is given up again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenUp {
+    pub at: Timestamp,
+    /// The core tries it again.
+    pub retried: bool,
+}
+
+impl FailingEffect {
+    /// Whether the outbox leaves it out.
+    #[must_use]
+    pub fn is_given_up(&self) -> bool {
+        self.given_up.is_some_and(|given_up| !given_up.retried)
+    }
+
+    /// Whether it failed for long enough to need someone.
+    #[must_use]
+    pub fn is_lasting(&self) -> bool {
+        let limit = if self.effect.is_disarm() {
+            knobs::DISARM_ALERT
+        } else {
+            knobs::EFFECT_ALERT
+        };
+        Span::secs(self.failing_s.into()) >= limit
+    }
 }
 
 /// Why an operator command is refused before it is recorded.
@@ -684,6 +728,11 @@ impl State {
                     Owner::Own { .. } => true,
                 }
         })
+    }
+
+    #[must_use]
+    pub fn failing(&self, effect: &Effect) -> Option<&FailingEffect> {
+        self.failing_effects.iter().find(|f| f.effect == *effect)
     }
 
     /// The task a job links, if it links one.
@@ -843,8 +892,9 @@ impl State {
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting or queue-failed. It needs a task with
-    /// no live attempt, since the new job writes the task's branch (G11).
+    /// row whose PR is red, conflicting or queue-failed, or whose PR GitHub
+    /// does not let the core open (F6-J36). It needs a task with no live
+    /// attempt, since the new job writes the task's branch (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -864,11 +914,17 @@ impl State {
                     )
                 })
         };
+        let no_pr = || {
+            self.failing_effects.iter().any(|failing| {
+                matches!(&failing.effect, Effect::OpenPr { task_id: of, .. } if *of == task_id)
+                    && failing.is_lasting()
+            })
+        };
         match &task.state {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
-            TaskState::Running if stuck_pr() => Ok(()),
+            TaskState::Running if stuck_pr() || no_pr() => Ok(()),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }

@@ -117,11 +117,13 @@ pub(crate) fn undelivered(state: &State) -> Batch {
 }
 
 /// Refusal 2: an `Accept` or `Started` for an attempt that is not current,
-/// or from a host it was not placed on, is answered with `Kill`.
+/// or from a host it was not placed on, is answered with `Kill`. The outbox
+/// owes the `Kill` until the daemon answers it (F5-J47).
 pub(crate) fn strays(state: &State) -> Batch {
     state
         .strays
-        .first()
+        .iter()
+        .find(|stray| !stray.ordered)
         .map(|stray| {
             EventBody::AttemptKillOrdered(AttemptKillOrdered {
                 at: stray.at,
