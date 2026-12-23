@@ -312,7 +312,7 @@ verdict of a PR cannot change while a review of it runs.
 | situation | what happens |
 |---|---|
 | a new head is observed | a running review of the old head is cancelled. No new job starts until that one has finished, which takes the kill grace of 30 s, or up to HOST_LOST_MIN (10 min) when its host is silent. It takes up to USAGE_FRESH_MIN (20 min) when the run died by itself and its death waits for the usage feed. It takes up to START_DEADLINE (10 min) when the host never answers the `Assign`, and the alert `start-deadline` then names the host until it starts that runtime (F6-J58). It takes KILL_DEADLINE (5 min) when the host is online and never reports the death, and the alert `kill-unanswered` then names the host until it does ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)). Then the seven conditions are read for the new head |
-| an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it |
+| an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it. If that verdict is a `block`, the head is red by it, also when a newer verdict on another head answered its findings. The next head's review reads only the newest verdict of the PR, so it does not hear why the head that came back was red |
 | a head comes back while its cancelled review still ends | the order is final (F6-J51), so the head waits for that end and then gets a job of its own. `core status` shows `none (J-41 is cancelled and has not ended)` |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
 | a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
@@ -584,6 +584,7 @@ that neither table names has not been looked at.
 | the reviewed text makes the reviewer run something | the run has `Read`, `Glob` and `Grep` only (F5-J33) |
 | a verdict for another PR or head | the subject comes from the job, never from the result |
 | the reviewer's words on GitHub or in a prompt | the status holds the core's words (F6-J28), and findings reach a run as a file (F5-J44) |
+| a finding or a task text that forges a line of the core, such as one more finding or the end of the file | each line of such a text has a mark in front of it (F5-J66) |
 | the job that wrote a change reviews it | a review is always a new job (F6-J15) |
 
 **What does not stop it**
@@ -594,7 +595,7 @@ that neither table names has not been looked at.
 | a worker takes the daemon's GitHub token | the credential helper answers every process of the same OS user, for any job id that it names (verified). In the `dev` mode that token is the user's own (J105) | the App mode, and a separate OS user |
 | a worker merges by itself | with either login it can call GitHub's merge or queue API after it posted the status. Neither P8 nor the core is in that path. `review-mismatch` tells it afterwards | the same |
 | a worker forges the verdict | the operator token, the host token and the database URL of a local instance are files that the same OS user can read (verified, `tools/dev-live.sh`). With the host token it can send a `Result`. With the database it can write the log | a separate OS user |
-| a worker changes what the reviewer reads | the review's directory belongs to the same OS user. A process that outlives its attempt can edit `head` or `base.diff` between the placement and the read | a separate OS user, or a read-only mount for the run |
+| a worker changes what the reviewer reads | the review's directory belongs to the same OS user. A process that outlives its attempt can edit `head`, `base.diff`, `previous-verdict.txt` or `task.txt` between the placement and the read | a separate OS user, or a read-only mount for the run |
 | the code argues with the reviewer | the reviewer reads the author's text. The prompt says that it is no instruction, which is advice and no wall | nothing fully. A second, independent review of risky changes would lower it |
 | a diff that hides | one NUL byte makes a file binary in the diff, and an ignore file hides a file from `Grep`. The prompt tells the reviewer both (F5-J33). A very long line is whole in `base.diff` (verified, 300,016 bytes). Whether the tools of the run show the end of it was not tested, and the prompt does not name it | a check in the daemon that lists such files and lines |
 | a workflow of the PR merges it | a PR of a branch in the repo can edit the `permissions` of its own workflow, and so what its `GITHUB_TOKEN` may do ([workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)). **On a repo without a merge queue** it can then forge `review` and merge the PR (inferred, not tested). **On a repo with one** it cannot by itself: "If the target branch uses a merge queue, the built-in `GITHUB_TOKEN` cannot add pull requests to the queue" ([GitHub on Dependabot with Actions](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions)). Someone else, or a workflow with another token, must queue it. The queue commit then still lacks `review`, because the core posts there only for a head that it passed and armed (§3.3). So the forgery needs a second status, on the queue commit. A workflow that runs on `merge_group` could post it (inferred, not tested) | a pinned App |
@@ -888,6 +889,11 @@ against a local bare repository:
 9. `repeats: "V-9.9"`: accepted. The finding in `evidence[]` has `repeats_unknown: "V-9.9"` and
    no `repeats`. An unknown id of 200 characters with an escape sequence is stored escaped and
    cut (flow 5 §5.6).
+10. The record of the second review holds `fixed` and `why` for each finding of `V-1` that it
+    answers, and `core judgment show V-2` prints them.
+11. A review is `assigned`, and its host registers with `protocol_minor` 1: the attempt ends
+    `core-restart`, uncounted. A daemon of minor 2 gets the next one.
+12. A log whose `judgment.recorded` is version 1 folds, and the next review answers that verdict.
 
 **12. The core closes the PR of a row that ended** (§7):
 
@@ -1868,8 +1874,8 @@ Five more of 2026-12-23, for the rule that creates the review (§3.1).
   its result is not applied. Rejected: to wait for the word of the host, because a host that
   never gives it would leave each later head without a review.
 - **F6-J57** (2026-12-23): the reason of an `unstick` has at most 256 KB (256,000 bytes), and a
-  longer one is refused with both numbers. The worker's prompt holds all of it. No flow gives a
-  number for the text of a task. The number is that of an ingested document
+  longer one is refused with both numbers. The worker's prompt holds all of it. The title and
+  the text of a task have the same limit (F5-J65). The number is that of an ingested document
   ([flow 11 §5.1](flow-11-generators-goals.md#51-submitting)), the only limit of a flow on a text
   that an operator hands to a command. Rejected: the 2,000 characters of F5-J50, because that is
   one field of one finding, and a reason can quote every finding of a `block`.
@@ -2001,8 +2007,9 @@ One of 2026-12-23, for an arm whose facts are gone (§5, issue 82).
   because a draft, a new base and a row that ends leave the same request. Rejected: a new
   reason for the arm that outlived its row, because `not-armed` says what holds then: no arm of
   the core stands behind that auto-merge.
-  Not covered: an arm that was read back stays on when its PR becomes a draft or gets another
-  base. GitHub merges no draft (inferred, not tested). A new base after the arm is open.
+  Not covered: an arm that was read back stands in the core when its PR becomes a draft or gets
+  another base. For a draft, GitHub turned auto-merge off by itself (observed once, in the live run
+  of 2026-12-23), so the core then refuses the head (P6). A new base after the arm is open.
   Not covered: a read-back that is lost. The core stops after its call to GitHub and before
   `lander.armed`, the request is taken back, for example by a landing STOP, and GitHub queues the
   head before the next poll. The log then shows an entry in the queue and no arm behind it, like

@@ -23,6 +23,10 @@ use crate::state::{AttemptState, FinishedClaim, Host, State};
 /// An attempt whose `Result` or `Death` is recorded already has its end: the
 /// rule that applies or classifies it decides, and until then (a death that
 /// waits for the usage-feed check, §7.2) nothing here ends it uncounted.
+///
+/// An `assigned` attempt goes to this daemon again, unless the daemon cannot
+/// place its kind (F5-J44): an older core placed it, or the daemon was
+/// replaced by an older one. Its prompt would name files that nobody writes.
 pub(crate) fn sessions(state: &State) -> Batch {
     let Some((host, running)) = state
         .hosts
@@ -51,7 +55,9 @@ pub(crate) fn sessions(state: &State) -> Batch {
             continue;
         }
         let reported = running.iter().any(|r| r.at == at);
-        if reported || attempt.state != AttemptState::Assigned {
+        let registration = host.registration.as_ref();
+        let is_placed = registration.is_some_and(|r| r.places(job.kind()));
+        if reported || attempt.state != AttemptState::Assigned || !is_placed {
             out.extend(death(
                 state,
                 job,

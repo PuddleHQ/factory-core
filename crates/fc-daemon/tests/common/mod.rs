@@ -414,6 +414,8 @@ disk_gb_total = 100
                 task_id: task.into(),
                 judged_head: false,
                 last_failure: String::new(),
+                previous_verdict: String::new(),
+                task_text: String::new(),
             }),
             token: Some(TokenGrant {
                 job_id: job.into(),

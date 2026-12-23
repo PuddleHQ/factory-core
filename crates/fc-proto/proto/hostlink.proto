@@ -247,7 +247,11 @@ message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
 message Worktree { reserved 2; string repo = 1; string branch = 3;
                    string start_from_sha = 4; string task_id = 5;
                    string base_branch = 6; bool judged_head = 7;
-                   string last_failure = 8; }
+                   string last_failure = 8;
+                   // The content of the files that a review reads beside the
+                   // head (F5-J44, F5-J45). Empty: there is no such file. A
+                   // daemon before protocol_minor 2 ignores both.
+                   string previous_verdict = 9; string task_text = 10; }
 message ToolProfile { repeated string tools = 1; repeated string allow = 2;
                       repeated string deny = 3; }
 // task_id is the id of a task, or of a job without one. The daemon reads no

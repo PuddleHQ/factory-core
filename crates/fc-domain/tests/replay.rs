@@ -800,6 +800,54 @@ fn unjudged() -> Sim {
     sim
 }
 
+/// After a `block`, the review of the next head leaves its finding out, then
+/// loses it, and then repeats it.
+fn answered_verdict() -> Sim {
+    let (mut sim, first) = under_review();
+    sim.start(at(first, 1));
+    sim.input(verdict_of(at(first, 1), "block", &[true]));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "fix V-1.1".into(),
+    }));
+    let worker = sim.current(1);
+    sim.start(worker);
+    sim.input(finish_with_branch(worker, HEAD2));
+    show(&mut sim, 7, HEAD2);
+    let (second, _) = active_review(&sim, 7).unwrap();
+    let open = json!([{"finding": "V-1.1", "fixed": false, "why": "still there"}]);
+    let answers = [
+        (json!([]), None),
+        (open.clone(), None),
+        (open, Some("V-1.1")),
+    ];
+    for ((previous, repeats), attempt) in answers.into_iter().zip(1..) {
+        let found = |repeats: Option<&str>| {
+            json!({"file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": true,
+                "repeats": repeats})
+        };
+        let payload = json!({"verdict": "block", "findings": [found(repeats), found(Some("V-9.9"))],
+            "previous": previous, "summary": "s"});
+        sim.start(at(second, attempt));
+        sim.input(result(at(second, attempt), review_result(&payload), None));
+    }
+    assert_eq!(sim.state.judgments.len(), 2);
+    sim
+}
+
+/// The host of an assigned review registers with a daemon that cannot place
+/// it, and then with one that can.
+fn older_daemon() -> Sim {
+    let (mut sim, job) = under_review();
+    let mut older = registration("h1", 16, &[]);
+    older.protocol.minor = 1;
+    sim.input(EventBody::HostRegistered(older));
+    assert_eq!(sim.state.attempt(at(job, 2)), None);
+    sim.input(register("h1", 16, &[]));
+    assert!(sim.state.attempt(at(job, 2)).is_some());
+    sim
+}
+
 /// The review of a core without a `complex` tier waits until the core starts
 /// with one.
 fn no_reviewer() -> Sim {
@@ -1336,6 +1384,8 @@ fn every_run() -> Vec<Sim> {
     runs.extend(standstills());
     runs.push(lifecycle());
     runs.push(overruled_verdicts());
+    runs.push(answered_verdict());
+    runs.push(older_daemon());
     runs.push(stale_arm());
     runs.push(ended_refusals());
     runs.push(dropped_after_a_refusal());

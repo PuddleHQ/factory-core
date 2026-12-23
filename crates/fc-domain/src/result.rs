@@ -14,6 +14,7 @@ use crate::brief::BriefFinal;
 use crate::ids::{DecisionId, Tags, TaskId};
 use crate::knobs::{MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX};
 use crate::model::{Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome};
+use crate::payload::{Answer, Evidence, JudgmentRecorded, Repeats};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,8 +79,8 @@ pub struct WorkerResult {
     pub brief_final: BriefFinal,
 }
 
-/// One finding of a review (§5.6). `judgment.recorded` stores it as it is
-/// here, so a changed field is a changed event.
+/// One finding of a review as its run returns it (§5.6). The record holds it
+/// as an [`Evidence`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     pub file: String,
@@ -88,6 +89,8 @@ pub struct Finding {
     pub why: String,
     pub way_out: String,
     pub blocking: bool,
+    /// The id of the old finding that this one brings back, unchecked.
+    pub repeats: Option<String>,
 }
 
 /// What became of a blocking finding of the previous verdict (§5.6).
@@ -275,4 +278,88 @@ pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
         summary: review.summary,
         brief_final,
     })
+}
+
+impl ReviewResult {
+    /// Holds the result to the last verdict of the PR, and returns its
+    /// findings and its answers as the record keeps them (flow 5 §5.6).
+    /// Refused is only what leaves open whether an old blocking finding still
+    /// blocks. An answer to anything else is ignored.
+    pub fn held_to(
+        self,
+        last: Option<&JudgmentRecorded>,
+    ) -> Result<(Vec<Evidence>, Vec<Answer>), String> {
+        let old: Vec<(String, bool)> = last
+            .into_iter()
+            .flat_map(JudgmentRecorded::findings)
+            .map(|(id, finding)| (id.to_string(), finding.blocking))
+            .collect();
+        // Of two answers, both have to say fixed.
+        let answer_to = |id: &String| {
+            let answers = self.previous.iter().filter(|a| a.finding.trim() == id);
+            answers.min_by_key(|answer| answer.fixed)
+        };
+        let answers: Vec<Answer> = old
+            .iter()
+            .filter_map(|(id, _)| {
+                answer_to(id).map(|answer| Answer {
+                    finding: id.clone(),
+                    fixed: answer.fixed,
+                    why: answer.why.clone(),
+                })
+            })
+            .collect();
+        let blocked = || old.iter().filter(|(_, blocking)| *blocking);
+        if let Some((id, _)) = blocked().find(|(id, _)| answer_to(id).is_none()) {
+            return Err(format!("previous names no answer to {id}"));
+        }
+        let is_repeated = |id: &String| {
+            let mut repeats = self.findings.iter().filter(|f| f.blocking);
+            repeats.any(|f| f.repeats.as_ref().is_some_and(|named| named.trim() == id))
+        };
+        let is_open = |id: &String| answer_to(id).is_some_and(|answer| !answer.fixed);
+        if let Some((id, _)) = blocked().find(|(id, _)| is_open(id) && !is_repeated(id)) {
+            return Err(format!(
+                "{id} is not fixed, and no blocking finding repeats it"
+            ));
+        }
+        let repeats = |named: String| {
+            let named = named.trim();
+            if old.iter().any(|(id, _)| id == named) {
+                Repeats::Known(named.to_owned())
+            } else {
+                Repeats::Unknown(quoted(named))
+            }
+        };
+        let evidence = self
+            .findings
+            .into_iter()
+            .map(|finding| Evidence {
+                file: finding.file,
+                line: finding.line,
+                what: finding.what,
+                why: finding.why,
+                way_out: finding.way_out,
+                blocking: finding.blocking,
+                repeats: finding.repeats.map(repeats),
+            })
+            .collect();
+        Ok((evidence, answers))
+    }
+}
+
+/// The most characters of a result's string that a field of the core quotes.
+const QUOTED_MAX: usize = 80;
+
+/// A string of a result as the core quotes it in a field of its own (F5-J46):
+/// cut, then escaped as `{:?}` does, without the outer quotes. A log holds
+/// what this returns, so it never changes.
+fn quoted(text: &str) -> String {
+    let mut cut: String = text.chars().take(QUOTED_MAX).collect();
+    if cut.len() < text.len() {
+        cut.push_str("...");
+    }
+    let escaped = format!("{cut:?}");
+    let inner = escaped.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+    inner.unwrap_or_default().to_owned()
 }

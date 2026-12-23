@@ -451,11 +451,12 @@ const JUDGED_BASE: &str = "refs/judged/base";
 
 /// Places the commit a run judges (`Worktree.judged_head`) in `dir`: the
 /// commit itself, detached and on no branch, in `head`, its diff against
-/// the merge base with the integration branch in `base.diff`, and the
-/// core's `last_failure`, if any, in `last-failure.txt`. The run starts in
-/// `dir`, which is no repository, so the runtime reads the checkout as files
-/// and takes no settings from it. The daemon writes the diff, because the
-/// run has no shell to ask git for it.
+/// the merge base with the integration branch in `base.diff`, and each text
+/// of the core that is not empty in its file: `last_failure`,
+/// `previous_verdict` and `task_text`. The run starts in `dir`, which is no
+/// repository, so the runtime reads the checkout as files and takes no
+/// settings from it. The daemon writes the diff, because the run has no shell
+/// to ask git for it.
 ///
 /// `head` is a repository of its own, and the commit and the integration
 /// branch come into it straight from the remote. A run with a shell shares
@@ -549,8 +550,14 @@ async fn place_judged(
     if std::fs::metadata(&diff)?.len() == 0 {
         bail!("the head changes nothing against {main}");
     }
-    if !wt.last_failure.is_empty() {
-        std::fs::write(dir.join(judged::LAST_FAILURE), &wt.last_failure)?;
+    for (name, text) in [
+        (judged::LAST_FAILURE, &wt.last_failure),
+        (judged::PREVIOUS_VERDICT, &wt.previous_verdict),
+        (judged::TASK, &wt.task_text),
+    ] {
+        if !text.is_empty() {
+            std::fs::write(dir.join(name), text).with_context(|| format!("writing {name}"))?;
+        }
     }
     unfinished.placed = true;
     Ok(Placed {

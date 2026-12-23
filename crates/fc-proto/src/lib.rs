@@ -15,10 +15,15 @@ pub mod judged {
     pub const DIFF: &str = "base.diff";
     /// Why the last result was not valid: the core's `Worktree.last_failure`
     /// at the start, and the errors of the run's own result before its
-    /// resume. Somebody else's words reach the run in this file only. A
-    /// prompt names the file and never holds them, because the CLI reads
-    /// the file that an `@path` in a prompt names.
+    /// resume. Somebody else's words reach the run in this file and the two
+    /// below. A prompt names a file and never holds them, because the CLI
+    /// reads the file that an `@path` in a prompt names.
     pub const LAST_FAILURE: &str = "last-failure.txt";
+    /// The last verdict on the pull request: the core's
+    /// `Worktree.previous_verdict`.
+    pub const PREVIOUS_VERDICT: &str = "previous-verdict.txt";
+    /// The task the pull request is for: the core's `Worktree.task_text`.
+    pub const TASK: &str = "task.txt";
 }
 
 /// `factory.hostlink.v1`: `Register` and the bidirectional `Link` stream.

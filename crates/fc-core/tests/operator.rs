@@ -222,11 +222,16 @@ impl Core {
         let mut enrol = host_add("host", "work-1", "sub");
         enrol.get_mut().max_jobs = max_jobs;
         self.service.host_add(enrol).await.unwrap();
+        self.register(2).await;
+    }
+
+    /// The daemon of `work-1` registers with this `protocol_minor`.
+    async fn register(&self, minor: u32) {
         self.submit(EventBody::HostRegistered(HostRegistered {
             host_id: host(),
             boot_id: "work-1-boot".into(),
             daemon_version: "0.1.0".into(),
-            protocol: Protocol { major: 1, minor: 1 },
+            protocol: Protocol { major: 1, minor },
             tags: ["linux".to_owned()].into(),
             resources: Resources {
                 cores: 64,
@@ -1258,6 +1263,31 @@ async fn an_unstick_takes_a_reason_of_256_000_bytes() {
     assert_eq!(state.tasks[&TaskId(1)].unstuck_for, Some(longest));
 }
 
+/// F5-J65: the next `Assign` of the task's review holds both.
+#[tokio::test]
+async fn a_task_takes_a_title_and_a_text_of_256_000_bytes_together() {
+    let core = core().await;
+    core.ready().await;
+    let long = |key: &str, text: usize| pb::TaskAddRequest {
+        text: "x".repeat(text),
+        ..task(key, "title")
+    };
+
+    let refused = core.task_add(long("t1", 255_996)).await;
+    core.task_add(long("t2", 255_995)).await.unwrap();
+
+    assert_eq!(
+        refusal(refused),
+        (
+            Code::InvalidArgument,
+            "the title and the text of a task have 256001 bytes, at most 256000".to_owned()
+        )
+    );
+    let state = core.writer.state();
+    assert_eq!(state.tasks.len(), 1);
+    assert_eq!(state.tasks[&TaskId(1)].text.len(), 255_995);
+}
+
 fn behind(key: &str, dep: &str) -> pb::TaskAddRequest {
     pb::TaskAddRequest {
         deps: vec![dep.into()],
@@ -1656,6 +1686,40 @@ async fn the_status_shows_an_active_job_without_a_task_and_what_holds_it() {
     );
 }
 
+/// F5-J44: a daemon of minor 1 would write neither the last verdict nor the
+/// task, so the review waits for a later one, and the status says for which.
+#[tokio::test]
+async fn the_status_of_a_review_names_the_daemon_that_it_waits_for() {
+    let log = [review_created(900, 7, None)];
+    let core = core_with(true, &[Tier::Complex], &log).await;
+    core.repo_add("repo", "acme/widgets").await.unwrap();
+    let host = host_add("host", "work-1", "sub");
+    core.service.host_add(host).await.unwrap();
+    core.register(1).await;
+
+    let old = core.status().await;
+    core.register(2).await;
+    let new = core.status().await;
+
+    let alerts = |status: &pb::StatusReply| -> Vec<String> {
+        let unfittable = status.alerts.iter().filter(|a| a.kind == "unfittable");
+        unfittable.map(|alert| alert.detail.clone()).collect()
+    };
+    assert_eq!(
+        old.jobs[0].wait,
+        "no online host has a free slot for claude-cli"
+    );
+    assert_eq!(
+        alerts(&old),
+        [
+            "no registered host has the tags and the capacity, with a daemon of protocol minor 2 or \
+          later"
+        ]
+    );
+    assert_eq!((new.jobs[0].wait.as_str(), new.jobs[0].attempt), ("", 1));
+    assert_eq!(alerts(&new), Vec::<String>::new());
+}
+
 /// Flow 6 §14: the review of the head, or what holds it back.
 #[tokio::test]
 async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
@@ -2018,6 +2082,8 @@ async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
         why: texts[1].into(),
         way_out: texts[2].into(),
         blocking,
+        repeats: String::new(),
+        repeats_unknown: String::new(),
     };
     assert_eq!(
         shown,
@@ -2044,6 +2110,7 @@ async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
                     ["stale command", "the flag was renamed", "write --all"]
                 ),
             ],
+            previous: vec![],
         }
     );
     assert_eq!(unknown, (Code::NotFound, "no judgment V-9".into()));

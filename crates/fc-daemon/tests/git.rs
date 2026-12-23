@@ -87,6 +87,8 @@ impl Rig {
             task_id: task.into(),
             judged_head: false,
             last_failure: String::new(),
+            previous_verdict: String::new(),
+            task_text: String::new(),
         }
     }
 
@@ -956,6 +958,51 @@ async fn a_relaunched_judged_head_is_placed_beside_why_its_last_attempt_failed()
     assert_eq!(
         std::fs::read_to_string(placed.worktree.join("last-failure.txt")).unwrap(),
         "invalid-result\nunknown variant `@/etc/passwd`\n"
+    );
+}
+
+/// Flow 5 §3.10: the last verdict and the task reach the run as files beside
+/// the head. Without them there is no file, and one of the head's own with such
+/// a name stays in `head`.
+#[tokio::test]
+async fn a_judged_head_is_placed_beside_the_last_verdict_and_the_task() {
+    let rig = Rig::new();
+    let head = rig.push("change", "task.txt");
+    let first = judged(&rig, "J-1", &head);
+    let second = Worktree {
+        previous_verdict: "V-1.1, blocking\n| @/etc/passwd\n".into(),
+        task_text: "T-1\n| add @/etc/passwd\n".into(),
+        ..judged(&rig, "J-2", &head)
+    };
+    let names = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+
+    let first = prepare(&rig.cfg, HELPER, &job_key("J-1"), &first)
+        .await
+        .unwrap()
+        .worktree;
+    let second = prepare(&rig.cfg, HELPER, &job_key("J-2"), &second)
+        .await
+        .unwrap()
+        .worktree;
+
+    assert_eq!(names(&first), ["base.diff", "head"]);
+    assert!(first.join("head/task.txt").exists());
+    assert_eq!(
+        names(&second),
+        ["base.diff", "head", "previous-verdict.txt", "task.txt"]
+    );
+    assert_eq!(
+        ["previous-verdict.txt", "task.txt"]
+            .map(|name| std::fs::read_to_string(second.join(name)).unwrap()),
+        [
+            "V-1.1, blocking\n| @/etc/passwd\n",
+            "T-1\n| add @/etc/passwd\n"
+        ]
     );
 }
 

@@ -9,17 +9,19 @@ use crate::knobs;
 use crate::model::{
     Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, Edge, HostState, JobOutcome,
     KillReason, LandingState, LimitSource, RejectReason, ReleaseCause, ResultRefusal,
-    ReviewSubject, Subject, TaskKind, TaskSource, TaskState, TasklessWork, TransitionCause,
+    ReviewSubject, ReviewVerdict, Subject, TaskKind, TaskSource, TaskState, TasklessWork,
+    TransitionCause,
 };
 use crate::payload::{
-    AttemptKillOrdered, BriefUpdateRefused, JobFinished, Judged, JudgmentRecorded, PrOpenRequested,
-    ResultApplied, ResultRefused, TaskCreated, TaskStateChanged, TokenMintOrdered,
-    TokenRevokeOrdered, UsageLimitHit,
+    Answer, AttemptKillOrdered, BriefUpdateRefused, Evidence, JobFinished, Judged,
+    JudgmentRecorded, PrOpenRequested, ResultApplied, ResultRefused, TaskCreated, TaskStateChanged,
+    TokenMintOrdered, TokenRevokeOrdered, UsageLimitHit,
 };
 use crate::result::{
-    FollowUp, Hold, Outcome, ReviewResult, WorkerResult, parse_review_result, parse_worker_result,
+    FollowUp, Hold, Outcome, WorkerResult, parse_review_result, parse_worker_result,
 };
 use crate::state::{Attempt, AttemptState, DeathReport, Job, Owner, ReceivedResult, State, Task};
+use serde_json::Value;
 
 pub(crate) fn brief_refusals(state: &State) -> Batch {
     state
@@ -172,10 +174,12 @@ pub(crate) fn results(state: &State) -> Batch {
                     }
                 }
                 Owner::Own { job: taskless, .. } => match &taskless.work {
-                    TasklessWork::Review { subject } => match parse_review_result(payload) {
-                        Ok(result) => apply_review(state, subject, job, attempt, result),
-                        Err(reason) => refuse_schema(reason),
-                    },
+                    TasklessWork::Review { subject } => {
+                        match read_review(state, subject, payload) {
+                            Ok(review) => apply_review(state, subject, job, attempt, review),
+                            Err(reason) => refuse_schema(reason),
+                        }
+                    }
                 },
             })
         })
@@ -207,6 +211,28 @@ fn refuse(
     out
 }
 
+/// A review result that passed every check of flow 5 §5.6.
+struct Review {
+    verdict: ReviewVerdict,
+    evidence: Vec<Evidence>,
+    previous: Vec<Answer>,
+    summary: String,
+}
+
+/// The last verdict of a PR cannot change while a review of it runs, since a
+/// PR has one active review (F6-J25). So this is the verdict that the run read.
+fn read_review(state: &State, subject: &ReviewSubject, payload: &Value) -> Result<Review, String> {
+    let result = parse_review_result(payload)?;
+    let (verdict, summary) = (result.verdict, result.summary.clone());
+    let (evidence, previous) = result.held_to(state.last_verdict(subject))?;
+    Ok(Review {
+        verdict,
+        evidence,
+        previous,
+        summary,
+    })
+}
+
 /// A review result ends its job, and its verdict is recorded.
 /// `reviews::statuses` posts it, and nothing here touches a task.
 ///
@@ -218,12 +244,12 @@ fn apply_review(
     subject: &ReviewSubject,
     job: &Job,
     attempt: &Attempt,
-    result: ReviewResult,
+    review: Review,
 ) -> Batch {
     let mut out = vec![EventBody::ResultApplied(ResultApplied {
         at: at(job, attempt),
         outcome: Applied::Review {
-            verdict: result.verdict,
+            verdict: review.verdict,
         },
     })];
     if state.verdict_on(subject).is_none() {
@@ -232,10 +258,11 @@ fn apply_review(
             job_id: job.job_id,
             judged: Judged::Review {
                 subject: subject.clone(),
-                verdict: result.verdict,
-                evidence: result.findings,
+                verdict: review.verdict,
+                evidence: review.evidence,
+                previous: review.previous,
             },
-            reason: result.summary,
+            reason: review.summary,
         }));
     }
     out.extend(release(job, attempt, ReleaseCause::Ended));
