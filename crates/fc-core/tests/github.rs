@@ -17,8 +17,8 @@ use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
     HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, QueueEntry,
-    RejectReason, Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, Subject, TaskKind,
-    TaskSource, Tier, Totals,
+    RejectReason, Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, Subject,
+    TaskKind, TaskSource, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
@@ -31,8 +31,8 @@ use fc_domain::{
     Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
 };
 use fc_github::{
-    AppliedSettings, ArmState, FileFake, GitHub, GitHubError, MintedToken, NewPr, PrHandle,
-    RepoSnapshot, Secret,
+    AppliedSettings, ArmState, ClosedPr, FakeQueue, FileFake, GitHub, GitHubError, MintedToken,
+    NewPr, PrHandle, RepoSnapshot, Secret, SeenStatus,
 };
 use fc_proto::operator::v1::StatusRequest;
 use fc_proto::operator::v1::operator_server::Operator as _;
@@ -289,6 +289,33 @@ impl GitHub for Scripted {
     async fn merge(&self, pr: &PrRef, sha: &str) -> fc_github::Result<String> {
         self.enter("merge")?;
         self.fake.merge(pr, sha).await
+    }
+
+    async fn review_status(
+        &self,
+        repo: &RepoName,
+        sha: &str,
+    ) -> fc_github::Result<Option<SeenStatus>> {
+        self.enter("review_status")?;
+        self.fake.review_status(repo, sha).await
+    }
+
+    async fn post_status(
+        &self,
+        repo: &RepoName,
+        sha: &str,
+        state: StatusState,
+        description: &str,
+    ) -> fc_github::Result<()> {
+        self.enter("post_status")?;
+        let posted = self.fake.post_status(repo, sha, state, description).await;
+        self.answer("post_status", posted)
+    }
+
+    async fn close_pr(&self, pr: &PrRef) -> fc_github::Result<ClosedPr> {
+        self.enter("close_pr")?;
+        let closed = self.fake.close_pr(pr).await;
+        self.answer("close_pr", closed)
     }
 
     async fn apply_settings(
@@ -2583,7 +2610,7 @@ async fn another_commit_of_the_queue_entry_alone_is_news() {
         gh.fake
             .with_world(|world| {
                 let fake = world.repos.get_mut(&repo()).unwrap();
-                fake.queue_holds = true;
+                fake.queue = FakeQueue::Holds;
                 fake.prs[0].queued = true;
                 fake.prs[0].queue_commit = Some(sha.to_owned());
             })
