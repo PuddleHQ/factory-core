@@ -47,7 +47,7 @@ the queue is dry and flow 11 consults the generators.
 
 **Binding**: the one constraint that holds a row or job, the first that fails
 in the order of §2 and then §4. The code has the type already, with three
-values (`Binding` in `crates/fc-domain/src/placement.rs`).
+values (`Binding` in `crates/fc-domain/src/placement/mod.rs`).
 
 | binding | set by | carries |
 |---|---|---|
