@@ -309,6 +309,29 @@ fn only_the_other_required_checks_count() {
     }
 }
 
+/// The settings can be read back after the first poll of the PR. The next poll
+/// shows nothing new, so no observation would create the review.
+#[test]
+fn a_head_that_was_seen_before_the_ruleset_gets_its_review_when_the_ruleset_is_read_back() {
+    let mut sim = Sim::new();
+    sim.boot(config_with_complex(None));
+    sim.input(common::enrol_repo());
+    sim.input(enrol_host("h1"));
+    sim.input(register("h1", 16, &[]));
+    open_pr(&mut sim, 1, 7, HEAD);
+
+    let on_green = sim.input(green(HEAD));
+    let before = due(&sim);
+    let on_ruleset = sim.input(requiring(&["ci", "review"]));
+
+    assert_eq!(on_green, vec![]);
+    assert_eq!(before, held(NoReview::NotRequired));
+    let job = review_of(&sim, HEAD);
+    assert_eq!(reviews_created(&on_ruleset), vec![(job, head(7, HEAD))]);
+    assert!(sim.state.attempt(at(job, 1)).is_some());
+    sim.assert_replays();
+}
+
 #[test]
 fn a_repo_that_does_not_require_review_lands_without_one() {
     let mut sim = Sim::ready_with(config_with_complex(None));

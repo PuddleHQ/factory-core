@@ -73,11 +73,11 @@ status named `review` in the observation is ignored, in any case (F6-J60), and t
 takes its place:
 `block` is a failed check, `pass` and `notes` are a passed one, and no verdict is a check
 that has not reported. One pure function computes the state from the record, the ruleset and
-the verdict. Three folds call it: `gh.pr_observed`, `judgment.recorded`, and
-`repo.settings_applied` for every landing record of the repo, when the repo required `review`
-before it or requires it now. So a verdict moves the PR in its own pass, without a new
-observation. And a ruleset that starts to require `review` takes `green` and `armed` from a head without a verdict at once. Otherwise P8 would refuse that
-head, and `refused` would hold after the verdict came (§4). An arm that was requested and not
+the verdict. Three folds call it, on every repo: `gh.pr_observed`, `judgment.recorded`, and
+`repo.settings_applied` for every landing record of the repo. So a verdict moves the PR in its
+own pass, without a new observation. A PR that was seen before the ruleset was read back does
+not stay `open` until its next change. And a ruleset that starts to require `review` takes
+`green` and `armed` from a head without a verdict at once. Otherwise P8 would refuse that head, and `refused` would hold after the verdict came (§4). An arm that was requested and not
 read back is forgotten then, and one that was read back is taken back (§5, F6-J61).
 When several states fit, the first of this order holds: `merged`, `closed`, `conflict`,
 `queued`, `queue-failed`, `red`, `refused`, `armed`, `green`, `open`.
@@ -420,12 +420,20 @@ and that includes the fix for a broken core
   way, a head pushed to an armed PR can merge before the core sees it, if that push also
   forges the status. A driver PR has no landing record, so only the unpinned status
   guards it.
+- **Also open: a ruleset that changes after the enrolment.** The core reads the ruleset of a
+  repo until `repo.settings_applied` is recorded once, and never again. A repo that starts to
+  require `review` later keeps the old rule in the core, which then lands on the status that
+  GitHub shows. So the running core does not produce the second `repo.settings_applied` of
+  tests 10.8 and 10.12 in [§3.5](#35-tests-that-the-code-must-have-mwe) yet. Reading the ruleset again is an issue of
+  its own.
 - **How it shows** (**judgment**, F6-J32). The alert `review-mismatch` names the PR in two
   cases:
   - The PR is open, the core's status on the head was read back, and an observation that the
     core asked for after that (F6-J62) shows any check or status named `review` on that head,
-    in any case (F6-J60), whose conclusion contradicts the verdict. One that is missing or has not concluded contradicts nothing. The alert clears
-    when they agree again, the head changes, or the PR merges or closes. The PR keeps the
+    in any case (F6-J60), whose conclusion contradicts the verdict. One that is missing or has
+    not concluded contradicts nothing. So a `pending` that somebody posts over the core's
+    `success` leaves the PR `green` or `armed` with no alert, while GitHub holds it back. The
+    alert clears when they agree again, the head changes, or the PR merges or closes. The PR keeps the
     landing state of the core's verdict.
   - The observation that shows the merge finds no `pass` or `notes` of the core on the merged
     head, on a repo that requires `review`. This is judged once, at that observation, so a
@@ -795,6 +803,8 @@ against a local bare repository:
 15. After the unstick of a `block`, the pushed head gets a new review.
 16. Only a daemon from before PR 1 (`protocol_minor` 0) is there: the job waits as `runtime`, and
     `unfittable` names it.
+17. The checks pass before the ruleset is read back: no job. The ruleset is read back and
+    requires `review`: the job is created in that pass, without a new observation.
 
 **10. The core lands only on its own verdict** (§1, §3.2, §4):
 
@@ -1753,8 +1763,9 @@ Four more of 2026-12-23, for landing on the core's own verdict (§1, §3.2).
   that never asked for its review.
 - **F6-J61** (2026-12-23, the reason `unreviewed` is a stored word): an arm of the core on a head
   that needs a verdict and has none is taken back, also when the queue holds the head by now.
-  This happens when a ruleset starts to require `review`, and once for each PR that a core of
-  before this rule armed on GitHub's status. Rejected: leaving it on, because GitHub would then
+  This happens when a ruleset starts to require `review`, which the core does not notice after
+  the enrolment yet (§3.2), and once for each PR that a core of before this rule armed on
+  GitHub's status. Rejected: leaving it on, because GitHub would then
   wait for a status that anybody can forge, and merge on the core's arm. An entry in the queue
   that the core did not make stays.
 - **F6-J62** (2026-12-23): `observed_at` is the time at which the core asked GitHub, and an
@@ -1763,6 +1774,7 @@ Four more of 2026-12-23, for landing on the core's own verdict (§1, §3.2).
   Otherwise the poller would take a second `failure` of somebody else for no news (F6-J9).
   Rejected: any observation recorded after the read-back, because a poll that began before the
   post would raise the alert. A clock that is set back delays the alert until it has caught up.
+  Until then every poll that shows the contradiction records an observation.
   How soon GitHub shows a new status is not known. If a poll still gets the old one, the alert
   stands until the next poll.
 - **F6-J63** (2026-12-23): only an open PR can contradict its status. This narrows F6-J32, which

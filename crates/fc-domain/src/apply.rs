@@ -94,7 +94,6 @@ impl State {
                 });
             }
             EventBody::RepoSettingsApplied(e) => {
-                let required_review = landing::requires_review(self, &e.repo);
                 if let Some(repo) = self.repos.get_mut(&e.repo) {
                     repo.settings = Some(RepoSettings {
                         ruleset: e.ruleset.clone(),
@@ -103,13 +102,11 @@ impl State {
                         merge_queue: e.merge_queue,
                     });
                 }
-                if required_review || landing::requires_review(self, &e.repo) {
-                    self.each_landing(|state, record| {
-                        if record.pr.repo == e.repo {
-                            landing::settle(state, record);
-                        }
-                    });
-                }
+                self.each_landing(|state, record| {
+                    if record.pr.repo == e.repo {
+                        landing::settle(state, record);
+                    }
+                });
             }
             EventBody::HostEnrolled(e) => {
                 if let Some(pool) = &e.usage_probe_pool {
