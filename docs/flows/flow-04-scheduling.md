@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J44 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J45 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -151,6 +151,9 @@ The first line that fits applies, and again if it fits the new task too:
   - A `running` row that waits on its PR cannot be dropped until the core can close that PR.
     A close on GitHub does not help: the row then launches in the same pass when a host has
     room. A close does help for an unstarted row.
+  - A PR that somebody closed and opened again holds the row too (**judgment**, F4-J45). The
+    close took it from the row, so `core status` does not show it, and the refusal names it.
+    One that is opened again after the drop stays open. The core does not review or arm it.
   - A row with a live attempt is refused in every state.
   - The tick of the command itself can launch the row, when its backoff has just ended. The
     launch wins. The recorded request then does nothing, also later when the row is `queued`
@@ -830,6 +833,9 @@ time ([open question 3](#open-questions)).
   row's PR, and for a row with a live attempt. A launch in the tick of the command wins over the
   drop. A key that was first used for something else is refused. The reason has a limit, and only
   `core status` shows it.
+- **F4-J45** (2026-12-23, adds to F4-J24): a drop is refused while a PR that the row lost at a
+  close is open again. The core knows the PR by its landing record, which keeps the row's id.
+  Before, the drop left an open PR that belonged to nobody, and nothing told the driver.
 
 All are reversible defaults.
 

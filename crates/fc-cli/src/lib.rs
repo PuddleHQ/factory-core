@@ -111,7 +111,7 @@ pub enum JudgmentCommand {
 #[derive(Debug, Subcommand)]
 pub enum TaskCommand {
     Add(TaskAdd),
-    /// Clear a red, conflicting or queue-failed PR, one that cannot be
+    /// Clear a red, conflicting, queue-failed or refused PR, one that cannot be
     /// opened, or a relaunch-cap block, with a new worker job.
     Unstick {
         task: String,

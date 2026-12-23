@@ -32,6 +32,15 @@ fn in_queue(sha: &str, commit: Option<&str>) -> EventBody {
     observed(seen)
 }
 
+/// The core asks for the arm of `HEAD` again. Its read-back counts only
+/// with this request before it (F6-J70).
+fn arm_requested() -> EventBody {
+    EventBody::LanderArmRequested(LanderArm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+    })
+}
+
 /// PR 7 at `HEAD`, passed as V-1, and armed by the core.
 fn passed_and_armed() -> Sim {
     let mut sim = landing();
@@ -322,6 +331,7 @@ fn a_disarm_takes_the_queue_commit_back_until_the_core_arms_again() {
     let on_disarm = sim.input(EventBody::LanderDisarmed(disarm));
     let after = sim.input(in_queue(HEAD, Some(Q2)));
     sim.input(observed(seen(7, HEAD)));
+    sim.input(arm_requested());
     sim.input(armed(HEAD));
     let armed_again = sim.input(in_queue(HEAD, Some(Q2)));
 
@@ -375,6 +385,7 @@ fn a_head_that_the_queue_took_out_needs_a_new_arm_of_the_core() {
     let after_failure = sim.state.landings[0].state;
 
     let queued_by_another = sim.input(in_queue(HEAD, Some(Q2)));
+    sim.input(arm_requested());
     let on_arm = sim.input(armed(HEAD));
 
     assert_eq!(after_failure, LandingState::QueueFailed);
@@ -941,6 +952,42 @@ fn an_unstick_takes_a_task_whose_heads_status_cannot_be_posted() {
     // The row of another task is not stuck by it.
     sim.input(result(second, finish, None));
     assert!(sim.state.can_unstick(TaskId(2)).is_err());
+}
+
+/// The core armed the head and the queue holds it. Then its row leaves
+/// `running`, so the head is not the core's to land any more (F6-J70).
+#[test]
+fn a_queued_head_is_taken_out_once_when_its_row_leaves_running() {
+    let mut sim = passed_and_armed();
+    sim.input(in_queue(HEAD, None));
+    sim.input(failed(HEAD, 12, 1_111));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "push another commit".into(),
+    }));
+    let at = sim.current(1);
+    sim.start(at);
+    let while_live = sim.input(in_queue(HEAD, Some(Q1)));
+    let disarm = LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::NotArmed,
+    };
+
+    let on_death = sim.input(death(at, Cause::Network));
+    sim.input(EventBody::LanderDisarmed(disarm.clone()));
+    let after = sim.input(observed(seen(7, HEAD)));
+
+    assert!(!names(&while_live).contains(&"lander.disarm_requested"));
+    assert_eq!(
+        on_death
+            .iter()
+            .filter(|body| body.type_name() == "lander.disarm_requested")
+            .collect::<Vec<_>>(),
+        [&EventBody::LanderDisarmRequested(disarm)]
+    );
+    assert_eq!(names(&after), ["lander.precheck_refused"]);
+    sim.assert_replays();
 }
 
 /// A new head does not help an arm that fails: the core arms that one too.

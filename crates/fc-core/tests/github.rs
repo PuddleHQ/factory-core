@@ -1596,13 +1596,12 @@ async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off(
         .unwrap();
     let on_again = poll_once(&db, &gh, &writer).await;
     assert_eq!((pushed, on_again), ("gh.pr_observed", "gh.pr_observed"));
-    // The runner records the disarm after GitHub did it.
-    let is_disarm = |b: &EventBody| matches!(b, EventBody::LanderDisarmed(_));
-    let mut wait = Wait::start();
-    let mut watch = writer.watch();
-    while recorded(&db, is_disarm).await.len() < 2 {
-        wait.next_state(&mut watch).await;
-    }
+    // GitHub's flag goes off a moment before the core records the read-back
+    // that this test reads.
+    recorded_nth(&db, &writer, 1, |b| {
+        matches!(b, EventBody::LanderDisarmed(_))
+    })
+    .await;
 
     assert_eq!(disarmed, (false, fc_domain::state::AutoMerge::Off));
     let (before, after) = last_two_observations(&db).await;
@@ -1620,6 +1619,88 @@ async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off(
     assert_eq!(reasons, [DisarmReason::HeadMoved, DisarmReason::NotArmed]);
     let after = the_pr(&gh);
     assert_eq!((after.state, after.auto_merge), (PrState::Open, false));
+}
+
+/// Issue 82, through the poller and the effect runner. The arm was requested
+/// and the PR was closed before anything carried it out. The request outlived
+/// the close, so the runner armed the PR when somebody opened it again, for a
+/// task that no longer had it. Here GitHub has auto-merge on by then, as if
+/// the arm had been on its way.
+#[tokio::test]
+async fn a_pr_closed_before_its_arm_and_opened_again_is_disarmed_and_not_armed() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    runner.abort();
+    runner.await.unwrap_err();
+    let in_the_fake = |change: fn(&mut fc_github::FakePr)| {
+        gh.fake
+            .with_world(|world| {
+                let repo = world.repos.get_mut(&repo()).unwrap();
+                // Without a merge queue the PR stays open with auto-merge on.
+                if let Some(ruleset) = &mut repo.ruleset {
+                    ruleset.merge_queue = false;
+                }
+                change(&mut repo.prs[0]);
+            })
+            .unwrap();
+    };
+    // T-1 stays in the queue once its PR is closed.
+    let stop = StopSet {
+        scope: StopScope::Hard,
+        until: Timestamp(now().0 + 3_600_000),
+        reason: "maintenance".into(),
+    };
+    input(&writer, EventBody::StopSet(stop)).await;
+    input(&writer, observed_green(&gh).await).await;
+    let requested = landing_of(&writer).arm_requested;
+
+    in_the_fake(|pr| pr.state = PrState::Closed);
+    let closed = poll_once(&db, &gh, &writer).await;
+    let unlinked = writer.state().tasks[&TaskId(1)].prs.clone();
+    in_the_fake(|pr| {
+        pr.state = PrState::Open;
+        pr.auto_merge = true;
+    });
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    let reopened = poll_once(&db, &gh, &writer).await;
+    let read_back =
+        |b: &EventBody| matches!(b, EventBody::LanderArmed(_) | EventBody::LanderDisarmed(_));
+    let first = recorded_nth(&db, &writer, 0, read_back).await;
+
+    assert!(requested, "the arm was requested before the close");
+    assert_eq!((closed, reopened), ("gh.pr_observed", "gh.pr_observed"));
+    assert_eq!(unlinked, []);
+    assert_eq!(
+        first.body,
+        EventBody::LanderDisarmed(LanderDisarm {
+            pr: pr(),
+            head_sha: TASK_HEAD.into(),
+            reason: DisarmReason::NotArmed,
+        })
+    );
+    let refused = recorded(&db, |b| matches!(b, EventBody::LanderPrecheckRefused(_))).await;
+    let rules: Vec<PrecheckRule> = refused
+        .into_iter()
+        .filter_map(|e| {
+            let EventBody::LanderPrecheckRefused(refusal) = e.body else {
+                return None;
+            };
+            Some(refusal.rule)
+        })
+        .collect();
+    assert_eq!(rules, [PrecheckRule::P4]);
+    assert_eq!(
+        recorded(&db, read_back).await.len(),
+        1,
+        "one disarm and no arm"
+    );
+    assert_eq!(gh.count("enable_auto_merge"), 0);
+    assert_eq!(
+        (the_pr(&gh).state, the_pr(&gh).auto_merge),
+        (PrState::Open, false)
+    );
 }
 
 /// The other way round: the core's arm moved its belief to "on", and the
@@ -1989,6 +2070,10 @@ async fn observations_of(db: &TestDb, number: u64) -> Vec<PrObserved> {
         .collect()
 }
 
+fn alert_kinds(state: &fc_domain::State) -> Vec<AlertKind> {
+    state.alerts.iter().map(|alert| alert.kind).collect()
+}
+
 /// One PR that GitHub could not resolve once failed every poll of its repo,
 /// so no PR of the repo was observed and none landed (F6-J17).
 #[tokio::test]
@@ -2004,7 +2089,7 @@ async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_land
     let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
     // A draft is refused by the pre-check, so PR 1 waits with one unchanged
-    // observation.
+    // observation. The alert of that refusal stands to the end.
     gh.fake
         .with_world(|world| world.repos.get_mut(&repo()).unwrap().prs[0].draft = true)
         .unwrap();
@@ -2016,7 +2101,7 @@ async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_land
     let read_before = observations_of(&db, 1).await;
 
     make_unreadable(&gh, Some(gone));
-    until(&writer, |state| !state.alerts.is_empty()).await;
+    until(&writer, |state| state.alerts.contains(&unreadable)).await;
     // GitHub words the failure anew on a later poll: the alert keeps its
     // first reason and does not end and start again.
     make_unreadable(
@@ -2029,9 +2114,16 @@ async fn a_pr_that_cannot_be_read_alerts_alone_while_another_pr_of_the_repo_land
     let while_unreadable = writer.state();
     let failures = recorded(&db, |b| matches!(b, EventBody::GhPrUnreadable(_))).await;
     make_unreadable(&gh, None);
-    until(&writer, |state| state.alerts.is_empty()).await;
+    until(&writer, |state| {
+        alert_kinds(state) == [AlertKind::PrRefused]
+    })
+    .await;
 
-    assert_eq!(while_unreadable.alerts, vec![unreadable.clone()]);
+    assert_eq!(
+        alert_kinds(&while_unreadable),
+        [AlertKind::PrRefused, AlertKind::PrUnreadable]
+    );
+    assert_eq!(while_unreadable.alerts[1], unreadable);
     assert_eq!(gh.fake.world().unwrap().repos[&repo()].merged, [2]);
     // Every poll since found the PR unreadable, the later ones for another
     // reason; the failure is recorded once.

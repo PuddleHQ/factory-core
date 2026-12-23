@@ -451,22 +451,62 @@ fn a_pull_request_that_is_or_failed_in_the_queue_gets_no_review() {
     assert_eq!(alerts[0].kind, AlertKind::PrQueueFailed);
 }
 
-/// The refusal of a head outlasts its cause and its verdict, so a review would
-/// buy nothing.
+/// The refusal ends with its cause (F6-J71). The head is then `open` and not
+/// `green`, because it has no verdict, so it gets its review and lands by it.
 #[test]
-fn a_head_that_was_refused_before_the_ruleset_required_review_gets_none() {
-    let mut sim = Sim::ready_with(config_with_complex(None));
-    open_pr(&mut sim, 1, 7, HEAD);
-    let mut draft = observation(HEAD, Some(Conclusion::Success));
-    draft.draft = true;
-    let on_draft = sim.input(observed(draft));
+fn a_head_that_was_refused_before_the_ruleset_required_review_gets_one_when_that_ends() {
+    type Change = fn(&mut PrObserved);
+    let refused: [(Change, PrecheckRule); 2] = [
+        (|seen| seen.draft = true, PrecheckRule::P6),
+        (|seen| seen.base = "develop".into(), PrecheckRule::P2),
+    ];
+    for (change, rule) in refused {
+        let mut sim = landing_on(&["ci"]);
+        let state = |sim: &Sim| sim.state.landing(&pr(7)).unwrap().state;
+        let mut seen = observation(HEAD, Some(Conclusion::Success));
+        change(&mut seen);
 
-    sim.input(green(HEAD));
+        let on_refusal = sim.input(observed(seen));
+        let on_ruleset = sim.input(requiring(&["ci", "review"]));
+        let while_refused = (state(&sim), due(&sim));
+        let on_the_end = sim.input(green(HEAD));
+        let ended = (state(&sim), sim.state.alerts.len());
+        let on_pass = pass(&mut sim, head(7, HEAD));
+
+        assert_eq!(
+            names(&on_refusal),
+            ["lander.precheck_refused", "alert.raised"]
+        );
+        assert_eq!(on_ruleset, []);
+        let held = held(NoReview::Precheck(rule));
+        assert_eq!(while_refused, (LandingState::Refused, held));
+        assert_eq!(reviews_created(&on_the_end).len(), 1, "{on_the_end:?}");
+        assert_eq!(ended, (LandingState::Open, 0));
+        assert!(names(&on_pass).contains(&"lander.arm_requested"));
+        assert_eq!(all_reviews(&sim), [head(7, HEAD)]);
+        sim.assert_replays();
+    }
+}
+
+/// Nobody attested the head, and the core refused it before its ruleset
+/// required `review`. The way out is the same, and leads to a review.
+#[test]
+fn a_refused_head_that_an_unstick_attests_gets_its_review() {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(green(HEAD2));
     sim.input(requiring(&["ci", "review"]));
+    let before = due(&sim);
 
-    assert_eq!(names(&on_draft), ["lander.precheck_refused"]);
-    assert_eq!(due(&sim), held(NoReview::NotReady));
-    assert_eq!(all_reviews(&sim), vec![]);
+    push_by_unstick(&mut sim, HEAD2);
+    let attested = (sim.state.landing(&pr(7)).unwrap().state, due(&sim));
+
+    assert_eq!(before, held(NoReview::Precheck(PrecheckRule::P1)));
+    let job_id = JobId(review_of(&sim, HEAD2));
+    assert_eq!(
+        attested,
+        (LandingState::Open, held(NoReview::Active { job_id }))
+    );
+    assert_eq!(all_reviews(&sim), [head(7, HEAD2)]);
 }
 
 /// The conditions of the review and those of `green` are one: whatever GitHub

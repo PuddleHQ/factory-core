@@ -3,14 +3,15 @@
 
 use super::{Batch, finished};
 use crate::event::EventBody;
-use crate::ids::TaskId;
+use crate::ids::{PrRef, TaskId};
 use crate::model::{DropReason, Effect, JobOutcome, JobState, TaskState, TransitionCause};
 use crate::payload::TaskStateChanged;
 use crate::state::{LandingRecord, Refused, State, Task};
 
 impl State {
-    /// The checks of a drop: an unstarted row with no open pull request. A
-    /// refusal says what to do first.
+    /// The checks of a drop: an unstarted row with no open pull request, also
+    /// none that it lost at a close and that somebody opened again (F4-J45).
+    /// A refusal says what to do first.
     pub(crate) fn can_drop(&self, task_id: TaskId) -> Result<(), Refused> {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
@@ -48,9 +49,25 @@ impl State {
             (
                 TaskState::Queued { .. } | TaskState::Paused { .. } | TaskState::Blocked { .. },
                 None,
-            ) => return Ok(()),
+            ) => match self.reopened_pr(task_id) {
+                Some(pr) => format!(
+                    "{pr}, which {task_id} lost when it was closed, is open again, and \
+                     `core status` does not show it: close it on GitHub, and drop the task after \
+                     the next poll"
+                ),
+                None => return Ok(()),
+            },
         };
         Err(Refused(why))
+    }
+
+    /// An open pull request of the row that is not in its `prs`: a close ended
+    /// that link, and no rule links it again.
+    fn reopened_pr(&self, task_id: TaskId) -> Option<&PrRef> {
+        self.landings
+            .iter()
+            .find(|record| record.task_id == task_id && record.is_open())
+            .map(|record| &record.pr)
     }
 
     fn gave_up_opening(&self, task_id: TaskId) -> bool {

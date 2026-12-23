@@ -117,6 +117,26 @@ fn pr_alert(kind: AlertKind, sha: &str) -> EventBody {
     alert(kind, Subject::Pr { pr: pr(7) }, sha)
 }
 
+const ATTESTED_HEAD: &str = "the current attempt attested 1111111111111111111111111111111111111111";
+const DRAFT: &str = "the PR is a draft";
+
+/// A refusal on a `running` row, with its alert.
+fn stuck(sha: &str, rule: PrecheckRule, fact: &str) -> Vec<EventBody> {
+    let why = format!("{rule:?} refuses {sha}: {fact}");
+    vec![
+        refused(sha, rule, fact),
+        pr_alert(AlertKind::PrRefused, &why),
+    ]
+}
+
+fn stuck_cleared(sha: &str, rule: PrecheckRule, fact: &str) -> EventBody {
+    EventBody::AlertCleared(Alert {
+        kind: AlertKind::PrRefused,
+        subject: Subject::Pr { pr: pr(7) },
+        detail: format!("{rule:?} refuses {sha}: {fact}"),
+    })
+}
+
 #[test]
 fn the_pr_read_back_links_the_pr_and_the_task_waits_on_it() {
     let (mut sim, _) = finished();
@@ -284,15 +304,8 @@ fn p1_refuses_a_head_the_current_attempt_did_not_attest() {
     let decisions = sim.input(green(HEAD2));
     let same_head_again = sim.input(green(HEAD2));
 
-    assert_eq!(
-        decisions,
-        vec![refused(
-            HEAD2,
-            PrecheckRule::P1,
-            &format!("the current attempt attested {HEAD}")
-        )]
-    );
-    // A refused head stays refused until the head changes.
+    assert_eq!(decisions, stuck(HEAD2, PrecheckRule::P1, ATTESTED_HEAD));
+    // The same facts refuse it once.
     assert_eq!(same_head_again, vec![]);
     assert_eq!(landing_state(&sim), LandingState::Refused);
 }
@@ -304,7 +317,13 @@ fn a_new_head_is_pre_checked_again() {
 
     let decisions = sim.input(green(HEAD));
 
-    assert_eq!(decisions, vec![arm_requested(HEAD)]);
+    assert_eq!(
+        decisions,
+        vec![
+            arm_requested(HEAD),
+            stuck_cleared(HEAD2, PrecheckRule::P1, ATTESTED_HEAD)
+        ]
+    );
 }
 
 #[test]
@@ -317,11 +336,11 @@ fn p2_refuses_a_base_that_is_not_the_integration_branch() {
 
     assert_eq!(
         decisions,
-        vec![refused(
+        stuck(
             HEAD,
             PrecheckRule::P2,
             "base release, integration branch main"
-        )]
+        )
     );
 }
 
@@ -333,10 +352,7 @@ fn p6_refuses_a_draft() {
 
     let decisions = sim.input(observed(draft));
 
-    assert_eq!(
-        decisions,
-        vec![refused(HEAD, PrecheckRule::P6, "the PR is a draft")]
-    );
+    assert_eq!(decisions, stuck(HEAD, PrecheckRule::P6, DRAFT));
 }
 
 #[test]
@@ -359,11 +375,7 @@ fn p7_refuses_a_repo_that_is_not_configured_as_own() {
 
     assert_eq!(
         decisions,
-        vec![refused(
-            HEAD,
-            PrecheckRule::P7,
-            "acme/widgets is not an own repo"
-        )]
+        stuck(HEAD, PrecheckRule::P7, "acme/widgets is not an own repo")
     );
 }
 
@@ -436,10 +448,7 @@ fn a_head_is_pre_checked_again_after_a_landing_stop_and_refused_if_it_changed() 
         scope: StopScope::Landing,
     }));
 
-    assert_eq!(
-        released,
-        vec![refused(HEAD, PrecheckRule::P6, "the PR is a draft")]
-    );
+    assert_eq!(released, stuck(HEAD, PrecheckRule::P6, DRAFT));
     assert_eq!(landing_intents(&sim), vec![]);
 }
 
@@ -584,6 +593,365 @@ fn a_pr_that_was_closed_and_opened_again_is_linked_once_with_a_fresh_record() {
     assert_eq!(sim.current(1), worker, "no other worker");
     assert_eq!(on_green, vec![arm_requested(HEAD)]);
     sim.assert_replays();
+}
+
+fn hard_stop() -> EventBody {
+    EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(1),
+        reason: "maintenance".into(),
+    })
+}
+
+/// PR 7 closed without a merge, with auto-merge as GitHub shows it then.
+fn closed(auto_merge: bool) -> EventBody {
+    observed(PrObserved {
+        state: PrState::Closed,
+        auto_merge,
+        ..observation(HEAD, Some(Conclusion::Success))
+    })
+}
+
+fn record(sim: &Sim) -> &state::LandingRecord {
+    sim.state
+        .landing(&pr(7))
+        .expect("PR 7 has a landing record")
+}
+
+/// The arm of PR 7 is requested and not read back, and the PR is closed.
+/// A hard STOP keeps T-1 in the queue, so no attempt holds the PR.
+fn closed_before_the_arm() -> Sim {
+    let (mut sim, _) = linked();
+    sim.input(hard_stop());
+    sim.input(green(HEAD));
+    sim.input(closed(false));
+    sim
+}
+
+const NOT_RUNNING: &str = "T-1 is not running";
+
+/// Issue 82: the request outlived the close, so the outbox owed the arm again
+/// when somebody opened the PR, for a task that no longer had it.
+#[test]
+fn a_pr_closed_before_its_arm_and_opened_again_is_pre_checked_and_not_armed() {
+    let mut sim = closed_before_the_arm();
+
+    let reopened = sim.input(green(HEAD));
+
+    assert_eq!(reopened, vec![refused(HEAD, PrecheckRule::P4, NOT_RUNNING)]);
+    assert_eq!(landing_intents(&sim), vec![]);
+    assert_eq!(sim.input(green(HEAD)), vec![]);
+    sim.assert_replays();
+}
+
+/// The arm was on its way when the PR closed, and GitHub carried it out.
+#[test]
+fn auto_merge_that_is_still_on_when_the_pr_opens_again_is_turned_off_once() {
+    let mut sim = closed_before_the_arm();
+
+    let reopened = sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+    let read_back = sim.input(disarmed(HEAD, DisarmReason::NotArmed));
+    let off = sim.input(green(HEAD));
+
+    assert_eq!(
+        reopened,
+        vec![disarm_requested(HEAD, DisarmReason::NotArmed)]
+    );
+    assert_eq!(
+        read_back,
+        vec![refused(HEAD, PrecheckRule::P4, NOT_RUNNING)]
+    );
+    assert_eq!(off, vec![]);
+    assert_eq!(landing_intents(&sim), vec![]);
+}
+
+/// The read-back of a request that was taken back is no arm of the core.
+#[test]
+fn an_arm_read_back_after_the_close_is_turned_off_when_the_pr_opens_again() {
+    let mut sim = closed_before_the_arm();
+
+    let late = sim.input(armed(HEAD));
+    let reopened = sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+
+    assert_eq!(late, vec![]);
+    assert_eq!(
+        reopened,
+        vec![disarm_requested(HEAD, DisarmReason::NotArmed)]
+    );
+    assert_eq!(
+        (record(&sim).state, record(&sim).was_armed),
+        (LandingState::Green, false)
+    );
+}
+
+/// The arm was read back before the close. GitHub may keep auto-merge on
+/// for a PR that somebody opens again.
+#[test]
+fn an_armed_pr_that_was_closed_and_opened_again_is_disarmed() {
+    let (mut sim, _) = armed_at_head();
+    sim.input(hard_stop());
+    sim.input(closed(true));
+
+    let reopened = sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
+    let read_back = sim.input(disarmed(HEAD, DisarmReason::NotArmed));
+
+    assert_eq!(
+        reopened,
+        vec![disarm_requested(HEAD, DisarmReason::NotArmed)]
+    );
+    assert_eq!(
+        read_back,
+        vec![refused(HEAD, PrecheckRule::P4, NOT_RUNNING)]
+    );
+}
+
+/// The close took the head out of the queue, so the queue did not fail it.
+#[test]
+fn a_pr_that_was_closed_in_the_queue_and_opened_again_did_not_fail_there() {
+    let (mut sim, _) = armed_at_head();
+    sim.input(hard_stop());
+    let mut queued = observation(HEAD, Some(Conclusion::Success));
+    queued.queue_entry = Some(QueueEntry {
+        state: "QUEUED".into(),
+        commit_sha: None,
+    });
+    sim.input(observed(queued));
+    sim.input(closed(false));
+
+    let reopened = sim.input(green(HEAD));
+
+    assert_eq!(reopened, vec![refused(HEAD, PrecheckRule::P4, NOT_RUNNING)]);
+}
+
+/// A request stands only while the pre-check would pass again.
+#[test]
+fn an_arm_that_is_not_read_back_is_taken_back_when_the_pr_becomes_a_draft() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+
+    let drafted = sim.input(observed(PrObserved {
+        draft: true,
+        ..observation(HEAD, Some(Conclusion::Success))
+    }));
+
+    assert_eq!(drafted, stuck(HEAD, PrecheckRule::P6, DRAFT));
+    assert_eq!(landing_intents(&sim), vec![]);
+}
+
+/// The arm was on its way when the landing STOP took its request back.
+#[test]
+fn an_arm_read_back_during_a_landing_stop_is_turned_off() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "release freeze".into(),
+    }));
+
+    let late = sim.input(armed(HEAD));
+
+    assert_eq!(late, vec![disarm_requested(HEAD, DisarmReason::NotArmed)]);
+    assert_eq!(landing_state(&sim), LandingState::Green);
+}
+
+/// The old record's arm was on its way when the row linked the PR again. The
+/// fresh record has no request, so its head is pre-checked before any arm.
+#[test]
+fn a_pr_that_is_linked_again_lands_after_a_pre_check_of_its_own() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD));
+    sim.input(closed(false));
+    let worker = sim.current(1);
+    sim.start(worker);
+    sim.input(finish_with_branch(worker, HEAD));
+    sim.input(pr_opened(7, HEAD));
+
+    let late = sim.input(armed(HEAD));
+    sim.input(disarmed(HEAD, DisarmReason::NotArmed));
+    let on_green = sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+
+    assert_eq!(late, vec![disarm_requested(HEAD, DisarmReason::NotArmed)]);
+    assert_eq!(on_green, vec![arm_requested(HEAD)]);
+    assert_eq!(landing_state(&sim), LandingState::Armed);
+}
+
+// ---------- the end of a refusal (F6-J71, issue 77) ----------
+
+fn unstick() -> EventBody {
+    EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "nobody speaks for the head".into(),
+    })
+}
+
+/// The worker finishes and leaves the branch at `base`, where it started.
+fn finish_at_its_base(at: AttemptRef, base: &str) -> EventBody {
+    let payload = worker_payload(&json!({"outcome": "finish"}));
+    result(at, payload, Some(attestation("task/T-1", base)))
+}
+
+fn refusals(sim: &Sim) -> usize {
+    let is_refusal = |e: &&Event| matches!(e.body, EventBody::LanderPrecheckRefused(_));
+    sim.log.iter().filter(is_refusal).count()
+}
+
+/// Somebody else pushed after the result of the run. A new run speaks for that
+/// head, though it changes nothing.
+#[test]
+fn an_unstick_takes_a_head_that_nobody_attested_and_its_run_lands_that_head() {
+    let (mut sim, _) = linked();
+    let on_push = sim.input(green(HEAD2));
+    let accepted = sim.state.can_unstick(TaskId(1));
+
+    sim.input(unstick());
+    let at = sim.current(1);
+    sim.start_from(at, HEAD2);
+    let while_live = (landing_state(&sim), sim.state.alerts.clone());
+    let on_finish = sim.input(finish_at_its_base(at, HEAD2));
+
+    assert_eq!(on_push, stuck(HEAD2, PrecheckRule::P1, ATTESTED_HEAD));
+    assert_eq!(accepted, Ok(()));
+    assert_eq!(while_live, (LandingState::Green, vec![]));
+    assert!(on_finish.contains(&arm_requested(HEAD2)), "{on_finish:?}");
+    assert_eq!((refusals(&sim), sim.state.alerts.clone()), (1, vec![]));
+    sim.assert_replays();
+}
+
+/// The refused head turns red. The run that an `unstick` starts for it speaks
+/// for it, and then it turns green.
+#[test]
+fn a_refused_head_that_a_later_run_attests_is_armed_once_it_is_green() {
+    let (mut sim, _) = linked();
+    sim.input(green(HEAD2));
+    sim.input(observed(observation(HEAD2, Some(Conclusion::Failure))));
+    sim.input(unstick());
+    let at = sim.current(1);
+    sim.start_from(at, HEAD2);
+    sim.input(finish_at_its_base(at, HEAD2));
+
+    let on_green = sim.input(green(HEAD2));
+
+    assert_eq!(on_green[0], arm_requested(HEAD2));
+    assert_eq!(sim.state.alerts, vec![]);
+}
+
+/// The run dies while the head turns green. Its row is not running until the
+/// relaunch, and `unstick` does not take a queued row, so no alert asks for it.
+#[test]
+fn a_head_refused_during_a_backoff_is_armed_when_the_relaunch_attests_it() {
+    let (mut sim, _) = linked();
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(unstick());
+    let first = sim.current(1);
+    sim.start_from(first, HEAD);
+    sim.input(death(first, Cause::Network));
+    let on_green = sim.input(green(HEAD));
+    let in_backoff = (landing_state(&sim), sim.state.alerts.clone());
+
+    sim.wait(Span::mins(6));
+    let second = sim.current(1);
+    sim.start_from(second, HEAD);
+    let on_finish = sim.input(finish_with_branch(second, HEAD));
+
+    assert_eq!(on_green[0], refused(HEAD, PrecheckRule::P4, NOT_RUNNING));
+    assert_eq!(in_backoff, (LandingState::Refused, vec![]));
+    assert_ne!(first, second);
+    assert!(on_finish.contains(&arm_requested(HEAD)), "{on_finish:?}");
+    sim.assert_replays();
+}
+
+/// Each change of a fact costs one refusal, and a poll that shows the same fact
+/// costs none. `ci` runs again in between, which does not end the refusal.
+#[test]
+fn a_draft_or_a_wrong_base_is_refused_once_per_change_and_armed_when_it_is_right() {
+    let mut draft = observation(HEAD, Some(Conclusion::Success));
+    draft.draft = true;
+    let mut release = observation(HEAD, Some(Conclusion::Success));
+    release.base = "release".into();
+    for (wrong, rule, fact) in [
+        (draft, PrecheckRule::P6, DRAFT),
+        (
+            release,
+            PrecheckRule::P2,
+            "base release, integration branch main",
+        ),
+    ] {
+        let (mut sim, _) = linked();
+        let mut running = wrong.clone();
+        running.checks[0].conclusion = None;
+        for change in 1..=2 {
+            let on_wrong = sim.input(observed(wrong.clone()));
+            let polls = [
+                sim.input(observed(running.clone())),
+                sim.input(observed(wrong.clone())),
+                sim.input(observed(wrong.clone())),
+            ];
+            let accepted = sim.state.can_unstick(TaskId(1));
+            let on_right = sim.input(green(HEAD));
+
+            assert_eq!(on_wrong, stuck(HEAD, rule, fact));
+            assert_eq!(polls, [vec![], vec![], vec![]]);
+            assert_eq!(accepted, Ok(()));
+            assert_eq!(
+                on_right,
+                vec![arm_requested(HEAD), stuck_cleared(HEAD, rule, fact)]
+            );
+            assert_eq!(refusals(&sim), change);
+        }
+        sim.assert_replays();
+    }
+}
+
+/// The new fact is in the log, and its alert replaces the old one.
+#[test]
+fn a_refusal_for_another_reason_replaces_the_first() {
+    let (mut sim, _) = linked();
+    let mut seen = observation(HEAD, Some(Conclusion::Success));
+    seen.draft = true;
+    seen.base = "release".into();
+    sim.input(observed(seen.clone()));
+    seen.base = "main".into();
+
+    let on_base = sim.input(observed(seen));
+
+    let release = "base release, integration branch main";
+    let [again, raised] = <[EventBody; 2]>::try_from(stuck(HEAD, PrecheckRule::P6, DRAFT)).unwrap();
+    assert_eq!(
+        on_base,
+        vec![
+            again,
+            stuck_cleared(HEAD, PrecheckRule::P2, release),
+            raised
+        ]
+    );
+}
+
+/// The STOP holds the arm, and not the end of a refusal whose fact is gone.
+#[test]
+fn a_refusal_ends_during_a_landing_stop_and_the_head_is_armed_after_it() {
+    let (mut sim, _) = linked();
+    let mut draft = observation(HEAD, Some(Conclusion::Success));
+    draft.draft = true;
+    sim.input(observed(draft));
+    let on_stop = sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "release freeze".into(),
+    }));
+    let in_the_stop = landing_state(&sim);
+
+    let on_ready = sim.input(green(HEAD));
+    let ready = landing_state(&sim);
+    let released = sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+
+    assert_eq!((on_stop, in_the_stop), (vec![], LandingState::Refused));
+    assert_eq!(on_ready, vec![stuck_cleared(HEAD, PrecheckRule::P6, DRAFT)]);
+    assert_eq!(ready, LandingState::Green);
+    assert_eq!(released, vec![arm_requested(HEAD)]);
 }
 
 /// A merged PR stays with its row, so nothing links it a second time.
@@ -811,15 +1179,7 @@ fn a_head_the_pending_disarm_took_out_of_the_queue_did_not_fail_there() {
     assert_eq!(dequeued, vec![]);
     assert_eq!(between, LandingState::Green);
     // After the disarm the head is pre-checked like any green head.
-    assert_eq!(
-        on_read_back,
-        vec![refused(
-            HEAD2,
-            PrecheckRule::P1,
-            &format!("the current attempt attested {HEAD}")
-        )]
-    );
-    assert_eq!(sim.state.alerts, vec![]);
+    assert_eq!(on_read_back, stuck(HEAD2, PrecheckRule::P1, ATTESTED_HEAD));
 }
 
 #[test]
@@ -828,14 +1188,7 @@ fn a_new_head_that_github_disarmed_itself_needs_no_disarm() {
 
     let decisions = sim.input(green(HEAD2));
 
-    assert_eq!(
-        decisions,
-        vec![refused(
-            HEAD2,
-            PrecheckRule::P1,
-            &format!("the current attempt attested {HEAD}")
-        )]
-    );
+    assert_eq!(decisions, stuck(HEAD2, PrecheckRule::P1, ATTESTED_HEAD));
     assert_eq!(auto_merge(&sim), AutoMerge::Off);
 }
 

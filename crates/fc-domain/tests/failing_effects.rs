@@ -274,6 +274,32 @@ fn an_arm_given_up_leaves_the_arm_of_a_new_head_owed() {
     assert_eq!(sim.state.failing_effects, vec![]);
 }
 
+/// The STOP takes the arm back. Its alert ends in the same pass, and not at
+/// the next event.
+#[test]
+fn the_alert_of_a_failing_arm_ends_with_the_landing_stop_that_takes_the_arm_back() {
+    let (mut sim, _) = finished();
+    sim.input(pr_opened(7, HEAD));
+    sim.input(green(HEAD));
+    sim.input(failed(&arm(HEAD), 0, 900));
+
+    let on_stop = sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(1),
+        reason: "release freeze".into(),
+    }));
+
+    assert_eq!(
+        on_stop,
+        [EventBody::AlertCleared(alert(
+            AlertKind::EffectFailing,
+            Subject::Pr { pr: pr(7) },
+            &format!("turn auto-merge on for {HEAD}"),
+        ))]
+    );
+    assert_eq!(sim.state.failing_effects, []);
+}
+
 /// The task of a pull request that cannot be opened is `running` with no
 /// attempt. A new worker job is a way out when the branch is at fault.
 #[test]
@@ -285,7 +311,7 @@ fn an_unstick_takes_a_task_whose_pull_request_cannot_be_opened() {
     };
     let refused = Err(state::Refused(
         "T-1 is Running: unstick needs blocked relaunch-cap, or running with a red, \
-         conflicting or queue-failed PR"
+         conflicting, queue-failed or refused PR"
             .into(),
     ));
 

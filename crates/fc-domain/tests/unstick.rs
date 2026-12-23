@@ -181,7 +181,7 @@ fn unstick_cancelled(state: &str) -> EventBody {
         task_id: TaskId(1),
         reason: format!(
             "T-1 is {state}: unstick needs blocked relaunch-cap, or running with a red, \
-             conflicting or queue-failed PR"
+             conflicting, queue-failed or refused PR"
         ),
     })
 }
