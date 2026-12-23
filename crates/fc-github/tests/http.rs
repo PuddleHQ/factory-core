@@ -417,6 +417,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
                 conclusion: Conclusion::Success,
                 run_id: 55,
             }],
+            required_checks: vec!["ci".into()],
             rate_remaining: 4321,
         }
     );
@@ -759,7 +760,7 @@ async fn every_name_in_a_url_is_escaped() {
     assert_eq!(
         request_lines(&seen.lock().unwrap()),
         [
-            "GET /repos/Puddle%23HQ/factory%3Fcore/rules/branches/release%2F1.0%23a%25b HTTP/1.1",
+            "GET /repos/Puddle%23HQ/factory%3Fcore/rules/branches/release%2F1.0%23a%25b?per_page=100&page=1 HTTP/1.1",
             "POST /graphql HTTP/1.1",
             "GET /repos/Puddle%23HQ/factory%3Fcore/pulls?state=open&head=Puddle%23HQ:task%2FT-1%2Bx~y_z HTTP/1.1",
         ]
@@ -1228,6 +1229,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                 conclusion: Conclusion::Success,
                 run_id: 55,
             }],
+            required_checks: vec!["skipped".into(), "ext/success".into()],
             rate_remaining: u32::MAX,
         }
     );
@@ -1235,7 +1237,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
     assert_eq!(
         request_lines(&seen),
         [
-            "GET /repos/PuddleHQ/factory-core/rules/branches/master HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/rules/branches/master?per_page=100&page=1 HTTP/1.1",
             "POST /graphql HTTP/1.1"
         ]
     );
@@ -1263,6 +1265,7 @@ async fn a_poll_of_a_repo_with_no_branch_or_no_answer() {
             unreadable: vec![unreadable(3, "the answer has no such pull request")],
             unlisted: vec![],
             branch_runs: vec![],
+            required_checks: vec![],
             rate_remaining: u32::MAX,
         }
     );
@@ -1306,7 +1309,7 @@ async fn a_read_back_that_lacks_a_check_asked_for_fails_the_settings() {
             "GET /repos/PuddleHQ/factory-core/rulesets HTTP/1.1",
             "GET /repos/PuddleHQ/factory-core/rulesets/7 HTTP/1.1",
             "PATCH /repos/PuddleHQ/factory-core HTTP/1.1",
-            "GET /repos/PuddleHQ/factory-core/rules/branches/master HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/rules/branches/master?per_page=100&page=1 HTTP/1.1",
         ]
     );
 }
@@ -1415,6 +1418,7 @@ async fn a_pr_that_cannot_be_read_is_reported_alone_and_the_others_are_read() {
             ],
             unlisted: vec![],
             branch_runs: vec![],
+            required_checks: vec![],
             rate_remaining: u32::MAX,
         }
     );
@@ -2575,12 +2579,14 @@ async fn a_used_up_rest_budget_holds_back_no_disarm_and_no_poll() {
         (
             seen.head_sha.clone(),
             seen.checks[0].required,
+            snapshot.required_checks.clone(),
             seen.changed_files.clone(),
             snapshot.rate_remaining,
         )
     };
-    assert_eq!(facts(&first), ("h7".into(), true, None, 4_900));
-    assert_eq!(facts(&second), ("h8".into(), true, None, 4_900));
+    let ci = vec!["ci".to_owned()];
+    assert_eq!(facts(&first), ("h7".into(), true, ci.clone(), None, 4_900));
+    assert_eq!(facts(&second), ("h8".into(), true, ci, None, 4_900));
     assert_eq!(
         request_lines(&seen.lock().unwrap())[2..],
         [
@@ -2608,6 +2614,71 @@ async fn a_poll_with_a_used_up_rest_budget_and_no_rules_yet_is_rate_limited() {
 
     let error = client(&base)
         .observe(&repo(), "master", &[7])
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        GitHubError::RateLimited {
+            status: 403,
+            retry_after_s: None,
+            until: Timestamp(4_102_444_800_000),
+        }
+    );
+}
+
+/// GitHub gives 100 rules in one answer at most. Read as the whole list, the
+/// first page of a longer one left out the checks of the second, and the core
+/// would have held them for not required (F6-J66).
+#[tokio::test]
+async fn the_rules_of_every_page_are_read() {
+    let requires = |check: &str| {
+        json!({"type": "required_status_checks",
+            "parameters": {"required_status_checks": [{"context": check}]}})
+    };
+    let mut first = vec![json!({"type": "deletion"}); 99];
+    first.push(requires("ci"));
+    let mut answers = vec![ok(&json!(first)), ok(&json!([requires("review")]))];
+    answers.push(poll_answers(&[]).remove(1));
+    let (base, seen) = serve(answers).await;
+
+    let snapshot = client(&base).observe(&repo(), "master", &[]).await.unwrap();
+
+    assert_eq!(snapshot.required_checks, ["ci", "review"]);
+    assert_eq!(
+        request_lines(&seen.lock().unwrap()),
+        [
+            "GET /repos/PuddleHQ/factory-core/rules/branches/master?per_page=100&page=1 HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/rules/branches/master?per_page=100&page=2 HTTP/1.1",
+            "POST /graphql HTTP/1.1",
+        ]
+    );
+}
+
+/// A poll goes on with the rules that it read last. The read-back of the
+/// settings does not: it says what is in force now, or it fails.
+#[tokio::test]
+async fn a_rate_limited_read_back_of_the_settings_takes_no_rules_of_an_earlier_read() {
+    let requires_ci = json!([{"type": "required_status_checks",
+        "parameters": {"required_status_checks": [{"context": "ci"}]}}]);
+    let mut answers = vec![(
+        200,
+        vec![("etag", "\"v1\"".into())],
+        requires_ci.to_string(),
+    )];
+    answers.push(poll_answers(&[]).remove(1));
+    answers.extend([
+        ok(&json!([{"name": "factory", "id": 7}])),
+        ok(&json!({"id": 7, "rules": factory_rules(&["ci", "review"])})),
+        ok(&json!({})),
+        (403, used_up("core"), USED_UP.into()),
+    ]);
+    let (base, _) = serve(answers).await;
+    let gh = client(&base);
+    gh.observe(&repo(), "master", &[]).await.unwrap();
+
+    let error = gh
+        .apply_settings(&repo(), "master", &["ci".into(), "review".into()])
         .await
         .unwrap_err();
 

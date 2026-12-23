@@ -13,7 +13,7 @@ use crate::landing::requires_review;
 use crate::model::{Alert, AlertKind, JobState, LandingState, PoolState, Subject, Tier};
 use crate::payload::Judged;
 use crate::placement::{Board, Candidate};
-use crate::state::{GivenUp, LandingRecord, Owner, State};
+use crate::state::{GivenUp, LandingRecord, Owner, Repo, State};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn raise(state: &State) -> Batch {
@@ -217,6 +217,23 @@ fn unanswered_kills(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
+/// A repo whose rules in force no longer name a check that the core holds
+/// on to, until a poll shows it again (F6-J65).
+fn ruleset_mismatch(repo: &Repo) -> Option<Alert> {
+    let lapsed = &repo.settings.as_ref()?.lapsed;
+    (!lapsed.is_empty()).then(|| Alert {
+        kind: AlertKind::RulesetMismatch,
+        subject: Subject::Repo {
+            repo: repo.repo.clone(),
+        },
+        detail: format!(
+            "the rules in force on {} no longer require {}, and the core still does",
+            repo.integration_branch,
+            lapsed.join(", ")
+        ),
+    })
+}
+
 fn wanted(state: &State) -> Vec<Alert> {
     let mut out: Vec<Alert> = failing_effects(state).collect();
 
@@ -303,6 +320,7 @@ fn wanted(state: &State) -> Vec<Alert> {
                 });
             }
         }
+        out.extend(ruleset_mismatch(repo));
         if let Some(until) = repo.rate_limited_until.filter(|until| state.now < *until) {
             out.push(Alert {
                 kind: AlertKind::GithubStale,

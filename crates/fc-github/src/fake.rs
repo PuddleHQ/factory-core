@@ -645,6 +645,7 @@ impl GitHub for FileFake {
                 unreadable,
                 unlisted,
                 branch_runs,
+                required_checks: fake.required(),
                 rate_remaining: 5_000,
             })
         })

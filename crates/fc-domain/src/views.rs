@@ -478,6 +478,7 @@ impl State {
             | EventBody::GhPrObserved(_)
             | EventBody::GhPrUnreadable(_)
             | EventBody::GhBranchRunObserved(_)
+            | EventBody::GhRulesObserved(_)
             | EventBody::GhPoll(_)
             | EventBody::GhRateLimited(_)
             | EventBody::LanderPrecheckRefused(_)

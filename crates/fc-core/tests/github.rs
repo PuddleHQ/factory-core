@@ -19,16 +19,18 @@ use fc_domain::model::{
     Footprint, HostProperties, JobState, LandingState, Mergeable, PrState, PrecheckRule, Priority,
     Protocol, QueueEntry, RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice,
     RuntimeInfo, StatusState, StopScope, Subject, TaskKind, TaskSource, TasklessWork, Tier, Totals,
+    Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
     GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm, LanderDisarm,
     PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived,
-    StopSet, TaskCreated, TaskUnstuck, TokenMinted, TokenRevoked,
+    RulesObserved, StopCleared, StopSet, TaskCreated, TaskUnstuck, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::{FailingEffect, Owner, Revoke};
 use fc_domain::{
-    Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
+    Actor, AttemptRef, Event, EventBody, HostId, NoReview, PrRef, RepoName, RuntimeName, TaskId,
+    Timestamp,
 };
 use fc_github::{
     AppliedSettings, ArmState, ClosedPr, FakeQueue, FakeStatus, FileFake, GitHub, GitHubError,
@@ -1555,9 +1557,15 @@ const HOUR: Duration = Duration::from_hours(1);
 
 /// One poll of the repo: a poller polls at once when it starts, and at this
 /// cadence not again within a test. Returns the kind of what the poll
-/// recorded first: `gh.pr_observed` for news of the PR, `gh.poll` for none.
+/// recorded first: `gh.rules_observed` for other required checks,
+/// `gh.pr_observed` for news of the PR, `gh.poll` for none.
 async fn poll_once(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer) -> &'static str {
-    let of_a_poll = |b: &EventBody| matches!(b, EventBody::GhPoll(_) | EventBody::GhPrObserved(_));
+    let of_a_poll = |b: &EventBody| {
+        matches!(
+            b,
+            EventBody::GhPoll(_) | EventBody::GhPrObserved(_) | EventBody::GhRulesObserved(_)
+        )
+    };
     let before = recorded(db, of_a_poll).await.len();
     spawn_poller_with(gh, writer, HOUR, HOUR);
     let first = recorded_nth(db, writer, before, of_a_poll).await;
@@ -3265,5 +3273,434 @@ async fn the_status_names_the_block_that_holds_back_a_pass_on_the_same_head() {
             ("V-1 block", "")
         ]
         .map(|(review, held)| (review.to_owned(), held.to_owned()))
+    );
+}
+
+// ---------- a ruleset that changes after the enrolment (flow 6 §6) ----------
+
+/// Somebody sets the required checks of the ruleset of `repo`, or with no
+/// check takes the ruleset away.
+fn require(gh: &Scripted, repo: &RepoName, checks: &[&str]) {
+    gh.fake
+        .with_world(|world| {
+            let ruleset = &mut world.repos.get_mut(repo).unwrap().ruleset;
+            if checks.is_empty() {
+                *ruleset = None;
+            } else {
+                ruleset.as_mut().unwrap().required_checks =
+                    checks.iter().map(ToString::to_string).collect();
+            }
+        })
+        .unwrap();
+}
+
+fn of_the_rules(body: &EventBody) -> bool {
+    matches!(body, EventBody::GhRulesObserved(_))
+}
+
+async fn rules_observed(db: &TestDb) -> Vec<EventBody> {
+    let events = recorded(db, of_the_rules).await;
+    events.into_iter().map(|event| event.body).collect()
+}
+
+fn rules_of(repo: &RepoName, checks: &[&str]) -> EventBody {
+    EventBody::GhRulesObserved(RulesObserved {
+        repo: repo.clone(),
+        required_checks: checks.iter().map(ToString::to_string).collect(),
+    })
+}
+
+/// What the core holds for required on `repo`, and which of it lapsed.
+fn held(writer: &Writer, repo: &RepoName) -> (Vec<String>, Vec<String>) {
+    let settings = writer.state().repos[repo].settings.clone().unwrap();
+    (settings.required_checks, settings.lapsed)
+}
+
+/// One poll of each of two repos without a pull request. Such a poll records
+/// one event. Returns the kinds of the two, in the order of the repos.
+async fn poll_both(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer) -> [&'static str; 2] {
+    let of_a_poll = |b: &EventBody| matches!(b, EventBody::GhPoll(_)) || of_the_rules(b);
+    let before = recorded(db, of_a_poll).await.len();
+    spawn_poller_with(gh, writer, HOUR, HOUR);
+    let first = recorded_nth(db, writer, before, of_a_poll).await;
+    let second = recorded_nth(db, writer, before + 1, of_a_poll).await;
+    [first.body.type_name(), second.body.type_name()]
+}
+
+/// Each poll reads the rules in force. What it read is recorded when it
+/// differs from the last read, for that repo alone. A read without any
+/// required check and one without `review` drop nothing (F6-J64, F6-J65).
+#[tokio::test]
+async fn a_poll_records_the_required_checks_when_they_changed_and_only_then() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = start(&db).await;
+    let _runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    let gadgets = RepoName("acme/gadgets".into());
+    gh.fake.push(&gadgets, "main", MAIN_HEAD).unwrap();
+    enrol_repo(&writer, gadgets.clone()).await;
+    enrol(&writer).await;
+    until(&writer, |state| {
+        state.repos.len() == 2 && state.repos.values().all(|repo| repo.settings.is_some())
+    })
+    .await;
+    let alerts = |writer: &Writer| {
+        let state = writer.state();
+        let of_rules = |alert: &&Alert| alert.kind == AlertKind::RulesetMismatch;
+        let alerts = state.alerts.iter().filter(of_rules);
+        alerts.map(|alert| alert.detail.clone()).collect::<Vec<_>>()
+    };
+
+    let unchanged = poll_both(&db, &gh, &writer).await;
+    require(&gh, &repo(), &["ci", "review"]);
+    let gained = poll_both(&db, &gh, &writer).await;
+    let after_gain = (held(&writer, &repo()), alerts(&writer));
+    let settled = poll_both(&db, &gh, &writer).await;
+    require(&gh, &repo(), &[]);
+    let emptied = poll_both(&db, &gh, &writer).await;
+    let after_empty = (held(&writer, &repo()), alerts(&writer));
+    let still_empty = poll_both(&db, &gh, &writer).await;
+    gh.fake
+        .apply_settings(&repo(), "main", &["ci".into()])
+        .await
+        .unwrap();
+    let without_review = poll_both(&db, &gh, &writer).await;
+    let after_return = (held(&writer, &repo()), alerts(&writer));
+
+    let quiet = ["gh.poll", "gh.poll"];
+    let news = ["gh.poll", "gh.rules_observed"];
+    assert_eq!(
+        [
+            unchanged,
+            gained,
+            settled,
+            emptied,
+            still_empty,
+            without_review
+        ],
+        [quiet, news, quiet, news, quiet, news]
+    );
+    assert_eq!(
+        rules_observed(&db).await,
+        [
+            rules_of(&repo(), &["ci", "review"]),
+            rules_of(&repo(), &[]),
+            rules_of(&repo(), &["ci"]),
+        ]
+    );
+    let both = vec!["ci".to_owned(), "review".to_owned()];
+    let review = vec!["review".to_owned()];
+    let lapsed = |checks: &str| {
+        format!("the rules in force on main no longer require {checks}, and the core still does")
+    };
+    assert_eq!(after_gain, ((both.clone(), vec![]), vec![]));
+    assert_eq!(
+        after_empty,
+        ((both.clone(), both.clone()), vec![lapsed("ci, review")])
+    );
+    assert_eq!(after_return, ((both, review), vec![lapsed("review")]));
+    assert_eq!(held(&writer, &gadgets), (vec!["ci".to_owned()], vec![]));
+}
+
+/// One poll of the repo and then of `other`, which has no news. Returns what
+/// the poll of the repo recorded.
+async fn poll_before(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    writer: &Writer,
+    other: &RepoName,
+) -> Vec<EventBody> {
+    let ends = |b: &EventBody| matches!(b, EventBody::GhPoll(poll) if poll.repo == *other);
+    let news = |b: &EventBody| of_the_rules(b) || matches!(b, EventBody::GhPrObserved(_));
+    let ended = recorded(db, ends).await.len();
+    let known = recorded(db, news).await.len();
+    spawn_poller_with(gh, writer, HOUR, HOUR);
+    recorded_nth(db, writer, ended, ends).await;
+    let events = recorded(db, news).await.into_iter().skip(known);
+    events.map(|event| event.body).collect()
+}
+
+/// Two polls that read the same checks in another order read the same rules.
+/// Rules that do change at each poll come with the news of the pull request,
+/// which the core judges by the new ones (F6-J64).
+#[tokio::test]
+async fn rules_that_change_at_each_poll_hold_back_no_news_of_a_pull_request() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    let last = RepoName("acme/zebras".into());
+    gh.fake.push(&last, "main", MAIN_HEAD).unwrap();
+    enrol_repo(&writer, last.clone()).await;
+    until(&writer, |state| {
+        state.repos.values().all(|repo| repo.settings.is_some())
+    })
+    .await;
+
+    let mut polls = Vec::new();
+    for (n, checks) in [
+        ["ci", "lint"],
+        ["lint", "ci"],
+        ["ci", "docs"],
+        ["ci", "lint"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        require(&gh, &repo(), checks);
+        gh.fake
+            .with_world(|world| {
+                let pr = &mut world.repos.get_mut(&repo()).unwrap().prs[0];
+                pr.changed_files = Some(vec![format!("src/{n}.rs")]);
+            })
+            .unwrap();
+        let of_the_poll = poll_before(&db, &gh, &writer, &last).await;
+        let named = of_the_poll.into_iter().map(|body| {
+            if let EventBody::GhRulesObserved(rules) = body {
+                return rules.required_checks;
+            }
+            let EventBody::GhPrObserved(seen) = body else {
+                unreachable!("{body:?}")
+            };
+            seen.changed_files.unwrap()
+        });
+        polls.push(named.collect::<Vec<_>>());
+    }
+
+    assert_eq!(
+        polls,
+        [
+            vec![vec!["ci", "lint"], vec!["src/0.rs"]],
+            vec![vec!["src/1.rs"]],
+            vec![vec!["ci", "docs"], vec!["src/2.rs"]],
+            vec![vec!["ci", "lint"], vec!["src/3.rs"]],
+        ]
+    );
+    assert_eq!(
+        held(&writer, &repo()),
+        (vec!["ci".to_owned(), "lint".to_owned()], vec![])
+    );
+}
+
+/// The acceptance of issue 80, first half. The repo was enrolled with `ci`
+/// alone. Its ruleset gains `review`, and somebody posts `review: success`.
+/// The core read the ruleset once, so it took that status for a passed check
+/// and armed the head.
+#[tokio::test]
+async fn a_forged_review_arms_nothing_once_the_ruleset_requires_review() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    require(&gh, &repo(), &["ci", "review"]);
+    forge(&gh, "success");
+
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_SLOW);
+    poll_until(|| gh.count("observe") >= 10).await;
+
+    let open = the_pr(&gh);
+    let shown = landing_of(&writer).observation.unwrap().checks;
+    let passed = |name: &str| (name.to_owned(), true, Some(Conclusion::Success));
+    assert_eq!(
+        shown
+            .iter()
+            .map(|check| (check.name.clone(), check.required, check.conclusion))
+            .collect::<Vec<_>>(),
+        [passed("ci"), passed("review")]
+    );
+    assert_eq!(
+        (
+            open.state,
+            open.auto_merge,
+            open.queued,
+            landing_of(&writer).state
+        ),
+        (PrState::Open, false, false, LandingState::Open)
+    );
+    assert_eq!(gh.count("enable_auto_merge"), 0);
+    assert_eq!(
+        rules_observed(&db).await,
+        [rules_of(&repo(), &["ci", "review"])]
+    );
+    assert_eq!(
+        recorded(&db, |b| matches!(b, EventBody::LanderArmRequested(_)))
+            .await
+            .len(),
+        0
+    );
+}
+
+/// The repo was enrolled with `ci` alone, and a landing STOP holds its green
+/// heads. Its ruleset gains `review`: the core reviews each open pull request
+/// that a pass would land, and lands those by its verdict.
+#[tokio::test]
+async fn every_ready_pull_request_is_reviewed_and_lands_once_the_ruleset_requires_review() {
+    const HEADS: [&str; 3] = [
+        TASK_HEAD,
+        PUSHED_HEAD,
+        "5555555555555555555555555555555555555555",
+    ];
+    let number = |n: usize| n as u64 + 1;
+    let of = |n: usize| PrRef {
+        repo: repo(),
+        number: number(n),
+    };
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let mut config = standard_tier();
+    let choices = config.tiers[&Tier::Standard].clone();
+    config.tiers.insert(Tier::Complex, choices);
+    let writer = start_with(&db, config).await;
+    let _runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    let stop = StopSet {
+        scope: StopScope::Landing,
+        until: Timestamp(now().0 + 3_600_000),
+        reason: "freeze".into(),
+    };
+    input(&writer, EventBody::StopSet(stop)).await;
+    finish_first(&writer, &gh, serde_json::json!([])).await;
+    for (n, sha) in HEADS.iter().enumerate().skip(1) {
+        let at = add_task(&writer, number(n)).await;
+        report_finish_at(&writer, &gh, at, number(n), sha, serde_json::json!([])).await;
+    }
+    until(&writer, |state| {
+        (0..3).all(|n| state.landing(&of(n)).is_some())
+    })
+    .await;
+    gh.fake
+        .with_world(|world| {
+            let prs = &mut world.repos.get_mut(&repo()).unwrap().prs;
+            prs.iter_mut().find(|pr| pr.number == 3).unwrap().draft = true;
+        })
+        .unwrap();
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_SLOW);
+    until(&writer, |state| {
+        (0..3).all(|n| state.landing(&of(n)).unwrap().state == LandingState::Green)
+    })
+    .await;
+    let before = reviews_made(&db).await;
+
+    require(&gh, &repo(), &["ci", "review"]);
+    until(&writer, |state| {
+        matches!(state.review_due(&of(1)), Some(Err(NoReview::Active { .. })))
+    })
+    .await;
+    let lifted = StopCleared {
+        scope: StopScope::Landing,
+    };
+    input(&writer, EventBody::StopCleared(lifted)).await;
+    let polls = gh.count("observe");
+    poll_until(|| gh.count("observe") >= polls + 5).await;
+    let unreviewed = (
+        gh.count("enable_auto_merge"),
+        writer.state().landings.iter().map(|l| l.state).collect(),
+    );
+    for (n, sha) in HEADS.iter().enumerate().take(2) {
+        let at = start_review_of(&writer, number(n), sha).await;
+        give_notes(&writer, at).await;
+    }
+    until(&writer, |state| is_done(state, 1) && is_done(state, 2)).await;
+
+    assert_eq!(before, []);
+    assert_eq!(unreviewed, (0, vec![LandingState::Open; 3]));
+    let made = [(1, TASK_HEAD), (2, PUSHED_HEAD)].map(|(pr, sha)| (pr, sha.to_owned()));
+    assert_eq!(reviews_made(&db).await, made);
+    let mut merged = gh.fake.world().unwrap().repos[&repo()].merged.clone();
+    merged.sort_unstable();
+    assert_eq!(merged, [1, 2]);
+    assert_eq!(
+        writer.state().review_due(&of(2)),
+        Some(Err(NoReview::Precheck(PrecheckRule::P6)))
+    );
+    assert_eq!(mismatches(&writer), Vec::<String>::new());
+}
+
+/// The pull requests that the core made a review for, with the head of each.
+async fn reviews_made(db: &TestDb) -> Vec<(u64, String)> {
+    let created = recorded(db, |b| matches!(b, EventBody::JobCreated(_))).await;
+    created
+        .into_iter()
+        .filter_map(|event| {
+            let EventBody::JobCreated(job) = event.body else {
+                return None;
+            };
+            let Work::Taskless(review) = job.work else {
+                return None;
+            };
+            let TasklessWork::Review { subject } = review.work;
+            Some((subject.pr, subject.head_sha))
+        })
+        .collect()
+}
+
+/// The second half. The core armed the head while the ruleset required `ci`
+/// alone. The poll that shows `review` in the ruleset takes that arm back, and
+/// a forged status afterwards does not bring it again. That poll records no
+/// observation: it read auto-merge on, and recorded after the disarm it would
+/// have the core turn off an auto-merge that is off.
+#[tokio::test]
+async fn an_arm_is_taken_back_once_the_ruleset_requires_review() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    poll_once(&db, &gh, &writer).await;
+    poll_once(&db, &gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    let armed = (the_pr(&gh).auto_merge, landing_of(&writer).state);
+
+    require(&gh, &repo(), &["ci", "review"]);
+    let before = observations_of(&db, 1).await.len();
+    let on_ruleset = poll_once(&db, &gh, &writer).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    let of_that_poll = observations_of(&db, 1).await.len() - before;
+    forge(&gh, "success");
+    let polls = gh.count("observe");
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_SLOW);
+    poll_until(|| gh.count("observe") >= polls + 10).await;
+
+    assert_eq!(armed, (true, LandingState::Armed));
+    assert_eq!((on_ruleset, of_that_poll), ("gh.rules_observed", 0));
+    let open = the_pr(&gh);
+    assert_eq!(
+        (
+            open.state,
+            open.auto_merge,
+            open.queued,
+            landing_of(&writer).state
+        ),
+        (PrState::Open, false, false, LandingState::Open)
+    );
+    let disarm = LanderDisarm {
+        pr: pr(),
+        head_sha: TASK_HEAD.into(),
+        reason: DisarmReason::Unreviewed,
+    };
+    let arms = recorded(&db, |b| {
+        matches!(
+            b,
+            EventBody::LanderArmRequested(_)
+                | EventBody::LanderDisarmRequested(_)
+                | EventBody::LanderDisarmed(_)
+        )
+    })
+    .await;
+    assert_eq!(
+        arms.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [
+            &EventBody::LanderArmRequested(LanderArm {
+                pr: pr(),
+                head_sha: TASK_HEAD.into(),
+            }),
+            &EventBody::LanderDisarmRequested(disarm.clone()),
+            &EventBody::LanderDisarmed(disarm),
+        ]
+    );
+    assert_eq!(
+        (
+            gh.count("enable_auto_merge"),
+            gh.count("disable_auto_merge")
+        ),
+        (1, 1)
     );
 }

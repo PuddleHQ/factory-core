@@ -51,13 +51,18 @@ fn enrol_repo(sim: &mut Sim, repo: &RepoName, checks: &[&str]) {
         spec_paths: vec![],
         own: true,
     }));
-    sim.input(EventBody::RepoSettingsApplied(RepoSettingsApplied {
+    sim.input(settings_read_back(repo, checks));
+}
+
+/// The read-back of the enrolment, on a ruleset that requires `checks`.
+fn settings_read_back(repo: &RepoName, checks: &[&str]) -> EventBody {
+    EventBody::RepoSettingsApplied(RepoSettingsApplied {
         repo: repo.clone(),
         ruleset: "factory".into(),
         required_checks: checks.iter().map(ToString::to_string).collect(),
         auto_delete_branches: true,
         merge_queue: true,
-    }));
+    })
 }
 
 /// T-`n` of `repo` finished at `sha`, and its pull request 7 is open.
@@ -322,13 +327,33 @@ fn a_head_that_was_seen_before_the_ruleset_gets_its_review_when_the_ruleset_is_r
 
     let on_green = sim.input(green(HEAD));
     let before = due(&sim);
-    let on_ruleset = sim.input(requiring(&["ci", "review"]));
+    let on_ruleset = sim.input(settings_read_back(&REPO.into(), &["ci", "review"]));
 
     assert_eq!(on_green, vec![]);
     assert_eq!(before, held(NoReview::NotRequired));
     let job = review_of(&sim, HEAD);
     assert_eq!(reviews_created(&on_ruleset), vec![(job, head(7, HEAD))]);
     assert!(sim.state.attempt(at(job, 1)).is_some());
+    sim.assert_replays();
+}
+
+/// The core does not believe a poll that `review` is gone (F6-J65). A head
+/// that it does not review would wait for good.
+#[test]
+fn a_head_still_gets_its_review_when_a_poll_no_longer_shows_review() {
+    let mut sim = opened();
+    sim.input(requiring(&["ci"]));
+
+    let on_green = sim.input(green(HEAD));
+    let job = review_of(&sim, HEAD);
+    let on_pass = pass(&mut sim, head(7, HEAD));
+
+    assert_eq!(reviews_created(&on_green), [(job, head(7, HEAD))]);
+    assert_eq!(sim.state.landings[0].state, LandingState::Green);
+    assert!(on_pass.contains(&EventBody::LanderArmRequested(LanderArm {
+        pr: pr(7),
+        head_sha: HEAD.into()
+    })));
     sim.assert_replays();
 }
 
@@ -381,10 +406,11 @@ fn a_pull_request_that_cannot_land_as_it_is_gets_no_review() {
         ),
     ];
     for (change, why) in cases {
-        let mut sim = opened();
-        if why == NoReview::NotRequired {
-            sim.input(requiring(&["ci"]));
-        }
+        let mut sim = if why == NoReview::NotRequired {
+            landing_on(&["ci"])
+        } else {
+            opened()
+        };
         let mut seen = observation(HEAD, Some(Conclusion::Success));
         change(&mut seen);
 
@@ -537,6 +563,7 @@ fn a_pull_request_of_a_repo_that_is_not_our_own_gets_no_review() {
         spec_paths: vec![],
         own: false,
     }));
+    sim.input(settings_read_back(&REPO.into(), &["ci"]));
     sim.input(enrol_host("h1"));
     sim.input(register("h1", 16, &[]));
     let mut sim = opened_on(sim);
@@ -919,16 +946,21 @@ fn a_head_on_which_two_reviews_fail_at_the_relaunch_cap_gets_no_third() {
 
 #[test]
 fn the_alert_for_a_head_that_no_review_can_judge_ends_with_what_it_is_about() {
-    let ends: [EventBody; 2] = [closed(HEAD), requiring(&["ci"])];
-    for end in ends {
+    let mut merged = observation(HEAD, Some(Conclusion::Success));
+    merged.state = PrState::Merged;
+    merged.merge_commit_sha = Some(HEAD2.into());
+    for end in [closed(HEAD), observed(merged)] {
         let (mut sim, first) = reviewed();
         runs_out_of_budget(&mut sim, first);
         leap(&mut sim, Span::hours(6));
         let second = review_of(&sim, HEAD);
         runs_out_of_budget(&mut sim, second);
 
+        // The core still requires `review` (F6-J65).
+        let on_removal = sim.input(requiring(&["ci"]));
         let decisions = sim.input(end);
 
+        assert_eq!(names(&on_removal), ["alert.raised"]);
         assert!(
             decisions.contains(&EventBody::AlertCleared(unjudged(HEAD))),
             "{decisions:?}"
@@ -1076,10 +1108,10 @@ fn an_unstick_takes_no_row_for_a_failed_review_that_is_beside_the_point() {
         let job = review_of(sim, HEAD);
         rejected_five_times(sim, job);
     };
-    // The repo asks for no review any more.
-    let (mut not_required, _) = reviewed();
-    failed(&mut not_required);
-    not_required.input(requiring(&["ci", "lint"]));
+    // The repo asks for no review.
+    let mut not_required = landing_on(&["ci"]);
+    let (job, _) = place_review(&mut not_required, head(7, HEAD));
+    rejected_five_times(&mut not_required, job);
     // GitHub shows another head.
     let (mut moved, _) = reviewed();
     failed(&mut moved);

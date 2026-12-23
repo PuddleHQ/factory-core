@@ -8,6 +8,7 @@ use crate::ids::{
     RuntimeName, Size, Span, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
+use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
     CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState,
@@ -27,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 31;
+pub const STATE_VERSION: u32 = 32;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -132,9 +133,32 @@ pub struct Repo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoSettings {
     pub ruleset: String,
+    /// The checks that the core holds for required: those of the last read of
+    /// the rules in force, and the `lapsed` ones.
     pub required_checks: Vec<String>,
+    /// The checks of `required_checks` that the last read did not name. The
+    /// core does not believe a poll that they are gone (F6-J65).
+    pub lapsed: Vec<String>,
     pub auto_delete_branches: bool,
     pub merge_queue: bool,
+}
+
+impl RepoSettings {
+    /// The required checks that the last read of the rules in force named.
+    pub fn in_force(&self) -> impl Iterator<Item = &String> {
+        let lapsed = |check: &&String| self.lapsed.contains(check);
+        self.required_checks
+            .iter()
+            .filter(move |check| !lapsed(check))
+    }
+
+    /// Whether `seen`, a read of the rules in force, is the first to ask for
+    /// `review`. Only then does a change of the rules take an arm back.
+    #[must_use]
+    pub fn gains_review(&self, seen: &[String]) -> bool {
+        let asks = |checks: &[String]| checks.iter().any(|check| check == REVIEW);
+        asks(seen) && !asks(&self.required_checks)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
