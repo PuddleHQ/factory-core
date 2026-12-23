@@ -12,7 +12,7 @@ use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
     TaskStateChanged,
 };
-use crate::state::{AttemptState, AutoMerge, Owner, State, Task};
+use crate::state::{Attempt, AttemptState, AutoMerge, Owner, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
@@ -200,18 +200,27 @@ pub(crate) fn done(state: &State) -> Batch {
         .collect()
 }
 
+/// A host that has not said whether a run of `attempts` is over, after the
+/// kill deadline (F5-J55). A cleanup now would find the run's directory in
+/// use and keep it, and nothing asks a second time. The release of the
+/// reservation makes the cleanup due.
+fn may_still_run<'a>(mut attempts: impl Iterator<Item = &'a Attempt>, host_id: &HostId) -> bool {
+    attempts.any(|attempt| attempt.host_id == *host_id && attempt.unanswered_kill().is_some())
+}
+
 /// On `done` or `dropped`, one cleanup request per host that held one of the
 /// task's attempts, with the worktree paths their `Started` events named
 /// (flow 6 §8).
 pub(crate) fn cleanup(state: &State) -> Batch {
     for task in state.tasks.values().filter(|t| t.state.is_terminal()) {
         let mut paths: BTreeMap<&HostId, Vec<String>> = BTreeMap::new();
-        let attempts = task
-            .jobs
-            .iter()
-            .filter_map(|id| state.jobs.get(id))
-            .flat_map(|j| &j.attempts);
-        for attempt in attempts {
+        let attempts = || {
+            task.jobs
+                .iter()
+                .filter_map(|id| state.jobs.get(id))
+                .flat_map(|j| &j.attempts)
+        };
+        for attempt in attempts() {
             if let Some(run) = &attempt.run {
                 let of_host = paths.entry(&attempt.host_id).or_default();
                 if !of_host.contains(&run.worktree_path) {
@@ -222,6 +231,7 @@ pub(crate) fn cleanup(state: &State) -> Batch {
         let out: Batch = paths
             .into_iter()
             .filter(|(host_id, _)| !task.cleanups.iter().any(|c| c.host_id == **host_id))
+            .filter(|(host_id, _)| !may_still_run(attempts(), host_id))
             .map(|(host_id, paths)| {
                 EventBody::CleanupRequested(CleanupRequested {
                     of: CleanupOf::Task(task.task_id),
@@ -269,6 +279,7 @@ pub(crate) fn job_cleanup(state: &State) -> Batch {
         let out: Batch = hosts
             .into_iter()
             .filter(|host_id| is_due(host_id))
+            .filter(|host_id| !may_still_run(job.attempts.iter(), host_id))
             .map(|host_id| {
                 EventBody::CleanupRequested(CleanupRequested {
                     of: CleanupOf::Job(job.job_id),

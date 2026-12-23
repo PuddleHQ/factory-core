@@ -33,7 +33,7 @@ pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
     let ordered = job
         .attempts
         .last()
-        .is_some_and(|attempt| attempt.kill_ordered == Some(KillReason::Cancelled));
+        .is_some_and(|attempt| attempt.kill_ordered_for(KillReason::Cancelled));
     subject(job).is_some_and(|subject| ordered || is_obsolete(state, job, subject))
 }
 

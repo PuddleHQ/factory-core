@@ -4,12 +4,12 @@
 use super::dispatch::token_scope;
 use super::{Batch, at, death, finished, name, release, reviews, subject_job_failed};
 use crate::event::EventBody;
-use crate::ids::{TaskId, Timestamp};
+use crate::ids::{PrRef, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
     Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, HostState, JobOutcome, KillReason,
-    LimitSource, RejectReason, ReleaseCause, ResultRefusal, ReviewSubject, Subject, TaskKind,
-    TaskSource, TaskState, TasklessWork, TransitionCause,
+    LandingState, LimitSource, RejectReason, ReleaseCause, ResultRefusal, ReviewSubject, Subject,
+    TaskKind, TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use crate::payload::{
     AttemptKillOrdered, BriefUpdateRefused, JobFinished, Judged, JudgmentRecorded, PrOpenRequested,
@@ -344,9 +344,40 @@ fn apply_worker(
                 head_sha: claim.head_sha.clone(),
             }))
         }
-        // A finish alone never closes a row that has a PR (flow 6 refusal 6).
+        // A `finish` that names no branch speaks for the head it started from
+        // (F5-J60). A branch that moved while it ran holds a push that this
+        // result does not name, its own or another run's, and no rule would
+        // ever land or report that head. Two rows have no such head: one with
+        // no PR whose branch is not on the remote, and one whose PRs have all
+        // merged, where GitHub may have deleted the branch.
         Outcome::Finish { branch: None } => {
-            (task.prs.is_empty() && task.pr_intent.is_none()).then(|| {
+            let unlinked = task.prs.is_empty() && task.pr_intent.is_none();
+            let merged = |pr: &PrRef| {
+                state
+                    .landing(pr)
+                    .is_some_and(|landing| landing.state == LandingState::Merged)
+            };
+            let no_head_left = if unlinked {
+                received.attestation.is_none()
+            } else {
+                task.pr_intent.is_none() && task.prs.iter().all(merged)
+            };
+            if !no_head_left && attempt.unmoved_head().is_none() {
+                let started = attempt.run.as_ref().map_or("nothing", |run| &run.base_sha);
+                let seen = received.attestation.as_ref().map_or_else(
+                    || "nothing".to_owned(),
+                    |a| format!("{} at {}", a.branch, a.remote_head_sha),
+                );
+                return refuse(
+                    ResultRefusal::UnattestedHead,
+                    format!(
+                        "result names no branch, the attempt started from {started}, the \
+                         daemon attested {seen}"
+                    ),
+                );
+            }
+            // A finish alone never closes a row that has a PR (flow 6 refusal 6).
+            unlinked.then(|| {
                 transition(
                     TaskState::Done { finished_by: None },
                     TransitionCause::Finish,
@@ -447,17 +478,7 @@ pub(crate) fn deaths(state: &State) -> Batch {
         let Some(verdict) = classify(state, attempt, report) else {
             continue;
         };
-        let mut out = Vec::new();
-        if let (Some(pool), Some(reset_at), Some(source)) =
-            (&attempt.pool, verdict.reset_at, verdict.limit_hit)
-        {
-            out.push(EventBody::UsageLimitHit(UsageLimitHit {
-                pool: pool.clone(),
-                reset_at,
-                source,
-                at: at(job, attempt),
-            }));
-        }
+        let mut out = limit_hit(job, attempt, &verdict);
         out.extend(death(
             state,
             job,
@@ -469,6 +490,21 @@ pub(crate) fn deaths(state: &State) -> Batch {
         return out;
     }
     Vec::new()
+}
+
+/// The `usage.limit_hit` of a verdict that puts the pool in `stop`.
+fn limit_hit(job: &Job, attempt: &Attempt, verdict: &Verdict) -> Batch {
+    let (Some(pool), Some(reset_at), Some(source)) =
+        (&attempt.pool, verdict.reset_at, verdict.limit_hit)
+    else {
+        return Vec::new();
+    };
+    vec![EventBody::UsageLimitHit(UsageLimitHit {
+        pool: pool.clone(),
+        reset_at,
+        source,
+        at: at(job, attempt),
+    })]
 }
 
 struct Verdict {
@@ -497,7 +533,7 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
             limit_hit: None,
         });
     }
-    let core_ordered = |reason| attempt.kill_ordered == Some(reason);
+    let core_ordered = |reason| attempt.kill_ordered_for(reason);
     match report.cause {
         Cause::Usage if report.limit_reset_at.is_some() => {
             return Some(Verdict {
@@ -614,6 +650,67 @@ pub(crate) fn hung(state: &State) -> Batch {
         })];
     }
     Vec::new()
+}
+
+/// F5-J55: an online host did not report the end of a run `KILL_DEADLINE`
+/// after the core told it to kill the run. The core classifies the death as
+/// the one that the daemon would have reported, and the job goes on.
+///
+/// The reservation stays charged, since the run may still live on the host.
+/// `released_late` and `hosts::sessions` release it, and `alerts::raise`
+/// names the host until then.
+pub(crate) fn unanswered_kills(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        let (Some(order), Some(deadline)) = (&attempt.kill_ordered, state.kill_deadline(attempt))
+        else {
+            continue;
+        };
+        if state.now < deadline || attempt.end_received() {
+            continue;
+        }
+        let echo = DeathReport {
+            cause: order.reason.cause(),
+            limit_reset_at: None,
+            schema_errors: Vec::new(),
+            at: order.at,
+            seq: order.seq,
+        };
+        // `None` while the usage feed may still explain a hung run (§7.2).
+        let Some(verdict) = classify(state, attempt, &echo) else {
+            continue;
+        };
+        let attested_by = match verdict.attested_by {
+            AttestedBy::Daemon => AttestedBy::Core,
+            by @ (AttestedBy::Core
+            | AttestedBy::Runtime
+            | AttestedBy::Result
+            | AttestedBy::FeedCheck) => by,
+        };
+        let mut out = limit_hit(job, attempt, &verdict);
+        out.extend(death(
+            state,
+            job,
+            attempt,
+            verdict.cause,
+            attested_by,
+            verdict.reset_at,
+        ));
+        out.retain(|event| !matches!(event, EventBody::ReservationReleased(_)));
+        return out;
+    }
+    Vec::new()
+}
+
+/// The host of a run that died at the kill deadline reports its end after
+/// all. The reservation is released, and nothing else follows: the death is
+/// classified and counted already (F5-J55).
+pub(crate) fn released_late(state: &State) -> Batch {
+    state
+        .unanswered()
+        .filter(|(_, _, order)| order.ended_late)
+        .find_map(|(job, attempt, _)| release(job, attempt, ReleaseCause::Dead))
+        .into_iter()
+        .collect()
 }
 
 /// J111: an attempt its online host holds but never starts ends uncounted,

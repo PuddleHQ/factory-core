@@ -169,11 +169,11 @@ impl State {
                         host_id: attempt.host_id.clone(),
                     });
                 }
-                if let Some(reason) = attempt.kill_ordered.filter(|_| live) {
+                if let Some(order) = attempt.kill_ordered.as_ref().filter(|_| live) {
                     out.push(Intent::Kill {
                         at,
                         host_id: attempt.host_id.clone(),
-                        reason,
+                        reason: order.reason,
                     });
                 }
                 for token in &attempt.tokens {
@@ -291,6 +291,14 @@ impl State {
         }
         for (_, attempt) in self.live_attempts() {
             due.extend(self.start_deadline(attempt));
+            if let (Some(order), Some(deadline)) =
+                (&attempt.kill_ordered, self.kill_deadline(attempt))
+            {
+                due.push(deadline);
+                // The usage feed can hold the death at the deadline until
+                // then (§7.2).
+                due.push(order.at + knobs::USAGE_FRESH);
+            }
             if let Some(report) = &attempt.death_report {
                 due.push(report.at + knobs::USAGE_FRESH);
             }
