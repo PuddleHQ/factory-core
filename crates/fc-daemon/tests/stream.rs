@@ -333,3 +333,55 @@ fn a_reset_time_in_epoch_seconds_becomes_that_wire_timestamp() {
         }
     );
 }
+
+/// A run of the session `s1` that ended with `payload` as its result.
+fn ended_with(payload: &serde_json::Value) -> StreamParser {
+    let mut p = StreamParser::default();
+    p.feed(
+        &json!({"type": "system", "subtype": "init", "session_id": "s1"}).to_string(),
+        now(),
+    );
+    p.feed(
+        &json!({"type": "result", "subtype": "success", "structured_output": payload}).to_string(),
+        now(),
+    );
+    p
+}
+
+#[test]
+fn a_result_of_exactly_the_most_bytes_a_message_carries_is_valid() {
+    let payload = json!("x".repeat(983_038));
+    assert_eq!(payload.to_string().len(), 983_040);
+    assert_eq!(
+        verdict(&ended_with(&payload), None, None, 100_000),
+        Verdict::Valid { payload }
+    );
+}
+
+/// F5-J53: the run is asked once more, and the answer to that is final.
+#[test]
+fn a_result_one_byte_too_large_is_resumed_once_with_both_sizes_then_invalid() {
+    let p = ended_with(&json!("x".repeat(983_039)));
+    let errors = vec![
+        "the result is 983041 bytes, and one of at most 983040 bytes is carried: submit a shorter one"
+            .to_owned(),
+    ];
+    assert_eq!(
+        verdict(&p, None, None, 100_000),
+        Verdict::Resume {
+            errors: errors.clone(),
+            context_tokens: 0
+        }
+    );
+    let invalid = Verdict::Death {
+        cause: Cause::InvalidResult,
+        limit_reset_at: None,
+        errors,
+    };
+    assert_eq!(
+        verdict(&p, None, Some(&["the first run's".to_owned()]), 100_000),
+        invalid
+    );
+    // A session at RESULT_RESUME_MAX_TOKENS is not resumed.
+    assert_eq!(verdict(&p, None, None, 0), invalid);
+}

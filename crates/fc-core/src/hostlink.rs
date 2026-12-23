@@ -16,6 +16,7 @@ use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, TaskId, 
 use fc_github::GitHub;
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_server::HostLink;
+use fc_proto::link;
 use fc_store::NewEvent;
 use pb::core_msg::Body as Cmd;
 use std::collections::{BTreeMap, HashSet};
@@ -258,7 +259,20 @@ impl<G: GitHub> Session<G> {
                             return; // receive ended the session
                         }
                     }
-                    _ => return,
+                    // F5-J53: a message over `link::MESSAGE_MAX`, which only
+                    // a daemon from before the size check sends. Nothing
+                    // names it, so it cannot be acked. The daemon is told
+                    // why its session ends. It may be gone already.
+                    Some(Err(status)) => {
+                        crate::diag(format_args!(
+                            "the session of {} ends on what it sent: {}",
+                            self.host,
+                            status.message()
+                        ));
+                        self.out.send(Err(status)).await.ok();
+                        return;
+                    }
+                    None => return,
                 },
                 // The channel fails only when the writer has stopped, which
                 // ends the process.
@@ -296,8 +310,16 @@ impl<G: GitHub> Session<G> {
     /// and acked like any other. A session that ended on it instead would
     /// leave it unacked, and the daemon would replay it on every reconnect
     /// with everything behind it in the spool.
-    async fn receive(&mut self, msg: pb::DaemonMsg) -> bool {
+    ///
+    /// F5-J53: a message over `link::DAEMON_MSG_MAX` is from a daemon
+    /// without the size check. It is made to fit here, by the daemon's own
+    /// rule, so the record does not depend on the daemon's version.
+    async fn receive(&mut self, mut msg: pb::DaemonMsg) -> bool {
         let (boot_id, seq) = (msg.boot_id.clone(), msg.seq);
+        let oversize = link::fit(&mut msg);
+        if let Some(oversize) = oversize {
+            crate::diag(format_args!("{}/{boot_id}/{seq} was {oversize}", self.host));
+        }
         // A boot id that cannot be a key segment makes no key: its refusal
         // is recorded without one.
         let key = convert::key_segment("boot_id", &boot_id)
@@ -315,9 +337,10 @@ impl<G: GitHub> Session<G> {
             Some(pb::daemon_msg::Body::BriefUpdate(update)) => Some(update.request_id.clone()),
             _ => None,
         };
-        let read = key
-            .clone()
-            .and_then(|_| convert::daemon_event(&self.host, &self.writer.state(), msg));
+        let read = key.clone().and_then(|_| match oversize {
+            Some(emptied) if msg.body.is_none() => Err(format!("a DaemonMsg of {emptied}")),
+            _ => convert::daemon_event(&self.host, &self.writer.state(), msg),
+        });
         let event = match read {
             Ok(Some(mut body)) => {
                 repo_names(&mut body, &self.remotes);

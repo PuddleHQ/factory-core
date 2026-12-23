@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fc_proto::hostlink::v1::{DaemonMsg, FinishedAttempt, SpoolCursor, daemon_msg::Body};
+use fc_proto::link;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
@@ -120,19 +121,38 @@ impl Spool {
     /// Gives `body` this boot's next seq, writes it, and fsyncs it if it is
     /// one of the durable kinds. Returns the seq.
     ///
+    /// The one place where a message enters the spool, so the one check of
+    /// its size (F5-J53): a message over `link::DAEMON_MSG_MAX` would end
+    /// every session that sends it. A `BriefUpdate` over it is refused,
+    /// because its run still waits for the answer and can send less. Any
+    /// other message is made to fit.
+    ///
     /// A failed append spools nothing and its seq goes to the next message.
     /// It may leave part of a line in the file. The next line written behind
     /// that part would not parse on a reload, and its message would be lost,
     /// so the file is first cut back to its last whole line.
     pub fn append(&mut self, body: Body) -> io::Result<u64> {
-        let fsync = durable(&body);
+        let update_bytes = matches!(body, Body::BriefUpdate(_)).then(|| body.encoded_len());
         let log = &mut self.current;
-        let msg = DaemonMsg {
+        let mut msg = DaemonMsg {
             boot_id: log.boot_id.clone(),
             seq: log.last_seq + 1,
             ts_host: Some(SystemTime::now().into()),
             body: Some(body),
         };
+        if let Some(oversize) = link::fit(&mut msg) {
+            if let Some(bytes) = update_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "its {bytes} bytes do not fit in one message of at most {}: send less in one update",
+                        link::DAEMON_MSG_MAX
+                    ),
+                ));
+            }
+            crate::log(&format!("spool: seq {} was {oversize}", msg.seq));
+        }
+        let fsync = msg.body.as_ref().is_some_and(durable);
         let line = serde_json::to_string(&Line {
             seq: msg.seq,
             pb: hex(&msg.encode_to_vec()),
@@ -283,7 +303,14 @@ fn read_entries(path: &Path) -> io::Result<VecDeque<DaemonMsg>> {
             continue;
         };
         let Some(bytes) = unhex(&l.pb) else { continue };
-        if let Ok(msg) = DaemonMsg::decode(bytes.as_slice()) {
+        if let Ok(mut msg) = DaemonMsg::decode(bytes.as_slice()) {
+            // An entry from before the size check of `append`.
+            if let Some(oversize) = link::fit(&mut msg) {
+                crate::log(&format!(
+                    "spool: {}/{} was {oversize}",
+                    msg.boot_id, msg.seq
+                ));
+            }
             out.push_back(msg);
         }
     }

@@ -142,7 +142,9 @@ async fn serve<G: GitHub>(
     }
     let server = Server::builder()
         .tls_config(ServerTlsConfig::new().identity(identity))?
-        .add_service(HostLinkServer::new(hostlink))
+        .add_service(
+            HostLinkServer::new(hostlink).max_decoding_message_size(fc_proto::link::MESSAGE_MAX),
+        )
         .add_service(OperatorServer::new(operator))
         .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
     // 3. Resume open intents; 4. the writer ticks, and GitHub is read.

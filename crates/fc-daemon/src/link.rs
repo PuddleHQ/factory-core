@@ -224,7 +224,8 @@ impl Daemon {
 
     /// One Register + Link session; returns when the stream ends.
     async fn session(self: Arc<Self>, backoff: &mut Duration) -> anyhow::Result<()> {
-        let mut client = HostLinkClient::new(self.connect().await?);
+        let mut client = HostLinkClient::new(self.connect().await?)
+            .max_decoding_message_size(fc_proto::link::MESSAGE_MAX);
         let reply = client
             .register(self.authed(self.register_request()?)?)
             .await?

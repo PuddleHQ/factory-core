@@ -567,6 +567,52 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
   behind it in the spool, on every reconnect (**judgment**, J124). A
   `brief_update` recorded as refused changed no brief, so its
   `BriefUpdateReply` is `ok: false` with the refusal's reason.
+- **No message is too large to pass** (**judgment**, F5-J53). gRPC ends a
+  stream on a message over the limit of its reader. The reader gets a status
+  with the two sizes and no message, so the core cannot name the message in an
+  ack, and the daemon sees its stream close without a reason. The daemon would
+  send the same message first in the next session, and nothing behind it in
+  the spool would arrive. The limits are constants of `fc-proto` (`link`):
+  - DAEMON_MSG_MAX (1 MiB): the most bytes of one `DaemonMsg`, counted as it
+    is sent. The spool takes nothing larger, and it applies the rule below to
+    every entry it loads, so an entry from before the rule fits too.
+  - MESSAGE_MAX (16 MiB): the most bytes that either end reads in one message.
+    gRPC's default is 4 MiB. The core reads 16 times what a daemon may send,
+    and applies the rule below itself to a `DaemonMsg` over DAEMON_MSG_MAX.
+    Such a message comes from a daemon without the rule, and its record does
+    not depend on the daemon's version.
+  - RESULT_PAYLOAD_MAX (DAEMON_MSG_MAX less 64 KiB): the most bytes of the
+    JSON of a result (§7.4).
+
+  The rule for a `DaemonMsg` over DAEMON_MSG_MAX:
+  - A `Result` becomes a `Death` with the cause `invalid-result`, the exit of
+    the run, and one error that names the bytes of the message and the limit.
+    A result that is cut is no result. The daemon refuses a result to its run
+    before that (§7.4), so only a `Result` of a daemon without the rule ends
+    this way.
+  - A `BriefUpdate` that a run sends now is refused to the run by the daemon,
+    with the bytes of the update and the limit (§3.11). It gets no `seq`.
+  - In every other message, and in a `BriefUpdate` from a spool, the texts
+    share equally what the rest of the message leaves of DAEMON_MSG_MAX. A
+    text over its share is cut at a character boundary and ends with
+    `… [<n> of <m> bytes cut]`. A text that held JSON holds none after that,
+    because the note is outside any string. The core reads a
+    `Death.schema_errors_json` that is no JSON as one error, which is the cut
+    text. It refuses a `BriefUpdate` whose `value_json` is no JSON as
+    `input.refused`, and the brief does not change.
+  - A message whose texts would each get less than 128 bytes, or whose bytes
+    are in no text, keeps its `boot_id` and its `seq` and loses its body. The
+    core records it as `input.refused`, with the bytes it had when the core
+    made it fit, and acks it.
+
+  What stays: a daemon without the rule that holds a message over MESSAGE_MAX.
+  The core ends that session with the status of gRPC, which names both sizes,
+  and writes the same line to its own log. A daemon with the rule makes the
+  message fit when it opens its spool.
+
+  The other direction has no rule yet. The daemon reads a command of up to
+  MESSAGE_MAX. An `Assign` over it ends every session of its host, because the
+  core sends it again while no `Accept` is recorded.
 - **Core → daemon.** Every command carries the next per-host `cmd_seq`; the
   daemon applies commands in order, records the last applied `cmd_seq` on disk,
   and returns `CmdAck`. On `Register` it reports `last_cmd_seq_applied`, and
@@ -907,6 +953,8 @@ like the git credential helper, so a host installs one binary. The attempt's
 value checks of §6 stay in the core, whose `BriefUpdateReply` the call waits
 for up to 10 s and returns (`accepted`, with any directives, or `refused:`
 and the errors). With no reply by then the call answers `accepted, pending`.
+An update whose message would be over DAEMON_MSG_MAX is answered `refused:`
+with its bytes and the limit, and is not spooled (**judgment**, F5-J53; §3.2).
 `submit_result` is not built: `claude -p`, the only runtime, returns its
 result as `structured_output`.
 
@@ -1563,6 +1611,12 @@ limit hit (G33) confirms that shape as a fixture.
 - A run that ended because it hit TURN_CEILING (`--max-turns`, the steps cap)
   or was killed at TOKEN_CEILING is not resumed: it dies `budget-exceeded`
   (§8.2) (**judgment**, F5-J25).
+- **A result of more than RESULT_PAYLOAD_MAX bytes of JSON is not valid**
+  (**judgment**, F5-J53; §3.2). The error names its bytes and the limit, and
+  the run is resumed with it like a run whose result breaks its schema. A
+  second result over the limit is the death `invalid-result` with that error,
+  so the run is asked once and the next attempt reads the error as
+  `last_failure`.
 - If the resume also fails, or the session was too large, the attempt dies with
   `invalid-result`, which counts. The relaunch carries `last_failure {kind,
   schema_errors}` in the brief (J58).
@@ -2178,6 +2232,23 @@ The next eight are of 2026-12-23, for the `review` job.
   holds for every kind of job: a `finish` that comes too late opens no PR, and the task relaunches.
   Rejected: to apply the later result, because a run that was reported dead would then give a
   verdict.
+- **F5-J53** (2026-12-23; issue 56): the size of a message of the link (§3.2, §7.4). A `Result`
+  of 5.4 MB ended every session of its host, and the attempts of that host ended as lost. The
+  daemon's spool is where a message is made to fit, because only the daemon can name the
+  message: it does so when it takes a message and when it loads one, which covers a spool from
+  before the rule under any core. The core reads 16 MiB and applies the same rule, which
+  covers a daemon from before the rule under a new core. A result is refused to its run and
+  not cut, a `BriefUpdate` likewise while its run waits, and any other text is cut with a note.
+  No event, rule or state changes: the core records a message that was made to fit as the
+  event it now is. Rejected: a higher limit alone, because any limit can be passed and the
+  message then blocks again. Rejected: the core guessing the stuck message from the cursors
+  of the `Register` and acking it, because a wrong guess drops a message that nobody read.
+  Rejected: to cut a result or the value of a brief update into shorter JSON, because the
+  record would hold something that the run did not write (as F5-J50). Rejected: a new message
+  kind for what was left out, because a core without it reads a message without a body in
+  the same way. Rejected: no limit on what the core reads, because gRPC reserves the bytes a
+  frame announces before they arrive. Open: a command over MESSAGE_MAX, and a daemon without
+  the rule that holds a message over MESSAGE_MAX.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

@@ -452,6 +452,101 @@ async fn a_message_the_core_cannot_read_is_recorded_as_refused_and_acked() {
     );
 }
 
+/// F5-J53, issue 56. A daemon without the size check sends what its spool
+/// holds. The core ended the session on a message over 4 MiB, unacked, and
+/// the daemon sent it first again in every later session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_over_the_daemons_limit_is_made_to_fit_recorded_and_acked() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let result = Body::Result(pb::Result {
+        job_id: "J-5".into(),
+        attempt: 1,
+        payload_json: vec![b'x'; 5_400_000],
+        ..pb::Result::default()
+    });
+    let paths = Body::CleanupDone(pb::CleanupDone {
+        removed: vec!["p".repeat(200); 8_004],
+        ..pb::CleanupDone::default()
+    });
+
+    session.send(1, Some(result)).await;
+    session.send(2, Some(paths)).await;
+    session.send(3, Some(heartbeat())).await;
+
+    assert_eq!(session.take(3).await, [ack(1), ack(2), ack(3)]);
+    let recorded: Vec<(Option<String>, String)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let said = if let fc_domain::EventBody::DeathReported(death) = &e.body {
+                format!(
+                    "{} died {:?}: {:?}",
+                    death.at, death.cause, death.schema_errors
+                )
+            } else if let fc_domain::EventBody::InputRefused(refused) = &e.body {
+                refused.reason.clone()
+            } else {
+                return None;
+            };
+            Some((e.idem_key, said))
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (
+                Some("work-1/boot-1/1".to_owned()),
+                "J-5/1 died InvalidResult: [\"the result is left out: its message was 5400028 \
+                 bytes, and one message carries at most 1048576\"]"
+                    .to_owned()
+            ),
+            (
+                Some("work-1/boot-1/2".to_owned()),
+                "a DaemonMsg of 1624827 bytes, and one message carries at most 1048576: its body \
+                 is left out"
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
+/// What stays of issue 56: gRPC ends the stream on a message over the limit
+/// of the reader, and names no message, so the core cannot ack it. Only a
+/// daemon without the size check sends one. It is told why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_over_what_the_core_reads_ends_the_session_with_both_sizes() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let reject = Body::Reject(pb::Reject {
+        detail: "x".repeat(17_000_000),
+        ..pb::Reject::default()
+    });
+
+    session.send(1, Some(reject)).await;
+
+    let status = session.next().await.expect_err("the session ends");
+    assert_eq!(
+        (status.code(), status.message()),
+        (
+            Code::OutOfRange,
+            "Error, decoded message length too large: found 17000020 bytes, the limit is: \
+             16777216 bytes"
+        )
+    );
+    assert!(
+        h.log().contains(
+            "factory-core: the session of work-1 ends on what it sent: Error, decoded message \
+             length too large: found 17000020 bytes, the limit is: 16777216 bytes"
+        ),
+        "{}",
+        h.log()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_that_closes_its_stream_ends_the_session() {
     let (h, token) = enrolled(&[]).await;
