@@ -2289,6 +2289,19 @@ The next eight are of 2026-12-23, for the `review` job.
   holds for every kind of job: a `finish` that comes too late opens no PR, and the task relaunches.
   Rejected: to apply the later result, because a run that was reported dead would then give a
   verdict.
+- **F5-J51** (2026-12-23): the git processes that place a judged head carry `FC_ATTEMPT`.
+  Rejected: their process groups in the ledger, because a group id can belong to a stranger
+  after a restart of the machine, and each git command would write the ledger. The placement of
+  a worktree keeps its git processes unmarked: they write the mirror, which all attempts share.
+- **F5-J52** (2026-12-23, issue 35): the 10 s end the daemon's wait for the looks, not the
+  looks: a read of `/proc` that hangs cannot be stopped. The looks go on and kill what they
+  find, except that the daemon stops those of a run before it starts the run's result
+  resume. The looks hold one lock over each kill, and the stop takes the same lock, so no
+  kill lands after it. Rejected: a stop at the end of every wait, because after the last run
+  and for an attempt from before a restart nothing has to live, and a marked process would
+  live on that the looks can still end. Rejected: a flag that a look reads before each kill,
+  because the resume can start between the read and the kill. Rejected: a marker of its own
+  for each run, because the kill of an attempt from before a restart has to find them all.
 - **F5-J53** (2026-12-23; issue 56): the size of a message of the link (§3.2, §7.4). A `Result`
   of 5.4 MB ended every session of its host, and the attempts of that host ended as lost. The
   daemon's spool is where a message is made to fit, because only the daemon can name the
@@ -2305,22 +2318,9 @@ The next eight are of 2026-12-23, for the `review` job.
   kind for what was left out, because a core without it reads a message without a body in
   the same way. Rejected: no limit on what the core reads, because gRPC reserves the bytes a
   frame announces before they arrive. A `boot_id` has at most 128 bytes, because the store
-  indexes the key that holds it. Open, and without an alert: a command over MESSAGE_MAX, and a
-  daemon without the rule that holds a message over MESSAGE_MAX.
-
-- **F5-J51** (2026-12-23): the git processes that place a judged head carry `FC_ATTEMPT`.
-  Rejected: their process groups in the ledger, because a group id can belong to a stranger
-  after a restart of the machine, and each git command would write the ledger. The placement of
-  a worktree keeps its git processes unmarked: they write the mirror, which all attempts share.
-- **F5-J52** (2026-12-23, issue 35): the 10 s end the daemon's wait for the looks, not the
-  looks: a read of `/proc` that hangs cannot be stopped. The looks go on and kill what they
-  find, except that the daemon stops those of a run before it starts the run's result
-  resume. The looks hold one lock over each kill, and the stop takes the same lock, so no
-  kill lands after it. Rejected: a stop at the end of every wait, because after the last run
-  and for an attempt from before a restart nothing has to live, and a marked process would
-  live on that the looks can still end. Rejected: a flag that a look reads before each kill,
-  because the resume can start between the read and the kill. Rejected: a marker of its own
-  for each run, because the kill of an attempt from before a restart has to find them all.
+  indexes the key that holds it. Open, and without an alert: a command over MESSAGE_MAX, a
+  daemon without the rule that holds a message over MESSAGE_MAX, and a message that does not
+  decode.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
