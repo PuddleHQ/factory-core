@@ -1764,18 +1764,23 @@ Reversible defaults, for the register in
     the diff, so the daemon supplies it.
   - **A repository of its own.** A run with a shell shares the mirror, and can
     leave a replace ref, an `info/attributes` file, a filter or a hook in it. A
-    worktree of the mirror obeys all four. So `head` is no worktree of the mirror.
-    It is a new repository that borrows the mirror's objects
-    (`objects/info/alternates`). From the mirror it takes the objects and the
-    commit id of the integration branch, and nothing else.
-  - **The daemon's git**, for the checkout, the merge base and the diff, reads one
-    config: that repository's own, which holds what `git init` writes. It reads no
-    config of the user or of the system (`GIT_CONFIG_GLOBAL` and
+    worktree of the mirror obeys all four. The run can also write the mirror's objects
+    and move the mirror's integration branch to the head, which empties the diff.
+    So `head` is no worktree of the mirror and takes nothing from it. It is a new
+    repository, and one fetch by URL brings the commit and the integration branch
+    from the remote. The command line names the URL and the credential helper, so
+    the repository keeps neither. A placement without a diff is refused.
+  - **The daemon's git**, for the fetch, the checkout, the merge base and the diff,
+    reads one config: that repository's own, which holds what `git init` writes. It
+    reads no config of the user or of the system (`GIT_CONFIG_GLOBAL` and
     `GIT_CONFIG_SYSTEM` are `/dev/null`), no template directory, no attributes of
     the commit (`--attr-source` names the empty tree) and no attributes file of
     the user. So no filter, hook, file monitor, external diff or text conversion
     runs, and no attribute changes a checked-out file or hides the diff of a
-    file. A test fails when any one of these five is removed.
+    file. A test fails when any one of these five is removed. A URL that the user's
+    config rewrites, and a proxy or a CA that it names, do not act on the fetch
+    either. The head's `.gitmodules` cannot leave the change of a submodule out of
+    the diff (`--ignore-submodules=none`).
   - **The prompt.** The CLI reads the file that an `@path` in a prompt names. It
     does so without a tool call, and for a path outside the run's directory, which
     the `Read` tool refuses. So no prompt of such a run holds text that somebody
@@ -1812,8 +1817,9 @@ Reversible defaults, for the register in
     reviewer has the new content in `head` and not the old one, so it cannot see
     what changed. The daemon's own environment variables and the files that only
     root writes (`/etc/gitattributes`) still act on the daemon's git: they are the
-    operator's. Nothing limits the size or the time of the checkout or of the
-    diff (ARCHITECTURE.md). In the `dev` credential mode the token the daemon
+    operator's. Nothing limits the size of the checkout or of the diff
+    (ARCHITECTURE.md). The daemon's setting `judged_placement_s` (5 min) limits
+    their time. In the `dev` credential mode the token the daemon
     fetches with has full rights. A kind that must run the head's tests
     (`exit-check`) needs a sandbox, which this rule does not give, and §4.1 still
     lists a read-only `Bash` for `investigator`, `exit-check` and `judge`. The unit

@@ -29,8 +29,12 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
     let (reg, auth) = core.register().await;
     assert_eq!(auth, "Bearer host-token-1");
     assert_eq!(
-        (reg.host_id.as_str(), reg.protocol_major, reg.tags.clone()),
-        ("h-test", 1, vec!["linux".to_owned()])
+        (
+            reg.host_id.as_str(),
+            (reg.protocol_major, reg.protocol_minor),
+            reg.tags.clone()
+        ),
+        ("h-test", (1, 1), vec!["linux".to_owned()])
     );
     assert_eq!(
         reg.runtimes
@@ -375,6 +379,62 @@ async fn a_run_without_structured_output_is_resumed_once() {
         .map(|l| l.split(' ').nth(1).unwrap().to_owned())
         .collect();
     assert_eq!(kinds, ["steps", "resume_steps"]);
+}
+
+/// The user's git config sends every fetch from the remote elsewhere. It
+/// moves a worker's fetch, and not that of a head a run judges.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_the_users_git_config_rewrites_is_not_rewritten_for_a_judged_head() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (home, seed) = (d.join("home"), d.join("seed"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[url \"{}/elsewhere.git\"]\n\tinsteadOf = {}\n",
+            d.display(),
+            host.remote.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(seed.join("NEWS"), "x\n").unwrap();
+    git(&seed, &["add", "NEWS"]);
+    git(&seed, &["commit", "-q", "-m", "change"]);
+    git(&seed, &["push", "-q", "origin", "HEAD:change"]);
+    let head = git(&seed, &["rev-parse", "HEAD"]);
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("HOME", &home), ("XDG_CONFIG_HOME", &home)]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"verdict": "pass"}))]});
+
+    let core_msg::Body::Assign(mut judged) = host.assign("J-1", "J-1", &steps) else {
+        unreachable!()
+    };
+    let worktree = judged.worktree.as_mut().unwrap();
+    worktree.branch = String::new();
+    worktree.start_from_sha = head;
+    worktree.judged_head = true;
+    link.send(1, core_msg::Body::Assign(judged)).await;
+    let of_the_judged_head = shapes(&link.until(is_terminal).await);
+    link.send(2, host.assign("J-2", "T-2", &steps)).await;
+    let of_the_worker = link.until(|b| matches!(b, Body::Reject(_))).await;
+
+    assert_eq!(
+        of_the_judged_head,
+        ["accept J-1", "started J-1", "init sess-1", "result J-1"]
+    );
+    let Some(Body::Reject(reject)) = &of_the_worker.last().unwrap().body else {
+        unreachable!()
+    };
+    assert!(
+        reject
+            .detail
+            .contains("elsewhere.git' does not appear to be a git repository"),
+        "{}",
+        reject.detail
+    );
 }
 
 /// The daemon's user has a git config of their own, the machine has one, and

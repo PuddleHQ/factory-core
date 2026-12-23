@@ -41,6 +41,10 @@ pub struct Config {
     /// How often a running attempt's process group and worktree are sampled.
     #[serde(default = "default_resource_sample_ms")]
     pub resource_sample_ms: u64,
+    /// The limit on the placement of a judged head, in seconds: the fetch,
+    /// the checkout and the diff together (default 5 min, F5-J41).
+    #[serde(default = "default_judged_placement_s")]
+    pub judged_placement_s: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -100,6 +104,10 @@ fn default_repo_url() -> String {
 }
 fn default_resource_sample_ms() -> u64 {
     10_000
+}
+/// Under the core's `START_DEADLINE` of 10 min, so the core hears why.
+fn default_judged_placement_s() -> u64 {
+    300
 }
 
 fn yes() -> bool {

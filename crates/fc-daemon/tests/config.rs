@@ -40,12 +40,14 @@ fn a_config_with_only_the_required_keys_takes_every_default() {
         (
             cfg.repo_url_template.as_str(),
             cfg.resource_sample_ms,
+            cfg.judged_placement_s,
             cfg.tags.clone(),
             (rt.enabled, rt.bin.clone(), rt.slots),
         ),
         (
             "https://github.com/{repo}.git",
             10_000,
+            300,
             vec![],
             (true, None, 1)
         )

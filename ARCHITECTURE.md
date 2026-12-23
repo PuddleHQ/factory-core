@@ -142,31 +142,35 @@ The job of [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe) r
 through the mechanism of F5-J31 to F5-J36. The unit that builds it settles these
 first. None of them is built.
 
-- **A head that can no longer be fetched, and the other rejects that last.** A
-  reject is not a death (J81): nothing counts it, and the job is placed again one
-  tick later. So a reject that every attempt gets never ends its job. A job
-  without a task has four of them:
-  - The daemon fetches `refs/heads/*`. The head of a deleted branch, of a
-    force-pushed branch or of a fork is not in the mirror, so every placement
-    fails (`worktree-failed`).
+- **The rejects that last.** A reject is not a death (J81): nothing counts it, and
+  the job is placed again one tick later. So a reject that every attempt gets never
+  ends its job. A job without a task has six of them:
+  - The remote does not have the commit (`worktree-failed`). A head that no branch
+    holds any more is no such case: the daemon fetches it by its id.
   - A head that shares no commit with the integration branch has no merge base,
     so every placement fails there (`worktree-failed`).
+  - A head that changes nothing against its merge base has an empty diff, and the
+    daemon refuses to place it (`worktree-failed`).
+  - A repo whose fetch, checkout and diff together take over 5 min, the daemon's
+    limit on a placement (`worktree-failed`).
   - A git older than 2.41 has no `--attr-source`, so every placement on that host
     fails (`worktree-failed`).
   - A daemon from before `Worktree.judged_head` rejects every such `Assign`
     (`other`), because it names no branch.
 
   The unit needs a cap on the rejects of one job, or a reject reason that ends
-  the job, and an answer for a head that is not on a branch of the repo.
-- **No limit on a placement.** Nothing limits the size or the time of the checkout
-  or of the diff of a judged head. The daemon makes both while it holds the lock
-  of the repo's mirror, so every other placement in that repo waits for them.
+  the job.
+- **No limit on the size of a placement.** Nothing limits the size of the checkout
+  or of the diff of a judged head.
 - **No cancel.** A job without a task has no cancel path. §3.1 cancels a review when
   the head moves or the PR closes.
-- **No cleanup.** No rule removes the directory of such a job. The directory is not a
-  worktree, so the keep rules of flow 6 §8 read it as unreadable. `head` in it is a
-  repository of its own, which the mirror does not list, so the cleanup removes the
-  directory and nothing in the mirror.
+- **No cleanup.** No rule removes the directory of such a job once its head is placed.
+  Each attempt leaves one, with the checkout and the whole history of the integration
+  branch. A placement that fails removes its own directory. One that a kill of the
+  daemon cuts off does not, and the daemon's record of that attempt names no path. The
+  directory is not a worktree, so the keep rules of flow 6 §8 read it as unreadable.
+  `head` in it is a repository of its own, which the mirror does not list, so the
+  cleanup removes the directory and nothing in the mirror.
 - **Not in `status`.** `core status` lists rows, so it shows no job without a task.
 - **`job.requested` goes.** It is the test path (F5-J31). When §3.1 appends
   `job.created` itself, the event, its rule and `State.job_requests` are deleted.
