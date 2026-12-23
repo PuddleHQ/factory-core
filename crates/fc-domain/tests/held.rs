@@ -49,7 +49,7 @@ fn finish(sim: &mut Sim, at: AttemptRef) -> Vec<EventBody> {
 
 fn waiting_for(n: u64, deps: &[u64]) -> EventBody {
     let mut row = task(n, Priority::P2);
-    row.deps = deps.iter().map(|n| TaskId(*n)).collect();
+    row.deps = deps.iter().map(|n| Edge::done(TaskId(*n))).collect();
     EventBody::TaskCreated(row)
 }
 
@@ -354,7 +354,7 @@ fn the_first_filter_and_then_the_first_gate_binds() {
     // T-2 has all three filters against it, under a STOP and on a full host.
     let (mut sim, first) = full_host();
     let mut row = task(2, Priority::P2);
-    row.deps = vec![TaskId(1)];
+    row.deps = vec![Edge::done(TaskId(1))];
     row.needs = vec!["D-1".into()];
     sim.input(EventBody::TaskCreated(row));
     sim.input(stop_until(T0 + Span::hours(1)));

@@ -37,6 +37,7 @@ enum Phase {
 
 #[derive(Debug, Clone)]
 struct Run {
+    task_id: String,
     repo: String,
     branch: String,
     judges: bool,
@@ -57,6 +58,8 @@ pub struct Shared {
     pub last_assign: Option<pb::Assign>,
     pub cleanups: Vec<String>,
     pub sessions: u32,
+    /// The outcome of each task's run that pushes nothing.
+    outcomes: BTreeMap<String, serde_json::Value>,
     /// While set, the daemon opens no new session.
     offline: bool,
 }
@@ -101,6 +104,12 @@ impl StubDaemon {
 
     pub fn last_assign(&self) -> pb::Assign {
         self.shared.lock().unwrap().last_assign.clone().unwrap()
+    }
+
+    /// Every run of the task ends with `outcome` and pushes nothing.
+    pub fn ends_with(&self, task_id: &str, outcome: serde_json::Value) {
+        let mut shared = self.shared.lock().unwrap();
+        shared.outcomes.insert(task_id.into(), outcome);
     }
 
     /// Whether the daemon stays away once its session ends.
@@ -312,6 +321,7 @@ fn handle(config: &Config, shared: &Arc<Mutex<Shared>>, msg: pb::CoreMsg) {
                 shared.runs.insert(
                     key.clone(),
                     Run {
+                        task_id: worktree.task_id.clone(),
                         repo: worktree.repo.clone(),
                         branch: worktree.branch.clone(),
                         judges: worktree.judged_head,
@@ -407,6 +417,8 @@ fn finish_acked_runs(config: &Config, shared: &mut Shared) {
         let run = run.clone();
         let (payload, branch) = if run.judges {
             (notes(), None)
+        } else if let Some(outcome) = shared.outcomes.get(&run.task_id) {
+            (worker_result(outcome), None)
         } else {
             let (payload, branch) = pushed(config, &key, &run);
             (payload, Some(branch))
@@ -443,14 +455,25 @@ fn pushed(config: &Config, key: &Key, run: &Run) -> (serde_json::Value, pb::Bran
     let fake = FileFake::open(&config.fake);
     fake.push(&run.repo.as_str().into(), &run.branch, &head)
         .unwrap();
-    let payload = serde_json::json!({
+    let payload = worker_result(&serde_json::json!({
+        "outcome": "finish",
+        "branch": {"name": run.branch, "head_sha": head},
+        "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
+    }));
+    let branch = pb::BranchAttestation {
+        repo: run.repo.clone(),
+        branch: run.branch.clone(),
+        remote_head_sha: head,
+        read_at: Some(now()),
+    };
+    (payload, branch)
+}
+
+fn worker_result(payload: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
         "schema": "worker/1",
         "kind": "worker",
-        "payload": {
-            "outcome": "finish",
-            "branch": {"name": run.branch, "head_sha": head},
-            "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
-        },
+        "payload": payload,
         "brief_final": {
             "finished": "the endpoint answers 200",
             "done": ["added the route"],
@@ -459,14 +482,7 @@ fn pushed(config: &Config, key: &Key, run: &Run) -> (serde_json::Value, pb::Bran
             "dead_ends": [],
             "next_step": "none"
         }
-    });
-    let branch = pb::BranchAttestation {
-        repo: run.repo.clone(),
-        branch: run.branch.clone(),
-        remote_head_sha: head,
-        read_at: Some(now()),
-    };
-    (payload, branch)
+    })
 }
 
 fn notes() -> serde_json::Value {

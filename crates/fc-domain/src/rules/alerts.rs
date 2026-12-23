@@ -5,7 +5,7 @@
 //! with the next job of its subject.
 
 use super::reviews::{self, NoReview};
-use super::{Batch, fill, name};
+use super::{Batch, edges, fill, name};
 use crate::event::EventBody;
 use crate::ids::JobId;
 use crate::knobs;
@@ -272,6 +272,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(repos_without_a_reviewer(state));
     out.extend(review_mismatches(state));
     out.extend(fill::alerts(state));
+    out.extend(edges::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);

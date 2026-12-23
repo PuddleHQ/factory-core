@@ -57,11 +57,28 @@ async fn wait_for(what: &str, h: &mut Harness, mut done: impl AsyncFnMut(&mut Ha
     panic!("timed out waiting for {what}:\n{}", h.log());
 }
 
-/// Enrols the repo and a host, and starts the daemon of the host.
-async fn enrol(h: &mut Harness) -> StubDaemon {
+async fn enrol_repo(h: &mut Harness) {
     h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
         .await
         .unwrap();
+}
+
+/// Enrols the repo and a host, and starts the daemon of the host.
+async fn enrol(h: &mut Harness) -> StubDaemon {
+    enrol_repo(h).await;
+    let daemon = enrol_host(h, &[]).await;
+    wait_for("the host to come online", h, async |h| {
+        h.cli(&["status"])
+            .await
+            .is_ok_and(|s| s.contains("host work-1 online"))
+    })
+    .await;
+    daemon
+}
+
+/// Enrols a host and starts its daemon, whose runs of the named tasks end with
+/// these outcomes.
+async fn enrol_host(h: &mut Harness, outcomes: &[(&str, Value)]) -> StubDaemon {
     let out = h
         .cli(&["host", "add", "work-1", "--tags", "linux"])
         .await
@@ -71,12 +88,9 @@ async fn enrol(h: &mut Harness) -> StubDaemon {
         .find_map(|l| l.strip_prefix("token (shown once): "))
         .expect("host add prints the token");
     let daemon = StubDaemon::spawn(h.endpoint(), h.ca(), "work-1", token, h.fake.path().into());
-    wait_for("the host to come online", h, async |h| {
-        h.cli(&["status"])
-            .await
-            .is_ok_and(|s| s.contains("host work-1 online"))
-    })
-    .await;
+    for (task_id, outcome) in outcomes {
+        daemon.ends_with(task_id, outcome.clone());
+    }
     daemon
 }
 
@@ -679,6 +693,79 @@ status_kill_point!(
     statuses: 2,
     read_backs: 1
 );
+
+async fn add_row(h: &Harness, title: &str, deps: Option<&str>) {
+    let mut args = vec!["task", "add", "--repo", REPO, "--title", title];
+    args.extend(["--maintenance", "--priority", "P2", "--tags", "linux"]);
+    args.extend(["--footprint-area", "core", "--idem-key", title]);
+    args.extend(deps.into_iter().flat_map(|dep| ["--deps", dep]));
+    h.cli(&args).await.unwrap();
+}
+
+/// T-3 waits for T-1, which is a duplicate of T-2. T-5 waits for T-4, whose
+/// work waits for a decision in the follow-up T-6.
+#[tokio::test]
+async fn a_row_waits_for_the_task_that_does_the_work_of_the_one_it_named() {
+    let mut h = Harness::new().await;
+    h.start(None).await;
+    enrol_repo(&mut h).await;
+    add_row(&h, "again", None).await;
+    add_row(&h, "original", None).await;
+    add_row(&h, "after the duplicate", Some("T-1")).await;
+    add_row(&h, "undecided", None).await;
+    add_row(&h, "after the undecided", Some("T-4")).await;
+    let duplicate = json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": "T-2"}});
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+
+    let _daemon = enrol_host(&mut h, &[("T-1", duplicate), ("T-4", undecided)]).await;
+    let ended = |n: u64| move |e: &fc_domain::Event| matches!(&e.body, EventBody::TaskStateChanged(c) if c.task_id == TaskId(n) && c.to.is_terminal());
+    wait_for("the first three tasks to end", &mut h, async |h| {
+        let events = h.events().await;
+        [1, 2, 4].iter().all(|n| events.iter().any(ended(*n)))
+    })
+    .await;
+
+    let events = h.events().await;
+    let mut moves: Vec<Value> = events
+        .iter()
+        .filter(|e| e.body.type_name() == "task.dep_changed")
+        .map(|e| e.body.to_envelope().payload)
+        .collect();
+    // The runs end in any order.
+    moves.sort_by_key(|payload| payload["task_id"].to_string());
+    assert_eq!(
+        moves,
+        [
+            json!({"task_id": "T-3", "dep": "T-1", "to": ["T-2"], "cause": "duplicate"}),
+            json!({"task_id": "T-5", "dep": "T-4", "to": ["T-6"], "cause": "finished-by"}),
+        ]
+    );
+    let status = h.cli(&["status"]).await.unwrap();
+    for line in [
+        "task T-5 [P2] queued held: \"waits for T-6\" \"after the undecided\"\n",
+        "task T-6 [P2] queued held: \"waits for decision D-1\" \"undecided\"\n",
+    ] {
+        assert!(status.contains(line), "{status}");
+    }
+
+    wait_for("the row behind the duplicate to end", &mut h, async |h| {
+        h.events().await.iter().any(ended(3))
+    })
+    .await;
+    let events = h.events().await;
+    let original_done = events.iter().find(|e| ended(2)(e)).unwrap().seq;
+    let launched = events
+        .iter()
+        .find(
+            |e| matches!(&e.body, EventBody::ReservationCharged(c) if c.task_id == Some(TaskId(3))),
+        )
+        .unwrap()
+        .seq;
+    assert!(original_done < launched, "{original_done} < {launched}");
+    h.stop().await;
+    let mut store = h.db.store().await;
+    fc_testkit::assert_replays(&mut store).await;
+}
 
 /// F6-J35: the ruleset of one repo stops no core. The alert names what is
 /// missing, before any review waits, and a restart keeps the one alert.

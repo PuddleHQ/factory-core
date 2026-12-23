@@ -1258,8 +1258,8 @@ requests are to land together, build and test their merge first. On 2026-12-23 t
 one out, because a new test of the other called a helper with its old arguments.
 
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
-`changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
-`core task remove-dep` and `core task drop`, scoped STOPs, pacing, overlap and the area cap,
+`changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges (built),
+`core task remove-dep` and `core task drop` (built), scoped STOPs, pacing, overlap and the area cap,
 the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
 (F4-J33). From `fill.stopped` on, the parts are separate modules.
 

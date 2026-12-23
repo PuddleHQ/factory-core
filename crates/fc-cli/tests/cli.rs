@@ -105,6 +105,28 @@ impl Operator for Scripted {
         }))
     }
 
+    async fn task_drop(
+        &self,
+        request: Request<pb::TaskDropRequest>,
+    ) -> Result<Response<pb::TaskDropReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::TaskDropReply {
+            event_seq: 12,
+            duplicate: self.duplicate,
+        }))
+    }
+
+    async fn task_remove_dep(
+        &self,
+        request: Request<pb::TaskRemoveDepRequest>,
+    ) -> Result<Response<pb::TaskRemoveDepReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::TaskRemoveDepReply {
+            event_seq: 13,
+            duplicate: self.duplicate,
+        }))
+    }
+
     async fn effect_retry(
         &self,
         request: Request<pb::EffectRetryRequest>,
@@ -525,6 +547,71 @@ async fn task_unstick_sends_the_reason_and_prints_its_event() {
 }
 
 #[tokio::test]
+async fn task_drop_sends_the_reason_and_prints_its_event() {
+    let core = serve().await;
+    let line = ["--idem-key", "k7", "task", "drop", "T-3"];
+    let with_reason = [&line[..], &["--reason", "not needed"]].concat();
+    let out = core.cli(&with_reason).await;
+    assert_eq!(out.unwrap(), "dropped T-3 as event 12\n");
+    let no_reason = core.cli(&line).await.unwrap_err();
+    assert!(no_reason.contains("--reason <REASON>"), "{no_reason}");
+    let request = pb::TaskDropRequest {
+        idempotency_key: "k7".into(),
+        task_id: "T-3".into(),
+        reason: "not needed".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
+/// A flag after `--reason`, as after an empty shell variable, is no reason.
+#[tokio::test]
+async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
+    let core = serve().await;
+    let commands = [
+        &["task", "drop", "T-3"][..],
+        &["task", "unstick", "T-3"],
+        &["effect", "retry"],
+    ];
+    for command in commands {
+        for flag in ["--help", "--idem-key=k9", "-x"] {
+            let refused = core.cli(&[command, &["--reason", flag]].concat()).await;
+            let why = refused.unwrap_err();
+            assert!(why.contains("--reason <REASON>"), "{flag}: {why}");
+        }
+    }
+    assert_eq!(core.requests(), Vec::<String>::new());
+
+    for command in commands {
+        let help = core
+            .cli(&[command, &["--help"]].concat())
+            .await
+            .unwrap_err();
+        assert!(help.contains("`--reason=-x`"), "{help}");
+        core.cli(&[command, &["--reason=-x"]].concat())
+            .await
+            .unwrap();
+    }
+    let sent = core.requests();
+    let with_it = |request: &&String| request.contains(r#"reason: "-x""#);
+    assert_eq!(sent.iter().filter(with_it).count(), 3, "{sent:?}");
+}
+
+#[tokio::test]
+async fn task_remove_dep_names_both_tasks_and_prints_its_event() {
+    let core = serve().await;
+    let out = core
+        .cli(&["--idem-key", "k8", "task", "remove-dep", "T-3", "T-2"])
+        .await;
+    assert_eq!(out.unwrap(), "removed the dep of T-3 on T-2 as event 13\n");
+    let request = pb::TaskRemoveDepRequest {
+        idempotency_key: "k8".into(),
+        task_id: "T-3".into(),
+        dep: "T-2".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
+#[tokio::test]
 async fn a_retried_command_says_it_was_recorded_before() {
     let core = serve_with(true, false, pb::StatusReply::default(), "localhost").await;
     let retried = |args: &'static [&'static str]| {
@@ -561,12 +648,16 @@ async fn a_retried_command_says_it_was_recorded_before() {
             ])
             .await,
             retried(&["task", "unstick", "T-3", "--reason", "r"]).await,
+            retried(&["task", "drop", "T-3", "--reason", "r"]).await,
+            retried(&["task", "remove-dep", "T-3", "T-2"]).await,
         ],
         [
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
             "host work-1 was enrolled by this key before; its token was shown then\n",
             "created T-3 as event 9 (already recorded under this key)\n",
             "unstuck T-3 as event 10 (already recorded under this key)\n",
+            "dropped T-3 as event 12 (already recorded under this key)\n",
+            "removed the dep of T-3 on T-2 as event 13 (already recorded under this key)\n",
         ]
     );
 }
@@ -602,19 +693,13 @@ fn status_reply() -> pb::StatusReply {
                 host_id: "work-1".into(),
                 counted_deaths: 3,
                 prs: Vec::new(),
+                drop_reason: String::new(),
             },
             pb::TaskStatus {
                 task_id: "T-2".into(),
                 title: "landing".into(),
                 priority: "P0".into(),
                 state: "running".into(),
-                blocked_reason: String::new(),
-                wait: String::new(),
-                current_job: String::new(),
-                attempt: 0,
-                attempt_state: String::new(),
-                host_id: String::new(),
-                counted_deaths: 0,
                 prs: vec![
                     pb::PrStatus {
                         repo: "acme/widgets".into(),
@@ -634,6 +719,7 @@ fn status_reply() -> pb::StatusReply {
                         review_held_by: "acme/gadgets#4 (V-2 block)".into(),
                     },
                 ],
+                ..pb::TaskStatus::default()
             },
             pb::TaskStatus {
                 task_id: "T-3".into(),
@@ -641,6 +727,14 @@ fn status_reply() -> pb::StatusReply {
                 priority: "P1".into(),
                 state: "queued".into(),
                 wait: "waits for T-2".into(),
+                ..pb::TaskStatus::default()
+            },
+            pb::TaskStatus {
+                task_id: "T-4".into(),
+                title: "given up".into(),
+                priority: "P3".into(),
+                state: "dropped".into(),
+                drop_reason: "nobody needs it".into(),
                 ..pb::TaskStatus::default()
             },
         ],
@@ -695,6 +789,7 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
          task T-1 [P2] blocked blocked: relaunch-cap | J-14/3 dead on work-1 (3 counted deaths) \"blocked one\"\n\
          task T-2 [P0] running | acme/widgets#12 armed at abc, review: running J-20 | acme/gadgets#3 open at def, review held by acme/gadgets#4 (V-2 block) \"landing\"\n\
          task T-3 [P1] queued held: \"waits for T-2\" \"waiting\"\n\
+         task T-4 [P3] dropped reason: \"nobody needs it\" \"given up\"\n\
          job J-20 [P1] review acme/widgets#12 at abc held: \"backoff until 7 ms\" | J-20/1 dead on work-1 (1 counted deaths, 2 counted rejects)\n\
          job J-21 [P0] review acme/gadgets#3 at def\n\
          job J-9 [P1] review acme/widgets#11 at 0ff failed | J-9/3 dead on work-1 (3 counted deaths)\n\
@@ -730,6 +825,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
                 review: x("review"),
                 review_held_by: x("held"),
             }],
+            drop_reason: x("drop"),
         }],
         jobs: vec![pb::JobStatus {
             job_id: x("id"),
@@ -772,7 +868,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
 
     // `~` stands for `FORGED` as it is shown.
     let expected = "last event 1\n\
-         task id~ [prio~] state~ blocked: reason~ held: \"wait~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~ \"title~\"\n\
+         task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~ \"title~\"\n\
          job id~ [prio~] kind~ subject~ held: \"wait~\" | id~/1 dead~ on host~ (0 counted deaths)\n\
          job id~ [prio~] kind~ subject~ failed\n\
          host id~ state~ (0 live attempts)\n\
@@ -809,6 +905,30 @@ async fn a_title_and_a_wait_cannot_read_as_an_entry_of_their_line() {
     assert_eq!(
         core.cli(&["status"]).await.unwrap(),
         format!("last event 0\ntask T-1 [P1] queued held: {shown} {shown}\n")
+    );
+}
+
+/// The reason of a drop is a person's text: it cannot forge a line, turn the
+/// order of what follows, or read as an entry of its line.
+#[tokio::test]
+async fn the_reason_of_a_drop_is_escaped_and_stays_between_its_quotes() {
+    let reply = pb::StatusReply {
+        tasks: vec![pb::TaskStatus {
+            task_id: "T-1".into(),
+            priority: "P1".into(),
+            state: "dropped".into(),
+            title: "a".into(),
+            drop_reason: "x\u{2028}y\u{202e}z\" | J-9/1 running".into(),
+            ..pb::TaskStatus::default()
+        }],
+        ..pb::StatusReply::default()
+    };
+    let core = serve_with(false, false, reply, "localhost").await;
+
+    assert_eq!(
+        core.cli(&["status"]).await.unwrap(),
+        "last event 0\n\
+         task T-1 [P1] dropped reason: \"x\\u{2028}y\\u{202e}z\\\" | J-9/1 running\" \"a\"\n"
     );
 }
 

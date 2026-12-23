@@ -92,7 +92,7 @@ fn row(n: u64, change: impl FnOnce(&mut TaskCreated)) -> EventBody {
 }
 
 fn waiting_for(n: u64, dep: u64) -> EventBody {
-    row(n, |row| row.deps = vec![TaskId(dep)])
+    row(n, |row| row.deps = vec![Edge::done(TaskId(dep))])
 }
 
 fn tagged(n: u64, tag: &str) -> EventBody {

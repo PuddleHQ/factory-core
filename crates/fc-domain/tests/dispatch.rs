@@ -241,7 +241,7 @@ fn a_row_waits_until_its_deps_are_done() {
     let mut sim = Sim::ready();
     let first = sim.start_task(1);
     let mut dependent = task(2, Priority::P0);
-    dependent.deps = vec![TaskId(1)];
+    dependent.deps = vec![Edge::done(TaskId(1))];
 
     let waiting = sim.input(EventBody::TaskCreated(dependent));
     let decisions = sim.input(result(

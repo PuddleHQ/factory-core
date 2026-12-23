@@ -81,16 +81,7 @@ fn backoff(state: &State, not_before: Option<Timestamp>) -> Option<Binding> {
         .map(|until| Binding::Backoff { until })
 }
 
-/// A dep is met once its task is `done`.
 fn unmet_deps(state: &State, task: &Task) -> Option<Binding> {
-    let mut unmet = task
-        .deps
-        .iter()
-        .copied()
-        .filter(|dep| !state.is_done(*dep))
-        .peekable();
-    unmet.peek()?;
-    Some(Binding::Deps {
-        tasks: unmet.collect(),
-    })
+    let tasks = state.unmet_deps(task);
+    (!tasks.is_empty()).then_some(Binding::Deps { tasks })
 }

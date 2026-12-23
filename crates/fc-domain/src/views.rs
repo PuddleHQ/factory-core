@@ -5,10 +5,10 @@ use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    CleanupOf, DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState,
+    CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
     ReviewSubject, TaskState,
 };
-use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
+use crate::payload::{HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews::{self, NoReview};
 use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
@@ -367,10 +367,23 @@ impl State {
         if let Some(goal) = &e.goal {
             return refuse(format!("{goal} is not an open goal"));
         }
-        match e.deps.iter().find(|dep| !self.tasks.contains_key(dep)) {
-            Some(dep) => refuse(format!("dep {dep} is not a task")),
+        let known = |edge: &&Edge| self.tasks.contains_key(&edge.task_id);
+        match e.deps.iter().find(|edge| !known(edge)) {
+            Some(edge) => refuse(format!("dep {} is not a task", edge.task_id)),
             None => Ok(()),
         }
+    }
+
+    fn admit_repo(&self, e: &RepoEnrolled) -> Result<(), Refused> {
+        if self.repos.contains_key(&e.repo) {
+            return Err(Refused(format!("{} is already enrolled", e.repo)));
+        }
+        if e.integration_branch.is_empty() {
+            return Err(Refused(
+                "an integration branch is required: no branch name is assumed".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn can_retry_effects(&self) -> Result<(), Refused> {
@@ -389,17 +402,14 @@ impl State {
     pub fn admit(&self, command: &EventBody) -> Result<(), Refused> {
         let refuse = |why: String| Err(Refused(why));
         match command {
-            EventBody::RepoEnrolled(e) if self.repos.contains_key(&e.repo) => {
-                refuse(format!("{} is already enrolled", e.repo))
-            }
-            EventBody::RepoEnrolled(e) if e.integration_branch.is_empty() => {
-                refuse("an integration branch is required: no branch name is assumed".into())
-            }
+            EventBody::RepoEnrolled(e) => self.admit_repo(e),
             EventBody::HostEnrolled(e) if self.hosts.contains_key(&e.host_id) => {
                 refuse(format!("host {} is already enrolled", e.host_id))
             }
             EventBody::TaskCreated(e) => self.admit_task(e),
             EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
+            EventBody::TaskDropRequested(e) => self.can_drop(e.task_id),
+            EventBody::TaskDepChanged(e) => self.can_remove_dep(e.task_id, e.dep),
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
@@ -407,7 +417,6 @@ impl State {
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
-            | EventBody::RepoEnrolled(_)
             | EventBody::HostEnrolled(_)
             | EventBody::TaskUnstickCancelled(_)
             | EventBody::StopSet(_)

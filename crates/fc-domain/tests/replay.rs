@@ -924,7 +924,7 @@ fn holds() -> Sim {
     sim.input(register("h1", 6, &[]));
     let first = sim.start_task(1);
     let mut dependent = task(2, Priority::P0);
-    dependent.deps = vec![TaskId(1)];
+    dependent.deps = vec![Edge::done(TaskId(1))];
     sim.input(EventBody::TaskCreated(dependent));
     let mut undecided = task(3, Priority::P0);
     undecided.needs = vec!["D-1".into()];
@@ -955,6 +955,88 @@ fn holds() -> Sim {
         ["deps", "needs", "reservation", "stop"]
             .map(String::from)
             .into()
+    );
+    sim
+}
+
+/// Edges that move to a follow-up and to the original of a duplicate, one that
+/// is removed, and one into a circle of duplicates.
+fn edges() -> Sim {
+    let mut sim = Sim::ready();
+    for n in 1..=4 {
+        sim.start_task(n);
+    }
+    for (n, dep) in [(5, 1), (6, 2), (7, 3)] {
+        let mut row = task(n, Priority::P2);
+        row.deps = vec![Edge::done(TaskId(dep))];
+        sim.input(EventBody::TaskCreated(row));
+    }
+    let duplicate =
+        |of: &str| json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": of}});
+    let decision = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    for (n, payload) in [
+        (1, decision),
+        (2, duplicate("T-4")),
+        (3, duplicate("T-7")),
+        (4, duplicate("T-2")),
+    ] {
+        sim.input(result(sim.current(n), worker_payload(&payload), None));
+    }
+    let causes: Vec<DepCause> = sim
+        .log
+        .iter()
+        .filter_map(|event| {
+            let EventBody::TaskDepChanged(change) = &event.body else {
+                return None;
+            };
+            Some(change.cause)
+        })
+        .collect();
+    assert_eq!(
+        causes,
+        [DepCause::FinishedBy, DepCause::Duplicate, DepCause::Cycle]
+    );
+    let lost: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(lost, [AlertKind::DepDropped]);
+    sim
+}
+
+/// The ways out of a wait: a row dropped in its backoff, one dropped while it
+/// is queued, one whose drop comes after its launch, and an edge to a dropped
+/// row that is removed.
+fn ways_out() -> Sim {
+    let (mut sim, first) = Sim::running();
+    let drop_task = |n| {
+        EventBody::TaskDropRequested(TaskDropRequested {
+            task_id: TaskId(n),
+            reason: "nobody needs it".into(),
+        })
+    };
+    let row = |n, dep| {
+        let mut row = task(n, Priority::P2);
+        row.deps = vec![Edge::done(TaskId(dep))];
+        EventBody::TaskCreated(row)
+    };
+    sim.input(row(2, 1));
+    sim.input(row(3, 2));
+    sim.input(death(first, Cause::Network));
+    sim.input(drop_task(1));
+    sim.input(drop_task(2));
+    let lost: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(lost, [AlertKind::DepDropped]);
+    sim.input(EventBody::TaskDepChanged(TaskDepChanged {
+        task_id: TaskId(3),
+        dep: TaskId(2),
+        to: vec![],
+        cause: DepCause::Removed,
+    }));
+    sim.input(drop_task(3));
+    let dropped = TaskState::Dropped {
+        reason: DropReason::User,
+    };
+    assert_eq!(
+        [1, 2, 3].map(|n| sim.task_state(n)),
+        [dropped.clone(), dropped, TaskState::Running]
     );
     sim
 }
@@ -1067,6 +1149,8 @@ fn every_run() -> Vec<Sim> {
         relinked(),
         kept_directory(),
         holds(),
+        edges(),
+        ways_out(),
         refusals(),
         posted_verdicts(),
     ]);

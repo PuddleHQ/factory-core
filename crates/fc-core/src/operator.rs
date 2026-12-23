@@ -8,11 +8,12 @@ use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, Footprint, JobState, Priority, ReviewSubject, TaskKind, TaskSource,
-    TaskState, TasklessWork,
+    Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, ReviewSubject, TaskKind,
+    TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, RepoEnrolled, TaskCreated, TaskUnstuck,
+    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, RepoEnrolled, TaskCreated,
+    TaskDepChanged, TaskDropRequested, TaskUnstuck,
 };
 use fc_domain::placement::Board;
 use fc_domain::state::{Job, LandingRecord, Owner, State};
@@ -61,6 +62,17 @@ impl OperatorService {
         actor: Actor,
         build: Build,
     ) -> Result<(Event, bool), Status> {
+        let (input, appended) = self.append(idem_key, actor, build).await?;
+        Ok((input, matches!(appended, Appended::Duplicate(_))))
+    }
+
+    /// As `record`, with everything that the core decided on the command.
+    async fn append(
+        &self,
+        idem_key: &str,
+        actor: Actor,
+        build: Build,
+    ) -> Result<(Event, Appended), Status> {
         if idem_key.is_empty() {
             return Err(Status::invalid_argument("an idempotency key is required"));
         }
@@ -73,7 +85,7 @@ impl OperatorService {
         let input = keyed(&appended, &key)
             .cloned()
             .ok_or_else(|| Status::internal("the command was not recorded"))?;
-        Ok((input, matches!(appended, Appended::Duplicate(_))))
+        Ok((input, appended))
     }
 }
 
@@ -97,6 +109,40 @@ where
     } else {
         Err(invalid(format!("{text:?} is not an id: write {written}")))
     }
+}
+
+/// The longest reason of a drop, in characters. `core status` shows it on the
+/// line of its task, so it is far shorter than the reason of an `unstick`,
+/// which a worker reads as its instructions.
+const MAX_DROP_REASON: usize = 1_000;
+
+/// Refuses to answer `requested` with the record of another request, which
+/// used the key first: another command, or the same with other arguments.
+fn same_command(recorded: &Event, requested: &EventBody) -> Result<(), Status> {
+    if recorded.body == *requested {
+        return Ok(());
+    }
+    Err(Status::failed_precondition(format!(
+        "this request did nothing: the key was first used by event {}, with another command or \
+         other arguments. Use a new key",
+        recorded.seq
+    )))
+}
+
+/// Whether the core dropped the task, from what it appended for the request
+/// `seq`. The tick before the request can have launched the task.
+fn dropped(events: &[Event], seq: u64, task_id: TaskId) -> Result<(), Status> {
+    let ends = |event: &Event| {
+        matches!(&event.body, EventBody::TaskStateChanged(change)
+            if change.task_id == task_id && change.cause == TransitionCause::Dropped)
+    };
+    if events.iter().any(ends) {
+        return Ok(());
+    }
+    Err(Status::failed_precondition(format!(
+        "event {seq} did not drop {task_id}: the task launched before the core applied it. Wait \
+         for the end of the run, then drop it again under a new key"
+    )))
 }
 
 /// A host name is also its id and a key segment.
@@ -123,7 +169,7 @@ fn new_token() -> Result<String, Status> {
 
 /// The longest reason of an `unstick`, in bytes: the worker's prompt holds all
 /// of it. It is the 256 KB of an ingested document (F6-J57).
-const MAX_REASON: usize = 256_000;
+const MAX_UNSTICK_REASON: usize = 256_000;
 
 /// GitHub's longest owner and repository names, in bytes.
 const MAX_OWNER: usize = 39;
@@ -256,8 +302,8 @@ impl Operator for OperatorService {
         let deps = r
             .deps
             .iter()
-            .map(|dep| id(dep))
-            .collect::<Result<Vec<TaskId>, _>>()?;
+            .map(|dep| id(dep).map(Edge::done))
+            .collect::<Result<_, _>>()?;
         let repo = RepoName(r.repo);
         let footprint = Footprint {
             files: r.footprint_files,
@@ -299,13 +345,13 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::TaskUnstickReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let task_id: TaskId = id(&r.task_id)?;
+        let task_id = id(&r.task_id)?;
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
         }
-        if r.reason.len() > MAX_REASON {
+        if r.reason.len() > MAX_UNSTICK_REASON {
             return Err(invalid(format!(
-                "the reason of an unstick has {} bytes, at most {MAX_REASON}",
+                "the reason of an unstick has {} bytes, at most {MAX_UNSTICK_REASON}",
                 r.reason.len()
             )));
         }
@@ -317,6 +363,62 @@ impl Operator for OperatorService {
             .record(&r.idempotency_key, actor, Box::new(move |_| Ok(unstuck)))
             .await?;
         Ok(Response::new(pb::TaskUnstickReply {
+            event_seq: input.seq,
+            duplicate,
+        }))
+    }
+
+    async fn task_drop(
+        &self,
+        request: Request<pb::TaskDropRequest>,
+    ) -> Result<Response<pb::TaskDropReply>, Status> {
+        // Both tokens may drop a task. Whether only the user may is open
+        // question 2 of flow 4, and this is the place for that check.
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let task_id = id(&r.task_id)?;
+        if r.reason.trim().is_empty() {
+            return Err(invalid("a drop needs --reason"));
+        }
+        let length = r.reason.chars().count();
+        if length > MAX_DROP_REASON {
+            return Err(invalid(format!(
+                "a reason has at most {MAX_DROP_REASON} characters, and this one has {length}"
+            )));
+        }
+        let requested = EventBody::TaskDropRequested(TaskDropRequested {
+            task_id,
+            reason: r.reason,
+        });
+        let command = requested.clone();
+        let build: Build = Box::new(move |_| Ok(command));
+        let (input, appended) = self.append(&r.idempotency_key, actor, build).await?;
+        same_command(&input, &requested)?;
+        dropped(appended.events(), input.seq, task_id)?;
+        Ok(Response::new(pb::TaskDropReply {
+            event_seq: input.seq,
+            duplicate: matches!(appended, Appended::Duplicate(_)),
+        }))
+    }
+
+    async fn task_remove_dep(
+        &self,
+        request: Request<pb::TaskRemoveDepRequest>,
+    ) -> Result<Response<pb::TaskRemoveDepReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let removed = EventBody::TaskDepChanged(TaskDepChanged {
+            task_id: id(&r.task_id)?,
+            dep: id(&r.dep)?,
+            to: Vec::new(),
+            cause: DepCause::Removed,
+        });
+        let command = removed.clone();
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(command)))
+            .await?;
+        same_command(&input, &removed)?;
+        Ok(Response::new(pb::TaskRemoveDepReply {
             event_seq: input.seq,
             duplicate,
         }))
@@ -585,6 +687,7 @@ fn status(state: &State) -> pb::StatusReply {
                 host_id: current.map_or_else(String::new, |(_, a)| a.host_id.0.clone()),
                 counted_deaths: current.map_or(0, |(job, _)| job.counted_deaths),
                 prs: task.prs.iter().map(|pr| prs.status(pr)).collect(),
+                drop_reason: task.drop.clone().unwrap_or_default(),
             }
         })
         .collect();
@@ -654,4 +757,89 @@ fn wire_tag<T: serde::Serialize>(value: &T) -> String {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fc_domain::Timestamp;
+    use fc_domain::model::DropReason;
+    use fc_domain::payload::{TaskStateChanged, TickClock, TickTrigger};
+    use tonic::Code;
+
+    const TASK: TaskId = TaskId(2);
+
+    fn changed(task_id: TaskId, to: TaskState, cause: TransitionCause) -> EventBody {
+        EventBody::TaskStateChanged(TaskStateChanged {
+            task_id,
+            from: TaskState::QUEUED,
+            to,
+            cause,
+        })
+    }
+
+    /// The end of `task_id` by command.
+    fn drop_of(task_id: TaskId) -> EventBody {
+        let reason = DropReason::User;
+        changed(
+            task_id,
+            TaskState::Dropped { reason },
+            TransitionCause::Dropped,
+        )
+    }
+
+    /// The events 41 and up of one append: the tick, what the tick decided,
+    /// the request to drop T-2, and what the request decided.
+    fn appended(on_tick: EventBody, on_request: Option<EventBody>) -> (Vec<Event>, u64) {
+        let tick = EventBody::TickClock(TickClock {
+            tick_no: 9,
+            now: Timestamp(1_000),
+            trigger: TickTrigger::Input,
+        });
+        let request = EventBody::TaskDropRequested(TaskDropRequested {
+            task_id: TASK,
+            reason: "not needed".into(),
+        });
+        let events = [tick, on_tick, request].into_iter().chain(on_request);
+        let events = (41..).zip(events).map(|(seq, body)| Event {
+            seq,
+            recorded_at: Timestamp(1_000),
+            actor: Actor::Core,
+            idem_key: None,
+            body,
+        });
+        (events.collect(), 43)
+    }
+
+    /// The backoff of T-2 ended with the tick of its own drop.
+    #[test]
+    fn a_drop_whose_tick_launched_the_task_says_what_to_do_next() {
+        let launch = changed(TASK, TaskState::Running, TransitionCause::Dispatch);
+        let (events, seq) = appended(launch, None);
+
+        let refused = dropped(&events, seq, TASK).unwrap_err();
+
+        assert_eq!(
+            (refused.code(), refused.message()),
+            (
+                Code::FailedPrecondition,
+                "event 43 did not drop T-2: the task launched before the core applied it. Wait \
+                 for the end of the run, then drop it again under a new key"
+            )
+        );
+    }
+
+    #[test]
+    fn only_the_end_of_the_task_itself_answers_its_drop() {
+        let launch = || changed(TaskId(3), TaskState::Running, TransitionCause::Dispatch);
+        let answer = |end| {
+            let (events, seq) = appended(launch(), Some(end));
+            dropped(&events, seq, TASK).is_ok()
+        };
+
+        assert_eq!(
+            [drop_of(TASK), drop_of(TaskId(3))].map(answer),
+            [true, false]
+        );
+    }
 }
