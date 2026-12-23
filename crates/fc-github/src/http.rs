@@ -3,7 +3,9 @@
 //! The reader is rate-aware (flow 6 §6, F6-J8): it tracks the budget from
 //! the response headers, honours `Retry-After` or the reset header on a 403
 //! or 429, and otherwise backs off 120 s, doubling to a 15 min cap. While it
-//! backs off, every call fails at once with [`GitHubError::RateLimited`].
+//! backs off, every call fails at once with [`GitHubError::RateLimited`]. An
+//! hourly budget that is used up holds back only the calls that it pays for:
+//! REST and GraphQL each have their own.
 //! REST reads are conditional (`If-None-Match`): a 304 answers from the
 //! cache and costs no budget. The changed files of a PR are read by calls of
 //! their own, and only until the list at a head is known (F6-J23).
@@ -33,17 +35,30 @@ const FIRST_BACKOFF_S: i64 = 120;
 const MAX_BACKOFF_S: i64 = 15 * 60;
 
 /// The most entries GitHub gives in one page of a list.
-const PAGE: u64 = 100;
+const PAGE: usize = 100;
 /// The most changed files GitHub lists of one PR.
-const MAX_LISTED: u64 = 3_000;
+const MAX_LISTED: usize = 3_000;
 /// The longest one poll reads lists of changed files. The rest of the poll
 /// waits for them, and it may hold the push that a disarm answers.
 const LISTS_TIMEOUT: Duration = Duration::from_secs(30);
+/// A list that the reader asked for in vain is asked for by the next poll,
+/// then by every second, fourth and so on, up to every 32nd.
+const MAX_DOUBLINGS: u32 = 5;
+
+/// The two hourly budgets the core's calls are paid from, by the name that
+/// GitHub gives them in `x-ratelimit-resource`.
+const REST: &str = "core";
+const GRAPHQL: &str = "graphql";
+const GRAPHQL_PATH: &str = "/graphql";
 
 #[derive(Debug, Default)]
 struct Budget {
+    /// What is left of the GraphQL budget, which the polls are paid from.
     remaining: Option<u32>,
+    /// No call goes out before this time.
     until: Option<Timestamp>,
+    /// No call paid from the budget goes out before its time: it is used up.
+    used_up: HashMap<&'static str, Timestamp>,
     /// Rate-limit answers in a row without a reset signal.
     backoffs: u32,
     /// URL to (`ETag`, body) of its last 200.
@@ -60,18 +75,24 @@ struct FileList {
     /// There is nothing to ask for: the list was read twice, the PR changes
     /// no file, or it changes more than GitHub lists.
     settled: bool,
+    /// How often in a row the reader asked for the list in vain, and how
+    /// many polls it now sits out.
+    failures: u32,
+    sits_out: u32,
     /// The read that is under way or due, unless `settled`.
     reading: Reading,
     /// When a poll last asked for a page of this PR, at any head.
     tried: Option<Instant>,
 }
 
-/// The files of the pages read so far, in GitHub's order.
+/// The entries of the pages read so far, in GitHub's order.
 #[derive(Default)]
 struct Reading {
     files: Vec<String>,
     /// The old paths of those that the PR renames.
     old_paths: Vec<String>,
+    /// The last page was one of them.
+    ended: bool,
 }
 
 pub struct HttpGitHub {
@@ -250,13 +271,26 @@ impl HttpGitHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Until when no call that `resource` pays for goes out, if one is held.
+    fn held_until(&self, resource: &str) -> Option<Timestamp> {
+        let budget = self.budget();
+        budget
+            .until
+            .max(budget.used_up.get(resource).copied())
+            .filter(|until| now() < *until)
+    }
+
     /// One HTTP call with the budget rules. A GET is conditional when the
     /// URL was read before; a 304 returns the cached body.
     async fn call(&self, method: Method, path: &Path, body: Option<&Value>) -> Result<Value> {
         let token = self.bearer()?.expose().to_owned();
         let url = format!("{}{}", self.api, path.0);
-        let backing_off = self.budget().until.filter(|until| now() < *until);
-        if let Some(until) = backing_off {
+        let resource = if path.0 == GRAPHQL_PATH {
+            GRAPHQL
+        } else {
+            REST
+        };
+        if let Some(until) = self.held_until(resource) {
             return Err(GitHubError::RateLimited {
                 status: 429,
                 retry_after_s: None,
@@ -284,7 +318,9 @@ impl HttpGitHub {
             .map_err(|e| GitHubError::Transport(e.to_string()))?;
         let status = response.status();
         let headers = response.headers().clone();
-        if let Some(remaining) = header(&headers, "x-ratelimit-remaining") {
+        if resource == GRAPHQL
+            && let Some(remaining) = header(&headers, "x-ratelimit-remaining")
+        {
             self.budget().remaining = Some(remaining);
         }
         if status == StatusCode::NOT_MODIFIED {
@@ -299,7 +335,7 @@ impl HttpGitHub {
             .text()
             .await
             .map_err(|e| GitHubError::Transport(e.to_string()))?;
-        if let Some(limited) = self.rate_limited(status, &headers, &text) {
+        if let Some(limited) = self.rate_limited(resource, status, &headers, &text) {
             return Err(limited);
         }
         self.budget().backoffs = 0;
@@ -326,15 +362,18 @@ impl HttpGitHub {
 
     /// Flow 6 §6: a 429, or a 403 that says it is a rate limit, starts a
     /// backoff. `Retry-After` wins, then the reset header, then 120 s
-    /// doubling to 15 min.
+    /// doubling to 15 min. It holds back every call, unless the answer says
+    /// that `resource`, the budget that paid for this one, is used up.
     fn rate_limited(
         &self,
+        resource: &'static str,
         status: StatusCode,
         headers: &HeaderMap,
         body: &str,
     ) -> Option<GitHubError> {
         let exhausted = header::<u32>(headers, "x-ratelimit-remaining") == Some(0);
-        let says_so = body.to_ascii_lowercase().contains("rate limit");
+        let body = body.to_ascii_lowercase();
+        let says_so = body.contains("rate limit");
         let limited = status == StatusCode::TOO_MANY_REQUESTS
             || (status == StatusCode::FORBIDDEN && (exhausted || says_so));
         if !limited {
@@ -353,7 +392,15 @@ impl HttpGitHub {
                 at + Span::secs(secs)
             }
         };
-        budget.until = Some(until);
+        let used_up = exhausted
+            && retry_after_s.is_none()
+            && header::<String>(headers, "x-ratelimit-resource").as_deref() == Some(resource)
+            && !body.contains("secondary rate limit");
+        if used_up {
+            budget.used_up.insert(resource, until);
+        } else {
+            budget.until = Some(until);
+        }
         Some(GitHubError::RateLimited {
             status: status.as_u16(),
             retry_after_s,
@@ -378,7 +425,7 @@ impl HttpGitHub {
         variables: Value,
     ) -> Result<(Option<Value>, Vec<Value>)> {
         let body = json!({"query": query, "variables": variables});
-        let graphql = Path::fixed("/graphql");
+        let graphql = Path::fixed(GRAPHQL_PATH);
         let answer = self.call(Method::POST, &graphql, Some(&body)).await?;
         let errors = match answer.get("errors") {
             None | Some(Value::Null) => Vec::new(),
@@ -449,6 +496,8 @@ impl HttpGitHub {
             count,
             paths: (count == 0).then(Vec::new),
             settled: count == 0,
+            failures: 0,
+            sits_out: 0,
             reading: Reading::default(),
             tried,
         })
@@ -467,38 +516,52 @@ impl HttpGitHub {
                 (seen, list)
             })
             .collect();
-        let mut due: Vec<_> = listed
-            .iter_mut()
-            .filter(|(_, list)| !list.settled)
-            .collect();
+        let mut due = Vec::new();
+        for (seen, list) in &mut listed {
+            if list.sits_out > 0 {
+                list.sits_out -= 1;
+            } else if !list.settled {
+                due.push((seen, list));
+            }
+        }
         // The PR that waited longest goes first, so that a list that never
         // comes takes the time of the others only once.
         due.sort_by_key(|(_, list)| list.tried);
         let mut unlisted = Vec::new();
         let end = Instant::now() + LISTS_TIMEOUT;
         for (place, (seen, list)) in due.into_iter().enumerate() {
-            let no_time = || "the poll had no more time for them".to_owned();
-            // A PR the poll does not come to keeps its place in the order. So
-            // does one that the end of the poll cuts off, unless it had all
-            // of the poll: what was left could be too short for any list.
-            let before = list.tried;
+            let no_time = "the poll had no more time for them";
             let now = Instant::now();
             let left = end.saturating_duration_since(now);
-            let result = if left.is_zero() {
-                Err(no_time())
-            } else {
-                list.tried = Some(now);
-                tokio::time::timeout(left, self.read_files(&seen.pr_ref(), list))
-                    .await
-                    .unwrap_or_else(|_| {
-                        if place > 0 {
-                            list.tried = before;
-                        }
-                        Err(no_time())
-                    })
+            // A PR the poll does not come to keeps its place in the order.
+            if left.is_zero() {
+                unlisted.push((seen.pr, no_time.into()));
+                continue;
+            }
+            let pr = seen.pr_ref();
+            let read = self.read_files(&pr, list);
+            let reason = match tokio::time::timeout(left, read).await {
+                Ok(Ok(())) => {
+                    list.tried = Some(now);
+                    list.failures = 0;
+                    continue;
+                }
+                Ok(Err(reason)) => reason,
+                // So does one that the end of the poll cuts off, unless it
+                // had all of the poll: what was left could be too short for
+                // any list.
+                Err(_) if place > 0 => {
+                    unlisted.push((seen.pr, no_time.into()));
+                    continue;
+                }
+                Err(_) => no_time.into(),
             };
-            if let Err(reason) = result {
-                unlisted.push((seen.pr, reason));
+            unlisted.push((seen.pr, reason));
+            list.tried = Some(now);
+            // A refused call asked GitHub for nothing.
+            if self.held_until(REST).is_none() {
+                list.sits_out = (1 << list.failures.min(MAX_DOUBLINGS)) - 1;
+                list.failures += 1;
             }
         }
         let prs = listed
@@ -521,31 +584,26 @@ impl HttpGitHub {
     /// renamed one: without them an overlapping row could launch (F6-J22).
     async fn read_files(&self, pr: &PrRef, list: &mut FileList) -> std::result::Result<(), String> {
         let count = list.count;
-        if count > MAX_LISTED {
+        if count > MAX_LISTED as u64 {
             list.settled = true;
             return Err(format!(
                 "GitHub lists {MAX_LISTED} files at most, and the PR changes {count}"
             ));
         }
-        let differs = |listed: usize| Err(format!("GitHub lists {listed} of {count}"));
         let reading = &mut list.reading;
-        loop {
-            let have = reading.files.len() as u64;
-            if have == count {
-                break;
-            }
+        while !reading.ended {
             let page = self
-                .file_page(pr, have / PAGE + 1)
+                .file_page(pr, reading.files.len() / PAGE + 1)
                 .await
                 .map_err(|error| error.to_string())?;
-            let got = page.len();
+            // The number of files does not say which page is the last one: a
+            // file whose type changed is two entries, and counts once.
+            reading.ended = page.len() < PAGE;
             for (path, old_path) in page {
                 reading.files.push(path);
                 reading.old_paths.extend(old_path);
             }
-            if got as u64 != PAGE.min(count - have) {
-                return differs(std::mem::take(reading).files.len());
-            }
+            reading.ended |= reading.files.len() >= MAX_LISTED;
         }
         // The pages do not say which head they are of.
         let head_sha = self
@@ -556,16 +614,15 @@ impl HttpGitHub {
         let Reading {
             files: mut paths,
             old_paths,
+            ..
         } = std::mem::take(reading);
         if head_sha != list.head_sha {
             return Err("the head moved while they were read".into());
         }
-        // Pages of two states of one diff can hold a file twice, in place of
-        // another one.
         paths.sort();
         paths.dedup();
         if paths.len() as u64 != count {
-            return differs(paths.len());
+            return Err(format!("GitHub lists {} of {count}", paths.len()));
         }
         paths.extend(old_paths);
         paths.sort();
@@ -584,12 +641,12 @@ impl HttpGitHub {
 
     /// Page `page` of the files that `pr` changes, each with its old path if
     /// the PR renames it. Over REST, because GraphQL gives no old path.
-    async fn file_page(&self, pr: &PrRef, page: u64) -> Result<Vec<(String, Option<String>)>> {
+    async fn file_page(&self, pr: &PrRef, page: usize) -> Result<Vec<(String, Option<String>)>> {
         let path = Path::repo(&pr.repo)?
             .then("/pulls/")
             .number(pr.number)
             .then("/files?per_page=100&page=")
-            .number(page);
+            .number(page as u64);
         let files = self.call(Method::GET, &path, None).await?;
         // A page holds the text of the diff, up to megabytes, and no poll
         // reads a settled list again: it is not worth its place in the cache.
@@ -628,31 +685,53 @@ impl HttpGitHub {
     /// them is the merge queue. Conditional, so an unchanged answer is free.
     async fn branch_rules(&self, repo: &RepoName, branch: &str) -> Result<(Vec<String>, bool)> {
         let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
-        let rules = self.call(Method::GET, &path, None).await?;
-        let mut required = Vec::new();
-        let mut merge_queue = false;
-        for rule in array_at(&rules, "", "list of branch rules")? {
-            match str_at(rule, "/type").ok_or_else(|| missing("rule type"))? {
-                "merge_queue" => merge_queue = true,
-                "required_status_checks" => {
-                    let checks = array_at(
-                        rule,
-                        "/parameters/required_status_checks",
-                        "list of required status checks",
-                    )?;
-                    for check in checks {
-                        let context = str_at(check, "/context")
-                            .ok_or_else(|| missing("status check context"))?;
-                        if !required.iter().any(|r| r == context) {
-                            required.push(context.to_owned());
-                        }
+        read_rules(&self.call(Method::GET, &path, None).await?)
+    }
+
+    /// The checks a poll holds for required. The rules are a REST read, and
+    /// the rest of the poll is GraphQL. So while the REST budget is used up
+    /// the last rules read stand: a poll that failed here would see no push.
+    async fn required_checks(&self, repo: &RepoName, branch: &str) -> Result<Vec<String>> {
+        let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
+        let rules = match self.call(Method::GET, &path, None).await {
+            Err(limited @ GitHubError::RateLimited { .. }) => {
+                let url = format!("{}{}", self.api, path.0);
+                let budget = self.budget();
+                let (_, last) = budget.etags.get(&url).ok_or(limited)?;
+                last.clone()
+            }
+            answer => answer?,
+        };
+        Ok(read_rules(&rules)?.0)
+    }
+}
+
+/// The required checks that `rules` hold, and whether they hold the merge
+/// queue.
+fn read_rules(rules: &Value) -> Result<(Vec<String>, bool)> {
+    let mut required = Vec::new();
+    let mut merge_queue = false;
+    for rule in array_at(rules, "", "list of branch rules")? {
+        match str_at(rule, "/type").ok_or_else(|| missing("rule type"))? {
+            "merge_queue" => merge_queue = true,
+            "required_status_checks" => {
+                let checks = array_at(
+                    rule,
+                    "/parameters/required_status_checks",
+                    "list of required status checks",
+                )?;
+                for check in checks {
+                    let context =
+                        str_at(check, "/context").ok_or_else(|| missing("status check context"))?;
+                    if !required.iter().any(|r| r == context) {
+                        required.push(context.to_owned());
                     }
                 }
-                _ => {}
             }
+            _ => {}
         }
-        Ok((required, merge_queue))
     }
+    Ok((required, merge_queue))
 }
 
 /// The ruleset rules the factory requires on an integration branch, merged
@@ -954,7 +1033,7 @@ impl GitHub for HttpGitHub {
         tracked: &[u64],
     ) -> Result<RepoSnapshot> {
         let (owner, name) = owner_name(repo)?;
-        let (required, _) = self.branch_rules(repo, integration_branch).await?;
+        let required = self.required_checks(repo, integration_branch).await?;
         let aliases = tracked.iter().fold(String::new(), |mut out, n| {
             // Writing to a String cannot fail.
             write!(out, "t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} ").ok();
@@ -1207,7 +1286,8 @@ mod tests {
 
         for secs in [120, 240, 480, 900, 900] {
             let before = now();
-            let limited = gh.rate_limited(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "");
+            let limited =
+                gh.rate_limited(REST, StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "");
             let after = now();
 
             let until = gh.budget().until.unwrap();

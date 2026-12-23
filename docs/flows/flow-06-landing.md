@@ -83,6 +83,8 @@ A new commit is news, also when nothing else about the PR changed.
 - The reader knows that it has them all when it read every page, the number of different files
   equals the changed-file count that GitHub gives for the PR, and each renamed file came with its
   old path. GitHub counts a renamed file once, so the list can hold more paths than that count.
+  GitHub also counts a file that changed its type once, and lists it twice (verified, 2026-12-23,
+  `SAP/open-ux-tools` PR 5528: 7 files, 9 entries).
 - It is unknown for any other reason: a page failed, the numbers differ, a renamed file came
   without its old path, the head moved during the read, the poll had no more time, or the PR
   changes more files than GitHub lists. An event stored as v1 or v2 did not record the files, so
@@ -92,8 +94,9 @@ A new commit is news, also when nothing else about the PR changed.
 - **For a rule that reads it:** unknown means that the PR may change any file of its repo. It
   never means that the PR changes no file. The overlap gate of
   [flow 4 §4](flow-04-scheduling.md#4-the-gates) is to read it so (F4-J13, F4-J28).
-- The next poll asks for an unknown list again, except where that cannot help. GitHub lists at
-  most 3,000 files of a PR, so for a PR that changes more the reader does not ask.
+- The next poll asks for an unknown list again. A list that stays unknown is asked for ever less
+  often (§6, F6-J23). GitHub lists at most 3,000 files of a PR, so for a PR that changes more the
+  reader does not ask.
 - A list that becomes known is news and is recorded. A list that stays unknown is not news. A
   known list that turns unknown is recorded.
 
@@ -446,7 +449,8 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     from merging a head nobody attested, and auto-merge stays on for as long
     as it waits, so its wait doubles to 30 s only. This holds whatever made it
     fail: an unreadable PR, a 5xx, a lost connection or an answer of the wrong
-    shape. A rate limit is the one exception, and the disarm waits it out.
+    shape. A rate limit is the one exception, and the disarm waits it out. A
+    used-up REST budget is none, because a disarm is GraphQL.
     No recorded event ends the wait early. A new observation of the PR could,
     but after an outage the first good poll may have nothing new to record,
     so only the cap is sure. An arm keeps the 5 min cap: a late arm lands a PR
@@ -488,9 +492,9 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   - A call that fails leaves only the list of its own PR incomplete. In the poll's query, an
     error below the list of open PRs would fail the whole poll. So would a list that takes
     GitHub longer than the [10 s it gives a request](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#timeouts).
-    The exception is a rate-limit answer: it holds back every call of the core until the backoff
-    ends, a disarm too. That is right, because the limit is on the token and not on the list. A
-    disarm that is sent at that time would get the same answer.
+    A page is a REST read, so a used-up REST budget holds back no disarm: that is GraphQL. Every
+    other rate-limit answer to a page holds back every call of the core, a disarm too, because it
+    is a limit on the token and not on the list (see the rate limit below).
   - The reader keeps the list per PR, in memory. It starts from the first page again when the
     head, the base branch or the number of files changed, and after a restart of the core.
   - The first complete list at a head is used at once, and the next poll reads it once more. The
@@ -505,12 +509,19 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     others in the next poll, and a list that never comes does not stop the others. It still makes
     each poll 30 s longer. A list that the end of the poll cut off keeps its place in the order,
     unless it went first: the time that was left can be too short for any list.
+  - A list that the reader asked for in vain is asked for by the next poll, then by the second
+    poll after that, the fourth, and so on, up to one poll in 32. This bounds what a list that
+    never completes costs: at most 30 pages and one read of the head in 32 polls, about half an
+    hour at 60 s. A new head, base branch or number of files starts from the first try, and so does
+    a restart of the core. A call that a backoff refused does not count, and neither does a list
+    that kept its place in the order.
   - The reader keeps nothing of a PR that is closed or merged.
   - The pages do not say which head they are of. So the reader reads the PR's head after the last
     page, and drops the pages if it is not the head that the poll saw. The next poll starts from
     the first page.
-  - Pages that do not make one list are dropped too. If the diff changes between two pages, a
-    file can come twice in place of another one. That is why the reader counts different files.
+  - The last page is the first one with fewer than 100 entries, or page 30. Pages that do not
+    make one list are dropped too. If the diff changes between two pages, a file can come twice
+    in place of another one. That is why the reader counts different files.
   - The read before an arm or a disarm (§2 step 5) does not ask for the files, because no
     rule of an arm reads them. So an arm and a disarm do not wait for a list.
   - The cost (measured 2026-12-23, `rateLimit { cost }`, public repos with 5 and with 20
@@ -529,6 +540,19 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   doubling to a 15 min cap. Under 20 % of the hourly budget left, the cadence
   drops to every 5 min for all repos. REST reads use conditional requests
   (`If-None-Match`).
+  - REST and GraphQL have an hourly budget each, and GitHub names the one it speaks of in
+    `x-ratelimit-resource` (`core` or `graphql`). When an answer says that the budget of its own
+    call is used up (`x-ratelimit-remaining: 0`, no `Retry-After`), only the calls on that budget
+    wait for the reset. Every other limit holds back every call: a `Retry-After`, a secondary
+    limit, and an answer that does not name the budget.
+  - So a used-up REST budget does not hold back a disarm or a dequeue, which are GraphQL. It does
+    hold back the opening of a PR, the repo settings and the lists of changed files.
+  - A poll goes on too, and sees a push. Its one REST read before the query is the branch rules,
+    and the last rules that the reader read stand while the budget is used up. After a restart of
+    the core there are none, and the poll takes no default for them. Then each poll of that repo
+    is rate limited until the reset, and the core sees no push in that time (open).
+  - `rate_remaining` is the GraphQL number, because the polls are paid from that budget. No event
+    records what is left for REST.
 - **While backing off,** rules use the last recorded observation, and the UI
   shows "GitHub stale since <UTC>". Arming is safe on a stale observation
   because the arm call fails unless the head is the pre-checked one; a merge
@@ -677,8 +701,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit |
 | `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (at the first poll that failed: GitHub's message, or the core's own words when the answer held no such PR or one of a shape the core does not read, F6-J19): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
-| `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining`, `changed: false` |
-| `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until` |
+| `gh.poll` | input | core | `repo`, `polled_at`, `rate_remaining` (of the GraphQL budget), `changed: false` |
+| `gh.rate_limited` | input | core | `repo`, `status`, `retry_after_s`, `until`. A poll of the repo failed on a rate limit, and the next one waits until `until`. A used-up REST budget that a poll could do without records nothing |
 | `lander.precheck_refused` | decision | core | `pr`, `head_sha`, `rule` (P1–P8), `binding_fact` (e.g. the deleted ids) |
 | `lander.arm_requested` / `lander.armed` | decision / read-back | core | `pr`, `head_sha` |
 | `lander.rearmed` | decision | core | `pr`, `head_sha`, `removal_count` |
@@ -751,7 +775,7 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
 - **F6-J7** — a new head is pre-checked and re-armed.
 - **F6-J8** — the single GitHub reader: one query per repo, 60 s / 5 min
   cadence, 120 s → 15 min backoff, 20 % budget floor, conditional REST reads,
-  stale-observation rules.
+  stale-observation rules; a used-up budget (REST or GraphQL) holds back its own calls only.
 - **F6-J9** — observations recorded on change, plus a `gh.poll` heartbeat.
   Revised 2026-12-22: "change" is measured against the last recorded
   observation and against what the core believes of auto-merge.
@@ -796,8 +820,9 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   unknown as "the PR may change any file of its repo".
 - **F6-J23** (2026-12-23): the changed files are read by calls of their own, until two polls had
   the whole list of a head, base branch and number of files. The second read rests on a guess
-  about GitHub. A read that a poll did not end goes on in the next one. The read before an arm
-  or a disarm does not ask for them.
+  about GitHub. A read that a poll did not end goes on in the next one. A list that fails is
+  asked for ever less often, up to one poll in 32. The read before an arm or a disarm
+  does not ask for them.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

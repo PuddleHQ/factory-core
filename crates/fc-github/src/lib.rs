@@ -113,6 +113,7 @@ pub struct RepoSnapshot {
     /// list, and an earlier list of the same head still stands.
     pub unlisted: Vec<(u64, String)>,
     pub branch_runs: Vec<BranchRunObserved>,
+    /// What is left of the hourly budget that the polls are paid from.
     pub rate_remaining: u32,
 }
 
@@ -153,7 +154,8 @@ pub struct MintedToken {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitHubError {
-    /// A 403 or 429 with a rate-limit signal; no call before `until`.
+    /// A 403 or 429 with a rate-limit signal; the same call is refused before
+    /// `until`.
     #[error("rate limited ({status}) until {until:?}")]
     RateLimited {
         status: u16,
