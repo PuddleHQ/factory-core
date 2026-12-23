@@ -19,7 +19,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
-use crate::attempt::{self, Control, Ctx};
+use crate::attempt::{self, Control, Ctx, Procs};
 use crate::config::Config;
 use crate::cred::Creds;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase};
@@ -82,6 +82,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             runtimes,
             live: Mutex::default(),
             ending: Mutex::default(),
+            procs: Procs::default(),
         }),
         boot_id,
         probe_started: AtomicBool::new(false),
@@ -711,6 +712,7 @@ mod tests {
             runtimes: BTreeMap::new(),
             live: Mutex::default(),
             ending: Mutex::default(),
+            procs: Procs::default(),
             cfg,
         });
         let key = AttemptKey {

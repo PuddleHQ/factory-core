@@ -64,9 +64,31 @@ pub enum Control {
     Directive(String),
 }
 
+/// Reads the environment of process `pid`.
+pub type Environ = Arc<dyn Fn(i32) -> std::io::Result<Vec<u8>> + Send + Sync>;
+
+/// How the daemon reads the host's processes when it looks for a marker. A
+/// test puts a read that hangs in its place.
+pub struct Procs {
+    /// `/proc/<pid>/environ`.
+    pub environ: Environ,
+    /// How long a kill waits for its walks.
+    pub walk_limit: Duration,
+}
+
+impl Default for Procs {
+    fn default() -> Self {
+        Self {
+            environ: Arc::new(|pid| std::fs::read(format!("/proc/{pid}/environ"))),
+            walk_limit: MARKED_LIMIT,
+        }
+    }
+}
+
 /// What the attempt tasks share with the link.
 pub struct Ctx {
     pub cfg: Config,
+    pub procs: Procs,
     /// This binary, for the credential helper command.
     pub exe: PathBuf,
     pub outbox: Outbox,
@@ -544,7 +566,8 @@ impl Run<'_> {
         // the group and dropped the marker does.
         signal_group(group, Signal::SIGKILL);
         stdout.get_mut().end();
-        kill_marked(marker(&self.ctx.cfg, self.key)).await;
+        let marker = marker(&self.ctx.cfg, self.key);
+        kill_marked(&self.ctx.procs, marker, Late::Stops).await;
         while let Some(l) = next_line(&mut stdout, &mut partial).await {
             self.feed(&mut parser, &l);
         }
@@ -797,7 +820,8 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     let marker = marker(&ctx.cfg, &rec.key);
     if let Phase::Started { pgid, .. } = rec.phase {
         let pg = Pid::from_raw(pgid);
-        let is_the_attempts = || marked(&marker).any(|pid| getpgid(Some(pid)) == Ok(pg));
+        let is_the_attempts =
+            || marked(&ctx.procs.environ, &marker).any(|pid| getpgid(Some(pid)) == Ok(pg));
         if is_the_attempts() {
             signal_group(pg, Signal::SIGTERM);
             let deadline = tokio::time::Instant::now() + grace;
@@ -809,7 +833,7 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
             }
         }
     }
-    kill_marked(marker).await;
+    kill_marked(&ctx.procs, marker, Late::RunsOn).await;
     let death = Body::Death(Death {
         job_id: rec.key.job_id.clone(),
         attempt: rec.key.attempt,
@@ -826,17 +850,56 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
 /// A walk reads the environment of every process of the host: 4 ms with 130
 /// processes and 125 ms with 2,100 (measured, 2026-12-22). So it runs off the
 /// async threads. Such a read can block on a process that is stuck in the
-/// kernel, and the end of a run must not wait for that.
-async fn kill_marked(marker: String) {
-    let walks = tokio::task::spawn_blocking(move || {
-        for _ in 0..MARKED_WALKS {
-            for pid in marked(&marker) {
-                // The process may have exited since /proc was read.
-                nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+/// kernel, and the end of a run must not wait for that. The walks are still
+/// in their thread then, and `late` says what they do when the read comes
+/// free.
+async fn kill_marked(procs: &Procs, marker: String, late: Late) {
+    // The walks hold this over each kill. So once it says no, no kill of
+    // theirs lands any more, not even one they had already decided on.
+    let may_kill = Arc::new(Mutex::new(true));
+    let walks = tokio::task::spawn_blocking({
+        let (environ, may_kill, marker) = (procs.environ.clone(), may_kill.clone(), marker.clone());
+        move || {
+            for _ in 0..MARKED_WALKS {
+                for pid in marked(&environ, &marker) {
+                    let may_kill = may_kill.lock().unwrap_or_else(PoisonError::into_inner);
+                    if *may_kill {
+                        // The process may have exited since /proc was read.
+                        nix::sys::signal::kill(pid, Signal::SIGKILL).ok();
+                    }
+                }
             }
         }
     });
-    tokio::time::timeout(MARKED_LIMIT, walks).await.ok();
+    if tokio::time::timeout(procs.walk_limit, walks).await.is_ok() {
+        return;
+    }
+    let then = match late {
+        Late::Stops => {
+            *may_kill.lock().unwrap_or_else(PoisonError::into_inner) = false;
+            "kills nothing more"
+        }
+        Late::RunsOn => "goes on",
+    };
+    crate::log(&format!(
+        "the look for the processes of {marker} is held up after {:?} and {then}: a process \
+         of the attempt may run on",
+        procs.walk_limit
+    ));
+}
+
+/// What the walks of a kill do once the kill has stopped waiting for them.
+enum Late {
+    /// They kill nothing more. The result resume of a run carries the
+    /// marker of the run, and a kill that lands after the resume began would
+    /// end the attempt as a death that counts (issue 35). A marked process
+    /// that the walks had not reached lives on, unless the walks at the end
+    /// of the resume reach it.
+    Stops,
+    /// They go on. Nothing of an attempt from before a restart starts again,
+    /// so whatever carries its marker is to die, whenever the walks reach
+    /// it.
+    RunsOn,
 }
 
 const MARKED_WALKS: usize = 3;
@@ -844,11 +907,11 @@ const MARKED_LIMIT: Duration = Duration::from_secs(10);
 
 /// Every process whose environment carries `FC_ATTEMPT=<marker>`, by rising
 /// pid, each read when the iterator comes to it.
-fn marked(marker: &str) -> impl Iterator<Item = Pid> {
+fn marked(environ: &Environ, marker: &str) -> impl Iterator<Item = Pid> {
     let needle = format!("{MARKER_VAR}={marker}");
+    let environ = environ.clone();
     let carries = move |pid: &i32| {
-        std::fs::read(format!("/proc/{pid}/environ"))
-            .is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
+        environ(*pid).is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()))
     };
     std::fs::read_dir("/proc")
         .into_iter()

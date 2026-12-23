@@ -1600,8 +1600,16 @@ issue 25).
   and in what the pipe holds at the exit.
 - A process that left the group (a child that called `setsid`) still carries
   the marker. The daemon kills it at the exit. It looks three times, because one
-  look misses a child that is forked during it. It gives up after 10 s, because
-  a process that is stuck in the kernel can block the look.
+  look misses a child that is forked during it. It waits 10 s for the looks, because
+  a process that is stuck in the kernel can block one.
+- A look that is still going on after the 10 s kills nothing more (**judgment**, F5-J52;
+  issue 35). The result resume (§7.4) carries the marker of the run before it, and a kill
+  that lands after the resume began would end the attempt as a death that counts. A marked
+  process that the looks did not reach lives on, unless the looks at the end of the resume
+  reach it. The daemon's log names the attempt.
+- The looks for an attempt from before a restart of the daemon go on after the 10 s, and
+  kill what they find. Nothing of that attempt starts again. Only these looks reach the git
+  processes of a judged head that outlived their daemon (§3.10).
 - A shared server that an attempt starts, such as a build cache for the whole
   user, carries that attempt's marker and dies with it, also when another attempt
   uses it by then.
@@ -2135,6 +2143,13 @@ The next eight are of 2026-12-23, for the `review` job.
   Rejected: their process groups in the ledger, because a group id can belong to a stranger
   after a restart of the machine, and each git command would write the ledger. The placement of
   a worktree keeps its git processes unmarked: they write the mirror, which all attempts share.
+- **F5-J52** (2026-12-23, issue 35): the 10 s end the daemon's wait for the looks, not the
+  looks: a read of `/proc` that hangs cannot be stopped. At the end of a run the looks that
+  are still going on kill nothing more. For an attempt from before a restart they go on.
+  The daemon holds one lock over each kill and over the end of its wait, so no kill lands
+  after the wait is over. Rejected: a flag that a look reads before each kill, because the
+  resume can start between the read and the kill. Rejected: a marker of its own for each
+  run, because the kill of an attempt from before a restart has to find them all.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

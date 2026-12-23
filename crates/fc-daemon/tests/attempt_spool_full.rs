@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fc_daemon::attempt::{self, Ctx};
+use fc_daemon::attempt::{self, Ctx, Procs};
 use fc_daemon::config::Config;
 use fc_daemon::cred::Creds;
 use fc_daemon::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
@@ -48,6 +48,7 @@ mirror_root = "{d}/mirrors"
         runtimes: BTreeMap::new(),
         live: std::sync::Mutex::default(),
         ending: std::sync::Mutex::default(),
+        procs: Procs::default(),
         cfg,
     };
     let key = AttemptKey {

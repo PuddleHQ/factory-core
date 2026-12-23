@@ -15,10 +15,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{assistant, git, init, result};
-use fc_daemon::attempt::{self, Control, Ctx};
+use fc_daemon::attempt::{self, Control, Ctx, Environ, Procs};
 use fc_daemon::config::Config;
 use fc_daemon::cred::Creds;
 use fc_daemon::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
@@ -94,6 +95,11 @@ struct Rig {
 impl Rig {
     /// The fake runtime as `fake`, plus `extra`.
     fn new(extra: Vec<(&str, Arc<dyn Runtime>)>) -> Self {
+        Self::with_procs(extra, Procs::default())
+    }
+
+    /// `new` with a daemon that reads the host's processes through `procs`.
+    fn with_procs(extra: Vec<(&str, Arc<dyn Runtime>)>, procs: Procs) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let remote = d.join("remote.git");
@@ -158,6 +164,7 @@ bin = "{FAKE}"
             runtimes,
             live: std::sync::Mutex::default(),
             ending: std::sync::Mutex::default(),
+            procs,
             cfg,
         });
         Self {
@@ -1935,6 +1942,141 @@ async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
     attempt::kill_orphan(&rig.ctx, rec, Cause::HostLost, Duration::from_secs(20)).await;
     assert!(at.elapsed() < Duration::from_secs(10));
     assert_eq!(rig.bodies(), [orphan_death(job, Cause::HostLost)]);
+}
+
+// ---------- a walk that a read holds up ----------
+
+/// A process table whose first read hangs until `release` is dropped, as a
+/// read of `/proc` does on a process that is stuck in the kernel. A kill
+/// waits 100 ms for its walks. Every pass of a walk reads this test's own
+/// process once, and `passes` counts those reads.
+struct StuckRead {
+    procs: Procs,
+    release: std::sync::mpsc::Sender<()>,
+    passes: Arc<AtomicUsize>,
+}
+
+fn stuck_read() -> StuckRead {
+    let (release, stuck) = std::sync::mpsc::channel::<()>();
+    let stuck = std::sync::Mutex::new(Some(stuck));
+    let passes = Arc::new(AtomicUsize::new(0));
+    let (own, counted) = (i32::try_from(std::process::id()).unwrap(), passes.clone());
+    let environ: Environ = Arc::new(move |pid| {
+        let first = stuck.lock().unwrap().take();
+        if let Some(stuck) = first {
+            // The drop of `release` ends it, with an error.
+            stuck.recv().ok();
+        }
+        if pid == own {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+        std::fs::read(format!("/proc/{pid}/environ"))
+    });
+    StuckRead {
+        procs: Procs {
+            environ,
+            walk_limit: Duration::from_millis(100),
+        },
+        release,
+        passes,
+    }
+}
+
+/// Issue 35: the result resume carries the marker of the run before it. The
+/// walk at the end of that run was held up past its limit. When its read
+/// comes free, the resume runs, and the walk must not kill it.
+#[tokio::test]
+async fn a_walk_that_was_held_up_does_not_kill_the_result_resume() {
+    let StuckRead {
+        procs,
+        release,
+        passes,
+    } = stuck_read();
+    let script = format!(
+        "if [ ! -e first ]; then : > first; echo {init}; echo {no_result}; \
+         else : > resumed; {until_go}; echo {init}; echo {finish}; fi",
+        init = init_line(),
+        no_result = sh_line(result(&Value::Null).get("emit").unwrap()),
+        until_go = sh_until("go"),
+        finish = finish_line(),
+    );
+    let rig = Rig::with_procs(vec![("sh", sh(&script))], procs);
+    let job = "W1";
+    let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
+    appears(&rig.worktree(job).join("resumed")).await;
+    drop(release);
+    // The walk makes three passes. Its second began after the resume did,
+    // and is over once the third reads this process.
+    let deadline = Instant::now() + common::WAIT;
+    while passes.load(Ordering::SeqCst) < 3 {
+        assert!(Instant::now() < deadline, "the walk does not go on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::write(rig.worktree(job).join("go"), "").unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the resume ends the attempt")
+        .unwrap();
+    let bodies = rig.bodies();
+    let Some(Body::Result(mut r)) = bodies.last().cloned() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert!(r.branch.as_mut().unwrap().read_at.take().is_some());
+    assert_eq!(
+        r,
+        RunResult {
+            job_id: job.into(),
+            attempt: 1,
+            payload_json: br#"{"outcome":"finish"}"#.to_vec(),
+            exit: Some(Exit {
+                code: Some(0),
+                signal: None,
+                runtime_subtype: "success".into(),
+            }),
+            totals: Some(Totals {
+                turns: 2,
+                input_tokens: 6,
+                output_tokens: 100,
+                cache_read_tokens: 200,
+                cache_write_tokens: 40,
+                cost_usd_estimate: 0.02,
+            }),
+            branch: Some(BranchAttestation {
+                repo: rig.remote.display().to_string(),
+                branch: format!("task/{job}"),
+                remote_head_sha: String::new(),
+                read_at: None,
+            }),
+            result_resumed: true,
+            raw_tail_ref: String::new(),
+        }
+    );
+}
+
+/// No resume follows the kill of an attempt from before a restart, so its
+/// walk goes on when the read comes free. Only this kill reaches the git
+/// processes of a judged placement that outlived their daemon (flow 5
+/// §3.10), and they carry the marker as this process does.
+#[tokio::test]
+async fn an_orphans_walk_that_was_held_up_kills_once_its_read_comes_free() {
+    let StuckRead { procs, release, .. } = stuck_read();
+    let rig = Rig::with_procs(vec![], procs);
+    let job = "W2";
+    let mut marked = orphan(
+        "echo ready; while :; do sleep 0.05; done",
+        &marker_of(&rig, job),
+        false,
+    )
+    .await;
+    let rec = orphan_record(&rig, job, Phase::Assigned);
+    attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
+    assert_eq!(marked.try_wait().unwrap(), None, "the walk is held up");
+    assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
+    drop(release);
+    let swept = tokio::time::timeout(common::WAIT, marked.wait())
+        .await
+        .expect("the marked process is gone");
+    assert_eq!(swept.unwrap().signal(), Some(9));
 }
 
 #[test]
