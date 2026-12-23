@@ -1336,6 +1336,10 @@ depends on the daemon's read of the branch after the run:
   and the row relaunches at once. The next attempt starts from the head that is
   on the branch by then. It can speak for that head, or push and name its own.
   At the relaunch cap the row is `blocked` with the alert `relaunch-cap`.
+- **Every PR of the row has merged, and no PR intent is open.** The result is
+  applied whatever the read is. No head is left to speak for, and GitHub may
+  have deleted the branch. The row closes `done` by the computed path
+  ([flow 6 §7](flow-06-landing.md#7-done-semantics)).
 
 So such a result never leaves a PR at a head that no attempt speaks for with
 nobody told. Before this rule the daemon's read alone was taken as the attempt's
@@ -2521,8 +2525,8 @@ The next eight are of 2026-12-23, for the `review` job.
   head that it started from when its `finish` names no branch and the daemon reads that same
   head after the run (§3.7). No other read of the daemon becomes its `reported_head_sha`. A
   `finish` with no branch on a row with a PR, whose branch moved or was not read, is refused
-  as `unattested-head` (§5.2). Before, the daemon's read after any `finish` was the attempt's
-  word. A run that outlived its attempt (§7.7, §3.6) could push while the relaunch worked,
+  as `unattested-head` (§5.2), unless every PR of the row has merged. Before, the daemon's
+  read after any `finish` was the attempt's word. A run that outlived its attempt (§7.7, §3.6) could push while the relaunch worked,
   the relaunch could end with `{"outcome": "finish"}`, and the core armed the pushed head when
   it was green. Rejected: recording no head and applying the result. The PR would then wait
   at a head that nobody speaks for, with no alert. Rejected: an alert for such a head. The

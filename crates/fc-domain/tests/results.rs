@@ -206,6 +206,50 @@ fn a_finish_without_a_branch_is_refused_when_the_attempt_never_started() {
     );
 }
 
+/// The observation of pull request 7 at `HEAD`, in `state`.
+fn pr_now(state: PrState) -> EventBody {
+    let mut seen = observation(HEAD, Some(Conclusion::Success));
+    seen.state = state;
+    observed(seen)
+}
+
+#[test]
+fn a_finish_without_a_branch_after_the_merge_closes_the_task_though_the_branch_is_gone() {
+    let (mut sim, fix) = unstuck();
+    sim.start_from(fix, HEAD);
+    sim.input(pr_now(PrState::Merged));
+
+    let decisions = sim.input(finish(fix, None));
+
+    assert_eq!(sim.state.jobs[&fix.job_id].state, JobState::Succeeded);
+    assert!(decisions.contains(&changed(
+        1,
+        TaskState::Running,
+        TaskState::Done { finished_by: None },
+        TransitionCause::PrsMerged
+    )));
+}
+
+#[test]
+fn a_finish_without_a_branch_is_refused_while_one_pr_of_the_task_has_not_merged() {
+    let (mut sim, fix) = unstuck();
+    sim.start_from(fix, HEAD);
+    sim.input(pr_now(PrState::Open));
+
+    let decisions = sim.input(finish(fix, None));
+
+    assert_eq!(
+        decisions[0],
+        refused(
+            fix,
+            &format!(
+                "result names no branch, the attempt started from {HEAD}, the daemon attested \
+                 nothing"
+            )
+        )
+    );
+}
+
 #[test]
 fn a_finish_without_a_branch_on_a_task_with_no_pr_closes_it_whatever_the_branch_holds() {
     let (mut sim, at) = Sim::running();

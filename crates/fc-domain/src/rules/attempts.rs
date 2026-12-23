@@ -4,12 +4,12 @@
 use super::dispatch::token_scope;
 use super::{Batch, at, death, finished, name, release, reviews, subject_job_failed};
 use crate::event::EventBody;
-use crate::ids::{TaskId, Timestamp};
+use crate::ids::{PrRef, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
     Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, HostState, JobOutcome, KillReason,
-    LimitSource, RejectReason, ReleaseCause, ResultRefusal, ReviewSubject, Subject, TaskKind,
-    TaskSource, TaskState, TasklessWork, TransitionCause,
+    LandingState, LimitSource, RejectReason, ReleaseCause, ResultRefusal, ReviewSubject, Subject,
+    TaskKind, TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use crate::payload::{
     AttemptKillOrdered, BriefUpdateRefused, JobFinished, Judged, JudgmentRecorded, PrOpenRequested,
@@ -354,9 +354,16 @@ fn apply_worker(
         // It speaks for the head it started from. A branch that moved while
         // it ran holds a push that this result does not name, its own or
         // another attempt's, and no rule would ever land or report that head
-        // (F5-J60).
+        // (F5-J60). Once every PR has merged there is no head left to speak
+        // for, and GitHub may have deleted the branch.
         Outcome::Finish { branch: None } => {
-            if attempt.unmoved_head().is_none() {
+            let merged = |pr: &PrRef| {
+                state
+                    .landing(pr)
+                    .is_some_and(|landing| landing.state == LandingState::Merged)
+            };
+            let landed = task.pr_intent.is_none() && task.prs.iter().all(merged);
+            if !landed && attempt.unmoved_head().is_none() {
                 let started = attempt.run.as_ref().map_or("nothing", |run| &run.base_sha);
                 let seen = received.attestation.as_ref().map_or_else(
                     || "nothing".to_owned(),
