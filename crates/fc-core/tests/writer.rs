@@ -20,7 +20,6 @@ use fc_store::{Appended, NewEvent};
 use fc_testkit::TestDb;
 use std::process::Output;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::broadcast::error::RecvError;
 
 async fn start(db: &TestDb) -> Writer {
     start_with(db, fc_domain::step).await
@@ -37,6 +36,13 @@ async fn start_with(db: &TestDb, step: fc_store::Step) -> Writer {
         rules_version: fc_domain::RULES_VERSION,
     };
     Writer::start(store, state, booted).await.unwrap()
+}
+
+/// The events of the log after `seq`.
+async fn recorded_after(db: &TestDb, seq: u64) -> Vec<Event> {
+    let mut events = db.store().await.load_events().await.unwrap();
+    events.retain(|e| e.seq > seq);
+    events
 }
 
 fn ack(seq: u64) -> NewEvent {
@@ -76,7 +82,6 @@ fn now_is_the_wall_clock_in_milliseconds() {
 async fn an_input_is_recorded_after_a_tick_and_published_before_the_answer() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
-    let mut events = writer.events();
     let booted_seq = writer.state().last_seq;
     let appended = writer.submit(ack(7)).await.unwrap();
     let Appended::New(recorded) = &appended else {
@@ -98,16 +103,16 @@ async fn an_input_is_recorded_after_a_tick_and_published_before_the_answer() {
         ),
         (1, TickTrigger::Input, &ack(7).body, 2, booted_seq + 2)
     );
-    assert_eq!(events.try_recv().unwrap().to_vec(), *recorded);
     assert_eq!(writer.state().last_seq, booted_seq + 2);
     assert_eq!(writer.watch().borrow().last_seq, booted_seq + 2);
+    assert_eq!(recorded_after(&db, booted_seq).await, *recorded);
 }
 
 #[tokio::test]
 async fn a_command_is_recorded_once_per_key_and_only_when_admitted() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
-    let mut events = writer.events();
+    let booted_seq = writer.state().last_seq;
     let first = writer
         .command(
             "op/k1".into(),
@@ -119,7 +124,8 @@ async fn a_command_is_recorded_once_per_key_and_only_when_admitted() {
     let Appended::New(recorded) = &first else {
         panic!("a new command: {first:?}");
     };
-    assert_eq!(events.try_recv().unwrap().to_vec(), *recorded);
+    let mut state = writer.watch();
+    assert_eq!(state.borrow_and_update().last_seq, booted_seq + 2);
     let input = keyed(&first, "op/k1").unwrap();
     assert_eq!(
         (&input.actor, &input.body, keyed(&first, "op/k2")),
@@ -159,11 +165,9 @@ async fn a_command_is_recorded_once_per_key_and_only_when_admitted() {
         "an integration branch is required: no branch name is assumed"
     );
     // Neither the duplicate nor the refusals published anything.
-    assert_eq!(
-        events.try_recv().unwrap_err(),
-        tokio::sync::broadcast::error::TryRecvError::Empty
-    );
+    assert!(!state.has_changed().unwrap());
     assert_eq!(writer.state().repos.len(), 1);
+    assert_eq!(recorded_after(&db, booted_seq).await, *recorded);
 }
 
 #[tokio::test]
@@ -182,25 +186,25 @@ async fn the_last_key_number_is_the_highest_number_under_a_prefix() {
     );
 }
 
-/// Waits for the next periodic tick and returns it with the time it took.
-async fn next_periodic_tick(
-    events: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<[Event]>>,
-) -> (Duration, Event) {
+/// Waits on the paused clock for the next state, which a tick makes, and
+/// returns that tick with the time it took.
+async fn next_tick(db: &TestDb, writer: &Writer) -> (Duration, TickClock) {
+    let mut state = writer.watch();
+    let before = state.borrow_and_update().last_seq;
+    tokio::time::pause();
     let start = tokio::time::Instant::now();
-    loop {
-        let batch = events.recv().await.unwrap();
-        if let Some(tick) = batch.iter().find(|e| {
-            matches!(
-                e.body,
-                EventBody::TickClock(TickClock {
-                    trigger: TickTrigger::Periodic,
-                    ..
-                })
-            )
-        }) {
-            return (start.elapsed(), tick.clone());
+    state.changed().await.unwrap();
+    let waited = start.elapsed();
+    // The clock would jump while the read below waits for Postgres.
+    tokio::time::resume();
+    let tick = recorded_after(db, before).await.into_iter().find_map(|e| {
+        if let EventBody::TickClock(tick) = e.body {
+            Some(tick)
+        } else {
+            None
         }
-    }
+    });
+    (waited, tick.unwrap())
 }
 
 /// The writer's clock is paused once it waits, so the wait it chose is
@@ -209,22 +213,17 @@ async fn next_periodic_tick(
 async fn with_nothing_due_the_periodic_tick_comes_after_tick_s() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
-    let mut events = writer.events();
     let ticks = writer.state().tick_no;
-    tokio::time::pause();
-    let (waited, tick) = next_periodic_tick(&mut events).await;
+    let (waited, tick) = next_tick(&db, &writer).await;
     assert!(
         (Duration::from_secs(14)..=Duration::from_millis(15_010)).contains(&waited),
         "{waited:?}"
     );
-    let EventBody::TickClock(TickClock {
-        tick_no, now: at, ..
-    }) = tick.body
-    else {
-        unreachable!()
-    };
-    assert_eq!(tick_no, ticks + 1);
-    assert!((now().0 - at.0).abs() < 10_000, "{at:?}");
+    assert_eq!(
+        (tick.tick_no, tick.trigger),
+        (ticks + 1, TickTrigger::Periodic)
+    );
+    assert!((now().0 - tick.now.0).abs() < 10_000, "{tick:?}");
 }
 
 #[tokio::test]
@@ -252,9 +251,8 @@ async fn the_periodic_tick_comes_at_the_earliest_due_time() {
         ))
         .await
         .unwrap();
-    let mut events = writer.events();
-    tokio::time::pause();
-    let (waited, _) = next_periodic_tick(&mut events).await;
+    let (waited, tick) = next_tick(&db, &writer).await;
+    assert_eq!(tick.trigger, TickTrigger::Periodic);
     assert!(
         (Duration::from_secs(2)..=Duration::from_millis(3_010)).contains(&waited),
         "{waited:?}"
@@ -297,7 +295,6 @@ fn refusals(events: &[Event]) -> usize {
 async fn a_refused_tick_is_not_tried_again_before_tick_s() {
     let db = fc_testkit::test_db().await;
     let writer = start_with(&db, refusing_periodic_ticks).await;
-    let mut events = writer.events();
     writer
         .submit(NewEvent::new(
             Actor::Core,
@@ -318,7 +315,8 @@ async fn a_refused_tick_is_not_tried_again_before_tick_s() {
         ))
         .await
         .unwrap();
-    while refusals(&events.recv().await.unwrap()) == 0 {}
+    let mut state = writer.watch();
+    state.wait_for(|s| s.refused_input.is_some()).await.unwrap();
 
     // Long enough for hundreds of ticks if each refusal asked for the next.
     tokio::time::sleep(Duration::from_millis(600)).await;
@@ -332,7 +330,7 @@ async fn a_refused_tick_is_not_tried_again_before_tick_s() {
 async fn a_command_whose_pass_does_not_settle_is_answered_as_refused_on_every_try() {
     let db = fc_testkit::test_db().await;
     let writer = start_with(&db, refusing_periodic_ticks).await;
-    let mut events = writer.events();
+    let booted_seq = writer.state().last_seq;
     let reason = "the pass did not settle in 10000 decisions: host.lost keeps firing";
 
     let first = writer
@@ -342,7 +340,6 @@ async fn a_command_whose_pass_does_not_settle_is_answered_as_refused_on_every_tr
             Box::new(|_| Ok(enrol("acme/widgets", "main"))),
         )
         .await;
-    let published = events.try_recv().unwrap();
     let again = writer
         .command(
             "op/k1".into(),
@@ -357,7 +354,10 @@ async fn a_command_whose_pass_does_not_settle_is_answered_as_refused_on_every_tr
             "{answer:?}"
         );
     }
-    assert_eq!(types(&published), ["input.refused", "alert.raised"]);
+    assert_eq!(
+        types(&recorded_after(&db, booted_seq).await),
+        ["input.refused", "alert.raised"]
+    );
     let state = writer.state();
     assert_eq!((state.repos.len(), state.alerts.len()), (0, 1));
 }
@@ -367,10 +367,8 @@ async fn the_writer_stops_when_its_last_handle_is_dropped() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
     let mut state = writer.watch();
-    let mut events = writer.events();
     drop(writer);
     assert!(state.changed().await.is_err());
-    assert_eq!(events.recv().await.unwrap_err(), RecvError::Closed);
 }
 
 /// Runs `test` of this binary in a child process and returns its output, or
@@ -456,17 +454,12 @@ async fn a_duplicate_input_is_answered_and_not_published_again() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
     let first = writer.submit(ack(7).with_key("h1/b1/1")).await.unwrap();
-    let mut events = writer.events();
     let mut state = writer.watch();
     state.borrow_and_update();
 
     let again = writer.submit(ack(7).with_key("h1/b1/1")).await.unwrap();
 
     assert_eq!(again, Appended::Duplicate(first.events()[1..].to_vec()));
-    assert_eq!(
-        events.try_recv().unwrap_err(),
-        tokio::sync::broadcast::error::TryRecvError::Empty
-    );
     assert!(!state.has_changed().unwrap());
 }
 

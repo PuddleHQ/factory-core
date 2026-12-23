@@ -941,7 +941,10 @@ F6-J37 for the disarm.
 
 - **Each failure is recorded** as the input `effect.failed`, with the time since
   the first failure and the number of refusals in a row. The effect runner
-  measures both. The rules decide on them, so a replay decides the same.
+  measures both. The rules decide on them, so a replay decides the same. The time goes
+  on after a restart, from the last failure that the earlier core recorded. The count
+  starts again. Once the alert stands, only a refusal of an effect that can still be
+  given up is recorded, so the log does not grow with an outage or with a disarm.
 - **A refusal is an answer that says no to the call itself:** status 401, 403,
   404, 410, 422 or 451; a GraphQL answer whose every error is `FORBIDDEN`,
   `INSUFFICIENT_SCOPES`, `NOT_FOUND` or `UNPROCESSABLE`; a settings read-back
@@ -952,12 +955,15 @@ F6-J37 for the disarm.
 - **One refusal proves nothing.** GitHub answers 404 just after it created what the
   call names, and it can answer any of these while it fails. Time tells them
   apart. An effect is given up after **10 refusals in a row** and **15 min** of
-  failures, which with the waits above is the 12th try, after 18.5 min. Any
-  other failure starts the count of refusals again.
+  failures. Any other failure starts the count of refusals again. The time is read
+  only when a try fails. With the waits above, the first try after 15 min is the
+  12th, at about 18.5 min.
 - **The alert `effect-failing`** is raised after 15 min of failures of any kind,
-  so also when nothing is given up. It names the repo, the task, the job or the
-  PR, the effect and the newest reason. It clears when the effect succeeds or is
-  not owed any more.
+  so also when nothing is given up. That too is the try at about 18.5 min. The alert
+  names the repo, the task, the job or the PR, the effect and the reason. It keeps its
+  first reason while the later failures are not recorded. A recorded refusal with
+  another reason replaces it. Once the effect is given up, the alert also says when, and
+  names `core effect retry`. It clears when the effect succeeds or is not owed any more.
 - **`effect.given_up`** takes the effect out of the outbox. The core tries it again:
 
   | effect | tried again after |
@@ -968,16 +974,19 @@ F6-J37 for the disarm.
   | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up |
   | the token revoke | nothing else. Until then the token lives to its own expiry |
 
-  The alert stands through a retry, until the effect succeeds.
+  The alert stands through a retry, and still says when the effect was given up, until
+  the effect succeeds or is given up again.
 - **A disarm is never given up** (F6-J37). While it fails, GitHub may merge a head
   that nobody attested. It is tried every 30 s for as long as it is owed. After
   2 min of failures of any kind it raises its own alert, `disarm-failing`. This is
   the most serious alert there is: `core status` lists it first, and it needs the
   user ([flow 8 §6](flow-08-recovery.md#6-telling-someone)), who can turn
   auto-merge off or close the PR on GitHub. Once the alert stands, its failures are
-  not recorded any more, so the log does not grow with them.
+  not recorded any more, so it keeps its first reason.
 - **The reason is GitHub's text.** It is recorded on one line, cut at 300
-  characters, with every GitHub token in it replaced by `[token]`.
+  characters, with every GitHub token in it replaced by `[token]`. A character that
+  controls the terminal, ends a line or turns the direction of the text becomes a space.
+  The reason of a lost connection does not hold the URL.
 
 ## 7. Done semantics
 

@@ -188,6 +188,11 @@ pub fn install_crypto_provider() {
         .ok();
 }
 
+/// Without the URL: the text goes to the event log, and a URL can hold a secret.
+fn transport(error: reqwest::Error) -> GitHubError {
+    GitHubError::Transport(error.without_url().to_string())
+}
+
 impl HttpGitHub {
     /// A client for `https://api.github.com`.
     pub fn new(credentials: Credentials) -> Result<Self> {
@@ -202,7 +207,7 @@ impl HttpGitHub {
             .timeout(CALL_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
-            .map_err(|e| GitHubError::Transport(e.to_string()))?;
+            .map_err(transport)?;
         Ok(Self {
             client,
             api: api.trim_end_matches('/').to_owned(),
@@ -255,10 +260,7 @@ impl HttpGitHub {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| GitHubError::Transport(e.to_string()))?;
+        let response = request.send().await.map_err(transport)?;
         let status = response.status();
         let headers = response.headers().clone();
         if let Some(remaining) = header(&headers, "x-ratelimit-remaining") {
@@ -272,10 +274,7 @@ impl HttpGitHub {
                 .map(|(_, body)| body.clone())
                 .ok_or_else(|| missing("cached body for a 304"));
         }
-        let text = response
-            .text()
-            .await
-            .map_err(|e| GitHubError::Transport(e.to_string()))?;
+        let text = response.text().await.map_err(transport)?;
         if let Some(limited) = self.rate_limited(status, &headers, &text) {
             return Err(limited);
         }

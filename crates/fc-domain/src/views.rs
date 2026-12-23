@@ -9,7 +9,7 @@ use crate::model::{
 };
 use crate::payload::{HostSpoolAcked, TaskCreated};
 use crate::rules::dispatch::token_scope;
-use crate::state::{AttemptState, Owner, Refused, State};
+use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
 
 /// An effect the core decided and has no read-back for yet. The effect
 /// runner executes each idempotently (read first, then write) and records
@@ -117,7 +117,8 @@ impl State {
     /// (F6-J36), in a stable order.
     #[must_use]
     pub fn outbox(&self) -> Vec<Intent> {
-        let given_up = |effect: &Effect| self.failing(effect).is_some_and(|f| f.given_up);
+        let given_up =
+            |effect: &Effect| self.failing(effect).is_some_and(FailingEffect::is_given_up);
         let mut out = self.owed();
         out.retain(|intent| !intent.effect().as_ref().is_some_and(given_up));
         out
@@ -314,7 +315,9 @@ impl State {
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
-            EventBody::EffectRetried(_) if self.failing_effects.iter().all(|f| !f.given_up) => {
+            EventBody::EffectRetried(_)
+                if self.failing_effects.iter().all(|f| !f.is_given_up()) =>
+            {
                 refuse("no effect was given up: one that is still owed is tried by itself".into())
             }
             EventBody::CoreBooted(_)

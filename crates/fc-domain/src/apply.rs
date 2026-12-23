@@ -18,9 +18,9 @@ use crate::payload::{
 use crate::result::parse_worker_result;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, FailingEffect, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner, Poll,
-    PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo, RepoSettings,
-    Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
+    DeathReport, FailingEffect, GivenUp, Host, Job, LandingRecord, LimitHit, LimitSignal, Owner,
+    Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration, Release, Repo,
+    RepoSettings, Reservation, Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -632,8 +632,14 @@ impl State {
 
             EventBody::EffectFailed(e) => self.effect_failed(e),
             EventBody::EffectGivenUp(e) => {
+                let given_up = GivenUp {
+                    at: self.now,
+                    retried: false,
+                };
                 for failing in &mut self.failing_effects {
-                    failing.given_up |= failing.effect == e.effect;
+                    if failing.effect == e.effect {
+                        failing.given_up = Some(given_up);
+                    }
                 }
             }
             EventBody::EffectRetried(_) => self.retry_effects(),
@@ -770,7 +776,7 @@ impl State {
                 refusals: e.refusals,
                 failing_s: e.failing_s,
                 reason: e.reason.clone(),
-                given_up: false,
+                given_up: None,
             });
         }
     }
@@ -778,7 +784,9 @@ impl State {
     /// Owes every given-up effect again. Its alert stands until it succeeds.
     fn retry_effects(&mut self) {
         for failing in &mut self.failing_effects {
-            failing.given_up = false;
+            if let Some(given_up) = &mut failing.given_up {
+                given_up.retried = true;
+            }
             failing.refusals = 0;
         }
     }

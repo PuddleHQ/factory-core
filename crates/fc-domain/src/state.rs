@@ -600,15 +600,29 @@ pub struct BriefRefusal {
 pub struct FailingEffect {
     pub effect: Effect,
     pub refusals: u32,
-    /// The longest run of failures one core measured. It outlives a restart,
-    /// and so does the alert.
+    /// The time from its first failure to its last, without the time from a
+    /// core's last try to the first of the next core.
     pub failing_s: u32,
     pub reason: String,
-    /// The outbox leaves it out.
-    pub given_up: bool,
+    pub given_up: Option<GivenUp>,
+}
+
+/// Outlives the retry, so that the alert stands unchanged until the effect
+/// succeeds or is given up again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenUp {
+    pub at: Timestamp,
+    /// The core tries it again.
+    pub retried: bool,
 }
 
 impl FailingEffect {
+    /// Whether the outbox leaves it out.
+    #[must_use]
+    pub fn is_given_up(&self) -> bool {
+        self.given_up.is_some_and(|given_up| !given_up.retried)
+    }
+
     /// Whether it failed for long enough to need someone.
     #[must_use]
     pub fn is_lasting(&self) -> bool {

@@ -7,7 +7,7 @@ use super::Batch;
 use crate::event::EventBody;
 use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
 use crate::placement::Board;
-use crate::state::State;
+use crate::state::{GivenUp, State};
 
 pub(crate) fn raise(state: &State) -> Batch {
     let wanted = wanted(state);
@@ -69,7 +69,13 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 AlertKind::EffectFailing
             },
             subject: failing.effect.subject(),
-            detail: format!("{}: {}", failing.effect, failing.reason),
+            detail: match failing.given_up {
+                Some(GivenUp { at, .. }) => format!(
+                    "{} (given up at {}; `core effect retry` tries it again): {}",
+                    failing.effect, at.0, failing.reason
+                ),
+                None => format!("{}: {}", failing.effect, failing.reason),
+            },
         })
 }
 

@@ -1,15 +1,15 @@
 //! The single writer (ARCHITECTURE.md, process model): one task owns the
 //! store connection and the `State`. Every source sends its input here and
 //! awaits the commit; nothing else writes. After each commit the writer
-//! publishes the new state and the events, and only then answers, so a
-//! caller that awaited its input reads a state that includes it.
+//! publishes the new state, and only then answers, so a caller that awaited
+//! its input reads a state that includes it.
 
 use fc_domain::payload::{CoreBooted, InputRefused};
 use fc_domain::{Actor, Event, EventBody, State, Timestamp, knobs};
 use fc_store::{Appended, NewEvent, Store, StoreError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 #[must_use]
 pub fn now() -> Timestamp {
@@ -53,7 +53,6 @@ enum Request {
 pub struct Writer {
     requests: mpsc::Sender<Request>,
     state: watch::Receiver<Arc<State>>,
-    events: broadcast::Sender<Arc<[Event]>>,
 }
 
 impl Writer {
@@ -68,16 +67,14 @@ impl Writer {
         store.submit(&mut state, now(), boot).await?;
         let (requests, inbox) = mpsc::channel(256);
         let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
-        let (events, _) = broadcast::channel(1024);
         let writer = Self {
             requests,
             state: state_rx,
-            events: events.clone(),
         };
         // A core without its writer records nothing and still answers.
         crate::supervise(
             "the writer",
-            tokio::spawn(run(store, state, inbox, state_tx, events)),
+            tokio::spawn(run(store, state, inbox, state_tx)),
         );
         Ok(writer)
     }
@@ -90,11 +87,6 @@ impl Writer {
     #[must_use]
     pub fn watch(&self) -> watch::Receiver<Arc<State>> {
         self.state.clone()
-    }
-
-    #[must_use]
-    pub fn events(&self) -> broadcast::Receiver<Arc<[Event]>> {
-        self.events.subscribe()
     }
 
     /// Records one input and what the rules decide on it.
@@ -158,7 +150,6 @@ async fn run(
     mut state: State,
     mut inbox: mpsc::Receiver<Request>,
     state_tx: watch::Sender<Arc<State>>,
-    events: broadcast::Sender<Arc<[Event]>>,
 ) {
     // A refused tick leaves the due time that asked for it standing. The next
     // tick waits TICK_S, or the writer would record refusals without a pause.
@@ -181,7 +172,7 @@ async fn run(
                 if refusal(&recorded).is_some() {
                     not_before = now() + knobs::TICK;
                 }
-                publish(&state, recorded, &state_tx, &events);
+                publish(&state, &state_tx);
                 continue;
             }
         };
@@ -191,9 +182,9 @@ async fn run(
                     .submit(&mut state, now(), *input)
                     .await
                     .unwrap_or_else(|e| fatal(&e));
-                // A duplicate key recorded nothing: its events went out once.
-                if let Appended::New(recorded) = &appended {
-                    publish(&state, recorded.clone(), &state_tx, &events);
+                // A duplicate key recorded nothing, so the state is the same.
+                if matches!(appended, Appended::New(_)) {
+                    publish(&state, &state_tx);
                 }
                 // A submitter that hung up no longer wants the answer.
                 reply.send(appended).ok();
@@ -205,8 +196,8 @@ async fn run(
                 reply,
             } => {
                 let answer = command(&mut store, &mut state, key, actor, build).await;
-                if let Ok(Appended::New(recorded)) = &answer {
-                    publish(&state, recorded.clone(), &state_tx, &events);
+                if matches!(answer, Ok(Appended::New(_))) {
+                    publish(&state, &state_tx);
                 }
                 // A caller that hung up no longer wants the answer.
                 reply.send(answer.and_then(admitted)).ok();
@@ -265,17 +256,8 @@ fn refusal(events: &[Event]) -> Option<&InputRefused> {
     })
 }
 
-fn publish(
-    state: &State,
-    recorded: Vec<Event>,
-    state_tx: &watch::Sender<Arc<State>>,
-    events: &broadcast::Sender<Arc<[Event]>>,
-) {
+fn publish(state: &State, state_tx: &watch::Sender<Arc<State>>) {
     state_tx.send_replace(Arc::new(state.clone()));
-    if !recorded.is_empty() {
-        // With no subscriber the events go nowhere, which is fine.
-        events.send(recorded.into()).ok();
-    }
 }
 
 /// The recorded event of an input submitted under `key`.

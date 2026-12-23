@@ -1993,6 +1993,13 @@ async fn failures(db: &TestDb) -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// When the one effect that was given up was, as its alert says it.
+async fn given_up_at(db: &TestDb) -> i64 {
+    let given_up = recorded(db, |b| matches!(b, EventBody::EffectGivenUp(_))).await;
+    assert_eq!(given_up.len(), 1);
+    given_up[0].recorded_at.0
+}
+
 /// Issues 6 and 43. The settings of a repo the token cannot see were tried
 /// for ever, and only a line on stderr said so.
 #[tokio::test]
@@ -2048,7 +2055,11 @@ async fn an_effect_github_refuses_for_good_is_recorded_alerts_and_stops_until_a_
     let alert = Alert {
         kind: AlertKind::EffectFailing,
         subject: Subject::Repo { repo: repo() },
-        detail: r#"apply the repo settings: GitHub answered 404: {"message":"Not Found"}"#.into(),
+        detail: format!(
+            "apply the repo settings (given up at {}; `core effect retry` tries it again): \
+             GitHub answered 404: {{\"message\":\"Not Found\"}}",
+            given_up_at(&db).await
+        ),
     };
     assert_eq!(alerts, slice::from_ref(&alert));
     assert_eq!(on_restart, [alert]);
@@ -2167,7 +2178,11 @@ async fn a_pull_request_github_refuses_is_given_up_until_the_operator_asks() {
         [Alert {
             kind: AlertKind::EffectFailing,
             subject: Subject::Task { task_id: TaskId(1) },
-            detail: format!("open the pull request of {at}: GitHub refused the call: no commits"),
+            detail: format!(
+                "open the pull request of {at} (given up at {}; `core effect retry` tries it \
+                 again): GitHub refused the call: no commits",
+                given_up_at(&db).await
+            ),
         }]
     );
     assert_eq!(gh.count("create_pr"), 13);
@@ -2250,4 +2265,98 @@ async fn a_disarm_github_refuses_is_never_given_up_and_raises_the_gravest_alert(
     assert_eq!(gaps.iter().max(), Some(&30), "{gaps:?}");
     assert_eq!(effect_alerts(&writer.state()), []);
     assert!(!the_pr(&gh).auto_merge);
+}
+
+/// A core runs until its one failing effect has failed for `failing_s`, and
+/// then it stops.
+async fn run_until_failing_for(gh: &Arc<Scripted>, writer: Writer, failing_s: u32) {
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    until(&writer, |state| {
+        let failing = state.failing_effects.first();
+        failing.is_some_and(|f| f.failing_s >= failing_s)
+    })
+    .await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    tokio::time::resume();
+}
+
+/// Runs `writer`, then a new core for each further entry of `stops`, and
+/// asserts that the alert `kind` comes with the last failure of the last one.
+async fn assert_alerts_at_last(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    writer: Writer,
+    stops: [u32; 3],
+    kind: AlertKind,
+) {
+    let mut writer = Some(writer);
+    for (core, stop) in stops.into_iter().enumerate() {
+        let writer = match writer.take() {
+            Some(first) => first,
+            None => start_with(db, standard_tier()).await,
+        };
+        run_until_failing_for(gh, writer.clone(), stop).await;
+        let kinds: Vec<AlertKind> = effect_alerts(&writer.state())
+            .iter()
+            .map(|a| a.kind)
+            .collect();
+        let expected = if core == 2 { vec![kind] } else { vec![] };
+        assert_eq!(kinds, expected, "core {core}, {stop} s");
+    }
+}
+
+/// Asserts the `failing_s` of every recorded failure, to the second.
+async fn assert_failed_at(db: &TestDb, expected: &[u32]) {
+    let seconds: Vec<u32> = failures(db).await.into_iter().map(|(_, s)| s).collect();
+    assert_eq!(seconds.len(), expected.len(), "{seconds:?}");
+    let near = |(a, b): (&u32, &u32)| a.abs_diff(*b) <= 1;
+    assert!(seconds.iter().zip(expected).all(near), "{seconds:?}");
+}
+
+/// Each core used to measure from its own first failure, so an effect that
+/// failed just short of the limit before each restart never alerted.
+///
+/// The failures are refusals: their count starts again with each core, so
+/// every failure changes the state, which is what `hold_clock` waits for.
+#[tokio::test]
+async fn the_time_to_the_alert_goes_on_across_restarts() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    for _ in 0..40 {
+        gh.fail("apply_settings", not_found());
+    }
+    let writer = start(&db).await;
+    enrol(&writer).await;
+
+    let stops = [811, 842, 900];
+    assert_alerts_at_last(&db, &gh, writer, stops, AlertKind::EffectFailing).await;
+
+    let first = [0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 811];
+    let second = [811, 812, 814, 818, 826, 842];
+    let third = [842, 843, 845, 849, 857, 873, 905];
+    assert_failed_at(&db, &[&first[..], &second, &third].concat()).await;
+}
+
+#[tokio::test]
+async fn the_time_to_the_alert_of_a_disarm_goes_on_across_restarts() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    for _ in 0..40 {
+        gh.fail("disable_auto_merge", not_found());
+    }
+    observe_and_record(&gh, &writer).await;
+
+    let stops = [91, 106, 120];
+    assert_alerts_at_last(&db, &gh, writer, stops, AlertKind::DisarmFailing).await;
+
+    let first = [0, 1, 3, 7, 15, 31, 61, 91];
+    let second = [91, 92, 94, 98, 106];
+    let third = [106, 107, 109, 113, 121];
+    assert_failed_at(&db, &[&first[..], &second, &third].concat()).await;
 }

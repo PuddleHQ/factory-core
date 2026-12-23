@@ -40,6 +40,14 @@ fn alert(kind: AlertKind, subject: Subject, detail: &str) -> Alert {
     }
 }
 
+/// `what`, given up at the time of the test's clock.
+fn given_up_text(what: &str) -> String {
+    format!(
+        "{what} (given up at {}; `core effect retry` tries it again)",
+        T0.0
+    )
+}
+
 fn settings() -> Effect {
     Effect::RepoSettings { repo: REPO.into() }
 }
@@ -49,6 +57,14 @@ fn settings_alert() -> Alert {
         AlertKind::EffectFailing,
         Subject::Repo { repo: REPO.into() },
         "apply the repo settings",
+    )
+}
+
+fn settings_given_up_alert() -> Alert {
+    alert(
+        AlertKind::EffectFailing,
+        Subject::Repo { repo: REPO.into() },
+        &given_up_text("apply the repo settings"),
     )
 }
 
@@ -71,7 +87,7 @@ fn settings_given_up() -> Sim {
         sim.input(failed(&settings(), 12, 1_111)),
         vec![
             given_up(&settings()),
-            EventBody::AlertRaised(settings_alert())
+            EventBody::AlertRaised(settings_given_up_alert())
         ]
     );
     sim
@@ -86,7 +102,14 @@ fn an_effect_alerts_after_fifteen_minutes_and_is_given_up_after_ten_refusals() {
         ((10, 899), vec![], owed_settings()),
         ((9, 900), vec![raised()], owed_settings()),
         ((0, 36_000), vec![raised()], owed_settings()),
-        ((10, 900), vec![given_up(&settings()), raised()], vec![]),
+        (
+            (10, 900),
+            vec![
+                given_up(&settings()),
+                EventBody::AlertRaised(settings_given_up_alert()),
+            ],
+            vec![],
+        ),
     ];
     for ((refusals, failing_s), decided, owed) in rows {
         let mut sim = enrolled();
@@ -116,17 +139,35 @@ fn a_restarted_core_tries_a_given_up_effect_again_and_its_alert_stands() {
 
     let on_boot = sim.boot(config(None));
     let owed = fold(&sim.log).outbox();
-    let on_first = sim.input(failed(&settings(), 1, 0));
-    let on_ninth = sim.input(failed(&settings(), 9, 255));
+    let on_first = sim.input(failed(&settings(), 1, 1_111));
+    let on_ninth = sim.input(failed(&settings(), 9, 1_366));
     let still_owed = sim.state.outbox();
-    let on_tenth = sim.input(failed(&settings(), 10, 511));
+    let first_alert = sim.state.alerts.clone();
+    sim.advance(Span::hours(1));
+    let on_tenth = sim.input(failed(&settings(), 10, 1_622));
+    let second_alert = alert(
+        AlertKind::EffectFailing,
+        Subject::Repo { repo: REPO.into() },
+        &format!(
+            "apply the repo settings (given up at {}; `core effect retry` tries it again)",
+            T0.0 + 3_600_000
+        ),
+    );
 
     assert_eq!((on_boot, owed), (vec![], owed_settings()));
     assert_eq!((on_first, on_ninth), (vec![], vec![]));
     assert_eq!(still_owed, owed_settings());
-    assert_eq!(on_tenth, vec![given_up(&settings())]);
-    assert_eq!(sim.state.alerts, vec![settings_alert()]);
+    assert_eq!(first_alert, vec![settings_given_up_alert()]);
+    assert_eq!(
+        on_tenth,
+        vec![
+            given_up(&settings()),
+            EventBody::AlertCleared(settings_given_up_alert()),
+            EventBody::AlertRaised(second_alert),
+        ]
+    );
     assert_eq!(sim.state.outbox(), vec![]);
+    sim.assert_replays();
 }
 
 #[test]
@@ -145,7 +186,7 @@ fn an_operator_has_the_given_up_effects_tried_again() {
     assert_eq!(admitted, Ok(()));
     assert_eq!(on_retry, vec![]);
     assert_eq!(sim.state.outbox(), owed_settings());
-    assert_eq!(sim.state.alerts, vec![settings_alert()]);
+    assert_eq!(sim.state.alerts, vec![settings_given_up_alert()]);
     assert_eq!(sim.state.admit(&retried()), refused);
 }
 
@@ -214,7 +255,7 @@ fn an_arm_given_up_leaves_the_arm_of_a_new_head_owed() {
     let of_head = alert(
         AlertKind::EffectFailing,
         Subject::Pr { pr: pr(7) },
-        &format!("turn auto-merge on for {HEAD}"),
+        &given_up_text(&format!("turn auto-merge on for {HEAD}")),
     );
     let on_failure = sim.input(failed(&arm(HEAD), 12, 1_111));
     let owed = is_owed(&sim, &arm(HEAD));
@@ -262,7 +303,7 @@ fn an_unstick_takes_a_task_whose_pull_request_cannot_be_opened() {
             EventBody::AlertRaised(alert(
                 AlertKind::EffectFailing,
                 Subject::Task { task_id: TaskId(1) },
-                &format!("open the pull request of {at}"),
+                &given_up_text(&format!("open the pull request of {at}")),
             )),
         ]
     );
@@ -322,7 +363,7 @@ fn a_tokens_effects_are_about_its_job() {
             EventBody::AlertRaised(alert(
                 AlertKind::EffectFailing,
                 job(at),
-                &format!("revoke token {fingerprint} of {at}"),
+                &given_up_text(&format!("revoke token {fingerprint} of {at}")),
             )),
         ]
     );

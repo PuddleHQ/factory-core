@@ -288,9 +288,13 @@ the fix.
 
 | command | records | use |
 |---|---|---|
-| `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). In the MWE the fixer ladder and the investigator come first. A STOP, the usage limits and pacing hold it as they hold a launch, and it then waits with its binding ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33) |
+| `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). It also takes a `running` task whose PR cannot be opened, once `effect-failing` stands for it (F6-J36). In the MWE the fixer ladder and the investigator come first. A STOP, the usage limits and pacing hold it as they hold a launch, and it then waits with its binding ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33) |
 | `core attempt kill <job>/<attempt> --surgery <S-n> --reason <text>` | `attempt.kill_requested`, then `attempt.kill_ordered {reason: surgery}` | a run that is stuck in a way the hung-run rules do not see. The attempt relaunches fresh, not counted |
 | `core host revoke <host> --surgery <S-n> --reason <text>` | `host.revoked` | a host that keeps breaking its attempts. They die `host-lost`, not counted |
+
+`core effect retry --reason <text>` needs no surgery. It records `effect.retried`, and the
+core tries again every effect on GitHub that it gave up
+([flow 6 §6.1](flow-06-landing.md#61-effects-that-keep-failing-s), F6-J36).
 
 There is no command that edits arbitrary state. If a repair needs a state change
 that no command offers, the missing command or the wrong rule is the bug, and

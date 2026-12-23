@@ -15,7 +15,7 @@ pub(crate) fn give_up(state: &State) -> Batch {
         .iter()
         .find(|failing| {
             !failing.effect.is_disarm()
-                && !failing.given_up
+                && !failing.is_given_up()
                 && failing.refusals >= knobs::EFFECT_REFUSALS
                 && failing.is_lasting()
         })

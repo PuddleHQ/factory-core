@@ -209,9 +209,16 @@ impl GitHubError {
     /// characters, and with no token in it, whatever GitHub put there.
     #[must_use]
     pub fn event_text(&self) -> String {
-        let text = self.to_string().replace(char::is_control, " ");
+        let text = self.to_string().replace(is_control, " ");
         without_tokens(&text).chars().take(MAX_EVENT_TEXT).collect()
     }
+}
+
+/// A control character, or one that ends a line or changes the direction of
+/// the text on a screen.
+fn is_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn without_tokens(text: &str) -> String {
@@ -372,6 +379,16 @@ mod tests {
         };
 
         assert_eq!(text("a\r\nb\tc\u{1b}d"), "GitHub answered 422: a  b c d");
+        for hidden in [
+            '\u{61c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202e}',
+            '\u{2066}', '\u{2069}',
+        ] {
+            assert_eq!(
+                text(&format!("a{hidden}b")),
+                "GitHub answered 422: a b",
+                "{hidden:?}"
+            );
+        }
         for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"] {
             assert_eq!(
                 text(&format!("bad \"{prefix}aZ09_b-c.d\", ok")),

@@ -113,11 +113,6 @@ async fn read(gh: &HttpGitHub) -> Result<Option<PrHandle>> {
     gh.find_open_pr(&repo(), "task/T-1").await
 }
 
-/// The URL that `read` gets.
-fn read_url(base: &str) -> String {
-    format!("{base}/repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task%2FT-1")
-}
-
 /// Reads once and returns the rate limit the read fails with, after
 /// checking that it waits `secs` from the moment of the call.
 async fn rate_limit_waiting(gh: &HttpGitHub, secs: i64) -> GitHubError {
@@ -623,10 +618,7 @@ async fn a_server_that_refuses_the_connection_is_a_transport_error() {
 
     assert_eq!(
         error,
-        GitHubError::Transport(format!(
-            "error sending request for url ({})",
-            read_url(&base)
-        ))
+        GitHubError::Transport("error sending request".into())
     );
 }
 
@@ -641,10 +633,7 @@ async fn a_body_cut_short_is_a_transport_error() {
 
     assert_eq!(
         error,
-        GitHubError::Transport(format!(
-            "error decoding response body for url ({})",
-            read_url(&base)
-        ))
+        GitHubError::Transport("error decoding response body".into())
     );
 }
 
@@ -1537,6 +1526,25 @@ async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
             "{other}"
         );
     }
+}
+
+/// A repo the token cannot see: every error is a refusal, and one of them
+/// names no PR.
+#[tokio::test]
+async fn a_poll_of_a_repo_github_does_not_find_is_refused() {
+    let errors = json!([
+        not_found(9),
+        {"type": "NOT_FOUND", "path": ["repository"], "message": "no repository"}
+    ]);
+    let graphql = json!({"data": {"repository": null}, "errors": errors});
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let error = client(&base)
+        .observe(&repo(), "master", &[7, 9])
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, GitHubError::Refused(errors.to_string()));
 }
 
 fn no(what: &str) -> GitHubError {

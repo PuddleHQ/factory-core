@@ -90,7 +90,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
                 }
                 Err(error) => {
                     crate::diag(format_args!("effect {effect:?} failed: {error}"));
-                    let failed = failed_again(failing.remove(&effect), &effect, &error);
+                    let failed = failed_again(&state, failing.get(&effect), &effect, &error);
                     let event = EffectFailed {
                         effect: effect.clone(),
                         refusals: failed.refusals,
@@ -121,25 +121,34 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
     }
 } // the writer stopped
 
-fn failed_again(before: Option<Failing>, effect: &Effect, error: &GitHubError) -> Failing {
+fn failed_again(
+    state: &State,
+    before: Option<&Failing>,
+    effect: &Effect,
+    error: &GitHubError,
+) -> Failing {
     let now = Instant::now();
+    // The time to the alert goes on where an earlier core stopped, or a core
+    // that restarts often would never raise it.
+    let since = before.map(|f| f.since).or_else(|| {
+        let earlier = state.failing(effect)?.failing_s;
+        now.checked_sub(Duration::from_secs(earlier.into()))
+    });
     let cap = if effect.is_disarm() {
         MAX_DISARM_RETRY
     } else {
         MAX_RETRY
     };
-    let mut wait = before
-        .as_ref()
-        .map_or(FIRST_RETRY, |f| (f.wait * 2).min(cap));
+    let mut wait = before.map_or(FIRST_RETRY, |f| (f.wait * 2).min(cap));
     if let GitHubError::RateLimited { until, .. } = error {
         let ms = u64::try_from(until.0 - crate::writer::now().0).unwrap_or(0);
         wait = wait.max(Duration::from_millis(ms));
     }
-    let refusals = before.as_ref().map_or(0, |f| f.refusals);
+    let refusals = before.map_or(0, |f| f.refusals);
     Failing {
         next: now + wait,
         wait,
-        since: before.map_or(now, |f| f.since),
+        since: since.unwrap_or(now),
         refusals: if error.is_refusal() { refusals + 1 } else { 0 },
     }
 }
