@@ -332,11 +332,16 @@ that has a landing record but no running task.
   fact. The alert `pr-unreadable` names the PR while the PR alone cannot be
   read. What the core does bound is the time after GitHub answers again: the
   next try of the disarm is then at most 30 s away (§6, F6-J20), or as far as
-  a rate limit says. The effect runner makes one call at a time, and it tries
-  a due disarm before every other due effect. So what is left is the effect
-  that is already running when the disarm becomes due: it ends first, and each
-  of its calls ends within 30 s. A head whose checks pass in that time still
-  merges.
+  a rate limit says. The effect runner makes one call at a time. A disarm that
+  was not tried yet goes before every other due effect, so its first try waits
+  only for the effect that is already running and for other disarms that were
+  not tried yet, and each call of an effect ends within 30 s. A disarm that failed shares the runner from then on: after
+  a failed disarm one other due effect has its turn, and of the disarms that
+  failed, the one that has been due the longest goes first. So the next try of
+  a failed disarm comes after at most one try of each other failing disarm,
+  with one other effect before each try, and after the disarms that were not
+  tried yet. A head whose checks pass in that time
+  still merges.
 - **No other merge path.** Where the merge queue is enabled, the core never
   calls a direct merge; the direct API merge is only the fallback of §3 for a
   repo without a queue (J84). The core never force-pushes (verified: no
@@ -415,21 +420,30 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     but after an outage the first good poll may have nothing new to record,
     so only the cap is sure. An arm keeps the 5 min cap: a late arm lands a PR
     later and merges nothing unattested. The effect runner makes one call at a
-    time, so two more rules keep other effects from holding a disarm back. A
-    due disarm is tried before every other due effect, whatever its place in
-    the outbox. And every call to GitHub ends after 30 s, with 10 s for the
-    connect: a call that never ended held back every effect behind it.
+    time, so three more rules share it out. A disarm that was not tried yet
+    goes before every other due effect, whatever its place in the outbox.
+    After a disarm fails, one other due effect has its turn before a disarm
+    that failed before, and of those disarms the one that has been due the
+    longest goes first: two disarms that each took 30 s to fail were otherwise
+    due again in turn, and no other effect ran at all. And every call to GitHub
+    ends after 30 s, with 10 s for the connect: a call that never ended held
+    back every effect behind it.
   - **An answer of the wrong shape is no read either** (**judgment**, F6-J19).
     A PR whose answer lacks a field the core acts on (its state, draft flag,
     auto-merge request, queue entry, merge commit or status rollup), or holds
-    a state the core does not know or a check with no name, is unreadable,
-    with the reason "the answer's pull request is not of the shape the core
-    reads". The core takes no default for
+    a state the core does not know, a check with no kind, or a check run or
+    status with no name, is unreadable, with the reason "the answer's pull
+    request is not of the shape the core reads". The core takes no default for
     such a field: a default would be a fact that GitHub never stated, such as
     "auto-merge is off". Two shapes without checks are GitHub's own and read
     as a PR with no check: a null status rollup, for a commit that no check
-    reported on, and an empty list of commits. For the same reason an answer that is not the list
-    the core asked for fails its call and is tried again: the branch rules, the
+    reported on, and an empty list of commits. A null in the list of checks
+    and a check of a kind the core does not know are left out, and the PR is
+    read. Such a check has no name, so it passes nothing: a required check
+    passes only by its own name. As a wrong shape it kept the disarm from
+    reading the PR for as long as the check was there. For the same reason an
+    answer that is not the list the core asked for fails its call and is tried
+    again: the branch rules, the
     open PRs, the rulesets, a ruleset's rules, and the `errors` of a GraphQL
     answer. Read as an empty list, each would say "no check is required", "no
     PR is open" or "no error". A mutation counts as done only when its answer
@@ -703,10 +717,12 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
   read-back that lacks a check the config asked for.
 - **F6-J19** — an answer of the wrong shape is never read with a default: a PR
   that lacks a field the core acts on is unreadable, and a list or an `errors`
-  value of another shape fails its call.
+  value of another shape fails its call. A null check and a check of an
+  unknown kind are left out.
 - **F6-J20** — a failed disarm waits at most 30 s, where another effect waits
-  up to 5 min; a due disarm is tried before every other due effect; and every
-  call to GitHub ends after 30 s.
+  up to 5 min; a disarm not tried yet goes before every other due effect, and
+  after a failed disarm one other effect has its turn; and every call to
+  GitHub ends after 30 s.
 - **F6-J21** — `core repo add` refuses a repo name that GitHub does not allow;
   the rule is not applied to a replayed log.
 - **F6-J22** (2026-12-22): `changed_files[]` has as many paths as GitHub's changed-file count, or the

@@ -1658,6 +1658,39 @@ async fn a_head_commit_with_a_null_status_rollup_has_no_check() {
     );
 }
 
+/// A check of a kind the core did not know, or a null in the list of
+/// checks, made the whole PR unreadable. The disarm reads through the same
+/// parser, so it failed for as long as that check was there. Both are left
+/// out, and the checks the core knows are read.
+#[tokio::test]
+async fn a_null_check_and_a_check_of_an_unknown_kind_are_left_out() {
+    let (mut node, mut observed) = open_pr();
+    node["commits"] = contexts(&json!([
+        null,
+        {"__typename": "DeploymentGate", "name": "gates", "conclusion": "SUCCESS"},
+        {"__typename": "CheckRun", "name": "gates", "status": "IN_PROGRESS",
+         "conclusion": null, "databaseId": 5},
+        {"__typename": "StatusContext", "context": "review", "state": "SUCCESS"},
+    ]));
+    let check = |name: &str, conclusion, run_id| Check {
+        name: name.into(),
+        required: false,
+        conclusion,
+        run_id,
+    };
+    observed.checks = vec![
+        check("gates", None, Some(5)),
+        check("review", Some(Conclusion::Success), None),
+    ];
+
+    let snapshot = poll_of(&node).await;
+
+    assert_eq!(
+        (snapshot.prs, snapshot.unreadable),
+        (vec![observed], vec![])
+    );
+}
+
 /// A missing field once read as its default: no `autoMergeRequest` was
 /// auto-merge off, no `isDraft` was no draft, and an unknown state was open.
 /// A status rollup of another shape read as no check, and a context with no
@@ -1697,6 +1730,7 @@ async fn a_tracked_pr_of_another_shape_is_unreadable_and_takes_no_default() {
             contexts(&json!([{"name": "ci", "status": "COMPLETED"}])),
         ),
         with("commits", contexts(&json!([{"__typename": "CheckRun"}]))),
+        with("commits", contexts(&json!([7]))),
         with(
             "commits",
             contexts(&json!([{"__typename": "StatusContext", "state": "SUCCESS"}])),
