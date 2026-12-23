@@ -507,8 +507,8 @@ same pass changes nothing, because the core records after the walk.
   only `queue.held`. An alert per row halves the number of rows: when a host registers with
   too little room for them, each row gets `queue.held` and the alert `unfittable`, so about
   5,000 rows reach the limit. The same number does when they all wait for one task that ends as a
-  duplicate: each row gets `task.dep_changed` and `queue.held`. An input over the limit is refused (J124), and a tick over it
-  stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
+  duplicate: each row gets `task.dep_changed` and `queue.held`. An input over the limit is
+  refused (J124), and a tick over it stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
   its place, and the core runs on without the config of that boot (read from the code, not
   run). The first boot of this version with more than 10,000 waiting rows does not start at
   all: the pass of the refusal has to record the same reasons, so it is over the limit too.
@@ -602,8 +602,8 @@ slot, gets no alert while something runs.
 the walk. Every `queued` row, every `unstick` and every active job with no task and no live
 attempt must have a binding on record. If that binding is a filter, its fact must still
 hold: the backoff has not ended, and the row still has an edge that is not met (§2) to one of
-the tasks that it names. It does not
-test whether a gate still holds, because only the walk can say that.
+the tasks that it names. It does not test whether a gate still holds, because only the walk can
+say that.
 
 **Dry queue.** Flow 4 gives flow 11 one predicate, `queue_is_dry`, on the state
 after step 2. Flow 11 decides which generator runs, with its interval between
