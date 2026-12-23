@@ -387,6 +387,81 @@ fn deadlines() -> Vec<Sim> {
     vec![silent, not_started, idle, endless, stale]
 }
 
+/// `h1` stays silent past its lease and comes back.
+fn miss_the_lease(sim: &mut Sim) {
+    sim.advance(Span::secs(40)).tick();
+    sim.input(heartbeat("h1"));
+}
+
+/// Factories in which nothing runs, or a row lacks room, until the alert for
+/// it: an empty one, one on a pool that stops and then goes stale, one under a
+/// STOP, one with a run that takes the room for as long as it may, and one whose
+/// host is too small and misses its lease.
+fn standstills() -> Vec<Sim> {
+    let mut empty = Sim::ready();
+    up_to(&mut empty, knobs::IDLE_REASON_STALE);
+
+    let mut no_usage = Sim::ready_on_subscription();
+    no_usage.input(sample(95, 10, T0));
+    no_usage.input(add_task(1, Priority::P2));
+    up_to(&mut no_usage, Span::hours(5));
+    up_to(&mut no_usage, knobs::IDLE_REASON_STALE);
+
+    let mut stopped = Sim::ready();
+    stopped.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(3),
+        reason: "maintenance".into(),
+    }));
+    stopped.input(add_task(1, Priority::P2));
+    up_to(&mut stopped, Span::hours(3));
+
+    let mut no_room = Sim::ready();
+    no_room.input(register("h1", 6, &[]));
+    let first = no_room.start_task(1);
+    no_room.input(tool_use(first, "toolu_1"));
+    no_room.input(add_task(2, Priority::P2));
+    let end = T0 + knobs::RESERVATION_WAIT_ALERT;
+    let just_before = Timestamp(end.0 - 1);
+    while no_room.clock < just_before {
+        // Within the lease, or no host takes a launch while `h1` is suspect.
+        no_room.clock = (no_room.clock + Span::secs(29)).min(just_before);
+        no_room.input(heartbeat("h1"));
+    }
+    no_room.clock = end;
+    no_room.input(heartbeat("h1"));
+    miss_the_lease(&mut no_room);
+
+    // The binding flips between room and a slot, and the reason stands.
+    let mut no_host = Sim::ready();
+    no_host.input(register("h1", 2, &[]));
+    no_host.input(add_task(1, Priority::P2));
+    up_to(&mut no_host, Span::hours(1));
+    miss_the_lease(&mut no_host);
+    up_to(&mut no_host, Span::hours(2));
+    miss_the_lease(&mut no_host);
+
+    let runs = vec![empty, no_usage, stopped, no_room, no_host];
+    let standing =
+        |sim: &Sim| -> Vec<AlertKind> { sim.state.alerts.iter().map(|a| a.kind).collect() };
+    let alerts: Vec<Vec<AlertKind>> = runs.iter().map(standing).collect();
+    assert_eq!(
+        alerts,
+        [
+            vec![AlertKind::Idle],
+            vec![AlertKind::UsageStale, AlertKind::Idle],
+            vec![],
+            vec![AlertKind::ReservationWait],
+            vec![
+                AlertKind::Unfittable,
+                AlertKind::Idle,
+                AlertKind::ReservationWait
+            ],
+        ]
+    );
+    runs
+}
+
 /// A row runs at 89 % of its pool, the next one waits at 90 %, and a limit
 /// signal that names no reset time holds the pool for the default time.
 fn usage_limits() -> Sim {
@@ -564,6 +639,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(refused_settings());
     runs.extend([one_slot(), usage_limits(), review(), holds(), refusals()]);
     runs.extend(deadlines());
+    runs.extend(standstills());
     runs.push(lifecycle());
     runs
 }

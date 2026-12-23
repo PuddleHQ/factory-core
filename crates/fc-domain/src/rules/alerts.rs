@@ -3,25 +3,29 @@
 //! an alert already in the state is not raised again. It is cleared once
 //! its instance no longer holds.
 
-use super::Batch;
+use super::{Batch, fill};
 use crate::event::EventBody;
 use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
 use crate::placement::Board;
 use crate::state::{GivenUp, State};
+use std::collections::BTreeSet;
 
 pub(crate) fn raise(state: &State) -> Batch {
     let wanted = wanted(state);
+    let holds: BTreeSet<&Alert> = wanted.iter().collect();
     let ended = state
         .alerts
         .iter()
-        .find(|alert| alert.kind.clears() && !wanted.contains(alert))
+        .filter(|alert| alert.kind.clears() && !holds.contains(alert))
         .cloned()
         .map(EventBody::AlertCleared);
+    let mut known: BTreeSet<&Alert> = state.alerts.iter().collect();
     let new = wanted
-        .into_iter()
-        .find(|alert| !state.alerts.contains(alert))
+        .iter()
+        .filter(|alert| known.insert(alert))
+        .cloned()
         .map(EventBody::AlertRaised);
-    ended.into_iter().chain(new).collect()
+    ended.chain(new).collect()
 }
 
 /// J124: a refused input is recorded and raises one alert. A refusal with
@@ -129,6 +133,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     }
 
     out.extend(unreadable_prs(state));
+    out.extend(fill::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);

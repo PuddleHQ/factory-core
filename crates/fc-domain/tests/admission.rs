@@ -188,20 +188,19 @@ fn a_class_measured_beyond_every_host_raises_the_unfittable_alert() {
 
     let decisions = sim.input(add_task(6, Priority::P2));
 
+    let too_large = Binding::Reservation {
+        size: Size {
+            cores_milli: 20_000,
+            ram_mb: 1_024,
+            disk_mb: 1_024,
+        },
+        tags: ["linux".to_owned()].into(),
+    };
     assert_eq!(
         decisions,
         vec![
-            row_held(
-                6,
-                Binding::Reservation {
-                    size: Size {
-                        cores_milli: 20_000,
-                        ram_mb: 1_024,
-                        disk_mb: 1_024
-                    },
-                    tags: ["linux".to_owned()].into(),
-                }
-            ),
+            row_held(6, too_large.clone()),
+            fill_stopped(IdleReason::Limit, too_large, 0),
             alert(
                 AlertKind::Unfittable,
                 Subject::Task { task_id: TaskId(6) },

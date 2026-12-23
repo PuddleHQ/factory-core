@@ -790,11 +790,18 @@ pub struct KeptPath {
 
 // ---------- alerts ----------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AlertKind {
     InfraRequeues,
     Unfittable,
+    /// A row or job waits with no binding on record: a fault of the core
+    /// (flow 4 §6).
+    FillViolation,
+    /// Nothing runs, for one reason, and no end of it is known.
+    Idle,
+    /// Later launches keep taking the room that a row or job waits for.
+    ReservationWait,
     HostRejected,
     UsageStale,
     RelaunchCap,
@@ -816,7 +823,7 @@ pub enum AlertKind {
     DisarmFailing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Subject {
     Task { task_id: TaskId },
@@ -836,6 +843,9 @@ impl AlertKind {
     pub fn clears(self) -> bool {
         match self {
             Self::Unfittable
+            | Self::FillViolation
+            | Self::Idle
+            | Self::ReservationWait
             | Self::UsageStale
             | Self::PrRed
             | Self::PrConflict
@@ -858,7 +868,7 @@ impl AlertKind {
 
 /// A UI alert. `detail` names the instance of the condition, such as a head
 /// sha, so one condition raises one alert.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Alert {
     pub kind: AlertKind,
     pub subject: Subject,

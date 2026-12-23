@@ -1,7 +1,9 @@
 //! What holds a waiting row or job (flow 4 §1): the first waiting filter or
-//! gate that refuses it, with the fact it refuses on.
+//! gate that refuses it, with the fact it refuses on. And why a pass stopped
+//! launching (§6), which is the binding of most candidates.
 //!
-//! `queue.held` stores a binding, so a change of its shape needs an upcaster.
+//! `queue.held` and `fill.stopped` store a binding, so a change of its shape
+//! needs an upcaster.
 //! A filter or gate brings its variant with it.
 
 use crate::ids::{DecisionId, JobId, PoolId, RuntimeName, Size, Tags, TaskId, Timestamp};
@@ -62,6 +64,46 @@ pub enum Binding {
     },
 }
 
+/// A [`Binding`] without its fields, in the same order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BindingKind {
+    Backoff,
+    Deps,
+    Needs,
+    Stop,
+    Usage,
+    Runtime,
+    Reservation,
+}
+
+/// Why a pass stopped launching: one of four facts (flow 4 §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdleReason {
+    Stop,
+    Usage,
+    Limit,
+    Shortage,
+}
+
+impl IdleReason {
+    /// The fact behind `binding`, which holds most of the candidates. There
+    /// is none when nothing is a candidate, and a row that a filter holds is
+    /// no candidate either.
+    #[must_use]
+    pub fn of(binding: Option<&Binding>) -> Self {
+        match binding.map(Binding::kind) {
+            Some(BindingKind::Stop) => Self::Stop,
+            Some(BindingKind::Usage) => Self::Usage,
+            Some(BindingKind::Runtime | BindingKind::Reservation) => Self::Limit,
+            Some(BindingKind::Backoff | BindingKind::Deps | BindingKind::Needs) | None => {
+                Self::Shortage
+            }
+        }
+    }
+}
+
 /// Why a pool admits no job (§1.14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -74,6 +116,19 @@ pub enum UsageHold {
 }
 
 impl Binding {
+    #[must_use]
+    pub fn kind(&self) -> BindingKind {
+        match self {
+            Self::Backoff { .. } => BindingKind::Backoff,
+            Self::Deps { .. } => BindingKind::Deps,
+            Self::Needs { .. } => BindingKind::Needs,
+            Self::Stop { .. } => BindingKind::Stop,
+            Self::Usage { .. } => BindingKind::Usage,
+            Self::Runtime { .. } => BindingKind::Runtime,
+            Self::Reservation { .. } => BindingKind::Reservation,
+        }
+    }
+
     /// Whether both name one reason. Another end, reset time or size is the
     /// same reason with other numbers (F4-J34, F4-J35), so it is no change to
     /// record.
@@ -98,6 +153,14 @@ impl Binding {
                 matches!(other, Self::Reservation { tags: t, .. } if t == tags)
             }
         }
+    }
+}
+
+impl BindingKind {
+    /// Whether it is a waiting filter (§2) and not a gate (§4).
+    #[must_use]
+    pub fn is_filter(self) -> bool {
+        self < Self::Stop
     }
 }
 

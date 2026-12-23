@@ -6,7 +6,7 @@ use crate::ids::{AttemptRef, JobId, RepoName};
 use crate::knobs;
 use crate::model::{AttemptReason, Cause, JobState, TaskState, Taskless, TransitionCause, Work};
 use crate::payload::{
-    AttemptCreated, JobAssignPending, JobCreated, QueueHeld, ReservationCharged, TaskStateChanged,
+    AttemptCreated, JobAssignPending, JobCreated, ReservationCharged, TaskStateChanged,
     TaskUnstickCancelled, TokenMintOrdered,
 };
 use crate::placement::{Board, Candidate, Placement};
@@ -217,26 +217,4 @@ pub(crate) fn launch(state: &State) -> Batch {
         .into_iter()
         .find_map(|c| Some(dispatch(state, c, board.place(&c).ok()?, false)))
         .unwrap_or_default()
-}
-
-/// Flow 4 §6 step 3: records what holds each row, job and `unstick` that did
-/// not launch, once it is another reason than the one on record.
-///
-/// It runs after `launch` finds nothing more to place, so a wait that ends in
-/// the pass that began it records nothing.
-pub(crate) fn held(state: &State) -> Batch {
-    Board::of(state)
-        .held()
-        .filter(|held| {
-            !held
-                .recorded
-                .is_some_and(|last| last.same_subject(&held.binding))
-        })
-        .map(|held| {
-            EventBody::QueueHeld(QueueHeld {
-                subject: held.waiter,
-                binding: held.binding,
-            })
-        })
-        .collect()
 }

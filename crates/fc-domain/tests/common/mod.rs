@@ -698,6 +698,28 @@ pub fn job_held(n: u64, binding: Binding) -> EventBody {
     })
 }
 
+/// `fill.stopped` for `binding`, which holds the one candidate there is.
+pub fn fill_stopped(idle_reason: IdleReason, binding: Binding, live_attempts: u32) -> EventBody {
+    EventBody::FillStopped(FillStopped {
+        idle_reason,
+        held: [(binding.kind(), 1)].into(),
+        binding: Some(binding),
+        waiting: [].into(),
+        live_attempts,
+    })
+}
+
+/// `fill.stopped` for want of a candidate, with nothing that waits.
+pub fn shortage(live_attempts: u32) -> EventBody {
+    EventBody::FillStopped(FillStopped {
+        idle_reason: IdleReason::Shortage,
+        binding: None,
+        held: [].into(),
+        waiting: [].into(),
+        live_attempts,
+    })
+}
+
 /// No online host with the `tags` has a free slot for the test runtime.
 pub fn no_slot(tags: &[&str]) -> Binding {
     Binding::Runtime {

@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use fc_domain::binding::Binding;
+use fc_domain::binding::{Binding, IdleReason};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::Refused;
@@ -271,6 +271,7 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_closes_and_the_task_requeues() {
             unstick_cancelled("Queued { not_before: None }"),
             // The row now waits in the queue: that is a wait of its own.
             row_held(1, no_slot(&["linux"])),
+            fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 0),
             red_cleared(),
         ]
     );

@@ -275,6 +275,15 @@ impl State {
             }
         }
         due.extend(self.stops.iter().map(|stop| stop.until));
+        due.extend(
+            self.waits()
+                .filter_map(|(_, hold)| hold.filter(|hold| hold.lacks_room())?.no_room_since)
+                .map(|since| since + knobs::RESERVATION_WAIT_ALERT),
+        );
+        due.extend(
+            self.idle_from()
+                .map(|since| since + knobs::IDLE_REASON_STALE),
+        );
         due.into_iter().filter(|t| *t > self.now).min()
     }
 
@@ -347,6 +356,7 @@ impl State {
             | EventBody::UsageProbeRestarted(_)
             | EventBody::UsageLimitHit(_)
             | EventBody::QueueHeld(_)
+            | EventBody::FillStopped(_)
             | EventBody::JobRequested(_)
             | EventBody::JobCreated(_)
             | EventBody::AttemptCreated(_)

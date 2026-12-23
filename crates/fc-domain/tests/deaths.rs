@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use fc_domain::binding::UsageHold;
+use fc_domain::binding::{IdleReason, UsageHold};
 use fc_domain::brief::LastFailure;
 use fc_domain::model::*;
 use fc_domain::payload::*;
@@ -279,6 +279,7 @@ fn after_the_reset_and_a_fresh_sample_the_task_relaunches() {
         waiting,
         vec![
             row_held(1, usage(UsageHold::Stale)),
+            fill_stopped(IdleReason::Usage, usage(UsageHold::Stale), 0),
             alert(
                 AlertKind::UsageStale,
                 Subject::Pool { pool: pool() },
@@ -292,6 +293,7 @@ fn after_the_reset_and_a_fresh_sample_the_task_relaunches() {
     };
     // The fresh sample ends the stale condition, so its alert is cleared.
     let mut expected = redispatch(second, 1, queued(Some(reset)), AttemptReason::Infra);
+    expected.push(shortage(1));
     expected.push(EventBody::AlertCleared(Alert {
         kind: AlertKind::UsageStale,
         subject: Subject::Pool { pool: pool() },
