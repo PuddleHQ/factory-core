@@ -12,8 +12,11 @@
 
 pub mod daemon;
 
-use fc_domain::{Event, EventBody, RepoName};
+use fc_domain::model::{ReviewSubject, Taskless, TasklessWork};
+use fc_domain::payload::JobRequested;
+use fc_domain::{Actor, Event, EventBody, RepoName};
 use fc_github::FileFake;
+use fc_store::{NewEvent, Store};
 use fc_testkit::TestDb;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -215,6 +218,31 @@ model = "scripted"
         let cli = <fc_cli::Cli as clap::Parser>::try_parse_from(command_line)
             .map_err(|e| e.to_string())?;
         fc_cli::run(cli).await.map_err(|e| e.to_string())
+    }
+
+    /// Records the request for a review of `head` in the store of a stopped
+    /// core.
+    pub async fn request_review(&self, head: &str) -> Store {
+        let request = EventBody::JobRequested(JobRequested {
+            job: Taskless {
+                work: TasklessWork::Review {
+                    subject: ReviewSubject {
+                        repo: REPO.into(),
+                        pr: 7,
+                        head_sha: head.to_owned(),
+                    },
+                },
+                priority: None,
+            },
+        });
+        let mut store = self.db.store().await;
+        let mut state = store.load_state().await.unwrap();
+        let request = NewEvent::new(Actor::Driver, request);
+        store
+            .submit(&mut state, fc_core::writer::now(), request)
+            .await
+            .unwrap();
+        store
     }
 
     pub async fn events(&self) -> Vec<Event> {

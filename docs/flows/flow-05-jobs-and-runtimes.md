@@ -852,6 +852,11 @@ learns its path.
 
 A `Kill` does not stop a placement. It waits for the end of it (§3.8).
 
+**When the daemon dies during a placement**, its git processes run on, and a fetch from a
+remote that never answers has no limit of its own. So they carry the attempt's `FC_ATTEMPT`
+(§7.6), as the runtime's processes do (**judgment**, F5-J51). The next daemon kills them when
+the core has told it to kill the attempt.
+
 **An older daemon** is kept out by its `protocol_minor` (**judgment**, F5-J44). The core
 places a judged head only on a host whose daemon registered with the minor that the
 job needs, or a later one:
@@ -1584,8 +1589,8 @@ A run ends when the runtime's own process exits, by itself or by a signal.
 At that exit the daemon kills the process group, takes what the stdout pipe
 holds at that moment, and reads nothing after it. It then kills every process
 that it finds with the attempt's marker in its environment. The marker is the
-variable `FC_ATTEMPT`, which the daemon gives the runtime and every child
-inherits. Then it reports the `Result` or the `Death` (**judgment**, F5-J37;
+variable `FC_ATTEMPT`, which the daemon gives the runtime (and the git processes
+that place a judged head, §3.10) and every child inherits. Then it reports the `Result` or the `Death` (**judgment**, F5-J37;
 issue 25).
 
 - All that the runtime wrote before its exit is in the pipe by then. So none
@@ -2125,6 +2130,11 @@ The next eight are of 2026-12-23, for the `review` job.
   ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), condition 7), so the alert comes
   again about every 9 h. A new head ends that. Until F5-J42 is built nothing counts these
   rejects, and nothing creates `review` jobs either.
+
+- **F5-J51** (2026-12-23): the git processes that place a judged head carry `FC_ATTEMPT`.
+  Rejected: their process groups in the ledger, because a group id can belong to a stranger
+  after a restart of the machine, and each git command would write the ledger. The placement of
+  a worktree keeps its git processes unmarked: they write the mirror, which all attempts share.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

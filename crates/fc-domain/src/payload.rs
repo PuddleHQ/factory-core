@@ -9,8 +9,8 @@ use crate::ids::{
     Tags, TaskId, Timestamp,
 };
 use crate::model::{
-    Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion,
-    CoreConfig, DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad,
+    Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, CleanupOf,
+    Conclusion, CoreConfig, DisarmReason, Disposition, Exit, FinishedAttempt, Footprint, HostLoad,
     HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState,
     PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
     Resources, ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
@@ -692,14 +692,16 @@ pub struct LanderDisarm {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupRequested {
-    pub task_id: TaskId,
+    #[serde(flatten)]
+    pub of: CleanupOf,
     pub host_id: HostId,
     pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupDone {
-    pub task_id: TaskId,
+    #[serde(flatten)]
+    pub of: CleanupOf,
     pub host_id: HostId,
     pub removed: Vec<String>,
     pub kept: Vec<KeptPath>,

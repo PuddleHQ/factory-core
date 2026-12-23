@@ -433,7 +433,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             kind: m.kind,
         }),
         Body::CleanupDone(m) => EventBody::CleanupDone(CleanupDone {
-            task_id: m.task_id.parse().map_err(|e: ParseIdError| e.to_string())?,
+            of: m.task_id.parse().map_err(|e: ParseIdError| e.to_string())?,
             host_id,
             removed: m.removed,
             kept: m
@@ -755,7 +755,7 @@ impl<'a> Assigned<'a> {
     pub fn of(state: &'a State, job: &'a Job) -> Option<Self> {
         match &job.owner {
             Owner::Task { task_id, .. } => state.tasks.get(task_id).map(Self::Task),
-            Owner::Own { job, wait } => Some(Self::Taskless(job, wait)),
+            Owner::Own { job, wait, .. } => Some(Self::Taskless(job, wait)),
         }
     }
 

@@ -161,7 +161,7 @@ fn lifecycle() -> Sim {
     merged.merge_commit_sha = Some(HEAD2.into());
     sim.input(observed(merged));
     sim.input(EventBody::CleanupDone(CleanupDone {
-        task_id: TaskId(1),
+        of: CleanupOf::Task(TaskId(1)),
         host_id: "h1".into(),
         removed: vec![format!("/work/{}/a1", first.job_id)],
         kept: vec![],
@@ -424,9 +424,38 @@ fn review() -> Sim {
     sim
 }
 
+/// The host keeps the directory of a finished review. Its next daemon is
+/// asked again and removes it.
+fn kept_directory() -> Sim {
+    let mut sim = review();
+    let of = CleanupOf::Job(JobId(13));
+    let answer = |kept: Vec<KeptPath>| {
+        EventBody::CleanupDone(CleanupDone {
+            of,
+            host_id: "h1".into(),
+            removed: vec![],
+            kept,
+        })
+    };
+    sim.input(answer(vec![KeptPath {
+        path: "/work/J-13/a2".into(),
+        reason: "live process".into(),
+    }]));
+    let mut next_daemon = registration("h1", 16, &[]);
+    next_daemon.boot_id = "h1-boot-2".into();
+    sim.input(EventBody::HostRegistered(next_daemon));
+    sim.input(answer(vec![]));
+    let requests = sim
+        .log
+        .iter()
+        .filter(|e| e.body.type_name() == "cleanup.requested");
+    assert_eq!((requests.count(), sim.state.alerts.len()), (2, 0));
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
-    runs.extend([one_slot(), usage_limits(), review()]);
+    runs.extend([one_slot(), usage_limits(), kept_directory()]);
     runs.extend(deadlines());
     runs.push(lifecycle());
     runs

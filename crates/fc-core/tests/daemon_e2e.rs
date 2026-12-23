@@ -15,12 +15,9 @@
 mod common;
 
 use common::*;
-use fc_domain::model::{
-    Applied, JobState, ReviewSubject, ReviewVerdict, TaskState, Taskless, TasklessWork,
-};
-use fc_domain::payload::JobRequested;
-use fc_domain::{Actor, EventBody, RepoName, Size, TaskId};
-use fc_store::{NewEvent, Store};
+use fc_domain::model::{Applied, CleanupOf, JobState, ReviewVerdict, TaskState};
+use fc_domain::payload::CleanupDone;
+use fc_domain::{EventBody, RepoName, Size, TaskId};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -269,6 +266,33 @@ disk_gb_total = 1000
         std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
     }
 
+    /// A new named pipe beside the daemon's directories.
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.work.path().join(name);
+        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(made.success());
+        path
+    }
+
+    /// Waits for the start of the one review, and returns its directory.
+    async fn placed_review(&self) -> PathBuf {
+        let started = async |rig: &Self| {
+            let events = rig.h.events().await;
+            events.into_iter().find_map(|e| {
+                let EventBody::AttemptStarted(started) = e.body else {
+                    return None;
+                };
+                Some(PathBuf::from(started.worktree_path))
+            })
+        };
+        let within = Duration::from_secs(60);
+        self.until("attempt.started", within, async |rig| {
+            started(rig).await.is_some()
+        })
+        .await;
+        started(self).await.unwrap()
+    }
+
     async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Self) -> bool) {
         let deadline = Instant::now() + within;
         while !done(self).await {
@@ -457,31 +481,19 @@ fn push_script(rig: &Rig, script: &Value) -> String {
     git(&seed, &["rev-parse", "HEAD"])
 }
 
-/// Records the request for a review of `head` in the store of a stopped core.
-async fn request_review(rig: &Rig, head: &str) -> Store {
-    let request = EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: head.to_owned(),
-                },
-            },
-            priority: None,
-        },
-    });
-    let mut store = rig.h.db.store().await;
-    let mut state = store.load_state().await.unwrap();
-    store
-        .submit(
-            &mut state,
-            fc_core::writer::now(),
-            NewEvent::new(Actor::Driver, request),
-        )
-        .await
-        .unwrap();
-    store
+/// The directory of a judged `head`, whose one change is its script.
+fn assert_holds_the_head(dir: &Path, head: &str) {
+    assert_eq!(
+        git(&dir.join("head"), &["rev-parse", "HEAD"]),
+        head,
+        "the checkout is the reviewed head"
+    );
+    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
+    assert_eq!(
+        diff.lines().find(|line| line.starts_with("+++ ")),
+        Some("+++ b/fake-script.json"),
+        "the daemon wrote the diff of the head against its base"
+    );
 }
 
 /// A review job has no producer in the core yet (flow 6 §3.1 is a later
@@ -508,20 +520,27 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
         "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
             "decisions": [], "dead_ends": [], "next_step": "none"}
     });
+    // The run blocks on the FIFO until the test has looked at its directory,
+    // which is removed when the job has finished.
+    let fifo = rig.fifo("verdict.fifo");
+    let verdict = json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+        "total_cost_usd": 0.01});
     let script = json!({"steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
-        {"emit": {"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
-            "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
-            "total_cost_usd": 0.01}}
+        {"replay": fifo.display().to_string()}
     ]});
     let head = push_script(&rig, &script);
 
     rig.h.stop().await;
-    let mut store = request_review(&rig, &head).await;
+    let mut store = rig.h.request_review(&head).await;
     rig.h.start(None).await;
-    rig.until("job.finished", Duration::from_secs(60), async |rig| {
+    let dir = rig.placed_review().await;
+    assert_holds_the_head(&dir, &head);
+    std::fs::write(&fifo, format!("{verdict}\n")).unwrap();
+    rig.until("cleanup.done", Duration::from_secs(60), async |rig| {
         let events = rig.h.events().await;
-        events.iter().any(|e| e.body.type_name() == "job.finished")
+        events.iter().any(|e| e.body.type_name() == "cleanup.done")
     })
     .await;
     rig.daemon.kill().await.unwrap();
@@ -561,18 +580,21 @@ async fn a_review_job_runs_on_a_checkout_of_its_head_and_ends_with_its_verdict()
             verdict: ReviewVerdict::Notes
         })
     );
-    let dir = rig.work.path().join(&worktree);
     assert_eq!(
-        git(&dir.join("head"), &["rev-parse", "HEAD"]),
-        head,
-        "the checkout is the reviewed head"
+        bodies.iter().find_map(|body| {
+            let EventBody::CleanupDone(done) = body else {
+                return None;
+            };
+            Some(done.clone())
+        }),
+        Some(CleanupDone {
+            of: CleanupOf::Job(job.job_id),
+            host_id: "work-1".into(),
+            removed: vec![dir.display().to_string()],
+            kept: vec![],
+        })
     );
-    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
-    assert_eq!(
-        diff.lines().find(|line| line.starts_with("+++ ")),
-        Some("+++ b/fake-script.json"),
-        "the daemon wrote the diff of the head against its base"
-    );
+    assert!(dir.ends_with(&worktree) && !dir.exists());
     assert_eq!(
         git(&rig.remote, &["for-each-ref", "--format=%(refname)"]),
         "refs/heads/change\nrefs/heads/master",

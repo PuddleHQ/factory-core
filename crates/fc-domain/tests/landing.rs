@@ -216,7 +216,7 @@ fn merged_by_githubs_word_closes_the_task_and_requests_cleanup() {
                 TransitionCause::PrsMerged
             ),
             EventBody::CleanupRequested(CleanupRequested {
-                task_id: TaskId(1),
+                of: CleanupOf::Task(TaskId(1)),
                 host_id: "h1".into(),
                 paths: vec![format!("/work/{}/a1", at.job_id)],
             }),
@@ -561,7 +561,7 @@ fn a_kept_worktree_raises_an_alert_and_is_never_forced() {
     ));
 
     let decisions = sim.input(EventBody::CleanupDone(CleanupDone {
-        task_id: TaskId(1),
+        of: CleanupOf::Task(TaskId(1)),
         host_id: "h1".into(),
         removed: vec![],
         kept: vec![KeptPath {

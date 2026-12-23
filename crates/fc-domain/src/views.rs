@@ -4,7 +4,9 @@
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
-use crate::model::{DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, TaskState};
+use crate::model::{
+    CleanupOf, DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, TaskState,
+};
 use crate::payload::{HostSpoolAcked, TaskCreated};
 use crate::rules::dispatch::token_scope;
 use crate::state::{AttemptState, Owner, Refused, State};
@@ -52,7 +54,7 @@ pub enum Intent {
     },
     /// Send `Cleanup`. Closed by `cleanup.done`.
     Cleanup {
-        task_id: TaskId,
+        of: CleanupOf,
         host_id: HostId,
         paths: Vec<String>,
     },
@@ -147,17 +149,13 @@ impl State {
                     head_sha: intent.head_sha.clone(),
                 });
             }
-            for cleanup in task
-                .cleanups
-                .iter()
-                .filter(|cleanup| cleanup.kept.is_none())
-            {
-                out.push(Intent::Cleanup {
-                    task_id: task.task_id,
-                    host_id: cleanup.host_id.clone(),
-                    paths: cleanup.paths.clone(),
-                });
-            }
+        }
+        for (of, cleanup) in self.cleanups().filter(|(_, cleanup)| cleanup.owed) {
+            out.push(Intent::Cleanup {
+                of,
+                host_id: cleanup.host_id.clone(),
+                paths: cleanup.paths.clone(),
+            });
         }
         for record in &self.landings {
             if record.arm_requested && record.state == LandingState::Green {

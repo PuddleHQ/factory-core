@@ -276,7 +276,7 @@ fn a_finish_with_no_branch_closes_the_task_and_requests_cleanup() {
                 TransitionCause::Finish
             ),
             EventBody::CleanupRequested(CleanupRequested {
-                task_id: TaskId(1),
+                of: CleanupOf::Task(TaskId(1)),
                 host_id: "h1".into(),
                 paths: vec!["/work/J-13/a1".into()],
             }),

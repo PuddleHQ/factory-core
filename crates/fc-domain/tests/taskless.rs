@@ -147,6 +147,15 @@ fn applied(at: AttemptRef, verdict: ReviewVerdict) -> EventBody {
     })
 }
 
+/// The request to remove the directories of `job` on `h1` (F6-J31).
+fn cleanup_of(job: u64) -> EventBody {
+    EventBody::CleanupRequested(CleanupRequested {
+        of: CleanupOf::Job(JobId(job)),
+        host_id: "h1".into(),
+        paths: vec![],
+    })
+}
+
 fn died(at: AttemptRef, cause: Cause, by: AttestedBy, next: Option<Timestamp>) -> EventBody {
     EventBody::DeathClassified(DeathClassified {
         at,
@@ -247,6 +256,7 @@ fn a_pass_ends_the_job_and_touches_no_task() {
             applied(at, ReviewVerdict::Pass),
             released(at, ReleaseCause::Ended),
             job_finished(27, JobOutcome::Succeeded),
+            cleanup_of(27),
             revoke_ordered(at),
         ]
     );
@@ -467,6 +477,7 @@ fn the_third_counted_death_fails_the_job_and_raises_an_alert() {
                 job_subject(),
                 "3 counted deaths"
             ),
+            cleanup_of(13),
             revoke_ordered(third),
         ]
     );
