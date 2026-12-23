@@ -776,7 +776,7 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
             host_id: HostId("h1".into()),
             boot_id: "h1-boot".into(),
             daemon_version: "0.1.0".into(),
-            protocol: Protocol { major: 1, minor: 1 },
+            protocol: Protocol { major: 1, minor: 2 },
             tags: ["linux".to_owned()].into(),
             resources: Resources {
                 cores: 64,

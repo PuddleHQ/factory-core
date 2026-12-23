@@ -189,6 +189,8 @@ bin = "{FAKE}"
                 task_id: job.into(),
                 judged_head: false,
                 last_failure: String::new(),
+                previous_verdict: String::new(),
+                task_text: String::new(),
             }),
             ..Assign::default()
         }

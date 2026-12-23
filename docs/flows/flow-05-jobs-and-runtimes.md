@@ -537,7 +537,7 @@ message Assign {
   Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha;
                                        // judged_head and last_failure for a kind
                                        // that judges a head (§3.10, F5-J33);
-                                       // previous_verdict, task_text [MWE] (F5-J44, J45)
+                                       // previous_verdict, task_text (F5-J44, J45)
   ToolProfile tools = 10;              // per kind, in code (§4.1)
   TokenGrant token = 11;               // never written to the spool
 }
@@ -699,7 +699,7 @@ epoch are refused (refusal 4).
   `accepted` or `running` attempt of the host that the daemon does not
   report, since no process is left to end it; an `assigned` attempt stays and
   its `Assign` is sent again (§2.2; **judgment**, `.audit/skeleton.tsv`,
-  2026-12-20). `Register.finished` is the exception. It names every attempt
+  2026-12-20), unless the daemon cannot place it (§3.10, F5-J67). `Register.finished` is the exception. It names every attempt
   whose process has ended and whose `Result` or `Death` is still in the
   daemon's spool, with the `boot_id` and `seq` of that message. The daemon
   takes the list from the unacked terminal messages of its spool, across the
@@ -893,10 +893,10 @@ a plain directory, and the runtime starts in it. The directory holds:
   `Worktree.last_failure` (§7.1, F5-J36). It writes it again, over that text,
   before the resume of a run whose result was not valid (§7.4). A first attempt
   has no such file until then;
-- [MWE] `previous-verdict.txt`, for a `review` of a PR that has an earlier
+- `previous-verdict.txt`, for a `review` of a PR that has an earlier
   verdict: `Worktree.previous_verdict`. It holds the head that was judged, the
   verdict, and each finding with its id (**judgment**, F5-J44);
-- [MWE] `task.txt`, for a `review`: `Worktree.task_text`. It holds the title and
+- `task.txt`, for a `review`: `Worktree.task_text`. It holds the title and
   the text of the row that owns the PR, between words of the core that say what
   they are (**judgment**, F5-J45). Without it the reviewer cannot say that a
   change does the wrong thing well. The text is not always the operator's: a
@@ -904,6 +904,22 @@ a plain directory, and the runtime starts in it. The directory holds:
   planner. So it is a file for the same reason as the others.
 
 The prompt names each file that is there and holds no word of it (F5-J33).
+
+**Whose words are whose** (**judgment**, F5-J66). In `previous-verdict.txt` and `task.txt`
+each line of somebody else's text starts with `| `, and a line without that mark is the core's.
+So no text can pass for a finding, an id or the end of the file. Every character that some reader
+takes for the end of a line starts a new marked line. The other control characters are left out,
+except the tab, because a file with a NUL byte is binary for the tools of the run. The core
+renders both files from its state for each `Assign`. The daemon writes them outside `head`, so a
+file of the head with the same name does not take their place. A process of the same OS user can
+still change them ([flow 6 §3.4](flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe)).
+
+**How long the texts are.** The findings have the limits of §5.6. The title and the text of a
+task have at most 256,000 bytes together (**judgment**, F5-J65), and `core task add` refuses more
+with both numbers. A follow-up comes from a result, which has at most RESULT_PAYLOAD_MAX (§3.2),
+so its text needs no second refusal. The largest verdict beside the longest task is far below
+MESSAGE_MAX (tested). A very long single line in one of the files may be unreadable for the Read
+tool of the run (not tested).
 
 **Where the commit comes from** [MWE] (**judgment**, F5-J39). Both the commit and
 the base come from GitHub, into the run's own repository. Nothing comes from the
@@ -965,9 +981,18 @@ job needs, or a later one:
 | 1 | fetches them from GitHub (F5-J39) |
 | 2 | also writes `previous-verdict.txt` and `task.txt`. Minor 1 ignores the two fields, and its run cannot answer (§5.6) |
 
-The core asks for minor 1 today, and for
-minor 2 from the one that sends the two fields. A job with no such host waits with the
-binding `runtime` and raises `unfittable`.
+The core asks for minor 2. A job with no such host waits with the binding `runtime` and
+raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
+the waiting job. In the other direction nothing waits: a daemon of minor 2 under an older core
+gets two empty fields and writes no file.
+
+The minor is read at the placement, and again at each `Register`. An `assigned` review whose host
+registers with a daemon below the minor ends as `core-restart`, uncounted, and waits for another
+daemon (**judgment**, F5-J67). That end is no missed start (§7.5): it adds nothing to a row of them,
+does not end the row and clears no alert on the host. While every daemon is below the minor, the
+review has no attempt. Without this rule its `Assign` would go out again, with a prompt that names
+files which nobody writes. A run that an older core started can still deliver its result to this one. If
+the PR had a `block`, that result is refused once, and the next attempt has the files.
 
 Flow 6 §8 removes the directory once the job has finished
 ([flow 6 §8](flow-06-landing.md#8-cleanup), F6-J31).
@@ -1472,15 +1497,27 @@ blocking, repeats?}], previous: [{finding, fixed, why}], summary}`
 - **`previous`** answers the last verdict of the PR, which the run reads in
   `previous-verdict.txt` (§3.10). `finding` is the id of a finding of that verdict, such as
   `V-1.1` ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)). Each *blocking* finding of
-  it needs an entry. Two entries for one finding count as not fixed if either says so. The core
+  it needs an entry. Two entries for one finding count as not fixed if either says so. The record
+  keeps the answers ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)). The core
   ignores an entry for a finding that did not block, for an id that the verdict does not have,
-  and every entry when the PR has no earlier verdict.
+  and every entry when the PR has no earlier verdict. The schema that the run gets says
+  `maxItems: 50`, since no verdict has more findings. The core refuses no longer list, because
+  what is over is ignored. The schema also requires `previous`, so that the runtime asks for a
+  missing one within the run. The core reads a result without it as one with an empty list.
+- **An id** in `finding` and in `repeats` has the form `V-<n>.<k>`, and the schema holds the run
+  to it with a `pattern`. The core leaves out white space around an id and refuses no form.
+- **The last verdict** is the one with the highest `V-<n>` among those on other heads of the same
+  PR. A review that failed or was cancelled left none. The verdict on the same commit in another
+  PR is not one, and it stays the last one when another row takes the PR over. The core reads it
+  from its state for the `Assign` and again for the result, and it is the same one both times
+  ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J25).
 - **`fixed`** means "it does not block any more" (**judgment**, F5-J46). A finding that was
   wrong is `fixed: true`, with the reason in `why`. Otherwise a wrong finding could never end.
 - **`repeats`** is the id of an old finding that this one brings back (**judgment**, F5-J46). A
   blocking finding that is not `fixed` must be repeated by a blocking finding of the new list.
   The next review reads only the newest verdict, so a finding that nobody repeats would be
-  lost while it still blocks. An id that the last verdict does not have is dropped, and the
+  lost while it still blocks. A finding repeats one id, so two old findings that still block
+  take two new ones. An id that the last verdict does not have is dropped, and the
   record says so: the finding in `evidence[]` then has `repeats_unknown` with that id in place
   of `repeats` ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)).
 
@@ -1496,8 +1533,8 @@ stored, so they never change under one version of the rules (F5-J35, F5-J38):
 | has a text over its limit (built) | `finding 3: why has 2001 characters, at most 2000` |
 | is a `block` without a blocking finding (built) | `verdict block requires a blocking finding` |
 | is a `pass` or `notes` with one (built) | `a blocking finding requires the verdict block` |
-| has no entry for a blocking finding of the last verdict | `previous names no answer to V-1.1` |
-| has a blocking old finding that is not fixed and not repeated | `V-1.1 is not fixed, and no blocking finding repeats it` |
+| has no entry for a blocking finding of the last verdict (built) | `previous names no answer to V-1.1` |
+| has a blocking old finding that is not fixed and not repeated (built) | `V-1.1 is not fixed, and no blocking finding repeats it` |
 
 In the second line, the texts are read in the order of the payload above, with `summary` last. The
 first one over its limit is named: `finding 3: <field>` for the third finding, `previous 2: <field>`
@@ -1514,9 +1551,11 @@ backslashes as Rust's `{:?}` does, without the outer quotes. The built texts
 cut. Those two stay as they are.
 
 **The schema id stays `review/1`** (**judgment**, F5-J46). `repeats` is optional, so every result
-that was valid stays readable, and no log holds the result of a real review yet. `maxItems`
-and `maxLength` only say to the run what the core refuses. A later change that makes an old result unreadable takes
-`review/2`.
+that was valid stays readable. Logs can hold results of real reviews from before the answers were
+checked, with no `previous`. Such a log folds, because the fold takes what the core
+decided and does not judge the result again (tested). `maxItems` and `maxLength` say to the run what the core
+refuses. `pattern` and the required `previous` ask the run for more than the core does. A later
+change that makes an old result unreadable takes `review/2`.
 
 A refused result is an `invalid-result` death (§7.1), and `last-failure.txt` gives the
 next attempt the text. What the core does with the verdict is
@@ -2175,6 +2214,8 @@ verified or confirmed; one that only follows from a definition is judgment.
     F5-J46, F5-J50). An entry or an id that §5.6 ignores is no refusal.
 25. **A `review` placed on a daemon that reads the mirror, or that would not write its files**:
     refused as `runtime` (judgment, F5-J44).
+26. **A task whose title and text have more than 256,000 bytes together**: `core task add`
+    refuses it with both numbers (judgment, F5-J65).
 
 ## 11. UI view
 
@@ -2613,6 +2654,21 @@ The next eight are of 2026-12-23, for the `review` job.
   after its attempt has ended, when GitHub answers late. The state then keeps that mint as
   pending for good, which says that no host was asked. Rejected: `start-deadline`, which blames
   the host.
+- **F5-J65** (2026-12-23): the title and the text of a task have at most 256,000 bytes together,
+  the number of F6-J57, and `core task add` refuses more. Rejected: to cut the text in `task.txt`,
+  because the reviewer would then miss what was asked for and call it left out. Rejected: to
+  refuse a result for a long follow-up, because that throws a paid run away and the limit on the
+  result holds it already. A task that a log already holds keeps its text: gRPC read at most
+  4 MiB from the CLI, so its `Assign` fits too.
+- **F5-J66** (2026-12-23): a mark before each line of somebody else's text in the two files of a
+  review. Rejected: JSON, because it puts a text of 2,000 characters and its escapes on one line,
+  and the end of a long line may not be shown to the run. Rejected: a line of the core after the
+  text, because the text can hold the same line. `last-failure.txt` has no mark: it is one report,
+  and nothing of the core follows in it.
+- **F5-J67** (2026-12-23): an `assigned` review ends uncounted when its host registers with a
+  daemon that cannot place it. An older core placed it, or the daemon was replaced by an older
+  one. Rejected: to send the `Assign` again, because the run would be paid for and its result
+  refused.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

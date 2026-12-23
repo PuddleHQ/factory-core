@@ -6,7 +6,7 @@
 
 use crate::binding::{Binding, BindingKind, IdleReason, Waiter};
 use crate::ids::{
-    AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
+    AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
     RuntimeName, Size, Tags, TaskId, Timestamp,
 };
 use crate::model::{
@@ -19,7 +19,6 @@ use crate::model::{
     TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason,
     UsageWindow, Work,
 };
-use crate::result::Finding;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -572,8 +571,59 @@ pub enum Judged {
         verdict: ReviewVerdict,
         /// The findings in the order of the result. The id of one is its
         /// place in this list (F2-J23), so the order never changes.
-        evidence: Vec<Finding>,
+        evidence: Vec<Evidence>,
+        /// What the result says of the last verdict, in the order of that
+        /// verdict's findings.
+        previous: Vec<Answer>,
     },
+}
+
+impl JudgmentRecorded {
+    /// The findings with their ids.
+    pub fn findings(&self) -> impl Iterator<Item = (FindingId, &Evidence)> {
+        let Judged::Review { evidence, .. } = &self.judged;
+        evidence.iter().zip(1..).map(|(finding, place)| {
+            let judgment_id = self.judgment_id;
+            (FindingId { judgment_id, place }, finding)
+        })
+    }
+}
+
+/// A finding of a review as the record keeps it (flow 2 §1.4): the finding of
+/// the result, with what the core made of its `repeats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub file: String,
+    pub line: Option<u32>,
+    pub what: String,
+    pub why: String,
+    pub way_out: String,
+    pub blocking: bool,
+    #[serde(flatten)]
+    pub repeats: Option<Repeats>,
+}
+
+/// What a review says of one finding of the last verdict (flow 2 §1.4). Of
+/// several answers to one finding, this is the first that says "not fixed", or
+/// else the first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    /// The core's own id of the finding.
+    pub finding: String,
+    pub fixed: bool,
+    pub why: String,
+}
+
+/// The old finding that a finding says it brings back (flow 5 §5.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Repeats {
+    /// The id of a finding of the last verdict.
+    #[serde(rename = "repeats")]
+    Known(String),
+    /// What the result names, and the last verdict does not have: escaped and
+    /// cut (F5-J46).
+    #[serde(rename = "repeats_unknown")]
+    Unknown(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

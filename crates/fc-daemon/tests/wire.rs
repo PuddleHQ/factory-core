@@ -16,6 +16,8 @@ fn assign(job: &str, base_branch: &str, start_from_sha: &str) -> Body {
             base_branch: base_branch.into(),
             judged_head: false,
             last_failure: String::new(),
+            previous_verdict: String::new(),
+            task_text: String::new(),
         }),
         ..Assign::default()
     })

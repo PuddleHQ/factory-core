@@ -970,6 +970,8 @@ fn judgment() -> pb::JudgmentShowReply {
                 why: "panics on an empty list".into(),
                 way_out: "use get".into(),
                 blocking: true,
+                repeats: "V-2.1".into(),
+                repeats_unknown: String::new(),
             },
             pb::JudgmentFinding {
                 id: "V-3.2".into(),
@@ -979,6 +981,20 @@ fn judgment() -> pb::JudgmentShowReply {
                 why: "the flag was renamed".into(),
                 way_out: "write --all".into(),
                 blocking: false,
+                repeats: String::new(),
+                repeats_unknown: "V-9.9".into(),
+            },
+        ],
+        previous: vec![
+            pb::JudgmentAnswer {
+                finding: "V-2.1".into(),
+                fixed: false,
+                why: "it panics still".into(),
+            },
+            pb::JudgmentAnswer {
+                finding: "V-2.2".into(),
+                fixed: true,
+                why: "the check is there".into(),
             },
         ],
     }
@@ -994,11 +1010,17 @@ async fn judgment_show_prints_the_verdict_and_each_finding() {
          V-3.1 blocking src/lib.rs:7\n  \
            what: unchecked index\n  \
            why: panics on an empty list\n  \
-           way out: use get\n\
+           way out: use get\n  \
+           repeats: V-2.1\n\
          V-3.2 note README.md\n  \
            what: stale command\n  \
            why: the flag was renamed\n  \
-           way out: write --all\n"
+           way out: write --all\n  \
+           repeats: V-9.9, which the last verdict does not have\n\
+         answer to V-2.1: not fixed\n  \
+           why: it panics still\n\
+         answer to V-2.2: fixed\n  \
+           why: the check is there\n"
     );
     assert_eq!(
         core.requests(),
@@ -1029,6 +1051,13 @@ async fn judgment_show_escapes_every_text() {
                 why: x("why"),
                 way_out: x("way"),
                 blocking: true,
+                repeats: x("repeats"),
+                repeats_unknown: x("unknown"),
+            }],
+            previous: vec![pb::JudgmentAnswer {
+                finding: x("old"),
+                fixed: false,
+                why: x("because"),
             }],
         },
     };
@@ -1039,7 +1068,11 @@ async fn judgment_show_escapes_every_text() {
          id~ blocking file~:7\n  \
            what: what~\n  \
            why: why~\n  \
-           way out: way~\n"
+           way out: way~\n  \
+           repeats: repeats~\n  \
+           repeats: unknown~, which the last verdict does not have\n\
+         answer to old~: not fixed\n  \
+           why: because~\n"
         .replace('~', FORGED_SHOWN);
     assert_eq!(
         core.cli(&["judgment", "show", "V-3"]).await.unwrap(),

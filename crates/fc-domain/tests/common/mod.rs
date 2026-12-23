@@ -251,7 +251,7 @@ pub fn registration(id: &str, cores: u32, running: &[AttemptRef]) -> HostRegiste
         host_id: id.into(),
         boot_id: format!("{id}-boot"),
         daemon_version: "0.1.0".into(),
-        protocol: Protocol { major: 1, minor: 1 },
+        protocol: Protocol { major: 1, minor: 2 },
         tags: ["linux".to_owned()].into(),
         resources: Resources {
             cores,
@@ -735,15 +735,17 @@ pub fn open_pr(sim: &mut Sim, task: u64, number: u64, sha: &str) {
 }
 
 /// Runs the core's own review of `subject` to `verdict`, with these findings
-/// by whether they block. Returns the decisions of its result.
+/// by whether they block. The last verdict's findings are answered as fixed.
+/// Returns the decisions of its result.
 pub fn judge(
     sim: &mut Sim,
     subject: ReviewSubject,
     verdict: &str,
     blocking: &[bool],
 ) -> Vec<EventBody> {
+    let answers = all_fixed(sim, &subject);
     let at = start_review(sim, subject);
-    sim.input(verdict_of(at, verdict, blocking))
+    sim.input(verdict_after(at, verdict, blocking, &answers))
 }
 
 /// As [`judge`], for a subject that the core gives no review.
@@ -753,12 +755,31 @@ pub fn judge_placed(
     verdict: &str,
     blocking: &[bool],
 ) -> Vec<EventBody> {
+    let answers = all_fixed(sim, &subject);
     let at = start_placed_review(sim, subject);
-    sim.input(verdict_of(at, verdict, blocking))
+    sim.input(verdict_after(at, verdict, blocking, &answers))
 }
 
-/// The result of the review `at`.
+/// `previous` of a review of `subject` that finds every old finding fixed.
+fn all_fixed(sim: &Sim, subject: &ReviewSubject) -> Vec<Value> {
+    let last = sim.state.last_verdict(subject);
+    last.into_iter()
+        .flat_map(JudgmentRecorded::findings)
+        .map(|(id, _)| json!({"finding": id.to_string(), "fixed": true, "why": "changed"}))
+        .collect()
+}
+
+/// The result of the review `at`, the first one of its pull request.
 pub fn verdict_of(at: AttemptRef, verdict: &str, blocking: &[bool]) -> EventBody {
+    verdict_after(at, verdict, blocking, &[])
+}
+
+fn verdict_after(
+    at: AttemptRef,
+    verdict: &str,
+    blocking: &[bool],
+    previous: &[Value],
+) -> EventBody {
     let findings: Vec<_> = blocking
         .iter()
         .map(|blocking| {
@@ -766,7 +787,8 @@ pub fn verdict_of(at: AttemptRef, verdict: &str, blocking: &[bool]) -> EventBody
                 "blocking": blocking})
         })
         .collect();
-    let payload = json!({"verdict": verdict, "findings": findings, "summary": "reviewer's word"});
+    let payload = json!({"verdict": verdict, "findings": findings, "previous": previous,
+        "summary": "reviewer's word"});
     result(at, review_result(&payload), None)
 }
 

@@ -1491,12 +1491,12 @@ fn a_repo_whose_reviews_no_runtime_can_give_raises_an_alert_and_the_others_land(
     sim.assert_replays();
 }
 
-/// F5-J44: a daemon from before minor 1 takes the judged head from a mirror
-/// that a worker can write.
+/// F5-J44: a daemon of minor 1 writes neither the last verdict nor the task, so
+/// its run cannot answer.
 #[test]
-fn a_review_waits_for_a_daemon_that_fetches_the_head_from_github() {
+fn a_review_waits_for_a_daemon_that_writes_the_last_verdict_and_the_task() {
     let mut old = registration("h1", 16, &[]);
-    old.protocol.minor = 0;
+    old.protocol.minor = 1;
     let mut sim = Sim::ready_with(config_with_complex(None));
     sim.input(EventBody::HostRegistered(old));
     let mut sim = opened_on(sim);
@@ -1510,7 +1510,7 @@ fn a_review_waits_for_a_daemon_that_fetches_the_head_from_github() {
         kind: AlertKind::Unfittable,
         subject: Subject::Job { job_id: JobId(job) },
         detail: "no registered host has the tags and the capacity, with a daemon of protocol \
-                 minor 1 or later"
+                 minor 2 or later"
             .into(),
     };
     assert_eq!(decisions[1], job_held(job, no_slot(&[])));

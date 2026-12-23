@@ -35,7 +35,7 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
             (reg.protocol_major, reg.protocol_minor),
             reg.tags.clone()
         ),
-        ("h-test", (1, 1), vec!["linux".to_owned()])
+        ("h-test", (1, 2), vec!["linux".to_owned()])
     );
     assert_eq!(
         reg.runtimes

@@ -4,7 +4,6 @@
 use super::{Board, Candidate};
 use crate::binding::Binding;
 use crate::ids::{HostId, RuntimeName, Size};
-use crate::knobs;
 use crate::model::{HostState, TaskClass};
 use crate::state::{Host, Registration, State};
 use std::cmp::Reverse;
@@ -61,13 +60,9 @@ impl HostRoom<'_> {
         self.open && self.serves(class) && self.has_free_slot(runtime)
     }
 
-    /// It has the tags, and its daemon can place what the kind works on: an
-    /// older one takes a judged head from the mirror, which a worker can write
-    /// (F5-J44).
+    /// It has the tags, and its daemon can place what the kind works on.
     fn serves(&self, class: &TaskClass) -> bool {
-        let minor = self.registration.protocol.minor;
-        self.registration.tags.is_superset(&class.tags)
-            && (!class.kind.judges_a_head() || minor >= knobs::JUDGED_HEAD_MINOR)
+        self.registration.tags.is_superset(&class.tags) && self.registration.places(class.kind)
     }
 
     fn has_free_slot(&self, runtime: &RuntimeName) -> bool {

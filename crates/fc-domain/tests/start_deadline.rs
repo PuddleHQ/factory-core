@@ -428,6 +428,60 @@ fn an_attempt_that_ends_otherwise_before_its_start_leaves_the_row_of_missed_star
     sim.assert_replays();
 }
 
+/// A daemon that is too old for a review ends the attempt at its `Register`
+/// (F5-J67). That is no missed start and no start: the host stays named and the
+/// row goes on. While every daemon is old the job has no attempt, however long
+/// that is and however often the daemon registers.
+#[test]
+fn an_older_daemon_neither_adds_to_a_row_of_missed_starts_nor_ends_it() {
+    let registers = |minor: u32| {
+        let mut registration = registration("h1", 16, &[]);
+        registration.protocol.minor = minor;
+        EventBody::HostRegistered(registration)
+    };
+    let (mut sim, job) = under_review();
+    let misses = |sim: &Sim| sim.state.jobs[&JobId(job)].missed_starts();
+    miss(&mut sim, job, 3);
+    let fourth = placed(&mut sim, job);
+    sim.input(minted(fourth));
+
+    sim.input(registers(1));
+    let after_the_older = (misses(&sim), alert_kinds(&sim));
+    for _ in 0..10 {
+        sim.wait(Span::mins(30));
+        sim.input(registers(1));
+    }
+    let after_five_hours = (newest(&sim, job), misses(&sim), job_state(&sim, job));
+    let hosts_alert = sim.state.alerts.contains(&missed("h1", 39));
+    sim.input(registers(2));
+    let on_the_newer = newest(&sim, job);
+    miss(&mut sim, job, 1);
+    let after_the_fourth_miss = job_state(&sim, job);
+    miss(&mut sim, job, 1);
+
+    assert_eq!(fourth, at(job, 4));
+    assert_eq!(
+        sim.attempt_state(fourth),
+        state::AttemptState::Dead {
+            cause: Cause::CoreRestart,
+            counted: false
+        }
+    );
+    assert_eq!(
+        after_the_older,
+        (3, vec![AlertKind::StartDeadline, AlertKind::Unfittable])
+    );
+    assert_eq!(after_five_hours, (fourth, 3, JobState::Active));
+    assert!(hosts_alert);
+    assert_eq!(on_the_newer, at(job, 5));
+    assert_eq!(after_the_fourth_miss, JobState::Active);
+    assert_eq!(job_state(&sim, job), JobState::Failed);
+    assert_eq!(newest(&sim, job), at(job, 6));
+    assert_eq!(misses(&sim), 5);
+    assert!(sim.state.alerts.contains(&missed("h1", 39)));
+    sim.assert_replays();
+}
+
 /// GitHub is down, so the core has no token and asks the host nothing. Such an
 /// outage fails no review, however long it is, and its alert names the token
 /// and not the host (F5-J63).

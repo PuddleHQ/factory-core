@@ -199,6 +199,19 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| old,
     },
+    // F5-J46: a finding of v2 can name the old finding that it repeats, and
+    // the record keeps the answers to the last verdict. A v1 core read no
+    // answer.
+    Upcaster {
+        event_type: "judgment.recorded",
+        from_version: 1,
+        apply: |mut old| {
+            if let Some(fields) = old.as_object_mut() {
+                fields.insert("previous".into(), Value::Array(Vec::new()));
+            }
+            old
+        },
+    },
     // F4-J19: a v1 dep was a task id, and waited until the task was `done`.
     Upcaster {
         event_type: "task.created",
@@ -330,7 +343,7 @@ catalogue! {
     Input    "result.received"         v 1 => ResultReceived(ResultReceived),
     Decision "result.applied"          v 2 => ResultApplied(ResultApplied),
     Decision "result.refused"          v 1 => ResultRefused(ResultRefused),
-    Decision "judgment.recorded"       v 1 => JudgmentRecorded(JudgmentRecorded),
+    Decision "judgment.recorded"       v 2 => JudgmentRecorded(JudgmentRecorded),
     Input    "death.reported"          v 1 => DeathReported(DeathReported),
     Decision "attempt.kill_ordered"    v 1 => AttemptKillOrdered(AttemptKillOrdered),
     Decision "death.classified"        v 2 => DeathClassified(DeathClassified),

@@ -179,6 +179,12 @@ result gives at most one record. `V-<n>` is the highest number in the state plus
   The next review and the fixer read them there. One field can differ from the result:
   `repeats` with an id that the last verdict does not have is stored as `repeats_unknown`,
   escaped and cut as §5.6 says.
+- **`previous[]` holds what the review said of the last verdict**: `{finding, fixed, why}`, one
+  entry for each finding of that verdict that the result answers, in the order of that verdict.
+  Of several answers to one finding it is the first that says "not fixed", or else the first. An
+  answer to anything else is ignored (flow 5 §5.6) and not kept.
+- The event is version 2 since `repeats` and `previous`. A version 1 has neither, and is read
+  with an empty `previous`.
 - **A finding's id is `V-<n>.<k>`**, where `k` is its place in `evidence[]`, from 1
   (**judgment**, F2-J23). It is computed and not stored, so the order of the list never
   changes.
@@ -188,8 +194,8 @@ result gives at most one record. `V-<n>` is the highest number in the state plus
   alert say it. A record would be a verdict on the head, and the head would then get no other
   review.
 
-`core judgment show V-<n>` prints the verdict, the reason and each finding with its id. It
-changes nothing, and works for every kind.
+`core judgment show V-<n>` prints the verdict, the reason, each finding with its id and what it
+repeats, and each answer to the last verdict. It changes nothing, and works for every kind.
 
 **The `judge` job kind** has these modes, and this table is their only
 definition (**judgment**, F2-J6):
@@ -981,7 +987,7 @@ events, appended in the same transaction.
 | `decision.marked_irreversible` | input | driver / user | `decision_id`, `reason` |
 | `decision.withdrawn` | input | driver / user | `decision_id`, `reason` |
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
-| `judgment.recorded` | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
+| `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason` |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted` or by a close. `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision; cleared when none is, or by the answer. `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
