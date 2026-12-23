@@ -104,6 +104,17 @@ impl Operator for Scripted {
         }))
     }
 
+    async fn effect_retry(
+        &self,
+        request: Request<pb::EffectRetryRequest>,
+    ) -> Result<Response<pb::EffectRetryReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::EffectRetryReply {
+            event_seq: 11,
+            duplicate: self.duplicate,
+        }))
+    }
+
     async fn status(
         &self,
         request: Request<pb::StatusRequest>,
@@ -241,6 +252,37 @@ async fn repo_add_sends_the_repo_and_prints_its_event() {
                 integration_branch: "main".into(),
                 installation_id: Some(77),
                 spec_paths: vec!["docs/a.md".into(), "docs/b.md".into()],
+            }
+        )]
+    );
+}
+
+#[tokio::test]
+async fn effect_retry_sends_the_reason_and_prints_its_event() {
+    let core = serve().await;
+
+    let out = core
+        .cli(&[
+            "--idem-key",
+            "k9",
+            "effect",
+            "retry",
+            "--reason",
+            "the token has the scope now",
+        ])
+        .await;
+
+    assert_eq!(
+        out.unwrap(),
+        "every given-up effect is tried again as event 11\n"
+    );
+    assert_eq!(
+        core.requests(),
+        [format!(
+            "{:?}",
+            pb::EffectRetryRequest {
+                idempotency_key: "k9".into(),
+                reason: "the token has the scope now".into(),
             }
         )]
     );

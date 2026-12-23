@@ -448,6 +448,8 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
         Body::CmdAck(m) => EventBody::HostCmdAcked(HostCmdAcked {
             host_id,
             cmd_seq: m.cmd_seq,
+            // The session that sent the command fills it in.
+            kill_of: None,
         }),
         Body::UsageProbe(m) => {
             let reason = match m.state() {

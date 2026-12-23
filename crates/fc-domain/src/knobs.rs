@@ -7,6 +7,14 @@ use crate::model::Limits;
 /// Counted deaths a job relaunches after; the next one blocks the task (§7.3).
 pub const RELAUNCH_MAX: u32 = 2;
 
+/// How long an effect on GitHub fails before it raises an alert, and at
+/// least before it is given up (F6-J36).
+pub const EFFECT_ALERT: Span = Span::mins(15);
+/// How many refusals in a row give an effect up.
+pub const EFFECT_REFUSALS: u32 = 10;
+/// How long a disarm fails before its alert (F6-J37).
+pub const DISARM_ALERT: Span = Span::mins(2);
+
 pub const HEARTBEAT: Span = Span::secs(10);
 /// No message for this long: the host is `suspect` (J57).
 pub const LEASE_TTL: Span = Span::secs(30);

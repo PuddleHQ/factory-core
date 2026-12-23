@@ -288,6 +288,18 @@
 {"seq":2,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":1,"trigger":"input"}}}
 {"seq":3,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"repo.enrolled","version":1,"payload":{"installation_id":null,"integration_branch":"main","own":true,"repo":"acme/widgets","spec_paths":[]}}}
 {"seq":4,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":2,"trigger":"input"}}}
+{"seq":5,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"effect.failed","version":1,"payload":{"effect":{"kind":"repo-settings","repo":"acme/widgets"},"failing_s":1111,"reason":"GitHub answered 404: Not Found","refusals":12}}}
+{"seq":6,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"effect.given_up","version":1,"payload":{"effect":{"kind":"repo-settings","repo":"acme/widgets"}}}}
+{"seq":7,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"alert.raised","version":1,"payload":{"detail":"apply the repo settings (given up at 1797000000000; `core effect retry` tries it again): GitHub answered 404: Not Found","kind":"effect-failing","subject":{"kind":"repo","repo":"acme/widgets"}}}}
+{"seq":8,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":3,"trigger":"input"}}}
+{"seq":9,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"effect.retried","version":1,"payload":{"reason":"the token has the scope now"}}}
+{"seq":10,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":4,"trigger":"input"}}}
+{"seq":11,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"repo.settings_applied","version":1,"payload":{"auto_delete_branches":true,"merge_queue":true,"repo":"acme/widgets","required_checks":["ci"],"ruleset":"factory"}}}
+{"seq":12,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"alert.cleared","version":1,"payload":{"detail":"apply the repo settings (given up at 1797000000000; `core effect retry` tries it again): GitHub answered 404: Not Found","kind":"effect-failing","subject":{"kind":"repo","repo":"acme/widgets"}}}}
+{"seq":1,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"core.booted","version":2,"payload":{"at":1797000000000,"boot_id":"core-boot","config":{"tiers":{"standard":[{"model":"sonnet","pool":null,"runtime":"claude-cli"}]}},"core_version":"0.1.0","rules_version":5}}}
+{"seq":2,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":1,"trigger":"input"}}}
+{"seq":3,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"repo.enrolled","version":1,"payload":{"installation_id":null,"integration_branch":"main","own":true,"repo":"acme/widgets","spec_paths":[]}}}
+{"seq":4,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":2,"trigger":"input"}}}
 {"seq":5,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"repo.settings_applied","version":1,"payload":{"auto_delete_branches":true,"merge_queue":true,"repo":"acme/widgets","required_checks":["ci"],"ruleset":"factory"}}}
 {"seq":6,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":3,"trigger":"input"}}}
 {"seq":7,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"host.enrolled","version":1,"payload":{"host_id":"h1","load_ceiling_pct":null,"max_jobs":null,"name":"h1","tags":["linux"],"token_hash":"sha256:h1","usage_probe_pool":null}}}
@@ -2622,7 +2634,7 @@
 {"seq":48,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"token.requested","version":1,"payload":{"attempt":1,"host_id":"h1","job_id":"J-17"}}}
 {"seq":49,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"token.mint_ordered","version":1,"payload":{"attempt":1,"job_id":"J-17","permissions":["contents:write"],"repo":"acme/widgets"}}}
 {"seq":50,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":20,"trigger":"input"}}}
-{"seq":51,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"host.cmd_acked","version":1,"payload":{"cmd_seq":3,"host_id":"h1"}}}
+{"seq":51,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"host.cmd_acked","version":2,"payload":{"cmd_seq":3,"host_id":"h1","kill_of":null}}}
 {"seq":52,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":21,"trigger":"input"}}}
 {"seq":53,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"usage.probe_down","version":1,"payload":{"detail":"tmux session gone","host_id":"h1","pool":"subscription:acct","reason":"gone"}}}
 {"seq":54,"recorded_at":1797000000000,"actor":"core","idem_key":null,"body":{"type":"tick.clock","version":1,"payload":{"now":1797000000000,"tick_no":22,"trigger":"input"}}}

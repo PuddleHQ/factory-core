@@ -119,11 +119,6 @@ async fn read(gh: &HttpGitHub) -> Result<Option<PrHandle>> {
     gh.find_open_pr(&repo(), "task/T-1").await
 }
 
-/// The URL that `read` gets.
-fn read_url(base: &str) -> String {
-    format!("{base}/repos/PuddleHQ/factory-core/pulls?state=open&head=PuddleHQ:task%2FT-1")
-}
-
 /// Reads once and returns the rate limit the read fails with, after
 /// checking that it waits `secs` from the moment of the call.
 async fn rate_limit_waiting(gh: &HttpGitHub, secs: i64) -> GitHubError {
@@ -628,10 +623,7 @@ async fn a_server_that_refuses_the_connection_is_a_transport_error() {
 
     assert_eq!(
         error,
-        GitHubError::Transport(format!(
-            "error sending request for url ({})",
-            read_url(&base)
-        ))
+        GitHubError::Transport("error sending request".into())
     );
 }
 
@@ -646,10 +638,7 @@ async fn a_body_cut_short_is_a_transport_error() {
 
     assert_eq!(
         error,
-        GitHubError::Transport(format!(
-            "error decoding response body for url ({})",
-            read_url(&base)
-        ))
+        GitHubError::Transport("error decoding response body".into())
     );
 }
 
@@ -1022,10 +1011,7 @@ async fn graphql_errors_fail_the_call() {
     ])
     .await;
     let gh = client(&base);
-    let refused = GitHubError::Api {
-        status: 200,
-        message: errors.to_string(),
-    };
+    let refused = GitHubError::Refused(errors.to_string());
 
     assert_eq!(
         gh.enable_auto_merge(&pr_ref(7), "h1").await.unwrap_err(),
@@ -1303,10 +1289,7 @@ async fn a_read_back_that_lacks_a_check_asked_for_fails_the_settings() {
 
     assert_eq!(
         error,
-        GitHubError::Api {
-            status: 200,
-            message: "the rules in force on master do not require \"review\"".into()
-        }
+        GitHubError::Refused("the rules in force on master do not require \"review\"".into())
     );
     assert_eq!(
         request_lines(&seen.lock().unwrap()),
@@ -1451,6 +1434,78 @@ async fn a_pr_the_open_list_read_is_observed_whatever_its_alias_answered() {
     );
 }
 
+/// A GraphQL answer refuses the call only when each of its errors does.
+#[tokio::test]
+async fn graphql_errors_are_a_refusal_when_every_one_of_them_is() {
+    let error = |kind: &str| json!({"type": kind, "message": "no"});
+    let refusals = [
+        error("FORBIDDEN"),
+        error("INSUFFICIENT_SCOPES"),
+        error("NOT_FOUND"),
+        error("UNPROCESSABLE"),
+    ];
+    let with = |other: serde_json::Value| {
+        let mut errors = refusals.to_vec();
+        errors.push(other);
+        serde_json::Value::from(errors)
+    };
+    let all = serde_json::Value::from(refusals.to_vec());
+    let failed = |errors: &serde_json::Value| GitHubError::Api {
+        status: 200,
+        message: errors.to_string(),
+    };
+    let unknown = with(error("SERVICE_UNAVAILABLE"));
+    let untyped = with(json!({"message": "Something went wrong"}));
+    let rows = [
+        (all.clone(), GitHubError::Refused(all.to_string())),
+        (unknown.clone(), failed(&unknown)),
+        (untyped.clone(), failed(&untyped)),
+    ];
+    for (errors, expected) in rows {
+        let (base, _) = serve(vec![
+            node_id("PR_7"),
+            ok(&json!({"data": null, "errors": errors})),
+        ])
+        .await;
+
+        let error = client(&base)
+            .disable_auto_merge(&pr_ref(7))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, expected);
+    }
+}
+
+/// GitHub's secondary limits answer 403 with a `Retry-After`, and not always
+/// with the words. Read as a refusal, it would count against the effect.
+#[tokio::test]
+async fn a_403_with_a_retry_after_is_a_rate_limit() {
+    let (base, _) = serve(vec![(
+        403,
+        vec![("retry-after", "30".into())],
+        r#"{"message":"You have triggered an abuse detection mechanism"}"#.into(),
+    )])
+    .await;
+
+    let error = client(&base)
+        .find_open_pr(&repo(), "task/T-1")
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            GitHubError::RateLimited {
+                status: 403,
+                retry_after_s: Some(30),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
 /// Only an error whose path names the alias of a tracked PR is that PR's
 /// alone. Any other leaves the rest of the answer in doubt.
 #[tokio::test]
@@ -1459,7 +1514,6 @@ async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
     let repository = json!({"open": {"nodes": []}, "t7": seven, "t9": null, "ref": null});
     for other in [
         json!({"message": "Something went wrong while executing your query."}),
-        json!({"type": "NOT_FOUND", "path": ["repository"], "message": "no repository"}),
         json!({"path": ["repository", "ref", "target"], "message": "no ref"}),
         json!({"path": ["repository", "open", "nodes", 0], "message": "no node"}),
         json!({"path": ["repository", "t8"], "message": "an alias nobody asked for"}),
@@ -1483,6 +1537,25 @@ async fn a_graphql_error_that_names_no_tracked_pr_fails_the_whole_poll() {
             "{other}"
         );
     }
+}
+
+/// A repo the token cannot see: every error is a refusal, and one of them
+/// names no PR.
+#[tokio::test]
+async fn a_poll_of_a_repo_github_does_not_find_is_refused() {
+    let errors = json!([
+        not_found(9),
+        {"type": "NOT_FOUND", "path": ["repository"], "message": "no repository"}
+    ]);
+    let graphql = json!({"data": {"repository": null}, "errors": errors});
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let error = client(&base)
+        .observe(&repo(), "master", &[7, 9])
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, GitHubError::Refused(errors.to_string()));
 }
 
 fn no(what: &str) -> GitHubError {
@@ -2557,6 +2630,38 @@ async fn a_used_up_graphql_budget_holds_back_no_rest_call() {
     assert_eq!(read(&gh).await, Ok(None));
 }
 
+/// A used-up budget passes at its reset, so it never counts toward giving an
+/// effect up (F6-J36): not the answer that says so, in either form that
+/// GitHub gives it, and not the calls that the client then holds back.
+#[tokio::test]
+async fn a_used_up_budget_is_no_refusal() {
+    let limited =
+        json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]});
+    let (base, seen) = serve(vec![
+        (200, used_up("graphql"), limited.to_string()),
+        (403, used_up("graphql"), USED_UP.into()),
+        (403, used_up("core"), USED_UP.into()),
+    ])
+    .await;
+    let gh = client(&base);
+
+    let errors = [
+        gh.arm_state(&pr_ref(7)).await.unwrap_err(),
+        gh.arm_state(&pr_ref(7)).await.unwrap_err(),
+        gh.arm_state(&pr_ref(7)).await.unwrap_err(),
+        read(&gh).await.unwrap_err(),
+        read(&gh).await.unwrap_err(),
+    ];
+
+    let limits: Vec<bool> = errors
+        .iter()
+        .map(|e| matches!(e, GitHubError::RateLimited { .. }))
+        .collect();
+    assert_eq!(limits, [false, true, true, true, true], "{errors:?}");
+    assert!(!errors.iter().any(GitHubError::is_refusal), "{errors:?}");
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
 /// Every other limit is on the token: `Retry-After`, a secondary limit, and
 /// an answer that does not name the budget of the call.
 #[tokio::test]
@@ -2566,7 +2671,9 @@ async fn a_limit_that_is_no_used_up_budget_holds_back_every_call() {
     let mut unnamed = used_up("core");
     unnamed.pop();
     let secondary = r#"{"message":"You have exceeded a secondary rate limit"}"#;
+    let abuse = r#"{"message":"You have triggered an abuse detection mechanism"}"#;
     for (headers, body) in [
+        (vec![("retry-after", "60".into())], abuse),
         (retry_after, USED_UP),
         (unnamed, USED_UP),
         (used_up("search"), USED_UP),

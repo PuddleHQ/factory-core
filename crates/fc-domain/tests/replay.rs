@@ -69,6 +69,7 @@ fn on_h1(at: AttemptRef) -> Vec<EventBody> {
         EventBody::HostCmdAcked(HostCmdAcked {
             host_id: host_id.clone(),
             cmd_seq: 3,
+            kill_of: None,
         }),
         EventBody::UsageProbeDown(UsageProbeDown {
             host_id: host_id.clone(),
@@ -277,6 +278,24 @@ fn detours() -> Vec<Sim> {
     }));
 
     vec![rejected, limited, stuck, overtaken, undelivered]
+}
+
+/// Settings that GitHub refuses until an operator has them tried again.
+fn refused_settings() -> Sim {
+    let mut refused = Sim::new();
+    refused.boot(config(None));
+    refused.input(enrol_repo());
+    refused.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::RepoSettings { repo: REPO.into() },
+        refusals: 12,
+        failing_s: 1_111,
+        reason: "GitHub answered 404: Not Found".into(),
+    }));
+    refused.input(EventBody::EffectRetried(EffectRetried {
+        reason: "the token has the scope now".into(),
+    }));
+    refused.input(settings_applied());
+    refused
 }
 
 /// Three rows for a host with one slot. They run one after the other, by
@@ -617,6 +636,7 @@ fn refusals() -> Sim {
 
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
+    runs.push(refused_settings());
     runs.extend([one_slot(), usage_limits(), review(), holds(), refusals()]);
     runs.extend(deadlines());
     runs.extend(standstills());

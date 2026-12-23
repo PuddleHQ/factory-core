@@ -572,6 +572,22 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
   and returns `CmdAck`. On `Register` it reports `last_cmd_seq_applied`, and
   the core re-sends everything after it. Every command is idempotent per (job,
   attempt) (**judgment**, F5-J10).
+- **The `Kill` of a stray is owed until the daemon answers it** (**judgment**,
+  F5-J47). A stray is an attempt that a host reports and may not run (refusal 2).
+  It stays in the state, and the outbox owes its `Kill`, until one of these:
+  - the `CmdAck` of that `Kill`. The daemon acks a command after it applied it.
+    A daemon that stops after the ack still has the attempt in its ledger, and its
+    next `Register` reports the attempt running, which is answered with KILL (§3.5);
+  - a `Death`, a `Result` or a `Reject` of the attempt from that host: it runs no
+    more;
+  - the loss of the host. A host that is `lost` and still silent has no stream. If
+    it returns, it registers, and each attempt it runs is answered with KILL
+    (§3.6). A lost host that still speaks on an old stream is owed the `Kill`
+    until it has been silent for HOST_LOST_MIN again.
+
+  So nothing is owed for ever: a live daemon acks, and a silent one is lost. A
+  new session is sent the `Kill` again, which is safe because a `Kill` is
+  idempotent. A stray that the host reports again after its ack is owed another.
 - **Secrets never reach the spool**: an `Assign` is spooled without its token,
   and a `TokenGrant` is held in memory only (**judgment**, F5-J11).
 - **The spool survives a daemon restart.** There is one spool per daemon,
@@ -1735,6 +1751,7 @@ after which a recorded input gives other decisions raises the version.
 | `host.session_opened` | decision | core | `host_id`, `session_epoch`, `dispositions[]` | epoch; adopt or kill per attempt |
 | `host.spool_acked` | input | core (the writer, at a `Register` or before an ack) | `host_id`, `boot_id`, `seq` | recorded only when a `finished` attempt named at or below `seq` has no `Result` or `Death`: it dies `core-restart` (§3.5, J106) |
 | `host.heartbeat` | input | daemon | `host_id`, `load`, `runtimes[]` | lease renewed; availability |
+| `host.cmd_acked` | input | daemon | `host_id`, `cmd_seq`, `kill_of?` (v2: the attempt, when the command was the `Kill` of a stray; the session that sent it fills it in) | the highest `cmd_seq` applied; with `kill_of`, that `Kill` is no longer owed (§3.2, F5-J47) |
 | `host.suspect` / `host.lost` / `host.recovered` | decision | core | `host_id`, `silence_s` | host state (§1.4) |
 | `usage.sampled` | input | daemon (the usage probe or a job stream, §1.6) | `pool`, `source` (`probe` \| `job-stream`), `job_id?`, `attempt?`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)); renews the pool's freshness, whatever the source (J102) |
 | `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
@@ -1787,7 +1804,8 @@ verified or confirmed; one that only follows from a definition is judgment.
 1. **An attempt without its job, reservation and task transition in the same
    transaction** — no code path (confirmed, G3).
 2. **An `Accept` or `Started` for an attempt that is not current, or from a host
-   it was not placed on** — refused and answered with `Kill` (confirmed, G17).
+   it was not placed on** — refused and answered with `Kill` (confirmed, G17),
+   which is owed until the daemon answers it (§3.2; judgment, F5-J47).
 3. **A second start of one (job, attempt)** — no code path: the daemon's
    durable dedupe (§2.3) (confirmed, G17).
 4. **A message with a stale `session_epoch`, an unknown `boot_id` series, or an
@@ -2128,6 +2146,13 @@ The next eight are of 2026-12-23, for the `review` job.
   forgets the old finding would pass that check, and the review after it would never hear of
   the old one.
 
+- **F5-J47** (2026-12-23): the `Kill` of a stray is owed in the outbox until its `CmdAck`,
+  the end of the attempt, or the loss of the host (§3.2). It was sent once, when its
+  decision was recorded, so a session that ended in between never sent it. The `CmdAck` names
+  only a number, and commands are not events, so `host.cmd_acked` v2 carries the attempt.
+  The other choice was to record each command with its `cmd_seq`. That is an event for every
+  command, for the sake of one. Every report of a stray still has its own
+  `attempt.kill_ordered`, so a log recorded before this replays as it was.
 - **F5-J48** (2026-12-23, after the review of the pull request that built F5-J39): a head with
   more than one merge base with the integration branch is not reviewed. Two merges of the same
   two commits give two bases. `git merge-base` then names one of them, and the diff from it

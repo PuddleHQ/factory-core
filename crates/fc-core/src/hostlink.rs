@@ -212,6 +212,7 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
             out,
             next_cmd: host.last_cmd_acked + 1,
             sent: HashSet::new(),
+            stray_kills: BTreeMap::new(),
         };
         tokio::spawn(session.run(request.into_inner()));
         Ok(Response::new(ReceiverStream::new(stream)))
@@ -223,7 +224,7 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Sent {
     Assign(AttemptRef),
-    Kill(AttemptRef, String),
+    Kill(AttemptRef, KillReason),
     Cleanup(TaskId),
     Grant(AttemptRef, usize),
 }
@@ -237,12 +238,14 @@ struct Session<G> {
     out: mpsc::Sender<Result<pb::CoreMsg, Status>>,
     next_cmd: u64,
     sent: HashSet<Sent>,
+    /// The `cmd_seq` of each `Kill` this session sent for a stray, until its
+    /// `CmdAck`: the ack names only the number.
+    stray_kills: BTreeMap<u64, AttemptRef>,
 }
 
 impl<G: GitHub> Session<G> {
     async fn run(mut self, mut inbound: Streaming<pb::DaemonMsg>) {
         let mut watch = self.writer.watch();
-        let mut events = self.writer.events();
         let state = watch.borrow_and_update().clone();
         if !self.sync(&state).await {
             return; // the first sync could not send
@@ -257,18 +260,12 @@ impl<G: GitHub> Session<G> {
                     }
                     _ => return,
                 },
-                // Either channel fails only when the writer has stopped,
-                // which ends the process, or, for the events, after a lag;
-                // a failed branch sits out this pass and is read again next.
+                // The channel fails only when the writer has stopped, which
+                // ends the process.
                 Ok(()) = watch.changed() => {
                     let state = watch.borrow_and_update().clone();
                     if !self.sync(&state).await {
                         return;
-                    }
-                }
-                Ok(recorded) = events.recv() => {
-                    if !self.superseded(&recorded).await {
-                        return; // the superseded Kill could not be sent
                     }
                 }
             }
@@ -333,7 +330,12 @@ impl<G: GitHub> Session<G> {
             })),
         };
         let mut refused = Vec::new();
-        if let Some(body) = event {
+        if let Some(mut body) = event {
+            let mut killed = None;
+            if let EventBody::HostCmdAcked(ack) = &mut body {
+                killed = self.stray_kills.remove(&ack.cmd_seq);
+                ack.kill_of = killed;
+            }
             let input = NewEvent {
                 actor: Actor::Daemon(self.host.clone()),
                 idem_key: key.ok(),
@@ -342,6 +344,11 @@ impl<G: GitHub> Session<G> {
             let Ok(appended) = self.writer.submit(input).await else {
                 return false;
             };
+            // Nothing owes that Kill now. If the daemon reports the stray
+            // again, the core owes it another.
+            if let Some(at) = killed {
+                self.sent.remove(&Sent::Kill(at, KillReason::Superseded));
+            }
             refused = appended
                 .events()
                 .iter()
@@ -407,8 +414,11 @@ impl<G: GitHub> Session<G> {
                     host_id,
                     reason,
                 } if host_id == self.host => {
-                    if !self.sent.insert(Sent::Kill(at, convert::wire_name(reason))) {
+                    if !self.sent.insert(Sent::Kill(at, reason)) {
                         continue;
+                    }
+                    if reason == KillReason::Superseded {
+                        self.stray_kills.insert(self.next_cmd, at);
                     }
                     self.send(Cmd::Kill(convert::kill(at, reason))).await
                 }
@@ -522,25 +532,5 @@ impl<G: GitHub> Session<G> {
             kill::at("assign-after-send");
         }
         sent
-    }
-
-    /// Refusal 2's `Kill` for an attempt this host does not hold. It has no
-    /// outbox entry, so it is sent when the decision is recorded.
-    async fn superseded(&mut self, recorded: &[fc_domain::Event]) -> bool {
-        for event in recorded {
-            if let EventBody::AttemptKillOrdered(order) = &event.body
-                && order.reason == KillReason::Superseded
-                && order.host_id == self.host
-                && self
-                    .sent
-                    .insert(Sent::Kill(order.at, convert::wire_name(order.reason)))
-                && !self
-                    .send(Cmd::Kill(convert::kill(order.at, order.reason)))
-                    .await
-            {
-                return false;
-            }
-        }
-        true
     }
 }

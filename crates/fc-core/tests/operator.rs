@@ -12,14 +12,14 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Cause, CoreConfig, Exit, Footprint, HostProperties, Priority, Protocol, Resources,
+    Cause, CoreConfig, Effect, Exit, Footprint, HostProperties, Priority, Protocol, Resources,
     ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless,
     TasklessWork, Tier, UsageWindow,
 };
 use fc_domain::payload::{
-    AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, HostEnrolled, HostRegistered,
-    JobRequested, RepoEnrolled, RepoSettingsApplied, TaskCreated, TaskUnstuck, TokenMinted,
-    UsageSampled,
+    AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, EffectFailed, EffectRetried,
+    HostEnrolled, HostRegistered, JobRequested, RepoEnrolled, RepoSettingsApplied, TaskCreated,
+    TaskUnstuck, TokenMinted, UsageSampled,
 };
 use fc_domain::{
     Actor, AttemptRef, Bp, Event, EventBody, HostId, PoolId, RepoName, RuntimeName, TaskId,
@@ -284,6 +284,23 @@ impl Core {
                 pb::TaskUnstickRequest {
                     idempotency_key: key.into(),
                     task_id: task.into(),
+                    reason: reason.into(),
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    async fn effect_retry(
+        &self,
+        key: &str,
+        reason: &str,
+    ) -> Result<pb::EffectRetryReply, tonic::Status> {
+        self.service
+            .effect_retry(request(
+                USER,
+                pb::EffectRetryRequest {
+                    idempotency_key: key.into(),
                     reason: reason.into(),
                 },
             ))
@@ -888,6 +905,73 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
             })
         )
     );
+}
+
+fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
+    EventBody::EffectFailed(EffectFailed {
+        effect,
+        refusals,
+        failing_s: 900,
+        reason: "GitHub answered 404: Not Found".into(),
+    })
+}
+
+/// F6-J36: the operator's way to have a given-up effect tried again.
+#[tokio::test]
+async fn an_effect_retry_is_checked_and_recorded_when_an_effect_was_given_up() {
+    let core = core().await;
+    core.repo_add("r1", "acme/widgets").await.unwrap();
+    let settings = Effect::RepoSettings {
+        repo: "acme/widgets".into(),
+    };
+    core.submit(effect_failed(settings.clone(), 9)).await;
+
+    let no_reason = refusal(core.effect_retry("e1", " ").await);
+    let nothing_given_up = refusal(core.effect_retry("e1", "scope added").await);
+    core.submit(effect_failed(settings.clone(), 10)).await;
+    let given_up = core.writer.state().outbox();
+    let first = core.effect_retry("e1", "scope added").await.unwrap();
+    let again = core.effect_retry("e1", "scope added").await.unwrap();
+
+    assert_eq!(
+        no_reason,
+        (
+            Code::InvalidArgument,
+            "an effect retry needs --reason".into()
+        )
+    );
+    assert_eq!(
+        nothing_given_up,
+        (
+            Code::FailedPrecondition,
+            "no effect was given up: one that is still owed is tried by itself".into()
+        )
+    );
+    assert_eq!(given_up, []);
+    let recorded = core.recorded("e1").await;
+    assert_eq!(
+        (recorded.actor, recorded.body),
+        (
+            Actor::User,
+            EventBody::EffectRetried(EffectRetried {
+                reason: "scope added".into()
+            })
+        )
+    );
+    assert_eq!(
+        (first, again),
+        (
+            pb::EffectRetryReply {
+                event_seq: recorded.seq,
+                duplicate: false
+            },
+            pb::EffectRetryReply {
+                event_seq: recorded.seq,
+                duplicate: true
+            }
+        )
+    );
+    assert_eq!(core.writer.state().outbox()[0].effect(), Some(settings));
 }
 
 #[tokio::test]

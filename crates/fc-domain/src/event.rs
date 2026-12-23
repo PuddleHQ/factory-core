@@ -10,16 +10,17 @@ use crate::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
     AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
     CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
-    FillStopped, GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
-    HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
-    JobFinished, JobRequested, JudgmentRecorded, LanderArm, LanderDisarm, LanderPrecheckRefused,
-    PrObserved, PrOpenRequested, PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled,
-    RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied,
-    ResultReceived, ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
-    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated,
-    TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
-    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
-    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    EffectFailed, EffectGivenUp, EffectRetried, FillStopped, GhPoll, GhRateLimited, HostCmdAcked,
+    HostEnrolled, HostHeartbeat, HostRegistered, HostSessionOpened, HostSilence, HostSpoolAcked,
+    InputRefused, JobAssignPending, JobCreated, JobFinished, JobRequested, JudgmentRecorded,
+    LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack,
+    PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
+    ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
+    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
+    RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
+    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
+    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
+    UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -174,6 +175,12 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| with_field(old, "next_attempt_at", Value::Null),
     },
+    // v1 did not say which command it acked.
+    Upcaster {
+        event_type: "host.cmd_acked",
+        from_version: 1,
+        apply: |old| with_field(old, "kill_of", Value::Null),
+    },
     // F5-J38: the rules of a v1 boot had no version yet. They count as 1.
     Upcaster {
         event_type: "core.booted",
@@ -249,7 +256,7 @@ catalogue! {
     Decision "host.session_opened"     v 1 => HostSessionOpened(HostSessionOpened),
     Input    "host.spool_acked"        v 1 => HostSpoolAcked(HostSpoolAcked),
     Input    "host.heartbeat"          v 1 => HostHeartbeat(HostHeartbeat),
-    Input    "host.cmd_acked"          v 1 => HostCmdAcked(HostCmdAcked),
+    Input    "host.cmd_acked"          v 2 => HostCmdAcked(HostCmdAcked),
     Decision "host.suspect"            v 1 => HostSuspect(HostSilence),
     Decision "host.lost"               v 1 => HostLost(HostSilence),
     Decision "host.recovered"          v 1 => HostRecovered(HostSilence),
@@ -319,6 +326,10 @@ catalogue! {
     Input    "lander.disarmed"         v 1 => LanderDisarmed(LanderDisarm),
     Decision "cleanup.requested"       v 1 => CleanupRequested(CleanupRequested),
     Input    "cleanup.done"            v 1 => CleanupDone(CleanupDone),
+
+    Input    "effect.failed"           v 1 => EffectFailed(EffectFailed),
+    Decision "effect.given_up"         v 1 => EffectGivenUp(EffectGivenUp),
+    Input    "effect.retried"          v 1 => EffectRetried(EffectRetried),
 
     Decision "alert.raised"            v 1 => AlertRaised(Alert),
     Decision "alert.cleared"           v 1 => AlertCleared(Alert),

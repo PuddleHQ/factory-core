@@ -402,7 +402,7 @@ pub enum AttestedBy {
     FeedCheck,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum KillReason {
     CoreRestart,
@@ -807,6 +807,11 @@ pub enum AlertKind {
     InputRefused,
     /// A job without a task failed at its relaunch cap (flow 11 §2, F5-J1).
     SubjectJobFailed,
+    /// An effect on GitHub keeps failing (F6-J36).
+    EffectFailing,
+    /// Auto-merge cannot be turned off, so GitHub may merge a head nobody
+    /// attested. The most serious alert there is (F6-J37).
+    DisarmFailing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -839,7 +844,9 @@ impl AlertKind {
             | Self::PrUnreadable
             | Self::IntegrationRed
             | Self::CleanupKept
-            | Self::GithubStale => true,
+            | Self::GithubStale
+            | Self::EffectFailing
+            | Self::DisarmFailing => true,
             Self::InfraRequeues
             | Self::HostRejected
             | Self::RelaunchCap
@@ -876,4 +883,54 @@ pub struct BriefOp {
     pub op: BriefOpKind,
     pub field: String,
     pub value: serde_json::Value,
+}
+
+// ---------- effects on GitHub (flow 6 §2 step 5) ----------
+
+/// The identity of an effect on GitHub: another head, attempt or token is
+/// another effect, so it starts with no failure behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Effect {
+    RepoSettings { repo: RepoName },
+    MintToken { at: AttemptRef },
+    RevokeToken { at: AttemptRef, fingerprint: String },
+    OpenPr { task_id: TaskId, at: AttemptRef },
+    Arm { pr: PrRef, head_sha: String },
+    Disarm { pr: PrRef },
+}
+
+impl Effect {
+    /// A disarm is never given up (F6-J37).
+    #[must_use]
+    pub fn is_disarm(&self) -> bool {
+        matches!(self, Self::Disarm { .. })
+    }
+
+    #[must_use]
+    pub fn subject(&self) -> Subject {
+        match self {
+            Self::RepoSettings { repo } => Subject::Repo { repo: repo.clone() },
+            Self::MintToken { at } | Self::RevokeToken { at, .. } => {
+                Subject::Job { job_id: at.job_id }
+            }
+            Self::OpenPr { task_id, .. } => Subject::Task { task_id: *task_id },
+            Self::Arm { pr, .. } | Self::Disarm { pr } => Subject::Pr { pr: pr.clone() },
+        }
+    }
+}
+
+impl std::fmt::Display for Effect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RepoSettings { .. } => f.write_str("apply the repo settings"),
+            Self::MintToken { at } => write!(f, "mint the token of {at}"),
+            Self::RevokeToken { at, fingerprint } => {
+                write!(f, "revoke token {fingerprint} of {at}")
+            }
+            Self::OpenPr { at, .. } => write!(f, "open the pull request of {at}"),
+            Self::Arm { head_sha, .. } => write!(f, "turn auto-merge on for {head_sha}"),
+            Self::Disarm { .. } => f.write_str("turn auto-merge off"),
+        }
+    }
 }

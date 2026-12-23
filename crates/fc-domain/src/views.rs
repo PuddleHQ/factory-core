@@ -4,10 +4,12 @@
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
-use crate::model::{DisarmReason, FinishedAttempt, HostState, KillReason, LandingState, TaskState};
+use crate::model::{
+    DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState, TaskState,
+};
 use crate::payload::{HostSpoolAcked, TaskCreated};
 use crate::rules::dispatch::token_scope;
-use crate::state::{AttemptState, Owner, Refused, State};
+use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
 
 /// An effect the core decided and has no read-back for yet. The effect
 /// runner executes each idempotently (read first, then write) and records
@@ -26,7 +28,8 @@ pub enum Intent {
     /// Send `Assign`; it goes out once the attempt's token is minted (J100).
     /// Closed by the daemon's `Accept` or `Reject`.
     Assign { at: AttemptRef, host_id: HostId },
-    /// Send `Kill`. Closed by the attempt's death.
+    /// Send `Kill`. Closed by the attempt's death; one of a stray is closed
+    /// by the daemon's `CmdAck` or by the attempt's end (F5-J47).
     Kill {
         at: AttemptRef,
         host_id: HostId,
@@ -58,6 +61,32 @@ pub enum Intent {
     },
 }
 
+impl Intent {
+    /// The effect on GitHub this is; `None` for a command that travels on
+    /// the host's stream.
+    #[must_use]
+    pub fn effect(&self) -> Option<Effect> {
+        Some(match self {
+            Self::ApplyRepoSettings { repo } => Effect::RepoSettings { repo: repo.clone() },
+            Self::MintToken { at, .. } => Effect::MintToken { at: *at },
+            Self::RevokeToken { at, fingerprint } => Effect::RevokeToken {
+                at: *at,
+                fingerprint: fingerprint.clone(),
+            },
+            Self::OpenPr { task_id, at, .. } => Effect::OpenPr {
+                task_id: *task_id,
+                at: *at,
+            },
+            Self::Arm { pr, head_sha } => Effect::Arm {
+                pr: pr.clone(),
+                head_sha: head_sha.clone(),
+            },
+            Self::Disarm { pr, .. } => Effect::Disarm { pr: pr.clone() },
+            Self::Assign { .. } | Self::Kill { .. } | Self::Cleanup { .. } => return None,
+        })
+    }
+}
+
 impl State {
     /// J106: what the writer records once the host's spool of `boot_id` is
     /// committed through `seq`, at a `Register` and before each ack. `Some`
@@ -84,9 +113,19 @@ impl State {
         })
     }
 
-    /// The outbox: every intent with no read-back, in a stable order.
+    /// The outbox: every intent with no read-back that is not given up
+    /// (F6-J36), in a stable order.
     #[must_use]
     pub fn outbox(&self) -> Vec<Intent> {
+        let given_up =
+            |effect: &Effect| self.failing(effect).is_some_and(FailingEffect::is_given_up);
+        let mut out = self.owed();
+        out.retain(|intent| !intent.effect().as_ref().is_some_and(given_up));
+        out
+    }
+
+    /// Every intent with no read-back, the given-up ones too.
+    pub(crate) fn owed(&self) -> Vec<Intent> {
         let mut out = Vec::new();
         for repo in self.repos.values().filter(|repo| repo.settings.is_none()) {
             out.push(Intent::ApplyRepoSettings {
@@ -174,6 +213,13 @@ impl State {
                 });
             }
         }
+        for stray in &self.strays {
+            out.push(Intent::Kill {
+                at: stray.at,
+                host_id: stray.host_id.clone(),
+                reason: KillReason::Superseded,
+            });
+        }
         out
     }
 
@@ -258,6 +304,16 @@ impl State {
         }
     }
 
+    fn can_retry_effects(&self) -> Result<(), Refused> {
+        if self.failing_effects.iter().any(FailingEffect::is_given_up) {
+            Ok(())
+        } else {
+            Err(Refused(
+                "no effect was given up: one that is still owed is tried by itself".into(),
+            ))
+        }
+    }
+
     /// Flow 1's creation checks for an operator command (J86). The writer
     /// calls it before it records the command; a refused command is answered
     /// with the refusal and records nothing.
@@ -278,6 +334,7 @@ impl State {
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
+            EventBody::EffectRetried(_) => self.can_retry_effects(),
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
@@ -353,6 +410,8 @@ impl State {
             | EventBody::LanderDisarmed(_)
             | EventBody::CleanupRequested(_)
             | EventBody::CleanupDone(_)
+            | EventBody::EffectFailed(_)
+            | EventBody::EffectGivenUp(_)
             | EventBody::AlertRaised(_)
             | EventBody::AlertCleared(_) => Ok(()),
         }
