@@ -441,6 +441,7 @@ mod tests {
     fn a_decision_the_current_rules_do_not_make_fails_the_replay() {
         let replayed = replay_whole(1, &older_decisions());
 
+        assert_eq!(diverged_at(&replay_whole(1, &one_boot())), None);
         assert_eq!(diverged_at(&replayed), Some(7));
         assert_eq!((replayed.recomputed, replayed.folded), (5, vec![]));
     }
