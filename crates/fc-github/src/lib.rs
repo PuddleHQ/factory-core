@@ -136,6 +136,10 @@ impl RepoSnapshot {
 /// The reason for a tracked PR that an answer has neither data nor an error for.
 pub(crate) const NOT_IN_ANSWER: &str = "the answer has no such pull request";
 
+/// The reason for a tracked PR whose answer lacks a field the core reads, or
+/// holds a value it does not know. Such a PR was not read (F6-J19).
+pub(crate) const WRONG_SHAPE: &str = "the answer's pull request is not of the shape the core reads";
+
 /// The repo settings as read back after applying them (flow 6 §3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedSettings {
@@ -234,7 +238,9 @@ pub trait GitHub: Send + Sync + 'static {
     /// every check in `required_checks` and blocks on CodeQL alerts of high
     /// severity or above, and that the repo deletes head branches on merge;
     /// then reads the settings back. Checks an existing ruleset already
-    /// requires stay required, so the read-back may list more.
+    /// requires stay required, so the read-back may list more. A read-back
+    /// that lacks one of `required_checks` is an error: the settings are
+    /// then not applied.
     fn apply_settings(
         &self,
         repo: &RepoName,

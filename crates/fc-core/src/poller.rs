@@ -1,12 +1,12 @@
 //! The GitHub poller (flow 6 §6, F6-J8, F6-J9): one observation per repo per
 //! poll, fast while a PR of the repo is landing and slow otherwise or when
-//! the rate budget runs low. Only what changed is recorded; a poll that
-//! changed nothing records one `gh.poll`.
+//! the rate budget runs low. Only what is news to the core is recorded; a
+//! poll with no news records one `gh.poll`.
 
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
 use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved};
-use fc_domain::state::{BranchRun, LandingRecord, Repo, State};
+use fc_domain::state::{AutoMerge, BranchRun, LandingRecord, Repo, State};
 use fc_domain::{Actor, EventBody, PrRef, RepoName};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};
 use fc_store::NewEvent;
@@ -138,9 +138,10 @@ async fn poll<G: GitHub>(
     }
 }
 
-/// The observations that differ from the last recorded ones (F6-J9): a PR
-/// the core tracks, read or not, and the newest run per workflow on the
-/// integration branch.
+/// The observations that are news to the core (F6-J9): a PR the core
+/// tracks, read or not, and the newest run per workflow on the integration
+/// branch. `state` must be older than the snapshot, so that the snapshot is
+/// the later word wherever the two differ.
 fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBody> {
     let at = now();
     let mut out = Vec::new();
@@ -155,9 +156,15 @@ fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBo
                     ..seen.clone()
                 }
         });
+        // The core's own read-backs move what it believes of auto-merge with
+        // no observation: after `lander.disarmed` it holds auto-merge off,
+        // whatever the last observation said. GitHub can leave that belief
+        // with an answer equal to the last recorded one, when someone turns
+        // auto-merge on again before the next poll.
+        let believed_on = record.auto_merge != AutoMerge::Off;
         // A PR that reads again is recorded even when nothing else changed:
         // the observation is what ends its `pr-unreadable` alert (F6-J17).
-        if !same || record.unreadable.is_some() {
+        if !same || seen.auto_merge != believed_on || record.unreadable.is_some() {
             out.push(EventBody::GhPrObserved(PrObserved {
                 observed_at: at,
                 ..seen.clone()

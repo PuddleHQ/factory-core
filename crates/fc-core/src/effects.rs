@@ -21,6 +21,10 @@ use tokio::time::Instant;
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(300);
+/// A disarm is what keeps GitHub from merging a head nobody attested, so it
+/// never waits as long as another effect: once GitHub answers again, the
+/// disarm is at most this far away (F6-J20).
+const MAX_DISARM_RETRY: Duration = Duration::from_secs(30);
 
 /// The outbox entries this runner owns; Assign, Kill and Cleanup travel on
 /// the host's stream instead.
@@ -36,21 +40,58 @@ fn is_github(intent: &Intent) -> bool {
     )
 }
 
+fn is_disarm(intent: &Intent) -> bool {
+    matches!(intent, Intent::Disarm { .. })
+}
+
 pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<String>) {
     let mut watch = writer.watch();
-    // A failed intent waits before its next try, doubling to MAX_RETRY.
+    // A failed intent waits before its next try, doubling to its cap.
     let mut retry: HashMap<String, (Instant, Duration)> = HashMap::new();
+    // A disarm failed, and no other effect has had its turn since.
+    let mut others_turn = false;
     loop {
         let state = watch.borrow_and_update().clone();
         let now = Instant::now();
-        let next = state.outbox().into_iter().filter(is_github).find(|intent| {
+        let due = |intent: &Intent| {
             retry
                 .get(&format!("{intent:?}"))
                 .is_none_or(|(at, _)| *at <= now)
-        });
+        };
+        // The runner makes one call at a time, and a disarm is what stops a
+        // merge: a due disarm goes before every other due effect (F6-J20).
+        let (mut disarms, others): (Vec<Intent>, Vec<Intent>) = state
+            .outbox()
+            .into_iter()
+            .filter(is_github)
+            .filter(due)
+            .partition(is_disarm);
+        // A disarm that was never tried comes first, then the one that has
+        // been due the longest, so that no failing disarm starves another.
+        let failed_at = |intent: &Intent| retry.get(&format!("{intent:?}")).map(|(at, _)| *at);
+        disarms.sort_by_key(failed_at);
+        let disarm = disarms.into_iter().next();
+        let other = others.into_iter().next();
+        // Disarms that fail slowly would otherwise take every turn: after a
+        // failed disarm, one other effect goes before a disarm that failed
+        // before.
+        let yields = others_turn && disarm.as_ref().is_some_and(|d| failed_at(d).is_some());
+        let next = if yields {
+            other.or(disarm)
+        } else {
+            disarm.or(other)
+        };
         if let Some(intent) = next {
             let id = format!("{intent:?}");
-            match execute(&*gh, &state, intent, &required_checks).await {
+            let disarming = is_disarm(&intent);
+            let cap = if disarming {
+                MAX_DISARM_RETRY
+            } else {
+                MAX_RETRY
+            };
+            let done = execute(&*gh, &state, intent, &required_checks).await;
+            others_turn = disarming && (others_turn || done.is_err());
+            match done {
                 Ok(read_back) => {
                     retry.remove(&id);
                     // submit fails only when the writer stopped, which ends the process.
@@ -63,7 +104,7 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
                     crate::diag(format_args!("effect {id} failed: {error}"));
                     let wait = retry
                         .get(&id)
-                        .map_or(FIRST_RETRY, |(_, last)| (*last * 2).min(MAX_RETRY));
+                        .map_or(FIRST_RETRY, |(_, last)| (*last * 2).min(cap));
                     let wait = match &error {
                         GitHubError::RateLimited { until, .. } => {
                             let ms = u64::try_from(until.0 - crate::writer::now().0).unwrap_or(0);

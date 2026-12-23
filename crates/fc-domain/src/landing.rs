@@ -63,9 +63,11 @@ fn required_check_failed(seen: &PrObserved, required: Option<&[String]>) -> bool
 
 /// Green: every check the ruleset requires has a passing conclusion on the
 /// head. A required check that has not reported yet is not in GitHub's
-/// rollup, so the ruleset's list is what makes "every" checkable.
+/// rollup, so the ruleset's list is what makes "every" checkable. A ruleset
+/// that requires no check makes no head green: "every" would hold for a
+/// head with no check at all (F6-J18).
 fn is_green(seen: &PrObserved, required: Option<&[String]>) -> bool {
-    let Some(required) = required else {
+    let Some(required) = required.filter(|names| !names.is_empty()) else {
         return false;
     };
     let passed = |name: &String| {

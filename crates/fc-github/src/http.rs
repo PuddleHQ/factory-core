@@ -10,7 +10,7 @@
 use crate::{
     AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
     NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName,
-    RepoSnapshot, Result, RevokeOutcome, Secret, Span, Timestamp, is_factory_branch,
+    RepoSnapshot, Result, RevokeOutcome, Secret, Span, Timestamp, WRONG_SHAPE, is_factory_branch,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -19,7 +19,13 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The longest one call may take, and the longest its connect may take.
+/// The effect runner makes one call at a time, so a call that never ends
+/// would hold back every effect after it, a disarm included.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const FIRST_BACKOFF_S: i64 = 120;
 const MAX_BACKOFF_S: i64 = 15 * 60;
@@ -130,6 +136,30 @@ fn missing(what: &str) -> GitHubError {
     }
 }
 
+/// The array at `pointer`, or the answer itself for `""`. An answer of
+/// another shape is an error. Read as an empty list it would be a fact that
+/// GitHub never stated, such as "no check is required" or "no PR is open".
+fn array_at<'v>(value: &'v Value, pointer: &str, what: &str) -> Result<&'v [Value]> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| missing(what))
+}
+
+/// An open PR as REST returns it.
+fn handle(pr: &Value) -> Result<PrHandle> {
+    Ok(PrHandle {
+        number: pr
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| missing("number"))?,
+        head_sha: str_at(pr, "/head/sha")
+            .ok_or_else(|| missing("head sha"))?
+            .to_owned(),
+    })
+}
+
 /// reqwest is built without a TLS provider, and tonic's TLS uses ring, so
 /// the process installs ring as its one provider. Deprecated only for its
 /// lack of post-quantum key exchange; a second install is a no-op.
@@ -155,6 +185,8 @@ impl HttpGitHub {
         install_crypto_provider();
         let client = reqwest::Client::builder()
             .user_agent("factory-core")
+            .timeout(CALL_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|e| GitHubError::Transport(e.to_string()))?;
         Ok(Self {
@@ -311,12 +343,31 @@ impl HttpGitHub {
         let body = json!({"query": query, "variables": variables});
         let graphql = Path::fixed("/graphql");
         let answer = self.call(Method::POST, &graphql, Some(&body)).await?;
-        let errors = answer
-            .get("errors")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        Ok((answer.get("data").cloned(), errors))
+        let errors = match answer.get("errors") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(errors)) => errors.clone(),
+            // Errors of a shape the core cannot read are errors all the same.
+            Some(other) => {
+                return Err(GitHubError::Api {
+                    status: 200,
+                    message: other.to_string(),
+                });
+            }
+        };
+        // A null `data` is no data: GitHub sends it when the whole call failed.
+        let data = answer.get("data").filter(|data| !data.is_null()).cloned();
+        Ok((data, errors))
+    }
+
+    /// One mutation. Its answer must hold the payload of `field`, the
+    /// mutation's own: an answer without it does not say the write happened.
+    async fn mutate(&self, field: &str, query: &str, variables: Value) -> Result<()> {
+        let data = self.graphql(query, variables).await?;
+        if data.get(field).is_some_and(Value::is_object) {
+            Ok(())
+        } else {
+            Err(missing(field))
+        }
     }
 
     async fn pr_node_id(&self, pr: &PrRef) -> Result<String> {
@@ -338,22 +389,21 @@ impl HttpGitHub {
     async fn branch_rules(&self, repo: &RepoName, branch: &str) -> Result<(Vec<String>, bool)> {
         let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
         let rules = self.call(Method::GET, &path, None).await?;
-        let rules = rules.as_array().cloned().unwrap_or_default();
         let mut required = Vec::new();
         let mut merge_queue = false;
-        for rule in &rules {
-            match rule.get("type").and_then(Value::as_str) {
-                Some("merge_queue") => merge_queue = true,
-                Some("required_status_checks") => {
-                    let checks = rule
-                        .pointer("/parameters/required_status_checks")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
+        for rule in array_at(&rules, "", "list of branch rules")? {
+            match str_at(rule, "/type").ok_or_else(|| missing("rule type"))? {
+                "merge_queue" => merge_queue = true,
+                "required_status_checks" => {
+                    let checks = array_at(
+                        rule,
+                        "/parameters/required_status_checks",
+                        "list of required status checks",
+                    )?;
                     for check in checks {
-                        if let Some(context) = check.get("context").and_then(Value::as_str)
-                            && !required.iter().any(|r| r == context)
-                        {
+                        let context = str_at(check, "/context")
+                            .ok_or_else(|| missing("status check context"))?;
+                        if !required.iter().any(|r| r == context) {
                             required.push(context.to_owned());
                         }
                     }
@@ -464,58 +514,86 @@ fn str_at<'v>(value: &'v Value, pointer: &str) -> Option<&'v str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
+/// The contexts of the status rollup of a PR's head commit. GitHub answers
+/// a null rollup for a commit that no check reported on, and no commit for
+/// a PR whose branch was reset to its base: neither has a check. `None` for
+/// any other shape, which says nothing of the checks.
+fn rollup_contexts(node: &Value) -> Option<&[Value]> {
+    let Some(head) = node.pointer("/commits/nodes")?.as_array()?.first() else {
+        return Some(&[]);
+    };
+    let rollup = head.pointer("/commit/statusCheckRollup")?;
+    if rollup.is_null() {
+        return Some(&[]);
+    }
+    rollup
+        .pointer("/contexts/nodes")?
+        .as_array()
+        .map(Vec::as_slice)
+}
+
 /// A GraphQL pull request node as the domain's observation. `required`
 /// comes from the branch rules: `isRequired` needs the PR number as an
 /// argument, which one query over every open PR cannot give it.
+///
+/// `None` for a node that lacks a field the core acts on, or holds a state
+/// it does not know, or a check with no kind or of a known kind with no
+/// name: that PR was not read. A default in its place would be
+/// a fact GitHub never stated, such as "auto-merge is off" (F6-J19).
 fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObserved> {
     let head_sha = str_at(node, "/headRefOid")?.to_owned();
-    let contexts = node
-        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let checks = contexts
-        .iter()
-        .filter_map(|c| {
-            let (name, done, run_id) = match str_at(c, "/__typename")? {
-                "CheckRun" => {
-                    let completed = str_at(c, "/status") == Some("COMPLETED");
-                    let done = str_at(c, "/conclusion")
-                        .filter(|_| completed)
-                        .and_then(conclusion);
-                    (
-                        str_at(c, "/name")?,
-                        done,
-                        c.get("databaseId").and_then(Value::as_u64),
-                    )
-                }
-                _ => (
-                    str_at(c, "/context")?,
-                    str_at(c, "/state").and_then(conclusion),
-                    None,
-                ),
-            };
-            Some(Check {
-                name: name.to_owned(),
-                required: required.iter().any(|r| r == name),
-                conclusion: done,
-                run_id,
-            })
-        })
-        .collect();
+    // GitHub answers each of these with an object or with null. A node that
+    // does not hold the field says nothing of it, so it is not read as null.
+    let auto_merge = node.get("autoMergeRequest")?;
+    let queue_entry = node.get("mergeQueueEntry")?;
+    let merge_commit = node.get("mergeCommit")?;
+    let mut checks = Vec::new();
+    for c in rollup_contexts(node)? {
+        // GitHub's schema allows a null in this list.
+        if c.is_null() {
+            continue;
+        }
+        let (name, done, run_id) = match str_at(c, "/__typename")? {
+            "CheckRun" => {
+                let completed = str_at(c, "/status") == Some("COMPLETED");
+                let done = str_at(c, "/conclusion")
+                    .filter(|_| completed)
+                    .and_then(conclusion);
+                (
+                    str_at(c, "/name")?,
+                    done,
+                    c.get("databaseId").and_then(Value::as_u64),
+                )
+            }
+            "StatusContext" => (
+                str_at(c, "/context")?,
+                str_at(c, "/state").and_then(conclusion),
+                None,
+            ),
+            // A kind of check the core does not know. It is left out, and so
+            // passes nothing: a required check passes only by its own name.
+            // As a wrong shape it made the PR unreadable for as long as the
+            // check was there, and the disarm reads through this parser.
+            _ => continue,
+        };
+        checks.push(Check {
+            name: name.to_owned(),
+            required: required.iter().any(|r| r == name),
+            conclusion: done,
+            run_id,
+        });
+    }
     Some(PrObserved {
         repo: repo.clone(),
         pr: node.get("number")?.as_u64()?,
         base: str_at(node, "/baseRefName")?.to_owned(),
         state: match str_at(node, "/state")? {
+            "OPEN" => PrState::Open,
             "MERGED" => PrState::Merged,
             "CLOSED" => PrState::Closed,
-            _ => PrState::Open,
+            _ => return None,
         },
-        draft: node
-            .get("isDraft")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        draft: node.get("isDraft")?.as_bool()?,
         mergeable: match str_at(node, "/mergeable") {
             Some("MERGEABLE") => Mergeable::Mergeable,
             Some("CONFLICTING") => Mergeable::Conflicting,
@@ -524,13 +602,19 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
         checks,
         // An enabled request names no head: GitHub keeps it when someone
         // with write access pushes, and merges the head that turns green.
-        auto_merge: node
-            .get("autoMergeRequest")
-            .is_some_and(|request| !request.is_null()),
-        queue_entry: str_at(node, "/mergeQueueEntry/state").map(|state| QueueEntry {
-            state: state.to_owned(),
-        }),
-        merge_commit_sha: str_at(node, "/mergeCommit/oid").map(str::to_owned),
+        auto_merge: !auto_merge.is_null(),
+        queue_entry: if queue_entry.is_null() {
+            None
+        } else {
+            Some(QueueEntry {
+                state: str_at(queue_entry, "/state")?.to_owned(),
+            })
+        },
+        merge_commit_sha: if merge_commit.is_null() {
+            None
+        } else {
+            Some(str_at(merge_commit, "/oid")?.to_owned())
+        },
         head_sha,
         observed_at: Timestamp(0),
     })
@@ -545,27 +629,17 @@ impl GitHub for HttpGitHub {
             .then(":")
             .name(head)?;
         let prs = self.call(Method::GET, &path, None).await?;
-        Ok(prs.as_array().and_then(|prs| prs.first()).and_then(|pr| {
-            Some(PrHandle {
-                number: pr.get("number")?.as_u64()?,
-                head_sha: str_at(pr, "/head/sha")?.to_owned(),
-            })
-        }))
+        array_at(&prs, "", "list of pull requests")?
+            .first()
+            .map(handle)
+            .transpose()
     }
 
     async fn create_pr(&self, pr: &NewPr) -> Result<PrHandle> {
         let body = json!({"title": pr.title, "head": pr.head, "base": pr.base, "body": pr.body});
         let path = Path::repo(&pr.repo)?.then("/pulls");
         let created = self.call(Method::POST, &path, Some(&body)).await?;
-        Ok(PrHandle {
-            number: created
-                .get("number")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| missing("number"))?,
-            head_sha: str_at(&created, "/head/sha")
-                .ok_or_else(|| missing("head sha"))?
-                .to_owned(),
-        })
+        handle(&created)
     }
 
     async fn update_pr(
@@ -626,12 +700,10 @@ impl GitHub for HttpGitHub {
         let data = data.ok_or_else(|| missing("data"))?;
         let repository = data
             .get("repository")
+            .filter(|repository| repository.is_object())
             .ok_or_else(|| missing("repository"))?;
-        let mut prs: Vec<PrObserved> = repository
-            .pointer("/open/nodes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        let mut prs: Vec<PrObserved> = array_at(repository, "/open/nodes", "list of open PRs")?
+            .iter()
             .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
             .filter_map(|node| parse_pr(repo, node, &required))
             .collect();
@@ -640,12 +712,15 @@ impl GitHub for HttpGitHub {
             if prs.iter().any(|seen| seen.pr == *n) {
                 continue;
             }
-            let read = match failed.remove(n) {
-                Some(reason) => Err(reason),
-                None => repository
-                    .get(format!("t{n}"))
-                    .and_then(|node| parse_pr(repo, node, &required))
-                    .ok_or_else(|| NOT_IN_ANSWER.to_owned()),
+            let node = repository
+                .get(format!("t{n}"))
+                .filter(|node| !node.is_null());
+            let read = match (failed.remove(n), node) {
+                (Some(reason), _) => Err(reason),
+                (None, Some(node)) => {
+                    parse_pr(repo, node, &required).ok_or_else(|| WRONG_SHAPE.to_owned())
+                }
+                (None, None) => Err(NOT_IN_ANSWER.to_owned()),
             };
             match read {
                 Ok(pr) => prs.push(pr),
@@ -695,32 +770,32 @@ impl GitHub for HttpGitHub {
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {
         let id = self.pr_node_id(pr).await?;
-        self.graphql(
+        self.mutate(
+            "enablePullRequestAutoMerge",
             "mutation($id:ID!,$head:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$head}){clientMutationId}}",
             json!({"id": id, "head": expected_head}),
         )
         .await
-        .map(drop)
     }
 
     async fn disable_auto_merge(&self, pr: &PrRef) -> Result<()> {
         let id = self.pr_node_id(pr).await?;
-        self.graphql(
+        self.mutate(
+            "disablePullRequestAutoMerge",
             "mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}",
             json!({"id": id}),
         )
         .await
-        .map(drop)
     }
 
     async fn dequeue(&self, pr: &PrRef) -> Result<()> {
         let id = self.pr_node_id(pr).await?;
-        self.graphql(
+        self.mutate(
+            "dequeuePullRequest",
             "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}",
             json!({"id": id}),
         )
         .await
-        .map(drop)
     }
 
     async fn merge(&self, pr: &PrRef, sha: &str) -> Result<String> {
@@ -744,12 +819,17 @@ impl GitHub for HttpGitHub {
     ) -> Result<AppliedSettings> {
         let rulesets = Path::repo(repo)?.then("/rulesets");
         let listed = self.call(Method::GET, &rulesets, None).await?;
-        let existing = listed
-            .as_array()
-            .into_iter()
-            .flatten()
+        // Read as "no ruleset yet", a list of another shape would have the
+        // factory create a second one.
+        let existing = array_at(&listed, "", "list of rulesets")?
+            .iter()
             .find(|r| str_at(r, "/name") == Some(RULESET))
-            .and_then(|r| r.get("id").and_then(Value::as_u64));
+            .map(|r| {
+                r.get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| missing("ruleset id"))
+            })
+            .transpose()?;
         match existing {
             None => {
                 let ruleset = json!({"name": RULESET, "target": "branch", "enforcement": "active",
@@ -760,11 +840,9 @@ impl GitHub for HttpGitHub {
             Some(id) => {
                 let path = rulesets.then("/").number(id);
                 let current = self.call(Method::GET, &path, None).await?;
-                let rules = current
-                    .get("rules")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
+                // Read as "no rules", this would have the write below drop
+                // every rule the factory does not own.
+                let rules = array_at(&current, "/rules", "ruleset rules")?.to_vec();
                 let wanted = converge_rules(&rules, required_checks);
                 if wanted != rules {
                     self.call(Method::PUT, &path, Some(&json!({"rules": wanted})))
@@ -778,6 +856,16 @@ impl GitHub for HttpGitHub {
             .await?;
 
         let (required, merge_queue) = self.branch_rules(repo, integration_branch).await?;
+        // The rules in force are what GitHub holds a PR to. A ruleset that
+        // lists a check and does not bind the branch requires nothing there.
+        if let Some(lacking) = required_checks.iter().find(|c| !required.contains(c)) {
+            return Err(GitHubError::Api {
+                status: 200,
+                message: format!(
+                    "the rules in force on {integration_branch} do not require {lacking:?}"
+                ),
+            });
+        }
         let read = self.call(Method::GET, &repo_path, None).await?;
         Ok(AppliedSettings {
             ruleset: RULESET.into(),
@@ -785,7 +873,7 @@ impl GitHub for HttpGitHub {
             auto_delete_branches: read
                 .get("delete_branch_on_merge")
                 .and_then(Value::as_bool)
-                .unwrap_or(false),
+                .ok_or_else(|| missing("delete_branch_on_merge"))?,
             merge_queue,
         })
     }
