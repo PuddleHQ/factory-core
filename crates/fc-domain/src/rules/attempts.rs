@@ -8,13 +8,13 @@ use crate::ids::{TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
     Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, HostState, JobOutcome, KillReason,
-    LimitSource, RejectReason, ReleaseCause, ResultRefusal, Subject, TaskKind, TaskSource,
-    TaskState, TasklessWork, TransitionCause,
+    LimitSource, RejectReason, ReleaseCause, ResultRefusal, ReviewSubject, Subject, TaskKind,
+    TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use crate::payload::{
-    AttemptKillOrdered, BriefUpdateRefused, JobFinished, PrOpenRequested, ResultApplied,
-    ResultRefused, TaskCreated, TaskStateChanged, TokenMintOrdered, TokenRevokeOrdered,
-    UsageLimitHit,
+    AttemptKillOrdered, BriefUpdateRefused, JobFinished, Judged, JudgmentRecorded, PrOpenRequested,
+    ResultApplied, ResultRefused, TaskCreated, TaskStateChanged, TokenMintOrdered,
+    TokenRevokeOrdered, UsageLimitHit,
 };
 use crate::result::{
     FollowUp, Hold, Outcome, ReviewResult, WorkerResult, parse_review_result, parse_worker_result,
@@ -131,13 +131,18 @@ pub(crate) fn rejects(state: &State) -> Batch {
 }
 
 /// Applies or refuses a received result (flow 5 §5). A result only
-/// proposes: the core applies it after its own checks.
+/// proposes: the core applies it after its own checks. A result that comes
+/// after the attempt's death was reported is recorded and not applied
+/// (F5-J49). One of an attempt that is not `running` yet is applied: the
+/// start deadline and every rule of a `Register` leave an attempt with a
+/// result alone (J111), so nothing else would end it.
 ///
 /// The payload is parsed here, as the result of the job's kind, so each
 /// kind's result reaches only that kind's rule.
 pub(crate) fn results(state: &State) -> Batch {
     state
         .live_attempts()
+        .filter(|(_, attempt)| attempt.death_report.is_none())
         .find_map(|(job, attempt)| {
             let received = attempt.result.as_ref()?;
             let payload = &received.payload;
@@ -154,8 +159,8 @@ pub(crate) fn results(state: &State) -> Batch {
                     }
                 }
                 Owner::Own { job: taskless, .. } => match &taskless.work {
-                    TasklessWork::Review { .. } => match parse_review_result(payload) {
-                        Ok(result) => apply_review(job, attempt, &result),
+                    TasklessWork::Review { subject } => match parse_review_result(payload) {
+                        Ok(result) => apply_review(state, subject, job, attempt, result),
                         Err(reason) => refuse_schema(reason),
                     },
                 },
@@ -189,15 +194,37 @@ fn refuse(
     out
 }
 
-/// A review result ends its job. What the verdict does to its PR is flow 6
-/// §3.1's rule to add; nothing here touches a task.
-fn apply_review(job: &Job, attempt: &Attempt, result: &ReviewResult) -> Batch {
+/// A review result ends its job, and its verdict is recorded. Nothing acts
+/// on the verdict yet (flow 6 §3.1 to §3.3), and nothing here touches a task.
+///
+/// The record names the head the job was created for. A result has no field
+/// for one, so it cannot speak for another. A head that has a verdict gets
+/// no second one: the first stands (F2-J25).
+fn apply_review(
+    state: &State,
+    subject: &ReviewSubject,
+    job: &Job,
+    attempt: &Attempt,
+    result: ReviewResult,
+) -> Batch {
     let mut out = vec![EventBody::ResultApplied(ResultApplied {
         at: at(job, attempt),
         outcome: Applied::Review {
             verdict: result.verdict,
         },
     })];
+    if state.verdict_on(subject).is_none() {
+        out.push(EventBody::JudgmentRecorded(JudgmentRecorded {
+            judgment_id: state.next_judgment_id(),
+            job_id: job.job_id,
+            judged: Judged::Review {
+                subject: subject.clone(),
+                verdict: result.verdict,
+                evidence: result.findings,
+            },
+            reason: result.summary,
+        }));
+    }
     out.extend(release(job, attempt, ReleaseCause::Ended));
     out.push(EventBody::JobFinished(JobFinished {
         job_id: job.job_id,

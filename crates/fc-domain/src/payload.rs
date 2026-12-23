@@ -4,19 +4,21 @@
 //! Every event a daemon message causes carries `host_id`, so the fold never
 //! reads the event envelope: any such event is a sign of life (F5-J6).
 
+use crate::binding::{Binding, Waiter};
 use crate::ids::{
-    AttemptRef, DecisionId, GoalId, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName, Size,
-    Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
+    RuntimeName, Size, Tags, TaskId, Timestamp,
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, Conclusion,
     CoreConfig, DisarmReason, Disposition, Effect, Exit, FinishedAttempt, Footprint, HostLoad,
     HostProperties, JobOutcome, KeptPath, KillReason, LimitSource, Limits, Mergeable, PrState,
     PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
-    Resources, ResultRefusal, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
-    SpoolCursor, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals,
-    TransitionCause, UnlinkReason, UsageWindow, Work,
+    Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RunningAttempt,
+    RuntimeInfo, SampleSource, SpoolCursor, StopScope, TaskClass, TaskKind, TaskSource, TaskState,
+    Taskless, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow, Work,
 };
+use crate::result::Finding;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -116,6 +118,16 @@ pub struct StopSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopCleared {
     pub scope: StopScope,
+}
+
+// ---------- the launch queue ----------
+
+/// What holds a waiting row, job or `unstick` changed (flow 4 §6). A launch, a
+/// terminal state or `task.unstick_cancelled` ends the wait in the fold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueHeld {
+    pub subject: Waiter,
+    pub binding: Binding,
 }
 
 // ---------- hosts ----------
@@ -514,6 +526,31 @@ pub struct ResultRefused {
     pub reason: String,
 }
 
+/// A judgment of the factory (flow 2 §1.4), recorded in the transaction of
+/// the `result.applied` it comes from. Nothing changes or clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgmentRecorded {
+    pub judgment_id: JudgmentId,
+    pub job_id: JobId,
+    #[serde(flatten)]
+    pub judged: Judged,
+    pub reason: String,
+}
+
+/// What was judged and how, per kind of judgment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Judged {
+    Review {
+        /// The subject of the job, never a word of its result (F6-J24).
+        subject: ReviewSubject,
+        verdict: ReviewVerdict,
+        /// The findings in the order of the result. The id of one is its
+        /// place in this list (F2-J23), so the order never changes.
+        evidence: Vec<Finding>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeathReported {
     pub host_id: HostId,
@@ -621,6 +658,11 @@ pub struct PrObserved {
     pub auto_merge: bool,
     pub queue_entry: Option<QueueEntry>,
     pub merge_commit_sha: Option<String>,
+    /// Every path that the PR touches, sorted, the old path of a renamed file
+    /// included, or `None` when the list is not known to be complete (F6-J22).
+    /// `None` means that the PR may change any file of its repo, and never
+    /// that it changes none.
+    pub changed_files: Option<Vec<String>>,
     pub observed_at: Timestamp,
 }
 

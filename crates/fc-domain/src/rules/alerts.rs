@@ -136,7 +136,7 @@ fn wanted(state: &State) -> Vec<Alert> {
         if any_registered && !board.could_ever_fit(&candidate) {
             out.push(Alert {
                 kind: AlertKind::Unfittable,
-                subject: candidate.subject(),
+                subject: candidate.waiter().into(),
                 detail: "no registered host has the tags and the capacity".to_owned(),
             });
         }

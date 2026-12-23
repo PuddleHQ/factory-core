@@ -1247,8 +1247,21 @@ starts when the units it needs have merged. Agents build in worktrees under
 `~/repos/factory-core-wt/`, one branch `mwe/<unit>` each. An agent that did not write the
 change reviews it. The driver posts the verdict and puts the pull request in the merge
 queue. The state of a unit is the state of its pull request, so this table names no states.
-A unit is done when its pull requests have merged and none of its issues is open. Merged on 2026-12-22: 2 (#23), 3
-(#26) and 4 (#24).
+A unit is done when its pull requests have merged and none of its issues is open. Merged on 2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24),
+5 (#31), 21 (#39), and the parts of 22 (#28), 7 (#37, #38, #46) and 8 (#44, #45) below. Of
+unit 22, issue 35 is open.
+
+**Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
+`changed_files[]`, `Binding` with `queue.held`, `fill.stopped` with its alerts, edges,
+`core task remove-dep` and `core task drop`, scoped STOPs, pacing, overlap and the area cap,
+the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
+(F4-J33). From `fill.stopped` on, the parts are separate modules.
+
+**Versions.** `STATE_VERSION` and `RULES_VERSION` are taken in the order of landing: a branch
+takes the next free number when it is rebased. After the first raise of `RULES_VERSION`, run
+`tools/dev-live.sh replay-check` again on the log of 2026-12-20. On 2026-12-23 it differed at
+event 77: clearing an alert came after that log, and the log still counts as version 1. After
+the raise the check says NOT CHECKED (exit 2) there, which is expected and is no pass.
 
 The rules for every agent are in `.audit/mwe-standing-orders.md`, and the reviewers' brief is
 `.audit/mwe-review-brief.md`. What the code lacks is listed in
@@ -1296,17 +1309,17 @@ do not land as one pull request, because each is large and can be tested without
 
 | PR | builds | rules | needs |
 |---|---|---|---|
-| 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
+| 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1. Merged as #45 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
 | 2 | the rejects that count | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
 | 3 | the cancel | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
 | 4 | the cleanup of a judged directory, with `cleanup.requested` and `cleanup.done` v2 | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 | 1 |
 | 5 | jobs without a task in `core status`, and `core judgment show` | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](docs/flows/flow-06-landing.md#14-ui-view), [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record) | 6 for the verdicts |
-| 6 | `judgment.recorded`, and the cap on findings | [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record), [flow 5 §5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F2-J22 to J24, F5-J43 | the rules version |
+| 6 | `judgment.recorded`, the cap on findings and the limit of each text | [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record), [flow 5 §5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F2-J22 to J26, F5-J43, F5-J49, F5-J50 | the rules version |
 | 7 | the GitHub calls: read and post a status, close a PR | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§7](docs/flows/flow-06-landing.md#7-done-semantics) | `gh.pr_observed` v3 |
 | 8 | the posted status | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), F6-J28, F6-J29 | 6, 7 |
 | 10 | green, red and P8 from the core's own verdict, and `review-mismatch` (issue 13) | [flow 6 §1](docs/flows/flow-06-landing.md#1-objects), [§3.2](docs/flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), F6-J16, F6-J27, F6-J32 | 6, 8 |
-| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
-| 11 | the last verdict and the task as files, the checks of `previous`, and `protocol_minor` 2 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
+| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head. The subject comes from the observation, 40 lower-case hex digits | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
+| 11 | the last verdict and the task as files, the checks of `previous`, `maxItems` on `previous`, a limit on the task text that the `Assign` carries, and `protocol_minor` 2 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
 | 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7, 9; `core task drop` of unit 7, for test 12.7 |
 | 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11; the live run also the user's answers to questions 1 and 2 |
 

@@ -647,15 +647,6 @@ pub enum PoolState {
     Ok,
 }
 
-impl PoolState {
-    /// Whether the pool admits a new standard-tier job. `stale` is a hard
-    /// fail for every priority, P0 included.
-    #[must_use]
-    pub fn admits(self) -> bool {
-        matches!(self, Self::Ok | Self::Judge)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RevokeOutcome {
@@ -759,6 +750,9 @@ pub enum DisarmReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub state: String,
+    /// The head commit GitHub names for the entry, or `None` while it names
+    /// none, and in an observation stored before v3.
+    pub commit_sha: Option<String>,
 }
 
 /// The pre-check rules of flow 6 §4.

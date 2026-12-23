@@ -8,8 +8,8 @@ use crate::kill;
 use crate::writer::Writer;
 use fc_domain::model::Effect;
 use fc_domain::payload::{
-    EffectFailed, LanderArm, LanderDisarm, PrObserved, PrReadBack, RepoSettingsApplied,
-    TokenMinted, TokenRevoked,
+    EffectFailed, LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied, TokenMinted,
+    TokenRevoked,
 };
 use fc_domain::result::parse_worker_result;
 use fc_domain::state::{FailingEffect, State};
@@ -235,7 +235,7 @@ async fn execute<G: GitHub>(
             Ok(EventBody::PrOpened(read_back(created)))
         }
         Intent::Arm { pr, head_sha } => {
-            if !armed_on_github(gh, state, &pr, &head_sha).await? {
+            if !armed_on_github(gh, &pr, &head_sha).await? {
                 gh.enable_auto_merge(&pr, &head_sha).await?;
                 kill::at("arm-after-enable");
             }
@@ -248,8 +248,8 @@ async fn execute<G: GitHub>(
         } => {
             // The queue may hold the head already: auto-merge puts a green
             // head there with no further call.
-            let seen = read_pr(gh, state, &pr).await?;
-            if seen.queue_entry.is_some() {
+            let seen = gh.arm_state(&pr).await?;
+            if seen.queued {
                 gh.dequeue(&pr).await?;
             }
             if seen.auto_merge {
@@ -267,25 +267,17 @@ async fn execute<G: GitHub>(
     }
 }
 
-/// Whether GitHub already has auto-merge on for this head, or is past it.
+/// Whether GitHub already has auto-merge on for this head, or is past it. A
+/// PR GitHub cannot read is an error here and in a disarm, so the intent stays
+/// in the outbox and is tried again: an effect records only what it read or
+/// did, and an unread PR may still have auto-merge on.
 async fn armed_on_github<G: GitHub>(
     gh: &G,
-    state: &State,
     pr: &PrRef,
     head_sha: &str,
 ) -> Result<bool, GitHubError> {
-    let seen = read_pr(gh, state, pr).await?;
-    Ok(seen.head_sha == head_sha
-        && (seen.auto_merge || seen.queue_entry.is_some() || seen.merge_commit_sha.is_some()))
-}
-
-/// The PR as GitHub has it now. A PR GitHub cannot read is an error, so the
-/// intent stays in the outbox and is tried again: an effect records only
-/// what it read or did, and an unread PR may still have auto-merge on.
-async fn read_pr<G: GitHub>(gh: &G, state: &State, pr: &PrRef) -> Result<PrObserved, GitHubError> {
-    let branch = integration_branch(state, &pr.repo);
-    let snapshot = gh.observe(&pr.repo, &branch, &[pr.number]).await?;
-    snapshot.tracked(pr)
+    let seen = gh.arm_state(pr).await?;
+    Ok(seen.head_sha == head_sha && (seen.auto_merge || seen.queued || seen.merged))
 }
 
 fn integration_branch(state: &State, repo: &fc_domain::RepoName) -> String {

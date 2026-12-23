@@ -1469,6 +1469,7 @@ fn the_result_schema_of_a_review_job_is_the_review_payload() {
             &schema["properties"]["payload"]["required"],
             &schema["properties"]["payload"]["properties"]["verdict"]["enum"],
             &schema["properties"]["payload"]["properties"]["findings"]["items"]["required"],
+            &schema["properties"]["payload"]["properties"]["findings"]["maxItems"],
         ),
         (
             &json!({"enum": ["review/1"]}),
@@ -1476,8 +1477,23 @@ fn the_result_schema_of_a_review_job_is_the_review_payload() {
             &json!(["verdict", "summary"]),
             &json!(["pass", "notes", "block"]),
             &json!(["file", "what", "why", "way_out", "blocking"]),
+            &json!(50),
         )
     );
+    let payload = &schema["properties"]["payload"]["properties"];
+    let finding = &payload["findings"]["items"]["properties"];
+    let previous = &payload["previous"]["items"]["properties"];
+    let limits = [
+        &finding["file"],
+        &finding["what"],
+        &finding["why"],
+        &finding["way_out"],
+        &previous["finding"],
+        &previous["why"],
+        &payload["summary"],
+    ]
+    .map(|text| text["maxLength"].clone());
+    assert_eq!(limits, [500, 2_000, 2_000, 2_000, 500, 2_000, 2_000]);
 }
 
 #[test]

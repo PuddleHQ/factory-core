@@ -94,6 +94,17 @@ pub const READER_LIMITS: Limits = Limits {
 
 pub const REVIEW_SCHEMA: &str = "review/1";
 
+/// The most findings one review may have. The list is stored in the log and
+/// goes into the `Assign` of the PR's next review (F5-J43).
+pub const REVIEW_FINDINGS_MAX: usize = 50;
+
+/// The most characters (Unicode code points, as JSON Schema counts them) of
+/// a path or an id in a review, and of each of its other texts (F5-J50).
+/// 50 findings at the limit are 1.3 MB of 4-byte characters, and 2 MB of
+/// control characters escaped in JSON. A gRPC message may have 4 MiB.
+pub const REVIEW_NAME_MAX: usize = 500;
+pub const REVIEW_TEXT_MAX: usize = 2_000;
+
 /// What a job that writes no branch may do with its GitHub token (§3.9).
 pub const READ_PERMISSION: &str = "contents:read";
 

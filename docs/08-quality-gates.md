@@ -410,7 +410,7 @@ issue. Like the per-PR review, it needs the `review` job kind (J116).
   report passes as "not code". That is right for a comment or a type, and
   wrong for a generic function that no test instantiates. The check for a
   whole file with no record catches the larger case only.
-- **The fsync and wall-clock mutants.** Seven of the mutant exclusions are
+- **The fsync and wall-clock mutants.** Six of the mutant exclusions are
   equivalent only because the code reads the wall clock or fsyncs directly.
   A clock and a sync point that tests can control would turn them into
   caught mutants.

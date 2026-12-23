@@ -290,6 +290,20 @@ fn a_result_or_death_is_recorded_once_and_only_for_a_live_attempt() {
     assert_ignored(&dead, death(at, Cause::Unknown));
 }
 
+/// Version 1 of the rules applied such a result, so its logs hold both.
+#[test]
+fn a_result_applied_after_a_reported_death_still_updates_the_brief() {
+    let (sim, at) = Sim::running();
+    let died = fold(&sim.state, death(at, Cause::Unknown));
+    let received = fold(&died, finish_with_branch(at, HEAD));
+
+    let ended = fold(&received, applied(at, WorkerOutcome::Finish));
+
+    let brief = &ended.tasks[&TaskId(1)].brief;
+    assert_eq!(brief.state.head_sha.as_deref(), Some(HEAD));
+    assert!(brief.finished.is_some());
+}
+
 #[test]
 fn an_applied_result_with_no_received_result_only_ends_the_attempt() {
     let (sim, at) = Sim::running();
@@ -534,4 +548,58 @@ fn an_attempt_takes_the_pool_of_its_runtime_and_model() {
         state.attempt(at(50, 1)).expect("attempt").pool,
         Some(PoolId::from("pool:sonnet"))
     );
+}
+
+#[test]
+fn a_terminal_state_ends_the_wait_of_a_row_and_of_a_job() {
+    let mut sim = Sim::ready();
+    let row = add_task(1, Priority::P2);
+    let review = EventBody::JobCreated(JobCreated {
+        job_id: JobId(50),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: REPO.into(),
+                    pr: 7,
+                    head_sha: HEAD.into(),
+                },
+            },
+            priority: None,
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: "review/1".into(),
+    });
+    sim.state = fold(&fold(&sim.state, row), review);
+    let waiting = fold(&sim.state, row_held(1, backoff(T0)));
+    let waiting = fold(&waiting, job_held(50, backoff(T0)));
+    let dropped = TaskState::Dropped {
+        reason: DropReason::User,
+    };
+
+    let row_ended = fold(
+        &waiting,
+        changed(1, queued(None), dropped, TransitionCause::Hold),
+    );
+    let job_ended = fold(&waiting, job_finished(50, JobOutcome::Cancelled));
+
+    assert_eq!(sim.state.tasks[&TaskId(1)].held, None);
+    assert_eq!(waiting.tasks[&TaskId(1)].held, Some(backoff(T0)));
+    assert_eq!(row_ended.tasks[&TaskId(1)].held, None);
+    let wait = |state: &State| match &state.jobs[&JobId(50)].owner {
+        state::Owner::Own { wait, .. } => wait.held.clone(),
+        state::Owner::Task { .. } => None,
+    };
+    assert_eq!(wait(&waiting), Some(backoff(T0)));
+    assert_eq!(wait(&job_ended), None);
+}
+
+#[test]
+fn a_hold_of_something_unknown_changes_nothing() {
+    let (sim, at) = Sim::running();
+
+    assert_ignored(&sim.state, row_held(9, backoff(T0)));
+    assert_ignored(&sim.state, job_held(99, backoff(T0)));
+    // A task's job does not wait itself: its row does.
+    assert_ignored(&sim.state, job_held(at.job_id.0, backoff(T0)));
 }

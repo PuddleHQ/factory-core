@@ -77,15 +77,17 @@ pub async fn run(config: Config) -> Result<(), Error> {
 
     let mut store = Store::connect(&config.database_url).await?;
     store.migrate().await?;
-    if kill::armed("dispatch-before-commit") {
-        store.on_before_commit(Box::new(|events| {
-            let dispatches = events
-                .iter()
-                .any(|e| e.body.type_name() == "job.assign_pending");
-            if dispatches {
-                kill::at("dispatch-before-commit");
-            }
-        }));
+    for (point, event_type) in [
+        ("dispatch-before-commit", "job.assign_pending"),
+        ("result-before-commit", "result.received"),
+    ] {
+        if kill::armed(point) {
+            store.on_before_commit(Box::new(move |events| {
+                if events.iter().any(|e| e.body.type_name() == event_type) {
+                    kill::at(point);
+                }
+            }));
+        }
     }
     store.on_wait(Box::new(|| {
         diag(format_args!(

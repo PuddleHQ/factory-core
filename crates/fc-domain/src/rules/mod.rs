@@ -39,9 +39,8 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// every knob or the whole order of `RULES`: the second backoff is one that
 /// it misses.
 ///
-/// After a raise the same test asks for a new recording. While the version
-/// is 1, the logs of `tests/stored_v1.rs` replay in full too.
-pub const RULES_VERSION: u32 = 1;
+/// After a raise the same test asks for a new recording.
+pub const RULES_VERSION: u32 = 3;
 
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.
@@ -70,6 +69,7 @@ pub(crate) const RULES: &[Rule] = &[
     dispatch::requests,
     dispatch::unstick,
     dispatch::launch,
+    dispatch::held,
     effects::give_up,
     alerts::raise,
     alerts::refused_input,

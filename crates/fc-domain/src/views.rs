@@ -295,6 +295,16 @@ impl State {
         }
     }
 
+    fn can_retry_effects(&self) -> Result<(), Refused> {
+        if self.failing_effects.iter().any(FailingEffect::is_given_up) {
+            Ok(())
+        } else {
+            Err(Refused(
+                "no effect was given up: one that is still owed is tried by itself".into(),
+            ))
+        }
+    }
+
     /// Flow 1's creation checks for an operator command (J86). The writer
     /// calls it before it records the command; a refused command is answered
     /// with the refusal and records nothing.
@@ -315,11 +325,7 @@ impl State {
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
-            EventBody::EffectRetried(_)
-                if self.failing_effects.iter().all(|f| !f.is_given_up()) =>
-            {
-                refuse("no effect was given up: one that is still owed is tried by itself".into())
-            }
+            EventBody::EffectRetried(_) => self.can_retry_effects(),
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
@@ -340,6 +346,7 @@ impl State {
             | EventBody::UsageProbeDown(_)
             | EventBody::UsageProbeRestarted(_)
             | EventBody::UsageLimitHit(_)
+            | EventBody::QueueHeld(_)
             | EventBody::JobRequested(_)
             | EventBody::JobCreated(_)
             | EventBody::AttemptCreated(_)
@@ -370,6 +377,7 @@ impl State {
             | EventBody::ResultReceived(_)
             | EventBody::ResultApplied(_)
             | EventBody::ResultRefused(_)
+            | EventBody::JudgmentRecorded(_)
             | EventBody::DeathReported(_)
             | EventBody::AttemptKillOrdered(_)
             | EventBody::DeathClassified(_)
@@ -394,7 +402,6 @@ impl State {
             | EventBody::CleanupDone(_)
             | EventBody::EffectFailed(_)
             | EventBody::EffectGivenUp(_)
-            | EventBody::EffectRetried(_)
             | EventBody::AlertRaised(_)
             | EventBody::AlertCleared(_) => Ok(()),
         }

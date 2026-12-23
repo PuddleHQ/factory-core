@@ -108,29 +108,24 @@ pub struct RepoSnapshot {
     pub prs: Vec<PrObserved>,
     /// The tracked PRs GitHub could not read while it read the rest (F6-J17).
     pub unreadable: Vec<PrUnreadable>,
+    /// The PRs of `prs` whose changed files this poll asked for in vain, and
+    /// why (F6-J22). For the core's log only: no fact is missing but the
+    /// list, and an earlier list of the same head still stands.
+    pub unlisted: Vec<(u64, String)>,
     pub branch_runs: Vec<BranchRunObserved>,
+    /// What is left of the hourly budget that the polls are paid from.
     pub rate_remaining: u32,
 }
 
-impl RepoSnapshot {
-    /// The observation of one PR the caller tracked, for a caller that acts
-    /// on it. A PR that is not in `prs` was not read: its absence says
-    /// nothing about its auto-merge or its queue entry, so it is an error
-    /// and never "off".
-    pub fn tracked(self, pr: &PrRef) -> Result<PrObserved> {
-        if let Some(seen) = self.prs.into_iter().find(|seen| seen.pr_ref() == *pr) {
-            return Ok(seen);
-        }
-        let reason = self
-            .unreadable
-            .into_iter()
-            .find(|failed| failed.repo == pr.repo && failed.pr == pr.number)
-            .map_or_else(|| NOT_IN_ANSWER.to_owned(), |failed| failed.reason);
-        Err(GitHubError::PrUnreadable {
-            pr: pr.number,
-            reason,
-        })
-    }
+/// What an arm or a disarm reads of its PR right before it acts. It holds no
+/// changed files: no rule of an arm reads them, so an arm and a disarm do not
+/// wait for them (F6-J23).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmState {
+    pub head_sha: String,
+    pub auto_merge: bool,
+    pub queued: bool,
+    pub merged: bool,
 }
 
 /// The reason for a tracked PR that an answer has neither data nor an error for.
@@ -159,7 +154,8 @@ pub struct MintedToken {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitHubError {
-    /// A 403 or 429 with a rate-limit signal; no call before `until`.
+    /// A 403 or 429 with a rate-limit signal; the same call is refused before
+    /// `until`.
     #[error("rate limited ({status}) until {until:?}")]
     RateLimited {
         status: u16,
@@ -263,14 +259,18 @@ pub trait GitHub: Send + Sync + 'static {
     /// One query per repo (F6-J8): every open PR whose head starts with
     /// `task/`, each PR in `tracked` whatever its state, and the integration
     /// branch's head runs. A tracked PR that cannot be read is reported in
-    /// the snapshot; an error is a failure of the whole poll. A caller that
-    /// acts on one PR reads it with [`RepoSnapshot::tracked`].
+    /// the snapshot; an error is a failure of the whole poll. The changed
+    /// files are read by calls of their own (F6-J23).
     fn observe(
         &self,
         repo: &RepoName,
         integration_branch: &str,
         tracked: &[u64],
     ) -> impl Future<Output = Result<RepoSnapshot>> + Send;
+
+    /// One PR as it is now, for a caller that acts on it. A PR that was not
+    /// read is [`GitHubError::PrUnreadable`] and never "auto-merge is off".
+    fn arm_state(&self, pr: &PrRef) -> impl Future<Output = Result<ArmState>> + Send;
 
     /// Turns auto-merge on if the PR's head is `expected_head` at the call
     /// (GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`). The
@@ -406,81 +406,6 @@ mod tests {
         let long = GitHubError::Transport("é".repeat(400)).event_text();
 
         assert_eq!(long, format!("transport: {}", "é".repeat(289)));
-    }
-
-    fn observed(number: u64) -> PrObserved {
-        PrObserved {
-            repo: RepoName("acme/widgets".into()),
-            pr: number,
-            head_sha: "2222222222222222222222222222222222222222".into(),
-            base: "main".into(),
-            state: fc_domain::model::PrState::Open,
-            draft: false,
-            mergeable: fc_domain::model::Mergeable::Mergeable,
-            checks: Vec::new(),
-            auto_merge: true,
-            queue_entry: None,
-            merge_commit_sha: None,
-            observed_at: Timestamp(0),
-        }
-    }
-
-    #[test]
-    fn a_tracked_pr_is_its_observation_or_an_error_and_never_absent() {
-        let repo = RepoName("acme/widgets".into());
-        let pr = |number| PrRef {
-            repo: repo.clone(),
-            number,
-        };
-        let snapshot = RepoSnapshot {
-            prs: vec![observed(1), observed(2)],
-            unreadable: vec![
-                PrUnreadable {
-                    repo: RepoName("acme/other".into()),
-                    pr: 3,
-                    reason: "another repo's".into(),
-                },
-                PrUnreadable {
-                    repo: repo.clone(),
-                    pr: 4,
-                    reason: "another PR's".into(),
-                },
-                PrUnreadable {
-                    repo: repo.clone(),
-                    pr: 3,
-                    reason: "Could not resolve to a PullRequest with the number of 3.".into(),
-                },
-            ],
-            branch_runs: Vec::new(),
-            rate_remaining: 5_000,
-        };
-        let other_repo = PrRef {
-            repo: RepoName("acme/other".into()),
-            number: 1,
-        };
-
-        assert_eq!(snapshot.clone().tracked(&pr(2)), Ok(observed(2)));
-        assert_eq!(
-            snapshot.clone().tracked(&pr(3)),
-            Err(GitHubError::PrUnreadable {
-                pr: 3,
-                reason: "Could not resolve to a PullRequest with the number of 3.".into(),
-            })
-        );
-        assert_eq!(
-            snapshot.clone().tracked(&pr(5)),
-            Err(GitHubError::PrUnreadable {
-                pr: 5,
-                reason: "the answer has no such pull request".into(),
-            })
-        );
-        assert_eq!(
-            snapshot.tracked(&other_repo),
-            Err(GitHubError::PrUnreadable {
-                pr: 1,
-                reason: "the answer has no such pull request".into(),
-            })
-        );
     }
 
     #[test]

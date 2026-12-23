@@ -2,6 +2,7 @@
 //! fit the state (an answer for an attempt that is not current, an unknown
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
+use crate::binding::{Binding, Waiter};
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size};
@@ -137,6 +138,7 @@ impl State {
             EventBody::TaskUnstickCancelled(e) => {
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
                     task.unstick = None;
+                    task.held = None;
                 }
             }
             EventBody::StopSet(e) => {
@@ -262,6 +264,12 @@ impl State {
                 }
             }
 
+            EventBody::QueueHeld(e) => {
+                if let Some(held) = self.held_mut(e.subject) {
+                    *held = Some(e.binding.clone());
+                }
+            }
+
             EventBody::JobRequested(e) => self.job_requests.push(e.job.clone()),
             EventBody::JobCreated(e) => self.job_created(e),
             EventBody::AttemptCreated(e) => self.attempt_created(e),
@@ -308,6 +316,7 @@ impl State {
                         JobOutcome::Cancelled => JobState::Cancelled,
                     };
                 }
+                self.wait_ended(Waiter::Job { job_id: e.job_id });
             }
 
             EventBody::TokenMintOrdered(e) => {
@@ -441,6 +450,9 @@ impl State {
                 }
             }
             EventBody::ResultApplied(e) => self.result_applied(e),
+            EventBody::JudgmentRecorded(e) => {
+                self.judgments.insert(e.judgment_id, e.clone());
+            }
             EventBody::ResultRefused(e) => {
                 let failure = crate::brief::LastFailure {
                     kind: "invalid-result".into(),
@@ -479,6 +491,7 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
                     task.state = e.to.clone();
                 }
+                self.wait_ended(Waiter::Task { task_id: e.task_id });
             }
             EventBody::TaskPrLinked(e) => self.pr_linked(e),
             EventBody::TaskPrUnlinked(e) => {
@@ -673,6 +686,19 @@ impl State {
         match &mut self.jobs.get_mut(&job_id)?.owner {
             Owner::Own { wait, .. } => Some(wait),
             Owner::Task { .. } => None,
+        }
+    }
+
+    fn held_mut(&mut self, waiter: Waiter) -> Option<&mut Option<Binding>> {
+        match waiter {
+            Waiter::Task { task_id } => self.tasks.get_mut(&task_id).map(|task| &mut task.held),
+            Waiter::Job { job_id } => self.wait_of_mut(job_id).map(|wait| &mut wait.held),
+        }
+    }
+
+    fn wait_ended(&mut self, waiter: Waiter) {
+        if let Some(held) = self.held_mut(waiter) {
+            *held = None;
         }
     }
 
@@ -885,6 +911,7 @@ impl State {
             brief: Brief::default(),
             cleanups: Vec::new(),
             created_seq: seq,
+            held: None,
         });
     }
 
@@ -901,10 +928,16 @@ impl State {
             .flatten()
             .find(|choice| choice.runtime == e.runtime && choice.model == e.model)
             .and_then(|choice| choice.pool.clone());
-        if e.reason == AttemptReason::Unstick
-            && let Some(task) = job.task_id().and_then(|id| self.tasks.get_mut(&id))
-        {
-            task.unstick = None;
+        match &mut job.owner {
+            Owner::Task { task_id, .. } => {
+                if let Some(task) = self.tasks.get_mut(task_id) {
+                    task.held = None;
+                    if e.reason == AttemptReason::Unstick {
+                        task.unstick = None;
+                    }
+                }
+            }
+            Owner::Own { wait, .. } => wait.held = None,
         }
         job.attempts.push(Attempt {
             no: e.at.attempt,
@@ -1036,6 +1069,8 @@ impl State {
             // A review ends its job and leaves no brief behind.
             Applied::Review { .. } => {
                 attempt.state = AttemptState::Ended;
+                // The judgment holds what the core keeps of it.
+                attempt.result = None;
                 return;
             }
         };
@@ -1077,6 +1112,10 @@ impl State {
             cause: e.cause,
             counted: e.counted,
         };
+        // Nothing applies it now. It is not dropped when it comes after a
+        // reported death: version 1 of the rules applied such a result, and
+        // the fold of `result.applied` reads it.
+        attempt.result = None;
         let schema_errors = attempt
             .death_report
             .as_ref()

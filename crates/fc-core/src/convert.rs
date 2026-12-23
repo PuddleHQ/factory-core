@@ -607,14 +607,22 @@ fn worker_payload_schema() -> Value {
 
 /// §5.6.
 fn review_payload_schema() -> Value {
+    let at_most = |max: usize| {
+        json!({"type": "string", "maxLength": max,
+            "description": format!("At most {max} characters. A result with a longer text is refused.")})
+    };
+    let (name, text) = (
+        at_most(knobs::REVIEW_NAME_MAX),
+        at_most(knobs::REVIEW_TEXT_MAX),
+    );
     let finding = object(
         &["file", "what", "why", "way_out", "blocking"],
         json!({
-            "file": text(),
+            "file": name,
             "line": {"type": "integer", "minimum": 1},
-            "what": text(),
-            "why": text(),
-            "way_out": text(),
+            "what": text,
+            "why": text,
+            "way_out": text,
             "blocking": {"type": "boolean",
                 "description": "Whether the head must change before it merges."},
         }),
@@ -625,12 +633,13 @@ fn review_payload_schema() -> Value {
             "verdict": {"enum": ["pass", "notes", "block"],
                 "description": "block: at least one finding is blocking. notes: findings, none \
                     blocking. pass: nothing to change."},
-            "findings": list(finding),
+            "findings": {"type": "array", "items": finding, "maxItems": knobs::REVIEW_FINDINGS_MAX,
+                "description": "A result with more entries is refused."},
             "previous": list(object(
                 &["finding", "fixed", "why"],
-                json!({"finding": text(), "fixed": {"type": "boolean"}, "why": text()}),
+                json!({"finding": name, "fixed": {"type": "boolean"}, "why": text}),
             )),
-            "summary": text(),
+            "summary": text,
         }),
     )
 }
@@ -700,8 +709,8 @@ pub const FAKE_RUNTIME: &str = "fake";
 /// CLI reads the file that an `@path` in a prompt names, without a tool call
 /// and past the run's read boundary, so such text reaches the run as a file
 /// that the daemon writes and the prompt names: `relaunch` names
-/// [`last_failure_file`]. Flow 6 §3.1 adds the previous verdict of the PR
-/// the same way once the core keeps verdicts.
+/// [`last_failure_file`]. The previous verdict of the PR is to come the
+/// same way (F5-J44).
 #[must_use]
 fn render_review_prompt(subject: &ReviewSubject, relaunch: bool) -> String {
     let checkout = fc_proto::judged::CHECKOUT;

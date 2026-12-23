@@ -3,12 +3,15 @@
 //! The reader is rate-aware (flow 6 §6, F6-J8): it tracks the budget from
 //! the response headers, honours `Retry-After` or the reset header on a 403
 //! or 429, and otherwise backs off 120 s, doubling to a 15 min cap. While it
-//! backs off, every call fails at once with [`GitHubError::RateLimited`].
+//! backs off, every call fails at once with [`GitHubError::RateLimited`]. An
+//! hourly budget that is used up holds back only the calls that it pays for:
+//! REST and GraphQL each have their own.
 //! REST reads are conditional (`If-None-Match`): a 304 answers from the
-//! cache and costs no budget.
+//! cache and costs no budget. The changed files of a PR are read by calls of
+//! their own, and only until the list at a head is known (F6-J23).
 
 use crate::{
-    AppliedSettings, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
+    AppliedSettings, ArmState, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
     NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName,
     RepoSnapshot, Result, RevokeOutcome, Secret, Span, Timestamp, WRONG_SHAPE, is_factory_branch,
 };
@@ -20,6 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::time::Instant;
 
 /// The longest one call may take, and the longest its connect may take.
 /// The effect runner makes one call at a time, so a call that never ends
@@ -30,14 +34,65 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const FIRST_BACKOFF_S: i64 = 120;
 const MAX_BACKOFF_S: i64 = 15 * 60;
 
+/// The most entries GitHub gives in one page of a list.
+const PAGE: usize = 100;
+/// The most changed files GitHub lists of one PR.
+const MAX_LISTED: usize = 3_000;
+/// The longest one poll reads lists of changed files. The rest of the poll
+/// waits for them, and it may hold the push that a disarm answers.
+const LISTS_TIMEOUT: Duration = Duration::from_secs(30);
+/// A list that the reader asked for in vain is asked for by the next poll,
+/// then by every second, fourth and so on, up to every 32nd.
+const MAX_DOUBLINGS: u32 = 5;
+
+/// The two hourly budgets the core's calls are paid from, by the name that
+/// GitHub gives them in `x-ratelimit-resource`.
+const REST: &str = "core";
+const GRAPHQL: &str = "graphql";
+const GRAPHQL_PATH: &str = "/graphql";
+
 #[derive(Debug, Default)]
 struct Budget {
+    /// What is left of the GraphQL budget, which the polls are paid from.
     remaining: Option<u32>,
+    /// No call goes out before this time.
     until: Option<Timestamp>,
+    /// No call paid from the budget goes out before its time: it is used up.
+    used_up: HashMap<&'static str, Timestamp>,
     /// Rate-limit answers in a row without a reset signal.
     backoffs: u32,
     /// URL to (`ETag`, body) of its last 200.
     etags: HashMap<String, (HeaderValue, Value)>,
+}
+
+/// What GitHub listed of one PR's changed files, and for which PR it was.
+struct FileList {
+    head_sha: String,
+    base: String,
+    count: u64,
+    /// The last complete list of the paths, sorted.
+    paths: Option<Vec<String>>,
+    /// There is nothing to ask for: the list was read twice, the PR changes
+    /// no file, or it changes more than GitHub lists.
+    settled: bool,
+    /// How often in a row the reader asked for the list in vain, and how
+    /// many polls it now sits out.
+    failures: u32,
+    sits_out: u32,
+    /// The read that is under way or due, unless `settled`.
+    reading: Reading,
+    /// When a poll last asked for a page of this PR, at any head.
+    tried: Option<Instant>,
+}
+
+/// The entries of the pages read so far, in GitHub's order.
+#[derive(Default)]
+struct Reading {
+    files: Vec<String>,
+    /// The old paths of those that the PR renames.
+    old_paths: Vec<String>,
+    /// The last page was one of them.
+    ended: bool,
 }
 
 pub struct HttpGitHub {
@@ -45,6 +100,8 @@ pub struct HttpGitHub {
     api: String,
     credentials: Credentials,
     budget: Mutex<Budget>,
+    /// What is known of each PR's changed files, kept from poll to poll.
+    files: Mutex<HashMap<PrRef, FileList>>,
 }
 
 fn now() -> Timestamp {
@@ -213,6 +270,7 @@ impl HttpGitHub {
             api: api.trim_end_matches('/').to_owned(),
             credentials,
             budget: Mutex::new(Budget::default()),
+            files: Mutex::new(HashMap::new()),
         })
     }
 
@@ -232,13 +290,26 @@ impl HttpGitHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Until when no call that `resource` pays for goes out, if one is held.
+    fn held_until(&self, resource: &str) -> Option<Timestamp> {
+        let budget = self.budget();
+        budget
+            .until
+            .max(budget.used_up.get(resource).copied())
+            .filter(|until| now() < *until)
+    }
+
     /// One HTTP call with the budget rules. A GET is conditional when the
     /// URL was read before; a 304 returns the cached body.
     async fn call(&self, method: Method, path: &Path, body: Option<&Value>) -> Result<Value> {
         let token = self.bearer()?.expose().to_owned();
         let url = format!("{}{}", self.api, path.0);
-        let backing_off = self.budget().until.filter(|until| now() < *until);
-        if let Some(until) = backing_off {
+        let resource = if path.0 == GRAPHQL_PATH {
+            GRAPHQL
+        } else {
+            REST
+        };
+        if let Some(until) = self.held_until(resource) {
             return Err(GitHubError::RateLimited {
                 status: 429,
                 retry_after_s: None,
@@ -263,7 +334,9 @@ impl HttpGitHub {
         let response = request.send().await.map_err(transport)?;
         let status = response.status();
         let headers = response.headers().clone();
-        if let Some(remaining) = header(&headers, "x-ratelimit-remaining") {
+        if resource == GRAPHQL
+            && let Some(remaining) = header(&headers, "x-ratelimit-remaining")
+        {
             self.budget().remaining = Some(remaining);
         }
         if status == StatusCode::NOT_MODIFIED {
@@ -275,7 +348,7 @@ impl HttpGitHub {
                 .ok_or_else(|| missing("cached body for a 304"));
         }
         let text = response.text().await.map_err(transport)?;
-        if let Some(limited) = self.rate_limited(status, &headers, &text) {
+        if let Some(limited) = self.rate_limited(resource, status, &headers, &text) {
             return Err(limited);
         }
         self.budget().backoffs = 0;
@@ -302,16 +375,19 @@ impl HttpGitHub {
 
     /// Flow 6 §6: a 429, or a 403 that says it is a rate limit, starts a
     /// backoff. `Retry-After` wins, then the reset header, then 120 s
-    /// doubling to 15 min.
+    /// doubling to 15 min. It holds back every call, unless the answer says
+    /// that `resource`, the budget that paid for this one, is used up.
     fn rate_limited(
         &self,
+        resource: &'static str,
         status: StatusCode,
         headers: &HeaderMap,
         body: &str,
     ) -> Option<GitHubError> {
         let retry_after_s: Option<u32> = header(headers, "retry-after");
         let exhausted = header::<u32>(headers, "x-ratelimit-remaining") == Some(0);
-        let says_so = body.to_ascii_lowercase().contains("rate limit");
+        let body = body.to_ascii_lowercase();
+        let says_so = body.contains("rate limit");
         let limited = status == StatusCode::TOO_MANY_REQUESTS
             || (status == StatusCode::FORBIDDEN
                 && (exhausted || says_so || retry_after_s.is_some()));
@@ -330,7 +406,15 @@ impl HttpGitHub {
                 at + Span::secs(secs)
             }
         };
-        budget.until = Some(until);
+        let used_up = exhausted
+            && retry_after_s.is_none()
+            && header::<String>(headers, "x-ratelimit-resource").as_deref() == Some(resource)
+            && !body.contains("secondary rate limit");
+        if used_up {
+            budget.used_up.insert(resource, until);
+        } else {
+            budget.until = Some(until);
+        }
         Some(GitHubError::RateLimited {
             status: status.as_u16(),
             retry_after_s,
@@ -355,7 +439,7 @@ impl HttpGitHub {
         variables: Value,
     ) -> Result<(Option<Value>, Vec<Value>)> {
         let body = json!({"query": query, "variables": variables});
-        let graphql = Path::fixed("/graphql");
+        let graphql = Path::fixed(GRAPHQL_PATH);
         let answer = self.call(Method::POST, &graphql, Some(&body)).await?;
         let errors = match answer.get("errors") {
             None | Some(Value::Null) => Vec::new(),
@@ -384,6 +468,219 @@ impl HttpGitHub {
         }
     }
 
+    /// One query of a repo's PRs: the answer's `repository`, and the reason for
+    /// each PR of `tracked` that GitHub could not resolve. GitHub answers such
+    /// a PR with the data of the others and an error for its alias: one such
+    /// PR is not the repo's failure.
+    async fn query_prs(
+        &self,
+        query: &str,
+        variables: Value,
+        tracked: &[u64],
+    ) -> Result<(Value, BTreeMap<u64, String>)> {
+        let (data, errors) = self.graphql_parts(query, variables).await?;
+        let mut failed: BTreeMap<u64, String> = BTreeMap::new();
+        for error in &errors {
+            let Some(number) = alias_of(error, tracked) else {
+                return Err(graphql_failed(&errors));
+            };
+            let reason = str_at(error, "/message").map_or_else(|| error.to_string(), str::to_owned);
+            failed.entry(number).or_insert(reason);
+        }
+        let repository = data
+            .ok_or_else(|| missing("data"))?
+            .get("repository")
+            .filter(|repository| repository.is_object())
+            .cloned()
+            .ok_or_else(|| missing("repository"))?;
+        Ok((repository, failed))
+    }
+
+    /// Takes what is known of the files that `seen` changes. Another head,
+    /// base or `count` than last time starts from nothing.
+    fn file_list(&self, seen: &PrObserved, count: u64) -> FileList {
+        let last = self.files().remove(&seen.pr_ref());
+        let tried = last.as_ref().and_then(|list| list.tried);
+        last.filter(|list| {
+            list.head_sha == seen.head_sha && list.base == seen.base && list.count == count
+        })
+        .unwrap_or_else(|| FileList {
+            head_sha: seen.head_sha.clone(),
+            base: seen.base.clone(),
+            count,
+            paths: (count == 0).then(Vec::new),
+            settled: count == 0,
+            failures: 0,
+            sits_out: 0,
+            reading: Reading::default(),
+            tried,
+        })
+    }
+
+    /// Completes each PR of `read` with its changed files. Returns the PRs,
+    /// and those whose files were asked for in vain with the reason.
+    async fn with_changed_files(
+        &self,
+        read: Vec<(PrObserved, u64)>,
+    ) -> (Vec<PrObserved>, Vec<(u64, String)>) {
+        let mut listed: Vec<(PrObserved, FileList)> = read
+            .into_iter()
+            .map(|(seen, count)| {
+                let list = self.file_list(&seen, count);
+                (seen, list)
+            })
+            .collect();
+        let mut due = Vec::new();
+        for (seen, list) in &mut listed {
+            if list.sits_out > 0 {
+                list.sits_out -= 1;
+            } else if !list.settled {
+                due.push((seen, list));
+            }
+        }
+        // The PR that waited longest goes first, so that a list that never
+        // comes takes the time of the others only once.
+        due.sort_by_key(|(_, list)| list.tried);
+        let mut unlisted = Vec::new();
+        let end = Instant::now() + LISTS_TIMEOUT;
+        for (place, (seen, list)) in due.into_iter().enumerate() {
+            let no_time = "the poll had no more time for them";
+            let now = Instant::now();
+            let left = end.saturating_duration_since(now);
+            // A PR the poll does not come to keeps its place in the order.
+            if left.is_zero() {
+                unlisted.push((seen.pr, no_time.into()));
+                continue;
+            }
+            let pr = seen.pr_ref();
+            let read = self.read_files(&pr, list);
+            let reason = match tokio::time::timeout(left, read).await {
+                Ok(Ok(())) => {
+                    list.tried = Some(now);
+                    list.failures = 0;
+                    continue;
+                }
+                Ok(Err(reason)) => reason,
+                // So does one that the end of the poll cuts off, unless it
+                // had all of the poll: what was left could be too short for
+                // any list.
+                Err(_) if place > 0 => {
+                    unlisted.push((seen.pr, no_time.into()));
+                    continue;
+                }
+                Err(_) => no_time.into(),
+            };
+            unlisted.push((seen.pr, reason));
+            list.tried = Some(now);
+            // A refused call asked GitHub for nothing.
+            if self.held_until(REST).is_none() {
+                list.sits_out = (1 << list.failures.min(MAX_DOUBLINGS)) - 1;
+                list.failures += 1;
+            }
+        }
+        let prs = listed
+            .into_iter()
+            .map(|(mut seen, list)| {
+                seen.changed_files.clone_from(&list.paths);
+                if seen.state == PrState::Open {
+                    self.files().insert(seen.pr_ref(), list);
+                }
+                seen
+            })
+            .collect();
+        (prs, unlisted)
+    }
+
+    /// Reads on in `list` until it is complete, or says why it is not. Each
+    /// page is kept in `list` as it comes, so a read that ends early goes on
+    /// from there in the next poll. A list is complete only with as many
+    /// files as GitHub says the PR changes, and with the old path of each
+    /// renamed one: without them an overlapping row could launch (F6-J22).
+    async fn read_files(&self, pr: &PrRef, list: &mut FileList) -> std::result::Result<(), String> {
+        let count = list.count;
+        if count > MAX_LISTED as u64 {
+            list.settled = true;
+            return Err(format!(
+                "GitHub lists {MAX_LISTED} files at most, and the PR changes {count}"
+            ));
+        }
+        let reading = &mut list.reading;
+        while !reading.ended {
+            let page = self
+                .file_page(pr, reading.files.len() / PAGE + 1)
+                .await
+                .map_err(|error| error.to_string())?;
+            // The number of files does not say which page is the last one: a
+            // file whose type changed is two entries, and counts once.
+            reading.ended = page.len() < PAGE;
+            for (path, old_path) in page {
+                reading.files.push(path);
+                reading.old_paths.extend(old_path);
+            }
+            reading.ended |= reading.files.len() >= MAX_LISTED;
+        }
+        // The pages do not say which head they are of.
+        let head_sha = self
+            .arm_state(pr)
+            .await
+            .map_err(|error| error.to_string())?
+            .head_sha;
+        let Reading {
+            files: mut paths,
+            old_paths,
+            ..
+        } = std::mem::take(reading);
+        if head_sha != list.head_sha {
+            return Err("the head moved while they were read".into());
+        }
+        paths.sort();
+        paths.dedup();
+        if paths.len() as u64 != count {
+            return Err(format!("GitHub lists {} of {count}", paths.len()));
+        }
+        paths.extend(old_paths);
+        paths.sort();
+        paths.dedup();
+        // The first list at a head is read once more by the next poll, in
+        // case GitHub moved the head before the list.
+        list.settled = list.paths.replace(paths).is_some();
+        Ok(())
+    }
+
+    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<PrRef, FileList>> {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Page `page` of the files that `pr` changes, each with its old path if
+    /// the PR renames it. Over REST, because GraphQL gives no old path.
+    async fn file_page(&self, pr: &PrRef, page: usize) -> Result<Vec<(String, Option<String>)>> {
+        let path = Path::repo(&pr.repo)?
+            .then("/pulls/")
+            .number(pr.number)
+            .then("/files?per_page=100&page=")
+            .number(page as u64);
+        let files = self.call(Method::GET, &path, None).await?;
+        // A page holds the text of the diff, up to megabytes, and no poll
+        // reads a settled list again: it is not worth its place in the cache.
+        self.budget()
+            .etags
+            .remove(&format!("{}{}", self.api, path.0));
+        array_at(&files, "", "list of changed files")?
+            .iter()
+            .map(|file| {
+                let path =
+                    str_at(file, "/filename").ok_or_else(|| missing("path of a changed file"))?;
+                let old_path = str_at(file, "/previous_filename");
+                if old_path.is_none() && str_at(file, "/status") == Some("renamed") {
+                    return Err(missing("old path of a renamed file"));
+                }
+                Ok((path.to_owned(), old_path.map(str::to_owned)))
+            })
+            .collect()
+    }
+
     async fn pr_node_id(&self, pr: &PrRef) -> Result<String> {
         let (owner, name) = owner_name(&pr.repo)?;
         let data = self
@@ -402,31 +699,53 @@ impl HttpGitHub {
     /// them is the merge queue. Conditional, so an unchanged answer is free.
     async fn branch_rules(&self, repo: &RepoName, branch: &str) -> Result<(Vec<String>, bool)> {
         let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
-        let rules = self.call(Method::GET, &path, None).await?;
-        let mut required = Vec::new();
-        let mut merge_queue = false;
-        for rule in array_at(&rules, "", "list of branch rules")? {
-            match str_at(rule, "/type").ok_or_else(|| missing("rule type"))? {
-                "merge_queue" => merge_queue = true,
-                "required_status_checks" => {
-                    let checks = array_at(
-                        rule,
-                        "/parameters/required_status_checks",
-                        "list of required status checks",
-                    )?;
-                    for check in checks {
-                        let context = str_at(check, "/context")
-                            .ok_or_else(|| missing("status check context"))?;
-                        if !required.iter().any(|r| r == context) {
-                            required.push(context.to_owned());
-                        }
+        read_rules(&self.call(Method::GET, &path, None).await?)
+    }
+
+    /// The checks a poll holds for required. The rules are a REST read, and
+    /// the rest of the poll is GraphQL. So while the REST budget is used up
+    /// the last rules read stand: a poll that failed here would see no push.
+    async fn required_checks(&self, repo: &RepoName, branch: &str) -> Result<Vec<String>> {
+        let path = Path::repo(repo)?.then("/rules/branches/").name(branch)?;
+        let rules = match self.call(Method::GET, &path, None).await {
+            Err(limited @ GitHubError::RateLimited { .. }) => {
+                let url = format!("{}{}", self.api, path.0);
+                let budget = self.budget();
+                let (_, last) = budget.etags.get(&url).ok_or(limited)?;
+                last.clone()
+            }
+            answer => answer?,
+        };
+        Ok(read_rules(&rules)?.0)
+    }
+}
+
+/// The required checks that `rules` hold, and whether they hold the merge
+/// queue.
+fn read_rules(rules: &Value) -> Result<(Vec<String>, bool)> {
+    let mut required = Vec::new();
+    let mut merge_queue = false;
+    for rule in array_at(rules, "", "list of branch rules")? {
+        match str_at(rule, "/type").ok_or_else(|| missing("rule type"))? {
+            "merge_queue" => merge_queue = true,
+            "required_status_checks" => {
+                let checks = array_at(
+                    rule,
+                    "/parameters/required_status_checks",
+                    "list of required status checks",
+                )?;
+                for check in checks {
+                    let context =
+                        str_at(check, "/context").ok_or_else(|| missing("status check context"))?;
+                    if !required.iter().any(|r| r == context) {
+                        required.push(context.to_owned());
                     }
                 }
-                _ => {}
             }
+            _ => {}
         }
-        Ok((required, merge_queue))
     }
+    Ok((required, merge_queue))
 }
 
 /// The ruleset rules the factory requires on an integration branch, merged
@@ -502,8 +821,15 @@ fn converge_rules(current: &[Value], required: &[String]) -> Vec<Value> {
     rules
 }
 
-const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable \
-    autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid } \
+/// The fields of [`ArmState`].
+const ARM_FIELDS: &str =
+    "headRefOid autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid }";
+
+/// The fields a poll reads. The list of changed files is not one of them, only
+/// its length: an error below the list of open PRs would fail the whole poll,
+/// and so would a list that takes GitHub too long.
+const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable changedFiles \
+    autoMergeRequest { enabledAt } mergeQueueEntry { state headCommit { oid } } mergeCommit { oid } \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
       __typename \
       ... on CheckRun { name status conclusion databaseId } \
@@ -528,6 +854,36 @@ fn str_at<'v>(value: &'v Value, pointer: &str) -> Option<&'v str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
+/// `None` for a node that lacks one of [`ARM_FIELDS`] (F6-J19).
+fn parse_arm_state(node: &Value) -> Option<ArmState> {
+    // As in `parse_pr`, a field that is not there is not read as null.
+    let set = |field: &str| node.get(field).map(|value| !value.is_null());
+    Some(ArmState {
+        head_sha: str_at(node, "/headRefOid")?.to_owned(),
+        auto_merge: set("autoMergeRequest")?,
+        queued: set("mergeQueueEntry")?,
+        merged: set("mergeCommit")?,
+    })
+}
+
+/// The alias of PR `number` in an answer, read by `parse`, or why the PR was
+/// not read. `failed` holds the reasons that GitHub gave.
+fn read_alias<T>(
+    repository: &Value,
+    failed: &BTreeMap<u64, String>,
+    number: u64,
+    parse: impl FnOnce(&Value) -> Option<T>,
+) -> std::result::Result<T, String> {
+    if let Some(reason) = failed.get(&number) {
+        return Err(reason.clone());
+    }
+    let node = repository
+        .get(format!("t{number}"))
+        .filter(|node| !node.is_null())
+        .ok_or(NOT_IN_ANSWER)?;
+    Ok(parse(node).ok_or(WRONG_SHAPE)?)
+}
+
 /// The contexts of the status rollup of a PR's head commit. GitHub answers
 /// a null rollup for a commit that no check reported on, and no commit for
 /// a PR whose branch was reset to its base: neither has a check. `None` for
@@ -546,7 +902,8 @@ fn rollup_contexts(node: &Value) -> Option<&[Value]> {
         .map(Vec::as_slice)
 }
 
-/// A GraphQL pull request node as the domain's observation. `required`
+/// A GraphQL pull request node as the domain's observation, with its changed
+/// files still unknown, and the number of files the PR changes. `required`
 /// comes from the branch rules: `isRequired` needs the PR number as an
 /// argument, which one query over every open PR cannot give it.
 ///
@@ -554,8 +911,9 @@ fn rollup_contexts(node: &Value) -> Option<&[Value]> {
 /// it does not know, or a check with no kind or of a known kind with no
 /// name: that PR was not read. A default in its place would be
 /// a fact GitHub never stated, such as "auto-merge is off" (F6-J19).
-fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObserved> {
+fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObserved, u64)> {
     let head_sha = str_at(node, "/headRefOid")?.to_owned();
+    let changed_files = node.get("changedFiles")?.as_u64()?;
     // GitHub answers each of these with an object or with null. A node that
     // does not hold the field says nothing of it, so it is not read as null.
     let auto_merge = node.get("autoMergeRequest")?;
@@ -587,7 +945,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
             // A kind of check the core does not know. It is left out, and so
             // passes nothing: a required check passes only by its own name.
             // As a wrong shape it made the PR unreadable for as long as the
-            // check was there, and the disarm reads through this parser.
+            // check was there, and a push to the PR was not seen.
             _ => continue,
         };
         checks.push(Check {
@@ -597,7 +955,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
             run_id,
         });
     }
-    Some(PrObserved {
+    let seen = PrObserved {
         repo: repo.clone(),
         pr: node.get("number")?.as_u64()?,
         base: str_at(node, "/baseRefName")?.to_owned(),
@@ -620,8 +978,14 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
         queue_entry: if queue_entry.is_null() {
             None
         } else {
+            let commit = queue_entry.get("headCommit")?;
             Some(QueueEntry {
                 state: str_at(queue_entry, "/state")?.to_owned(),
+                commit_sha: if commit.is_null() {
+                    None
+                } else {
+                    Some(str_at(commit, "/oid")?.to_owned())
+                },
             })
         },
         merge_commit_sha: if merge_commit.is_null() {
@@ -630,8 +994,10 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<PrObse
             Some(str_at(merge_commit, "/oid")?.to_owned())
         },
         head_sha,
+        changed_files: None,
         observed_at: Timestamp(0),
-    })
+    };
+    Some((seen, changed_files))
 }
 
 impl GitHub for HttpGitHub {
@@ -681,7 +1047,7 @@ impl GitHub for HttpGitHub {
         tracked: &[u64],
     ) -> Result<RepoSnapshot> {
         let (owner, name) = owner_name(repo)?;
-        let (required, _) = self.branch_rules(repo, integration_branch).await?;
+        let required = self.required_checks(repo, integration_branch).await?;
         let aliases = tracked.iter().fold(String::new(), |mut out, n| {
             // Writing to a String cannot fail.
             write!(out, "t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} ").ok();
@@ -695,49 +1061,28 @@ impl GitHub for HttpGitHub {
                  checkSuites(first: 50) {{ nodes {{ status conclusion \
                    workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
         );
-        let (data, errors) = self
-            .graphql_parts(
+        let (repository, failed) = self
+            .query_prs(
                 &query,
                 json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")}),
+                tracked,
             )
             .await?;
-        // GitHub answers a PR it cannot resolve with the data of the others
-        // and an error for that alias: one such PR is not the repo's failure.
-        let mut failed: BTreeMap<u64, String> = BTreeMap::new();
-        for error in &errors {
-            let Some(number) = alias_of(error, tracked) else {
-                return Err(graphql_failed(&errors));
-            };
-            let reason = str_at(error, "/message").map_or_else(|| error.to_string(), str::to_owned);
-            failed.entry(number).or_insert(reason);
-        }
-        let data = data.ok_or_else(|| missing("data"))?;
-        let repository = data
-            .get("repository")
-            .filter(|repository| repository.is_object())
-            .ok_or_else(|| missing("repository"))?;
-        let mut prs: Vec<PrObserved> = array_at(repository, "/open/nodes", "list of open PRs")?
-            .iter()
-            .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
-            .filter_map(|node| parse_pr(repo, node, &required))
-            .collect();
+        let mut read: Vec<(PrObserved, u64)> =
+            array_at(&repository, "/open/nodes", "list of open PRs")?
+                .iter()
+                .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
+                .filter_map(|node| parse_pr(repo, node, &required))
+                .collect();
         let mut unreadable = Vec::new();
         for n in tracked {
-            if prs.iter().any(|seen| seen.pr == *n) {
+            if read.iter().any(|(seen, _)| seen.pr == *n) {
                 continue;
             }
-            let node = repository
-                .get(format!("t{n}"))
-                .filter(|node| !node.is_null());
-            let read = match (failed.remove(n), node) {
-                (Some(reason), _) => Err(reason),
-                (None, Some(node)) => {
-                    parse_pr(repo, node, &required).ok_or_else(|| WRONG_SHAPE.to_owned())
-                }
-                (None, None) => Err(NOT_IN_ANSWER.to_owned()),
-            };
-            match read {
-                Ok(pr) => prs.push(pr),
+            match read_alias(&repository, &failed, *n, |node| {
+                parse_pr(repo, node, &required)
+            }) {
+                Ok(pr) => read.push(pr),
                 Err(reason) => unreadable.push(PrUnreadable {
                     repo: repo.clone(),
                     pr: *n,
@@ -745,7 +1090,8 @@ impl GitHub for HttpGitHub {
                 }),
             }
         }
-        let head = str_at(repository, "/ref/target/oid").map(str::to_owned);
+        let (prs, unlisted) = self.with_changed_files(read).await;
+        let head = str_at(&repository, "/ref/target/oid").map(str::to_owned);
         // A head the merge queue merged has two runs of each workflow, the
         // queue's and the push's: the newest per workflow is the one.
         let mut newest: BTreeMap<String, BranchRunObserved> = BTreeMap::new();
@@ -777,9 +1123,23 @@ impl GitHub for HttpGitHub {
         Ok(RepoSnapshot {
             prs,
             unreadable,
+            unlisted,
             branch_runs,
             rate_remaining: self.budget().remaining.unwrap_or(u32::MAX),
         })
+    }
+
+    async fn arm_state(&self, pr: &PrRef) -> Result<ArmState> {
+        let (owner, name) = owner_name(&pr.repo)?;
+        let number = pr.number;
+        let query = format!(
+            "query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{ \
+               t{number}: pullRequest(number: {number}) {{ {ARM_FIELDS} }} }} }}"
+        );
+        let variables = json!({"owner": owner, "name": name});
+        let (repository, failed) = self.query_prs(&query, variables, &[number]).await?;
+        read_alias(&repository, &failed, number, parse_arm_state)
+            .map_err(|reason| GitHubError::PrUnreadable { pr: number, reason })
     }
 
     async fn enable_auto_merge(&self, pr: &PrRef, expected_head: &str) -> Result<()> {
@@ -937,7 +1297,8 @@ mod tests {
 
         for secs in [120, 240, 480, 900, 900] {
             let before = now();
-            let limited = gh.rate_limited(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "");
+            let limited =
+                gh.rate_limited(REST, StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "");
             let after = now();
 
             let until = gh.budget().until.unwrap();

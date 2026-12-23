@@ -2,6 +2,7 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::Binding;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::Refused;
@@ -158,7 +159,7 @@ fn an_unstick_waits_for_a_host_and_is_placed_when_one_fits() {
     let waiting = sim.input(unstick());
     let placed = sim.input(heartbeat("h1"));
 
-    assert_eq!(waiting, vec![]);
+    assert_eq!(waiting, vec![row_held(1, no_slot(&["linux"]))]);
     assert_eq!(placed[1], job_created(sim.current(1).job_id.0, 1));
     assert_eq!(
         placed[2],
@@ -268,6 +269,8 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_closes_and_the_task_requeues() {
                 TransitionCause::PrClosed
             ),
             unstick_cancelled("Queued { not_before: None }"),
+            // The row now waits in the queue: that is a wait of its own.
+            row_held(1, no_slot(&["linux"])),
             red_cleared(),
         ]
     );
@@ -294,7 +297,16 @@ fn an_unstick_waits_for_the_end_of_a_hard_stop() {
         scope: StopScope::Hard,
     }));
 
-    assert_eq!(under_stop, vec![]);
+    assert_eq!(
+        under_stop,
+        vec![row_held(
+            1,
+            Binding::Stop {
+                scope: StopScope::Hard,
+                until: T0 + Span::hours(5),
+            }
+        )]
+    );
     assert_eq!(waiting, Some("red PR".to_owned()));
     let new = sim.current(1);
     assert_eq!(

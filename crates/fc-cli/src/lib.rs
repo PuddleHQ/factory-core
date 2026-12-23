@@ -319,6 +319,15 @@ async fn task_add(client: &mut Client, key: String, add: TaskAdd) -> Result<Stri
     ))
 }
 
+/// Why something waits, or nothing when it does not.
+fn held(wait: &str) -> String {
+    if wait.is_empty() {
+        String::new()
+    } else {
+        format!(" held: {wait}")
+    }
+}
+
 fn status(reply: &pb::StatusReply) -> String {
     let mut lines = vec![format!("last event {}", reply.last_event_seq)];
     for t in &reply.tasks {
@@ -327,6 +336,7 @@ fn status(reply: &pb::StatusReply) -> String {
         } else {
             format!(" blocked: {}", t.blocked_reason)
         };
+        let wait = held(&t.wait);
         let job = if t.current_job.is_empty() {
             String::new()
         } else {
@@ -346,7 +356,7 @@ fn status(reply: &pb::StatusReply) -> String {
             })
             .collect();
         lines.push(format!(
-            "task {} [{}] {} {}{blocked}{job}{}",
+            "task {} [{}] {} {}{blocked}{wait}{job}{}",
             t.task_id,
             t.priority,
             t.state,
@@ -354,6 +364,24 @@ fn status(reply: &pb::StatusReply) -> String {
             prs.concat()
         ));
     }
+    lines.extend(reply.jobs.iter().map(|j| {
+        let attempt = if j.attempt == 0 {
+            String::new()
+        } else {
+            format!(
+                " | {}/{} {} on {} ({} counted deaths)",
+                j.job_id, j.attempt, j.attempt_state, j.host_id, j.counted_deaths
+            )
+        };
+        format!(
+            "job {} [{}] {} {}{}{attempt}",
+            j.job_id,
+            j.priority,
+            j.kind,
+            j.subject,
+            held(&j.wait)
+        )
+    }));
     lines.extend(reply.hosts.iter().map(|h| {
         format!(
             "host {} {} ({} live attempts)",
@@ -372,7 +400,20 @@ fn status(reply: &pb::StatusReply) -> String {
             .iter()
             .map(|a| format!("alert {} {} {}", a.kind, a.subject, a.detail)),
     );
-    let mut out = lines.join("\n");
+    lines.iter().map(|line| one_line(line)).collect()
+}
+
+/// A line of the status with its control characters escaped, and its end.
+/// Titles, tags and texts come from outside, and a newline in one would forge a line.
+fn one_line(line: &str) -> String {
+    let mut out = String::new();
+    for c in line.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
     out.push('\n');
     out
 }

@@ -18,6 +18,7 @@
 //!   recorded.
 
 mod apply;
+pub mod binding;
 pub mod brief;
 mod decide;
 pub mod event;
