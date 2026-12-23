@@ -1254,12 +1254,14 @@ unit 22, issue 35 is open.
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
 `changed_files[]`, `Binding` with `queue.held`, `fill.stopped` with its alerts, edges,
 `core task remove-dep` and `core task drop`, scoped STOPs, pacing, overlap and the area cap,
-the total order, `core queue`. From `fill.stopped` on, the parts are separate modules.
+the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
+(F4-J33). From `fill.stopped` on, the parts are separate modules.
 
 **Versions.** `STATE_VERSION` and `RULES_VERSION` are taken in the order of landing: a branch
 takes the next free number when it is rebased. After the first raise of `RULES_VERSION`, run
 `tools/dev-live.sh replay-check` again on the log of 2026-12-20. On 2026-12-23 it differed at
-event 77: clearing an alert came after that log, and the log still counts as version 1.
+event 77: clearing an alert came after that log, and the log still counts as version 1. After
+the raise the check says NOT CHECKED (exit 2) there, which is expected and is no pass.
 
 The rules for every agent are in `.audit/mwe-standing-orders.md`, and the reviewers' brief is
 `.audit/mwe-review-brief.md`. What the code lacks is listed in
