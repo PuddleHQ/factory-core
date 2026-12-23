@@ -7,12 +7,10 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::git;
+use common::{LOG_IN, git, web_remote};
 use fc_daemon::config::Config;
 use fc_daemon::git::{keep_reason, mirror_path, prepare, remove, worktree_path};
 use fc_daemon::ledger::{AttemptKey, Placed};
@@ -847,30 +845,6 @@ async fn a_judged_head_does_not_wait_for_the_mirror_of_a_worker() {
     assert!(!the_worker_was_placed);
 }
 
-/// A web server that takes every request and gives `reply` to each, or no
-/// answer at all. Returns the URL of a repository on it, and the requests.
-fn web_remote(reply: Option<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
-    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/acme/api.git", server.local_addr().unwrap());
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let seen = requests.clone();
-    std::thread::spawn(move || {
-        let mut held = Vec::new();
-        for stream in server.incoming() {
-            let mut stream = stream.unwrap();
-            let mut request = String::new();
-            let mut lines = BufReader::new(stream.try_clone().unwrap());
-            while lines.read_line(&mut request).unwrap() > 2 {}
-            seen.lock().unwrap().push(request);
-            match reply {
-                Some(reply) => stream.write_all(reply.as_bytes()).unwrap(),
-                None => held.push(stream),
-            }
-        }
-    });
-    (url, requests)
-}
-
 /// The processes with `text` in their command line, but for the zombies.
 fn processes_that_name(text: &str) -> Vec<String> {
     std::fs::read_dir("/proc")
@@ -936,10 +910,7 @@ async fn a_judged_placement_dropped_half_way_leaves_no_process_and_no_directory(
 #[tokio::test]
 async fn a_judged_placement_logs_in_with_the_helper_and_no_error_holds_the_token() {
     let rig = Rig::new();
-    let (url, requests) = web_remote(Some(
-        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"r\"\r\n\
-         Content-Length: 0\r\nConnection: close\r\n\r\n",
-    ));
+    let (url, requests) = web_remote(Some(LOG_IN));
     let answer = rig.dir.path().join("answer");
     std::fs::write(&answer, "username=x-access-token\npassword=ghs-secret\n").unwrap();
     let helper = format!("!cat {} #", answer.display());

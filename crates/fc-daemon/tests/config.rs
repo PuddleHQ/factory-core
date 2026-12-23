@@ -179,3 +179,18 @@ fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
         (false, Some(PathBuf::from("/opt/fake")), 3)
     );
 }
+
+#[test]
+fn the_limit_on_a_judged_placement_is_under_the_start_deadline_and_not_zero() {
+    let with = |seconds: u64| format!("{REQUIRED}judged_placement_s = {seconds}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let taken = |seconds| load(dir.path(), &with(seconds)).unwrap().judged_placement_s;
+    assert_eq!([taken(1), taken(599)], [1, 599]);
+    assert_eq!(
+        [error(&with(0)), error(&with(600))],
+        [0, 600].map(|seconds| format!(
+            "judged_placement_s is {seconds}, and must be at least 1 and under the core's start \
+             deadline of 600 s"
+        ))
+    );
+}

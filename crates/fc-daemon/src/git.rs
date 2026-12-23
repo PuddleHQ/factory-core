@@ -113,8 +113,9 @@ const KILLED_LIMIT: Duration = Duration::from_secs(10);
 /// which names no remote, filter, driver, hook or monitor: not the user's
 /// config and not the system's. It reads no attributes of the commit and no
 /// attributes file of the user, so no attribute changes a checked-out file or
-/// hides a file's diff. A git older than 2.41 has no `--attr-source` and
-/// fails here, and so places nothing.
+/// hides a file's diff. It has no home directory, or a login in `~/.netrc`
+/// would go to the remote before the helper's. A git older than 2.41 has no
+/// `--attr-source` and fails here, and so places nothing.
 async fn git_judged(repo: &Path, limit: &Limit, args: &[&str]) -> anyhow::Result<String> {
     git_judged_to(repo, limit, args, Stdio::piped()).await
 }
@@ -137,6 +138,7 @@ async fn git_judged_to(
     let git = command(repo, &all)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("HOME", "/dev/null")
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(stdout)

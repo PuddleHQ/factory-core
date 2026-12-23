@@ -812,10 +812,12 @@ the base come from GitHub, into the run's own repository. Nothing comes from the
 mirror: no object, no ref and no config. The daemon runs one fetch there, with the
 attempt's credential helper and the git config of F5-J33:
 
-`git fetch --no-tags --no-write-fetch-head --no-auto-maintenance <url> <head_sha>
+`git fetch --quiet --no-tags --no-write-fetch-head --no-auto-maintenance <url> <head_sha>
 +refs/heads/<base_branch>:refs/judged/base`
 
-`<url>` comes from the daemon's config. The repository has no remote configured, so
+The daemon refuses an `Assign` whose judged commit is not a whole id of 40 hex digits,
+because git reads a shorter one as the name of a ref. `<url>` comes from the daemon's
+config. The repository has no remote configured, so
 no config can point the fetch elsewhere. The merge base, the checkout and the diff
 follow from the commit and `refs/judged/base`. A deleted branch does not stop a
 placement: GitHub gave the head of a merged PR by its id after its branch was deleted
@@ -1955,7 +1957,8 @@ Reversible defaults, for the register in
     runs, and no attribute changes a checked-out file or hides the diff of a
     file. A test fails when any one of these five is removed. A URL that the user's
     config rewrites, and a proxy or a CA that it names, do not act on the fetch
-    either. The head's `.gitmodules` cannot leave the change of a submodule out of
+    either. Git gets no home directory, so no login of the user's `~/.netrc` goes to the
+    remote. The head's `.gitmodules` cannot leave the change of a submodule out of
     the diff (`--ignore-submodules=none`).
   - **The prompt.** The CLI reads the file that an `@path` in a prompt names. It
     does so without a tool call, and for a path outside the run's directory, which
@@ -2052,7 +2055,9 @@ The next eight are of 2026-12-23, for the `review` job.
   nothing looks like a review.
 - **F5-J41**: a placement of a judged head may take 5 min. Rejected: START_DEADLINE alone,
   because it ends the attempt as `runtime-dropped`, which is not counted, and leaves the git
-  processes running. Rejected: a limit on the size, because a large diff can be right.
+  processes running. For the same reason the daemon does not start with a
+  `judged_placement_s` of START_DEADLINE (600 s) or more, or of 0. Rejected: a limit on the
+  size, because a large diff can be right.
 - **F5-J42** (narrows J81; [07-open-questions.md](../07-open-questions.md#the-review-job-before-the-code-2026-12-23)
   names the confirmed rule it touches): the rejects of a job without a task that count, and the
   end at the fifth. Rejected: a reject reason that ends the job at once, because the daemon

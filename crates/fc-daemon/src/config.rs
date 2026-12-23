@@ -42,7 +42,8 @@ pub struct Config {
     #[serde(default = "default_resource_sample_ms")]
     pub resource_sample_ms: u64,
     /// The limit on the placement of a judged head, in seconds: the fetch,
-    /// the checkout and the diff together (default 5 min, F5-J41).
+    /// the checkout and the diff together (default 5 min, F5-J41). From 1 to
+    /// 599.
     #[serde(default = "default_judged_placement_s")]
     pub judged_placement_s: u64,
 }
@@ -99,13 +100,17 @@ impl Default for ProbeConfig {
     }
 }
 
+/// The core's `START_DEADLINE` (10 min). It ends an attempt that has not
+/// started by then, so a limit on the placement has to come before it, or the
+/// core never hears why the placement ended.
+const START_DEADLINE_S: u64 = 600;
+
 fn default_repo_url() -> String {
     "https://github.com/{repo}.git".to_owned()
 }
 fn default_resource_sample_ms() -> u64 {
     10_000
 }
-/// Under the core's `START_DEADLINE` of 10 min, so the core hears why.
 fn default_judged_placement_s() -> u64 {
     300
 }
@@ -140,6 +145,13 @@ impl Config {
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         if !cfg.core_url.starts_with("https://") {
             bail!("core_url must be https:// (the stream carries tokens, J91)");
+        }
+        if !(1..START_DEADLINE_S).contains(&cfg.judged_placement_s) {
+            bail!(
+                "judged_placement_s is {}, and must be at least 1 and under the core's start \
+                 deadline of {START_DEADLINE_S} s",
+                cfg.judged_placement_s
+            );
         }
         for (name, rt) in &cfg.runtimes {
             match name.as_str() {

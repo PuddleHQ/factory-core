@@ -378,6 +378,50 @@ async fn a_run_without_structured_output_is_resumed_once() {
     assert_eq!(kinds, ["steps", "resume_steps"]);
 }
 
+/// The user's `~/.netrc` has a login for the remote. The fetch of a judged
+/// head does not send it: the one login is the attempt's token, which git
+/// gets from the daemon's credential helper.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_of_a_judged_head_logs_in_with_the_attempts_token_only() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let home = host.dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".netrc"),
+        "machine 127.0.0.1\nlogin worker\npassword from-netrc\n",
+    )
+    .unwrap();
+    let (url, requests) = web_remote(Some(LOG_IN));
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("HOME", &home)]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    let core_msg::Body::Assign(mut judged) = host.assign("J-1", "J-1", &json!({})) else {
+        unreachable!()
+    };
+    let worktree = judged.worktree.as_mut().unwrap();
+    worktree.repo = url;
+    worktree.branch = String::new();
+    worktree.start_from_sha.clone_from(&host.base_sha);
+    worktree.judged_head = true;
+    link.send(1, core_msg::Body::Assign(judged)).await;
+    link.until(|b| matches!(b, Body::Reject(_))).await;
+
+    let logins: Vec<Option<String>> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            let login = request.split_once("Authorization: ")?.1;
+            Some(login.lines().next()?.to_owned())
+        })
+        .collect();
+    // x-access-token:ghs-secret-token
+    let token = "Basic eC1hY2Nlc3MtdG9rZW46Z2hzLXNlY3JldC10b2tlbg==";
+    assert_eq!(logins, [None, Some(token.to_owned())]);
+}
+
 /// No write that fails gives the reviewer a part of the change. The daemon's
 /// `git` here is the real one with a limit on the size of a file, so a write
 /// past the limit fails with EFBIG and what came before it stays. It stands
@@ -438,9 +482,11 @@ async fn a_judged_head_whose_files_or_diff_are_cut_short_is_rejected() {
         let msgs = link
             .until(|b| matches!(b, Body::Reject(_)) || is_terminal(b))
             .await;
-        ends.push(match msgs.last().unwrap().body.as_ref().unwrap() {
-            Body::Reject(reject) => reject.detail.clone(),
-            _ => "placed".to_owned(),
+        let end = msgs.last().unwrap().body.as_ref().unwrap();
+        ends.push(if let Body::Reject(reject) = end {
+            reject.detail.clone()
+        } else {
+            "placed".to_owned()
         });
     }
 
