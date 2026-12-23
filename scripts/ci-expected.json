@@ -273,6 +273,10 @@
             }
           },
           {
+            "name": "scripts/check.sh test coverage",
+            "env": {
+              "GITHUB_TOKEN": "${{ github.token }}"
+            },
             "run": "scripts/check.sh test coverage"
           },
           {
@@ -336,6 +340,7 @@
           },
           {
             "env": {
+              "GITHUB_TOKEN": "${{ github.token }}",
               "MUTANTS_FULL": "\"1\"",
               "MUTANTS_SHARD": "${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}",
               "MUTANTS_IN_PLACE": "\"1\""

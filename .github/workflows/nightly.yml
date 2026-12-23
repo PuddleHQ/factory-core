@@ -34,7 +34,12 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache-key: checks
-      - run: scripts/check.sh test coverage
+      - name: scripts/check.sh test coverage
+        env:
+          # The build of the test Postgres reads a release list from GitHub's API.
+          # Without a login the runner shares its limit with others and gets a 403.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/check.sh test coverage
       - name: Report a baseline that can rise
         run: |
           cp scripts/coverage-baseline.json target/cov/baseline-before.json
@@ -83,6 +88,7 @@ jobs:
         with:
           cache-key: mutants
       - env:
+          GITHUB_TOKEN: ${{ github.token }}
           MUTANTS_FULL: "1"
           MUTANTS_SHARD: ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}
           MUTANTS_IN_PLACE: "1"
