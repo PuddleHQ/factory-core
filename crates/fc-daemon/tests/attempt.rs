@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{assistant, git, init, result};
+use common::{assistant, git, gone, init, result};
 use fc_daemon::attempt::{self, Control, Ctx, Environ, Procs};
 use fc_daemon::config::Config;
 use fc_daemon::cred::Creds;
@@ -986,15 +986,6 @@ fn background_pid(rig: &Rig, job: &str) -> i32 {
         .trim()
         .parse()
         .unwrap()
-}
-
-/// Waits until process `pid` has gone; within 30 s.
-async fn gone(pid: i32) {
-    let deadline = Instant::now() + common::WAIT;
-    while common::alive(pid) {
-        assert!(Instant::now() < deadline, "process {pid} runs on");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 /// The outsider of `sh_outsider` still runs, and so still holds the stdout
