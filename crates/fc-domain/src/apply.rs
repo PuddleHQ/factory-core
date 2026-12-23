@@ -632,6 +632,8 @@ impl State {
                     record.auto_merge = AutoMerge::Armed {
                         head: e.head_sha.clone(),
                     };
+                    // `was_armed` lets the queue's commit get a `success`, so
+                    // a late read-back for a head the PR left must not set it.
                     if record.is_armed() {
                         record.was_armed = true;
                         if record.state == LandingState::Green {
@@ -660,10 +662,19 @@ impl State {
                 }
             }
             EventBody::ReviewStatusRequested(e) => {
+                // GitHub shows the newest status of a commit on every PR with
+                // that head. So this one covers the opposite one of another PR,
+                // which is due again once it is allowed again (F6-J43).
+                for record in self.landings.iter_mut().filter(|l| l.pr.repo == e.repo) {
+                    record
+                        .review_posts
+                        .retain(|post| post.sha != e.sha || post.state == e.state);
+                }
                 let pr = e.pr_ref();
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
                     record.review_posts.push(ReviewPost {
                         sha: e.sha.clone(),
+                        state: e.state,
                         judgment_id: e.judgment_id,
                         posted_at: None,
                     });

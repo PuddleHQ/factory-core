@@ -13,8 +13,8 @@ use crate::model::{
     FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobState, KeptPath,
     KillReason, LandingState, LimitSource, Limits, PoolState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome,
-    RunningAttempt, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind, TaskSource,
-    TaskState, Taskless, Tier, Totals, UsageWindow,
+    RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind,
+    TaskSource, TaskState, Taskless, Tier, Totals, UsageWindow,
 };
 use crate::payload::{
     InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
@@ -633,12 +633,14 @@ pub struct LandingRecord {
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
     pub disarm_requested: Option<LanderDisarm>,
     pub was_queued: bool,
-    /// `lander.armed` named this head, and no disarm ended since. The queue
-    /// turns auto-merge off, so `auto_merge` does not say it.
+    /// `lander.armed` named this head, and since then no disarm ended, the
+    /// queue did not take it out and the PR did not close. The queue turns
+    /// auto-merge off, so `auto_merge` does not say it.
     pub was_armed: bool,
     pub refusal: Option<Refusal>,
-    /// Every `review.status_requested` of the PR. They outlive a head: a
-    /// commit gets one status per verdict, also when it comes back.
+    /// The `review.status_requested` of the PR that no opposite status of
+    /// another PR covered. They outlive a head: a commit gets one status per
+    /// verdict, also when it comes back.
     pub review_posts: Vec<ReviewPost>,
 }
 
@@ -646,6 +648,7 @@ pub struct LandingRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewPost {
     pub sha: String,
+    pub state: StatusState,
     pub judgment_id: JudgmentId,
     /// `None` until `review.status_posted`.
     pub posted_at: Option<Timestamp>,
@@ -664,7 +667,7 @@ impl LandingRecord {
         !matches!(self.state, LandingState::Merged | LandingState::Closed)
     }
 
-    /// What the core did about `status` so far.
+    /// The request for `status` that still stands.
     #[must_use]
     pub fn review_post(&self, status: &ReviewStatus) -> Option<&ReviewPost> {
         self.review_posts

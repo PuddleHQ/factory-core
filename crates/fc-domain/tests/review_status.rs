@@ -302,6 +302,7 @@ fn a_status_that_was_posted_is_never_asked_for_again() {
     assert_eq!(all_requested(&sim), [success(1, HEAD), success(1, Q1)]);
     let post = |sha: &str| ReviewPost {
         sha: sha.into(),
+        state: StatusState::Success,
         judgment_id: JudgmentId(1),
         posted_at: Some(T0),
     };
@@ -384,6 +385,51 @@ fn a_queue_entry_of_an_armed_head_without_a_passing_verdict_gets_no_success() {
     );
 }
 
+/// Whoever opens the pull request again and queues it is not the core.
+#[test]
+fn a_pull_request_that_was_closed_or_merged_is_not_armed_by_the_core_any_more() {
+    for over in [PrState::Closed, PrState::Merged] {
+        let mut sim = passed_and_armed();
+        let mut ended = seen(7, HEAD);
+        ended.state = over;
+        sim.input(observed(ended));
+
+        let queued_by_another = sim.input(in_queue(HEAD, Some(Q1)));
+
+        assert_eq!(requested(&queued_by_another), [], "{over:?}");
+        assert_eq!(owed(&sim), [success(1, HEAD)], "{over:?}");
+    }
+}
+
+#[test]
+fn a_head_that_the_queue_took_out_needs_a_new_arm_of_the_core() {
+    let mut sim = passed_and_armed();
+    sim.input(in_queue(HEAD, Some(Q1)));
+    sim.input(observed(seen(7, HEAD)));
+    let after_failure = sim.state.landings[0].state;
+
+    let queued_by_another = sim.input(in_queue(HEAD, Some(Q2)));
+    let on_arm = sim.input(armed(HEAD));
+
+    assert_eq!(after_failure, LandingState::QueueFailed);
+    assert_eq!(requested(&queued_by_another), []);
+    assert_eq!(requested(&on_arm), [success(1, Q2)]);
+}
+
+/// The core armed `HEAD`, and the push came before the read-back.
+#[test]
+fn a_late_read_back_of_the_arm_of_an_old_head_does_not_arm_the_new_one() {
+    let mut sim = landing();
+    sim.input(observed(seen(7, HEAD2)));
+    pass(&mut sim, head(7, HEAD2));
+
+    sim.input(armed(HEAD));
+    sim.input(in_queue(HEAD2, Some(Q1)));
+
+    let commits: Vec<String> = all_requested(&sim).into_iter().map(|s| s.sha).collect();
+    assert_eq!(commits, [HEAD2]);
+}
+
 /// It is not known what GitHub does to the entry of a head that was pushed
 /// over, nor which head its commit then holds.
 #[test]
@@ -450,36 +496,114 @@ fn a_status_of_a_queue_commit_asked_for_before_a_landing_stop_waits_for_its_end(
     assert_eq!(owed(&sim), [success(1, HEAD), success(1, Q1)]);
 }
 
+/// The status of V-`judgment` for PR 8 at `HEAD`, on that head.
+fn on_8(judgment: u64, state: StatusState) -> ReviewStatus {
+    ReviewStatus {
+        pr: 8,
+        ..status(judgment, HEAD, state)
+    }
+}
+
 /// GitHub keeps a status per commit, so the success of one pull request
 /// would show on the other, which the core blocked.
 #[test]
 fn a_block_on_one_of_two_pull_requests_with_the_same_head_stands_on_the_commit() {
-    let of_8 = ReviewStatus {
-        pr: 8,
-        ..status(1, HEAD, StatusState::Failure)
+    let failure = on_8(1, StatusState::Failure);
+    let mut sim = landing();
+    open_pr(&mut sim, 2, 8, HEAD);
+    let on_block = block(&mut sim, head(8, HEAD));
+    let on_pass = pass(&mut sim, head(7, HEAD));
+    let while_blocked = owed(&sim);
+    let held_by = |sim: &Sim, number| {
+        let held = sim.state.review_held_by(&pr(number));
+        held.map(|(by, verdict)| (by.clone(), verdict))
     };
-    let mut block_first = landing();
-    open_pr(&mut block_first, 2, 8, HEAD);
-    let on_block = block(&mut block_first, head(8, HEAD));
-    let on_pass = pass(&mut block_first, head(7, HEAD));
-    let while_blocked = owed(&block_first);
-    let on_fix = block_first.input(observed(seen(8, HEAD2)));
+    let held = (held_by(&sim, 7), held_by(&sim, 8));
+    let on_fix = sim.input(observed(seen(8, HEAD2)));
+    let held_after_the_fix = held_by(&sim, 7);
 
-    let mut pass_first = landing();
-    open_pr(&mut pass_first, 2, 8, HEAD);
-    pass(&mut pass_first, head(7, HEAD));
-    block(&mut pass_first, head(8, HEAD));
-
-    assert_eq!(requested(&on_block), slice(&of_8));
+    assert_eq!(requested(&on_block), slice(&failure));
     assert_eq!(requested(&on_pass), []);
-    assert_eq!(while_blocked, slice(&of_8));
+    assert_eq!(while_blocked, slice(&failure));
+    assert_eq!(held, (Some((pr(8), JudgmentId(1))), None));
     assert_eq!(requested(&on_fix), [success(2, HEAD)]);
+    assert_eq!(held_after_the_fix, None);
+}
+
+/// The success of the other pull request went over its failure. The head is
+/// green on GitHub then, so the arm is due too, and the failure goes first.
+#[test]
+fn a_blocked_pull_request_that_is_back_on_a_shared_head_fails_it_again() {
+    let mut sim = landing();
+    open_pr(&mut sim, 2, 8, HEAD);
+    let failure = on_8(1, StatusState::Failure);
+    block(&mut sim, head(8, HEAD));
+    sim.input(posted(failure.clone()));
+    pass(&mut sim, head(7, HEAD));
+    sim.input(observed(seen(8, HEAD2)));
+    sim.input(posted(success(2, HEAD)));
+
+    let back = sim.input(observed(seen(8, HEAD)));
+    let mut due: Vec<Effect> = sim
+        .state
+        .outbox()
+        .iter()
+        .filter_map(Intent::effect)
+        .collect();
+    due.retain(|effect| !matches!(effect, Effect::RevokeToken { .. }));
+    sim.input(posted(failure.clone()));
+    let seen_again = sim.input(observed(seen(8, HEAD)));
+    let away_again = sim.input(observed(seen(8, HEAD2)));
+
+    assert_eq!(requested(&back), slice(&failure));
     assert_eq!(
-        owed(&pass_first),
-        [ReviewStatus {
-            judgment_id: JudgmentId(2),
-            ..of_8
-        }]
+        due,
+        [
+            Effect::PostStatus {
+                pr: pr(8),
+                sha: HEAD.into(),
+                judgment_id: JudgmentId(1),
+            },
+            Effect::Arm {
+                pr: pr(8),
+                head_sha: HEAD.into(),
+            }
+        ]
+    );
+    assert_eq!(requested(&seen_again), []);
+    assert_eq!(requested(&away_again), [success(2, HEAD)]);
+    sim.assert_replays();
+}
+
+#[test]
+fn a_block_after_the_pass_of_another_pull_request_covers_it_while_both_have_the_head() {
+    let mut sim = landing();
+    open_pr(&mut sim, 2, 8, HEAD);
+    pass(&mut sim, head(7, HEAD));
+    sim.input(posted(success(1, HEAD)));
+
+    let on_block = block(&mut sim, head(8, HEAD));
+    let while_blocked = owed(&sim);
+    let on_fix = sim.input(observed(seen(8, HEAD2)));
+
+    let failure = on_8(2, StatusState::Failure);
+    assert_eq!(requested(&on_block), slice(&failure));
+    assert_eq!(while_blocked, slice(&failure));
+    assert_eq!(requested(&on_fix), [success(1, HEAD)]);
+}
+
+/// Two passes say the same of the commit, so neither covers the other.
+#[test]
+fn two_passes_on_one_head_are_posted_once_each() {
+    let mut sim = landing();
+    open_pr(&mut sim, 2, 8, HEAD);
+    pass(&mut sim, head(7, HEAD));
+    pass(&mut sim, head(8, HEAD));
+    sim.input(observed(seen(8, HEAD)));
+
+    assert_eq!(
+        all_requested(&sim),
+        [success(1, HEAD), on_8(2, StatusState::Success)]
     );
 }
 

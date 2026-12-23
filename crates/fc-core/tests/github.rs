@@ -34,8 +34,8 @@ use fc_github::{
     AppliedSettings, ArmState, ClosedPr, FakeQueue, FakeStatus, FileFake, GitHub, GitHubError,
     MintedToken, NewPr, PrHandle, RepoSnapshot, Secret, SeenStatus,
 };
-use fc_proto::operator::v1::StatusRequest;
 use fc_proto::operator::v1::operator_server::Operator as _;
+use fc_proto::operator::v1::{StatusReply, StatusRequest};
 use fc_store::NewEvent;
 use fc_testkit::TestDb;
 use std::collections::VecDeque;
@@ -2299,6 +2299,11 @@ async fn a_pull_request_github_refuses_is_given_up_until_the_operator_asks() {
 
 /// The kinds of the alerts in the order `core status` shows them.
 async fn alert_kinds_of_status(writer: &Writer) -> Vec<String> {
+    let reply = status_of_core(writer).await;
+    reply.alerts.into_iter().map(|a| a.kind).collect()
+}
+
+async fn status_of_core(writer: &Writer) -> StatusReply {
     let token = OperatorToken {
         actor: OperatorActor::User,
         hash: token_hash("fco_user"),
@@ -2308,8 +2313,7 @@ async fn alert_kinds_of_status(writer: &Writer) -> Vec<String> {
     request
         .metadata_mut()
         .insert("authorization", "Bearer fco_user".parse().unwrap());
-    let reply = service.status(request).await.unwrap().into_inner();
-    reply.alerts.into_iter().map(|a| a.kind).collect()
+    service.status(request).await.unwrap().into_inner()
 }
 
 /// F6-J37: a disarm GitHub refuses is tried every thirty seconds for as long
@@ -2746,13 +2750,18 @@ async fn start_review(writer: &Writer, number: u64) -> AttemptRef {
 
 /// Ends the review `at` as `notes` with one finding.
 async fn give_notes(writer: &Writer, at: AttemptRef) {
+    give(writer, at, "notes", false).await;
+}
+
+/// Ends the review `at` as `verdict` with one finding.
+async fn give(writer: &Writer, at: AttemptRef, verdict: &str, blocking: bool) {
     let payload = serde_json::json!({
         "schema": "review/1",
         "kind": "review",
         "payload": {
-            "verdict": "notes",
-            "findings": [{"file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": false}],
-            "summary": "one note"
+            "verdict": verdict,
+            "findings": [{"file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": blocking}],
+            "summary": "one finding"
         },
         "brief_final": {"finished": "f", "done": [], "verified": [], "decisions": [],
             "dead_ends": [], "next_step": "none"}
@@ -3018,4 +3027,33 @@ async fn a_status_github_refuses_is_given_up_until_the_operator_asks() {
     );
     assert_eq!(statuses_on(&gh, TASK_HEAD), [status_of(at)]);
     assert_eq!(effect_alerts(&writer.state()), []);
+}
+
+/// The passed one waits with nothing else to say why.
+#[tokio::test]
+async fn the_status_names_the_block_that_holds_back_a_pass_on_the_same_head() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    let second = add_task(&writer, 2).await;
+    report_finish(&writer, &gh, second, 2, serde_json::json!([])).await;
+    let second_pr = PrRef {
+        repo: repo(),
+        number: 2,
+    };
+    until(&writer, |state| state.landing(&second_pr).is_some()).await;
+    let at = start_review(&writer, 2).await;
+    give(&writer, at, "block", true).await;
+    let at = start_review(&writer, 1).await;
+    give_notes(&writer, at).await;
+
+    let held: Vec<String> = status_of_core(&writer)
+        .await
+        .tasks
+        .into_iter()
+        .flat_map(|task| task.prs)
+        .map(|pr| pr.review_held_by)
+        .collect();
+
+    assert_eq!(held, ["acme/widgets#2 (V-1 block)", ""]);
 }

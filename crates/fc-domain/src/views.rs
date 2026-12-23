@@ -2,7 +2,7 @@
 //! operator command, which effects are still owed, and when to tick next.
 
 use crate::event::EventBody;
-use crate::ids::{AttemptRef, HostId, PrRef, RepoName, TaskId, Timestamp};
+use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
     DisarmReason, Effect, FinishedAttempt, HostState, KillReason, LandingState, TaskState,
@@ -223,6 +223,19 @@ impl State {
 
     fn owed_to_landings(&self, out: &mut Vec<Intent>) {
         for record in &self.landings {
+            // Before the arm: a `failure` is to stand when GitHub sees that.
+            for status in reviews::allowed(self, record) {
+                let asked = record
+                    .review_post(&status)
+                    .is_some_and(|post| post.posted_at.is_none());
+                if let Some(judgment) = self.judgments.get(&status.judgment_id).filter(|_| asked) {
+                    let description = reviews::description(judgment);
+                    out.push(Intent::PostStatus {
+                        status,
+                        description,
+                    });
+                }
+            }
             if record.arm_requested && record.state == LandingState::Green {
                 out.push(Intent::Arm {
                     pr: record.pr.clone(),
@@ -236,19 +249,14 @@ impl State {
                     reason: asked.reason,
                 });
             }
-            for status in reviews::allowed(self, record) {
-                let asked = record
-                    .review_post(&status)
-                    .is_some_and(|post| post.posted_at.is_none());
-                if let Some(judgment) = self.judgments.get(&status.judgment_id).filter(|_| asked) {
-                    let description = reviews::description(judgment);
-                    out.push(Intent::PostStatus {
-                        status,
-                        description,
-                    });
-                }
-            }
         }
+    }
+
+    /// The PR whose `block` holds back the `success` of `pr`, with that
+    /// verdict: both have the same head (F6-J43).
+    #[must_use]
+    pub fn review_held_by(&self, pr: &PrRef) -> Option<(&PrRef, JudgmentId)> {
+        reviews::held_by(self, self.landing(pr)?)
     }
 
     /// The earliest time after `now` at which a rule may fire with no new

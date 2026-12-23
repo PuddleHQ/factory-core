@@ -2,7 +2,7 @@
 
 use super::{Batch, name};
 use crate::event::EventBody;
-use crate::ids::PrRef;
+use crate::ids::{JudgmentId, PrRef};
 use crate::landing::REVIEW;
 use crate::model::{ReviewSubject, ReviewVerdict, StatusState, StopScope};
 use crate::payload::{Judged, JudgmentRecorded, ReviewStatus};
@@ -17,7 +17,7 @@ use crate::state::{LandingRecord, State};
 /// |---|---|---|
 /// | the current head | `failure` | the verdict on it is `block` |
 /// | the current head | `success` | the verdict is `pass` or `notes`, and `block` for no other open PR of that head |
-/// | the queue's commit | `success` | as for the head, the core armed that head and took it back in no disarm, and no landing STOP is on |
+/// | the queue's commit | `success` | as for the head, `LandingRecord::was_armed`, no disarm is asked for, and no landing STOP is on |
 ///
 /// All of it on an open PR of a repo that requires `review`.
 pub(crate) fn allowed(state: &State, record: &LandingRecord) -> Vec<ReviewStatus> {
@@ -35,24 +35,42 @@ pub(crate) fn allowed(state: &State, record: &LandingRecord) -> Vec<ReviewStatus
         state: status,
         judgment_id: judgment.judgment_id,
     };
-    if is_block(judgment) {
-        return vec![on(&record.head_sha, StatusState::Failure)];
+    let Judged::Review { verdict, .. } = &judgment.judged;
+    match verdict {
+        ReviewVerdict::Block => vec![on(&record.head_sha, StatusState::Failure)],
+        ReviewVerdict::Pass | ReviewVerdict::Notes if held_by(state, record).is_some() => {
+            Vec::new()
+        }
+        ReviewVerdict::Pass | ReviewVerdict::Notes => {
+            [Some(record.head_sha.as_str()), queue_commit(state, record)]
+                .into_iter()
+                .flatten()
+                .map(|sha| on(sha, StatusState::Success))
+                .collect()
+        }
     }
-    // GitHub keeps a status per commit and not per PR (F6-J43).
-    let blocked_elsewhere = state.landings.iter().any(|other| {
-        other.is_open()
-            && other.pr.repo == record.pr.repo
-            && other.head_sha == record.head_sha
-            && verdict(state, other).is_some_and(is_block)
-    });
-    if blocked_elsewhere {
-        return Vec::new();
+}
+
+/// The open PR whose `block` holds back the `success` of this one, since both
+/// have the same head. GitHub keeps a status per commit and not per PR
+/// (F6-J43).
+pub(crate) fn held_by<'s>(
+    state: &'s State,
+    record: &LandingRecord,
+) -> Option<(&'s PrRef, JudgmentId)> {
+    if !record.is_open() || !requires_review(state, &record.pr) {
+        return None;
     }
-    [Some(record.head_sha.as_str()), queue_commit(state, record)]
-        .into_iter()
-        .flatten()
-        .map(|sha| on(sha, StatusState::Success))
-        .collect()
+    verdict(state, record).filter(|own| !is_block(own))?;
+    state
+        .landings
+        .iter()
+        .filter(|other| other.is_open())
+        .filter(|other| other.pr.repo == record.pr.repo && other.head_sha == record.head_sha)
+        .find_map(|other| {
+            let block = verdict(state, other).filter(|of_other| is_block(of_other))?;
+            Some((&other.pr, block.judgment_id))
+        })
 }
 
 fn requires_review(state: &State, pr: &PrRef) -> bool {
@@ -86,7 +104,8 @@ fn queue_commit<'r>(state: &State, record: &'r LandingRecord) -> Option<&'r str>
     entry.commit_sha.as_deref()
 }
 
-/// Requests each allowed status once per commit and verdict, for ever.
+/// Requests each allowed status once per commit and verdict. It is due again
+/// only when the opposite status of another PR covered it.
 pub(crate) fn statuses(state: &State) -> Batch {
     state
         .landings

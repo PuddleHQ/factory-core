@@ -541,7 +541,7 @@ fn review() -> Sim {
 /// A verdict that goes on its head and on two commits of the merge queue, the
 /// second one after a landing STOP. Its first post fails for good and is tried
 /// again. A pull request with the same head is blocked before that, so the
-/// pass waits until that one has another head.
+/// pass waits until that one has another head. At the end it is back.
 fn posted_verdicts() -> Sim {
     let mut sim = Sim::ready_with(config_with_complex(None));
     sim.input(requiring(&["ci", "review"]));
@@ -600,6 +600,7 @@ fn posted_verdicts() -> Sim {
     }));
     sim.input(seen(7, HEAD, Some(&q2)));
     up_to(&mut sim, Span::mins(8));
+    sim.input(seen(8, HEAD, None));
     let requested: Vec<(u64, &str)> = sim
         .log
         .iter()
@@ -610,7 +611,10 @@ fn posted_verdicts() -> Sim {
             Some((status.pr, status.sha.as_str()))
         })
         .collect();
-    assert_eq!(requested, [(8, HEAD), (7, HEAD), (7, &q1), (7, &q2)]);
+    assert_eq!(
+        requested,
+        [(8, HEAD), (7, HEAD), (7, &q1), (7, &q2), (8, HEAD)]
+    );
     sim
 }
 
