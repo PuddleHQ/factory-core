@@ -3,11 +3,13 @@
 //! an alert already in the state is not raised again. It is cleared once
 //! its instance no longer holds.
 
+use super::reviews::{self, NoReview};
 use super::{Batch, fill};
 use crate::event::EventBody;
-use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject};
-use crate::placement::Board;
-use crate::state::{GivenUp, State};
+use crate::knobs;
+use crate::model::{Alert, AlertKind, LandingState, PoolState, Subject, Tier};
+use crate::placement::{Board, Candidate};
+use crate::state::{GivenUp, LandingRecord, State};
 use std::collections::BTreeSet;
 
 pub(crate) fn raise(state: &State) -> Batch {
@@ -83,6 +85,55 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
         })
 }
 
+/// A head that gets no third review (F6-J34).
+fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let spent = |record: &&LandingRecord| reviews::due(state, record) == Err(NoReview::Spent);
+    state.landings.iter().filter(spent).map(|record| Alert {
+        kind: AlertKind::PrUnjudged,
+        subject: Subject::Pr {
+            pr: record.pr.clone(),
+        },
+        detail: format!(
+            "{}: {} reviews failed at the relaunch cap",
+            record.head_sha,
+            knobs::REVIEWS_AT_CAP_MAX
+        ),
+    })
+}
+
+/// A repo that requires `review` while no runtime can give one. It stands
+/// before any review waits (F6-J35).
+fn repos_without_a_reviewer(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let choices = state.config.tiers.get(&Tier::Complex);
+    let no_reviewer = choices.is_none_or(Vec::is_empty);
+    state
+        .repos
+        .values()
+        .filter(move |repo| no_reviewer && reviews::required_with_review(repo).is_some())
+        .map(|repo| Alert {
+            kind: AlertKind::Unfittable,
+            subject: Subject::Repo {
+                repo: repo.repo.clone(),
+            },
+            detail: "the ruleset requires `review`, and `tiers.complex` names no runtime"
+                .to_owned(),
+        })
+}
+
+fn unfittable(candidate: &Candidate<'_>) -> Alert {
+    let daemon = if candidate.class().kind.judges_a_head() {
+        let minor = knobs::JUDGED_HEAD_MINOR;
+        format!(", with a daemon of protocol minor {minor} or later")
+    } else {
+        String::new()
+    };
+    Alert {
+        kind: AlertKind::Unfittable,
+        subject: candidate.waiter().into(),
+        detail: format!("no registered host has the tags and the capacity{daemon}"),
+    }
+}
+
 fn wanted(state: &State) -> Vec<Alert> {
     let mut out: Vec<Alert> = failing_effects(state).collect();
 
@@ -133,17 +184,15 @@ fn wanted(state: &State) -> Vec<Alert> {
     }
 
     out.extend(unreadable_prs(state));
+    out.extend(unjudged_prs(state));
+    out.extend(repos_without_a_reviewer(state));
     out.extend(fill::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);
     for candidate in board.candidates() {
         if any_registered && !board.could_ever_fit(&candidate) {
-            out.push(Alert {
-                kind: AlertKind::Unfittable,
-                subject: candidate.waiter().into(),
-                detail: "no registered host has the tags and the capacity".to_owned(),
-            });
+            out.push(unfittable(&candidate));
         }
     }
 

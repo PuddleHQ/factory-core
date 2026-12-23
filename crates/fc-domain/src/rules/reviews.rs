@@ -1,19 +1,22 @@
-//! What becomes of a review: the end of one that nobody needs any more
-//! (flow 6 §3.1), and its verdict as the commit status `review` (§3.3).
+//! The life of a review: when a head needs one, the end of one that nobody
+//! needs any more (flow 6 §3.1), and its verdict as the commit status `review`
+//! (§3.3).
 //!
-//! The two share no state. A status rests on the recorded verdict and never
+//! The last two share no state. A status rests on the recorded verdict and never
 //! on the job, so a cancel neither asks for one nor takes one back.
 
+use super::dispatch::job_created;
 use super::{Batch, at, death, finished, name};
 use crate::event::EventBody;
-use crate::ids::{JudgmentId, PrRef};
-use crate::landing::REVIEW;
+use crate::ids::{JobId, JudgmentId, PrRef, Timestamp};
+use crate::knobs;
+use crate::landing::{REVIEW, others_pass, precheck};
 use crate::model::{
-    AttestedBy, Cause, JobOutcome, JobState, KillReason, ReviewSubject, ReviewVerdict, StatusState,
-    StopScope, TasklessWork,
+    AttestedBy, Cause, JobOutcome, JobState, KillReason, Mergeable, PrecheckRule, ReviewSubject,
+    ReviewVerdict, StatusState, StopScope, Taskless, TasklessWork, Work,
 };
 use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
-use crate::state::{AttemptState, Job, LandingRecord, Owner, State};
+use crate::state::{AttemptState, Job, LandingRecord, Owner, Repo, State, Task};
 
 /// The subject of a review. `None` for the job of a task's row.
 fn subject(job: &Job) -> Option<&ReviewSubject> {
@@ -24,6 +27,134 @@ fn subject(job: &Job) -> Option<&ReviewSubject> {
         }
         Owner::Task { .. } => None,
     }
+}
+
+/// Every review of the PR, in the order in which they were created.
+fn reviews_of<'s>(
+    state: &'s State,
+    pr: &PrRef,
+) -> impl DoubleEndedIterator<Item = (&'s ReviewSubject, &'s Job)> {
+    state
+        .jobs
+        .values()
+        .filter_map(|job| Some((subject(job)?, job)))
+        .filter(|(subject, _)| subject.repo == pr.repo && subject.pr == pr.number)
+}
+
+/// Why the current head of a PR needs no new review now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoReview {
+    NotRequired,
+    /// The PR merged or closed.
+    Ended,
+    /// The core has its verdict on the head.
+    Judged,
+    /// Reviews of the head failed at the relaunch cap, and it gets no more.
+    Spent,
+    /// The PR has an active review. One of another head is still ending.
+    Active {
+        job_id: JobId,
+        of_head: bool,
+    },
+    LiveAttempt,
+    UnstickWaits,
+    Precheck(PrecheckRule),
+    /// The PR was not observed yet, another required check does not pass, or
+    /// the PR has a conflict or is in the merge queue.
+    NotReady,
+    /// The last review of the head failed. The next one may start at `until`.
+    Failed {
+        job_id: JobId,
+        until: Timestamp,
+    },
+}
+
+/// Whether the current head of the PR needs a review now: the conditions of
+/// flow 6 §3.1 (F6-J26). Everything that says so reads this. `Spent` comes
+/// before what may change while the head stays, so that its alert stands.
+pub(crate) fn due(state: &State, record: &LandingRecord) -> Result<ReviewSubject, NoReview> {
+    let (repo, required) = reviewed_repo(state, &record.pr).ok_or(NoReview::NotRequired)?;
+    if !record.is_open() {
+        return Err(NoReview::Ended);
+    }
+    let task = holder(state, record).ok_or(NoReview::Precheck(PrecheckRule::P4))?;
+    if verdict(state, record).is_some() {
+        return Err(NoReview::Judged);
+    }
+    let failed: Vec<&Job> = reviews_of(state, &record.pr)
+        .filter(|(subject, job)| {
+            subject.head_sha == record.head_sha && job.state == JobState::Failed
+        })
+        .map(|(_, job)| job)
+        .collect();
+    let at_cap = |job: &&&Job| job.counted_deaths > knobs::RELAUNCH_MAX;
+    if failed.iter().filter(at_cap).count() >= knobs::REVIEWS_AT_CAP_MAX {
+        return Err(NoReview::Spent);
+    }
+    if let Some((subject, job)) =
+        reviews_of(state, &record.pr).find(|(_, job)| job.state == JobState::Active)
+    {
+        return Err(NoReview::Active {
+            job_id: job.job_id,
+            of_head: subject.head_sha == record.head_sha,
+        });
+    }
+    if state.has_live_attempt(task) {
+        return Err(NoReview::LiveAttempt);
+    }
+    if task.unstick.is_some() {
+        return Err(NoReview::UnstickWaits);
+    }
+    precheck(state, record, task, repo).map_err(|(rule, _)| NoReview::Precheck(rule))?;
+    let ready = record.observation.as_ref().is_some_and(|seen| {
+        seen.mergeable != Mergeable::Conflicting
+            && seen.queue_entry.is_none()
+            && others_pass(seen, required)
+    });
+    if !ready {
+        return Err(NoReview::NotReady);
+    }
+    let last = failed.last().and_then(|job| {
+        let until = job.finished_at? + knobs::TASKLESS_RETRY;
+        (state.now < until).then_some((job.job_id, until))
+    });
+    last.map_or_else(
+        || Ok(head(record)),
+        |(job_id, until)| Err(NoReview::Failed { job_id, until }),
+    )
+}
+
+/// Creates the review of the first head that needs one. It cannot repeat: the
+/// job is active, then its verdict stands, or its failure holds back the next
+/// one. Only a head that left its PR has a cancelled one.
+pub(crate) fn create(state: &State) -> Batch {
+    state
+        .landings
+        .iter()
+        .find_map(|record| due(state, record).ok())
+        .map(|subject| {
+            let review = Taskless {
+                work: TasklessWork::Review { subject },
+                priority: None,
+            };
+            job_created(state, Work::Taskless(review)).1
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Whether the last review of the open PR's head failed and left it without
+/// a verdict, so that only a new head is a sure way on (F6-J34).
+pub(crate) fn has_failed(state: &State, record: &LandingRecord) -> bool {
+    let last = || {
+        reviews_of(state, &record.pr)
+            .rev()
+            .find(|(subject, _)| subject.head_sha == record.head_sha)
+    };
+    record.is_open()
+        && requires_review(state, &record.pr)
+        && last().is_some_and(|(_, job)| job.state == JobState::Failed)
+        && verdict(state, record).is_none()
 }
 
 /// Whether the end of a review's run, whatever it is, ends the job too
@@ -51,11 +182,15 @@ fn is_obsolete(state: &State, job: &Job, subject: &ReviewSubject) -> bool {
     // (F6-J50).
     let moved = record.head_sha != subject.head_sha
         && record.head_seq.is_some_and(|seq| seq > job.job_id.0);
-    let held = state
+    moved || !record.is_open() || holder(state, record).is_none()
+}
+
+/// The row that the PR belongs to, while it has not ended and holds the PR.
+fn holder<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s Task> {
+    state
         .tasks
         .get(&record.task_id)
-        .is_some_and(|task| !task.state.is_terminal() && task.prs.contains(&pr));
-    moved || !record.is_open() || !held
+        .filter(|task| !task.state.is_terminal() && task.prs.contains(&record.pr))
 }
 
 /// Cancels each obsolete review. It runs after the results of the pass are
@@ -153,17 +288,35 @@ pub(crate) fn held_by<'s>(
         })
 }
 
-fn requires_review(state: &State, pr: &PrRef) -> bool {
-    let settings = state.repos.get(&pr.repo).and_then(|r| r.settings.as_ref());
-    settings.is_some_and(|s| s.required_checks.iter().any(|name| name == REVIEW))
+/// The required checks of a repo whose ruleset has `review` among them.
+pub(crate) fn required_with_review(repo: &Repo) -> Option<&[String]> {
+    let required = repo.settings.as_ref()?.required_checks.as_slice();
+    required
+        .iter()
+        .any(|name| name == REVIEW)
+        .then_some(required)
 }
 
-fn verdict<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s JudgmentRecorded> {
-    state.verdict_on(&ReviewSubject {
+fn reviewed_repo<'s>(state: &'s State, pr: &PrRef) -> Option<(&'s Repo, &'s [String])> {
+    let repo = state.repos.get(&pr.repo)?;
+    Some((repo, required_with_review(repo)?))
+}
+
+fn requires_review(state: &State, pr: &PrRef) -> bool {
+    reviewed_repo(state, pr).is_some()
+}
+
+/// The PR's current head, as the subject of a review.
+fn head(record: &LandingRecord) -> ReviewSubject {
+    ReviewSubject {
         repo: record.pr.repo.clone(),
         pr: record.pr.number,
         head_sha: record.head_sha.clone(),
-    })
+    }
+}
+
+fn verdict<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s JudgmentRecorded> {
+    state.verdict_on(&head(record))
 }
 
 fn is_block(judgment: &JudgmentRecorded) -> bool {

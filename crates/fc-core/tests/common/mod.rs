@@ -12,11 +12,8 @@
 
 pub mod daemon;
 
-use fc_domain::model::{ReviewSubject, Taskless, TasklessWork};
-use fc_domain::payload::JobRequested;
-use fc_domain::{Actor, Event, EventBody, RepoName};
+use fc_domain::{Event, EventBody, RepoName};
 use fc_github::FileFake;
-use fc_store::{NewEvent, Store};
 use fc_testkit::TestDb;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -26,6 +23,11 @@ use tokio::process::{Child, Command};
 pub const REPO: &str = "PuddleHQ/factory-core";
 pub const BASE: &str = "0000000000000000000000000000000000000000";
 pub const OPERATOR_TOKEN: &str = "fco_test_operator_token";
+
+pub const CI: &str = r#"["ci"]"#;
+pub const CI_AND_REVIEW: &str = r#"["ci", "review"]"#;
+/// The tier of a review, on the scripted runtime.
+pub const COMPLEX: &str = "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n";
 
 pub struct Harness {
     pub db: TestDb,
@@ -39,24 +41,24 @@ pub struct Harness {
 
 impl Harness {
     pub async fn new() -> Self {
-        Self::with_config("").await
+        Self::with_config(CI, "").await
     }
 
-    /// A harness whose core config ends with `extra`.
-    pub async fn with_config(extra: &str) -> Self {
-        Self::build(100, r#"["ci"]"#, extra).await
+    /// A harness whose core requires `checks`, a TOML list, and whose config
+    /// ends with `extra`.
+    pub async fn with_config(checks: &str, extra: &str) -> Self {
+        Self::build(100, checks, extra).await
     }
 
     /// A harness whose core polls a repo with nothing landing every
     /// `poll_slow_ms`.
     pub async fn with_slow_poll(poll_slow_ms: u64) -> Self {
-        Self::build(poll_slow_ms, r#"["ci"]"#, "").await
+        Self::build(poll_slow_ms, CI, "").await
     }
 
     /// A harness whose core also requires `review`, and has a tier for it.
     pub async fn with_review() -> Self {
-        let complex = "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"";
-        Self::build(100, r#"["ci", "review"]"#, complex).await
+        Self::with_config(CI_AND_REVIEW, COMPLEX).await
     }
 
     async fn build(poll_slow_ms: u64, required_checks: &str, extra: &str) -> Self {
@@ -226,32 +228,14 @@ model = "scripted"
         fc_cli::run(cli).await.map_err(|e| e.to_string())
     }
 
-    /// Records the request for a review of the PR at `head` in the store of
-    /// the stopped core.
-    pub async fn request_review(&self, pr: u64, head: &str) -> Store {
-        assert!(self.core.is_none(), "a running core has the store");
-        let subject = ReviewSubject {
-            repo: REPO.into(),
-            pr,
-            head_sha: head.to_owned(),
-        };
-        let request = EventBody::JobRequested(JobRequested {
-            job: Taskless {
-                work: TasklessWork::Review { subject },
-                priority: None,
-            },
-        });
-        let mut store = self.db.store().await;
-        let mut state = store.load_state().await.unwrap();
-        store
-            .submit(
-                &mut state,
-                fc_core::writer::now(),
-                NewEvent::new(Actor::Driver, request),
-            )
-            .await
+    /// Lets CI report on each head of the repo after `polls` polls of it.
+    pub fn ci_after(&self, polls: u32) {
+        self.fake
+            .with_world(|world| {
+                let repo = world.repos.get_mut(&RepoName::from(REPO));
+                repo.unwrap().ci.polls = polls;
+            })
             .unwrap();
-        store
     }
 
     pub async fn events(&self) -> Vec<Event> {

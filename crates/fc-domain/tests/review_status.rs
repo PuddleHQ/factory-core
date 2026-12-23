@@ -38,6 +38,16 @@ fn block(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
     judge(sim, subject, "block", &[true, false])
 }
 
+/// As [`pass`], for a subject that the core gives no review.
+fn pass_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge_placed(sim, subject, "pass", &[])
+}
+
+/// As [`block`], for a subject that the core gives no review.
+fn block_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge_placed(sim, subject, "block", &[true, false])
+}
+
 /// The current head of PR `number`, with every required check green.
 fn seen(number: u64, sha: &str) -> PrObserved {
     let mut seen = observation(sha, Some(Conclusion::Success));
@@ -243,7 +253,7 @@ fn a_verdict_for_another_pull_request_or_repo_posts_nothing() {
     ] {
         let mut sim = landing();
 
-        pass(&mut sim, subject.clone());
+        pass_placed(&mut sim, subject.clone());
         sim.input(observed(seen(7, HEAD)));
 
         assert_eq!(sim.state.judgments.len(), 1);
@@ -255,7 +265,7 @@ fn a_verdict_for_another_pull_request_or_repo_posts_nothing() {
 fn a_repo_that_does_not_require_review_gets_no_status_until_it_does() {
     let mut sim = landing_on(&["ci", "Review"]);
 
-    let on_verdict = pass(&mut sim, head(7, HEAD));
+    let on_verdict = pass_placed(&mut sim, head(7, HEAD));
     let on_ruleset = sim.input(requiring(&["ci", "review"]));
 
     assert_eq!(requested(&on_verdict), []);
@@ -430,7 +440,7 @@ fn a_head_that_the_queue_took_out_needs_a_new_arm_of_the_core() {
 fn a_late_read_back_of_the_arm_of_an_old_head_does_not_arm_the_new_one() {
     let mut sim = landing();
     sim.input(observed(seen(7, HEAD2)));
-    pass(&mut sim, head(7, HEAD2));
+    pass_placed(&mut sim, head(7, HEAD2));
 
     sim.input(armed(HEAD));
     let counts_as_armed = sim.state.landings[0].was_armed;
@@ -450,7 +460,7 @@ fn a_push_to_a_queued_pull_request_ends_the_arm_of_its_entry() {
 
     let pushed = sim.input(in_queue(HEAD2, Some(Q1)));
     let owed_after_push = owed(&sim);
-    let on_pass = pass(&mut sim, head(7, HEAD2));
+    let on_pass = pass_placed(&mut sim, head(7, HEAD2));
     let back = sim.input(in_queue(HEAD, Some(Q2)));
 
     let of_new_head = ReviewStatus {
@@ -624,8 +634,8 @@ fn a_pull_request_that_is_over_or_needs_no_review_is_held_by_nothing() {
     let held_on = |checks: &[&str]| {
         let mut sim = landing_on(checks);
         open_pr(&mut sim, 2, 8, HEAD);
-        block(&mut sim, head(8, HEAD));
-        pass(&mut sim, head(7, HEAD));
+        block_placed(&mut sim, head(8, HEAD));
+        pass_placed(&mut sim, head(7, HEAD));
         sim
     };
     let holder = |sim: &Sim| sim.state.review_held_by(&pr(7)).map(|(by, _)| by.clone());
@@ -696,7 +706,7 @@ fn a_block_in_another_repo_with_the_same_head_holds_nothing_back() {
         number: 7,
         head_sha: HEAD.into(),
     }));
-    let there = block(
+    let there = block_placed(
         &mut sim,
         ReviewSubject {
             repo: gadgets.clone(),
@@ -717,15 +727,15 @@ fn a_block_in_another_repo_with_the_same_head_holds_nothing_back() {
 }
 
 /// One head gets one verdict (F6-J25), so a second review changes neither the
-/// record nor the status. Only a test can ask for one.
+/// record nor the status. The core never makes one.
 #[test]
 fn a_second_verdict_on_a_head_posts_nothing_over_the_first() {
     let mut pass_first = landing();
     pass(&mut pass_first, head(7, HEAD));
-    let on_block = block(&mut pass_first, head(7, HEAD));
+    let on_block = block_placed(&mut pass_first, head(7, HEAD));
     let mut block_first = landing();
     block(&mut block_first, head(7, HEAD));
-    let on_pass = pass(&mut block_first, head(7, HEAD));
+    let on_pass = pass_placed(&mut block_first, head(7, HEAD));
 
     assert_eq!(
         (requested(&on_block), requested(&on_pass)),
@@ -799,13 +809,13 @@ fn a_verdict_after_the_end_of_a_cancelled_review_is_neither_recorded_nor_posted(
     assert_eq!(job_state(&sim, review), Some(JobState::Cancelled));
 }
 
-/// The status rests on the verdict and not on the job (F6-J42). A second
-/// review of a head is asked for only by a test.
+/// The status rests on the verdict and not on the job (F6-J42). The core
+/// makes no second review of a head, so the test places it.
 #[test]
 fn a_cancel_neither_drops_nor_repeats_the_status_of_an_earlier_verdict() {
     let mut sim = landing();
     pass(&mut sim, head(7, HEAD));
-    let second = start_review(&mut sim, head(7, HEAD));
+    let second = start_placed_review(&mut sim, head(7, HEAD));
 
     let moved = sim.input(observed(seen(7, HEAD2)));
     let while_away = owed(&sim);

@@ -15,18 +15,18 @@ use fc_core::operator::OperatorService;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Alert, AlertKind, BranchAttestation, Conclusion, CoreConfig, DisarmReason, Exit, Footprint,
-    HostProperties, LandingState, PrState, PrecheckRule, Priority, Protocol, QueueEntry,
-    RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState,
-    Subject, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals,
+    Alert, AlertKind, BranchAttestation, Check, Conclusion, CoreConfig, DisarmReason, Exit,
+    Footprint, HostProperties, JobState, LandingState, Mergeable, PrState, PrecheckRule, Priority,
+    Protocol, QueueEntry, RejectReason, Resources, RevokeOutcome, RuntimeChoice, RuntimeInfo,
+    StatusState, Subject, TaskKind, TaskSource, TasklessWork, Tier, Totals,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
-    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, JobRequested, LanderArm,
-    LanderDisarm, PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
-    ResultReceived, TaskCreated, TokenMinted, TokenRevoked,
+    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm, LanderDisarm,
+    PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived,
+    TaskCreated, TokenMinted, TokenRevoked,
 };
-use fc_domain::state::{FailingEffect, Revoke};
+use fc_domain::state::{FailingEffect, Owner, Revoke};
 use fc_domain::{
     Actor, AttemptRef, Event, EventBody, HostId, PrRef, RepoName, RuntimeName, TaskId, Timestamp,
 };
@@ -742,7 +742,7 @@ async fn dispatch_one(writer: &Writer) -> AttemptRef {
             host_id: HostId("h1".into()),
             boot_id: "h1-boot".into(),
             daemon_version: "0.1.0".into(),
-            protocol: Protocol { major: 1, minor: 0 },
+            protocol: Protocol { major: 1, minor: 1 },
             tags: ["linux".to_owned()].into(),
             resources: Resources {
                 cores: 64,
@@ -2700,24 +2700,42 @@ async fn open_pr_to_review(
     (writer, runner)
 }
 
-/// Starts a review of PR `number` at `TASK_HEAD`.
+/// The core makes a review of PR `number` at `TASK_HEAD`, at the latest when
+/// GitHub shows that `ci` passes, and it starts.
 async fn start_review(writer: &Writer, number: u64) -> AttemptRef {
-    let subject = ReviewSubject {
-        repo: repo(),
-        pr: number,
-        head_sha: TASK_HEAD.into(),
+    let active = |state: &fc_domain::State| {
+        state.jobs.values().find_map(|job| {
+            let Owner::Own { job: taskless, .. } = &job.owner else {
+                return None;
+            };
+            let TasklessWork::Review { subject } = &taskless.work;
+            (job.state == JobState::Active && subject.pr == number).then_some(job.job_id)
+        })
     };
-    input(
-        writer,
-        EventBody::JobRequested(JobRequested {
-            job: Taskless {
-                work: TasklessWork::Review { subject },
-                priority: None,
-            },
-        }),
-    )
-    .await;
-    let job_id = *writer.state().jobs.last_key_value().unwrap().0;
+    if active(&writer.state()).is_none() {
+        let passed = PrObserved {
+            repo: repo(),
+            pr: number,
+            head_sha: TASK_HEAD.into(),
+            base: "main".into(),
+            state: PrState::Open,
+            draft: false,
+            mergeable: Mergeable::Mergeable,
+            checks: vec![Check {
+                name: "ci".into(),
+                required: true,
+                conclusion: Some(Conclusion::Success),
+                run_id: Some(1),
+            }],
+            auto_merge: false,
+            queue_entry: None,
+            merge_commit_sha: None,
+            changed_files: None,
+            observed_at: now(),
+        };
+        input(writer, EventBody::GhPrObserved(passed)).await;
+    }
+    let job_id = active(&writer.state()).unwrap();
     let at = AttemptRef { job_id, attempt: 1 };
     until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())

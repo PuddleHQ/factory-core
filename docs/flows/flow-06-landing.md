@@ -262,8 +262,8 @@ observation.
 4. The head passes P1, P2, P4, P6 and P7 of [§4](#4-lander-pre-check), and no live attempt
    holds the PR and no `unstick` of its row waits, because either brings a new head. So a
    draft, or a head that nobody attested, costs no review. This reads the
-   rules and records no refusal. `core status` names what holds the review: the rule, as in
-   `none (P6)`, or `none (live attempt)` or `none (unstick waits)` ([§14](#14-ui-view)).
+   rules and records no refusal. `core status` names what holds the review
+   ([§14](#14-ui-view), F6-J54).
 5. The core has no verdict on the head.
 6. The PR has no active `review` job, for any head.
 7. The failed `review` jobs of this head allow one more (F6-J34):
@@ -280,7 +280,14 @@ gets at most two such jobs. The counts are per head, and an old head that comes 
 its own.
 
 A job that was cancelled is not a failed one, so condition 7 does not hold it back. J116
-reviews on every new head. Waiting for the other checks saves the review of a head that must
+reviews on every new head.
+
+**One function reads the seven conditions** (F6-J54), `State::review_due`. It gives the subject of
+the review that is due, or the one reason why none is. The rule that creates the job, the timer
+of condition 7 and `core status` all call it, so they cannot disagree. It is a function of the
+state and stores nothing. A created job is active, a verdict ends condition 5 for ever, and a
+failed job waits by condition 7. A job is cancelled only when its head is no longer the one to
+review. So no tick without news creates a second job. Waiting for the other checks saves the review of a head that must
 change anyway.
 
 **A verdict belongs to `{repo, pr, head_sha}` for ever** (F6-J24, hard to reverse). Nothing
@@ -298,6 +305,7 @@ verdict of a PR cannot change while a review of it runs.
 | a landing STOP is on | reviews run, and the status on the head is posted. Nothing is armed (P5), and no status goes on a queue commit until the STOP ends (§3.3) |
 | the review dies | as every job without a task ([flow 5 §7.3](flow-05-jobs-and-runtimes.md#73-counting-rules)): `failed` at its relaunch cap |
 | the host rejects it again and again | `failed` at the fifth counted reject ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes), F5-J42) |
+| the host never answers the `Kill` of a cancelled review (issue 64) | the PR gets no review while that host is online. `core status` shows `none (J-41 of another head has not ended)`, and no alert names it (F6-J56) |
 | the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9) |
 | two jobs of the head failed at the relaunch cap | the standing alert `pr-unjudged`, and no third job for this head (F6-J34) |
 | the PR merges or closes, or its row ends, while a review runs | the review is cancelled |
@@ -351,7 +359,8 @@ rejects, such as one that changes nothing against its base. The PR stays `open`.
   `pr-unjudged` for the PR. It stands until the PR has a new head, merges or closes, its row
   ends, or the repo no longer requires `review`.
 - **The first exit is `core task unstick`** (§9). The driver's reason says what must change,
-  for example "split this", and it reaches the worker's prompt. The new head starts with no
+  for example "split this", and it reaches the worker's prompt, also when a STOP or a backoff
+  holds the attempt (F6-J55). The new head starts with no
   failed job.
 - **The second exit is `core task drop`**, when the work is not worth another round. It ends the
   whole row, so the core closes every PR of the row that is still open (§7), also one that a
@@ -582,9 +591,8 @@ The first five holes are wider than the risk that the user accepted on 2026-12-2
 ### 3.5 Tests that the code must have [MWE]
 
 The group names the pull request of [the build order](../../STATUS.md#unit-8-in-order), where 10
-comes before 9. Until 9 is built, the tests start a review with `job.requested` (F5-J31). "Records"
-means the exact decisions of one input, as a literal list. Every group also replays its own
-log. The current head is `h1` unless the test says otherwise.
+comes before 9. "Records" means the exact decisions of one input, as a literal list. Every
+group also replays its own log. The current head is `h1` unless the test says otherwise.
 
 **1. A judged commit comes from GitHub** ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)),
 against a local bare repository:
@@ -1659,6 +1667,24 @@ Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is lin
   `review` status is requested again. Rejected: a second record, because the rules then read
   the closed one, unlink the PR in the same pass and start another worker.
 
+Three more of 2026-12-23, for the rule that creates the review (§3.1).
+
+- **F6-J54** (2026-12-23): one function of the state says whether a head needs a review, or names
+  the one reason why not. When several hold, the first of this order is the answer: no `review`
+  required, ended, no row (P4), a verdict, two failed at the relaunch cap, an active review, a
+  live attempt, a waiting `unstick`, P1, P2, P6 or P7, the other checks, a conflict or the queue,
+  and last a failed review younger than 6 h. Rejected: a mark on the landing record that a review
+  was asked for, because the mark and the jobs could disagree, and each cancel would have to
+  clear it.
+- **F6-J55** (2026-12-23): the reason of an `unstick` stays with the job that it started, until the
+  row's next job. The `Assign` is written after the attempt exists, and an attempt that dies
+  starts another one of the same job. Before, the reason was gone once the attempt existed, and
+  no worker ever saw it. Rejected: the reason in `attempt.created`, which stores it twice.
+- **F6-J56** (2026-12-23): a cancelled review whose host never answers the `Kill` holds back the
+  next review of its PR, and only `core status` says so. The run may still be alive, and one PR
+  has one active review (F6-J25). Rejected here: a deadline or an alert, because issue 64 is
+  about every kill and not only the kill of a review.
+
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch
 cap), J84 (the merge path: queue fallback and the landing
@@ -1671,7 +1697,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 
 | where | the user sees | the user can do |
 |---|---|---|
-| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. [MWE] `review`: `none`, with what holds it if condition 4 of §3.1 does, such as `none (P6)`, `none (live attempt)` or `none (unstick waits)`; `running J-41`; or the verdict on the head, `V-3 block` (F6-J26). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
+| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`, if the repo requires it: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)` or `(every review failed at the relaunch cap)`. `none` alone means that the other checks have not passed, or that the PR has a conflict, is in the merge queue or has ended (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
 | Alerts | a disarm that fails, before all others; red and conflicting PRs (skeleton), failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge; for `pr-unjudged`, `unstick` or drop the task |
 

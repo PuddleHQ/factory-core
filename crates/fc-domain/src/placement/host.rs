@@ -3,8 +3,9 @@
 
 use super::{Board, Candidate};
 use crate::binding::Binding;
-use crate::ids::{HostId, RuntimeName, Size, Tags};
-use crate::model::HostState;
+use crate::ids::{HostId, RuntimeName, Size};
+use crate::knobs;
+use crate::model::{HostState, TaskClass};
 use crate::state::{Host, Registration, State};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -52,10 +53,19 @@ pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
 }
 
 impl HostRoom<'_> {
-    /// It takes placements, has the tags, and offers the runtime with a free
-    /// slot under its job cap.
-    fn qualifies(&self, runtime: &RuntimeName, tags: &Tags) -> bool {
-        self.open && self.registration.tags.is_superset(tags) && self.has_free_slot(runtime)
+    /// It takes placements, can serve the class, and offers the runtime with a
+    /// free slot under its job cap.
+    fn qualifies(&self, runtime: &RuntimeName, class: &TaskClass) -> bool {
+        self.open && self.serves(class) && self.has_free_slot(runtime)
+    }
+
+    /// It has the tags, and its daemon can place what the kind works on: an
+    /// older one takes a judged head from the mirror, which a worker can write
+    /// (F5-J44).
+    fn serves(&self, class: &TaskClass) -> bool {
+        let minor = self.registration.protocol.minor;
+        self.registration.tags.is_superset(&class.tags)
+            && (!class.kind.judges_a_head() || minor >= knobs::JUDGED_HEAD_MINOR)
     }
 
     fn has_free_slot(&self, runtime: &RuntimeName) -> bool {
@@ -87,18 +97,18 @@ impl HostRoom<'_> {
 pub(super) fn host<'a>(
     board: &Board<'a>,
     runtime: &RuntimeName,
-    tags: &Tags,
+    class: &TaskClass,
     size: Size,
 ) -> Result<&'a Host, Binding> {
     let mut qualifying = board
         .hosts
         .iter()
-        .filter(|room| room.qualifies(runtime, tags))
+        .filter(|room| room.qualifies(runtime, class))
         .peekable();
     if qualifying.peek().is_none() {
         return Err(Binding::Runtime {
             runtime: Some(runtime.clone()),
-            tags: tags.clone(),
+            tags: class.tags.clone(),
         });
     }
     qualifying
@@ -107,20 +117,20 @@ pub(super) fn host<'a>(
         .map(|(host, _)| host)
         .ok_or_else(|| Binding::Reservation {
             size,
-            tags: tags.clone(),
+            tags: class.tags.clone(),
         })
 }
 
 impl Board<'_> {
-    /// Whether any registered host could hold the candidate at all: its tags
-    /// cover the candidate's and the reservation fits an empty host. One no
-    /// host could ever fit raises an alert instead of waiting silently (J56).
+    /// Whether any registered host could hold the candidate at all: it serves
+    /// the class and the reservation fits it when it is empty. One no host
+    /// could ever fit raises an alert instead of waiting silently (J56).
     #[must_use]
     pub fn could_ever_fit(&self, candidate: &Candidate<'_>) -> bool {
         let class = candidate.class();
         let size = self.class_size(&class);
-        self.hosts.iter().any(|room| {
-            room.registration.tags.is_superset(&class.tags) && size.fits_within(room.capacity)
-        })
+        self.hosts
+            .iter()
+            .any(|room| room.serves(&class) && size.fits_within(room.capacity))
     }
 }

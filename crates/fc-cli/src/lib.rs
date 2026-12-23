@@ -349,13 +349,18 @@ fn status(reply: &pb::StatusReply) -> String {
             .prs
             .iter()
             .map(|pr| {
+                let review = if pr.review.is_empty() {
+                    String::new()
+                } else {
+                    format!(", review: {}", pr.review)
+                };
                 let held = if pr.review_held_by.is_empty() {
                     String::new()
                 } else {
                     format!(", review held by {}", pr.review_held_by)
                 };
                 format!(
-                    " | {}#{} {} at {}{held}",
+                    " | {}#{} {} at {}{review}{held}",
                     pr.repo, pr.number, pr.landing_state, pr.head_sha
                 )
             })

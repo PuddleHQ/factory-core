@@ -8,13 +8,17 @@ use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, Footprint, JobState, Priority, TaskKind, TaskSource, TaskState, TasklessWork,
+    Alert, AlertKind, Footprint, JobState, Priority, ReviewSubject, TaskKind, TaskSource,
+    TaskState, TasklessWork,
 };
-use fc_domain::payload::{EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
+use fc_domain::payload::{
+    EffectRetried, HostEnrolled, Judged, RepoEnrolled, TaskCreated, TaskUnstuck,
+};
 use fc_domain::placement::Board;
 use fc_domain::state::{Job, Owner, State};
 use fc_domain::{
-    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, ParseIdError, PoolId, RepoName, TaskId,
+    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, NoReview, ParseIdError, PoolId, PrRef,
+    RepoName, TaskId,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -383,6 +387,43 @@ impl Waits {
     }
 }
 
+/// The review of the PR's current head (flow 6 §14): its verdict, its active
+/// job, or `none` with what holds it back. Empty when the repo asks for none.
+fn review(state: &State, pr: &PrRef) -> String {
+    let verdict = state.landing(pr).and_then(|landing| {
+        state.verdict_on(&ReviewSubject {
+            repo: pr.repo.clone(),
+            pr: pr.number,
+            head_sha: landing.head_sha.clone(),
+        })
+    });
+    if let Some(judgment) = verdict {
+        let Judged::Review { verdict, .. } = &judgment.judged;
+        return format!("{} {}", judgment.judgment_id, wire_name(verdict));
+    }
+    let held = match state.review_due(pr) {
+        None | Some(Err(NoReview::NotRequired)) => return String::new(),
+        Some(Ok(_) | Err(NoReview::Ended | NoReview::NotReady | NoReview::Judged)) => {
+            return "none".into();
+        }
+        Some(Err(NoReview::Active {
+            job_id,
+            of_head: true,
+        })) => return format!("running {job_id}"),
+        Some(Err(NoReview::Active { job_id, .. })) => {
+            format!("{job_id} of another head has not ended")
+        }
+        Some(Err(NoReview::LiveAttempt)) => "live attempt".into(),
+        Some(Err(NoReview::UnstickWaits)) => "unstick waits".into(),
+        Some(Err(NoReview::Precheck(rule))) => format!("{rule:?}"),
+        Some(Err(NoReview::Failed { job_id, until })) => {
+            format!("{job_id} failed, the next not before {} ms", until.0)
+        }
+        Some(Err(NoReview::Spent)) => "every review failed at the relaunch cap".into(),
+    };
+    format!("none ({held})")
+}
+
 fn status(state: &State) -> pb::StatusReply {
     let waits = Waits::of(state);
     let tasks = state
@@ -420,6 +461,7 @@ fn status(state: &State) -> pb::StatusReply {
                             number: pr.number,
                             landing_state: landing.map_or_else(String::new, |l| wire_name(l.state)),
                             head_sha: landing.map_or_else(String::new, |l| l.head_sha.clone()),
+                            review: review(state, pr),
                             review_held_by: state
                                 .review_held_by(pr)
                                 .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),

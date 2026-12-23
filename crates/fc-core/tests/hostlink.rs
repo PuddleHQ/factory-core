@@ -12,6 +12,9 @@
 mod common;
 
 use common::*;
+use fc_domain::model::{ReviewSubject, Taskless, TasklessWork, Tier, Work};
+use fc_domain::payload::JobCreated;
+use fc_domain::{JobId, knobs};
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
 use pb::core_msg::Body as Cmd;
@@ -32,7 +35,7 @@ async fn enrolled(host_add: &[&str]) -> (Harness, String) {
 
 /// As `enrolled`, with `config` at the end of the core's config.
 async fn enrolled_with(config: &str, host_add: &[&str]) -> (Harness, String) {
-    let mut h = Harness::with_config(config).await;
+    let mut h = Harness::with_config(CI, config).await;
     h.start(None).await;
     h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
         .await
@@ -75,7 +78,7 @@ fn register_request() -> pb::RegisterRequest {
         host_id: HOST.into(),
         daemon_version: "test".into(),
         protocol_major: 1,
-        protocol_minor: 0,
+        protocol_minor: 1,
         boot_id: BOOT.into(),
         tags: vec!["linux".into()],
         resources: Some(pb::Resources {
@@ -963,6 +966,25 @@ async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
     assert_eq!(session.take(1).await, [ack(2)]);
 }
 
+/// A review of PR 7 at `BASE`, which no rule asks for.
+fn review_created() -> fc_domain::EventBody {
+    let subject = ReviewSubject {
+        repo: REPO.into(),
+        pr: 7,
+        head_sha: BASE.into(),
+    };
+    fc_domain::EventBody::JobCreated(JobCreated {
+        job_id: JobId(900),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review { subject },
+            priority: None,
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: knobs::REVIEW_SCHEMA.into(),
+    })
+}
+
 /// The result of a review that passed.
 fn review_passed(job: &str) -> Body {
     let payload = serde_json::json!({
@@ -984,13 +1006,9 @@ fn review_passed(job: &str) -> Body {
 /// raises one alert, and the daemon that follows it is asked again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again() {
-    let (mut h, token) = enrolled_with(
-        "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n",
-        &[],
-    )
-    .await;
+    let (mut h, token) = enrolled_with(COMPLEX, &[]).await;
     h.stop().await;
-    h.request_review(7, BASE).await;
+    h.db.append(&[review_created()]).await;
     h.start(None).await;
     let mut first = client(&h).await;
     let (_, mut session) = link(&mut first, &token, register_request()).await;

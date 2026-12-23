@@ -883,7 +883,7 @@ job needs, or a later one:
 | 1 | fetches them from GitHub (F5-J39) |
 | 2 | also writes `previous-verdict.txt` and `task.txt`. Minor 1 ignores the two fields, and its run cannot answer (§5.6) |
 
-The core asks for minor 1 from the pull request that creates `review` jobs, and for
+The core asks for minor 1 today, and for
 minor 2 from the one that sends the two fields. A job with no such host waits with the
 binding `runtime` and raises `unfittable`.
 
@@ -1771,7 +1771,6 @@ after which a recorded input gives other decisions raises the version.
 | `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
 | `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
-| `job.requested` | input | a test only: nothing in the core records it (F5-J31) | `kind`, `subject`, `priority?` | asks for a job without a task; the core answers with `job.created`. It goes, with its rule, when flow 6 §3.1 appends `job.created` for a `review`. A log that holds one does not load after that |
 | `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `subject?`, `priority?`, `pr?`, `limits`, `schema` | job `active`; without an attempt it is a candidate in the launch queue [MWE] |
 | `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`) | attempt `assigned`; `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
 | `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
@@ -1975,10 +1974,10 @@ Reversible defaults, for the register in
 - **F5-J29** — the UI layout.
 - **F5-J30** (2026-12-22): git's automatic maintenance is off in each worktree and on in
   the mirror, where the fetch runs it.
-- **F5-J31** — `job.requested` (input, v1: `kind`, `subject`, `priority?`) asks
-  for a job without a task. The core answers it with `job.created`. Nothing in
-  the core records it yet: it is the test path of the mechanism until each
-  kind's own rule appends `job.created` (flow 6 §3.1 for `review`).
+- **F5-J31** (ended 2026-12-23) — each kind without a task has a rule that appends its
+  `job.created` (flow 6 §3.1 for `review`), and no input asks for a job. The event
+  `job.requested`, which was the test path until then, is gone from the catalogue. A log that
+  holds one does not load.
 - **F5-J32** — the backoff of a job without a task. Its `death.classified`
   carries `next_attempt_at`; the job of a task leaves the field null, because
   its row's `queued.not_before` holds the time. After a `Reject` (J81) the job
@@ -2066,9 +2065,9 @@ Reversible defaults, for the register in
     listed in one place,
     [flow 6 §3.4](flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe).
   - The reservation default is the worker's until the class has measured peaks.
-- **F5-J34** — until flow 6 §3.1 creates the `review` job with the position of
-  its row (F4-J1), a `review` job sorts by its own `priority` (P1 when it has
-  none) and then by `created_seq`.
+- **F5-J34** — until a `review` job takes the position of its row (F4-J1), it
+  sorts by its own `priority` (P1 when it has none) and then by `created_seq`. The
+  core creates it with no priority.
 - **F5-J35** (2026-12-22) — the text of `result.refused.reason` is a recorded
   decision, and replay recomputes it. So the text for a payload never changes. A
   worker result of another kind keeps the skeleton's text, `` unknown variant

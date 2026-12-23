@@ -475,13 +475,13 @@ fn cleaned(events: &[fc_domain::Event]) -> HashSet<CleanupOf> {
 }
 
 /// Runs one task to `done` on a repo that requires `review`: the verdict, its
-/// statuses, the merge and both cleanups. No rule asks for
-/// a review yet, so the test does, while the core is down. The core that
-/// comes up then is armed to die at `kill_at`. Whatever it posted before it
+/// statuses, the merge and both cleanups. CI has no word on the head until the
+/// core that is armed to die at `kill_at` runs, so that one makes the review. Whatever it posted before it
 /// died, each commit gets one status and one read-back. `at_death` is how many
 /// statuses GitHub and how many read-backs the log had when it died.
 async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
     let mut h = Harness::with_review().await;
+    h.ci_after(u32::MAX);
     h.start(None).await;
     let daemon = enrol(&mut h).await;
     h.cli(TASK_ADD).await.unwrap();
@@ -503,8 +503,8 @@ async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
     // is owed no read-back.
     set_queue(&h, FakeQueue::Holds);
     let head = pr(&h).head_sha;
-    drop(h.request_review(1, &head).await);
     h.start(Some(kill_at)).await;
+    h.ci_after(0);
     daemon.stay_offline(false);
     let mut seen_at_death = Vec::new();
     wait_for("both read-backs", &mut h, async |h| {

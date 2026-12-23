@@ -685,7 +685,7 @@ pub fn render_prompt(task: &Task, brief: &Brief) -> String {
     let brief = serde_json::to_string_pretty(brief).unwrap_or_default();
     let branch = task.branch();
     let unstick = task
-        .unstick
+        .unstuck_for
         .as_ref()
         .map_or_else(String::new, |reason| format!("\n## Unstick\n\n{reason}\n"));
     format!(

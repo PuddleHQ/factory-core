@@ -145,29 +145,27 @@ removes it here.
 
 | area | the code today | the MWE needs |
 |---|---|---|
-| jobs | a job is the job of a task (`worker`) or has no task and a `subject` and a `priority` (`review`). A job without a task waits in the launch queue for each attempt. Only a test records the `job.requested` that creates one (F5-J31). A kind that judges a head gets a checkout of the commit in a repository of its own, no shell, nothing from the head, and no text of somebody else in its prompt (F5-J33) | the other nine kinds, each kind's rule that creates its jobs, and the two lists below ([flow 5 §1.1](docs/flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)) |
+| jobs | a job is the job of a task (`worker`) or has no task and a `subject` and a `priority` (`review`). A job without a task waits in the launch queue for each attempt. The core creates a `review` for each head that needs one (F6-J26). A kind that judges a head gets a checkout of the commit in a repository of its own, no shell, nothing from the head, and no text of somebody else in its prompt (F5-J33) | the other nine kinds, each with the rule that creates its jobs, and the two lists below ([flow 5 §1.1](docs/flows/flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)) |
 | results | a result is parsed as its job's kind (`worker`, `review`), and one of another kind is refused with a text that never changes (F5-J35). A `review` verdict ends its job and is recorded as `judgment.recorded`, bound to the repo, the PR and the head. The posted status reads the record, and the landing state does not. `previous` is not checked, and `repeats` is ignored. `follow_ups` has no `needs`, and there is no `questions` field. A follow-up inherits no `needs` | both fields, the inheritance, what a verdict does to its PR, and the checks of `previous` and `repeats` ([flow 5 §5](docs/flows/flow-05-jobs-and-runtimes.md#5-typed-results)) |
-| launch queue | A row with `needs` waits for all of them, since no decision can be answered. `Board::queue` holds rows and jobs without a task, sorted by priority, then `created_seq`. A `review` job sorts by its own priority (F5-J34) | needs in force, the milestone filter, deps as edges with `until`, and the full order ([flow 4 §2, §3](docs/flows/flow-04-scheduling.md#2-waiting-filters)) |
+| launch queue | A row with `needs` waits for all of them, since no decision can be answered. `Board::queue` holds rows and jobs without a task, sorted by priority, then `created_seq`. A `review` job sorts as P1 and not with its row (F5-J34) | needs in force, the milestone filter, deps as edges with `until`, and the full order ([flow 4 §2, §3](docs/flows/flow-04-scheduling.md#2-waiting-filters)) |
 | gates | `Binding` has the filters `backoff`, `deps` and `needs`, and the gates `stop`, `usage`, `runtime` and `reservation`. `queue.held` records it on change, and `core status` shows it. `fill.stopped` records on change why a pass stopped launching, and the alerts `fill-violation`, `idle` and `reservation-wait` read both. `StopScope` has `Hard` and `Landing`, and a hard STOP holds every launch | the bindings `milestone`, `judge`, `pace`, `overlap` and `area-cap`, each with its gate, scoped STOPs, the P0 fixer exemption, pacing, overlap and the area cap ([flow 4 §4](docs/flows/flow-04-scheduling.md#4-the-gates)) |
 | GitHub reader | `gh.pr_observed` v3 records `changed_files`, complete or unknown, and the queue entry's commit. Only the posted status reads the commit, and no rule reads `changed_files` | the rules that read it, and the release run ([flow 6 §1, §6](docs/flows/flow-06-landing.md#1-objects)) |
-| landing | the core closes no PR: the GitHub client can, and no effect calls it for that. It posts its own verdict as the status `review`, on the head and on the commit of the merge queue. It reads any passing `review` status as green | `pr.close_requested` for a row that ended, the rule that creates the `review` job, and green only on the core's own verdict ([flow 6 §3 to §4, §7](docs/flows/flow-06-landing.md#31-the-review-job-mwe)) |
+| landing | the core closes no PR: the GitHub client can, and no effect calls it for that. It posts its own verdict as the status `review`, on the head and on the commit of the merge queue. It reads any passing `review` status as green | `pr.close_requested` for a row that ended, and green only on the core's own verdict ([flow 6 §3 to §4, §7](docs/flows/flow-06-landing.md#31-the-review-job-mwe)) |
 | state | the judgments of the kind `review`. No other kind, and no decisions, goals, milestones, generators, proposals, ingest items or surgeries | the objects of flows 2, 8 and 11, on two rules that all their paths share: what points at a row follows the row's work (F2-J21), and when rows are made for a goal (F11-J31) |
 | recovery | `find_open_pr` finds only open PRs. The core exits when Postgres is unreachable at boot, and the writer exits with code 70 on a store error | wait for Postgres at boot, the clock-gap restart, the crash-loop marker, and a lookup of merged PRs after a restore ([flow 8](docs/flows/flow-08-recovery.md)) |
 | death causes | no `surgery` | the cause and the kill reason ([flow 8 §10](docs/flows/flow-08-recovery.md#10-event-catalogue)) |
 | CLI | `repo`, `host`, `task` and `status`; no command sets a STOP or revokes a host | the commands of the four flows |
 
-### Before flow 6 §3.1 creates `review` jobs
+### The mechanism of the `review` job
 
-The job of [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe) runs
-through the mechanism of F5-J31 to F5-J36. The list says where the code of that
+The core creates a `review` by [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe),
+and the job runs through the mechanism of F5-J32 to F5-J36. The list says where the code of that
 mechanism differs from the flows. The numbers are the pull requests of
-[unit 8](STATUS.md#unit-8-in-order), and 10 comes before the first review. The
-pull request that builds a row removes it.
+[unit 8](STATUS.md#unit-8-in-order). The pull request that builds a row removes it.
 
 | PR | the code today | the rule |
 |---|---|---|
 | 5 | `core status` lists rows only | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view) |
-| 9 | `job.requested`, its rule and `State.job_requests` are the test path (F5-J31). The unit deletes them. A job whose tier has no runtime waits with no alert, and the core places a judged head on a daemon of any `protocol_minor` | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J26, F6-J34, F6-J35, and [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J44 |
 
 What a verdict does not prove, and what a worker on the same machine can do to a review, is in
 [flow 6 §3.4](docs/flows/flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe).

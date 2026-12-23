@@ -13,28 +13,20 @@ use fc_domain::payload::*;
 use fc_domain::*;
 use serde_json::{Value, json};
 
-/// The first job of a `ready` core.
-const JOB: u64 = 13;
+/// The review that the core makes on a `requested` core.
+const JOB: u64 = 39;
 const OF_JOB: CleanupOf = CleanupOf::Job(JobId(JOB));
 
-/// A review job requested on a core with the one host `h1`.
+/// A review job that waits for its token, on a core with the one host `h1`.
 fn requested() -> Sim {
     let mut config = config(None);
     let choices = config.tiers.values().next().cloned().unwrap();
     config.tiers.insert(Tier::Complex, choices);
     let mut sim = Sim::ready_with(config);
-    sim.input(EventBody::JobRequested(JobRequested {
-        job: Taskless {
-            work: TasklessWork::Review {
-                subject: ReviewSubject {
-                    repo: REPO.into(),
-                    pr: 7,
-                    head_sha: HEAD.into(),
-                },
-            },
-            priority: None,
-        },
-    }));
+    sim.input(requiring(&["ci", "review"]));
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim.input(green(HEAD));
+    assert_eq!(active_review(&sim, 7), Some((JOB, head(7, HEAD))));
     sim
 }
 
@@ -116,7 +108,7 @@ fn kept_alert() -> Alert {
     Alert {
         kind: AlertKind::CleanupKept,
         subject: Subject::Job { job_id: JobId(JOB) },
-        detail: "h1: /work/J-13/a1".into(),
+        detail: "h1: /work/J-39/a1".into(),
     }
 }
 
@@ -217,13 +209,13 @@ fn an_attempt_that_was_rejected_leaves_nothing_to_ask_for() {
     };
     sim.input(enrol_host("h2"));
     sim.input(reject(1));
-    // The reject counts: the job waits 5 min and its jitter of 13 s.
+    // The reject counts: the job waits 5 min and its jitter of 39 s.
     sim.wait(Span::mins(5));
     let mut unavailable = registration("h1", 16, &[]);
     unavailable.runtimes = vec![runtime(false, 4)];
     sim.input(EventBody::HostRegistered(unavailable));
     sim.input(register("h2", 16, &[]));
-    sim.advance(Span::secs(15)).tick();
+    sim.advance(Span::secs(39)).tick();
     sim.input(minted(at(JOB, 2)));
     sim.input(accept("h2", at(JOB, 2)));
     sim.input(started("h2", at(JOB, 2)));
@@ -261,7 +253,7 @@ fn a_failed_job_asks_the_host_of_an_attempt_that_never_started() {
 #[test]
 fn a_kept_directory_raises_one_alert_and_a_new_daemon_is_asked_again() {
     let (mut sim, _) = finished();
-    let kept = &["/work/J-13/a1"];
+    let kept = &["/work/J-39/a1"];
 
     let on_kept = sim.input(answer(OF_JOB, "h1", kept));
     let mut idle = sim.wait(Span::hours(1));
@@ -296,7 +288,7 @@ fn a_kept_directory_raises_one_alert_and_a_new_daemon_is_asked_again() {
 fn a_second_answer_to_one_request_counts_as_the_last() {
     let (mut sim, _) = finished();
 
-    sim.input(answer(OF_JOB, "h1", &["/work/J-13/a1"]));
+    sim.input(answer(OF_JOB, "h1", &["/work/J-39/a1"]));
     let second = sim.input(answer(OF_JOB, "h1", &[]));
 
     assert_eq!(second, vec![EventBody::AlertCleared(kept_alert())]);
@@ -371,14 +363,14 @@ fn a_cleanup_is_stored_with_a_task_or_a_job_and_never_both() {
     let stored = asked("h1").to_envelope();
     assert_eq!(
         (stored.version, stored.payload),
-        (2, json!({"job_id": "J-13", "host_id": "h1", "paths": []}))
+        (2, json!({"job_id": "J-39", "host_id": "h1", "paths": []}))
     );
     let refused = Err(
         "cleanup.requested payload does not decode: a cleanup has a task_id or a job_id, and \
          not both"
             .to_owned(),
     );
-    let both = json!({"task_id": "T-1", "job_id": "J-13", "host_id": "h1", "paths": []});
+    let both = json!({"task_id": "T-1", "job_id": "J-39", "host_id": "h1", "paths": []});
     let neither = json!({"host_id": "h1", "paths": []});
     assert_eq!(decoded("cleanup.requested", 2, both), refused);
     assert_eq!(decoded("cleanup.requested", 2, neither), refused);
@@ -387,7 +379,7 @@ fn a_cleanup_is_stored_with_a_task_or_a_job_and_never_both() {
 /// The wire has one field for the two.
 #[test]
 fn the_owner_of_a_cleanup_is_written_as_its_id_and_read_back() {
-    for (of, id) in [(CleanupOf::Task(TaskId(1)), "T-1"), (OF_JOB, "J-13")] {
+    for (of, id) in [(CleanupOf::Task(TaskId(1)), "T-1"), (OF_JOB, "J-39")] {
         assert_eq!((of.to_string().as_str(), id.parse()), (id, Ok(of)));
     }
 }

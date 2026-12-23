@@ -89,19 +89,29 @@ fn required_check_failed(seen: &PrObserved, required: Option<&[String]>) -> bool
 /// that requires no check makes no head green: "every" would hold for a
 /// head with no check at all (F6-J18).
 fn is_green(seen: &PrObserved, required: Option<&[String]>) -> bool {
-    let Some(required) = required.filter(|names| !names.is_empty()) else {
-        return false;
-    };
+    required
+        .filter(|names| !names.is_empty())
+        .is_some_and(|required| all_pass(seen, required, |_| true))
+}
+
+/// Whether every required check passes but the core's own verdict. It holds
+/// at once when that is the only one.
+pub(crate) fn others_pass(seen: &PrObserved, required: &[String]) -> bool {
+    all_pass(seen, required, |name| name != REVIEW)
+}
+
+/// Whether each required check that `counts` has a passing conclusion.
+fn all_pass(seen: &PrObserved, required: &[String], counts: impl Fn(&str) -> bool) -> bool {
     let passed = |name: &String| {
         seen.checks
             .iter()
             .any(|c| c.name == *name && passes(c.conclusion))
     };
-    required.iter().all(passed)
+    required.iter().filter(|name| counts(name)).all(passed)
         && seen
             .checks
             .iter()
-            .filter(|c| c.required)
+            .filter(|c| c.required && counts(&c.name))
             .all(|c| passes(c.conclusion))
 }
 

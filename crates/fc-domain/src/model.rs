@@ -889,6 +889,8 @@ pub enum AlertKind {
     PrConflict,
     PrQueueFailed,
     PrUnreadable,
+    /// No review can judge the head (F6-J34).
+    PrUnjudged,
     IntegrationRed,
     CleanupKept,
     GithubStale,
@@ -931,6 +933,7 @@ impl AlertKind {
             | Self::PrConflict
             | Self::PrQueueFailed
             | Self::PrUnreadable
+            | Self::PrUnjudged
             | Self::IntegrationRed
             | Self::CleanupKept
             | Self::GithubStale

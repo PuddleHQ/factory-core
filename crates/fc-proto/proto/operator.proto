@@ -97,7 +97,9 @@ message JobStatus {
 message PrStatus { string repo = 1; uint64 number = 2; string landing_state = 3;
                    string head_sha = 4;
                    // the PR and the verdict that hold back a passed review
-                   string review_held_by = 5; }
+                   string review_held_by = 5;
+                   // of this head: none (P6), running J-41, or V-3 block
+                   string review = 6; }
 message HostStatus { string host_id = 1; string name = 2; string state = 3;
                      uint32 live_attempts = 4; }
 message PoolStatus { string pool = 1; string state = 2; float five_h_pct = 3;

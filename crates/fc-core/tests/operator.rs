@@ -9,21 +9,25 @@
 )]
 
 use fc_core::config::{OperatorActor, OperatorToken, token_hash};
+use fc_core::convert::render_prompt;
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Cause, CoreConfig, Effect, Exit, Footprint, HostProperties, Priority, Protocol, Resources,
-    ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource, Taskless,
-    TasklessWork, Tier, UsageWindow,
+    AttemptReason, AttestedBy, BranchAttestation, Cause, Check, Conclusion, CoreConfig, Effect,
+    Exit, Footprint, HostProperties, JobOutcome, JobState, Mergeable, PrState, Priority, Protocol,
+    Resources, ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, StopScope, TaskKind,
+    TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
-    AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, EffectFailed, EffectRetried,
-    HostEnrolled, HostRegistered, JobRequested, RepoEnrolled, RepoSettingsApplied, TaskCreated,
+    AttemptAccepted, AttemptCreated, AttemptStarted, CoreBooted, DeathClassified, DeathReported,
+    EffectFailed, EffectRetried, HostEnrolled, HostRegistered, JobCreated, JobFinished, PrObserved,
+    PrReadBack, RepoEnrolled, RepoSettingsApplied, ResultReceived, StopSet, TaskCreated,
     TaskUnstuck, TokenMinted, UsageSampled,
 };
+use fc_domain::state::Owner;
 use fc_domain::{
-    Actor, AttemptRef, Bp, Event, EventBody, HostId, PoolId, RepoName, RuntimeName, TaskId,
-    Timestamp,
+    Actor, AttemptRef, Bp, Event, EventBody, HostId, JobId, PoolId, RepoName, RuntimeName, Span,
+    TaskId, Timestamp, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -45,7 +49,63 @@ struct Core {
 }
 
 async fn core_in(dev_mode: bool) -> Core {
+    core_with(dev_mode, &[Tier::Standard], &[]).await
+}
+
+/// The `job.created` of a review of the PR `pr` at "aaa".
+fn review_created(job_id: u64, pr: u64, priority: Option<Priority>) -> EventBody {
+    EventBody::JobCreated(JobCreated {
+        job_id: JobId(job_id),
+        work: Work::Taskless(Taskless {
+            work: TasklessWork::Review {
+                subject: ReviewSubject {
+                    repo: RepoName("acme/widgets".into()),
+                    pr,
+                    head_sha: "aaa".into(),
+                },
+            },
+            priority,
+        }),
+        tier: Tier::Complex,
+        limits: knobs::READER_LIMITS,
+        schema: knobs::REVIEW_SCHEMA.into(),
+    })
+}
+
+/// A review of the PR `pr` at "aaa" that failed at the relaunch cap long ago.
+fn failed_review(job_id: u64, pr: u64) -> Vec<EventBody> {
+    let mut log = vec![review_created(job_id, pr, None)];
+    for attempt in 1..=3 {
+        let at = AttemptRef {
+            job_id: JobId(job_id),
+            attempt,
+        };
+        log.push(EventBody::AttemptCreated(AttemptCreated {
+            at,
+            host_id: host(),
+            runtime: RuntimeName("claude-cli".into()),
+            model: "sonnet".into(),
+            reason: AttemptReason::First,
+        }));
+        log.push(EventBody::DeathClassified(DeathClassified {
+            at,
+            cause: Cause::BudgetExceeded,
+            attested_by: AttestedBy::Daemon,
+            counted: true,
+            next_attempt_at: None,
+        }));
+    }
+    log.push(EventBody::JobFinished(JobFinished {
+        job_id: JobId(job_id),
+        outcome: JobOutcome::Failed,
+    }));
+    log
+}
+
+/// A core that starts on `log`, and whose `tiers` all run on `claude-cli`.
+async fn core_with(dev_mode: bool, tiers: &[Tier], log: &[EventBody]) -> Core {
     let db = fc_testkit::test_db().await;
+    db.append(log).await;
     let mut store = db.store().await;
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
@@ -54,15 +114,17 @@ async fn core_in(dev_mode: bool) -> Core {
         at: now(),
         rules_version: fc_domain::RULES_VERSION,
         config: CoreConfig {
-            tiers: [(
-                Tier::Standard,
-                vec![RuntimeChoice {
-                    runtime: RuntimeName("claude-cli".into()),
-                    model: "sonnet".into(),
-                    pool: None,
-                }],
-            )]
-            .into(),
+            tiers: tiers
+                .iter()
+                .map(|tier| {
+                    let choice = RuntimeChoice {
+                        runtime: RuntimeName("claude-cli".into()),
+                        model: "sonnet".into(),
+                        pool: None,
+                    };
+                    (*tier, vec![choice])
+                })
+                .collect(),
         },
     };
     let writer = Writer::start(store, state, booted).await.unwrap();
@@ -130,16 +192,21 @@ impl Core {
         self.ready_with(Some(2)).await;
     }
 
-    async fn ready_with(&self, max_jobs: Option<u32>) {
-        self.repo_add("repo", "acme/widgets").await.unwrap();
+    /// The ruleset of the repo requires `checks`.
+    async fn require(&self, checks: &[&str]) {
         self.submit(EventBody::RepoSettingsApplied(RepoSettingsApplied {
             repo: RepoName("acme/widgets".into()),
             ruleset: "factory".into(),
-            required_checks: vec!["ci".into()],
+            required_checks: checks.iter().map(|&check| check.to_owned()).collect(),
             auto_delete_branches: true,
             merge_queue: true,
         }))
         .await;
+    }
+
+    async fn ready_with(&self, max_jobs: Option<u32>) {
+        self.repo_add("repo", "acme/widgets").await.unwrap();
+        self.require(&["ci"]).await;
         let mut enrol = host_add("host", "work-1", "sub");
         enrol.get_mut().max_jobs = max_jobs;
         self.service.host_add(enrol).await.unwrap();
@@ -147,7 +214,7 @@ impl Core {
             host_id: host(),
             boot_id: "work-1-boot".into(),
             daemon_version: "0.1.0".into(),
-            protocol: Protocol { major: 1, minor: 0 },
+            protocol: Protocol { major: 1, minor: 1 },
             tags: ["linux".to_owned()].into(),
             resources: Resources {
                 cores: 64,
@@ -184,6 +251,12 @@ impl Core {
     /// Drives the current attempt of task `n` to running.
     async fn start(&self, n: u64) -> AttemptRef {
         let at = self.current(n);
+        self.run(at, format!("task/T-{n}")).await;
+        at
+    }
+
+    /// Drives the attempt `at`, which works on `branch`, to running.
+    async fn run(&self, at: AttemptRef, branch: String) {
         self.submit(EventBody::TokenMinted(TokenMinted {
             at,
             repo: RepoName("acme/widgets".into()),
@@ -204,11 +277,10 @@ impl Core {
             pgid: 4242,
             pid: 4243,
             worktree_path: format!("/work/{at}"),
-            branch: format!("task/T-{n}"),
+            branch,
             base_sha: "0000".into(),
         }))
         .await;
-        at
     }
 
     async fn die(&self, at: AttemptRef, cause: Cause) {
@@ -306,6 +378,103 @@ impl Core {
             ))
             .await
             .map(tonic::Response::into_inner)
+    }
+
+    /// The current attempt of task `n` pushes `sha` and finishes.
+    async fn push(&self, n: u64, sha: &str) {
+        let at = self.start(n).await;
+        let branch = format!("task/T-{n}");
+        let payload = serde_json::json!({
+            "outcome": "finish",
+            "branch": {"name": branch, "head_sha": sha},
+            "pr": {"title": "ignored", "body_md": "done"}
+        });
+        let attested = BranchAttestation {
+            repo: RepoName("acme/widgets".into()),
+            branch,
+            remote_head_sha: sha.into(),
+            read_at: now(),
+        };
+        self.result(at, "worker", &payload, Some(attested)).await;
+    }
+
+    async fn result(
+        &self,
+        at: AttemptRef,
+        kind: &str,
+        payload: &serde_json::Value,
+        branch_attestation: Option<BranchAttestation>,
+    ) {
+        let payload = serde_json::json!({
+            "schema": format!("{kind}/1"),
+            "kind": kind,
+            "payload": payload,
+            "brief_final": {"finished": "f", "done": [], "verified": [], "decisions": [],
+                "dead_ends": [], "next_step": "none"}
+        });
+        self.submit(EventBody::ResultReceived(ResultReceived {
+            host_id: host(),
+            at,
+            payload,
+            exit: Exit::default(),
+            totals: Totals::default(),
+            branch_attestation,
+            result_resumed: false,
+            raw_tail_ref: None,
+        }))
+        .await;
+    }
+
+    /// GitHub shows the PR `pr` at `sha` with this outcome of `ci`.
+    async fn observe(&self, pr: u64, sha: &str, ci: Option<Conclusion>, draft: bool) {
+        self.submit(EventBody::GhPrObserved(PrObserved {
+            repo: RepoName("acme/widgets".into()),
+            pr,
+            head_sha: sha.into(),
+            base: "main".into(),
+            state: PrState::Open,
+            draft,
+            mergeable: Mergeable::Mergeable,
+            checks: vec![Check {
+                name: "ci".into(),
+                required: true,
+                conclusion: ci,
+                run_id: Some(1),
+            }],
+            auto_merge: false,
+            queue_entry: None,
+            merge_commit_sha: None,
+            changed_files: None,
+            observed_at: now(),
+        }))
+        .await;
+    }
+
+    /// The active review of the PR `pr`.
+    fn review_of(&self, pr: u64) -> JobId {
+        let state = self.writer.state();
+        let active = state.jobs.values().find(|job| {
+            let Owner::Own { job: taskless, .. } = &job.owner else {
+                return false;
+            };
+            let TasklessWork::Review { subject } = &taskless.work;
+            job.state == JobState::Active && subject.pr == pr
+        });
+        active.unwrap().job_id
+    }
+
+    /// Three runs of the review `job_id` go over their budget.
+    async fn exhaust(&self, job_id: JobId) {
+        for attempt in 1..=3 {
+            let at = AttemptRef { job_id, attempt };
+            self.run(at, String::new()).await;
+            self.die(at, Cause::BudgetExceeded).await;
+        }
+    }
+
+    /// What the status says about the review of the one PR of task `n`.
+    async fn review_status(&self, n: usize) -> String {
+        self.status().await.tasks[n - 1].prs[0].review.clone()
     }
 
     async fn status(&self) -> pb::StatusReply {
@@ -905,6 +1074,13 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
             })
         )
     );
+    // The next attempt was created, and its worker is told why.
+    let unstuck = &core.writer.state().tasks[&TaskId(1)];
+    let prompt = render_prompt(unstuck, &unstuck.brief);
+    assert!(
+        prompt.ends_with("## Unstick\n\nthe flake is fixed\n"),
+        "{prompt}"
+    );
 }
 
 fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
@@ -1079,25 +1255,12 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
 
 #[tokio::test]
 async fn the_status_shows_an_active_job_without_a_task_and_what_holds_it() {
-    let core = core().await;
+    let log = [
+        review_created(900, 7, None),
+        review_created(901, 8, Some(Priority::P0)),
+    ];
+    let core = core_with(true, &[Tier::Standard], &log).await;
     core.ready().await;
-    let request = |pr| {
-        EventBody::JobRequested(JobRequested {
-            job: Taskless {
-                work: TasklessWork::Review {
-                    subject: ReviewSubject {
-                        repo: RepoName("acme/widgets".into()),
-                        pr,
-                        head_sha: "abc".into(),
-                    },
-                },
-                priority: (pr == 8).then_some(Priority::P0),
-            },
-        })
-    };
-
-    core.submit(request(7)).await;
-    core.submit(request(8)).await;
 
     let state = core.writer.state();
     let ids: Vec<String> = state.jobs.keys().map(ToString::to_string).collect();
@@ -1118,10 +1281,119 @@ async fn the_status_shows_an_active_job_without_a_task_and_what_holds_it() {
     assert_eq!(
         core.status().await.jobs,
         [
-            job(first, "acme/widgets#7 at abc", "P1"),
-            job(second, "acme/widgets#8 at abc", "P0"),
+            job(first, "acme/widgets#7 at aaa", "P1"),
+            job(second, "acme/widgets#8 at aaa", "P0"),
         ]
     );
+}
+
+/// Flow 6 §14: the review of the head, or what holds it back.
+#[tokio::test]
+async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
+    const PASSED: Option<Conclusion> = Some(Conclusion::Success);
+    const FAILED: Option<Conclusion> = Some(Conclusion::Failure);
+    let log = [failed_review(901, 4), failed_review(902, 4)].concat();
+    let core = core_with(true, &[Tier::Standard, Tier::Complex], &log).await;
+    core.ready_with(Some(8)).await;
+    for n in 1..=4 {
+        core.task_add(task(&format!("t{n}"), "a change"))
+            .await
+            .unwrap();
+        core.push(n, "aaa").await;
+        core.submit(EventBody::PrOpened(PrReadBack {
+            task_id: TaskId(n),
+            repo: RepoName("acme/widgets".into()),
+            number: n,
+            head_sha: "aaa".into(),
+        }))
+        .await;
+    }
+
+    let not_required = core.review_status(1).await;
+    core.require(&["ci", "review"]).await;
+    core.observe(1, "aaa", PASSED, true).await;
+    let draft = core.review_status(1).await;
+    core.observe(1, "aaa", None, false).await;
+    let not_passed = core.review_status(1).await;
+    core.observe(1, "aaa", PASSED, false).await;
+    let first = core.review_of(1);
+    let running = core.review_status(1).await;
+    core.exhaust(first).await;
+    let failed = core.review_status(1).await;
+    let failed_at = core.writer.state().jobs[&first].finished_at.unwrap();
+    let spent = core.review_status(4).await;
+
+    assert_eq!(
+        [not_required, draft, not_passed, running, failed, spent],
+        [
+            String::new(),
+            "none (P6)".into(),
+            "none".into(),
+            format!("running {first}"),
+            format!(
+                "none ({first} failed, the next not before {} ms)",
+                failed_at.0 + 21_600_000
+            ),
+            "none (every review failed at the relaunch cap)".into(),
+        ]
+    );
+
+    core.observe(2, "aaa", PASSED, false).await;
+    let old = AttemptRef {
+        job_id: core.review_of(2),
+        attempt: 1,
+    };
+    core.run(old, String::new()).await;
+    core.observe(2, "aaa", FAILED, false).await;
+    core.unstick("u2", "T-2", "red").await.unwrap();
+    core.push(2, "bbb").await;
+    core.observe(2, "bbb", PASSED, false).await;
+    let another_head = core.review_status(2).await;
+    core.die(old, Cause::Cancelled).await;
+    let next = AttemptRef {
+        job_id: core.review_of(2),
+        attempt: 1,
+    };
+    core.run(next, String::new()).await;
+    let finding = serde_json::json!({
+        "file": "a", "what": "b", "why": "c", "way_out": "d", "blocking": true
+    });
+    let block = serde_json::json!({
+        "verdict": "block", "findings": [finding], "summary": "one finding"
+    });
+    core.result(next, "review", &block, None).await;
+    let judged = core.review_status(2).await;
+
+    assert_eq!(
+        [another_head, judged],
+        [
+            format!("none ({} of another head has not ended)", old.job_id),
+            "V-1 block".into()
+        ]
+    );
+
+    core.observe(3, "aaa", FAILED, false).await;
+    core.unstick("u3", "T-3", "red").await.unwrap();
+    core.observe(3, "aaa", PASSED, false).await;
+    let live = core.review_status(3).await;
+    // The review of T-1's head failed once, and that of T-4's twice.
+    core.unstick("u4", "T-4", "split this").await.unwrap();
+    let split = &core.writer.state().tasks[&TaskId(4)];
+    let prompt = render_prompt(split, &split.brief);
+    core.submit(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: now() + Span::hours(1),
+        reason: "maintenance".into(),
+    }))
+    .await;
+    core.unstick("u1", "T-1", "split this").await.unwrap();
+    let waits = core.review_status(1).await;
+
+    assert_eq!(
+        [live, waits],
+        ["none (live attempt)", "none (unstick waits)"]
+    );
+    assert!(prompt.ends_with("## Unstick\n\nsplit this\n"), "{prompt}");
 }
 
 #[tokio::test]
