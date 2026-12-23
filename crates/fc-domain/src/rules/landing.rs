@@ -3,7 +3,7 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef};
-use crate::landing::precheck;
+use crate::landing::{own_verdict, precheck};
 use crate::model::{
     BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, StopScope,
     TaskState, TransitionCause, UnlinkReason,
@@ -12,7 +12,7 @@ use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
     TaskStateChanged,
 };
-use crate::state::{AttemptState, AutoMerge, Owner, State, Task};
+use crate::state::{Attempt, AttemptState, AutoMerge, Owner, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
@@ -105,6 +105,10 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// be on only for a head the core armed and only while no attempt can push
 /// another. Anything else is turned off, and the head is armed afresh after
 /// its own pre-check (the P1 fence).
+///
+/// An arm from before the ruleset required `review` is turned off too, also
+/// once the queue holds the head: only the status on GitHub would then stand
+/// between that head and its merge, and anybody can forge it (F6-J61).
 pub(crate) fn disarm(state: &State) -> Batch {
     for record in state
         .landings
@@ -116,9 +120,12 @@ pub(crate) fn disarm(state: &State) -> Batch {
             .tasks
             .get(&record.task_id)
             .is_some_and(|task| state.has_live_attempt(task));
+        let armed_unreviewed = (record.is_armed() || record.was_armed)
+            && !own_verdict(state, &record.pr, &record.head_sha).lets_land();
         let reason = match &record.auto_merge {
             AutoMerge::Armed { head } if *head != record.head_sha => DisarmReason::HeadMoved,
             AutoMerge::Unarmed | AutoMerge::Armed { .. } if live => DisarmReason::LiveAttempt,
+            _ if armed_unreviewed => DisarmReason::Unreviewed,
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
             AutoMerge::Off | AutoMerge::Unarmed | AutoMerge::Armed { .. } => continue,
@@ -200,18 +207,27 @@ pub(crate) fn done(state: &State) -> Batch {
         .collect()
 }
 
+/// A host that has not said whether a run of `attempts` is over, after the
+/// kill deadline (F5-J55). A cleanup now would find the run's directory in
+/// use and keep it, and nothing asks a second time. The release of the
+/// reservation makes the cleanup due.
+fn may_still_run<'a>(mut attempts: impl Iterator<Item = &'a Attempt>, host_id: &HostId) -> bool {
+    attempts.any(|attempt| attempt.host_id == *host_id && attempt.unanswered_kill().is_some())
+}
+
 /// On `done` or `dropped`, one cleanup request per host that held one of the
 /// task's attempts, with the worktree paths their `Started` events named
 /// (flow 6 §8).
 pub(crate) fn cleanup(state: &State) -> Batch {
     for task in state.tasks.values().filter(|t| t.state.is_terminal()) {
         let mut paths: BTreeMap<&HostId, Vec<String>> = BTreeMap::new();
-        let attempts = task
-            .jobs
-            .iter()
-            .filter_map(|id| state.jobs.get(id))
-            .flat_map(|j| &j.attempts);
-        for attempt in attempts {
+        let attempts = || {
+            task.jobs
+                .iter()
+                .filter_map(|id| state.jobs.get(id))
+                .flat_map(|j| &j.attempts)
+        };
+        for attempt in attempts() {
             if let Some(run) = &attempt.run {
                 let of_host = paths.entry(&attempt.host_id).or_default();
                 if !of_host.contains(&run.worktree_path) {
@@ -222,6 +238,7 @@ pub(crate) fn cleanup(state: &State) -> Batch {
         let out: Batch = paths
             .into_iter()
             .filter(|(host_id, _)| !task.cleanups.iter().any(|c| c.host_id == **host_id))
+            .filter(|(host_id, _)| !may_still_run(attempts(), host_id))
             .map(|(host_id, paths)| {
                 EventBody::CleanupRequested(CleanupRequested {
                     of: CleanupOf::Task(task.task_id),
@@ -238,8 +255,8 @@ pub(crate) fn cleanup(state: &State) -> Batch {
 }
 
 /// Once a job without a task has finished, whatever its outcome, one cleanup
-/// request per host that got one of its attempts and did not reject it
-/// (F6-J31). It names no path: the daemon removes what its ledger holds for
+/// request per host on which an attempt was placed, unless the host rejected
+/// it (F6-J31). A host that never got the `Assign` answers that it has nothing. It names no path: the daemon removes what its ledger holds for
 /// the job, also the directory of an attempt that never started.
 ///
 /// A host that kept something is asked again once its daemon has started
@@ -269,6 +286,7 @@ pub(crate) fn job_cleanup(state: &State) -> Batch {
         let out: Batch = hosts
             .into_iter()
             .filter(|host_id| is_due(host_id))
+            .filter(|host_id| !may_still_run(job.attempts.iter(), host_id))
             .map(|host_id| {
                 EventBody::CleanupRequested(CleanupRequested {
                     of: CleanupOf::Job(job.job_id),

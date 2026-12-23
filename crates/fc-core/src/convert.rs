@@ -123,8 +123,22 @@ fn cause(c: pb::Cause) -> Cause {
     }
 }
 
+/// The most bytes of a key segment. A daemon's boot id is a UUID of 36.
+pub const KEY_SEGMENT_MAX: usize = 128;
+
 /// A host id or boot id is a key segment of `<host>/<boot>/<seq>`.
+///
+/// The store indexes the key, and Postgres refuses an index entry over a
+/// third of a page (2704 bytes), which fails the store and ends the core.
+/// So a segment has at most [`KEY_SEGMENT_MAX`] bytes, and the refusal of a
+/// longer one does not quote it: the text goes into an event and a status.
 pub fn key_segment(what: &str, value: &str) -> Parsed<()> {
+    if value.len() > KEY_SEGMENT_MAX {
+        return Err(format!(
+            "{what} of {} bytes: a key segment has at most {KEY_SEGMENT_MAX}",
+            value.len()
+        ));
+    }
     let ok = !value.is_empty()
         && value
             .chars()

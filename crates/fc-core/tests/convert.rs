@@ -210,6 +210,11 @@ fn a_span_on_the_wire_is_whole_seconds_saturated_at_both_ends() {
 #[test]
 fn a_key_segment_is_letters_digits_dash_underscore_and_dot() {
     assert_eq!(key_segment("boot_id", "Boot-7_a.b"), Ok(()));
+    assert_eq!(key_segment("boot_id", &"b".repeat(128)), Ok(()));
+    assert_eq!(
+        key_segment("boot_id", &"b".repeat(129)),
+        Err("boot_id of 129 bytes: a key segment has at most 128".into())
+    );
     assert_eq!(
         key_segment("boot_id", ""),
         Err("boot_id \"\" must be letters, digits, '-', '_' or '.'".into())

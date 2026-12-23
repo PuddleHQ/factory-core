@@ -12,51 +12,14 @@ use serde_json::json;
 const Q1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const Q2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-/// T-1's pull request 7 is open at `HEAD`, on a repo with these checks.
-fn landing_on(checks: &[&str]) -> Sim {
-    let mut sim = Sim::ready_with(config_with_complex(None));
-    sim.input(requiring(checks));
-    open_pr(&mut sim, 1, 7, HEAD);
-    sim
-}
-
 fn landing() -> Sim {
     landing_on(&["ci", "review"])
-}
-
-fn pass(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
-    judge(sim, subject, "pass", &[])
 }
 
 /// The result of a review that is running.
 fn passes(review: AttemptRef) -> EventBody {
     let payload = json!({"verdict": "pass", "findings": [], "summary": "reviewer's word"});
     result(review, review_result(&payload), None)
-}
-
-fn block(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
-    judge(sim, subject, "block", &[true, false])
-}
-
-/// As [`pass`], for a subject that the core gives no review.
-fn pass_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
-    judge_placed(sim, subject, "pass", &[])
-}
-
-/// As [`block`], for a subject that the core gives no review.
-fn block_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
-    judge_placed(sim, subject, "block", &[true, false])
-}
-
-/// The current head of PR `number`, with every required check green.
-fn seen(number: u64, sha: &str) -> PrObserved {
-    let mut seen = observation(sha, Some(Conclusion::Success));
-    seen.pr = number;
-    seen.checks.push(Check {
-        name: "review".into(),
-        ..check(Some(Conclusion::Success))
-    });
-    seen
 }
 
 /// PR 7 at `sha` in the merge queue, whose entry names `commit`.
@@ -67,13 +30,6 @@ fn in_queue(sha: &str, commit: Option<&str>) -> EventBody {
         commit_sha: commit.map(str::to_owned),
     });
     observed(seen)
-}
-
-fn armed(sha: &str) -> EventBody {
-    EventBody::LanderArmed(LanderArm {
-        pr: pr(7),
-        head_sha: sha.into(),
-    })
 }
 
 /// PR 7 at `HEAD`, passed as V-1, and armed by the core.
@@ -147,14 +103,6 @@ fn descriptions(sim: &Sim) -> Vec<String> {
         .collect()
 }
 
-fn posted(status: ReviewStatus) -> EventBody {
-    EventBody::ReviewStatusPosted(status)
-}
-
-fn names(decisions: &[EventBody]) -> Vec<&str> {
-    decisions.iter().map(EventBody::type_name).collect()
-}
-
 fn landing_stop(until: Timestamp) -> EventBody {
     EventBody::StopSet(StopSet {
         scope: StopScope::Landing,
@@ -176,12 +124,13 @@ fn notes_on_the_current_head_are_a_success_on_it_in_the_pass_of_the_verdict() {
             "judgment.recorded",
             "reservation.released",
             "job.finished",
+            "lander.arm_requested",
             "review.status_requested",
             "cleanup.requested",
             "token.revoke_ordered"
         ]
     );
-    let stored = serde_json::to_value(&decisions[4]).unwrap();
+    let stored = serde_json::to_value(&decisions[5]).unwrap();
     assert_eq!(
         stored,
         json!({
@@ -536,7 +485,7 @@ fn a_block_on_one_of_two_pull_requests_with_the_same_head_stands_on_the_commit()
     let on_pass = pass(&mut sim, head(7, HEAD));
     let while_blocked = owed(&sim);
     let held_by = |sim: &Sim, number| {
-        let held = sim.state.review_held_by(&pr(number));
+        let held = sim.state.reviews_held().remove(&pr(number));
         held.map(|(by, verdict)| (by.clone(), verdict))
     };
     let held = (held_by(&sim, 7), held_by(&sim, 8));
@@ -552,7 +501,7 @@ fn a_block_on_one_of_two_pull_requests_with_the_same_head_stands_on_the_commit()
 }
 
 /// The success of the other pull request went over its failure. The head is
-/// green on GitHub then, so the arm is due too, and the failure goes first.
+/// green on GitHub then, and the core arms only the one that it passed.
 #[test]
 fn a_blocked_pull_request_that_is_back_on_a_shared_head_fails_it_again() {
     let mut sim = landing();
@@ -580,14 +529,14 @@ fn a_blocked_pull_request_that_is_back_on_a_shared_head_fails_it_again() {
     assert_eq!(
         due,
         [
+            Effect::Arm {
+                pr: pr(7),
+                head_sha: HEAD.into(),
+            },
             Effect::PostStatus {
                 pr: pr(8),
                 sha: HEAD.into(),
                 judgment_id: JudgmentId(1),
-            },
-            Effect::Arm {
-                pr: pr(8),
-                head_sha: HEAD.into(),
             }
         ]
     );
@@ -638,7 +587,10 @@ fn a_pull_request_that_is_over_or_needs_no_review_is_held_by_nothing() {
         pass_placed(&mut sim, head(7, HEAD));
         sim
     };
-    let holder = |sim: &Sim| sim.state.review_held_by(&pr(7)).map(|(by, _)| by.clone());
+    let holder = |sim: &Sim| {
+        let held = sim.state.reviews_held().remove(&pr(7));
+        held.map(|(by, _)| by.clone())
+    };
     let mut closed = held_on(&["ci", "review"]);
     let while_open = holder(&closed);
     let mut ended = seen(7, HEAD);
@@ -779,10 +731,7 @@ fn a_verdict_that_overtakes_the_kill_is_posted_once_its_head_is_back() {
     let on_verdict = sim.input(passes(review));
     let back = sim.input(observed(seen(7, HEAD)));
 
-    assert_eq!(
-        names(&moved),
-        ["lander.precheck_refused", "attempt.kill_ordered"]
-    );
+    assert_eq!(names(&moved), ["attempt.kill_ordered"]);
     assert_eq!(sim.state.judgments.len(), 1);
     assert_eq!(requested(&on_verdict), []);
     assert_eq!(requested(&back), [success(1, HEAD)]);
@@ -822,10 +771,7 @@ fn a_cancel_neither_drops_nor_repeats_the_status_of_an_earlier_verdict() {
     let back = sim.input(observed(seen(7, HEAD)));
     let on_death = sim.input(death(second, Cause::Cancelled));
 
-    assert_eq!(
-        names(&moved),
-        ["lander.precheck_refused", "attempt.kill_ordered"]
-    );
+    assert_eq!(names(&moved), ["attempt.kill_ordered"]);
     assert_eq!(while_away, []);
     assert_eq!(requested(&back), []);
     assert_eq!(owed(&sim), [success(1, HEAD)]);

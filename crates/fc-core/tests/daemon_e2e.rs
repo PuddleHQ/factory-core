@@ -16,13 +16,16 @@ mod common;
 
 use common::*;
 use fc_domain::model::{
-    Applied, CleanupOf, JobOutcome, JobState, KillReason, ReviewSubject, ReviewVerdict, TaskState,
+    Applied, Check, CleanupOf, Conclusion, JobOutcome, JobState, KillReason, ReviewSubject,
+    ReviewVerdict, TaskState,
 };
 use fc_domain::payload::{AttemptStarted, CleanupDone, Judged};
 use fc_domain::result::Finding;
 use fc_domain::state::Owner;
 use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
+use fc_github::FakeStatus;
 use serde_json::{Value, json};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -134,6 +137,14 @@ fn result_line(head: &str) -> String {
         "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20},
         "total_cost_usd": 0.01})
     .to_string()
+}
+
+/// A new named pipe in `dir`.
+fn mkfifo(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    let made = Command::new("mkfifo").arg(&path).status().unwrap();
+    assert!(made.success());
+    path
 }
 
 /// A bare repo with one seed commit on `master`.
@@ -271,14 +282,6 @@ disk_gb_total = 1000
         std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
     }
 
-    /// A new named pipe beside the daemon's directories.
-    fn fifo(&self, name: &str) -> PathBuf {
-        let path = self.work.path().join(name);
-        let made = Command::new("mkfifo").arg(&path).status().unwrap();
-        assert!(made.success());
-        path
-    }
-
     /// Waits for the start of the one review, and returns its directory.
     async fn placed_review(&self) -> PathBuf {
         let started = async |rig: &Self| {
@@ -360,7 +363,7 @@ disk_gb_total = 1000
         // The runtime pushes, then blocks reading its result from a FIFO; the
         // test writes the result once it sees the pushed head, which the
         // runtime cannot know in advance.
-        let fifo = self.fifo("result.fifo");
+        let fifo = mkfifo(self.work.path(), "result.fifo");
         let mut script = vec![
             json!({"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}}),
             json!({"commit_push": commit}),
@@ -612,6 +615,59 @@ fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
     );
 }
 
+/// The verdict of `review_result` as `core judgment show` prints it.
+fn review_result_as_shown(job_id: JobId, head: &str) -> String {
+    format!(
+        "V-1 review notes {REPO}#1 at {head} from {job_id}\n\
+         reason: one note\n\
+         V-1.1 note README\n  \
+           what: one word\n  \
+           why: it says little\n  \
+           way out: say what the repo is\n"
+    )
+}
+
+/// What the CLI prints of V-1. No other verdict is there to show.
+async fn shown_verdict(rig: &Rig) -> String {
+    let show = ["judgment", "show", "V-1"];
+    // The log is ahead of the state that the core answers from.
+    rig.until(
+        "the verdict is shown",
+        Duration::from_secs(60),
+        async |rig| rig.h.cli(&show).await.is_ok(),
+    )
+    .await;
+    let unknown = rig.h.cli(&["judgment", "show", "V-9"]).await.unwrap_err();
+    assert!(unknown.contains("no judgment V-9"), "{unknown}");
+    rig.h.cli(&show).await.unwrap()
+}
+
+/// Somebody posts `review: success` on `head`, so every check that GitHub
+/// requires passes there.
+fn forge_review(rig: &Rig, head: &str) {
+    let forged = FakeStatus {
+        context: "review".into(),
+        state: "success".into(),
+        description: None,
+    };
+    rig.h
+        .fake
+        .with_world(|world| {
+            let repo = world.repos.get_mut(&RepoName::from(REPO)).unwrap();
+            repo.statuses.insert(head.to_owned(), vec![forged]);
+        })
+        .unwrap();
+}
+
+/// Whether GitHub showed the PR with `ci` and `review` passing.
+fn shows_all_green(body: &EventBody) -> bool {
+    let EventBody::GhPrObserved(seen) = body else {
+        return false;
+    };
+    let passed = |c: &&Check| c.required && c.conclusion == Some(Conclusion::Success);
+    seen.checks.iter().filter(passed).count() == 2
+}
+
 /// The run could read the repo and nothing more, worked on no branch, and its
 /// verdict was applied.
 fn assert_ran_as_a_reader(bodies: &[EventBody], job_id: JobId, worktree: &str) {
@@ -645,20 +701,15 @@ fn assert_ran_as_a_reader(bodies: &[EventBody], job_id: JobId, worktree: &str) {
 }
 
 /// From `core task add` to `done` with nobody in between: the worker, the pull
-/// request, the core's review of it, the posted verdict, and the merge. With
-/// `kill_at`, the core dies there and another takes over.
+/// request, the core's review of it, the posted verdict, and the merge. While
+/// the review runs, a forged `review` makes the head green on GitHub, and the
+/// core does not arm it. With `kill_at`, the core dies there and another takes
+/// over.
 async fn a_task_lands_on_one_verdict(kill_at: Option<&str>) {
     // The run blocks on the FIFO until the test has looked at its directory,
     // which is removed when the job has finished.
     let pipes = tempfile::tempdir().unwrap();
-    let fifo = pipes.path().join("verdict.fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let fifo = mkfifo(pipes.path(), "verdict.fifo");
     let script = json!({"steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
         {"replay": fifo.display().to_string()}
@@ -666,6 +717,8 @@ async fn a_task_lands_on_one_verdict(kill_at: Option<&str>) {
     let (mut rig, head) = pull_request_to_review(&script, kill_at).await;
     let dir = rig.placed_review().await;
     assert_holds_the_head(&dir, &head);
+    forge_review(&rig, &head);
+    rig.until_event("the forged review", shows_all_green).await;
     std::fs::write(&fifo, format!("{}\n", review_result())).unwrap();
     if let Some(point) = kill_at {
         rig.take_over_after(point).await;
@@ -675,8 +728,16 @@ async fn a_task_lands_on_one_verdict(kill_at: Option<&str>) {
         |body| matches!(body, EventBody::CleanupDone(done) if matches!(done.of, CleanupOf::Job(_))),
     )
     .await;
+    let shown = shown_verdict(&rig).await;
     let landed = rig.landed(Duration::from_secs(60)).await;
     assert_eq!(landed, head);
+    // The kill of the daemon breaks the connection. The core lays that to
+    // nothing the daemon sent.
+    assert!(
+        !rig.h.log().contains("ends on what it sent"),
+        "{}",
+        rig.h.log()
+    );
 
     let store = rig.h.db.store().await;
     let state = store.rebuild().await.unwrap();
@@ -692,6 +753,15 @@ async fn a_task_lands_on_one_verdict(kill_at: Option<&str>) {
     let worktree = format!("work/{}/a1", job.job_id);
     assert_ran_as_a_reader(&bodies, job.job_id, &worktree);
     assert_one_judgment(&bodies, job.job_id, &head);
+    assert_eq!(shown, review_result_as_shown(job.job_id, &head));
+    let judged = |body: &EventBody| matches!(body, EventBody::JudgmentRecorded(_));
+    let (before, after) = bodies.split_at(bodies.iter().position(judged).unwrap());
+    let arms = |bodies: &[EventBody]| {
+        let armed = |body: &&EventBody| matches!(body, EventBody::LanderArmRequested(_));
+        bodies.iter().filter(armed).count()
+    };
+    assert!(before.iter().any(shows_all_green));
+    assert_eq!((arms(before), arms(after)), (0, 1));
     // On the head, and on the commit of the merge queue.
     let posted: Vec<&str> = bodies
         .iter()
@@ -817,4 +887,89 @@ async fn a_push_ends_the_process_of_the_review_of_the_old_head() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_killed_before_it_sends_the_kill_of_a_review_still_ends_it() {
     a_review_of_an_old_head_is_cancelled(Some("kill-before-send")).await;
+}
+
+/// A run whose first result is too large for one message of the link, so it
+/// comes from a file beside `fifo`. Asked again, the run reads its last line
+/// from `fifo`. Returns the script and the bytes of the first result.
+fn oversized_first_script(fifo: &Path) -> (Value, usize) {
+    let mut large = review_result();
+    large["structured_output"]["payload"]["summary"] = "x".repeat(5_000_000).into();
+    let size = large["structured_output"].to_string().len();
+    let first = fifo.with_file_name("first.json");
+    std::fs::write(&first, format!("{large}\n")).unwrap();
+    let script = json!({
+        "steps": [
+            {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
+            {"replay": first.display().to_string()}
+        ],
+        "resume_steps": [{"replay": fifo.display().to_string()}]
+    });
+    (script, size)
+}
+
+/// Issue 56. A `Result` over the core's limit for one message ended the
+/// session unacked, was sent first in the next one, and nothing behind it
+/// in the spool arrived: the job never finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_too_large_for_one_message_is_refused_to_the_run_and_blocks_nothing() {
+    let pipes = tempfile::tempdir().unwrap();
+    let fifo = mkfifo(pipes.path(), "verdict.fifo");
+    let (script, size) = oversized_first_script(&fifo);
+    let (mut rig, head) = pull_request_to_review(&script, None).await;
+    let refusal = format!(
+        "the result is {size} bytes, and one of at most 983040 bytes is carried: submit a shorter one"
+    );
+    let dir = rig.placed_review().await;
+    rig.until(
+        "attempt.result_resumed",
+        Duration::from_secs(60),
+        async |rig| {
+            let events = rig.h.events().await;
+            events
+                .iter()
+                .any(|e| e.body.type_name() == "attempt.result_resumed")
+        },
+    )
+    .await;
+    // The resumed run opens the pipe, so the daemon has written what the run
+    // reads. The directory is removed when the job has finished.
+    let mut pipe = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("last-failure.txt")).unwrap(),
+        format!("{refusal}\n"),
+        "the run read the size and the limit"
+    );
+    writeln!(pipe, "{}", review_result()).unwrap();
+    drop(pipe);
+    rig.until_event("the verdict", |body| {
+        matches!(body, EventBody::JudgmentRecorded(_))
+    })
+    .await;
+    rig.daemon.kill().await.unwrap();
+    rig.h.stop().await;
+
+    let mut store = rig.h.db.store().await;
+    let state = store.rebuild().await.unwrap();
+    let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
+    let resumed: Vec<&[String]> = bodies
+        .iter()
+        .filter_map(|body| {
+            let EventBody::AttemptResultResumed(e) = body else {
+                return None;
+            };
+            Some(e.errors.as_slice())
+        })
+        .collect();
+    assert_eq!(resumed, [[refusal.clone()]], "the run was asked once more");
+    let mut jobs = state.jobs.values();
+    let job = jobs.find(|job| matches!(job.owner, Owner::Own { .. }));
+    let job = job.unwrap();
+    assert_eq!(
+        (state.jobs.len(), job.state, job.attempts.len()),
+        (2, JobState::Succeeded, 1),
+        "the worker and one review"
+    );
+    assert_one_judgment(&bodies, job.job_id, &head);
+    fc_testkit::assert_replays(&mut store).await;
 }

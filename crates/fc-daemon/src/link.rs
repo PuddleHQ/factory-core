@@ -19,7 +19,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
-use crate::attempt::{self, Control, Ctx};
+use crate::attempt::{self, Control, Ctx, Procs};
 use crate::config::Config;
 use crate::cred::Creds;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase};
@@ -82,6 +82,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             runtimes,
             live: Mutex::default(),
             ending: Mutex::default(),
+            procs: Procs::default(),
         }),
         boot_id,
         probe_started: AtomicBool::new(false),
@@ -224,7 +225,8 @@ impl Daemon {
 
     /// One Register + Link session; returns when the stream ends.
     async fn session(self: Arc<Self>, backoff: &mut Duration) -> anyhow::Result<()> {
-        let mut client = HostLinkClient::new(self.connect().await?);
+        let mut client = HostLinkClient::new(self.connect().await?)
+            .max_decoding_message_size(fc_proto::link::MESSAGE_MAX);
         let reply = client
             .register(self.authed(self.register_request()?)?)
             .await?
@@ -521,7 +523,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// How long the cleanup of a judged run waits for an attempt that still runs
 /// (F6-J38). A host that was away gets the kill of such an attempt and the
 /// cleanup of its job together: this is the kill's grace and the 10 s of the
-/// sweep after it.
+/// sweep after it. A kill whose reads of `/proc` hang takes up to a minute:
+/// 10 s more for each of its two last looks at the group. The cleanup then
+/// keeps the directory, and the core asks again when the daemon starts anew.
 const RUN_ENDS: Duration = Duration::from_secs(40);
 /// How long it waits for a process that was killed and still holds its
 /// working directory.
@@ -711,6 +715,7 @@ mod tests {
             runtimes: BTreeMap::new(),
             live: Mutex::default(),
             ending: Mutex::default(),
+            procs: Procs::default(),
             cfg,
         });
         let key = AttemptKey {

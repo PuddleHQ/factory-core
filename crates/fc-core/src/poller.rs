@@ -7,7 +7,7 @@ use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
 use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved};
 use fc_domain::state::{AutoMerge, BranchRun, LandingRecord, Repo, State};
-use fc_domain::{Actor, EventBody, PrRef, RepoName};
+use fc_domain::{Actor, EventBody, PrRef, RepoName, Timestamp};
 use fc_github::{GitHub, GitHubError, RepoSnapshot};
 use fc_store::NewEvent;
 use std::collections::{HashMap, HashSet};
@@ -89,6 +89,7 @@ async fn poll<G: GitHub>(
         .filter(|l| !matches!(l.state, LandingState::Merged | LandingState::Closed))
         .map(|l| l.pr.number)
         .collect();
+    let asked_at = now();
     let snapshot = match gh.observe(repo, &branch, &tracked).await {
         Ok(snapshot) => snapshot,
         Err(GitHubError::RateLimited {
@@ -118,7 +119,7 @@ async fn poll<G: GitHub>(
     for (pr, reason) in &snapshot.unlisted {
         crate::diag(format_args!("the changed files of {repo}#{pr}: {reason}"));
     }
-    let changes = changes(state, record, &snapshot);
+    let changes = changes(state, record, &snapshot, asked_at);
     let quiet = changes.is_empty();
     for change in changes {
         // submit fails only when the writer stopped, which ends the process.
@@ -144,9 +145,14 @@ async fn poll<G: GitHub>(
 /// The observations that are news to the core (F6-J9): a PR the core
 /// tracks, read or not, and the newest run per workflow on the integration
 /// branch. `state` must be older than the snapshot, so that the snapshot is
-/// the later word wherever the two differ.
-fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBody> {
-    let at = now();
+/// the later word wherever the two differ. `asked_at` is when GitHub was asked
+/// for it.
+fn changes(
+    state: &State,
+    record: &Repo,
+    snapshot: &RepoSnapshot,
+    asked_at: Timestamp,
+) -> Vec<EventBody> {
     let mut out = Vec::new();
     for seen in &snapshot.prs {
         let Some(record) = state.landing(&seen.pr_ref()) else {
@@ -167,9 +173,13 @@ fn changes(state: &State, record: &Repo, snapshot: &RepoSnapshot) -> Vec<EventBo
         let believed_on = record.auto_merge != AutoMerge::Off;
         // A PR that reads again is recorded even when nothing else changed:
         // the observation is what ends its `pr-unreadable` alert (F6-J17).
-        if !same || seen.auto_merge != believed_on || record.unreadable.is_some() {
+        let news = !same
+            || seen.auto_merge != believed_on
+            || record.unreadable.is_some()
+            || state.review_unconfirmed(&record.pr);
+        if news {
             out.push(EventBody::GhPrObserved(PrObserved {
-                observed_at: at,
+                observed_at: asked_at,
                 ..seen.clone()
             }));
         }

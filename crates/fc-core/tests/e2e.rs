@@ -17,7 +17,7 @@ mod common;
 use common::daemon::StubDaemon;
 use common::*;
 use fc_domain::brief::Claim;
-use fc_domain::model::{CleanupOf, TaskState};
+use fc_domain::model::{Check, CleanupOf, Conclusion, TaskState};
 use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
 use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
 use fc_github::{FakeQueue, FakeStatus};
@@ -126,7 +126,9 @@ async fn assert_converged(
 ) {
     let status = h.cli(&["status"]).await.unwrap();
     assert!(
-        status.contains("task T-1 [P2] done add a health endpoint"),
+        status.lines().any(|line| {
+            line.starts_with("task T-1 [P2] done ") && line.ends_with(r#" "add a health endpoint""#)
+        }),
         "{status}"
     );
     h.stop().await;
@@ -474,11 +476,89 @@ fn cleaned(events: &[fc_domain::Event]) -> HashSet<CleanupOf> {
         .collect()
 }
 
+/// Somebody with write access posts `review: success` on the head, and a
+/// workflow makes a check run of that name, on the queue's commit as well. So
+/// GitHub would merge the head as soon as anything turns auto-merge on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forged_review_lands_nothing_until_the_core_itself_has_passed_the_head() {
+    let mut h = Harness::with_review().await;
+    h.ci_after(u32::MAX);
+    h.start(None).await;
+    let daemon = enrol(&mut h).await;
+    h.fake
+        .with_world(|world| {
+            let ci = &mut world.repos.get_mut(&RepoName::from(REPO)).unwrap().ci;
+            ci.checks.push(("review".into(), Conclusion::Success));
+        })
+        .unwrap();
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for("the PR", &mut h, async |h| {
+        types(&h.events().await).contains(&"task.pr_linked")
+    })
+    .await;
+    // The core makes its review as soon as CI passes, and it waits for the
+    // daemon.
+    daemon.stay_offline(true);
+    h.stop().await;
+    h.fake
+        .with_world(|world| {
+            let repo = world.repos.get_mut(&RepoName::from(REPO)).unwrap();
+            let head = repo.prs[0].head_sha.clone();
+            let forged = FakeStatus {
+                context: "review".into(),
+                state: "success".into(),
+                description: None,
+            };
+            repo.statuses.insert(head, vec![forged]);
+        })
+        .unwrap();
+    h.start(None).await;
+    h.ci_after(0);
+    let everything_passes = |body: &EventBody| {
+        let EventBody::GhPrObserved(seen) = body else {
+            return false;
+        };
+        let passed = |c: &Check| c.required && c.conclusion == Some(Conclusion::Success);
+        seen.checks.len() == 3 && seen.checks.iter().all(passed)
+    };
+    // Ten polls find nothing new after the one that shows every check green.
+    wait_for("ten more polls", &mut h, async |h| {
+        let events = h.events().await;
+        let green = events.iter().position(|e| everything_passes(&e.body));
+        green.is_some_and(|at| {
+            types(&events[at..])
+                .iter()
+                .filter(|t| **t == "gh.poll")
+                .count()
+                >= 10
+        })
+    })
+    .await;
+    let unreviewed = h.events().await;
+    let merged = |h: &Harness| {
+        let world = h.fake.world().unwrap();
+        world.repos[&RepoName::from(REPO)].merged.clone()
+    };
+    let merged_unreviewed = merged(&h);
+    daemon.stay_offline(false);
+    wait_for("the merge", &mut h, async |h| merged(h) == [1]).await;
+    h.stop().await;
+
+    assert_eq!(merged_unreviewed, Vec::<u64>::new());
+    assert!(!types(&unreviewed).contains(&"lander.arm_requested"));
+    let events = types(&h.events().await).join(" ");
+    let (before, after) = events.split_once("judgment.recorded").unwrap();
+    assert!(!before.contains("lander."));
+    assert!(after.contains("lander.arm_requested"));
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+}
+
 /// Runs one task to `done` on a repo that requires `review`: the verdict, its
 /// statuses, the merge and both cleanups. CI has no word on the head until the
-/// core that is armed to die at `kill_at` runs, so that one makes the review. Whatever it posted before it
-/// died, each commit gets one status and one read-back. `at_death` is how many
-/// statuses GitHub and how many read-backs the log had when it died.
+/// core that is armed to die at `kill_at` runs, so that one makes the review.
+/// Whatever it posted before it died, each commit gets one status and one
+/// read-back. `at_death` is how many statuses GitHub and how many read-backs
+/// the log had when it died.
 async fn assert_one_status_per_commit(kill_at: &str, at_death: (usize, usize)) {
     let mut h = Harness::with_review().await;
     h.ci_after(u32::MAX);

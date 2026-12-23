@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 27;
+pub const STATE_VERSION: u32 = 30;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -174,6 +174,9 @@ pub struct Host {
     pub last_seen: Option<Timestamp>,
     /// When the current session opened; an `Assign` travels on it.
     pub session_opened_at: Option<Timestamp>,
+    /// Since when the host is `online` without a break. A new session of a
+    /// host that stayed online does not move it.
+    pub online_since: Option<Timestamp>,
     pub last_cmd_acked: u64,
     pub load: Option<HostLoad>,
 }
@@ -524,7 +527,7 @@ pub struct Attempt {
     pub peaks: Size,
     /// The first typed limit signal of the attempt (J103).
     pub limit: Option<LimitSignal>,
-    pub kill_ordered: Option<KillReason>,
+    pub kill_ordered: Option<KillOrder>,
     /// A `Result` the core has not applied or refused yet.
     pub result: Option<ReceivedResult>,
     /// A `Death` the core has not classified yet.
@@ -543,6 +546,50 @@ impl Attempt {
     pub fn end_received(&self) -> bool {
         self.result.is_some() || self.death_report.is_some()
     }
+
+    /// Whether the core ordered the kill for `reason`.
+    #[must_use]
+    pub fn kill_ordered_for(&self, reason: KillReason) -> bool {
+        self.kill_ordered
+            .as_ref()
+            .is_some_and(|order| order.reason == reason)
+    }
+
+    /// The kill order of an attempt that died at the kill deadline, while
+    /// its host has not said that the run is over. The reservation is still
+    /// charged, because the run may still live there (F5-J55). No other
+    /// death leaves a reservation charged.
+    #[must_use]
+    pub fn unanswered_kill(&self) -> Option<&KillOrder> {
+        let charged = self
+            .reservation
+            .as_ref()
+            .is_some_and(|r| r.released.is_none());
+        let dead = matches!(self.state, AttemptState::Dead { .. });
+        self.kill_ordered.as_ref().filter(|_| charged && dead)
+    }
+
+    /// The head that a `finish` naming no branch speaks for: the one the
+    /// attempt started from, when the daemon read the same head from the
+    /// remote after the run (F5-J60).
+    #[must_use]
+    pub fn unmoved_head(&self) -> Option<&str> {
+        let read = &self.result.as_ref()?.attestation.as_ref()?.remote_head_sha;
+        let run = self.run.as_ref().filter(|run| run.base_sha == *read)?;
+        Some(&run.base_sha)
+    }
+}
+
+/// The `attempt.kill_ordered` of an attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KillOrder {
+    pub reason: KillReason,
+    pub at: Timestamp,
+    /// The sequence number of the order. The usage sample that explains a
+    /// death at the kill deadline is one recorded after it (§7.2).
+    pub seq: u64,
+    /// The host reported the end of the run after the kill deadline.
+    pub ended_late: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -655,6 +702,10 @@ pub struct LandingRecord {
     /// queue did not take it out and the PR did not close. The queue turns
     /// auto-merge off, so `auto_merge` does not say it.
     pub was_armed: bool,
+    /// The merged head, if the observation that showed the merge found no
+    /// passing verdict of the core on it, on a repo that required `review`
+    /// then. It is judged once and stays (F6-J32).
+    pub merged_unreviewed: Option<String>,
     pub refusal: Option<Refusal>,
     /// The `review.status_requested` of the PR that no opposite status of
     /// another PR covered. They outlive a head: a commit gets one status per
@@ -906,12 +957,24 @@ impl State {
             .map_or(&[], |c| c.peaks.as_slice())
     }
 
+    /// Every attempt whose kill no host answered, with that kill's order
+    /// (`Attempt::unanswered_kill`), in job order. Such an attempt need not
+    /// be current: its job goes on.
+    pub fn unanswered(&self) -> impl Iterator<Item = (&Job, &Attempt, &KillOrder)> {
+        self.jobs.values().flat_map(|job| {
+            job.attempts
+                .iter()
+                .filter_map(move |attempt| Some((job, attempt, attempt.unanswered_kill()?)))
+        })
+    }
+
     /// The ledger of each host that has one: the sum of its unreleased
-    /// reservations.
+    /// reservations. An attempt whose kill no host answered is not current
+    /// any more, and its reservation still counts (F5-J55).
     #[must_use]
     pub fn ledgers(&self) -> BTreeMap<&HostId, Size> {
         let mut ledgers: BTreeMap<&HostId, Size> = BTreeMap::new();
-        for (_, attempt) in self.current_attempts() {
+        for attempt in self.jobs.values().flat_map(|job| &job.attempts) {
             if let Some(r) = attempt
                 .reservation
                 .as_ref()
@@ -990,6 +1053,35 @@ impl State {
         })?;
         let since = attempt.accepted_at.unwrap_or(attempt.created_at);
         Some(since.max(host.session_opened_at?) + knobs::START_DEADLINE)
+    }
+
+    /// When the core stops waiting for the death of a `running` attempt that
+    /// it told the host to kill (F5-J55): `KILL_DEADLINE` after the order,
+    /// counted from no earlier than the core's boot and the time since when
+    /// the host is online. `None` while the host is not `online` in a session
+    /// of this core boot: a silent host is left to host loss (§3.6).
+    ///
+    /// A host that falls silent and speaks again, over and over, is never
+    /// lost. So its return counts as no later than `HOST_LOST` after the
+    /// order or the boot, which is when it would have been lost had it stayed
+    /// silent (F5-J57).
+    #[must_use]
+    pub fn kill_deadline(&self, attempt: &Attempt) -> Option<Timestamp> {
+        let order = attempt
+            .kill_ordered
+            .as_ref()
+            .filter(|_| attempt.state == AttemptState::Running)?;
+        let host = self.hosts.get(&attempt.host_id).filter(|host| {
+            host.state == HostState::Online && host.session_boot == self.boot_count
+        })?;
+        let ordered = self
+            .boot
+            .as_ref()
+            .map_or(order.at, |boot| boot.at.max(order.at));
+        let since = host.online_since.map_or(ordered, |online| {
+            online.clamp(ordered, ordered + knobs::HOST_LOST)
+        });
+        Some(since + knobs::KILL_DEADLINE)
     }
 
     /// The rows with an `unstick` that waits (J98). They wait outside the

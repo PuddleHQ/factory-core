@@ -671,6 +671,8 @@ pub struct PrObserved {
     /// `None` means that the PR may change any file of its repo, and never
     /// that it changes none.
     pub changed_files: Option<Vec<String>>,
+    /// When the core asked GitHub, not when the answer came: whatever the
+    /// core did before that time, the answer shows (F6-J62).
     pub observed_at: Timestamp,
 }
 

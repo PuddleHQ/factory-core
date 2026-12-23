@@ -338,7 +338,7 @@ fn a_repo_that_does_not_require_review_lands_without_one() {
 #[test]
 fn a_pull_request_that_cannot_land_as_it_is_gets_no_review() {
     type Change = fn(&mut PrObserved);
-    let cases: [(Change, NoReview); 6] = [
+    let cases: [(Change, NoReview); 5] = [
         (|_| {}, NoReview::NotRequired),
         (
             |seen| seen.draft = true,
@@ -354,15 +354,6 @@ fn a_pull_request_that_cannot_land_as_it_is_gets_no_review() {
         ),
         (
             |seen| seen.mergeable = Mergeable::Conflicting,
-            NoReview::NotReady,
-        ),
-        (
-            |seen| {
-                seen.queue_entry = Some(QueueEntry {
-                    state: "QUEUED".into(),
-                    commit_sha: None,
-                });
-            },
             NoReview::NotReady,
         ),
     ];
@@ -385,6 +376,123 @@ fn a_pull_request_that_cannot_land_as_it_is_gets_no_review() {
         assert_eq!(all_reviews(&sim), [head(7, HEAD)], "{why:?}");
         sim.assert_replays();
     }
+}
+
+/// A pass would not land it: somebody queued it, and what the queue threw out
+/// needs another head.
+#[test]
+fn a_pull_request_that_is_or_failed_in_the_queue_gets_no_review() {
+    let mut sim = opened();
+    let mut queued = observation(HEAD, Some(Conclusion::Success));
+    queued.queue_entry = Some(QueueEntry {
+        state: "QUEUED".into(),
+        commit_sha: None,
+    });
+
+    sim.input(observed(queued));
+    let in_the_queue = due(&sim);
+    sim.input(green(HEAD));
+
+    assert_eq!(in_the_queue, held(NoReview::NotReady));
+    assert_eq!(due(&sim), held(NoReview::NotReady));
+    assert_eq!(sim.wait(Span::mins(30)), vec![]);
+    assert_eq!(all_reviews(&sim), vec![]);
+    let alerts = &sim.state.alerts;
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, AlertKind::PrQueueFailed);
+}
+
+/// The refusal of a head outlasts its cause and its verdict, so a review would
+/// buy nothing.
+#[test]
+fn a_head_that_was_refused_before_the_ruleset_required_review_gets_none() {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    open_pr(&mut sim, 1, 7, HEAD);
+    let mut draft = observation(HEAD, Some(Conclusion::Success));
+    draft.draft = true;
+    let on_draft = sim.input(observed(draft));
+
+    sim.input(green(HEAD));
+    sim.input(requiring(&["ci", "review"]));
+
+    assert_eq!(names(&on_draft), ["lander.precheck_refused"]);
+    assert_eq!(due(&sim), held(NoReview::NotReady));
+    assert_eq!(all_reviews(&sim), vec![]);
+}
+
+/// The conditions of the review and those of `green` are one: whatever GitHub
+/// shows, a head that gets a review is green and armed on its pass.
+#[test]
+fn a_head_that_gets_a_review_is_armed_by_its_pass_and_by_nothing_before() {
+    const CONCLUSIONS: [Option<Conclusion>; 3] =
+        [None, Some(Conclusion::Success), Some(Conclusion::Failure)];
+    let of = |name: &str, required, conclusion| Check {
+        name: name.into(),
+        required,
+        conclusion,
+        run_id: None,
+    };
+    let mut created = 0;
+    for required in [&["review"][..], &["ci", "review"], &["review", "Review"]] {
+        for (ci, again, forged) in CONCLUSIONS
+            .iter()
+            .flat_map(|ci| CONCLUSIONS.iter().map(move |again| (*ci, *again)))
+            .flat_map(|(ci, again)| CONCLUSIONS.map(|forged| (ci, again, forged)))
+        {
+            let mut sim = landing_on(required);
+            let mut seen = observation(HEAD, None);
+            seen.checks = vec![
+                of("ci", true, ci),
+                of("ci", false, again),
+                of("review", true, forged),
+                of("REVIEW", true, forged),
+            ];
+            let what = format!("{required:?} {seen:?}");
+
+            let on_poll = sim.input(observed(seen));
+
+            assert!(!names(&on_poll).contains(&"lander.arm_requested"), "{what}");
+            if reviews_created(&on_poll).is_empty() {
+                assert_eq!(due(&sim), held(NoReview::NotReady), "{what}");
+                continue;
+            }
+            created += 1;
+            let on_pass = pass(&mut sim, head(7, HEAD));
+            assert!(names(&on_pass).contains(&"lander.arm_requested"), "{what}");
+            assert_eq!(
+                sim.state.landing(&pr(7)).unwrap().state,
+                LandingState::Green
+            );
+        }
+    }
+    // `ci` passes, and its second run did not fail where the ruleset names it.
+    assert_eq!(created, 24);
+}
+
+/// F6-J56: the head waits for the end of the job, and not for the word of a
+/// host that never gives it.
+#[test]
+fn a_kill_that_the_host_never_answers_holds_the_next_review_up_to_its_deadline() {
+    let (mut sim, job) = reviewed();
+    sim.start(at(job, 1));
+    sim.input(green(HEAD2));
+    sim.input(green(HEAD));
+    let waits = due(&sim);
+    let before = sim.wait(Span::secs(280));
+
+    let at_the_deadline = sim.wait(Span::secs(20));
+
+    assert_eq!(waits, held(NoReview::Cancelled { job_id: JobId(job) }));
+    assert_eq!(before, vec![]);
+    assert_eq!(sim.state.jobs[&JobId(job)].state, JobState::Cancelled);
+    let next: Vec<ReviewSubject> = reviews_created(&at_the_deadline)
+        .into_iter()
+        .map(|(_, subject)| subject)
+        .collect();
+    assert_eq!(next, [head(7, HEAD)]);
+    // The old run may still live.
+    assert_eq!(sim.state.unanswered().count(), 1);
+    sim.assert_replays();
 }
 
 #[test]

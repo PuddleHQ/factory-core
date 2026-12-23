@@ -5,11 +5,13 @@
 //! with the next job of its subject.
 
 use super::reviews::{self, NoReview};
-use super::{Batch, fill};
+use super::{Batch, fill, name};
 use crate::event::EventBody;
 use crate::ids::JobId;
 use crate::knobs;
+use crate::landing::requires_review;
 use crate::model::{Alert, AlertKind, JobState, LandingState, PoolState, Subject, Tier};
+use crate::payload::Judged;
 use crate::placement::{Board, Candidate};
 use crate::state::{GivenUp, LandingRecord, Owner, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,6 +99,32 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
+/// A PR where GitHub and the core's own verdict disagree (F6-J32). The core
+/// repairs neither: a workflow could answer each post with another.
+fn review_mismatches(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state.landings.iter().filter_map(|record| {
+        let detail = if let Some(head) = &record.merged_unreviewed {
+            format!("merged at {head} without a passing verdict of the core")
+        } else {
+            let shown = reviews::contradiction(state, record).filter(|shown| shown.is_later)?;
+            let Judged::Review { verdict, .. } = &shown.judgment.judged;
+            format!(
+                "GitHub shows the opposite of {} {} on {}",
+                shown.judgment.judgment_id,
+                name(*verdict),
+                record.head_sha
+            )
+        };
+        Some(Alert {
+            kind: AlertKind::ReviewMismatch,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail,
+        })
+    })
+}
+
 /// An effect that keeps failing, given up or not, until it succeeds or is
 /// not owed any more (F6-J36, F6-J37).
 fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
@@ -145,7 +173,7 @@ fn repos_without_a_reviewer(state: &State) -> impl Iterator<Item = Alert> + '_ {
     state
         .repos
         .values()
-        .filter(move |repo| no_reviewer && reviews::required_with_review(repo).is_some())
+        .filter(move |repo| no_reviewer && requires_review(state, &repo.repo))
         .map(|repo| Alert {
             kind: AlertKind::Unfittable,
             subject: Subject::Repo {
@@ -168,6 +196,25 @@ fn unfittable(candidate: &Candidate<'_>) -> Alert {
         subject: candidate.waiter().into(),
         detail: format!("no registered host has the tags and the capacity{daemon}"),
     }
+}
+
+/// A host that did not report the end of a run it was told to kill, until it
+/// says that the run is over (F5-J55).
+fn unanswered_kills(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state.unanswered().map(|(job, attempt, order)| Alert {
+        kind: AlertKind::KillUnanswered,
+        subject: Subject::Host {
+            host_id: attempt.host_id.clone(),
+        },
+        detail: format!(
+            "{}/{}: no end reported {} s after its kill ({}); the run may still live, \
+             and its reservation is kept",
+            job.job_id,
+            attempt.no,
+            knobs::KILL_DEADLINE.as_secs(),
+            name(order.reason),
+        ),
+    })
 }
 
 fn wanted(state: &State) -> Vec<Alert> {
@@ -219,9 +266,11 @@ fn wanted(state: &State) -> Vec<Alert> {
         }
     }
 
+    out.extend(unanswered_kills(state));
     out.extend(unreadable_prs(state));
     out.extend(unjudged_prs(state));
     out.extend(repos_without_a_reviewer(state));
+    out.extend(review_mismatches(state));
     out.extend(fill::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());

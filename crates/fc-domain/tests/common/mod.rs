@@ -81,6 +81,13 @@ impl Sim {
         self.input(started("h1", at));
     }
 
+    /// `start`, in a worktree made from `base`, the head of the task's branch.
+    pub fn start_from(&mut self, at: AttemptRef, base: &str) {
+        self.input(minted(at));
+        self.input(accept("h1", at));
+        self.input(started_from("h1", at, base));
+    }
+
     pub fn advance(&mut self, span: Span) -> &mut Self {
         self.clock = self.clock + span;
         self
@@ -385,6 +392,15 @@ pub fn started(host: &str, at: AttemptRef) -> EventBody {
         branch: "task/T-1".into(),
         base_sha: "0000000000000000000000000000000000000000".into(),
     })
+}
+
+/// `started`, in a worktree made from `base`.
+pub fn started_from(host: &str, at: AttemptRef, base: &str) -> EventBody {
+    let mut event = started(host, at);
+    if let EventBody::AttemptStarted(e) = &mut event {
+        e.base_sha = base.into();
+    }
+    event
 }
 
 pub fn turn(at: AttemptRef, turn_no: u32) -> EventBody {
@@ -753,6 +769,58 @@ pub fn verdict_of(at: AttemptRef, verdict: &str, blocking: &[bool]) -> EventBody
         .collect();
     let payload = json!({"verdict": verdict, "findings": findings, "summary": "reviewer's word"});
     result(at, review_result(&payload), None)
+}
+
+/// T-1's pull request 7 is open at `HEAD`, on a repo with these checks.
+pub fn landing_on(checks: &[&str]) -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(requiring(checks));
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim
+}
+
+pub fn pass(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge(sim, subject, "pass", &[])
+}
+
+pub fn block(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge(sim, subject, "block", &[true, false])
+}
+
+/// As [`pass`], for a subject that the core gives no review.
+pub fn pass_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge_placed(sim, subject, "pass", &[])
+}
+
+/// As [`block`], for a subject that the core gives no review.
+pub fn block_placed(sim: &mut Sim, subject: ReviewSubject) -> Vec<EventBody> {
+    judge_placed(sim, subject, "block", &[true, false])
+}
+
+/// The current head of PR `number`, with every required check green.
+pub fn seen(number: u64, sha: &str) -> PrObserved {
+    let mut seen = observation(sha, Some(Conclusion::Success));
+    seen.pr = number;
+    seen.checks.push(Check {
+        name: "review".into(),
+        ..check(Some(Conclusion::Success))
+    });
+    seen
+}
+
+pub fn armed(sha: &str) -> EventBody {
+    EventBody::LanderArmed(LanderArm {
+        pr: pr(7),
+        head_sha: sha.into(),
+    })
+}
+
+pub fn posted(status: ReviewStatus) -> EventBody {
+    EventBody::ReviewStatusPosted(status)
+}
+
+pub fn names(decisions: &[EventBody]) -> Vec<&str> {
+    decisions.iter().map(EventBody::type_name).collect()
 }
 
 // ---------- expected decisions ----------

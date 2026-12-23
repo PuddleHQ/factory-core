@@ -455,6 +455,340 @@ async fn a_message_the_core_cannot_read_is_recorded_as_refused_and_acked() {
     );
 }
 
+/// F5-J53, issue 56. A daemon without the size check sends what its spool
+/// holds. The core ended the session on a message over 4 MiB, unacked, and
+/// the daemon sent it first again in every later session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_over_the_daemons_limit_is_made_to_fit_recorded_and_acked() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let result = Body::Result(pb::Result {
+        job_id: "J-5".into(),
+        attempt: 1,
+        payload_json: vec![b'x'; 5_400_000],
+        ..pb::Result::default()
+    });
+    let paths = Body::CleanupDone(pb::CleanupDone {
+        removed: vec!["p".repeat(200); 8_004],
+        ..pb::CleanupDone::default()
+    });
+
+    session.send(1, Some(result)).await;
+    session.send(2, Some(paths)).await;
+    session.send(3, Some(heartbeat())).await;
+
+    assert_eq!(session.take(3).await, [ack(1), ack(2), ack(3)]);
+    let recorded: Vec<(Option<String>, String)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let said = if let fc_domain::EventBody::DeathReported(death) = &e.body {
+                format!(
+                    "{} died {:?}: {:?}",
+                    death.at, death.cause, death.schema_errors
+                )
+            } else if let fc_domain::EventBody::InputRefused(refused) = &e.body {
+                refused.reason.clone()
+            } else {
+                return None;
+            };
+            Some((e.idem_key, said))
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (
+                Some("work-1/boot-1/1".to_owned()),
+                "J-5/1 died InvalidResult: [\"the result is left out: its message was 5400028 \
+                 bytes, and one message carries at most 1048576\"]"
+                    .to_owned()
+            ),
+            (
+                Some("work-1/boot-1/2".to_owned()),
+                "a DaemonMsg of 1624827 bytes, and one message carries at most 1048576: its body \
+                 is left out"
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
+/// A boot id is part of the key that the store indexes, and Postgres takes
+/// no index entry over a third of a page. The insert failed, and a failed
+/// store ends the core (J88): one message of one daemon stopped everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boot_id_too_long_for_a_key_is_refused_without_its_text_and_the_core_goes_on() {
+    let (mut h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let (long, longest) = ("b".repeat(129), "b".repeat(1_500_000));
+
+    session.send_as(&long, 1, Some(heartbeat())).await;
+    session.send_as(&longest, 2, Some(heartbeat())).await;
+    session.send(3, Some(heartbeat())).await;
+
+    assert_eq!(
+        session.take(3).await,
+        sorted(vec![ack(3), ack_as(&long, 1), ack_as(&longest, 2)])
+    );
+    assert!(!h.exited(), "{}", h.log());
+    let refused: Vec<(Option<String>, String)> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let fc_domain::EventBody::InputRefused(refused) = e.body else {
+                return None;
+            };
+            Some((e.idem_key, refused.reason))
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (
+                None,
+                "boot_id of 129 bytes: a key segment has at most 128".to_owned()
+            ),
+            (
+                None,
+                "boot_id of 1500000 bytes: a key segment has at most 128".to_owned()
+            ),
+        ]
+    );
+    assert!(
+        !h.log().contains("bbbbbbbb"),
+        "the log quotes the boot id: {} bytes",
+        h.log().len()
+    );
+}
+
+/// What stays of issue 56: gRPC ends the stream on a message over the limit
+/// of the reader, and names no message, so the core cannot ack it. Only a
+/// daemon without the size check sends one. It is told why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_over_what_the_core_reads_ends_the_session_with_both_sizes() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let reject = Body::Reject(pb::Reject {
+        detail: "x".repeat(17_000_000),
+        ..pb::Reject::default()
+    });
+
+    session.send(1, Some(reject)).await;
+
+    let status = session.next().await.expect_err("the session ends");
+    assert_eq!(
+        (status.code(), status.message()),
+        (
+            Code::OutOfRange,
+            "Error, decoded message length too large: found 17000020 bytes, the limit is: \
+             16777216 bytes"
+        )
+    );
+    assert!(
+        h.log().contains(
+            "factory-core: the session of work-1 ends on what it sent: Error, decoded message \
+             length too large: found 17000020 bytes, the limit is: 16777216 bytes"
+        ),
+        "{}",
+        h.log()
+    );
+}
+
+/// A connection that breaks also ends the stream on a status, and some of
+/// those are `Internal` too. Only gRPC's own verdict on a message is about
+/// what the daemon sent, and it has no source.
+#[test]
+fn only_a_verdict_of_grpc_on_a_message_is_laid_to_what_the_daemon_sent() {
+    let host = fc_domain::HostId::from(HOST);
+    let said = |status| fc_core::hostlink::unreadable_message(&host, &status);
+    assert_eq!(
+        said(tonic::Status::out_of_range(
+            "found 17 bytes, the limit is: 16 bytes"
+        )),
+        Some(
+            "the session of work-1 ends on what it sent: found 17 bytes, the limit is: 16 bytes"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        said(tonic::Status::internal("invalid string value")),
+        Some("the session of work-1 ends on what it sent: invalid string value".to_owned())
+    );
+    let broken = |mut status: tonic::Status| {
+        status.set_source(std::sync::Arc::new(std::io::Error::other("the transport")));
+        status
+    };
+    // A daemon that is killed ends its stream like this (measured).
+    let killed = tonic::Status::unknown("h2 protocol error: error reading a body from connection");
+    assert_eq!(said(broken(killed)), None);
+    // A stream that the peer reset without a status.
+    let reset = tonic::Status::internal("h2 protocol error: stream error received");
+    assert_eq!(said(broken(reset)), None);
+    assert_eq!(said(tonic::Status::unknown("broken pipe")), None);
+    assert_eq!(said(tonic::Status::cancelled("the daemon hung up")), None);
+}
+
+/// A `DaemonMsg` whose `boot_id` is any bytes: what a broken daemon sends.
+#[derive(Clone, PartialEq, prost::Message)]
+struct RawDaemonMsg {
+    #[prost(bytes = "vec", tag = "1")]
+    boot_id: Vec<u8>,
+}
+
+/// gRPC ends the stream on a message that does not decode, as on one that
+/// is too large. The session ended with no trace on either side.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_does_not_decode_ends_the_session_and_both_sides_are_told() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let reply = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    let channel = Endpoint::from_shared(h.endpoint())
+        .unwrap()
+        .tls_config(
+            ClientTlsConfig::new()
+                .ca_certificate(Certificate::from_pem(std::fs::read(h.ca()).unwrap()))
+                .domain_name("127.0.0.1"),
+        )
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut raw = tonic::client::Grpc::new(channel);
+    raw.ready().await.unwrap();
+    let (out, rx) = mpsc::channel(4);
+    let mut request = bearer(ReceiverStream::new(rx), &token);
+    request
+        .metadata_mut()
+        .insert("x-session-epoch", reply.session_epoch.into());
+    let mut inbound = raw
+        .streaming(
+            request,
+            "/factory.hostlink.v1.HostLink/Link".parse().unwrap(),
+            tonic_prost::ProstCodec::<RawDaemonMsg, pb::CoreMsg>::default(),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+
+    out.send(RawDaemonMsg {
+        boot_id: vec![0xff, 0xfe],
+    })
+    .await
+    .unwrap();
+
+    let reason = "failed to decode Protobuf message: DaemonMsg.boot_id: invalid string value: \
+                  data is not UTF-8 encoded";
+    let status = tokio::time::timeout(Duration::from_secs(30), inbound.message())
+        .await
+        .expect("the core answers within 30 s")
+        .expect_err("the session ends");
+    assert_eq!((status.code(), status.message()), (Code::Internal, reason));
+    assert!(
+        h.log().contains(&format!(
+            "factory-core: the session of work-1 ends on what it sent: {reason}"
+        )),
+        "{}",
+        h.log()
+    );
+}
+
+/// The server read a body of up to 16 MiB and then looked at the token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_without_an_enrolled_token_is_refused_before_its_body_is_read() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let too_large = || pb::RegisterRequest {
+        daemon_version: "x".repeat(17_000_000),
+        ..register_request()
+    };
+
+    assert_eq!(
+        refusal(
+            client
+                .register(bearer(too_large(), "fch_not_enrolled"))
+                .await
+        ),
+        (
+            Code::Unauthenticated,
+            "unknown or revoked host token".into()
+        )
+    );
+    assert_eq!(
+        refusal(client.register(Request::new(too_large())).await),
+        (
+            Code::Unauthenticated,
+            "authorization: Bearer <token> is required".into()
+        )
+    );
+    // The body of an enrolled host is read, and this one is over the limit.
+    assert_eq!(
+        refusal(client.register(bearer(too_large(), &token)).await).0,
+        Code::OutOfRange
+    );
+}
+
+/// F5-J53, an open end. The remote of a repo is the one text of an `Assign`
+/// that the core takes from its config and not from the state.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assign_over_what_a_daemon_reads_is_named_in_the_cores_log() {
+    let remote = format!("[remotes]\n\"{REPO}\" = \"/{}\"\n", "r".repeat(17_000_000));
+    let (h, token) = enrolled_with(&remote, &[]).await;
+    h.cli(TASK_ADD).await.unwrap();
+    let mut client = client(&h).await;
+    let (_, _session) = link(&mut client, &token, register_request()).await;
+
+    let named = |log: &str| -> Vec<String> {
+        log.lines()
+            .filter(|line| line.contains("the Assign of "))
+            .map(str::to_owned)
+            .collect()
+    };
+    for _ in 0..600 {
+        if !named(&h.log()).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let lines = named(&h.log());
+    let [line] = lines.as_slice() else {
+        panic!("not one line names the Assign: {lines:?}");
+    };
+    let job_id = h
+        .events()
+        .await
+        .into_iter()
+        .find_map(|e| {
+            let fc_domain::EventBody::JobCreated(job) = e.body else {
+                return None;
+            };
+            Some(job.job_id)
+        })
+        .unwrap();
+    // The prompt and the token come on top of the 17 MB of the remote.
+    let bytes: usize = line
+        .split(' ')
+        .find_map(|word| word.parse().ok())
+        .unwrap_or_default();
+    assert!((17_000_000..17_100_000).contains(&bytes), "{line}");
+    assert_eq!(
+        *line,
+        format!(
+            "factory-core: the Assign of {job_id}/1 is {bytes} bytes, and a daemon reads at most \
+             16777216: every session of work-1 ends on it"
+        )
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_that_closes_its_stream_ends_the_session() {
     let (h, token) = enrolled(&[]).await;
@@ -1153,4 +1487,153 @@ async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again()
             "alert.cleared",
         ]
     );
+}
+
+/// A run of `TASK_ADD` on `HOST`, killed for a usage limit. The daemon acks
+/// the `Kill`, reports no `Death` and goes on with its heartbeats. Returns
+/// the session too, which stays open.
+async fn a_kill_taken_and_never_answered() -> (Harness, Session) {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let registered = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "token.minted").await;
+    let mut session = open(&mut client, &token, registered.session_epoch).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign")
+    };
+    let job = assign.job_id.as_str();
+    let accept = Body::Accept(pb::Accept {
+        job_id: job.into(),
+        attempt: 1,
+    });
+    let started = Body::Started(pb::Started {
+        job_id: job.into(),
+        attempt: 1,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: "/work/T-1/a1".into(),
+        branch: "task/T-1".into(),
+        base_sha: BASE.into(),
+    });
+    let limit = Body::RuntimeEvent(pb::RuntimeEvent {
+        job_id: job.into(),
+        attempt: 1,
+        job_seq: 0,
+        kind: Some(pb::runtime_event::Kind::LimitError(pb::LimitError {
+            window: "five_hour".into(),
+            reset_at: Some((std::time::SystemTime::now() + Duration::from_secs(3600)).into()),
+        })),
+    });
+    session.send(1, Some(accept)).await;
+    assert_eq!(session.take(1).await, [ack(1)]);
+    session.send(2, Some(started)).await;
+    assert_eq!(session.take(1).await, [ack(2)]);
+    session.send(3, Some(limit)).await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(3), cmd(2, kill(job, "usage-limit"))])
+    );
+    let applied = Body::CmdAck(pb::CmdAck { cmd_seq: 2 });
+    session.send(4, Some(applied)).await;
+    assert_eq!(session.take(1).await, [ack(4)]);
+    // The Kill is not sent a second time in the session.
+    for seq in 5..8 {
+        session.send(seq, Some(heartbeat())).await;
+        assert_eq!(session.take(1).await, [ack(seq)]);
+    }
+    (h, session)
+}
+
+/// Issue 64: the daemon takes the `Kill`, acks it and never reports a
+/// `Death`. The core sends the `Kill` once and keeps the run.
+///
+/// The core reads the system's clock and has none for tests, so the five
+/// minutes of the deadline do not pass in this process. The test folds the
+/// log that the core recorded and lets the clock of the rules pass over it,
+/// with the heartbeats of the host (F5-J55).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_that_the_daemon_takes_and_never_answers_ends_the_run_at_the_deadline() {
+    use fc_domain::model::{Alert, AlertKind, AttestedBy, Cause, HostLoad, KillReason, Subject};
+    use fc_domain::payload::{DeathClassified, HostHeartbeat, TickClock, TickTrigger};
+    use fc_domain::state::AttemptState;
+    use fc_domain::{AttemptRef, EventBody, HostId, Intent, Span, State, knobs, step};
+
+    let (h, _session) = a_kill_taken_and_never_answered().await;
+    let mut state: State = fc_domain::replay::fold(&h.events().await);
+    let host: HostId = HOST.into();
+    let (job, attempt) = state.live_attempts().next().expect("the run is still live");
+    let at = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+    let order = attempt.kill_ordered.clone().expect("the kill is on record");
+    let reserved = state.reserved_on(&host);
+    let owed_kill = Intent::Kill {
+        at,
+        host_id: host.clone(),
+        reason: KillReason::UsageLimit,
+    };
+    assert_eq!(
+        (attempt.state.clone(), order.reason, state.alerts.clone()),
+        (AttemptState::Running, KillReason::UsageLimit, vec![])
+    );
+    assert!(state.outbox().contains(&owed_kill));
+    let runtimes = state.hosts[&host]
+        .registration
+        .as_ref()
+        .expect("the host registered")
+        .runtimes
+        .clone();
+    let pass_at = |state: &mut State, now| {
+        let tick = EventBody::TickClock(TickClock {
+            tick_no: state.tick_no + 1,
+            now,
+            trigger: TickTrigger::Periodic,
+        });
+        let beat = EventBody::HostHeartbeat(HostHeartbeat {
+            host_id: host.clone(),
+            load: HostLoad::default(),
+            runtimes: runtimes.clone(),
+        });
+        let mut decisions = step(state, &tick).expect("the tick settles");
+        decisions.extend(step(state, &beat).expect("the heartbeat settles"));
+        decisions
+    };
+    let deadline = order.at + knobs::KILL_DEADLINE;
+    let mut before = Vec::new();
+    while state.now + Span::secs(20) < deadline {
+        let now = state.now + Span::secs(20);
+        before.extend(pass_at(&mut state, now));
+    }
+    let at_the_deadline = pass_at(&mut state, deadline);
+
+    assert_eq!(before, vec![]);
+    assert_eq!(
+        at_the_deadline.first(),
+        Some(&EventBody::DeathClassified(DeathClassified {
+            at,
+            cause: Cause::Usage,
+            attested_by: AttestedBy::Runtime,
+            counted: false,
+            next_attempt_at: None,
+        }))
+    );
+    let alert = Alert {
+        kind: AlertKind::KillUnanswered,
+        subject: Subject::Host {
+            host_id: host.clone(),
+        },
+        detail: format!(
+            "{at}: no end reported 300 s after its kill (usage-limit); the run may still \
+             live, and its reservation is kept"
+        ),
+    };
+    assert_eq!(state.alerts, [alert]);
+    assert_eq!(state.reserved_on(&host), reserved);
+    assert!(!state.outbox().contains(&owed_kill));
 }

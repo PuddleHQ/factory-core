@@ -1,9 +1,11 @@
 //! Host sessions and liveness (flow 5 §1.4, §3.3–3.6).
 
-use super::{Batch, at, death};
+use super::{Batch, at, death, release};
 use crate::event::EventBody;
 use crate::knobs;
-use crate::model::{AttestedBy, Cause, Disposition, DispositionAction, HostState, KillReason};
+use crate::model::{
+    AttestedBy, Cause, Disposition, DispositionAction, HostState, KillReason, ReleaseCause,
+};
 use crate::payload::{AttemptKillOrdered, HostSessionOpened, HostSilence};
 use crate::state::{AttemptState, FinishedClaim, Host, State};
 
@@ -58,6 +60,17 @@ pub(crate) fn sessions(state: &State) -> Batch {
                 AttestedBy::Core,
                 None,
             ));
+        }
+    }
+    // F5-J55: a daemon that does not report the run of an unanswered kill
+    // has no such run, so the reservation is released. One that reports it
+    // got its KILL above, and the reservation waits for the answer.
+    for (job, attempt, _) in state
+        .unanswered()
+        .filter(|(_, a, _)| a.host_id == host.host_id)
+    {
+        if !running.iter().any(|r| r.at == at(job, attempt)) {
+            out.extend(release(job, attempt, ReleaseCause::Dead));
         }
     }
     out
