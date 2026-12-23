@@ -147,11 +147,19 @@ The first line that fits applies, and again if it fits the new task too:
 - **What a drop meets on its way** (**judgment**, F4-J44).
   - A PR that the core still opens counts as open, as in F4-J42. The row is refused until the
     PR is there and closed. Otherwise the PR could appear after the drop, and nobody would
-    close it.
+    close it. When the core gave up opening it, the refusal names `core effect retry`.
+  - A `running` row that waits on its PR cannot be dropped until the core can close that PR.
+    A close on GitHub does not help: the row then launches in the same pass when a host has
+    room. A close does help for an unstarted row.
+  - A row with a live attempt is refused in every state.
   - The tick of the command itself can launch the row, when its backoff has just ended. The
     launch wins. The recorded request then does nothing, also later when the row is `queued`
-    again, and the command answers that it dropped nothing. Nothing else can come between the
-    check and the drop, because the core has one writer.
+    again. The command answers that it dropped nothing, and that the driver waits for the end of
+    the run and drops the row again under a new key. Nothing else can come between the check and
+    the drop, because the core has one writer.
+  - The key of another command is refused, for a drop and for `core task remove-dep`. The other
+    commands answer with the first record of the key. After that answer the row would still wait,
+    or still run, and the driver would not know it.
   - The reason has at most 1000 characters. `core status` shows it with the row. No prompt
     holds it.
   - A drop is final. No command brings the row back. The driver adds the work again as a new
@@ -819,8 +827,9 @@ time ([open question 3](#open-questions)).
 - **F4-J43** (2026-12-23): a row behind a row that waits is no alert. `core status` shows the
   line.
 - **F4-J44** (2026-12-23, adds to F4-J24): a drop is refused while the core still opens the
-  row's PR. A launch in the tick of the command wins over the drop. The reason has a limit, and
-  only `core status` shows it.
+  row's PR, and for a row with a live attempt. A launch in the tick of the command wins over the
+  drop. The key of another command is refused. The reason has a limit, and only `core status`
+  shows it.
 
 All are reversible defaults.
 

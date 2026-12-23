@@ -331,9 +331,77 @@ fn a_row_whose_pull_request_the_core_still_opens_is_not_dropped() {
     let running = verdict(&sim, &drop_task(1));
     put(&mut sim, 1, CAPPED);
 
-    let why = "the core still opens the pull request of T-1: wait until `core status` shows it, \
-               and close it on GitHub";
+    let why = "the core still opens the pull request of T-1, which cannot be dropped before that \
+               pull request is closed";
     assert_eq!([running, verdict(&sim, &drop_task(1))], [why, why]);
+}
+
+/// `core status` does not show that pull request until somebody has it tried
+/// again. What the core gave up for another row says nothing on this one.
+#[test]
+fn a_row_whose_pull_request_the_core_gave_up_opening_names_the_retry() {
+    let (mut sim, first) = Sim::running();
+    sim.start_task(2);
+    let second = sim.current(2);
+    sim.input(finish_with_branch(first, HEAD));
+    let payload = worker_payload(&json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-2", "head_sha": HEAD},
+        "pr": {"title": "do the thing", "body_md": "done"}
+    }));
+    sim.input(result(second, payload, Some(attestation("task/T-2", HEAD))));
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::OpenPr {
+            task_id: TaskId(1),
+            at: first,
+        },
+        refusals: 10,
+        failing_s: 900,
+        reason: "GitHub answered 404: Not Found".into(),
+    }));
+    let given_up = [1, 2].map(|n| verdict(&sim, &drop_task(n)));
+    sim.input(EventBody::EffectRetried(EffectRetried {
+        reason: "the token has the scope now".into(),
+    }));
+
+    let opens = |n| {
+        format!(
+            "the core still opens the pull request of T-{n}, which cannot be dropped before that \
+             pull request is closed"
+        )
+    };
+    let gave_up = "the core gave up opening the pull request of T-1: `core effect retry` tries it \
+                   again. T-1 cannot be dropped before that pull request is closed";
+    assert_eq!(given_up, [gave_up.to_owned(), opens(2)]);
+    assert_eq!(verdict(&sim, &drop_task(1)), opens(1));
+}
+
+/// Why the refusal of a running row does not send the driver to GitHub.
+#[test]
+fn a_close_of_the_pull_request_of_a_running_row_launches_it_in_the_same_pass() {
+    let mut sim = Sim::ready();
+    open_pr(&mut sim, 1, 7, HEAD);
+
+    sim.input(seen(PrState::Closed));
+
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    assert_eq!(
+        verdict(&sim, &drop_task(1)),
+        "T-1 has a live attempt: wait for the end of its run"
+    );
+}
+
+/// No rule leaves a live attempt on such a row, and its run must not lose its
+/// row if one ever does.
+#[test]
+fn an_unstarted_row_with_a_live_attempt_is_not_dropped() {
+    let (mut sim, _) = Sim::running();
+    put(&mut sim, 1, CAPPED);
+
+    assert_eq!(
+        verdict(&sim, &drop_task(1)),
+        "T-1 has a live attempt: wait for the end of its run"
+    );
 }
 
 #[test]
@@ -342,7 +410,7 @@ fn a_running_or_ended_or_unknown_row_is_not_dropped() {
     open_pr(&mut sim, 1, 7, HEAD);
     sim.start_task(2);
     for n in [3, 4] {
-        sim.start_task(n);
+        sim.input(waiting_for(n, 2));
     }
     put(&mut sim, 3, TaskState::Done { finished_by: None });
     put(&mut sim, 4, DROPPED);
@@ -352,10 +420,10 @@ fn a_running_or_ended_or_unknown_row_is_not_dropped() {
     assert_eq!(
         texts,
         [
-            "T-1 is running, with the open pull request acme/widgets#7: close it on GitHub \
-             first. The task then goes back to the queue, and can be dropped until it launches",
-            "T-2 is running: only a queued, paused or blocked task can be dropped. Wait for the \
-             end of its run",
+            "T-1 is running, with the open pull request acme/widgets#7: it cannot be dropped \
+             until the core can close its pull request. A close on GitHub does not help, because \
+             T-1 then launches again as soon as a host has room",
+            "T-2 has a live attempt: wait for the end of its run",
             "T-3 is done already",
             "T-4 is dropped already",
             "T-9 is not a task",

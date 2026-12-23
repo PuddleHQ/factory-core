@@ -144,7 +144,9 @@ impl State {
                     task.held = None;
                 }
             }
-            // The tick before the command can have launched the row.
+            // The tick before the command can have launched the row. A later
+            // `can_drop` that takes more rows would fold old logs in another
+            // way, so it needs a recorded decision for every request.
             EventBody::TaskDropRequested(e) => {
                 if self.can_drop(e.task_id).is_ok()
                     && let Some(task) = self.tasks.get_mut(&e.task_id)

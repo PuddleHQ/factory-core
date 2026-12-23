@@ -14,7 +14,8 @@ service Operator {
   rpc HostAdd(HostAddRequest) returns (HostAddReply);
   rpc TaskAdd(TaskAddRequest) returns (TaskAddReply);
   rpc TaskUnstick(TaskUnstickRequest) returns (TaskUnstickReply);
-  // Refused when the row launched before the core applied it (F4-J44).
+  // These two refuse the key of another command. A drop is also refused when
+  // the row launched before the core applied it (F4-J44).
   rpc TaskDrop(TaskDropRequest) returns (TaskDropReply);
   rpc TaskRemoveDep(TaskRemoveDepRequest) returns (TaskRemoveDepReply);
   // Tries every given-up effect on GitHub again (F6-J36).

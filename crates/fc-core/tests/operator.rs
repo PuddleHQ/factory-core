@@ -1031,10 +1031,10 @@ async fn a_drop_needs_a_task_id_and_a_reason_of_at_most_1000_characters() {
     assert_eq!(core.status().await.tasks[1].drop_reason, longest);
 }
 
-/// The tick of a command can launch the row after the check. The answer then
-/// says so, also when the command is tried again under its key.
+/// The log holds a request that dropped nothing, as after a launch in its own
+/// tick. The command that is tried again under its key gets the same answer.
 #[tokio::test]
-async fn a_drop_that_the_launch_of_its_task_overtook_is_answered_as_refused() {
+async fn a_retried_drop_that_dropped_nothing_is_answered_as_refused() {
     let core = core().await;
     core.ready().await;
     core.task_add(task("t1", "runs")).await.unwrap();
@@ -1053,15 +1053,26 @@ async fn a_drop_that_the_launch_of_its_task_overtook_is_answered_as_refused() {
         (
             Code::FailedPrecondition,
             format!(
-                "event {seq} did not drop T-1: the task launched before the core applied it, or \
-                 the key is of another command"
+                "event {seq} did not drop T-1: the task launched before the core applied it. \
+                 Wait for the end of the run, then drop it again under a new key"
             )
         )
     );
 }
 
+fn key_of_another(event: &Event) -> (Code, String) {
+    let seq = event.seq;
+    (
+        Code::FailedPrecondition,
+        format!(
+            "nothing was done: the key is of another command, recorded as event {seq}. Use a new \
+             key"
+        ),
+    )
+}
+
 #[tokio::test]
-async fn a_key_of_the_drop_of_another_task_drops_nothing() {
+async fn a_key_of_another_command_drops_nothing_and_removes_no_dep() {
     let core = core().await;
     core.ready().await;
     core.task_add(task("t1", "runs")).await.unwrap();
@@ -1071,11 +1082,28 @@ async fn a_key_of_the_drop_of_another_task_drops_nothing() {
         .await
         .unwrap();
 
-    let (status, why) = refusal(core.drop_as(DRIVER, "d", "T-3", "not needed").await);
+    let before = core.status().await;
 
-    assert_eq!(status, Code::FailedPrecondition);
-    assert!(why.contains("did not drop T-3"), "{why}");
-    assert_eq!(core.status().await.tasks[2].state, "queued");
+    let of_the_drop = key_of_another(&core.recorded("d").await);
+    let of_the_add = key_of_another(&core.recorded("t3").await);
+    for (key, task, reason, expected) in [
+        ("d", "T-3", "not needed", &of_the_drop),
+        ("d", "T-2", "another reason", &of_the_drop),
+        ("t3", "T-3", "not needed", &of_the_add),
+    ] {
+        let refused = refusal(core.drop_as(DRIVER, key, task, reason).await);
+        assert_eq!(refused, *expected, "{key} {task} {reason}");
+    }
+    assert_eq!(
+        [
+            refusal(core.remove_dep("d", "T-3", "T-1").await),
+            refusal(core.remove_dep("t3", "T-3", "T-1").await),
+        ],
+        [of_the_drop, of_the_add]
+    );
+    let after = core.status().await;
+    assert_eq!(after, before);
+    assert_eq!(after.tasks[2].state, "queued");
 }
 
 #[tokio::test]

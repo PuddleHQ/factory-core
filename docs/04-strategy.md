@@ -161,7 +161,8 @@ walking-skeleton design points). The `core` binary talks to the core's API
 over TLS with an **operator token** (the user's or the driver's; the token
 decides the event's `actor`). Every command carries an idempotency key and is
 recorded as an event before it takes effect; a retried command with the same
-key returns the first result. The skeleton needs:
+key returns the first result. `core task drop` and `core task remove-dep`
+refuse the key of another command (F4-J44). The skeleton needs:
 
 | command | records | notes |
 |---|---|---|

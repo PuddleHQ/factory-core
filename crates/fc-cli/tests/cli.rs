@@ -545,6 +545,22 @@ async fn task_drop_sends_the_reason_and_prints_its_event() {
 }
 
 #[tokio::test]
+async fn a_reason_may_start_with_a_hyphen() {
+    let core = serve().await;
+    for command in [
+        &["task", "drop", "T-3"][..],
+        &["task", "unstick", "T-3"],
+        &["effect", "retry"],
+    ] {
+        let line = [command, &["--reason", "- not needed"]].concat();
+        core.cli(&line).await.unwrap();
+    }
+    let sent = core.requests();
+    let with_it = |request: &&String| request.contains(r#"reason: "- not needed""#);
+    assert_eq!(sent.iter().filter(with_it).count(), 3, "{sent:?}");
+}
+
+#[tokio::test]
 async fn task_remove_dep_names_both_tasks_and_prints_its_event() {
     let core = serve().await;
     let out = core

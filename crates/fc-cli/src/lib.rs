@@ -91,7 +91,7 @@ pub enum EffectCommand {
     /// Try every effect on GitHub that the core gave up again, after its
     /// cause is gone.
     Retry {
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         reason: String,
     },
 }
@@ -103,14 +103,14 @@ pub enum TaskCommand {
     /// opened, or a relaunch-cap block, with a new worker job.
     Unstick {
         task: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         reason: String,
     },
     /// End a queued, paused or blocked task whose work is not needed. This is
     /// final.
     Drop {
         task: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         reason: String,
     },
     /// Let a task that has not started launch without the work of another.

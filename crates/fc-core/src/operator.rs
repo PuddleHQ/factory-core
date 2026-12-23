@@ -106,10 +106,32 @@ fn task_id(id: &str) -> Result<TaskId, Status> {
 /// line of its task.
 const MAX_REASON: usize = 1_000;
 
-/// Whether the event is the drop of the task by command.
-fn ends(body: &EventBody, task_id: TaskId) -> bool {
-    matches!(body, EventBody::TaskStateChanged(change)
-        if change.task_id == task_id && change.cause == TransitionCause::Dropped)
+/// Refuses to answer `requested` with the record of another command, which
+/// used the key first.
+fn same_command(recorded: &Event, requested: &EventBody) -> Result<(), Status> {
+    if recorded.body == *requested {
+        return Ok(());
+    }
+    Err(Status::failed_precondition(format!(
+        "nothing was done: the key is of another command, recorded as event {}. Use a new key",
+        recorded.seq
+    )))
+}
+
+/// Whether the core dropped the task, from what it appended for the request
+/// `seq`. The tick before the request can have launched the task.
+fn dropped(events: &[Event], seq: u64, task_id: TaskId) -> Result<(), Status> {
+    let ends = |event: &Event| {
+        matches!(&event.body, EventBody::TaskStateChanged(change)
+            if change.task_id == task_id && change.cause == TransitionCause::Dropped)
+    };
+    if events.iter().any(ends) {
+        return Ok(());
+    }
+    Err(Status::failed_precondition(format!(
+        "event {seq} did not drop {task_id}: the task launched before the core applied it. Wait \
+         for the end of the run, then drop it again under a new key"
+    )))
 }
 
 /// A host name is also its id and a key segment.
@@ -343,15 +365,11 @@ impl Operator for OperatorService {
             task_id,
             reason: r.reason,
         });
-        let build: Build = Box::new(move |_| Ok(requested));
+        let command = requested.clone();
+        let build: Build = Box::new(move |_| Ok(command));
         let (input, appended) = self.append(&r.idempotency_key, actor, build).await?;
-        if !appended.events().iter().any(|e| ends(&e.body, task_id)) {
-            return Err(Status::failed_precondition(format!(
-                "event {} did not drop {task_id}: the task launched before the core applied it, \
-                 or the key is of another command",
-                input.seq
-            )));
-        }
+        same_command(&input, &requested)?;
+        dropped(appended.events(), input.seq, task_id)?;
         Ok(Response::new(pb::TaskDropReply {
             event_seq: input.seq,
             duplicate: matches!(appended, Appended::Duplicate(_)),
@@ -370,9 +388,11 @@ impl Operator for OperatorService {
             to: Vec::new(),
             cause: DepCause::Removed,
         });
+        let command = removed.clone();
         let (input, duplicate) = self
-            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(removed)))
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(command)))
             .await?;
+        same_command(&input, &removed)?;
         Ok(Response::new(pb::TaskRemoveDepReply {
             event_seq: input.seq,
             duplicate,
@@ -576,4 +596,89 @@ fn wire_tag<T: serde::Serialize>(value: &T) -> String {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fc_domain::Timestamp;
+    use fc_domain::model::DropReason;
+    use fc_domain::payload::{TaskStateChanged, TickClock, TickTrigger};
+    use tonic::Code;
+
+    const TASK: TaskId = TaskId(2);
+
+    fn changed(task_id: TaskId, to: TaskState, cause: TransitionCause) -> EventBody {
+        EventBody::TaskStateChanged(TaskStateChanged {
+            task_id,
+            from: TaskState::QUEUED,
+            to,
+            cause,
+        })
+    }
+
+    /// The end of `task_id` by command.
+    fn drop_of(task_id: TaskId) -> EventBody {
+        let reason = DropReason::User;
+        changed(
+            task_id,
+            TaskState::Dropped { reason },
+            TransitionCause::Dropped,
+        )
+    }
+
+    /// The events 41 and up of one append: the tick, what the tick decided,
+    /// the request to drop T-2, and what the request decided.
+    fn appended(on_tick: EventBody, on_request: Option<EventBody>) -> (Vec<Event>, u64) {
+        let tick = EventBody::TickClock(TickClock {
+            tick_no: 9,
+            now: Timestamp(1_000),
+            trigger: TickTrigger::Input,
+        });
+        let request = EventBody::TaskDropRequested(TaskDropRequested {
+            task_id: TASK,
+            reason: "not needed".into(),
+        });
+        let events = [tick, on_tick, request].into_iter().chain(on_request);
+        let events = (41..).zip(events).map(|(seq, body)| Event {
+            seq,
+            recorded_at: Timestamp(1_000),
+            actor: Actor::Core,
+            idem_key: None,
+            body,
+        });
+        (events.collect(), 43)
+    }
+
+    /// The backoff of T-2 ended with the tick of its own drop.
+    #[test]
+    fn a_drop_whose_tick_launched_the_task_says_what_to_do_next() {
+        let launch = changed(TASK, TaskState::Running, TransitionCause::Dispatch);
+        let (events, seq) = appended(launch, None);
+
+        let refused = dropped(&events, seq, TASK).unwrap_err();
+
+        assert_eq!(
+            (refused.code(), refused.message()),
+            (
+                Code::FailedPrecondition,
+                "event 43 did not drop T-2: the task launched before the core applied it. Wait \
+                 for the end of the run, then drop it again under a new key"
+            )
+        );
+    }
+
+    #[test]
+    fn only_the_end_of_the_task_itself_answers_its_drop() {
+        let launch = || changed(TaskId(3), TaskState::Running, TransitionCause::Dispatch);
+        let answer = |end| {
+            let (events, seq) = appended(launch(), Some(end));
+            dropped(&events, seq, TASK).is_ok()
+        };
+
+        assert_eq!(
+            [drop_of(TASK), drop_of(TaskId(3))].map(answer),
+            [true, false]
+        );
+    }
 }
