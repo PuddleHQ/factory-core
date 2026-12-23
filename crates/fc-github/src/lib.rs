@@ -419,7 +419,7 @@ pub trait GitHub: Send + Sync + 'static {
 
     /// Closes the PR. One that is closed stays as it is, and one that GitHub
     /// merged first is answered with its merge commit (F6-J41). The caller
-    /// takes it out of the queue and turns auto-merge off before.
+    /// turns auto-merge off and takes it out of the queue before.
     fn close_pr(&self, pr: &PrRef) -> impl Future<Output = Result<ClosedPr>> + Send;
 
     /// Ensures the integration branch's ruleset has the merge queue, requires

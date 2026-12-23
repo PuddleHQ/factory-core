@@ -270,15 +270,29 @@ async fn execute<G: GitHub>(
     }
 }
 
+/// While auto-merge is on, GitHub can put the head in the queue at any moment.
+/// So auto-merge goes off first, and the read after that says whether there is
+/// an entry to take out (F6-J80). A merged PR can show auto-merge on for good,
+/// and nothing is left there to turn off.
 async fn disarm<G: GitHub>(gh: &G, pr: &PrRef) -> Result<(), GitHubError> {
-    // The queue may hold the head already: auto-merge puts a green head there
-    // with no further call.
-    let seen = gh.arm_state(pr).await?;
+    let mut seen = gh.arm_state(pr).await?;
+    let mut off = Ok(());
+    if seen.auto_merge && !seen.merged {
+        off = gh.disable_auto_merge(pr).await;
+        seen = gh.arm_state(pr).await?;
+    }
     if seen.queued {
         gh.dequeue(pr).await?;
     }
-    if seen.auto_merge {
-        gh.disable_auto_merge(pr).await?;
+    // The read decides, not the answer to the call: the call has nothing to
+    // turn off when the queue did it first, or when the PR merged.
+    if seen.auto_merge && !seen.merged {
+        off?;
+        // This read is older than the call, so it may miss an entry too.
+        return Err(GitHubError::Api {
+            status: 200,
+            message: "auto-merge is still on after the call that turns it off".into(),
+        });
     }
     Ok(())
 }

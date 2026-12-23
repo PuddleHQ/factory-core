@@ -984,8 +984,8 @@ that has a landing record but no running task.
   record keeps the head of `lander.armed`, and a PR is `armed` only while that
   is its head. The observation says only whether auto-merge is on.
 - **The core disarms** (**judgment**, J125). It appends
-  `lander.disarm_requested`, removes the PR from the queue if it is there,
-  disables auto-merge, and records the read-back as `lander.disarmed`, in four
+  `lander.disarm_requested`, disables auto-merge, removes the PR from the queue
+  if it is there, and records the read-back as `lander.disarmed`, in four
   cases: the head is no longer the armed one (`head-moved`); a live attempt
   holds the PR and could push a head nobody attested (`live-attempt`);
   auto-merge is on with no arm of the core behind it (`not-armed`); the core armed
@@ -1000,6 +1000,22 @@ that has a landing record but no running task.
   a queue failure, from the `lander.disarm_requested` on: an observation that
   comes between the dequeue and the `lander.disarmed` read-back finds the
   queue empty and is not read as `queue-failed`.
+- **The order of a disarm** (**judgment**, F6-J80). The core reads the PR. If auto-merge is on,
+  the core turns it off and reads again. If the last read shows a queue entry, the core takes it
+  out. While auto-merge is on, GitHub can queue the head at any moment, so only a read from after
+  that moment says whether there is an entry. That read decides, and not the answer to the call:
+  GitHub refuses the call when auto-merge is off already (inferred), and then nothing is wrong.
+  Auto-merge can go off by itself in the queue: 12 queued PRs of ClickHouse and Kibana all showed
+  it off, and 7 of them had it on before (observed 2026-12-23, not documented). While that read
+  shows auto-merge on and no merge, the disarm has failed and is tried again (§6.1), also when
+  GitHub accepted the call: the read is then older than the call, and it can miss an entry too. An
+  entry that it does show is taken out all the same. A merge ends the disarm, whatever the read
+  shows of auto-merge. A PR that is merged past the queue can show it on for good: rust-lang/cargo
+  #17925 still does a week after its merge (observed 2026-12-23). That such a PR has nothing left
+  to turn off is inferred. Whether GitHub refuses the call there is not tested, and the core makes
+  none once a read shows the merge. Every try starts with a read and does only what is left, also
+  after a restart. A disarm takes 4 requests, or 6 with an entry to take out. It takes 3 for an
+  entry alone, and 1 when nothing is left to do.
 - **What the disarm cannot close.** Between a push and the core's next
   observation, GitHub may merge the pushed head if its required checks pass
   first. The `live-attempt` disarm closes this for the factory's own workers:
@@ -1025,6 +1041,20 @@ that has a landing record but no running task.
   with one other effect before each try, and after the disarms that were not
   tried yet. A head whose checks pass in that time
   still merges.
+  **An entry that GitHub shows only after the last read of the disarm stays** (**judgment**,
+  F6-J81). GitHub can have begun to queue the head before auto-merge went off. Its answers can
+  also lag behind its queue, and a first read can be older than an arm that the core just made.
+  How long this takes is not known. `lander.disarmed` is recorded by then, so the next poll shows
+  an entry with no arm of the core behind it, and the core leaves those (F6-J61). The PR is
+  `queued`, and GitHub merges the head when the checks of the queue pass. On a repo that requires
+  `review` the core posts none on that queue commit (§3.3), so only a forged one lets it merge.
+  That hurts an honest head too. If a poll shows the entry before the pass, the core does not arm
+  the head after it. The queue then waits for `review`, and when it drops the head, the PR is
+  `queue-failed` and needs `core task unstick`. There is a second way to that end. A poll can read
+  GitHub before the disarm takes the entry out, and be recorded after `lander.disarmed`. The
+  record then holds that the head was queued. The next poll shows no entry, and an honest head is
+  `queue-failed`, although the core itself took it out. Auto-merge that shows as on after the
+  disarm is no such hole: the next poll records it, and the core turns it off as `not-armed`.
 - **No other merge path.** Where the merge queue is enabled, the core never
   calls a direct merge; the direct API merge is only the fallback of §3 for a
   repo without a queue (J84). The core never force-pushes (verified: no
@@ -1144,8 +1174,8 @@ rules call (verified, same inventory, T-419). The core makes this structural:
     arm and the disarm read the PR first (§2 step 5); while it is unreadable
     they fail, write nothing and record nothing. The intent stays in the outbox
     and is tried again, with the wait of any failed effect. So `lander.disarmed`
-    is recorded only after GitHub showed auto-merge off or accepted the call
-    that turns it off (J125).
+    is recorded only after a read that showed auto-merge off, or the PR merged (J125,
+    F6-J80).
   - **A disarm never waits longer than 30 s** (**judgment**, F6-J20). The wait
     of a failed effect doubles from 1 s to 5 min. A disarm is what keeps GitHub
     from merging a head nobody attested, and auto-merge stays on for as long
@@ -1376,9 +1406,9 @@ F6-J37 for the disarm.
   `done` with `finished_by`, for example after a redesign, or it is dropped. Its
   follow-ups or its new option replace that PR, and nobody else would close it. In
   the transaction that ends the row, the core appends `pr.close_requested`. The
-  effect runner takes the PR out of the merge queue, disables auto-merge and closes
-  it, and the read-back is `pr.closed`. If GitHub merged the PR first, the read-back
-  is that merge, and the core does nothing more. A PR that is already closed is recorded
+  effect runner disables auto-merge, takes the PR out of the merge queue (in the order of
+  F6-J80) and closes it, and the read-back is `pr.closed`. If GitHub merged the PR first, the
+  read-back is that merge, and the core does nothing more. A PR that is already closed is recorded
   as such. The effect reads the PR again before the close. GitHub can still merge between the
   two. So the answer to the close says whether the PR was merged, and that is then the
   read-back (**judgment**, F6-J41). The row has ended, so the close
@@ -2013,6 +2043,31 @@ One of 2026-12-23, for a refusal whose facts are gone (§4, a part of issue 77).
   - a P4 refusal on a row that rests: `blocked` after `hold: not-reproducible`, `done` or
     `dropped`, with its PR still open. The head stays `refused` while the row rests, for good on
     a row that ended. No alert says so, and `unstick` refuses the row.
+
+Two more of 2026-12-23, for a head that GitHub queues while the core takes its arm back (§5,
+issue 89).
+
+- **F6-J80** (2026-12-23): a disarm turns auto-merge off, reads the PR again, and then takes the
+  head out of the queue. Before, it acted on one read. GitHub could queue the head after that
+  read, or again after the dequeue, and the entry stayed while the core recorded
+  `lander.disarmed`. Rejected: no read before auto-merge goes off, which saves one request. It
+  would write to a PR that the core cannot read (F6-J17), and a try with nothing left to do would
+  be a refused call. Rejected: ending the disarm when GitHub accepted the call and the second read
+  still shows auto-merge on, because that read is older than the call. The price is a failed try
+  when GitHub answers late. A merge ends the disarm also while auto-merge still shows on.
+  Rejected: waiting for it to show off, because after a merge past the queue it may never do so,
+  and `disarm-failing` would then stand for good. The arm keeps its order, a read and then the
+  call. If GitHub queues or merges the head between the two, the next read shows it. If auto-merge
+  goes off after the read, the next poll shows that, and the head is armed again. Neither merges a
+  head that the core wants out.
+- **F6-J81** (2026-12-23): the core does not take out an entry that GitHub shows only after the
+  disarm. The landing record does not say that the core disarmed this head, so the entry looks
+  like one that a person made. Rejected: a wait before the second read, because nobody knows how
+  long it must be, and every other effect would wait too. Open: a rule that takes out an entry on
+  a head that the core disarmed and did not arm again. The landing record then has to hold the
+  time of the disarm, and only an answer that the core asked for after it may count. The second
+  way of §5, a poll from before the disarm, closes with the same time, if such an older
+  observation does not set `was_queued`.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
 skeleton's `unstick`), J98 (the `unstick` job and the skeleton's relaunch

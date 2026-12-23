@@ -340,6 +340,35 @@ async fn a_merged_head_can_open_a_new_pr() {
 }
 
 #[tokio::test]
+async fn auto_merge_stays_on_after_a_direct_merge_and_goes_off_with_a_merge_of_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let by_hand = fake_with_branches(&dir);
+    by_hand.create_pr(&new_pr()).await.unwrap();
+    by_hand.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
+    by_hand.merge(&pr_ref(1), HEAD).await.unwrap();
+    let refused = by_hand.disable_auto_merge(&pr_ref(1)).await.unwrap_err();
+    let queue_dir = tempfile::tempdir().unwrap();
+    let by_queue = armed_at_head(&queue_dir).await;
+    for _ in 0..3 {
+        by_queue.observe(&repo(), "master", &[1]).await.unwrap();
+    }
+
+    let after = |fake: &FileFake| {
+        let pr = fake.world().unwrap().repos[&repo()].prs[0].clone();
+        (pr.state, pr.auto_merge)
+    };
+    assert_eq!(after(&by_hand), (PrState::Merged, true));
+    assert_eq!(after(&by_queue), (PrState::Merged, false));
+    assert_eq!(
+        refused,
+        GitHubError::Api {
+            status: 422,
+            message: "PR #1 is merged".into()
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_direct_merge_is_pinned_to_the_head_of_an_open_pr() {
     let dir = tempfile::tempdir().unwrap();
     let fake = fake_with_branches(&dir);
@@ -404,6 +433,13 @@ async fn disarming_or_dequeueing_keeps_a_pr_out_of_the_merge() {
         })
     );
     fake.dequeue(&pr_ref(1)).await.unwrap();
+    assert_eq!(
+        fake.dequeue(&pr_ref(1)).await.unwrap_err(),
+        GitHubError::Api {
+            status: 422,
+            message: "PR #1 is not in the merge queue".into()
+        }
+    );
     fake.disable_auto_merge(&pr_ref(1)).await.unwrap();
     let dequeued = fake.observe(&repo(), "master", &[]).await.unwrap();
     assert_eq!(
