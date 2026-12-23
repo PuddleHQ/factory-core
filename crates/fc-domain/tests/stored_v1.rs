@@ -1,4 +1,4 @@
-//! The events the walking skeleton stored still decode and replay, and the
+//! The events the walking skeleton stored still decode and fold, and the
 //! current wire shape of a job with and without a task.
 #![expect(
     clippy::unwrap_used,
@@ -107,7 +107,7 @@ fn review_job() -> Value {
 }
 
 #[test]
-fn the_log_the_skeleton_stored_decodes_and_replays() {
+fn the_log_the_skeleton_stored_decodes_and_folds() {
     let v1_of = |event_type: &str| {
         let marker = format!("\"type\":\"{event_type}\",\"version\":1");
         SKELETON_LOG.lines().filter(|l| l.contains(&marker)).count()
@@ -144,7 +144,7 @@ fn the_log_the_skeleton_stored_decodes_and_replays() {
 }
 
 #[test]
-fn a_refusal_of_a_kind_that_exists_now_replays_with_the_text_it_was_stored_with() {
+fn a_refusal_of_a_kind_that_exists_now_folds_with_the_text_it_was_stored_with() {
     let log = events(REFUSED_REVIEW_LOG);
 
     let state = folded(&log);
@@ -157,7 +157,7 @@ fn a_refusal_of_a_kind_that_exists_now_replays_with_the_text_it_was_stored_with(
 }
 
 #[test]
-fn a_refusal_of_a_kind_that_never_existed_replays_with_the_text_it_was_stored_with() {
+fn a_refusal_of_a_kind_that_never_existed_folds_with_the_text_it_was_stored_with() {
     let log = events(REFUSED_FIXER_LOG);
 
     let state = folded(&log);
@@ -170,7 +170,7 @@ fn a_refusal_of_a_kind_that_never_existed_replays_with_the_text_it_was_stored_wi
 }
 
 #[test]
-fn the_scenes_the_skeleton_stored_replay() {
+fn the_scenes_the_skeleton_stored_fold() {
     let log = events(SCENES_LOG);
     let count = |event_type: &str| {
         log.iter()

@@ -170,6 +170,8 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
         serde_json::from_value::<EventBody>(stored).unwrap(),
         decisions[1]
     );
+    // The judgment holds the findings, so the attempt keeps no copy.
+    assert_eq!(sim.state.attempt(J).unwrap().result, None);
     sim.assert_replays();
 }
 

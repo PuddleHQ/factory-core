@@ -4,6 +4,7 @@
 //! Every event a daemon message causes carries `host_id`, so the fold never
 //! reads the event envelope: any such event is a sign of life (F5-J6).
 
+use crate::binding::{Binding, Waiter};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
     RuntimeName, Size, Tags, TaskId, Timestamp,
@@ -117,6 +118,16 @@ pub struct StopSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopCleared {
     pub scope: StopScope,
+}
+
+// ---------- the launch queue ----------
+
+/// What holds a waiting row, job or `unstick` changed (flow 4 §6). A launch, a
+/// terminal state or `task.unstick_cancelled` ends the wait in the fold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueHeld {
+    pub subject: Waiter,
+    pub binding: Binding,
 }
 
 // ---------- hosts ----------
@@ -643,6 +654,11 @@ pub struct PrObserved {
     pub auto_merge: bool,
     pub queue_entry: Option<QueueEntry>,
     pub merge_commit_sha: Option<String>,
+    /// Every path that the PR touches, sorted, the old path of a renamed file
+    /// included, or `None` when the list is not known to be complete (F6-J22).
+    /// `None` means that the PR may change any file of its repo, and never
+    /// that it changes none.
+    pub changed_files: Option<Vec<String>>,
     pub observed_at: Timestamp,
 }
 

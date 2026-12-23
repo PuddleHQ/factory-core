@@ -1,7 +1,8 @@
 //! Flow 4 §4, gate 7: the hosts that qualify and have room, and the choice
 //! between them (flow 5 §2.1).
 
-use super::{Binding, Board, Candidate};
+use super::{Board, Candidate};
+use crate::binding::Binding;
 use crate::ids::{HostId, RuntimeName, Size, Tags};
 use crate::model::HostState;
 use crate::state::{Host, Registration, State};
@@ -25,24 +26,14 @@ pub(super) struct HostRoom<'a> {
 
 pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
     let mut live: BTreeMap<&HostId, BTreeMap<&RuntimeName, usize>> = BTreeMap::new();
-    let mut reserved: BTreeMap<&HostId, Size> = BTreeMap::new();
-    for (_, attempt) in state.current_attempts() {
-        if attempt.state.is_live() {
-            *live
-                .entry(&attempt.host_id)
-                .or_default()
-                .entry(&attempt.runtime)
-                .or_default() += 1;
-        }
-        if let Some(r) = attempt
-            .reservation
-            .as_ref()
-            .filter(|r| r.released.is_none())
-        {
-            let sum = reserved.entry(&r.host_id).or_default();
-            *sum = sum.plus(r.size);
-        }
+    for (_, attempt) in state.live_attempts() {
+        *live
+            .entry(&attempt.host_id)
+            .or_default()
+            .entry(&attempt.runtime)
+            .or_default() += 1;
     }
+    let mut reserved = state.ledgers();
     let room = |host: &'a Host| {
         let registration = host.registration.as_ref()?;
         Some(HostRoom {
@@ -105,13 +96,19 @@ pub(super) fn host<'a>(
         .filter(|room| room.qualifies(runtime, tags))
         .peekable();
     if qualifying.peek().is_none() {
-        return Err(Binding::Runtime);
+        return Err(Binding::Runtime {
+            runtime: Some(runtime.clone()),
+            tags: tags.clone(),
+        });
     }
     qualifying
         .filter_map(|room| Some((room.host, room.free_cores_after(size)?)))
         .max_by_key(|(host, free)| (*free, Reverse(&host.host_id)))
         .map(|(host, _)| host)
-        .ok_or(Binding::Reservation)
+        .ok_or_else(|| Binding::Reservation {
+            size,
+            tags: tags.clone(),
+        })
 }
 
 impl Board<'_> {

@@ -69,15 +69,22 @@ message StatusReply {
   repeated HostStatus hosts = 3;
   repeated PoolStatus pools = 4;
   repeated AlertStatus alerts = 5;
+  repeated JobStatus jobs = 6;         // the active jobs without a task
 }
 message TaskStatus {
   string task_id = 1; string title = 2; string priority = 3;
   string state = 4;                    // queued, running, paused, blocked, done, dropped
   string blocked_reason = 5;
-  string wait = 6;                     // the binding wait of a queued row
+  string wait = 6;                     // what holds a queued row or a waiting unstick
   string current_job = 7; uint32 attempt = 8; string attempt_state = 9;
   string host_id = 10; uint32 counted_deaths = 11;
   repeated PrStatus prs = 12;
+}
+message JobStatus {
+  string job_id = 1; string kind = 2; string subject = 3; string priority = 4;
+  string wait = 5;                     // what holds a job with no live attempt
+  uint32 attempt = 6; string attempt_state = 7; string host_id = 8;
+  uint32 counted_deaths = 9;
 }
 message PrStatus { string repo = 1; uint64 number = 2; string landing_state = 3;
                    string head_sha = 4; }

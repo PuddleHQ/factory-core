@@ -68,6 +68,7 @@ pub(crate) const RULES: &[Rule] = &[
     dispatch::requests,
     dispatch::unstick,
     dispatch::launch,
+    dispatch::held,
     alerts::raise,
     alerts::refused_input,
 ];

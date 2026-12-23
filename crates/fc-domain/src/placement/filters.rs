@@ -1,20 +1,27 @@
-//! Flow 4 §2, the waiting filters: which rows and jobs are candidates.
+//! Flow 4 §2, the waiting filters: which rows and jobs are candidates, and
+//! what holds the others.
 
-use super::{Board, Candidate};
-use crate::ids::TaskId;
+use super::{Board, Candidate, Waiting};
+use crate::binding::Binding;
+use crate::ids::{TaskId, Timestamp};
 use crate::model::{JobState, TaskState};
 use crate::state::{Job, Owner, State, Task};
 
 impl<'a> Board<'a> {
-    /// Every candidate, unordered: the eligible rows, then the jobs that
-    /// wait for an attempt themselves.
+    /// Every candidate, unordered: the rows, then the jobs without a task.
     pub fn candidates(&self) -> impl Iterator<Item = Candidate<'a>> {
+        self.waiting()
+            .filter(|waiting| waiting.filter.is_none())
+            .map(|waiting| waiting.candidate)
+    }
+
+    /// Everything that waits for an attempt.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = Waiting<'a>> {
         let state = self.state;
         let rows = state
             .tasks
             .values()
-            .filter(|task| is_eligible(state, task))
-            .map(Candidate::Row);
+            .filter_map(|task| waiting_row(state, task));
         let jobs = state
             .jobs
             .values()
@@ -23,25 +30,28 @@ impl<'a> Board<'a> {
     }
 }
 
-/// §1.2, cut to the skeleton: `queued`, out of backoff, every dep `done`, no
-/// decision awaited. A decision cannot be answered in the skeleton, so a row
-/// with `needs` waits.
-fn is_eligible(state: &State, task: &Task) -> bool {
+/// A `queued` row. No decision can be answered yet, so a row with `needs`
+/// waits for all of them.
+fn waiting_row<'a>(state: &State, task: &'a Task) -> Option<Waiting<'a>> {
     let TaskState::Queued { not_before } = task.state else {
-        return false;
+        return None;
     };
-    let done = |dep: &TaskId| {
-        state
-            .tasks
-            .get(dep)
-            .is_some_and(|t| matches!(t.state, TaskState::Done { .. }))
-    };
-    not_before.is_none_or(|t| state.now >= t) && task.needs.is_empty() && task.deps.iter().all(done)
+    let filter = backoff(state, not_before)
+        .or_else(|| unmet_deps(state, task))
+        .or_else(|| {
+            (!task.needs.is_empty()).then(|| Binding::Needs {
+                decisions: task.needs.iter().cloned().collect(),
+            })
+        });
+    Some(Waiting {
+        candidate: Candidate::Row(task),
+        filter,
+        recorded: task.held.as_ref(),
+    })
 }
 
-/// Flow 4 §2 for a job without a task: `active`, no live attempt, and out
-/// of backoff.
-fn waiting_job<'a>(state: &State, job: &'a Job) -> Option<Candidate<'a>> {
+/// A job without a task that is `active` and has no live attempt.
+fn waiting_job<'a>(state: &State, job: &'a Job) -> Option<Waiting<'a>> {
     let Owner::Own {
         job: taskless,
         wait,
@@ -50,6 +60,35 @@ fn waiting_job<'a>(state: &State, job: &'a Job) -> Option<Candidate<'a>> {
         return None;
     };
     let idle = job.attempts.last().is_none_or(|a| !a.state.is_live());
-    let due = wait.not_before.is_none_or(|t| state.now >= t);
-    (job.state == JobState::Active && idle && due).then_some(Candidate::Job(job, taskless))
+    (job.state == JobState::Active && idle).then(|| Waiting {
+        candidate: Candidate::Job(job, taskless),
+        filter: backoff(state, wait.not_before),
+        recorded: wait.held.as_ref(),
+    })
+}
+
+fn backoff(state: &State, not_before: Option<Timestamp>) -> Option<Binding> {
+    not_before
+        .filter(|until| state.now < *until)
+        .map(|until| Binding::Backoff { until })
+}
+
+/// A dep is met once its task is `done`.
+fn unmet_deps(state: &State, task: &Task) -> Option<Binding> {
+    let done = |dep: &TaskId| {
+        state
+            .tasks
+            .get(dep)
+            .is_some_and(|t| matches!(t.state, TaskState::Done { .. }))
+    };
+    let mut unmet = task
+        .deps
+        .iter()
+        .copied()
+        .filter(|dep| !done(dep))
+        .peekable();
+    unmet.peek()?;
+    Some(Binding::Deps {
+        tasks: unmet.collect(),
+    })
 }

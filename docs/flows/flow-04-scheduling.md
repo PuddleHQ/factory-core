@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J34 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J36 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -46,8 +46,9 @@ the queue is dry and flow 11 consults the generators.
   like task jobs (**judgment**, J69).
 
 **Binding**: the one constraint that holds a row or job, the first that fails
-in the order of §2 and then §4. The code has the type already, with three
-values (`Binding` in `crates/fc-domain/src/placement/mod.rs`).
+in the order of §2 and then §4. The code has the bindings of the filters and gates that
+it has: `backoff`, `deps`, `needs`, `stop` for a hard STOP, `usage`, `runtime` and
+`reservation` (`crates/fc-domain/src/binding.rs`). Each other one comes with its gate.
 
 | binding | set by | carries |
 |---|---|---|
@@ -55,12 +56,12 @@ values (`Binding` in `crates/fc-domain/src/placement/mod.rs`).
 | `deps`, `needs` | §2 | the unfinished tasks, the unsettled decisions |
 | `milestone` | §2 | the milestone not reached yet |
 | `stop` | §4 | the scope and the end |
-| `usage` | §4 | the pool, `stop` (with its reset time) or `stale` |
+| `usage` | §4 | the pool, `stop` (with its reset time, if one is known) or `stale` |
 | `judge` | §4 | the pool |
 | `pace` | §4, §5 | the pool, the window, used %, the line %, `hold` or `slow` |
 | `overlap` | §4 | the file and the task that holds it |
 | `area-cap` | §4 | the area and its running count |
-| `runtime` | §4 | the runtime and tags that no online host offers with a free slot |
+| `runtime` | §4 | the runtime and tags that no online host offers with a free slot. No runtime when the config names none for the tier |
 | `reservation` | §4 | the size and the tags |
 
 **Idle reason**: why a pass stopped filling (§6). The glossary uses
@@ -339,8 +340,11 @@ and its binding are built with it (**judgment**, F4-J29).
 
 - A holder is a row that is not terminal, and that is `running` or has an open PR.
   It holds the literal file paths of its footprint and the files its open PR
-  changes. A `done` or `dropped` row holds nothing. Without that limit, the PR of a
-  redesigned task would hold the follow-ups that replace it. The core closes such a
+  touches, the old path of a renamed file included. When the PR's files are unknown
+  ([flow 6 §1](flow-06-landing.md#1-objects), F6-J22), it holds every file of its repo,
+  because the PR may change any of them. A `done` or `dropped` row holds nothing.
+  Without that limit, the PR of a redesigned task would hold the follow-ups
+  that replace it. The core closes such a
   PR ([flow 6 §7](flow-06-landing.md#7-done-semantics)).
 - A glob such as `src/**` holds nothing and is held by nothing. Matching globs
   would bring back the coarse groups that the user rejected on 2026-12-01, when
@@ -353,7 +357,9 @@ and its binding are built with it (**judgment**, F4-J29).
 - Files are compared within one repo, since one path in two repos is two files
   (**judgment**, F4-J28). A path is literal when it has none of `*`, `?`, `[` and `{`. With
   several shared files the binding names the first path in sort order, and of its holders
-  the lowest task id.
+  the lowest task id. A holder with unknown files shares every literal path of the waiting
+  row, so the same rule names the path. A row with globs only is held by nothing, and by such
+  a holder neither.
 
 **Area cap** (**judgment** for the count, F4-J14). The count takes every
 `running` row of the area, including one that waits on its PR, because the cap
@@ -447,6 +453,43 @@ keeps the numbers of its moment, and the UI computes the current ones. The state
 the window and the mode of pacing belong to the subject. An end, a reset time, a size and a
 percentage are numbers (**judgment**, F4-J34).
 
+- The runtime and the tags of `runtime`, and the tags of `reservation`, belong to the subject
+  (**judgment**, F4-J35). Another runtime in the config is another reason.
+- A pool in `stop` opens at the last of its resets. That one is the reset time of the
+  binding. If a window at the stop line has no reset time, the binding has none (**judgment**,
+  F4-J35).
+- A held `unstick` and the row in the queue are two waits (**judgment**, F4-J35). A row whose
+  `unstick` is cancelled and that then waits in the queue gets a new `queue.held`, also for
+  the same reason.
+
+**How many events that is** (**judgment**, F4-J36). A pass records at most one `queue.held`
+for each waiting row or job, and none when nothing changed. A gate that every row meets, such
+as a pool or a full host, changes the reason of all of them at once. With 1,000 rows at that
+gate, one change is 1,000 events in one batch. A row that a filter holds does not see the
+gate. What bounds the number of changes is the facts behind the gate: a pool changes with a
+usage sample, a reset or 20 min without a sample, and a host changes when an attempt starts
+or ends, with a heartbeat, or after 30 s of silence. A slot that frees up and is filled in the
+same pass changes nothing, because the core records after the walk.
+
+- **A restart of the core repeats nothing.** The binding is in the state, and the state comes
+  back with it. No host is registered until its daemon connects again. A row that waited for
+  room (`reservation`) is therefore bound by `runtime` in between, and both changes are
+  recorded.
+- **The first pass of a core that records bindings** records one event for each row that
+  waits.
+- **Two cases that unit 18 has to weigh.** With 1,000 rows that wait for room, a host that
+  goes silent gives 1,000 events, and its return gives 1,000 more. With large rows that wait
+  for room (`reservation`), a small job that takes the last slot changes them all to
+  `runtime`, and the end of that job changes them all back.
+- **The limit.** A pass may make 10,000 decisions, and every decision of the pass counts, not
+  only `queue.held`. An alert per row halves the number of rows: when a host registers with
+  too little room for them, each row gets `queue.held` and the alert `unfittable`, so about
+  5,000 rows reach the limit. An input over the limit is refused (J124), and a tick over it
+  stops the core (J131). A `core.booted` over the limit is refused too: `input.refused` takes
+  its place, and the core runs on without the config of that boot. The first boot of this
+  version can meet that, because it records the reason of every waiting row. Unit 18 of the
+  build plan has the limit in its scope.
+
 **The idle reason** is one of the four facts of
 [§1.2](../05-glossary.md#12-launch_queue) (verified, T-3316):
 
@@ -506,7 +549,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 
 | event | type | producer | fields |
 |---|---|---|---|
-| `queue.held` | decision | core | `subject` (task or job), `binding` with its fields (§1). A launch, a terminal state or `task.unstick_cancelled` ends it in the fold |
+| `queue.held` | decision | core | `subject` (task or job without a task), `binding` with its fields (§1). A launch, a terminal state or `task.unstick_cancelled` ends it in the fold |
 | `task.unstick_cancelled` | decision | core | `task_id`, `reason`: the condition that no longer holds, as text [S], or `surgery-closed` [MWE] (§4) |
 | `fill.stopped` | decision | core | `idle_reason` with its fields, `held` (count per binding), `waiting` (count per filter), `live_attempts` |
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
@@ -526,8 +569,9 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
   an optional `subject` and `priority`
   ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). Built: `Work` in
   `fc-domain`.
-- Flow 6: `changed_files[]` in `gh.pr_observed`, for the overlap gate
-  ([flow 6 §1](flow-06-landing.md#1-objects)). The code does not read it yet.
+- Flow 6: `changed_files` in `gh.pr_observed`, every path the PR touches or unknown, for the
+  overlap gate ([flow 6 §1](flow-06-landing.md#1-objects)). Built: the core records it. No rule
+  reads it yet.
 - Flow 11: the milestone states
   ([§8.1](flow-11-generators-goals.md#81-states)), a row's source
   ([§11](flow-11-generators-goals.md#11-event-catalogue)), and the time at which
@@ -605,8 +649,8 @@ time ([open question 3](#open-questions)).
 - **F4-J11**: a relaunch passes the same gates as a first launch.
 - **F4-J12**: `judge` holds only `frontier` jobs. "Long work" (§1.14) has no
   structured definition and is not applied.
-- **F4-J13**: overlap on literal paths and PR files; globs hold nothing; a terminal
-  row holds nothing.
+- **F4-J13**: overlap on literal paths and PR files; a PR whose files are unknown holds every
+  file of its repo; globs hold nothing; a terminal row holds nothing.
 - **F4-J14**: the area cap counts rows that wait on a PR, not fixers.
 - **F4-J15**: `queue.held` and `fill.stopped` on change; binding and idle reason
   are two names; overlap, the area cap and `judge` count as limits, and `stale`
@@ -635,7 +679,7 @@ time ([open question 3](#open-questions)).
 - **F4-J26** (2026-12-22): `id` orders a row before the jobs that take its position.
 - **F4-J27** (2026-12-22): a STOP on a host tag that leaves no host binds as `stop`.
 - **F4-J28** (2026-12-22): overlap and the area cap are per repo; a row without an area has no
-  cap; which file and holder the binding names.
+  cap; which file and holder the binding names, also when a PR's files are unknown (F6-J22).
 - **F4-J29** (2026-12-22): `judge` ends at the reset of its window, and its gate is built with
   the first `frontier` kind.
 - **F4-J30** (2026-12-22): when every choice of a tier is refused, the first choice's binding
@@ -649,6 +693,12 @@ time ([open question 3](#open-questions)).
   pass, until it launches, the row no longer needs it or its surgery is closed. This changes J98, by which only a hard STOP, the pool's admission and the host held it.
 - **F4-J34** (2026-12-22, adds to F4-J15): what is the subject of a binding and what is a
   number.
+- **F4-J35** (2026-12-23, adds to F4-J34): the runtime and the tags are part of the subject. A
+  stopped pool names the last of its resets. An `unstick` and the row in the queue are two
+  waits. A tier for which the config names no runtime binds as `runtime` with no name.
+- **F4-J36** (2026-12-23): one event per waiting row and change of its reason, with no limit
+  below that. The other choice was one event for a gate and its number of rows. It is
+  smaller, but then the log no longer says for a row what held it.
 
 All are reversible defaults.
 

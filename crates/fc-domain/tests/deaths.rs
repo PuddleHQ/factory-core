@@ -2,6 +2,7 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::UsageHold;
 use fc_domain::brief::LastFailure;
 use fc_domain::model::*;
 use fc_domain::payload::*;
@@ -35,6 +36,7 @@ fn a_death_of_unknown_cause_counts_and_backs_off_on_the_network_schedule() {
                 TransitionCause::Relaunch
             ),
             revoke_ordered(at),
+            row_held(1, backoff(T0 + BACKOFF_1)),
         ]
     );
     assert_eq!(during, vec![]);
@@ -253,6 +255,7 @@ fn the_first_limit_error_stops_the_pool_and_kills_the_waiting_run() {
                 TransitionCause::Relaunch
             ),
             revoke_ordered(at),
+            row_held(1, backoff(reset)),
         ]
     );
     assert_eq!(
@@ -274,11 +277,14 @@ fn after_the_reset_and_a_fresh_sample_the_task_relaunches() {
     // The sample of T0 aged out meanwhile: the pool went from stop to stale.
     assert_eq!(
         waiting,
-        vec![alert(
-            AlertKind::UsageStale,
-            Subject::Pool { pool: pool() },
-            "last sample at 1797000000000"
-        )]
+        vec![
+            row_held(1, usage(UsageHold::Stale)),
+            alert(
+                AlertKind::UsageStale,
+                Subject::Pool { pool: pool() },
+                "last sample at 1797000000000"
+            ),
+        ]
     );
     let second = AttemptRef {
         job_id: at.job_id,
@@ -393,6 +399,7 @@ fn a_limit_error_with_no_reset_time_kills_the_run_and_the_core_attests_the_usage
                 TransitionCause::Relaunch
             ),
             revoke_ordered(at),
+            row_held(1, backoff(reset)),
         ]
     );
     assert_eq!(pool_after_death, PoolState::Stop);
@@ -429,6 +436,7 @@ fn an_unknown_death_on_the_subscription_waits_for_the_next_usage_sample() {
                 TransitionCause::Relaunch
             ),
             revoke_ordered(at),
+            row_held(1, backoff(reset)),
         ]
     );
 }
@@ -449,6 +457,7 @@ fn a_sample_under_the_line_leaves_the_death_unknown_and_counted() {
             released(at, ReleaseCause::Dead),
             changed(1, TaskState::Running, wait, TransitionCause::Relaunch),
             revoke_ordered(at),
+            row_held(1, backoff(T0 + Span::secs(40) + BACKOFF_1)),
         ]
     );
 }
@@ -478,6 +487,7 @@ fn a_finish_after_the_reported_death_is_not_applied_and_the_task_relaunches() {
                 TransitionCause::Relaunch
             ),
             revoke_ordered(at),
+            row_held(1, backoff(T0 + Span::secs(40) + BACKOFF_1)),
         ]
     );
     assert_eq!(sim.state.jobs[&at.job_id].counted_deaths, 1);
@@ -509,6 +519,7 @@ fn with_no_sample_within_the_freshness_window_the_death_stays_unknown() {
             released(at, ReleaseCause::Dead),
             changed(1, TaskState::Running, wait, TransitionCause::Relaunch),
             revoke_ordered(at),
+            row_held(1, backoff(T0 + Span::mins(20) + BACKOFF_1)),
             alert(
                 AlertKind::UsageStale,
                 Subject::Pool { pool: pool() },
