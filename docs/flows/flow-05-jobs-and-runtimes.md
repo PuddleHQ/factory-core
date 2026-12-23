@@ -1618,12 +1618,17 @@ issue 25).
   daemon's log has one line for it, with `FC_ATTEMPT=<marker>` and the pid whose read
   hangs. The core learns of the process only when it sits in the attempt's worktree: the
   cleanup then keeps the worktree, and the alert `cleanup-kept` follows
-  ([flow 6 §8](flow-06-landing.md#8-cleanup)). An operator finds it with
-  `grep -l 'FC_ATTEMPT=<marker>' /proc/[0-9]*/environ`.
+  ([flow 6 §8](flow-06-landing.md#8-cleanup)). An operator finds it with the line below. It
+  compares the whole entry, so `a1` does not find `a10`, and it gives each process 1 s, so
+  the process whose read hangs does not stop it.
+  `for p in /proc/[0-9]*; do timeout -s KILL 1 grep -qzxF 'FC_ATTEMPT=<marker>' $p/environ && echo $p; done`
 - For an attempt from before a restart the daemon first asks whether the group in its
-  record still holds a marked process, and signals the group only then. That look has the
-  same 10 s. Held up, it counts as a no: the group gets no signal, and the looks for the
-  marker follow.
+  record still holds a marked process, and signals the group only then. Each such look has
+  the same 10 s. A look that is held up is no answer, and the group gets no signal on it:
+  no SIGTERM before the grace, and no SIGKILL after it. During the grace the group counts
+  as still there, so the grace runs to its end. The looks for the marker follow in every
+  case. A member of the group that dropped the marker then lives on: only the signal to the
+  group reaches it. With the kill's grace of 30 s such a kill takes about a minute.
 - A shared server that an attempt starts, such as a build cache for the whole
   user, carries that attempt's marker and dies with it, also when another attempt
   uses it by then.
@@ -1637,7 +1642,9 @@ issue 25).
   for as long as it lived: the core orders one kill per attempt (§7.5), and
   that kill found an empty group.
 - A process of the group that writes after the runtime's exit is not read
-  either. It is killed with the group, with or without the marker.
+  either. At the exit of a run it is killed with the group, with or without the
+  marker. For an attempt from before a restart it is killed with the group when
+  the looks at the group answered, and only by its marker when they did not.
 - stderr goes to a file that the daemon never reads, so no process holds a run
   open through it.
 

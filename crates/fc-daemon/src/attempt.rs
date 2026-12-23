@@ -377,6 +377,9 @@ async fn drive(
                 resumed = true;
             }
             Err(e) => {
+                // Walks that were stopped for this resume have no walks of
+                // its end after them. These take their place.
+                kill_marked(&ctx.procs, marker(&ctx.cfg, &key)).await;
                 v = Verdict::Death {
                     cause: Cause::InvalidResult,
                     limit_reset_at: None,
@@ -821,7 +824,9 @@ pub fn user_line(content: &str) -> String {
 /// The record's pgid is from before the restart, and maybe from before a
 /// reboot. The kernel may have given the number to a process group of the
 /// user's that has nothing to do with the attempt. So the group is signalled
-/// only while one of its members carries the attempt's marker.
+/// only while one of its members carries the attempt's marker. A look that is
+/// held up is no answer, and the group gets no signal on it. During the
+/// grace the group counts as still there, so the grace runs to its end.
 ///
 /// Nothing of the attempt starts again, so the walks after the group go on
 /// when they outlive the wait for them, and kill what they find. Only they
@@ -830,15 +835,17 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     let marker = marker(&ctx.cfg, &rec.key);
     if let Phase::Started { pgid, .. } = rec.phase {
         let pg = Pid::from_raw(pgid);
-        if is_the_attempts(&ctx.procs, &marker, pg).await {
+        if matches!(look_at_group(&ctx.procs, &marker, pg).await, Group::Marked) {
             signal_group(pg, Signal::SIGTERM);
             let deadline = tokio::time::Instant::now() + grace;
-            while is_the_attempts(&ctx.procs, &marker, pg).await
-                && tokio::time::Instant::now() < deadline
+            while !matches!(
+                look_at_group(&ctx.procs, &marker, pg).await,
+                Group::Unmarked
+            ) && tokio::time::Instant::now() < deadline
             {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            if is_the_attempts(&ctx.procs, &marker, pg).await {
+            if matches!(look_at_group(&ctx.procs, &marker, pg).await, Group::Marked) {
                 signal_group(pg, Signal::SIGKILL);
             }
         }
@@ -853,24 +860,37 @@ pub async fn kill_orphan(ctx: &Ctx, mut rec: AttemptRecord, cause: Cause, grace:
     ctx.end(&mut rec, death);
 }
 
+/// What a look at a process group found.
+enum Group {
+    /// A process in it carries the marker.
+    Marked,
+    /// None does, or the group is gone.
+    Unmarked,
+    /// The look outlived its limit.
+    HeldUp,
+}
+
 /// Whether a process that carries `marker` is in group `pg`. The look reads
 /// `/proc` as a walk does, so it is off the async threads and has the walk's
-/// limit. A look that is held up says no: a group that may be a stranger's
-/// gets no signal, and the walks for the marker follow anyway.
-async fn is_the_attempts(procs: &Procs, marker: &str, pg: Pid) -> bool {
+/// limit.
+async fn look_at_group(procs: &Procs, marker: &str, pg: Pid) -> Group {
     let look = tokio::task::spawn_blocking({
         let (environ, marker) = (procs.environ.clone(), marker.to_owned());
         move || marked(&environ, &marker).any(|pid| getpgid(Some(pid)) == Ok(pg))
     });
-    if let Ok(found) = tokio::time::timeout(procs.walk_limit, look).await {
-        return found.unwrap_or_default();
+    match tokio::time::timeout(procs.walk_limit, look).await {
+        Ok(Ok(true)) => Group::Marked,
+        // A look that died read nothing, and names no group the attempt's.
+        Ok(Ok(false) | Err(_)) => Group::Unmarked,
+        Err(_) => {
+            crate::log(&format!(
+                "the look for a process with {MARKER_VAR}={marker} in group {pg} is held up \
+                 after {:?}: the daemon signals the group only on an answer",
+                procs.walk_limit
+            ));
+            Group::HeldUp
+        }
     }
-    crate::log(&format!(
-        "group {pg} gets no signal: the look for a process with {MARKER_VAR}={marker} in it \
-         is held up after {:?}",
-        procs.walk_limit
-    ));
-    false
 }
 
 /// SIGKILLs every process that carries `marker`. The kernel lists `/proc`

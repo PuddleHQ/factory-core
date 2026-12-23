@@ -1004,7 +1004,10 @@ progress.)
   counts as removed, so a cleanup can run twice.
 - **[MWE] It waits before it keeps** (**judgment**, F6-J38). A host that was away can get the
   `Kill` of an attempt and the cleanup of its job together. The daemon waits up to 40 s for the
-  attempts of the job to end, and then up to 5 s for a process in a directory.
+  attempts of the job to end, and then up to 5 s for a process in a directory. A kill whose
+  reads of `/proc` hang can take about a minute
+  ([flow 5 §7.6](flow-05-jobs-and-runtimes.md#76-the-end-of-a-runs-stream)). The daemon then
+  keeps the directory as below, and no limit is longer for that case.
 - **[MWE] It asks again** (**judgment**, F6-J38). When a host kept a directory of such a job,
   the core appends a new `cleanup.requested` once the daemon of that host has started anew, and
   not before. The alert `cleanup-kept` stands until the answer. A daemon from before the
