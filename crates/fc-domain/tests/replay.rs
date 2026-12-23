@@ -414,7 +414,29 @@ fn unanswered_kills() -> Vec<Sim> {
     review.wait(knobs::KILL_DEADLINE);
     review.input(death(judged, Cause::Cancelled));
 
-    let runs = vec![late, registered, review];
+    // One heartbeat every 45 s: the host misses its lease every time, and
+    // the deadline falls all the same.
+    let (mut flapping, _) = Sim::running();
+    flapping.wait(knobs::RUN_IDLE);
+    for _ in 0..20 {
+        flapping.advance(Span::secs(45));
+        flapping.input(heartbeat("h1"));
+    }
+    flapping.input(register("h1", 16, &[]));
+
+    // The relaunch finishes the task while the old run may live. The
+    // worktrees are cleaned up when the host says that it is over.
+    let (mut done, old) = Sim::running();
+    done.wait(knobs::RUN_IDLE);
+    done.wait(knobs::KILL_DEADLINE);
+    done.wait(Span::mins(6));
+    let relaunch = done.current(1);
+    done.start(relaunch);
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+    done.input(result(relaunch, finish, None));
+    done.input(death(old, Cause::Unknown));
+
+    let runs = vec![late, registered, review, flapping, done];
     for sim in &runs {
         let raised = sim.log.iter().filter(|event| {
             matches!(&event.body, EventBody::AlertRaised(a) if a.kind == AlertKind::KillUnanswered)
@@ -422,6 +444,33 @@ fn unanswered_kills() -> Vec<Sim> {
         assert_eq!((raised.count(), sim.state.unanswered().count()), (1, 0));
     }
     runs
+}
+
+/// A `finish` that names no branch, on a task with a pull request. The
+/// branch moved under the first one, which is refused. The next attempt
+/// starts from the moved head and speaks for it, and that head is armed.
+fn unnamed_heads() -> Sim {
+    let (mut sim, first) = Sim::running();
+    sim.input(finish_with_branch(first, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    let finish = |at, read| {
+        let payload = worker_payload(&json!({"outcome": "finish"}));
+        result(at, payload, Some(attestation("task/T-1", read)))
+    };
+    let moved = sim.current(1);
+    sim.start_from(moved, HEAD);
+    sim.input(finish(moved, HEAD2));
+    let unmoved = sim.current(1);
+    sim.start_from(unmoved, HEAD2);
+    sim.input(finish(unmoved, HEAD2));
+    let armed = sim.input(green(HEAD2));
+    assert!(matches!(armed[..], [EventBody::LanderArmRequested(_), ..]));
+    sim
 }
 
 /// `h1` stays silent past its lease and comes back.
@@ -925,6 +974,7 @@ fn every_run() -> Vec<Sim> {
     ]);
     runs.extend(deadlines());
     runs.extend(unanswered_kills());
+    runs.push(unnamed_heads());
     runs.extend(standstills());
     runs.push(lifecycle());
     runs

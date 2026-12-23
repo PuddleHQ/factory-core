@@ -690,6 +690,19 @@ current attempt, so it never lands. Token revocation on death (§3.9) is best
 effort on top: it narrows the window in which a zombie can push at all, but
 the design does not rely on it (**judgment**, F5-J13).
 
+**Which head an attempt speaks for** (**judgment**, F5-J60). The daemon reads the
+remote head after every valid worker result, whether the result names a branch or
+not. That read alone is not the attempt's word, because another process may have
+pushed. An attempt speaks for one of two heads:
+
+- the head that its result names, when the daemon read the same one (§5.2);
+- the head that its worktree was made from (`Started.base_sha`), when its `finish`
+  names no branch and the daemon read that same head after the run.
+
+Only such a head becomes the attempt's `reported_head_sha`. So a push by a run
+that outlived its attempt (§3.6, §7.7) does not land by the word of a later attempt
+that never saw it.
+
 ### 3.8 Kill and interrupt
 
 - `Kill`: the daemon sends SIGTERM to the process group, waits `grace_s`
@@ -1229,7 +1242,7 @@ typed field):
 
 | outcome | core applies | label |
 |---|---|---|
-| `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6); `task.pr_linked` adds it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13) |
+| `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6); `task.pr_linked` adds it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates and the row has no PR and no PR intent. A row with one stays `running`, by the rule below the table | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13); the `finish` with no branch on a row with a PR **judgment** (F5-J60) |
 | `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)). The typed `outcome: checkpoint` is the only checkpoint signal; there is no text marker | verified + confirmed (D-180); the typed field **judgment** (F5-J21) |
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
 | `finish-needs-decision` | follow-up carrying the context with `needs` on the decision; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
@@ -1237,6 +1250,26 @@ typed field):
 | fixer | additionally: the attested head must differ from the head the round started on, and equal `branch.head_sha` (T-2072); the core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
 
 The PR title and body are display text only; no rule reads them (confirmed, Q2).
+
+**A `finish` that names no branch, on a row with a PR or a PR intent** (**judgment**,
+F5-J60). It never closes the row (flow 6 refusal 6). What it means for the PR
+depends on the daemon's read of the branch after the run:
+
+- **The read is the head that the attempt started from.** The attempt speaks for
+  that head (§3.7), and the PR is where a `finish` that names that head would
+  leave it. A green head is armed. A red one raises `pr-red`.
+- **The read is another head, or there is none.** The branch holds a push that the
+  result does not name, the attempt's own or another run's, or nobody knows
+  where the branch is. The result is refused as `unattested-head` with the
+  reason `result names no branch, the attempt started from <sha>, the daemon
+  attested <branch> at <sha>`. The attempt dies `invalid-result`, which counts,
+  and the row relaunches at once. The next attempt starts from the head that is
+  on the branch by then. It can speak for that head, or push and name its own.
+  At the relaunch cap the row is `blocked` with the alert `relaunch-cap`.
+
+So such a result never leaves a PR at a head that no attempt speaks for with
+nobody told. Before this rule the daemon's read alone was taken as the attempt's
+word, and a head that another run had pushed could land.
 
 ### 5.3 `investigator` payload [MWE]
 
@@ -1710,6 +1743,7 @@ the review of every later head of its pull request.
   order (J132), and a hung kill of a subscription job waits for the first usage
   sample after the order, at most USAGE_FRESH_MIN from the order (§7.2). So such
   a run can end up to 20 min after its order, and every other one after 5 min.
+  The core's timer is set for both times.
 - **The reservation stays charged** (**judgment**, F5-J55). No `reservation.released`
   follows the death. The run may still live on the host, and the ledger is the only
   thing that keeps the core from placing more work there than the host has room
@@ -1722,11 +1756,18 @@ the review of every later head of its pull request.
   - Its token is revoked at the death, and the core mints no new one for an
     attempt that is not current (refusal 13). Revocation is best effort, and in
     the `dev` mode there is none (§3.9).
-  - It can therefore still push the task's branch for a while. Nothing it pushes
-    lands: the lander lands only a head that the current attempt attested (§3.7).
-    A push of the old run after the new run's result gives the pull request a
-    head that no current attempt attested. This is what holds for the zombie of
-    a lost host too (§3.6).
+  - It can therefore still push the task's branch for a while. No push of it
+    lands unseen: the lander lands only a head that the current attempt speaks
+    for (§3.7).
+    - A push before the new run starts is the head that the new run starts
+      from. The new run has it in its worktree and answers for what it finishes.
+    - A push while the new run works moves the branch under it. A `finish` of
+      the new run that names no branch is then refused (§5.2). One that names a
+      head must name the head that the daemon reads, as always.
+    - A push after the new run's result gives the pull request a head that no
+      current attempt speaks for.
+
+    This is what holds for the zombie of a lost host too (§3.6).
   - A run that judges a head pushes nothing, and its `Result` is not applied.
 - **The alert** `kill-unanswered`, on the host: "J-13/1: no end reported 300 s
   after its kill (hung-idle); the run may still live, and its reservation is
@@ -1739,6 +1780,16 @@ the review of every later head of its pull request.
   - a `Register` of the host that does not report the attempt `running`. One that
     does report it is answered with KILL (§3.5), and the reservation waits for
     the `Death`.
+
+  The release does not move the idle clock of the factory ([flow 4
+  §6](flow-04-scheduling.md#6-the-pass-the-fill-mandate-and-dry-queues)): for that
+  clock the run ended at its death.
+- **Cleanup waits for the same word** (**judgment**, F5-J61). While the reservation
+  is charged, the core requests no cleanup from that host for the attempt's task
+  or job ([flow 6 §8](flow-06-landing.md#8-cleanup)). The daemon would find a live
+  process in the directory and keep it, and a task's cleanup is requested once.
+  The release makes the cleanup due, in the same pass. Other hosts of the task
+  are cleaned up at once.
 
   The loss of the host ends neither. A lost host takes no placement, and its
   next `Register` decides. A daemon that never says either keeps the reservation
@@ -1764,6 +1815,12 @@ the review of every later head of its pull request.
     (issue 59) does not move that deadline.
   - After a restart of the core the clock starts at the boot, and only for a host
     that has registered since.
+  - A host that falls silent and speaks again, over and over, is never lost.
+    Without a bound every return would give it the whole time again. So a
+    return counts as no later than HOST_LOST_MIN (10 min) after the order or the
+    boot, whichever is later. That is when the host would have been lost had it
+    stayed silent. Such a run ends at most 15 min after its order, at the first
+    moment from then on at which the host is `online`.
   - A STOP does not hold the clock. It holds the relaunch, as it holds every launch.
 - **Nothing changes for a kill that is answered in time.** The `Death` is
   classified as before, with its release, and no alert is raised.
@@ -2340,14 +2397,17 @@ The next eight are of 2026-12-23, for the `review` job.
   host. What a run that still lives can do is bounded by its own worktree, by the revoked
   token with no refresh, and by the head-sha fence (F5-J13), which is the guarantee. No lease
   guards the push itself: the old run can move the branch until its token ends. This is the
-  position of the zombie of a lost host (§3.6), and the design accepted it there.
+  position of the zombie of a lost host (§3.6), and the design accepted it there. The fence
+  holds only because an attempt speaks for no head but its own (F5-J60).
 - **F5-J57** (2026-12-23): the kill deadline counts from the order, from no earlier than the
   core's boot and the time since when the host is online without a break
   (`Host.online_since`). Rejected: from the opening of the session, as START_DEADLINE
   counts. A host that registers every second moves that for ever (issue 59), and a `Register`
   already ends every attempt but one that the daemon reports finished. Rejected: no new
   time for a host that was `suspect`. A `Result` in its spool would then arrive after the
-  death and be lost.
+  death and be lost. A return of the host counts as no later than HOST_LOST_MIN after the
+  order or the boot. Rejected: no bound. A host with one heartbeat every 45 s is `suspect`
+  and `online` in turns, is never lost, and would hold the deadline off for ever.
 - **F5-J58** (2026-12-23): the core sends no second `Kill` before it gives up, because the
   outbox and the session already send the one that is owed to every new session (§3.2,
   F5-J10), and a second one in the same session changes nothing at the daemon. The
@@ -2360,6 +2420,23 @@ The next eight are of 2026-12-23, for the `review` job.
   own and a `cancelled` or a `usage-limit` kill would then count against its job. Rejected:
   `runtime-dropped`, as the start deadline has it. That run never started. This one ran, and
   a hung or over-budget run counts (§7.3).
+- **F5-J60** (2026-12-23): an attempt speaks for the head that its result names, or for the
+  head that it started from when its `finish` names no branch and the daemon reads that same
+  head after the run (§3.7). No other read of the daemon becomes its `reported_head_sha`. A
+  `finish` with no branch on a row with a PR, whose branch moved or was not read, is refused
+  as `unattested-head` (§5.2). Before, the daemon's read after any `finish` was the attempt's
+  word. A run that outlived its attempt (§7.7, §3.6) could push while the relaunch worked,
+  the relaunch could end with `{"outcome": "finish"}`, and the core armed the pushed head when
+  it was green. Rejected: recording no head and applying the result. The PR would then wait
+  at a head that nobody speaks for, with no alert. Rejected: an alert for such a head. The
+  refusal already ends in a relaunch that looks at the head, or in `relaunch-cap`. Rejected:
+  taking the head that the PR had before the attempt. The worktree is made from the remote
+  branch, and `Started.base_sha` is what the daemon made it from.
+- **F5-J61** (2026-12-23): while the reservation of a death at the kill deadline is charged,
+  no cleanup is requested from that host for the attempt's task or job (§7.7). Rejected:
+  requesting it at the end of the task or job as always. The daemon keeps a directory with
+  a live process, a task's cleanup is requested once, and `cleanup-kept` would then stand
+  after the run is long over.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

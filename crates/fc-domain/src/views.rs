@@ -290,7 +290,14 @@ impl State {
         }
         for (_, attempt) in self.live_attempts() {
             due.extend(self.start_deadline(attempt));
-            due.extend(self.kill_deadline(attempt));
+            if let (Some(order), Some(deadline)) =
+                (&attempt.kill_ordered, self.kill_deadline(attempt))
+            {
+                due.push(deadline);
+                // The usage feed can hold the death at the deadline until
+                // then (§7.2).
+                due.push(order.at + knobs::USAGE_FRESH);
+            }
             if let Some(report) = &attempt.death_report {
                 due.push(report.at + knobs::USAGE_FRESH);
             }

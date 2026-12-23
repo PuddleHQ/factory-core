@@ -344,14 +344,33 @@ fn apply_worker(
                 head_sha: claim.head_sha.clone(),
             }))
         }
+        Outcome::Finish { branch: None } if task.prs.is_empty() && task.pr_intent.is_none() => {
+            Some(transition(
+                TaskState::Done { finished_by: None },
+                TransitionCause::Finish,
+            ))
+        }
         // A finish alone never closes a row that has a PR (flow 6 refusal 6).
+        // It speaks for the head it started from. A branch that moved while
+        // it ran holds a push that this result does not name, its own or
+        // another attempt's, and no rule would ever land or report that head
+        // (F5-J60).
         Outcome::Finish { branch: None } => {
-            (task.prs.is_empty() && task.pr_intent.is_none()).then(|| {
-                transition(
-                    TaskState::Done { finished_by: None },
-                    TransitionCause::Finish,
-                )
-            })
+            if attempt.unmoved_head().is_none() {
+                let started = attempt.run.as_ref().map_or("nothing", |run| &run.base_sha);
+                let seen = received.attestation.as_ref().map_or_else(
+                    || "nothing".to_owned(),
+                    |a| format!("{} at {}", a.branch, a.remote_head_sha),
+                );
+                return refuse(
+                    ResultRefusal::UnattestedHead,
+                    format!(
+                        "result names no branch, the attempt started from {started}, the \
+                         daemon attested {seen}"
+                    ),
+                );
+            }
+            None
         }
         Outcome::Hold(Hold::NotReproducible { check }) => Some(transition(
             TaskState::Blocked {

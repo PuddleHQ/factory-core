@@ -1267,6 +1267,9 @@ progress.)
   kept[{path, reason}]}` (the experiment's `task-cleanup-merged.sh` keep rules,
   verified: unpushed commits, dirty tree, live process, running row). A kept
   path raises an alert, never a forced delete (**judgment**, F6-J11).
+- A host whose run died at the kill deadline and may still live is asked only once it
+  says that the run is over ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers),
+  F5-J61). This holds for a task and for a job without one.
 - **[MWE] A job without a task is cleaned up when it finishes**, whatever its outcome
   (**judgment**, F6-J31). The core appends one `cleanup.requested {job_id, host_id, paths[]}`
   for every host that got one of its attempts and did not reject it. `paths[]` is empty,

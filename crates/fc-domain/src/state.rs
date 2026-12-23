@@ -564,6 +564,16 @@ impl Attempt {
         let dead = matches!(self.state, AttemptState::Dead { .. });
         self.kill_ordered.as_ref().filter(|_| charged && dead)
     }
+
+    /// The head that a `finish` naming no branch speaks for: the one the
+    /// attempt started from, when the daemon read the same head from the
+    /// remote after the run (F5-J60).
+    #[must_use]
+    pub fn unmoved_head(&self) -> Option<&str> {
+        let read = &self.result.as_ref()?.attestation.as_ref()?.remote_head_sha;
+        let run = self.run.as_ref().filter(|run| run.base_sha == *read)?;
+        Some(&run.base_sha)
+    }
 }
 
 /// The `attempt.kill_ordered` of an attempt.
@@ -1042,6 +1052,11 @@ impl State {
     /// counted from no earlier than the core's boot and the time since when
     /// the host is online. `None` while the host is not `online` in a session
     /// of this core boot: a silent host is left to host loss (§3.6).
+    ///
+    /// A host that falls silent and speaks again, over and over, is never
+    /// lost. So its return counts as no later than `HOST_LOST` after the
+    /// order or the boot, which is when it would have been lost had it stayed
+    /// silent (F5-J57).
     #[must_use]
     pub fn kill_deadline(&self, attempt: &Attempt) -> Option<Timestamp> {
         let order = attempt
@@ -1051,11 +1066,13 @@ impl State {
         let host = self.hosts.get(&attempt.host_id).filter(|host| {
             host.state == HostState::Online && host.session_boot == self.boot_count
         })?;
-        let booted = self.boot.as_ref().map(|boot| boot.at);
-        let since = [host.online_since, booted]
-            .into_iter()
-            .flatten()
-            .fold(order.at, Timestamp::max);
+        let ordered = self
+            .boot
+            .as_ref()
+            .map_or(order.at, |boot| boot.at.max(order.at));
+        let since = host.online_since.map_or(ordered, |online| {
+            online.clamp(ordered, ordered + knobs::HOST_LOST)
+        });
         Some(since + knobs::KILL_DEADLINE)
     }
 

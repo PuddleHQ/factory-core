@@ -8,6 +8,7 @@ use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::*;
+use serde_json::json;
 
 const J: AttemptRef = AttemptRef {
     job_id: JobId(13),
@@ -17,6 +18,7 @@ const J2: AttemptRef = AttemptRef {
     job_id: JobId(13),
     attempt: 2,
 };
+const HEAD3: &str = "3333333333333333333333333333333333333333";
 /// The idle kill of `hung` is ordered here.
 const ORDERED: Timestamp = Timestamp(T0.0 + 20 * 60_000);
 
@@ -136,17 +138,100 @@ fn a_review_whose_cancel_is_never_answered_ends_cancelled_at_the_deadline() {
         [
             classified(review, Cause::Cancelled, AttestedBy::Core, false),
             job_finished(review.job_id.0, JobOutcome::Cancelled),
-            EventBody::CleanupRequested(CleanupRequested {
-                of: CleanupOf::Job(review.job_id),
-                host_id: h1(),
-                paths: vec![],
-            }),
             revoke_ordered(review),
             EventBody::AlertRaised(unanswered(review, "cancelled")),
         ]
     );
     assert_eq!(sim.state.reserved_on(&h1()), WORKER_SIZE);
     sim.assert_replays();
+}
+
+#[test]
+fn the_directory_of_a_review_is_cleaned_up_once_its_host_says_that_the_run_is_over() {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim.input(observed(observation(HEAD, None)));
+    let review = start_review(&mut sim, head(7, HEAD));
+    sim.input(observed(observation(HEAD2, None)));
+    sim.wait(Span::mins(5));
+
+    let while_it_may_live = sim.wait(Span::mins(30));
+    let late = sim.input(death(review, Cause::Cancelled));
+
+    assert_eq!(while_it_may_live, vec![]);
+    assert_eq!(
+        late,
+        [
+            released(review, ReleaseCause::Dead),
+            EventBody::CleanupRequested(CleanupRequested {
+                of: CleanupOf::Job(review.job_id),
+                host_id: h1(),
+                paths: vec![],
+            }),
+            EventBody::AlertCleared(unanswered(review, "cancelled")),
+        ]
+    );
+}
+
+#[test]
+fn the_worktrees_of_a_task_are_cleaned_up_once_its_host_says_that_the_run_is_over() {
+    let mut sim = hung();
+    sim.wait(Span::mins(11));
+    sim.start(J2);
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+
+    let done = sim.input(result(J2, finish, None));
+    let late = sim.input(death(J, Cause::Unknown));
+
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    assert_eq!(
+        done.iter()
+            .find(|e| matches!(e, EventBody::CleanupRequested(_))),
+        None
+    );
+    assert_eq!(
+        late,
+        [
+            released(J, ReleaseCause::Dead),
+            EventBody::CleanupRequested(CleanupRequested {
+                of: CleanupOf::Task(TaskId(1)),
+                host_id: h1(),
+                paths: vec!["/work/J-13/a1".into(), "/work/J-13/a2".into()],
+            }),
+            EventBody::AlertCleared(unanswered(J, "hung-idle")),
+        ]
+    );
+}
+
+#[test]
+fn a_host_with_no_unanswered_kill_of_the_task_is_cleaned_up_at_once() {
+    let mut sim = hung();
+    sim.input(enrol_host("h2"));
+    sim.input(register("h2", 16, &[]));
+    sim.wait(Span::mins(11));
+    let relaunch = sim.state.attempt(J2).cloned().unwrap();
+    sim.input(minted(J2));
+    sim.input(accept(&relaunch.host_id.0, J2));
+    sim.input(started(&relaunch.host_id.0, J2));
+    let mut finish = result(J2, worker_payload(&json!({"outcome": "finish"})), None);
+    let EventBody::ResultReceived(received) = &mut finish else {
+        unreachable!("result() makes a result.received")
+    };
+    received.host_id = relaunch.host_id.clone();
+
+    let done = sim.input(finish);
+
+    assert_eq!(relaunch.host_id, HostId::from("h2"));
+    assert_eq!(
+        done.iter()
+            .filter(|e| matches!(e, EventBody::CleanupRequested(_)))
+            .collect::<Vec<_>>(),
+        [&EventBody::CleanupRequested(CleanupRequested {
+            of: CleanupOf::Task(TaskId(1)),
+            host_id: "h2".into(),
+            paths: vec!["/work/J-13/a2".into()],
+        })]
+    );
 }
 
 #[test]
@@ -184,6 +269,7 @@ fn a_late_death_releases_the_reservation_and_is_not_counted_again() {
     let mut sim = hung();
     sim.wait(Span::mins(5));
 
+    sim.wait(Span::mins(1));
     let late = sim.input(death(J, Cause::Unknown));
     let again = sim.input(death(J, Cause::Unknown));
 
@@ -191,6 +277,8 @@ fn a_late_death_releases_the_reservation_and_is_not_counted_again() {
     assert_eq!(again, vec![]);
     assert_eq!(sim.state.jobs[&JobId(13)].counted_deaths, 1);
     assert_eq!(sim.state.reserved_on(&h1()), Size::default());
+    // For the idle clock the run ended at its death.
+    assert_eq!(sim.state.last_run_end, Some(ORDERED + Span::mins(5)));
     assert_eq!(sim.task_state(1), backoff_from(ORDERED + Span::mins(5)));
     sim.assert_replays();
 }
@@ -383,6 +471,33 @@ fn a_host_that_speaks_again_gets_the_whole_time_from_then() {
 }
 
 #[test]
+fn a_host_that_falls_silent_and_speaks_again_for_ever_does_not_hold_the_deadline_for_ever() {
+    let mut sim = hung();
+    // One heartbeat every 45 s: suspect at each tick, and online again.
+    let beat = |sim: &mut Sim| {
+        sim.advance(Span::secs(45));
+        sim.input(heartbeat("h1"))
+    };
+
+    let before: Vec<_> = (0..19).flat_map(|_| beat(&mut sim)).collect();
+    let at_the_deadline = beat(&mut sim);
+
+    assert_eq!(
+        before
+            .iter()
+            .find(|e| !matches!(e, EventBody::HostSuspect(_) | EventBody::HostRecovered(_))),
+        None
+    );
+    // HOST_LOST after the order the host counts as back, whenever it spoke.
+    assert_eq!(sim.clock, ORDERED + Span::mins(10) + Span::mins(5));
+    assert_eq!(
+        at_the_deadline[2],
+        classified(J, Cause::Unknown, AttestedBy::Core, true)
+    );
+    assert_eq!(sim.state.alerts, [unanswered(J, "hung-idle")]);
+}
+
+#[test]
 fn a_silent_host_is_lost_as_before_and_leaves_no_unanswered_kill() {
     let mut sim = hung();
     sim.advance(Span::secs(40)).tick();
@@ -526,6 +641,22 @@ fn the_next_pass_is_due_at_the_kill_deadline() {
     sim.wait(Span::secs(280));
 
     assert_eq!(sim.state.next_due(), Some(ORDERED + Span::mins(5)));
+}
+
+#[test]
+fn the_next_pass_is_due_when_the_usage_feed_stops_holding_the_death() {
+    let (mut sim, at) = on_subscription();
+    sim.wait(Span::mins(1));
+    sim.input(kill_ordered(at, KillReason::HungWall));
+    sim.wait(Span::secs(1_180));
+    sim.advance(Span::secs(10));
+
+    sim.input(heartbeat("h1"));
+
+    // The lease of the host runs out 30 s from here, and the feed check
+    // gives the death up 10 s from here, USAGE_FRESH after the order.
+    assert_eq!(sim.attempt_state(at), state::AttemptState::Running);
+    assert_eq!(sim.state.next_due(), Some(T0 + Span::mins(21)));
 }
 
 #[test]
@@ -732,4 +863,61 @@ fn a_core_restart_kill_that_is_never_answered_dies_core_restart() {
         decisions.first(),
         Some(&classified(at, Cause::CoreRestart, AttestedBy::Core, false))
     );
+}
+
+/// T-1 has the red pull request 7 at `HEAD`. Its unstick job runs from that
+/// head, and the idle kill of the run is never answered. Returns the run.
+fn unstick_with_an_unanswered_kill() -> (Sim, AttemptRef) {
+    let (mut sim, first) = Sim::running();
+    sim.input(finish_with_branch(first, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+    let old = sim.current(1);
+    sim.start_from(old, HEAD);
+    let order = sim.wait(Span::mins(20));
+    assert_eq!(order, [kill_ordered(old, KillReason::HungIdle)]);
+    sim.wait(Span::mins(5));
+    assert_eq!(sim.state.alerts.last(), Some(&unanswered(old, "hung-idle")));
+    (sim, old)
+}
+
+#[test]
+fn a_push_of_the_run_that_may_still_live_does_not_land_by_the_finish_of_the_relaunch() {
+    let (mut sim, old) = unstick_with_an_unanswered_kill();
+    sim.wait(Span::mins(6));
+    let new = sim.current(1);
+    sim.start_from(new, HEAD);
+    // The old run pushes `HEAD3`. The relaunch changed nothing and says so.
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+
+    let on_result = sim.input(result(new, finish, Some(attestation("task/T-1", HEAD3))));
+    let on_green = sim.input(green(HEAD3));
+
+    assert_eq!(new.attempt, old.attempt + 1);
+    assert_eq!(
+        on_result[..2],
+        [
+            EventBody::ResultRefused(ResultRefused {
+                at: new,
+                refusal: ResultRefusal::UnattestedHead,
+                reason: format!(
+                    "result names no branch, the attempt started from {HEAD}, the daemon \
+                     attested task/T-1 at {HEAD3}"
+                ),
+            }),
+            classified(new, Cause::InvalidResult, AttestedBy::Core, true),
+        ]
+    );
+    // The next attempt holds the pull request, and it starts from `HEAD3`.
+    assert_eq!(on_green, vec![]);
+    assert_eq!(sim.current(1).attempt, 3);
+    assert_eq!(
+        sim.state.landing(&pr(7)).unwrap().state,
+        LandingState::Green
+    );
+    assert_eq!(sim.state.attempt(new).unwrap().reported_head_sha, None);
 }

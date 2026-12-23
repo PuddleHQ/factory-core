@@ -17,7 +17,7 @@ use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
     JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
-use crate::result::parse_worker_result;
+use crate::result::{Outcome, parse_worker_result};
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, LimitHit,
@@ -320,10 +320,18 @@ impl State {
             // The outbox entry of §2.2. The state already shows it: the
             // attempt is `assigned`.
             EventBody::JobAssignPending(_) => {}
-            // The end of every attempt that was live releases it.
+            // Every attempt that was live is released at its end. One that
+            // died at the kill deadline is released later, when its host says
+            // that the run is over. For the idle clock that run ended at its
+            // death (F5-J55).
             EventBody::ReservationReleased(e) => {
                 let now = self.now;
-                self.last_run_end = Some(now);
+                let dead = self
+                    .attempt(e.at)
+                    .is_some_and(|attempt| matches!(attempt.state, AttemptState::Dead { .. }));
+                if !dead {
+                    self.last_run_end = Some(now);
+                }
                 let measured = self
                     .attempt_mut(e.at)
                     .and_then(|a| a.reservation.as_mut())
@@ -1212,12 +1220,17 @@ impl State {
             .attestation
             .as_ref()
             .map(|a| a.remote_head_sha.clone());
-        let last = parse_worker_result(&received.payload)
-            .ok()
-            .map(|result| result.brief_final);
-        if outcome == WorkerOutcome::Finish {
+        let parsed = parse_worker_result(&received.payload).ok();
+        // The fence of §3.7 lands the head that the attempt speaks for: the
+        // one it named, or the one it started from and left in place. Any
+        // other head on the branch is somebody else's push (F5-J60).
+        let named = parsed
+            .as_ref()
+            .is_some_and(|result| matches!(result.outcome, Outcome::Finish { branch: Some(_) }));
+        if outcome == WorkerOutcome::Finish && (named || attempt.unmoved_head().is_some()) {
             attempt.reported_head_sha.clone_from(&head);
         }
+        let last = parsed.map(|result| result.brief_final);
         if let Some(task) = self.task_of_mut(e.at.job_id) {
             if let Some(last) = last {
                 task.brief.merge_final(&last);
