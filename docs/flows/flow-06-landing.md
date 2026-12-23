@@ -359,12 +359,13 @@ that has a landing record but no running task.
   next try of the disarm is then at most 30 s away (§6, F6-J20), or as far as
   a rate limit says. The effect runner makes one call at a time. A disarm that
   was not tried yet goes before every other due effect, so its first try waits
-  only for the effect that is already running, and each call of that effect
-  ends within 30 s. A disarm that failed shares the runner from then on: after
+  only for the effect that is already running and for other disarms that were
+  not tried yet, and each call of an effect ends within 30 s. A disarm that failed shares the runner from then on: after
   a failed disarm one other due effect has its turn, and of the disarms that
   failed, the one that has been due the longest goes first. So the next try of
   a failed disarm comes after at most one try of each other failing disarm,
-  with one other effect before each try. A head whose checks pass in that time
+  with one other effect before each try, and after the disarms that were not
+  tried yet. A head whose checks pass in that time
   still merges.
 - **No other merge path.** Where the merge queue is enabled, the core never
   calls a direct merge; the direct API merge is only the fallback of §3 for a
