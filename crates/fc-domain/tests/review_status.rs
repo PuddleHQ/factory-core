@@ -416,7 +416,9 @@ fn a_head_that_the_queue_took_out_needs_a_new_arm_of_the_core() {
     assert_eq!(requested(&on_arm), [success(1, Q2)]);
 }
 
-/// The core armed `HEAD`, and the push came before the read-back.
+/// The core armed `HEAD`, and the push came before the read-back. The disarm
+/// that follows would hold the queue's commit back too, so the record itself
+/// says whether the new head counts as armed.
 #[test]
 fn a_late_read_back_of_the_arm_of_an_old_head_does_not_arm_the_new_one() {
     let mut sim = landing();
@@ -424,8 +426,10 @@ fn a_late_read_back_of_the_arm_of_an_old_head_does_not_arm_the_new_one() {
     pass(&mut sim, head(7, HEAD2));
 
     sim.input(armed(HEAD));
+    let counts_as_armed = sim.state.landings[0].was_armed;
     sim.input(in_queue(HEAD2, Some(Q1)));
 
+    assert!(!counts_as_armed);
     let commits: Vec<String> = all_requested(&sim).into_iter().map(|s| s.sha).collect();
     assert_eq!(commits, [HEAD2]);
 }

@@ -634,6 +634,8 @@ impl State {
                     };
                     // `was_armed` lets the queue's commit get a `success`, so
                     // a late read-back for a head the PR left must not set it.
+                    // The disarm that such a read-back brings is no substitute:
+                    // it is over once `lander.disarmed` is there.
                     if record.is_armed() {
                         record.was_armed = true;
                         if record.state == LandingState::Green {
