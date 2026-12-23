@@ -26,6 +26,21 @@ set -euo pipefail
 # failing command in a function called as $(fn) is ignored.
 shopt -s inherit_errexit
 
+# A git hook runs this script with GIT_DIR, GIT_INDEX_FILE and their kin set;
+# in a linked worktree GIT_DIR names the caller's repository. Every git below
+# finds its repository from its own directory instead, or a fixture's
+# `git init` and `git commit` write to the caller's branch.
+#
+# The gates therefore read the working tree and the repository's index, never
+# the index of the commit a hook runs for. `git commit -a` and `git commit
+# <path>` build that index apart: after a `chmod +x`, `git commit -a` fails
+# `reasons` on a mode the commit would have fixed, and `git add` first passes.
+# A gate that followed GIT_INDEX_FILE would let the caller choose the index
+# the fixtures write to, which is the bug this block ended.
+git_env=$(git rev-parse --local-env-vars)
+mapfile -t git_env <<<"$git_env"
+unset "${git_env[@]}"
+
 cd "$(dirname "$0")/.."
 root=$PWD
 self=$root/scripts/check.sh
@@ -82,13 +97,23 @@ require_tool() {
 }
 
 # Names the tree a test run measured: HEAD, and a hash of the working
-# directory's files (the tracked ones and those git does not ignore).
+# directory's files (the tracked ones, the staged ones and those git does not
+# ignore). The index is built from HEAD and holds no file times, so git hashes
+# every file. A copy of the repository's index made git trust its recorded
+# times, and an edit in the second of the file's last write, of the same size,
+# went unseen once the copy was made in the next second.
 tree_key() {
-    local index tree
-    index=$(mktemp)
-    cp "$(git rev-parse --git-path index)" "$index"
-    tree=$(GIT_INDEX_FILE=$index git add -A . && GIT_INDEX_FILE=$index git write-tree)
-    rm -f "$index"
+    local tmp tree
+    tmp=$(mktemp -d)
+    # An ignored file staged with `git add -f` is in no commit, and `git add -A`
+    # passes it by: only the repository's index names it.
+    git ls-files -z >"$tmp/staged"
+    tree=$(
+        export GIT_INDEX_FILE=$tmp/index
+        git read-tree HEAD && git add -A . &&
+            git update-index --add --remove -z --stdin <"$tmp/staged" && git write-tree
+    )
+    rm -rf "$tmp"
     echo "$(git rev-parse HEAD) $tree"
 }
 
@@ -102,15 +127,20 @@ require_test_run() {
 
 gate_selftest() {
     bash "$self" --self-test
+    python3 -I scripts/follow.py --self-test
     python3 -I scripts/reasons.py --self-test
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
     python3 -I scripts/coverage-totals.py --self-test
     python3 -I scripts/ci-workflow.py --self-test
-    python3 -I scripts/ci-workflow.py --workflow .github/workflows/ci.yml --doc docs/08-quality-gates.md \
+    bash scripts/post-review-status.sh --self-test
+    python3 -I scripts/ci-workflow.py --root "$root" --doc docs/08-quality-gates.md \
         --all "${all_gates[*]}" --ci "${ci_gates[*]}"
-    RESULTS='{"checks": {"result": "success"}, "mutants": {"result": "skipped"}}' \
-        python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed a skipped job"
+    local result
+    for result in failure skipped cancelled; do
+        RESULTS="{\"checks\": {\"result\": \"success\"}, \"mutants\": {\"result\": \"$result\"}}" \
+            python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed a job that ended as $result"
+    done
     RESULTS='{}' python3 -I .github/gates-verdict.py >/dev/null 2>&1 && die "gates-verdict passed no jobs"
     RESULTS='{"checks": {"result": "success"}}' python3 -I .github/gates-verdict.py >/dev/null
     echo "gates-verdict self-test: ok"
@@ -323,6 +353,7 @@ gate_fixture_pass() {
     end_of_gate
 }
 gate_fixture_fail() {
+    echo "fixture-fail: the reason it failed" >&2
     false
     end_of_gate
 }
@@ -352,6 +383,64 @@ gate_fixture_subst() {
 }
 gate_fixture_pipefail() {
     false | cat
+    end_of_gate
+}
+# Leaves a process running that holds the gate's output open, as a daemon that
+# outlives its test does. The self-test kills it; it ends by itself otherwise.
+gate_fixture_leak() {
+    sleep 20 &
+    echo "fixture-leak: left process $! running"
+    end_of_gate
+}
+# Writes until it is killed, as a gate that waits for cargo does: `bash -c` is
+# the gate's child, as cargo is, and it holds what the gate holds.
+gate_fixture_slow() {
+    bash -c 'echo "fixture-slow: process $$ runs"; while sleep 0.1; do echo "fixture-slow: still runs"; done'
+    end_of_gate
+}
+# Sends itself the signal of Ctrl-C. bash starts a `&` command with that
+# signal ignored, and a gate started that way lives on and passes.
+gate_fixture_interrupt() {
+    kill -INT $$
+    end_of_gate
+}
+# The coverage gate reads a test run only of the tree it stands on: a commit,
+# an edit, a new file or an edit of a staged ignored file since the run makes
+# the run stale.
+gate_fixture_tree_key() {
+    local fixture out
+    fixture=$(mktemp -d)
+    out=$(
+        cd "$fixture"
+        cov_target=$fixture/cov
+        mkdir cov
+        stale() { ! (require_test_run) 2>/dev/null; }
+        git init -q
+        printf 'cov\nc\n' >.gitignore
+        echo 1 >a
+        touch -d @1 a
+        git add . && git -c user.name=t -c user.email=t@t commit -qm one
+        stale || echo "no test run passed"
+        tree_key >cov/tests-passed
+        (require_test_run) || echo "an unchanged tree is stale"
+        echo 2 >a
+        touch -d @1 a
+        stale || echo "an edit that kept the file's size and time passed"
+        tree_key >cov/tests-passed
+        echo 3 >b
+        stale || echo "a new file passed"
+        tree_key >cov/tests-passed
+        git add . && git -c user.name=t -c user.email=t@t commit -qm two
+        stale || echo "a new commit passed"
+        echo 1 >c
+        git add -f c
+        tree_key >cov/tests-passed
+        (require_test_run) || echo "an unchanged tree with a staged ignored file is stale"
+        echo 2 >c
+        stale || echo "an edit of an ignored file that \`git add -f\` staged passed"
+    ) || die "the tree key fixture failed: $out"
+    rm -rf "$fixture"
+    [ -z "$out" ] || die "the test run's tree key: $out"
     end_of_gate
 }
 
@@ -396,45 +485,75 @@ expand() {
 }
 
 run_gates() {
-    local gates=() gate status verdict start secs failed=0 marker tmp list
+    local gates=() gate status verdict start secs marker list pid
+    local -a failed=()
     list=$(expand "$@") || exit 2
     mapfile -t gates <<<"$list"
     tmp=$(mktemp -d)
     local -a summary=()
+    # A run can end before its gate: its output is a pipe that closed
+    # (`check.sh clippy | head`), or a signal ends it. The gate would run on and
+    # hold the cargo lock, so the run takes the gate's process group with it.
+    # `tmp` and `running` are not local: the trap reads them after this function.
+    running=
+    trap '[ -z "$running" ] || kill -- "-$running" 2>/dev/null || true; rm -rf "$tmp"' EXIT
     for gate in "${gates[@]}"; do
         echo "==> $gate"
         marker=$tmp/$gate.done
         start=$SECONDS
         status=0
-        bash "$self" --one "$gate" "$marker" || status=$?
+        # The gate writes to a file, and follow.py copies the file to the output
+        # until the gate ends. A pipe to `tee` stayed open while a process that
+        # the gate left running held it, and the run waited for that process.
+        # `setsid` gives the gate a process group of its own, which is what
+        # the trap above kills. bash starts a `&` command with SIGINT and
+        # SIGQUIT ignored, and every process of the gate would start that way:
+        # a test that interrupts its daemon would wait for ever. `env` gives
+        # them back.
+        : >"$tmp/$gate.log"
+        setsid env --default-signal=INT,QUIT bash "$self" --one "$gate" "$marker" >>"$tmp/$gate.log" 2>&1 &
+        pid=$!
+        running=$pid
+        # It fails when the run's own reader has gone: the wait below would last
+        # as long as the gate, which nobody reads any more.
+        python3 -I "$root/scripts/follow.py" "$pid" "$tmp/$gate.log" || exit
+        wait "$pid" || status=$?
+        running=
         secs=$((SECONDS - start))
         if [ "$status" -eq 0 ] && [ -f "$marker" ]; then
             verdict=pass
         elif [ "$status" -eq 0 ]; then
             verdict="FAIL (exited 0 before the gate's end)"
-            failed=1
+            failed+=("$gate")
         else
             verdict="FAIL (exit $status)"
-            failed=1
+            failed+=("$gate")
         fi
         echo "<== $gate: $verdict (${secs}s)"
         summary+=("$(printf '%-12s %-40s %5ss' "$gate" "$verdict" "$secs")")
     done
-    rm -rf "$tmp"
     echo
     echo "check summary:"
     printf '  %s\n' "${summary[@]}"
-    if [ "$failed" -ne 0 ]; then
+    if [ "${#failed[@]}" -ne 0 ]; then
         echo "check: FAILED"
+        # The reason again, last: a failed gate's output can be far above the
+        # summary, and a reader may keep only the end of the run.
+        for gate in "${failed[@]}"; do
+            echo "$gate ended with:"
+            tail -n 3 "$tmp/$gate.log" | sed 's/^/  /'
+        done
         return 1
     fi
     echo "check: all ${#gates[@]} gates passed"
 }
 
 self_test() {
-    local out rc fixture shim
+    local out rc fixture shim decoy left leaked
     fail() {
         echo "check self-test: $*" >&2
+        # The message can end with a run's whole output; the case is named last.
+        echo "check self-test: FAILED: ${1%%:*}" >&2
         exit 1
     }
     # CI runs the `ci` set in one job and mutants in shard jobs beside it. A
@@ -443,14 +562,49 @@ self_test() {
         fail "the ci set plus mutants is not the all set: ci is '${ci_gates[*]}', all is '${all_gates[*]}'"
     export CHECK_SELF_TEST=1
     out=$(bash "$self" fixture-pass 2>&1) || fail "a passing gate failed the run: $out"
-    echo "$out" | grep -q '^  fixture-pass  *pass' || fail "the summary lacks the passing gate: $out"
+    # `grep -q <<<`, never `echo | grep -q`: grep leaves at its first match,
+    # echo writes a line at a time, and under pipefail a line it could not
+    # write failed the case (7 of 3000 times on a busy machine).
+    grep -q '^  fixture-pass  *pass' <<<"$out" || fail "the summary lacks the passing gate: $out"
     for bad in fail errexit exit0 return0 subst pipefail; do
         rc=0
         out=$(bash "$self" fixture-$bad fixture-pass 2>&1) || rc=$?
         [ "$rc" -eq 1 ] || fail "fixture-$bad: the run exited $rc, not 1: $out"
-        echo "$out" | grep -q "^  fixture-$bad  *FAIL" || fail "fixture-$bad: the summary lacks its FAIL: $out"
-        echo "$out" | grep -q '^  fixture-pass  *pass' || fail "fixture-$bad: the gate after it did not run: $out"
+        grep -q "^  fixture-$bad  *FAIL" <<<"$out" || fail "fixture-$bad: the summary lacks its FAIL: $out"
+        grep -q '^  fixture-pass  *pass' <<<"$out" || fail "fixture-$bad: the gate after it did not run: $out"
     done
+    # A reader that keeps only the end of a run still learns why a gate failed.
+    out=$(bash "$self" fixture-fail fixture-pass 2>&1 | tail -n 3) || true
+    [ "$out" = $'check: FAILED\nfixture-fail ended with:\n  fixture-fail: the reason it failed' ] ||
+        fail "a failed run does not end with the failed gate's last lines: $out"
+    # A gate's output is whole, and in its place, before its verdict.
+    out=$(bash "$self" fixture-fail 2>&1) || true
+    out=$(head -n 3 <<<"$out")
+    [[ $out == $'==> fixture-fail\nfixture-fail: the reason it failed\n<== fixture-fail: FAIL (exit 1) ('* ]] ||
+        fail "a gate's output does not stand between its two marks: $out"
+    # A process that a gate left running holds the gate's output open. The run
+    # ends with the gate, not with that process.
+    rc=0
+    out=$(timeout 10 bash "$self" fixture-leak 2>&1) || rc=$?
+    leaked=$(sed -n 's/^fixture-leak: left process \([0-9]*\) running$/\1/p' <<<"$out")
+    [ -z "$leaked" ] || kill "$leaked" 2>/dev/null || true
+    { [ "$rc" -eq 0 ] && [ -n "$leaked" ] && grep -q '^  fixture-leak  *pass' <<<"$out"; } ||
+        fail "fixture-leak: the run waited for a process that the gate left running (exit $rc): $out"
+    # A run whose output closes ends, and takes the gate and its child along.
+    out=$(timeout 10 bash "$self" fixture-slow 2>&1 | head -n 2
+        echo "exit ${PIPESTATUS[0]}") || true
+    grep -qx 'exit 141' <<<"$out" || fail "fixture-slow: the run did not end with its reader: $out"
+    leaked=$(sed -n '2s/^fixture-slow: process \([0-9]*\) runs$/\1/p' <<<"$out")
+    [ -n "$leaked" ] || fail "fixture-slow: the run did not print the gate's process: $out"
+    for _ in {1..50}; do
+        kill -0 "$leaked" 2>/dev/null || break
+        sleep 0.1
+    done
+    ! kill "$leaked" 2>/dev/null || fail "fixture-slow: the run ended and left the gate's process $leaked running"
+    # A gate starts with the signals of a foreground command, not those of `&`.
+    out=$(bash "$self" fixture-interrupt 2>&1) || true
+    grep -q '^  fixture-interrupt  *FAIL (exit 130)' <<<"$out" ||
+        fail "fixture-interrupt: the gate did not die of the SIGINT it sent itself: $out"
     for bad in exit0 return0; do
         out=$(bash "$self" fixture-$bad 2>&1) || true
         grep -q "^  fixture-$bad  *FAIL (exited 0 before the gate's end)" <<<"$out" ||
@@ -487,32 +641,19 @@ SHIM
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -q 'the scope is unknown' <<<"$out" && grep -q '^  mutants  *FAIL' <<<"$out"; } ||
         fail "the mutants gate passed a git diff that failed (exit $rc): $out"
-    # The coverage gate reads a test run only of the tree it stands on: a
-    # commit, an edit or a new file since the run makes the run stale.
-    fixture=$(mktemp -d)
-    out=$(
-        cd "$fixture"
-        cov_target=$fixture/cov
-        mkdir cov
-        stale() { ! (require_test_run) 2>/dev/null; }
-        git init -q
-        echo cov >.gitignore
-        echo 1 >a
-        git add . && git -c user.name=t -c user.email=t@t commit -qm one
-        stale || echo "no test run passed"
-        tree_key >cov/tests-passed
-        (require_test_run) || echo "an unchanged tree is stale"
-        echo 2 >a
-        stale || echo "an edited file passed"
-        tree_key >cov/tests-passed
-        echo 3 >b
-        stale || echo "a new file passed"
-        tree_key >cov/tests-passed
-        git add . && git -c user.name=t -c user.email=t@t commit -qm two
-        stale || echo "a new commit passed"
-    ) || fail "the tree key fixture failed: $out"
-    rm -rf "$fixture"
-    [ -z "$out" ] || fail "the test run's tree key: $out"
+    # A git hook in a linked worktree runs this script with GIT_DIR and
+    # GIT_INDEX_FILE set. A fixture's git must not follow them, or its commits
+    # land on the caller's branch.
+    decoy=$(mktemp -d)
+    git init -q "$decoy"
+    git -C "$decoy" -c user.name=t -c user.email=t@t commit -q --allow-empty -m decoy
+    rc=0
+    out=$(GIT_DIR=$decoy/.git GIT_INDEX_FILE=$decoy/.git/index bash "$self" fixture-tree-key 2>&1) || rc=$?
+    left="$(git -C "$decoy" log --all --format=%s | tr '\n' ' ')/ $(git -C "$decoy" ls-files | tr '\n' ' ')"
+    rm -rf "$decoy"
+    [ "$rc" -eq 0 ] || fail "the tree key fixture failed: $out"
+    [ "$left" = "decoy / " ] ||
+        fail "the caller's GIT_DIR reached a fixture's git: its repository now holds the commits and files '$left'"
     rc=0
     bash "$self" no-such-gate >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "an unknown gate passed"

@@ -612,11 +612,14 @@ fn request_lines(seen: &[String]) -> Vec<String> {
 
 #[tokio::test]
 async fn a_server_that_refuses_the_connection_is_a_transport_error() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    // A socket that is bound and never listens: its port refuses every
+    // connection, and no other test can bind it while this one runs.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
 
     let error = read(&client(&base)).await.unwrap_err();
+    drop(socket);
 
     assert_eq!(
         error,
@@ -1138,10 +1141,6 @@ fn every_conclusion() -> (serde_json::Value, Vec<Check>) {
             status("ext/pending", "PENDING"),
             Some(check("ext/pending", false, None, None)),
         ),
-        (
-            json!({"__typename": "StatusContext", "state": "SUCCESS"}),
-            None,
-        ),
     ]
     .into_iter()
     .unzip();
@@ -1272,31 +1271,32 @@ async fn a_poll_of_a_repo_with_no_branch_or_no_answer() {
     );
 }
 
+/// A status-checks rule with no list is kept as it is, so the ruleset does
+/// not gain the check. The read-back then lacks it: recorded as applied,
+/// such a repo had no required check and no PR of it ever turned green.
 #[tokio::test]
-async fn a_status_checks_rule_with_no_list_is_kept_as_it_is() {
+async fn a_read_back_that_lacks_a_check_asked_for_fails_the_settings() {
     let mut rules = factory_rules(&[]);
     rules[4] = json!({"type": "required_status_checks", "parameters": {}});
     let (base, seen) = serve(vec![
         ok(&json!([{"name": "factory", "id": 7}])),
         ok(&json!({"id": 7, "rules": rules})),
         ok(&json!({})),
-        ok(&json!([])),
-        ok(&json!({"delete_branch_on_merge": false})),
+        ok(&json!([{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "gates"}]}}])),
     ])
     .await;
 
-    let applied = client(&base)
-        .apply_settings(&repo(), "master", &["gates".into()])
+    let error = client(&base)
+        .apply_settings(&repo(), "master", &["gates".into(), "review".into()])
         .await
-        .unwrap();
+        .unwrap_err();
 
     assert_eq!(
-        applied,
-        AppliedSettings {
-            ruleset: "factory".into(),
-            required_checks: vec![],
-            auto_delete_branches: false,
-            merge_queue: false,
+        error,
+        GitHubError::Api {
+            status: 200,
+            message: "the rules in force on master do not require \"review\"".into()
         }
     );
     assert_eq!(
@@ -1306,7 +1306,6 @@ async fn a_status_checks_rule_with_no_list_is_kept_as_it_is() {
             "GET /repos/PuddleHQ/factory-core/rulesets/7 HTTP/1.1",
             "PATCH /repos/PuddleHQ/factory-core HTTP/1.1",
             "GET /repos/PuddleHQ/factory-core/rules/branches/master HTTP/1.1",
-            "GET /repos/PuddleHQ/factory-core HTTP/1.1",
         ]
     );
 }
@@ -1629,8 +1628,40 @@ async fn poll_of(node: &serde_json::Value) -> RepoSnapshot {
         .unwrap()
 }
 
+/// The `commits` of a PR whose head commit is `commit`.
+fn commit(commit: &serde_json::Value) -> serde_json::Value {
+    json!({"nodes": [{"commit": commit}]})
+}
+
+/// The `commits` of a PR whose head commit has the status rollup `rollup`.
+fn rollup(rollup: &serde_json::Value) -> serde_json::Value {
+    commit(&json!({"statusCheckRollup": rollup}))
+}
+
+/// The `commits` of a PR whose head commit reports `contexts`.
+fn contexts(contexts: &serde_json::Value) -> serde_json::Value {
+    rollup(&json!({"contexts": {"nodes": contexts}}))
+}
+
+/// GitHub documents a null rollup for a commit no check reported on. It is
+/// the one shape without contexts that reads, as a PR with no check.
+#[tokio::test]
+async fn a_head_commit_with_a_null_status_rollup_has_no_check() {
+    let (mut node, observed) = open_pr();
+    node["commits"] = rollup(&json!(null));
+
+    let snapshot = poll_of(&node).await;
+
+    assert_eq!(
+        (snapshot.prs, snapshot.unreadable),
+        (vec![observed], vec![])
+    );
+}
+
 /// A missing field once read as its default: no `autoMergeRequest` was
 /// auto-merge off, no `isDraft` was no draft, and an unknown state was open.
+/// A status rollup of another shape read as no check, and a context with no
+/// name was left out.
 #[tokio::test]
 async fn a_tracked_pr_of_another_shape_is_unreadable_and_takes_no_default() {
     let (whole, observed) = open_pr();
@@ -1656,6 +1687,20 @@ async fn a_tracked_pr_of_another_shape_is_unreadable_and_takes_no_default() {
         with("mergeQueueEntry", json!({})),
         without("mergeCommit"),
         with("mergeCommit", json!({})),
+        without("commits"),
+        with("commits", json!({"nodes": null})),
+        with("commits", commit(&json!({}))),
+        with("commits", rollup(&json!({}))),
+        with("commits", rollup(&json!({"contexts": {"nodes": null}}))),
+        with(
+            "commits",
+            contexts(&json!([{"name": "ci", "status": "COMPLETED"}])),
+        ),
+        with("commits", contexts(&json!([{"__typename": "CheckRun"}]))),
+        with(
+            "commits",
+            contexts(&json!([{"__typename": "StatusContext", "state": "SUCCESS"}])),
+        ),
     ] {
         let snapshot = poll_of(&node).await;
 
@@ -1741,4 +1786,37 @@ async fn a_settings_read_back_without_the_branch_deletion_flag_is_an_error() {
         .unwrap_err();
 
     assert_eq!(error, no("delete_branch_on_merge"));
+}
+
+/// The client had no timeout. One call that GitHub accepted and never
+/// answered held the effect runner for good, and every disarm behind it.
+#[tokio::test]
+async fn a_call_that_github_never_answers_fails_after_thirty_seconds() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (got_request, request) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_u8().await.unwrap();
+        got_request.send(()).unwrap();
+        // The socket stays open, and nothing is written to it.
+        std::future::pending::<()>().await;
+    });
+    let gh = client(&base);
+    let started = tokio::time::Instant::now();
+    let call = tokio::spawn(async move { read(&gh).await });
+    request.await.unwrap();
+    // From here only the client's own timer can end the call. The paused
+    // clock jumps to it, and to the limit below if there is none.
+    tokio::time::pause();
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(600), call).await;
+
+    // The real time before the pause counts too, so it is not 30 s exactly.
+    let waited = started.elapsed().as_secs();
+    assert!(
+        matches!(ended, Ok(Ok(Err(GitHubError::Transport(_))))),
+        "{ended:?}"
+    );
+    assert!((30..=32).contains(&waited), "{waited}");
 }

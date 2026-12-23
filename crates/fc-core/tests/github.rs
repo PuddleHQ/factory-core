@@ -101,6 +101,12 @@ impl Scripted {
         }
     }
 
+    /// The names of the calls made so far, in their order.
+    fn calls(&self) -> Vec<&'static str> {
+        let calls = self.calls.lock().unwrap();
+        calls.iter().map(|(call, _)| *call).collect()
+    }
+
     fn count(&self, call: &str) -> usize {
         self.calls
             .lock()
@@ -247,11 +253,15 @@ async fn start_with(db: &TestDb, config: CoreConfig) -> Writer {
 }
 
 async fn enrol(writer: &Writer) {
+    enrol_repo(writer, repo()).await;
+}
+
+async fn enrol_repo(writer: &Writer, repo: RepoName) {
     writer
         .submit(NewEvent::new(
             Actor::User,
             EventBody::RepoEnrolled(RepoEnrolled {
-                repo: repo(),
+                repo,
                 integration_branch: "main".into(),
                 installation_id: None,
                 spec_paths: Vec::new(),
@@ -358,12 +368,7 @@ async fn an_enrolled_repo_gets_its_settings_applied_and_read_back() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
     let gh = Scripted::new();
-    tokio::spawn(effects::run(
-        gh.clone(),
-        writer.clone(),
-        vec!["ci".into()],
-        effects::Backoff::default(),
-    ));
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     enrol(&writer).await;
     until(&writer, settings_applied).await;
     let applied = recorded(&db, |b| matches!(b, EventBody::RepoSettingsApplied(_))).await;
@@ -393,12 +398,7 @@ async fn a_failed_effect_is_retried_with_a_wait_doubling_to_five_minutes() {
     }
     enrol(&writer).await;
     tokio::time::pause();
-    tokio::spawn(effects::run(
-        gh.clone(),
-        writer.clone(),
-        vec!["ci".into()],
-        effects::Backoff::default(),
-    ));
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     until(&writer, settings_applied).await;
     assert_eq!(
         gh.gap_secs("apply_settings"),
@@ -422,12 +422,7 @@ async fn a_rate_limited_effect_waits_until_the_limit_ends() {
     gh.fail("apply_settings", api_error());
     enrol(&writer).await;
     tokio::time::pause();
-    tokio::spawn(effects::run(
-        gh.clone(),
-        writer.clone(),
-        vec!["ci".into()],
-        effects::Backoff::default(),
-    ));
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     until(&writer, settings_applied).await;
     let gaps = gh.gaps("apply_settings");
     assert_eq!(gaps.len(), 3, "{gaps:?}");
@@ -686,12 +681,7 @@ async fn a_dispatched_attempt_gets_a_token_and_its_end_revokes_it() {
     };
     let writer = start_with(&db, config).await;
     let gh = Scripted::new();
-    tokio::spawn(effects::run(
-        gh.clone(),
-        writer.clone(),
-        vec!["ci".into()],
-        effects::Backoff::default(),
-    ));
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     enrol(&writer).await;
     until(&writer, settings_applied).await;
     let at = dispatch_one(&writer).await;
@@ -773,12 +763,7 @@ async fn finish(
     cadence: Option<(Duration, Duration)>,
 ) -> (Writer, tokio::task::JoinHandle<()>) {
     let writer = start_with(db, standard_tier()).await;
-    let runner = tokio::spawn(effects::run(
-        gh.clone(),
-        writer.clone(),
-        vec!["ci".into()],
-        effects::Backoff::default(),
-    ));
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     if let Some((fast, slow)) = cadence {
         spawn_poller_with(gh, &writer, fast, slow);
     }
@@ -1153,7 +1138,16 @@ const PUSHED_HEAD: &str = "3333333333333333333333333333333333333333";
 /// nobody attested. GitHub keeps auto-merge on across it. CI takes
 /// `ci_polls` observations to report on a head.
 async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Writer {
-    let (writer, _runner) = finish(db, gh, serde_json::json!([]), None).await;
+    armed_then_pushed_with_runner(db, gh, ci_polls).await.0
+}
+
+/// `armed_then_pushed`, with the handle of its effect runner.
+async fn armed_then_pushed_with_runner(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    ci_polls: u32,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let (writer, runner) = finish(db, gh, serde_json::json!([]), None).await;
     recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
     writer
         .submit(NewEvent::new(Actor::Core, observed_green(gh).await))
@@ -1165,7 +1159,7 @@ async fn armed_then_pushed(db: &TestDb, gh: &Arc<Scripted>, ci_polls: u32) -> Wr
         .unwrap();
     gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
     assert!(the_pr(gh).auto_merge, "the push kept auto-merge on");
-    writer
+    (writer, runner)
 }
 
 /// One step of the fake's CI and queue, recorded as the poller would.
@@ -1478,74 +1472,123 @@ async fn auto_merge_that_github_dropped_before_the_next_poll_is_seen_and_armed_a
     assert!(the_pr(&gh).auto_merge, "armed again");
 }
 
-/// A disarm whose PR could not be read waited out its backoff, up to five
-/// minutes, with auto-merge still on at GitHub. It is tried again as soon
-/// as the poller records the PR, and by nothing else the core records.
+/// The runner makes one call at a time, and it took the due effects in the
+/// order of the outbox, where a disarm comes last. Every effect that was due
+/// with the disarm was tried before it, while auto-merge stayed on.
 #[tokio::test]
-async fn a_disarm_of_an_unreadable_pr_is_tried_again_when_the_pr_is_observed_again() {
-    let gone = "Could not resolve to a PullRequest with the number of 1.";
+async fn a_due_disarm_is_tried_before_every_other_due_effect() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
-    let (writer, runner) = finish(&db, &gh, serde_json::json!([]), None).await;
-    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
-    writer
-        .submit(NewEvent::new(Actor::Core, observed_green(&gh).await))
-        .await
-        .unwrap();
-    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
-    // From here a failed effect waits an hour: only the observation below
-    // can bring the disarm back within the test.
+    let (writer, runner) = armed_then_pushed_with_runner(&db, &gh, 10).await;
+    // A runner that starts anew finds everything below due at once.
     runner.abort();
-    runner.await.unwrap_err();
-    let patient = effects::Backoff {
-        first: HOUR,
-        max: HOUR,
-    };
-    tokio::spawn(effects::run(
-        gh.clone(),
-        writer.clone(),
-        vec!["ci".into()],
-        patient,
-    ));
-    gh.fake
-        .with_world(|world| world.repos.get_mut(&repo()).unwrap().ci.polls = 10)
-        .unwrap();
-    gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
-    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
-    let pushed = || {
-        EventBody::GhPrObserved(PrObserved {
-            observed_at: now(),
-            ..snapshot.prs[0].clone()
-        })
-    };
-    make_unreadable(&gh, Some(gone));
-    let reads = gh.count("observe");
+    assert!(runner.await.unwrap_err().is_cancelled());
+    for other in ["acme/gears", "acme/sprockets"] {
+        enrol_repo(&writer, RepoName(other.into())).await;
+        gh.fail("apply_settings", api_error());
+    }
+    observe_and_record(&gh, &writer).await;
+    let before = gh.calls().len();
 
-    input(&writer, pushed()).await;
-    poll_until(|| gh.count("observe") > reads).await;
-    // The poller finds the PR unreadable too. That is no observation of it.
-    input(
-        &writer,
-        EventBody::GhPrUnreadable(PrUnreadable {
-            repo: repo(),
-            pr: 1,
-            reason: gone.into(),
-        }),
-    )
-    .await;
-    let while_unreadable = (gh.count("observe") - reads, the_pr(&gh).auto_merge);
-    make_unreadable(&gh, None);
-    input(&writer, pushed()).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    poll_until(|| gh.calls().len() >= before + 4).await;
+
+    assert_eq!(
+        gh.calls()[before..before + 4],
+        [
+            "observe",
+            "disable_auto_merge",
+            "apply_settings",
+            "apply_settings"
+        ]
+    );
+    assert!(!the_pr(&gh).auto_merge);
+}
+
+/// The waits between the runner's reads of the PR for its disarm, in whole
+/// seconds. The read before them was for the arm.
+fn disarm_read_gaps(gh: &Scripted) -> Vec<u128> {
+    gh.gap_secs("observe")[1..].to_vec()
+}
+
+/// A disarm waited like any failed effect, doubling to five minutes. When
+/// GitHub answered again after an outage, the disarm was up to five minutes
+/// away, auto-merge was still on, and the pushed head merged. No poll
+/// brought it back: the first good poll had nothing new to record.
+#[tokio::test]
+async fn a_disarm_is_never_more_than_thirty_seconds_away_while_github_fails() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    for _ in 0..7 {
+        gh.fail("observe", api_error());
+    }
+    // A rate limit is the one wait that outlasts the cap. Its end is a time
+    // on the real clock, which runs on while the paused one jumps.
+    gh.fail("observe", rate_limited(Timestamp(now().0 + 120_000)));
+    tokio::time::pause();
+    let pushed = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    input(&writer, EventBody::GhPrObserved(pushed)).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
 
-    assert_eq!(while_unreadable, (1, true));
+    let gaps = disarm_read_gaps(&gh);
+    assert_eq!(gaps[..7], [1, 2, 4, 8, 16, 30, 30], "{gaps:?}");
+    assert!(
+        gaps.len() == 8 && (100..=120).contains(&gaps[7]),
+        "{gaps:?}"
+    );
+    let after = the_pr(&gh);
     assert_eq!(
         (
-            gh.count("observe") - reads,
             gh.count("disable_auto_merge"),
-            the_pr(&gh).auto_merge
+            after.state,
+            after.auto_merge
         ),
-        (2, 1, false)
+        (1, PrState::Open, false)
+    );
+}
+
+/// The same cap while the PR alone cannot be read: after minutes of it, the
+/// disarm follows the first read within thirty seconds.
+#[tokio::test]
+async fn a_disarm_is_never_more_than_thirty_seconds_away_while_its_pr_is_unreadable() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = armed_then_pushed(&db, &gh, 10).await;
+    let snapshot = gh.fake.observe(&repo(), "main", &[1]).await.unwrap();
+    make_unreadable(
+        &gh,
+        Some("Could not resolve to a PullRequest with the number of 1."),
+    );
+    let reads = gh.count("observe");
+    tokio::time::pause();
+    let pushed = PrObserved {
+        observed_at: now(),
+        ..snapshot.prs[0].clone()
+    };
+    input(&writer, EventBody::GhPrObserved(pushed)).await;
+    // Ten failed reads are more than six minutes at the cap.
+    poll_until(|| gh.count("observe") >= reads + 10).await;
+    let while_unreadable = (gh.count("disable_auto_merge"), the_pr(&gh).auto_merge);
+    make_unreadable(&gh, None);
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+
+    let gaps = disarm_read_gaps(&gh);
+    assert_eq!(gaps[..7], [1, 2, 4, 8, 16, 30, 30], "{gaps:?}");
+    assert_eq!(gaps.iter().max(), Some(&30), "{gaps:?}");
+    assert_eq!(while_unreadable, (0, true));
+    let after = the_pr(&gh);
+    assert_eq!(
+        (
+            gh.count("disable_auto_merge"),
+            after.state,
+            after.auto_merge
+        ),
+        (1, PrState::Open, false)
     );
 }
 
