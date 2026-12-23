@@ -11,15 +11,17 @@
 //! their own, and only until the list at a head is known (F6-J23).
 
 use crate::{
-    AppliedSettings, ArmState, BranchRunObserved, Credentials, GitHub, GitHubError, MintedToken,
-    NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, RULESET, RepoName,
-    RepoSnapshot, Result, RevokeOutcome, Secret, Span, Timestamp, WRONG_SHAPE, is_factory_branch,
+    AppliedSettings, ArmState, BranchRunObserved, ClosedPr, Credentials, GitHub, GitHubError,
+    MintedToken, NOT_IN_ANSWER, NewPr, PrHandle, PrObserved, PrRef, PrUnreadable, REVIEW, RULESET,
+    RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Span, StatusState,
+    Timestamp, WRONG_SHAPE, check_description, is_factory_branch, is_review,
 };
 use fc_domain::model::{Check, Conclusion, Mergeable, PrState, QueueEntry};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::error::Error as _;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -38,6 +40,10 @@ const MAX_BACKOFF_S: i64 = 15 * 60;
 const PAGE: usize = 100;
 /// The most changed files GitHub lists of one PR.
 const MAX_LISTED: usize = 3_000;
+/// The most pages of statuses the reader takes of one commit. The effect
+/// runner makes one call at a time, so a list without end would hold back
+/// every effect after it, a disarm included.
+const MAX_STATUS_PAGES: usize = 10;
 /// The longest one poll reads lists of changed files. The rest of the poll
 /// waits for them, and it may hold the push that a disarm answers.
 const LISTS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -245,9 +251,27 @@ pub fn install_crypto_provider() {
         .ok();
 }
 
-/// Without the URL: the text goes to the event log, and a URL can hold a secret.
+/// The error with each of its causes: reqwest's own text is the same for a
+/// timeout, a name that does not resolve and a certificate that does not hold.
+/// Without a URL: the text goes to the event log, and a URL can hold a secret.
 fn transport(error: reqwest::Error) -> GitHubError {
-    GitHubError::Transport(error.without_url().to_string())
+    let error = error.without_url();
+    let mut text = error.to_string();
+    for cause in std::iter::successors(error.source(), |&cause| cause.source()) {
+        // Writing to a String cannot fail.
+        write!(text, ": {cause}").ok();
+    }
+    GitHubError::Transport(without_urls(&text))
+}
+
+/// `text` with `[url]` in place of each word that holds a URL. `without_url`
+/// takes the URL from the error itself and not from its causes.
+fn without_urls(text: &str) -> String {
+    let words: Vec<&str> = text
+        .split(' ')
+        .map(|word| if word.contains("://") { "[url]" } else { word })
+        .collect();
+    words.join(" ")
 }
 
 impl HttpGitHub {
@@ -647,6 +671,15 @@ impl HttpGitHub {
         Ok(())
     }
 
+    /// One GET whose answer is not worth its place in the cache.
+    async fn get_uncached(&self, path: &Path) -> Result<Value> {
+        let answer = self.call(Method::GET, path, None).await?;
+        self.budget()
+            .etags
+            .remove(&format!("{}{}", self.api, path.0));
+        Ok(answer)
+    }
+
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<PrRef, FileList>> {
         self.files
             .lock()
@@ -661,12 +694,9 @@ impl HttpGitHub {
             .number(pr.number)
             .then("/files?per_page=100&page=")
             .number(page as u64);
-        let files = self.call(Method::GET, &path, None).await?;
         // A page holds the text of the diff, up to megabytes, and no poll
-        // reads a settled list again: it is not worth its place in the cache.
-        self.budget()
-            .etags
-            .remove(&format!("{}{}", self.api, path.0));
+        // reads a settled list again.
+        let files = self.get_uncached(&path).await?;
         array_at(&files, "", "list of changed files")?
             .iter()
             .map(|file| {
@@ -835,7 +865,7 @@ const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft
       ... on CheckRun { name status conclusion databaseId } \
       ... on StatusContext { context state } } } } } } }";
 
-fn conclusion(name: &str) -> Option<Conclusion> {
+pub(crate) fn conclusion(name: &str) -> Option<Conclusion> {
     Some(match name {
         "SUCCESS" => Conclusion::Success,
         "SKIPPED" => Conclusion::Skipped,
@@ -1185,6 +1215,78 @@ impl GitHub for HttpGitHub {
             .ok_or_else(|| missing("merge sha"))
     }
 
+    async fn review_status(&self, repo: &RepoName, sha: &str) -> Result<Option<SeenStatus>> {
+        for page in 1..=MAX_STATUS_PAGES {
+            let path = Path::repo(repo)?
+                .then("/commits/")
+                .name(sha)?
+                .then("/statuses?per_page=100&page=")
+                .number(page as u64);
+            // Read once or twice for each commit that gets a verdict.
+            let answer = self.get_uncached(&path).await?;
+            // GitHub lists the newest first.
+            let statuses = array_at(&answer, "", "list of statuses")?;
+            for status in statuses {
+                let context =
+                    str_at(status, "/context").ok_or_else(|| missing("context of a status"))?;
+                if is_review(context) {
+                    let state =
+                        str_at(status, "/state").ok_or_else(|| missing("state of a status"))?;
+                    return Ok(Some(SeenStatus::new(state, str_at(status, "/description"))));
+                }
+            }
+            if statuses.len() < PAGE {
+                return Ok(None);
+            }
+        }
+        Err(missing("status `review` in its first 1000 statuses"))
+    }
+
+    async fn post_status(
+        &self,
+        repo: &RepoName,
+        sha: &str,
+        state: StatusState,
+        description: &str,
+    ) -> Result<()> {
+        check_description(description)?;
+        let path = Path::repo(repo)?.then("/statuses/").name(sha)?;
+        let body = json!({"state": state, "context": REVIEW, "description": description});
+        let posted = self.call(Method::POST, &path, Some(&body)).await?;
+        if posted.get("state") == body.get("state") {
+            Ok(())
+        } else {
+            Err(missing("status that was posted"))
+        }
+    }
+
+    async fn close_pr(&self, pr: &PrRef) -> Result<ClosedPr> {
+        let path = Path::repo(&pr.repo)?.then("/pulls/").number(pr.number);
+        let closed = self
+            .call(Method::PATCH, &path, Some(&json!({"state": "closed"})))
+            .await?;
+        if str_at(&closed, "/state") != Some("closed") {
+            return Err(missing("closed pull request"));
+        }
+        let merged = closed
+            .get("merged")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| missing("merged flag"))?;
+        Ok(ClosedPr {
+            head_sha: str_at(&closed, "/head/sha")
+                .ok_or_else(|| missing("head sha"))?
+                .to_owned(),
+            // Of a PR that is not merged, this field names a test merge.
+            merge_commit: merged
+                .then(|| {
+                    str_at(&closed, "/merge_commit_sha")
+                        .map(str::to_owned)
+                        .ok_or_else(|| missing("merge commit"))
+                })
+                .transpose()?,
+        })
+    }
+
     async fn apply_settings(
         &self,
         repo: &RepoName,
@@ -1281,6 +1383,20 @@ impl GitHub for HttpGitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// reqwest puts the URL in the text of an error, and one error can be the
+    /// cause of another.
+    #[test]
+    fn a_url_in_the_text_of_an_error_is_left_out() {
+        assert_eq!(
+            without_urls("error following redirect for url (https://x.y/z?token=s3cret): too many"),
+            "error following redirect for url [url] too many"
+        );
+        assert_eq!(
+            without_urls("dns error: no such host"),
+            "dns error: no such host"
+        );
+    }
 
     /// The backoff after rate-limit answers in a row that carry no reset
     /// signal. The wait cannot elapse inside a test, so each answer is fed

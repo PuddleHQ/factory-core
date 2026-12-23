@@ -656,6 +656,15 @@ pub enum RevokeOutcome {
     Skipped,
 }
 
+/// What the core's `review` status says of a commit. It posts no `pending`
+/// and no `error` (F6-J28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusState {
+    Success,
+    Failure,
+}
+
 // ---------- STOP ----------
 
 /// The scopes of a STOP the skeleton reads (§1.6). Flow 3 adds the scopes by

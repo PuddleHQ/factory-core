@@ -623,7 +623,11 @@ async fn a_server_that_refuses_the_connection_is_a_transport_error() {
 
     assert_eq!(
         error,
-        GitHubError::Transport("error sending request".into())
+        GitHubError::Transport(
+            "error sending request: client error (Connect): tcp connect error: \
+             Connection refused (os error 111)"
+                .into()
+        )
     );
 }
 
@@ -638,7 +642,12 @@ async fn a_body_cut_short_is_a_transport_error() {
 
     assert_eq!(
         error,
-        GitHubError::Transport("error decoding response body".into())
+        GitHubError::Transport(
+            "error decoding response body: request or response body error: \
+             error reading a body from connection: \
+             end of file before message length reached"
+                .into()
+        )
     );
 }
 
@@ -3066,9 +3075,344 @@ async fn a_call_that_github_never_answers_fails_after_thirty_seconds() {
 
     // The real time before the pause counts too, so it is not 30 s exactly.
     let waited = started.elapsed().as_secs();
-    assert!(
-        matches!(ended, Ok(Ok(Err(GitHubError::Transport(_))))),
-        "{ended:?}"
+    let error = ended.unwrap().unwrap().unwrap_err();
+    assert_eq!(
+        error,
+        GitHubError::Transport("error sending request: operation timed out".into())
     );
     assert!((30..=32).contains(&waited), "{waited}");
+}
+
+fn status(context: &str, state: &str, description: &str) -> serde_json::Value {
+    json!({"context": context, "state": state, "description": description, "id": 1})
+}
+
+fn seen(state: Option<StatusState>, description: &str) -> SeenStatus {
+    SeenStatus {
+        state,
+        description: Some(description.into()),
+    }
+}
+
+/// `count` statuses of a context that is not `review`.
+fn others(count: usize) -> Vec<serde_json::Value> {
+    vec![status("ci/lint", "success", "ok"); count]
+}
+
+/// What the client reads as the `review` status of commit `c1` when GitHub
+/// answers with `pages`.
+async fn review_in(pages: &[serde_json::Value]) -> Result<Option<SeenStatus>> {
+    let (base, _) = serve(pages.iter().map(ok).collect()).await;
+    client(&base).review_status(&repo(), "c1").await
+}
+
+#[tokio::test]
+async fn the_newest_review_status_is_read_past_those_of_other_contexts() {
+    let page = json!([
+        status("ci/lint", "failure", "2 errors"),
+        status(
+            "review",
+            "success",
+            "V-3 notes by J-41: 2 findings, 0 blocking"
+        ),
+        status(
+            "review",
+            "failure",
+            "V-2 block by J-40: 1 finding, 1 blocking"
+        ),
+        status(
+            "review",
+            "failure",
+            "V-1 block by J-39: 1 finding, 1 blocking"
+        ),
+    ]);
+
+    assert_eq!(
+        review_in(&[page]).await,
+        Ok(Some(seen(
+            Some(StatusState::Success),
+            "V-3 notes by J-41: 2 findings, 0 blocking"
+        )))
+    );
+    assert_eq!(review_in(&[json!([])]).await, Ok(None));
+    assert_eq!(review_in(&[json!(others(99))]).await, Ok(None));
+}
+
+/// GitHub ignores the case of a context, so this one covers a `review`.
+/// The core posts neither `pending` nor `error`, and a description.
+#[tokio::test]
+async fn a_review_status_that_the_core_did_not_post_is_read_as_one() {
+    let page = |state: &str| json!([{"context": "Review", "state": state, "description": null}]);
+    let read = |state| {
+        Ok(Some(SeenStatus {
+            state,
+            description: None,
+        }))
+    };
+
+    for (state, known) in [
+        ("pending", None),
+        ("error", None),
+        ("failure", Some(StatusState::Failure)),
+    ] {
+        assert_eq!(review_in(&[page(state)]).await, read(known), "{state}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_page_of_statuses_is_read_when_the_first_has_no_review() {
+    let (base, requests) = serve(vec![
+        ok(&json!(others(100))),
+        ok(&json!([status("review", "failure", "V-1 block")])),
+    ])
+    .await;
+
+    let read = client(&base).review_status(&repo(), "c1").await;
+
+    assert_eq!(
+        read,
+        Ok(Some(seen(Some(StatusState::Failure), "V-1 block")))
+    );
+    assert_eq!(
+        request_lines(&requests.lock().unwrap()),
+        [
+            "GET /repos/PuddleHQ/factory-core/commits/c1/statuses?per_page=100&page=1 HTTP/1.1",
+            "GET /repos/PuddleHQ/factory-core/commits/c1/statuses?per_page=100&page=2 HTTP/1.1",
+        ]
+    );
+}
+
+/// Whoever may post a status can post without end, and the effect runner
+/// waits for this read. Ten full pages do not say that there is no `review`.
+#[tokio::test]
+async fn the_read_of_the_statuses_ends_after_ten_full_pages() {
+    let full = json!(others(100));
+    let last = json!([status("review", "success", "V-1 pass")]);
+
+    let mut pages = vec![full; 9];
+    pages.push(last.clone());
+    let tenth = review_in(&pages).await;
+    pages[9] = json!(others(100));
+    pages.push(last);
+    let eleventh = review_in(&pages).await;
+
+    assert_eq!(
+        tenth,
+        Ok(Some(seen(Some(StatusState::Success), "V-1 pass")))
+    );
+    assert_eq!(
+        eleventh,
+        Err(no("status `review` in its first 1000 statuses"))
+    );
+}
+
+#[tokio::test]
+async fn statuses_of_another_shape_are_an_error_and_not_no_status() {
+    for (answer, lacks) in [
+        (json!({}), "list of statuses"),
+        (json!([{"state": "success"}]), "context of a status"),
+        (json!([{"context": "review"}]), "state of a status"),
+    ] {
+        assert_eq!(review_in(&[answer]).await, Err(no(lacks)));
+    }
+}
+
+/// The read before a post must see what was posted since the last one, and
+/// a core that runs for months keeps no page of an old commit.
+#[tokio::test]
+async fn a_page_of_statuses_is_not_kept_after_it_was_read() {
+    let tagged = (200, vec![("etag", "\"v1\"".to_owned())], "[]".to_owned());
+    let (base, requests) = serve(vec![tagged.clone(), tagged]).await;
+    let gh = client(&base);
+
+    gh.review_status(&repo(), "c1").await.unwrap();
+    gh.review_status(&repo(), "c1").await.unwrap();
+
+    assert!(!requests.lock().unwrap()[1].contains("if-none-match"));
+}
+
+#[tokio::test]
+async fn a_status_is_posted_as_review_on_its_commit() {
+    let created = |state: &str| {
+        let body = status("review", state, "V-1");
+        (201, vec![], body.to_string())
+    };
+    let (base, requests) = serve(vec![created("success"), created("failure")]).await;
+    let gh = client(&base);
+
+    let passes = "V-3 notes by J-41: 2 findings, 0 blocking";
+    gh.post_status(&repo(), "c1", StatusState::Success, passes)
+        .await
+        .unwrap();
+    gh.post_status(&repo(), "q/1", StatusState::Failure, "V-4 block")
+        .await
+        .unwrap();
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(
+        request_lines(&requests),
+        [
+            "POST /repos/PuddleHQ/factory-core/statuses/c1 HTTP/1.1",
+            "POST /repos/PuddleHQ/factory-core/statuses/q%2F1 HTTP/1.1",
+        ]
+    );
+    assert_eq!(
+        body(&requests[0]),
+        json!({"state": "success", "context": "review",
+            "description": "V-3 notes by J-41: 2 findings, 0 blocking"})
+    );
+    assert_eq!(
+        body(&requests[1]),
+        json!({"state": "failure", "context": "review", "description": "V-4 block"})
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_hold_the_posted_state_is_an_error() {
+    for answer in [json!({}), status("review", "failure", "V-1")] {
+        let (base, _) = serve(vec![ok(&answer)]).await;
+
+        let posted = client(&base)
+            .post_status(&repo(), "c1", StatusState::Success, "V-1")
+            .await;
+
+        assert_eq!(posted, Err(no("status that was posted")));
+    }
+}
+
+#[tokio::test]
+async fn a_description_over_140_characters_is_refused_before_any_call() {
+    let (base, requests) = serve(vec![ok(&status("review", "success", ""))]).await;
+    let gh = client(&base);
+    let post = |length: usize| {
+        let gh = &gh;
+        async move {
+            gh.post_status(&repo(), "c1", StatusState::Success, &"é".repeat(length))
+                .await
+        }
+    };
+
+    assert_eq!(
+        post(141).await,
+        Err(GitHubError::Unsupported(
+            "a status description of 141 characters, at most 140".into()
+        ))
+    );
+    assert_eq!(requests.lock().unwrap().len(), 0);
+    assert_eq!(post(140).await, Ok(()));
+}
+
+/// The answer names a test merge in `merge_commit_sha` for a PR that was
+/// never merged.
+#[tokio::test]
+async fn closing_a_pr_tells_whether_it_was_merged_first() {
+    let answer = |merged: bool| {
+        ok(
+            &json!({"number": 7, "state": "closed", "merged": merged, "merge_commit_sha": "m7",
+            "head": {"sha": "h7"}}),
+        )
+    };
+    let (base, requests) = serve(vec![answer(false), answer(true)]).await;
+    let gh = client(&base);
+
+    let closed = gh.close_pr(&pr_ref(7)).await;
+    let merged = gh.close_pr(&pr_ref(7)).await;
+
+    let with = |merge_commit: Option<&str>| {
+        Ok(ClosedPr {
+            head_sha: "h7".into(),
+            merge_commit: merge_commit.map(str::to_owned),
+        })
+    };
+    assert_eq!((closed, merged), (with(None), with(Some("m7"))));
+    let requests = requests.lock().unwrap();
+    assert_eq!(
+        request_lines(&requests)[0],
+        "PATCH /repos/PuddleHQ/factory-core/pulls/7 HTTP/1.1"
+    );
+    assert_eq!(body(&requests[0]), json!({"state": "closed"}));
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_say_the_pr_is_closed_is_an_error() {
+    let whole = json!({"state": "closed", "merged": true, "merge_commit_sha": "m7",
+        "head": {"sha": "h7"}});
+    for (field, value, lacks) in [
+        ("state", json!("open"), "closed pull request"),
+        ("merged", json!(null), "merged flag"),
+        ("merge_commit_sha", json!(null), "merge commit"),
+        ("head", json!({}), "head sha"),
+    ] {
+        let mut answer = whole.clone();
+        answer[field] = value;
+        let (base, _) = serve(vec![ok(&answer)]).await;
+
+        assert_eq!(
+            client(&base).close_pr(&pr_ref(7)).await,
+            Err(no(lacks)),
+            "{field}"
+        );
+    }
+}
+
+/// The three calls are REST. So a used-up GraphQL budget lets them through,
+/// and a used-up REST budget holds them back and refuses nothing (F6-J36).
+#[tokio::test]
+async fn statuses_and_the_close_are_paid_from_the_rest_budget() {
+    let (base, requests) = serve(vec![
+        (403, used_up("graphql"), USED_UP.into()),
+        ok(&json!([])),
+        (403, used_up("core"), USED_UP.into()),
+    ])
+    .await;
+    let gh = client(&base);
+    gh.arm_state(&pr_ref(7)).await.unwrap_err();
+
+    assert_eq!(gh.review_status(&repo(), "c1").await, Ok(None));
+    let errors = [
+        gh.post_status(&repo(), "c1", StatusState::Success, "V-1")
+            .await
+            .unwrap_err(),
+        gh.review_status(&repo(), "c1").await.unwrap_err(),
+        gh.post_status(&repo(), "c1", StatusState::Success, "V-1")
+            .await
+            .unwrap_err(),
+        gh.close_pr(&pr_ref(7)).await.unwrap_err(),
+    ];
+
+    assert!(
+        errors
+            .iter()
+            .all(|e| matches!(e, GitHubError::RateLimited { .. })),
+        "{errors:?}"
+    );
+    assert!(!errors.iter().any(GitHubError::is_refusal), "{errors:?}");
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+/// Both once read "error sending request", as a timeout and a name that does
+/// not resolve did.
+#[tokio::test]
+async fn a_failed_tls_handshake_is_told_from_a_refused_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("https://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.write_all(b"this is no TLS").await.unwrap();
+        // Until the client hangs up: a socket closed before takes the bytes
+        // with it.
+        while socket.read_u8().await.is_ok() {}
+    });
+
+    let text = read(&client(&base)).await.unwrap_err().event_text();
+
+    // The cause is in the words of the TLS library, and which one it is
+    // depends on the crates that are built together.
+    let cause = text
+        .strip_prefix("transport: error sending request: client error (Connect): ")
+        .unwrap_or_else(|| panic!("no cause: {text}"));
+    assert!(
+        !cause.is_empty() && !cause.contains("tcp connect error"),
+        "{text}"
+    );
 }

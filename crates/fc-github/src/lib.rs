@@ -10,10 +10,10 @@
 mod fake;
 mod http;
 
-pub use fake::{CiScript, FakePr, FakeRepo, FakeRuleset, FileFake, World};
+pub use fake::{CiScript, FakePr, FakeRepo, FakeRuleset, FakeStatus, FileFake, World};
 pub use http::{HttpGitHub, install_crypto_provider};
 
-use fc_domain::model::RevokeOutcome;
+use fc_domain::model::{RevokeOutcome, StatusState};
 use fc_domain::payload::{BranchRunObserved, PrObserved, PrUnreadable};
 use fc_domain::{PrRef, RepoName, Span, Timestamp};
 use sha2::{Digest, Sha256};
@@ -126,6 +126,59 @@ pub struct ArmState {
     pub auto_merge: bool,
     pub queued: bool,
     pub merged: bool,
+}
+
+/// The context of the status that carries the core's verdict.
+pub(crate) const REVIEW: &str = "review";
+
+/// Whether GitHub takes the context of a status for `review`: it ignores the
+/// case, so a newer `Review` covers a `review`.
+pub(crate) fn is_review(context: &str) -> bool {
+    context.eq_ignore_ascii_case(REVIEW)
+}
+
+/// The newest `review` status on a commit, whoever posted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenStatus {
+    /// `None` for a state that the core never posts, such as `pending`.
+    pub state: Option<StatusState>,
+    pub description: Option<String>,
+}
+
+impl SeenStatus {
+    pub(crate) fn new(state: &str, description: Option<&str>) -> Self {
+        Self {
+            state: match state {
+                "success" => Some(StatusState::Success),
+                "failure" => Some(StatusState::Failure),
+                _ => None,
+            },
+            description: description.map(str::to_owned),
+        }
+    }
+}
+
+/// The most characters of a status description. GitHub's documentation names
+/// no limit; other clients found that it refuses more than 140 (F6-J39).
+pub(crate) const MAX_DESCRIPTION: usize = 140;
+
+/// Refuses a description that GitHub would refuse, before any call.
+pub(crate) fn check_description(description: &str) -> Result<()> {
+    let length = description.chars().count();
+    if length > MAX_DESCRIPTION {
+        return Err(GitHubError::Unsupported(format!(
+            "a status description of {length} characters, at most {MAX_DESCRIPTION}"
+        )));
+    }
+    Ok(())
+}
+
+/// A PR that is closed, as GitHub answers the call that closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedPr {
+    pub head_sha: String,
+    /// The merge commit, if GitHub merged the PR before the call.
+    pub merge_commit: Option<String>,
 }
 
 /// The reason for a tracked PR that an answer has neither data nor an error for.
@@ -289,6 +342,31 @@ pub trait GitHub: Send + Sync + 'static {
     /// The fallback direct merge of a repo without a queue (J84), pinned to
     /// `sha`. Returns the merge commit.
     fn merge(&self, pr: &PrRef, sha: &str) -> impl Future<Output = Result<String>> + Send;
+
+    /// The newest status on commit `sha` with the context `review`, if any.
+    fn review_status(
+        &self,
+        repo: &RepoName,
+        sha: &str,
+    ) -> impl Future<Output = Result<Option<SeenStatus>>> + Send;
+
+    /// Posts the status `review` on commit `sha`. A second call with the same
+    /// arguments is safe: GitHub keeps both statuses, and the newest one
+    /// counts. It takes 1,000 per commit and context and refuses the next, so
+    /// the caller reads [`review_status`](Self::review_status) first. A
+    /// `description` over 140 characters is refused before any call.
+    fn post_status(
+        &self,
+        repo: &RepoName,
+        sha: &str,
+        state: StatusState,
+        description: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Closes the PR. One that is closed stays as it is, and one that GitHub
+    /// merged first is answered with its merge commit (F6-J41). The caller
+    /// takes it out of the queue and turns auto-merge off before.
+    fn close_pr(&self, pr: &PrRef) -> impl Future<Output = Result<ClosedPr>> + Send;
 
     /// Ensures the integration branch's ruleset has the merge queue, requires
     /// every check in `required_checks` and blocks on CodeQL alerts of high

@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 const REPO: &str = "PuddleHQ/factory-core";
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const BASE: &str = "0000000000000000000000000000000000000000";
+/// The commit that the fake's queue makes first, for PR 1 at `HEAD`.
+const QUEUE_COMMIT: &str = "685a6eb529aad71a83b7d145bd7aaf696ba584ad";
 
 fn repo() -> RepoName {
     REPO.into()
@@ -88,7 +90,7 @@ async fn a_pr_goes_through_ci_the_queue_and_merges_when_armed() {
         queued.prs[0].queue_entry,
         Some(QueueEntry {
             state: "QUEUED".into(),
-            commit_sha: None,
+            commit_sha: Some(QUEUE_COMMIT.into()),
         })
     );
     assert!(queued.prs[0].auto_merge);
@@ -398,7 +400,7 @@ async fn disarming_or_dequeueing_keeps_a_pr_out_of_the_merge() {
         queued.prs[0].queue_entry,
         Some(QueueEntry {
             state: "QUEUED".into(),
-            commit_sha: None,
+            commit_sha: Some(QUEUE_COMMIT.into()),
         })
     );
     fake.dequeue(&pr_ref(1)).await.unwrap();
@@ -911,4 +913,201 @@ async fn a_pr_with_no_whole_list_of_files_reads_with_unknown_files() {
             "Could not resolve to a PullRequest with the number of 2."
         )
     );
+}
+
+/// Arms PR 1 of a repo that requires `ci` and `review`, with CI passing.
+async fn armed_and_unreviewed(dir: &tempfile::TempDir) -> FileFake {
+    let fake = armed_at_head(dir).await;
+    fake.apply_settings(&repo(), "master", &["review".into()])
+        .await
+        .unwrap();
+    fake
+}
+
+async fn post(fake: &FileFake, sha: &str, state: StatusState) {
+    fake.post_status(&repo(), sha, state, "V-1").await.unwrap();
+}
+
+fn queue_commit(fake: &FileFake) -> Option<String> {
+    fake.world().unwrap().repos[&repo()].prs[0]
+        .queue_commit
+        .clone()
+}
+
+/// The ruleset holds the queue's commit to every required name too, so a
+/// `review` on the head alone merges nothing.
+#[tokio::test]
+async fn a_pr_merges_only_when_each_required_name_passes_on_the_queue_commit_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_and_unreviewed(&dir).await;
+    let waits = vec![(false, PrState::Open); 3];
+    let queued = vec![(true, PrState::Open); 3];
+
+    assert_eq!(three_steps(&fake).await, waits, "no review");
+    post(&fake, HEAD, StatusState::Failure).await;
+    assert_eq!(three_steps(&fake).await, waits, "a review that failed");
+    post(&fake, HEAD, StatusState::Success).await;
+    assert_eq!(three_steps(&fake).await, queued, "a review of the head");
+    let commit = queue_commit(&fake).unwrap();
+    post(&fake, &commit, StatusState::Failure).await;
+    assert_eq!(three_steps(&fake).await, queued, "a failure on the queue");
+
+    post(&fake, &commit, StatusState::Success).await;
+    assert_eq!(
+        three_steps(&fake).await,
+        [(false, PrState::Merged); 3],
+        "a review of both"
+    );
+}
+
+/// "If a check and a commit status have the same name, both must pass."
+#[tokio::test]
+async fn a_status_does_not_stand_in_for_a_check_of_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_and_unreviewed(&dir).await;
+    set_ci(
+        &fake,
+        &[("ci", Conclusion::Success), ("review", Conclusion::Failure)],
+    );
+    post(&fake, HEAD, StatusState::Success).await;
+
+    assert_eq!(three_steps(&fake).await, [(false, PrState::Open); 3]);
+}
+
+#[tokio::test]
+async fn an_observation_holds_the_newest_status_of_each_context_on_the_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_and_unreviewed(&dir).await;
+    post(&fake, HEAD, StatusState::Success).await;
+    post(&fake, HEAD, StatusState::Failure).await;
+    post(&fake, MOVED, StatusState::Success).await;
+    fake.with_world(|world| {
+        let statuses = &mut world.repos.get_mut(&repo()).unwrap().statuses;
+        statuses.get_mut(HEAD).unwrap().push(FakeStatus {
+            context: "deploy".into(),
+            state: "pending".into(),
+            description: None,
+        });
+    })
+    .unwrap();
+
+    let snapshot = fake.observe(&repo(), "master", &[]).await.unwrap();
+
+    let check = |name: &str, required, conclusion, run_id| Check {
+        name: name.into(),
+        required,
+        conclusion,
+        run_id,
+    };
+    assert_eq!(
+        snapshot.prs[0].checks,
+        [
+            check("ci", true, Some(Conclusion::Success), Some(1)),
+            check("deploy", false, None, None),
+            check("review", true, Some(Conclusion::Failure), None),
+        ]
+    );
+}
+
+/// GitHub makes a new commit for each entry, also for the same head.
+#[tokio::test]
+async fn an_entry_that_the_queue_builds_again_has_another_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+    fake.observe(&repo(), "master", &[]).await.unwrap();
+    let first = queue_commit(&fake).unwrap();
+
+    fake.dequeue(&pr_ref(1)).await.unwrap();
+    assert_eq!(queue_commit(&fake), None);
+    let entry = fake.observe(&repo(), "master", &[]).await.unwrap().prs[0]
+        .queue_entry
+        .clone()
+        .unwrap();
+
+    let second = queue_commit(&fake);
+    assert_eq!(entry.commit_sha, second);
+    assert_ne!(second.unwrap(), first);
+}
+
+#[tokio::test]
+async fn a_status_posted_twice_is_kept_twice_and_the_newest_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    let repo_name = repo();
+    let read = || fake.review_status(&repo_name, HEAD);
+    assert_eq!(read().await, Ok(None));
+
+    post(&fake, HEAD, StatusState::Failure).await;
+    post(&fake, HEAD, StatusState::Success).await;
+    let once = read().await;
+    post(&fake, HEAD, StatusState::Success).await;
+    let twice = read().await;
+
+    let success = Ok(Some(SeenStatus {
+        state: Some(StatusState::Success),
+        description: Some("V-1".into()),
+    }));
+    assert_eq!((once, twice), (success.clone(), success));
+    let kept = |state: &str| FakeStatus {
+        context: "review".into(),
+        state: state.into(),
+        description: Some("V-1".into()),
+    };
+    assert_eq!(
+        fake.world().unwrap().repos[&repo()].statuses,
+        BTreeMap::from([(
+            HEAD.to_owned(),
+            vec![kept("failure"), kept("success"), kept("success")]
+        )])
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_long_description_as_the_client_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+
+    let refused = fake
+        .post_status(&repo(), HEAD, StatusState::Success, &"x".repeat(141))
+        .await;
+
+    assert_eq!(
+        refused,
+        Err(GitHubError::Unsupported(
+            "a status description of 141 characters, at most 140".into()
+        ))
+    );
+    assert_eq!(fake.review_status(&repo(), HEAD).await, Ok(None));
+}
+
+#[tokio::test]
+async fn closing_a_pr_closes_an_open_one_and_leaves_a_merged_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.create_pr(&new_pr()).await.unwrap();
+    let merge = fake.merge(&pr_ref(1), HEAD).await.unwrap();
+    let merged = fake.world().unwrap();
+
+    let answer = fake.close_pr(&pr_ref(1)).await;
+
+    assert_eq!(
+        answer,
+        Ok(ClosedPr {
+            head_sha: HEAD.into(),
+            merge_commit: Some(merge),
+        })
+    );
+    assert_eq!(fake.world().unwrap(), merged);
+
+    fake.create_pr(&new_pr()).await.unwrap();
+    let closed = Ok(ClosedPr {
+        head_sha: HEAD.into(),
+        merge_commit: None,
+    });
+    assert_eq!(fake.close_pr(&pr_ref(2)).await, closed);
+    assert_eq!(fake.close_pr(&pr_ref(2)).await, closed);
+    let repo_now = fake.world().unwrap().repos[&repo()].clone();
+    assert_eq!(repo_now.prs[1].state, PrState::Closed);
+    assert_eq!(repo_now.branches["task/T-1"], HEAD, "the branch stays");
 }
