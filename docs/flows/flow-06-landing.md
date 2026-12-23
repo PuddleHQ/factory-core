@@ -639,8 +639,8 @@ against a local bare repository:
     the current one again. One that comes after the job has ended: no record and no status.
 11. A second review of a head with a verdict is cancelled: the status of that verdict is
     neither lost nor requested twice.
-12. A cancelled job: one cleanup per host that got an attempt and did not reject it (§8), and
-    none for a job that never left the queue.
+12. A cancelled job: one cleanup per host on which an attempt was placed, unless the host
+    rejected it (§8), and none for a job that never left the queue.
 13. A PR that closes while it owes a status, and is linked again: one landing record, and the
     status is requested once more (F6-J53).
 
@@ -1656,7 +1656,8 @@ Four more of 2026-12-23, for the cancel of a review (§3.1) and a PR that is lin
 - **F6-J53** (2026-12-23): a PR has one landing record. A link of a PR that was closed and
   opened again replaces the old record, and the next observation fills the new one. Nothing
   of the old one is needed: GitHub's word brings back an auto-merge that is still on, and a
-  `review` status is requested again. Rejected: a second record, because the rules then read
+  `review` status is requested again. A disarm that was owed, and its alert, are gone until that
+  observation. Rejected: a second record, because the rules then read
   the closed one, unlink the PR in the same pass and start another worker.
 
 Registered globally on 2026-12-20: J79 (`fix_of` rows), J80 (stuck PRs and the
