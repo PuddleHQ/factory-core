@@ -1264,7 +1264,7 @@ of that list removes the row.
 | 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |
 | 6 | `failed-effects` | issues 6 and 8: an effect that fails for good is recorded and raises an alert; a superseded kill is owed until answered | 4, 5 |
 | 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands, `core task drop`, and the STOP and pacing gates on `core task unstick` (F4-J33). Before any rule changes: replay by rules version (F5-J38). What needs facts of a later unit is in that unit's row | 2, 4, 5 |
-| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issues 13 and 36. In the order [below](#unit-8-in-order) | 2, 4, 5, 21; of 7 the rules version (F5-J38) and `gh.pr_observed` v3 |
+| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issues 13 and 36. In the order [below](#unit-8-in-order) | 2, 4, 5, 21; of 7 the rules version (F5-J38), `gh.pr_observed` v3, the held `unstick` (F4-J33) and `core task drop` (F4-J24) |
 | 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises; the fixer exemptions of flow 4 §4 and failing signals in its order; the first wait of issue 32 | 7, 8, 10 |
 | 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views; in flow 4 the filter on decisions in force and the `judge` gate | 2, 5, 7, 8 |
 | 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2 | 10 |
@@ -1305,9 +1305,9 @@ do not land as one pull request, because each is large and can be tested without
 | 7 | the GitHub calls: read and post a status, close a PR | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§7](docs/flows/flow-06-landing.md#7-done-semantics) | `gh.pr_observed` v3 |
 | 8 | the posted status | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), F6-J28, F6-J29 | 6, 7 |
 | 10 | green, red and P8 from the core's own verdict, and `review-mismatch` (issue 13) | [flow 6 §1](docs/flows/flow-06-landing.md#1-objects), [§3.2](docs/flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), F6-J16, F6-J27, F6-J32 | 6, 8 |
-| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F5-J44 | 1 to 4, 8, 10 |
+| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
 | 11 | the last verdict and the task as files, the checks of `previous`, and `protocol_minor` 2 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46 | 9 |
-| 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7 |
+| 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7, 9; `core task drop` of unit 7, for test 12.7 |
 | 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11; the live run also the user's answers to questions 1 and 2 |
 
 A pull request that adds an event, changes the stored state or changes a rule raises the

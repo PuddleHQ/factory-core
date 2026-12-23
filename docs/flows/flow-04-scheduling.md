@@ -566,7 +566,9 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 15. **Removing an `ended` edge by command, or any edge of a row that is not unstarted**:
     refused (F4-J23).
 16. **Dropping a row that is not unstarted by command, or any row without a reason**: refused. A
-    row with an open PR is refused until the core can close that PR (F4-J24).
+    row with an open PR is refused until the core can close that PR (F4-J24). The one exception
+    is a `running` row with no live attempt whose PR no review can judge
+    ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34).
 
 ## 10. UI view
 
@@ -627,7 +629,8 @@ time ([open question 3](#open-questions)).
   edge or a file held by the later row raises `dep-later-milestone`.
 - **F4-J23** (2026-12-22): one edge per task, where `done` wins; the driver removes no `ended`
   edge; the wait condition of a paused row is [v1].
-- **F4-J24** (2026-12-22): `core task drop`, what it takes and what it refuses.
+- **F4-J24** (2026-12-22): `core task drop`, what it takes and what it refuses. F6-J34
+  (2026-12-23) adds the one `running` row that it takes.
 - **F4-J25** (2026-12-22): the time of a checkpoint counts with the run that finishes the job.
 - **F4-J26** (2026-12-22): `id` orders a row before the jobs that take its position.
 - **F4-J27** (2026-12-22): a STOP on a host tag that leaves no host binds as `stop`.
