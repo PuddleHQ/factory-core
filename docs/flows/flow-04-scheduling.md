@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J43 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J44 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -104,9 +104,7 @@ The first line that fits applies, and again if it fits the new task too:
 - **The way out of `dep-dropped`** is the driver's:
   `core task remove-dep <task> <dep>` when the work is not needed, or dropping the
   waiting row. The core does not guess, because only the one who dropped the task
-  knows whether it is still needed. Neither command is built yet, and nothing drops a row by
-  command either. Until then the driver adds the work again as a new task without the dep. The
-  old row keeps waiting, and its alert stands.
+  knows whether it is still needed. Both commands are built.
 - **Successors that go round** (**judgment**, F4-J40). Two tasks can each be dropped as a
   duplicate of the other, or a follow-up as a duplicate of the task that it finishes. Then no
   task does the work, and an edge would move round for ever. An edge whose task leads into such
@@ -134,14 +132,28 @@ The first line that fits applies, and again if it fits the new task too:
   it is the stricter one.
 - **The core's `ended` edges stay** (**judgment**, F4-J23). `core task remove-dep` takes a
   `done` edge of an unstarted row. It refuses an `ended` edge, because without
-  it a row could launch before the undo that it waits for.
+  it a row could launch before the undo that it waits for. The dep need not be a lost one: the
+  driver may also remove a dep on a task that still runs.
 - **`core task drop <task> --reason …`** (**judgment**, F4-J24) drops an unstarted
   row, and its active jobs end as `cancelled`. It is refused for a `running`
   or ended row, without a reason, and for a row with an open PR while the core cannot close
   that PR yet ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). One `running` row
   is taken: a row with no live attempt whose PR no review can judge
   ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). Who may use it is
-  [open question 2](#open-questions).
+  [open question 2](#open-questions). Built, except for that one `running` row: it comes with
+  the close of a PR, which the core cannot do yet.
+- **What a drop meets on its way** (**judgment**, F4-J44).
+  - A PR that the core still opens counts as open, as in F4-J42. The row is refused until the
+    PR is there and closed. Otherwise the PR could appear after the drop, and nobody would
+    close it.
+  - The tick of the command itself can launch the row, when its backoff has just ended. The
+    launch wins. The recorded request then does nothing, also later when the row is `queued`
+    again, and the command answers that it dropped nothing. Nothing else can come between the
+    check and the drop, because the core has one writer.
+  - The reason has at most 1000 characters. `core status` shows it with the row. No prompt
+    holds it.
+  - A drop is final. No command brings the row back. The driver adds the work again as a new
+    task.
 - **A wait for a later milestone never ends** (**judgment**, F4-J22, issue 27). A row
   *keeps* a milestone when [flow 11 §8.1](flow-11-generators-goals.md#81-states) lists it
   as what keeps it: an unfinished row of one of its goals, the research row of an item
@@ -640,9 +652,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
-`done` edge. The code has the causes `finished-by`, `duplicate` and `cycle` of
-`task.dep_changed`. `removed` comes with `core task remove-dep`, and each other cause with the
-unit that needs it.
+`done` edge. The code has the causes `finished-by`, `duplicate`, `cycle` and `removed` of
+`task.dep_changed`. Each other cause comes with the unit that needs it.
 
 **Needed from other flows:**
 
@@ -693,8 +704,8 @@ unit that needs it.
 15. **Removing an `ended` edge by command, or any edge of a row that is not unstarted**:
     refused (F4-J23).
 16. **Dropping a row that is not unstarted by command, or any row without a reason**: refused. A
-    row with an open PR is refused until the core can close that PR (F4-J24). The one exception
-    is a `running` row with no live attempt whose PR no review can judge
+    row with an open PR, or with one that the core still opens, is refused until the core can
+    close that PR (F4-J24, F4-J44). The one exception is a `running` row with no live attempt whose PR no review can judge
     ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34).
 
 ## 10. UI view
@@ -797,6 +808,9 @@ time ([open question 3](#open-questions)).
   waiting.
 - **F4-J43** (2026-12-23): a row behind a row that waits is no alert. `core status` shows the
   line.
+- **F4-J44** (2026-12-23, adds to F4-J24): a drop is refused while the core still opens the
+  row's PR. A launch in the tick of the command wins over the drop. The reason has a limit, and
+  only `core status` shows it.
 
 All are reversible defaults.
 

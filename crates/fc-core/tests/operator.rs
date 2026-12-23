@@ -12,14 +12,14 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Cause, CoreConfig, Edge, Effect, Exit, Footprint, HostProperties, Priority, Protocol,
+    Cause, CoreConfig, DepCause, Edge, Effect, Exit, Footprint, HostProperties, Priority, Protocol,
     Resources, ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, TaskKind, TaskSource,
     Taskless, TasklessWork, Tier, UsageWindow,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptStarted, CoreBooted, DeathReported, EffectFailed, EffectRetried,
     HostEnrolled, HostRegistered, JobRequested, RepoEnrolled, RepoSettingsApplied, TaskCreated,
-    TaskUnstuck, TokenMinted, UsageSampled,
+    TaskDepChanged, TaskDropRequested, TaskUnstuck, TokenMinted, UsageSampled,
 };
 use fc_domain::{
     Actor, AttemptRef, Bp, Event, EventBody, HostId, PoolId, RepoName, RuntimeName, TaskId,
@@ -285,6 +285,45 @@ impl Core {
                     idempotency_key: key.into(),
                     task_id: task.into(),
                     reason: reason.into(),
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    async fn drop_as(
+        &self,
+        token: &str,
+        key: &str,
+        task: &str,
+        reason: &str,
+    ) -> Result<pb::TaskDropReply, tonic::Status> {
+        self.service
+            .task_drop(request(
+                token,
+                pb::TaskDropRequest {
+                    idempotency_key: key.into(),
+                    task_id: task.into(),
+                    reason: reason.into(),
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    async fn remove_dep(
+        &self,
+        key: &str,
+        task: &str,
+        dep: &str,
+    ) -> Result<pb::TaskRemoveDepReply, tonic::Status> {
+        self.service
+            .task_remove_dep(request(
+                DRIVER,
+                pb::TaskRemoveDepRequest {
+                    idempotency_key: key.into(),
+                    task_id: task.into(),
+                    dep: dep.into(),
                 },
             ))
             .await
@@ -907,6 +946,177 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
     );
 }
 
+fn behind(key: &str, dep: &str) -> pb::TaskAddRequest {
+    pb::TaskAddRequest {
+        deps: vec![dep.into()],
+        ..task(key, key)
+    }
+}
+
+/// Who may drop a task is open question 2 of flow 4. Until the user answers,
+/// both tokens may.
+#[tokio::test]
+async fn a_task_is_dropped_once_per_key_by_the_driver_and_by_the_user() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "runs")).await.unwrap();
+    for key in ["t2", "t3"] {
+        core.task_add(behind(key, "T-1")).await.unwrap();
+    }
+
+    for (token, actor, key, name) in [
+        (DRIVER, Actor::Driver, "d2", "T-2"),
+        (USER, Actor::User, "d3", "T-3"),
+    ] {
+        let first = core.drop_as(token, key, name, "not needed").await.unwrap();
+        let again = core.drop_as(token, key, name, "not needed").await.unwrap();
+        let recorded = core.recorded(key).await;
+        let reply = |duplicate| pb::TaskDropReply {
+            event_seq: recorded.seq,
+            duplicate,
+        };
+        assert_eq!([first, again], [reply(false), reply(true)]);
+        assert_eq!(recorded.actor, actor);
+        assert_eq!(
+            recorded.body,
+            EventBody::TaskDropRequested(TaskDropRequested {
+                task_id: name.parse().unwrap(),
+                reason: "not needed".into(),
+            })
+        );
+        assert_eq!(
+            refusal(core.drop_as(token, "new", name, "not needed").await),
+            (
+                Code::FailedPrecondition,
+                format!("{name} is dropped already")
+            )
+        );
+    }
+
+    let dropped = &core.status().await.tasks[1];
+    assert_eq!(
+        (dropped.state.as_str(), dropped.drop_reason.as_str()),
+        ("dropped", "not needed")
+    );
+    assert_eq!(
+        refusal(core.drop_as("fco_other", "x", "T-1", "no").await),
+        (Code::Unauthenticated, "unknown operator token".into())
+    );
+}
+
+#[tokio::test]
+async fn a_drop_needs_a_task_id_and_a_reason_of_at_most_1000_characters() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "runs")).await.unwrap();
+    core.task_add(behind("t2", "T-1")).await.unwrap();
+    let long = "é".repeat(1_001);
+
+    for (name, reason, why) in [
+        ("2", "no", "expected an id like T-<n>, got \"2\""),
+        ("T-2", " \n", "a drop needs --reason"),
+        (
+            "T-2",
+            long.as_str(),
+            "a reason has at most 1000 characters, and this one has 1001",
+        ),
+    ] {
+        assert_eq!(
+            refusal(core.drop_as(DRIVER, "d", name, reason).await),
+            (Code::InvalidArgument, why.into())
+        );
+    }
+    let longest = "é".repeat(1_000);
+    core.drop_as(DRIVER, "d", "T-2", &longest).await.unwrap();
+    assert_eq!(core.status().await.tasks[1].drop_reason, longest);
+}
+
+/// The tick of a command can launch the row after the check. The answer then
+/// says so, also when the command is tried again under its key.
+#[tokio::test]
+async fn a_drop_that_the_launch_of_its_task_overtook_is_answered_as_refused() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "runs")).await.unwrap();
+    let overtaken = EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "not needed".into(),
+    });
+    let input = NewEvent::new(Actor::Driver, overtaken).with_key("op/d1");
+    let recorded = core.writer.submit(input).await.unwrap();
+    let seq = recorded.events().last().unwrap().seq;
+
+    let answer = refusal(core.drop_as(DRIVER, "d1", "T-1", "not needed").await);
+
+    assert_eq!(
+        answer,
+        (
+            Code::FailedPrecondition,
+            format!(
+                "event {seq} did not drop T-1: the task launched before the core applied it, or \
+                 the key is of another command"
+            )
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_key_of_the_drop_of_another_task_drops_nothing() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "runs")).await.unwrap();
+    core.task_add(behind("t2", "T-1")).await.unwrap();
+    core.task_add(behind("t3", "T-1")).await.unwrap();
+    core.drop_as(DRIVER, "d", "T-2", "not needed")
+        .await
+        .unwrap();
+
+    let (status, why) = refusal(core.drop_as(DRIVER, "d", "T-3", "not needed").await);
+
+    assert_eq!(status, Code::FailedPrecondition);
+    assert!(why.contains("did not drop T-3"), "{why}");
+    assert_eq!(core.status().await.tasks[2].state, "queued");
+}
+
+#[tokio::test]
+async fn a_dep_is_removed_once_per_key() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "runs")).await.unwrap();
+    core.task_add(behind("t2", "T-1")).await.unwrap();
+    for (name, dep) in [("2", "T-1"), ("T-2", "1")] {
+        let refused = refusal(core.remove_dep("r", name, dep).await);
+        assert_eq!(refused.0, Code::InvalidArgument);
+    }
+    assert_eq!(
+        refusal(core.remove_dep("r", "T-2", "T-3").await),
+        (Code::FailedPrecondition, "T-2 has no dep on T-3".into())
+    );
+
+    let first = core.remove_dep("r", "T-2", "T-1").await.unwrap();
+    let again = core.remove_dep("r", "T-2", "T-1").await.unwrap();
+
+    let recorded = core.recorded("r").await;
+    let reply = |duplicate| pb::TaskRemoveDepReply {
+        event_seq: recorded.seq,
+        duplicate,
+    };
+    assert_eq!([first, again], [reply(false), reply(true)]);
+    assert_eq!(
+        (recorded.actor, recorded.body),
+        (
+            Actor::Driver,
+            EventBody::TaskDepChanged(TaskDepChanged {
+                task_id: TaskId(2),
+                dep: TaskId(1),
+                to: vec![],
+                cause: DepCause::Removed,
+            })
+        )
+    );
+    assert_eq!(core.status().await.tasks[1].state, "running");
+}
+
 fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
     EventBody::EffectFailed(EffectFailed {
         effect,
@@ -1024,6 +1234,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
         host_id: String::new(),
         counted_deaths: 0,
         prs: Vec::new(),
+        drop_reason: String::new(),
     };
     assert_eq!(
         status,

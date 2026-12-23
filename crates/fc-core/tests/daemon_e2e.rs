@@ -58,15 +58,23 @@ const PACKAGE_VARS: [&str; 4] = [
     "CARGO_CRATE_",
 ];
 
-/// The daemon's binaries, built once. They belong to another package, so
+/// The binaries of other packages that a test runs.
+#[derive(Clone)]
+struct Bins {
+    daemon: PathBuf,
+    runtime: PathBuf,
+    cli: PathBuf,
+}
+
+/// The binaries, built once. They belong to other packages, so
 /// cargo does not build them for this one's tests. The build asked for is
 /// the workspace's test build: under `cargo test --workspace` and `cargo
 /// nextest run --workspace` it is already done, so nothing is rebuilt and
 /// the daemon binary that other tests are running is not replaced. Cargo
 /// names the files: where they land depends on its version and its target
 /// directory, and cannot be read off this test's own path.
-fn daemon_bins() -> &'static (PathBuf, PathBuf) {
-    static BINS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+fn bins() -> &'static Bins {
+    static BINS: OnceLock<Bins> = OnceLock::new();
     BINS.get_or_init(|| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let mut nested = Command::new(cargo);
@@ -110,7 +118,11 @@ fn daemon_bins() -> &'static (PathBuf, PathBuf) {
             );
             path
         };
-        (bin("factory-daemon"), bin("fc-fake-runtime"))
+        Bins {
+            daemon: bin("factory-daemon"),
+            runtime: bin("fc-fake-runtime"),
+            cli: bin("core"),
+        }
     })
 }
 
@@ -182,7 +194,11 @@ impl Rig {
     /// `core_config` and `runtimes` are appended to the core's and the
     /// daemon's config; `runtimes` may use `{fake}` for the scripted runtime.
     async fn start(core_config: &str, runtimes: &str) -> Self {
-        let (daemon_bin, runtime_bin) = daemon_bins().clone();
+        let Bins {
+            daemon: daemon_bin,
+            runtime: runtime_bin,
+            ..
+        } = bins().clone();
         let work = tempfile::tempdir().unwrap();
         let remote = seed_remote(work.path());
         let mut h = Harness::with_config(&format!(
@@ -910,5 +926,102 @@ async fn a_result_too_large_for_one_message_is_refused_to_the_run_and_blocks_not
         (1, JobState::Succeeded, 1)
     );
     assert_one_judgment(&bodies, job.job_id, &head);
+    fc_testkit::assert_replays(&mut store).await;
+}
+
+/// Runs the `core` binary against the core of `h`. Returns its exit code and
+/// what it printed on each stream, without the line of the key.
+fn core_cli(h: &Harness, line: &str) -> (Option<i32>, String, String) {
+    let out = Command::new(&bins().cli)
+        .args(["--endpoint", &h.endpoint(), "--ca"])
+        .arg(h.ca())
+        .arg("--token-file")
+        .arg(h.dir.path().join("operator.token"))
+        .args(line.split(' '))
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let errors = text(&out.stderr);
+    let errors = errors
+        .lines()
+        .filter(|line| !line.starts_with("idempotency key: "));
+    (out.status.code(), text(&out.stdout), errors.collect())
+}
+
+/// No host is there, so nothing launches. T-3 waits for T-2, which waits for
+/// T-1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cli_drops_a_task_and_removes_the_dep_on_it() {
+    let mut h = Harness::new().await;
+    h.start(None).await;
+    let add = |title: &str, rest: &str| {
+        let line = format!(
+            "task add --repo {REPO} --title {title} --maintenance --priority P2 \
+             --footprint-area core{rest}"
+        );
+        core_cli(&h, &line).0
+    };
+    let enrolled = core_cli(&h, &format!("repo add {REPO} --integration-branch master"));
+    let added = [
+        add("first", ""),
+        add("second", " --deps T-1"),
+        add("third", " --deps T-2"),
+    ];
+    assert_eq!((enrolled.0, added), (Some(0), [Some(0); 3]));
+
+    let drop = "task drop T-2 --reason superseded";
+    let dropped = core_cli(&h, &format!("--idem-key d1 {drop}"));
+    let retried = core_cli(&h, &format!("--idem-key d1 {drop}"));
+    let again = core_cli(&h, drop);
+    let no_reason = core_cli(&h, "task drop T-1");
+    let alerted = core_cli(&h, "status").1;
+    let removed = core_cli(&h, "task remove-dep T-3 T-2");
+    let not_there = core_cli(&h, "task remove-dep T-3 T-2");
+    let status = core_cli(&h, "status").1;
+
+    let events = h.events().await;
+    let seq = |name: &str| {
+        let event = events.iter().find(|e| e.body.type_name() == name);
+        event.unwrap().seq
+    };
+    let ok = |text: String| (Some(0), text, String::new());
+    let asked = seq("task.drop_requested");
+    assert_eq!(dropped, ok(format!("dropped T-2 as event {asked}\n")));
+    assert_eq!(
+        retried,
+        ok(format!(
+            "dropped T-2 as event {asked} (already recorded under this key)\n"
+        ))
+    );
+    assert_eq!((again.0, again.1.as_str()), (Some(1), ""));
+    assert!(again.2.contains("T-2 is dropped already"), "{}", again.2);
+    assert_eq!((no_reason.0, no_reason.1.as_str()), (Some(2), ""));
+    let alert = r#"alert dep-dropped {"kind":"task","task_id":"T-3"}"#;
+    assert!(alerted.contains(alert), "{alerted}");
+    assert_eq!(
+        removed,
+        ok(format!(
+            "removed the dep of T-3 on T-2 as event {}\n",
+            seq("task.dep_changed")
+        ))
+    );
+    assert_eq!(not_there.0, Some(1));
+    assert!(
+        not_there.2.contains("T-3 has no dep on T-2"),
+        "{}",
+        not_there.2
+    );
+    assert!(!status.contains("dep-dropped"), "{status}");
+    let line = "task T-2 [P2] dropped second reason: superseded\n";
+    assert!(status.contains(line), "{status}");
+    assert_eq!(
+        count(&events, |body| matches!(
+            body,
+            EventBody::TaskDropRequested(_)
+        )),
+        1
+    );
+    h.stop().await;
+    let mut store = h.db.store().await;
     fc_testkit::assert_replays(&mut store).await;
 }

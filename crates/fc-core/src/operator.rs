@@ -8,10 +8,13 @@ use crate::hostlink::{bearer, write_status};
 use crate::writer::{Build, Writer, keyed};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, Edge, Footprint, JobState, Priority, TaskKind, TaskSource, TaskState,
-    TasklessWork,
+    Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, TaskKind, TaskSource,
+    TaskState, TasklessWork, TransitionCause,
 };
-use fc_domain::payload::{EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskUnstuck};
+use fc_domain::payload::{
+    EffectRetried, HostEnrolled, RepoEnrolled, TaskCreated, TaskDepChanged, TaskDropRequested,
+    TaskUnstuck,
+};
 use fc_domain::placement::Board;
 use fc_domain::state::{Job, Owner, State};
 use fc_domain::{
@@ -58,6 +61,17 @@ impl OperatorService {
         actor: Actor,
         build: Build,
     ) -> Result<(Event, bool), Status> {
+        let (input, appended) = self.append(idem_key, actor, build).await?;
+        Ok((input, matches!(appended, Appended::Duplicate(_))))
+    }
+
+    /// As `record`, with everything that the core decided on the command.
+    async fn append(
+        &self,
+        idem_key: &str,
+        actor: Actor,
+        build: Build,
+    ) -> Result<(Event, Appended), Status> {
         if idem_key.is_empty() {
             return Err(Status::invalid_argument("an idempotency key is required"));
         }
@@ -70,7 +84,7 @@ impl OperatorService {
         let input = keyed(&appended, &key)
             .cloned()
             .ok_or_else(|| Status::internal("the command was not recorded"))?;
-        Ok((input, matches!(appended, Appended::Duplicate(_))))
+        Ok((input, appended))
     }
 }
 
@@ -82,6 +96,20 @@ fn ids<T: std::str::FromStr<Err = ParseIdError>>(list: &[String]) -> Result<Vec<
     list.iter()
         .map(|s| s.parse().map_err(|e: ParseIdError| invalid(e.to_string())))
         .collect()
+}
+
+fn task_id(id: &str) -> Result<TaskId, Status> {
+    id.parse().map_err(|e: ParseIdError| invalid(e.to_string()))
+}
+
+/// The longest reason of a drop, in characters. `core status` shows it on the
+/// line of its task.
+const MAX_REASON: usize = 1_000;
+
+/// Whether the event is the drop of the task by command.
+fn ends(body: &EventBody, task_id: TaskId) -> bool {
+    matches!(body, EventBody::TaskStateChanged(change)
+        if change.task_id == task_id && change.cause == TransitionCause::Dropped)
 }
 
 /// A host name is also its id and a key segment.
@@ -276,10 +304,7 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::TaskUnstickReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let task_id: TaskId = r
-            .task_id
-            .parse()
-            .map_err(|e: ParseIdError| invalid(e.to_string()))?;
+        let task_id = task_id(&r.task_id)?;
         if r.reason.trim().is_empty() {
             return Err(invalid("an unstick needs --reason"));
         }
@@ -291,6 +316,64 @@ impl Operator for OperatorService {
             .record(&r.idempotency_key, actor, Box::new(move |_| Ok(unstuck)))
             .await?;
         Ok(Response::new(pb::TaskUnstickReply {
+            event_seq: input.seq,
+            duplicate,
+        }))
+    }
+
+    async fn task_drop(
+        &self,
+        request: Request<pb::TaskDropRequest>,
+    ) -> Result<Response<pb::TaskDropReply>, Status> {
+        // Both tokens may drop a task. Whether only the user may is open
+        // question 2 of flow 4, and this is the place for that check.
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let task_id = task_id(&r.task_id)?;
+        if r.reason.trim().is_empty() {
+            return Err(invalid("a drop needs --reason"));
+        }
+        let length = r.reason.chars().count();
+        if length > MAX_REASON {
+            return Err(invalid(format!(
+                "a reason has at most {MAX_REASON} characters, and this one has {length}"
+            )));
+        }
+        let requested = EventBody::TaskDropRequested(TaskDropRequested {
+            task_id,
+            reason: r.reason,
+        });
+        let build: Build = Box::new(move |_| Ok(requested));
+        let (input, appended) = self.append(&r.idempotency_key, actor, build).await?;
+        if !appended.events().iter().any(|e| ends(&e.body, task_id)) {
+            return Err(Status::failed_precondition(format!(
+                "event {} did not drop {task_id}: the task launched before the core applied it, \
+                 or the key is of another command",
+                input.seq
+            )));
+        }
+        Ok(Response::new(pb::TaskDropReply {
+            event_seq: input.seq,
+            duplicate: matches!(appended, Appended::Duplicate(_)),
+        }))
+    }
+
+    async fn task_remove_dep(
+        &self,
+        request: Request<pb::TaskRemoveDepRequest>,
+    ) -> Result<Response<pb::TaskRemoveDepReply>, Status> {
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let removed = EventBody::TaskDepChanged(TaskDepChanged {
+            task_id: task_id(&r.task_id)?,
+            dep: task_id(&r.dep)?,
+            to: Vec::new(),
+            cause: DepCause::Removed,
+        });
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(removed)))
+            .await?;
+        Ok(Response::new(pb::TaskRemoveDepReply {
             event_seq: input.seq,
             duplicate,
         }))
@@ -427,6 +510,7 @@ fn status(state: &State) -> pb::StatusReply {
                         }
                     })
                     .collect(),
+                drop_reason: task.drop.clone().unwrap_or_default(),
             }
         })
         .collect();

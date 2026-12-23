@@ -1,0 +1,73 @@
+//! `core task drop` (flow 4 §2, F4-J24): which row it takes, and the end of
+//! that row.
+
+use super::{Batch, finished};
+use crate::event::EventBody;
+use crate::ids::TaskId;
+use crate::model::{DropReason, JobOutcome, JobState, TaskState, TransitionCause};
+use crate::payload::TaskStateChanged;
+use crate::state::{LandingRecord, Refused, State, Task};
+
+impl State {
+    /// The checks of a drop: an unstarted row with no open pull request. A
+    /// refusal says what to do first.
+    pub(crate) fn can_drop(&self, task_id: TaskId) -> Result<(), Refused> {
+        let Some(task) = self.tasks.get(&task_id) else {
+            return Err(Refused(format!("{task_id} is not a task")));
+        };
+        let is_open = |pr| self.landing(pr).is_some_and(LandingRecord::is_open);
+        let open = task.prs.iter().find(|pr| is_open(pr));
+        let why = match (&task.state, open) {
+            (TaskState::Done { .. }, _) => format!("{task_id} is done already"),
+            (TaskState::Dropped { .. }, _) => format!("{task_id} is dropped already"),
+            (TaskState::Running, _) if self.has_live_attempt(task) => format!(
+                "{task_id} is running: only a queued, paused or blocked task can be dropped. \
+                 Wait for the end of its run"
+            ),
+            _ if task.pr_intent.is_some() => format!(
+                "the core still opens the pull request of {task_id}: wait until `core status` \
+                 shows it, and close it on GitHub"
+            ),
+            (TaskState::Running, Some(pr)) => format!(
+                "{task_id} is running, with the open pull request {pr}: close it on GitHub first. \
+                 The task then goes back to the queue, and can be dropped until it launches"
+            ),
+            (TaskState::Running, None) => format!(
+                "{task_id} is running: only a queued, paused or blocked task can be dropped"
+            ),
+            (_, Some(pr)) => format!(
+                "{task_id} has the open pull request {pr}: close it on GitHub, and drop the task \
+                 once `core status` no longer shows it"
+            ),
+            (
+                TaskState::Queued { .. } | TaskState::Paused { .. } | TaskState::Blocked { .. },
+                None,
+            ) => return Ok(()),
+        };
+        Err(Refused(why))
+    }
+}
+
+/// Ends each row whose drop was recorded, and every job that it still has.
+/// The rules after it clean up, as for any row that ends.
+pub(crate) fn drops(state: &State) -> Batch {
+    let asked = |task: &&Task| task.drop.is_some() && task.state.is_unstarted();
+    let Some(task) = state.tasks.values().find(asked) else {
+        return Batch::new();
+    };
+    let ended = EventBody::TaskStateChanged(TaskStateChanged {
+        task_id: task.task_id,
+        from: task.state.clone(),
+        to: TaskState::Dropped {
+            reason: DropReason::User,
+        },
+        cause: TransitionCause::Dropped,
+    });
+    let active = task
+        .jobs
+        .iter()
+        .filter_map(|id| state.jobs.get(id))
+        .filter(|job| job.state == JobState::Active)
+        .map(|job| finished(job, JobOutcome::Cancelled));
+    std::iter::once(ended).chain(active).collect()
+}

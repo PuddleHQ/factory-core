@@ -88,7 +88,7 @@ impl Edge {
     }
 }
 
-/// Why the core changed an edge.
+/// Why an edge changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DepCause {
@@ -98,6 +98,8 @@ pub enum DepCause {
     Duplicate,
     /// The task that the edge would move to already waits for the row.
     Cycle,
+    /// `core task remove-dep`: the row does not need the work.
+    Removed,
 }
 
 /// §1.1: every `blocked` carries a reason with a defined exit.
@@ -146,6 +148,8 @@ pub enum TransitionCause {
     Finish,
     FinishedBy,
     PrsMerged,
+    /// `core task drop`.
+    Dropped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

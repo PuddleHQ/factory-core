@@ -144,6 +144,14 @@ impl State {
                     task.held = None;
                 }
             }
+            // The tick before the command can have launched the row.
+            EventBody::TaskDropRequested(e) => {
+                if self.can_drop(e.task_id).is_ok()
+                    && let Some(task) = self.tasks.get_mut(&e.task_id)
+                {
+                    task.drop = Some(e.reason.clone());
+                }
+            }
             EventBody::StopSet(e) => {
                 self.stops.retain(|stop| stop.scope != e.scope);
                 self.stops.push(Stop {
@@ -1015,6 +1023,7 @@ impl State {
             prs: Vec::new(),
             pr_intent: None,
             unstick: None,
+            drop: None,
             backoff_step: 0,
             infra_streak: 0,
             brief: Brief::default(),

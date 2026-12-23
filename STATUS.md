@@ -1253,7 +1253,7 @@ unit 22, issue 35 is open.
 
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
 `changed_files[]`, `Binding` with `queue.held`, `fill.stopped` with its alerts, edges (built),
-`core task remove-dep` and `core task drop`, scoped STOPs, pacing, overlap and the area cap,
+`core task remove-dep` and `core task drop` (built), scoped STOPs, pacing, overlap and the area cap,
 the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
 (F4-J33). From `fill.stopped` on, the parts are separate modules.
 

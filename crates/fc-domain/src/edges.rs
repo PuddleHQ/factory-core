@@ -3,7 +3,7 @@
 
 use crate::ids::TaskId;
 use crate::model::{DepCause, DropReason, TaskState, Until};
-use crate::state::{LandingRecord, State, Task};
+use crate::state::{LandingRecord, Refused, State, Task};
 use std::collections::BTreeSet;
 
 /// Where an edge stands. The waiting filter, the move and the alert all read
@@ -99,6 +99,26 @@ impl State {
             .filter(|(dep, until)| self.edge_state(**dep, **until) != EdgeState::Met)
             .map(|(dep, _)| *dep)
             .collect()
+    }
+
+    /// The checks of `core task remove-dep`: a `done` edge of a row that has
+    /// not started. An `ended` edge is the core's own (F4-J23).
+    pub(crate) fn can_remove_dep(&self, task_id: TaskId, dep: TaskId) -> Result<(), Refused> {
+        let Some(task) = self.tasks.get(&task_id) else {
+            return Err(Refused(format!("{task_id} is not a task")));
+        };
+        let why = match task.deps.get(&dep) {
+            _ if !task.state.is_unstarted() => {
+                format!("{task_id} has started or ended, so it does not wait for a dep")
+            }
+            Some(Until::Done) => return Ok(()),
+            Some(Until::Ended) => format!(
+                "the core set the dep of {task_id} on {dep}, which ends once {dep} has ended: \
+                 no command removes it"
+            ),
+            None => format!("{task_id} has no dep on {dep}"),
+        };
+        Err(Refused(why))
     }
 
     /// `task_id`, and every task that it waits for, over any number of edges.

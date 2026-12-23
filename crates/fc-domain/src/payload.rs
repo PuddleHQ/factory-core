@@ -95,8 +95,8 @@ pub struct TaskCreated {
     pub source: TaskSource,
 }
 
-/// The task behind an edge ended without doing the work, so the edge to `dep`
-/// moves to each task of `to`. An empty `to` removes it (flow 4 §2).
+/// The edge to `dep` moves to each task of `to`, since `dep` ended without
+/// doing the work. An empty `to` removes it (flow 4 §2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDepChanged {
     pub task_id: TaskId,
@@ -115,6 +115,13 @@ pub struct TaskUnstuck {
 /// condition it clears. `reason` names the condition that no longer holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskUnstickCancelled {
+    pub task_id: TaskId,
+    pub reason: String,
+}
+
+/// `core task drop`. The core answers with the end of the row and its jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDropRequested {
     pub task_id: TaskId,
     pub reason: String,
 }

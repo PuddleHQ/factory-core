@@ -8,7 +8,7 @@ use crate::model::{
     CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
     TaskState,
 };
-use crate::payload::{HostSpoolAcked, ReviewStatus, TaskCreated};
+use crate::payload::{HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews;
 use crate::state::{AttemptState, FailingEffect, Owner, Refused, State};
@@ -340,6 +340,18 @@ impl State {
         }
     }
 
+    fn admit_repo(&self, e: &RepoEnrolled) -> Result<(), Refused> {
+        if self.repos.contains_key(&e.repo) {
+            return Err(Refused(format!("{} is already enrolled", e.repo)));
+        }
+        if e.integration_branch.is_empty() {
+            return Err(Refused(
+                "an integration branch is required: no branch name is assumed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn can_retry_effects(&self) -> Result<(), Refused> {
         if self.failing_effects.iter().any(FailingEffect::is_given_up) {
             Ok(())
@@ -356,17 +368,14 @@ impl State {
     pub fn admit(&self, command: &EventBody) -> Result<(), Refused> {
         let refuse = |why: String| Err(Refused(why));
         match command {
-            EventBody::RepoEnrolled(e) if self.repos.contains_key(&e.repo) => {
-                refuse(format!("{} is already enrolled", e.repo))
-            }
-            EventBody::RepoEnrolled(e) if e.integration_branch.is_empty() => {
-                refuse("an integration branch is required: no branch name is assumed".into())
-            }
+            EventBody::RepoEnrolled(e) => self.admit_repo(e),
             EventBody::HostEnrolled(e) if self.hosts.contains_key(&e.host_id) => {
                 refuse(format!("host {} is already enrolled", e.host_id))
             }
             EventBody::TaskCreated(e) => self.admit_task(e),
             EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
+            EventBody::TaskDropRequested(e) => self.can_drop(e.task_id),
+            EventBody::TaskDepChanged(e) => self.can_remove_dep(e.task_id, e.dep),
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
@@ -374,9 +383,7 @@ impl State {
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
-            | EventBody::RepoEnrolled(_)
             | EventBody::HostEnrolled(_)
-            | EventBody::TaskDepChanged(_)
             | EventBody::TaskUnstickCancelled(_)
             | EventBody::StopSet(_)
             | EventBody::StopCleared(_)

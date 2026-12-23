@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 27;
+pub const STATE_VERSION: u32 = 28;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -356,6 +356,9 @@ pub struct Task {
     pub pr_intent: Option<PrIntent>,
     /// The reason of an `unstick` whose job is not placed yet (J98).
     pub unstick: Option<String>,
+    /// The reason of the `core task drop` that ends the row. A person wrote
+    /// it, and no prompt has it.
+    pub drop: Option<String>,
     /// How many deaths in a row took a timed backoff; indexes the schedule.
     pub backoff_step: u32,
     /// Infrastructure requeues in a row (G12).

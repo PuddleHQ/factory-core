@@ -822,6 +822,46 @@ fn edges() -> Sim {
     sim
 }
 
+/// The ways out of a wait: a row dropped in its backoff, one dropped while it
+/// is queued, one whose drop comes after its launch, and an edge to a dropped
+/// row that is removed.
+fn ways_out() -> Sim {
+    let (mut sim, first) = Sim::running();
+    let drop_task = |n| {
+        EventBody::TaskDropRequested(TaskDropRequested {
+            task_id: TaskId(n),
+            reason: "nobody needs it".into(),
+        })
+    };
+    let row = |n, dep| {
+        let mut row = task(n, Priority::P2);
+        row.deps = vec![Edge::done(TaskId(dep))];
+        EventBody::TaskCreated(row)
+    };
+    sim.input(row(2, 1));
+    sim.input(row(3, 2));
+    sim.input(death(first, Cause::Network));
+    sim.input(drop_task(1));
+    sim.input(drop_task(2));
+    let lost: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(lost, [AlertKind::DepDropped]);
+    sim.input(EventBody::TaskDepChanged(TaskDepChanged {
+        task_id: TaskId(3),
+        dep: TaskId(2),
+        to: vec![],
+        cause: DepCause::Removed,
+    }));
+    sim.input(drop_task(3));
+    let dropped = TaskState::Dropped {
+        reason: DropReason::User,
+    };
+    assert_eq!(
+        [1, 2, 3].map(|n| sim.task_state(n)),
+        [dropped.clone(), dropped, TaskState::Running]
+    );
+    sim
+}
+
 /// A checkpoint, and the refused results whose texts replay recomputes
 /// (F5-J35): of another kind, and of a branch without its `head_sha`.
 fn refusals() -> Sim {
@@ -926,6 +966,7 @@ fn every_run() -> Vec<Sim> {
         kept_directory(),
         holds(),
         edges(),
+        ways_out(),
         refusals(),
         posted_verdicts(),
     ]);
