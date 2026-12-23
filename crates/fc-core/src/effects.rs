@@ -40,6 +40,10 @@ fn is_github(intent: &Intent) -> bool {
     )
 }
 
+fn is_disarm(intent: &Intent) -> bool {
+    matches!(intent, Intent::Disarm { .. })
+}
+
 pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<String>) {
     let mut watch = writer.watch();
     // A failed intent waits before its next try, doubling to its cap.
@@ -47,14 +51,22 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
     loop {
         let state = watch.borrow_and_update().clone();
         let now = Instant::now();
-        let next = state.outbox().into_iter().filter(is_github).find(|intent| {
+        let due = |intent: &Intent| {
             retry
                 .get(&format!("{intent:?}"))
                 .is_none_or(|(at, _)| *at <= now)
-        });
-        if let Some(intent) = next {
+        };
+        // The runner makes one call at a time, and a disarm is what stops a
+        // merge: a due disarm goes before every other due effect (F6-J20).
+        let (disarms, others): (Vec<Intent>, Vec<Intent>) = state
+            .outbox()
+            .into_iter()
+            .filter(is_github)
+            .filter(due)
+            .partition(is_disarm);
+        if let Some(intent) = disarms.into_iter().chain(others).next() {
             let id = format!("{intent:?}");
-            let cap = if matches!(intent, Intent::Disarm { .. }) {
+            let cap = if is_disarm(&intent) {
                 MAX_DISARM_RETRY
             } else {
                 MAX_RETRY
