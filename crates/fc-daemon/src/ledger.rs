@@ -82,8 +82,8 @@ pub struct AttemptRecord {
 }
 
 impl AttemptRecord {
-    /// Whether the attempt judges a head, so that its directory is no
-    /// worktree (flow 5 §3.10). Only a job without a task names its directory
+    /// Whether the attempt judges a head or reads a branch, so that its
+    /// directory is no worktree (flow 5 §3.10). Only a job without a task names its directory
     /// after itself, which a placement that was cut off shows too. Its run
     /// writes no branch.
     #[must_use]

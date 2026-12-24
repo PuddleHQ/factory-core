@@ -1594,6 +1594,7 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
                 last_failure: String::new(),
                 previous_verdict: String::new(),
                 task_text: String::new(),
+                ..pb::Worktree::default()
             }),
             tools: Some(pb::ToolProfile {
                 tools: ["Read", "Edit", "Write", "Glob", "Grep", "Bash"]
@@ -1821,6 +1822,7 @@ fn a_review_job_is_assigned_a_read_only_checkout_of_the_head_it_reviews() {
                 last_failure: String::new(),
                 previous_verdict: String::new(),
                 task_text: String::new(),
+                ..pb::Worktree::default()
             }),
             // No shell, and nothing pre-approved.
             tools: Some(pb::ToolProfile {

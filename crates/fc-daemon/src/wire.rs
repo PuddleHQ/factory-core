@@ -4,7 +4,8 @@
 //! to a narrow alphabet before anything uses it. A branch is an argument of
 //! git only, and may be any name git takes that a shell would not read.
 
-use fc_proto::hostlink::v1::core_msg::Body;
+use fc_proto::checkout::check_files;
+use fc_proto::hostlink::v1::{Worktree, core_msg::Body};
 
 /// A name that is one path segment and no option: letters, digits, `-`, `_`
 /// and `.`, starting with a letter or a digit.
@@ -33,6 +34,30 @@ fn sha_or_empty(what: &str, value: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{what} {value:?} is not a commit id"))
 }
 
+/// A checkout to read names its branch and its files, and nothing that
+/// another placement works from. Its directory is that of its job: a
+/// placement deletes what is there, and the directory of a task holds the
+/// work of its attempts.
+fn read_checkout(job_id: &str, wt: &Worktree) -> Result<(), String> {
+    let of_another = [
+        &wt.branch,
+        &wt.start_from_sha,
+        &wt.previous_verdict,
+        &wt.task_text,
+    ];
+    if wt.judged_head || of_another.iter().any(|field| !field.is_empty()) {
+        return Err("a checkout to read names its branch and its files only".to_owned());
+    }
+    if wt.task_id != job_id {
+        return Err(format!(
+            "a checkout to read is placed for its job {job_id:?}, not for {:?}",
+            wt.task_id
+        ));
+    }
+    branch("read_branch", &wt.read_branch)?;
+    check_files(&wt.files)
+}
+
 /// Refuses a command whose job, task, branch or commit could leave its
 /// directory, read as an option, or end a quoted string.
 pub fn check(body: &Body) -> Result<(), String> {
@@ -41,6 +66,12 @@ pub fn check(body: &Body) -> Result<(), String> {
             segment("job_id", &a.job_id)?;
             let wt = a.worktree.clone().unwrap_or_default();
             segment("task_id", &wt.task_id)?;
+            if !wt.read_branch.is_empty() {
+                return read_checkout(&a.job_id, &wt);
+            }
+            if !wt.files.is_empty() {
+                return Err("only a checkout to read has files beside it".to_owned());
+            }
             if wt.judged_head {
                 // Checked out at its commit, on no branch.
                 if !wt.branch.is_empty() || wt.start_from_sha.is_empty() {

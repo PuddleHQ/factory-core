@@ -34,7 +34,8 @@ pub const PROTOCOL_MAJOR: u32 = 1;
 /// 1: a judged head and its base come from the remote and not from the
 /// mirror (F5-J39).
 /// 2: the last verdict and the task are written beside the head (F5-J44).
-pub const PROTOCOL_MINOR: u32 = 2;
+/// 3: the head of a branch is placed for a run that reads it (F5-J111).
+pub const PROTOCOL_MINOR: u32 = 3;
 /// `Kill.grace_s` when the core leaves it 0, and the grace of a disposition
 /// KILL, which carries none (F5-J14).
 const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -555,7 +556,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// sweep after it. A kill whose reads of `/proc` hang takes up to a minute:
 /// 10 s more for each of its two last looks at the group. The cleanup then
 /// keeps the directory, and the core asks again when the daemon starts anew.
-const RUN_ENDS: Duration = Duration::from_secs(40);
+pub(crate) const RUN_ENDS: Duration = Duration::from_secs(40);
 /// How long a cleanup waits for a process that was killed and still holds its
 /// working directory.
 const PROCESS_ENDS: Duration = Duration::from_secs(5);
@@ -586,8 +587,10 @@ fn have_ended<'a>(ctx: &Ctx, mut attempts: impl Iterator<Item = &'a AttemptKey>)
 /// Waits until no earlier attempt of the job runs here (F6-J151). At a
 /// `Register` the core gives up the run that the daemon reports and sends the
 /// next attempt at once, while the old run has the grace of its kill to end in.
-/// A run that outlasts the wait has no kill that works, and holds the next one
-/// back no longer.
+/// An attempt outlasts the wait when it is still being placed, when the reads
+/// of `/proc` in its kill hang, which can take a minute, or when no kill works.
+/// A judged head is then placed beside it, and a worktree on its branch is
+/// refused (F5-J110).
 pub(crate) async fn earlier_attempts_end(ctx: &Ctx, rec: &AttemptRecord) {
     let mut earlier: Vec<AttemptKey> = Vec::new();
     for record in ctx.task_records(&rec.task_id).unwrap_or_default() {
@@ -597,7 +600,7 @@ pub(crate) async fn earlier_attempts_end(ctx: &Ctx, rec: &AttemptRecord) {
     }
     if !holds_within(RUN_ENDS, || have_ended(ctx, earlier.iter())).await {
         crate::log(&format!(
-            "{:?} starts beside an earlier attempt, which has not ended",
+            "{:?} is placed while an earlier attempt has not ended",
             rec.key
         ));
     }

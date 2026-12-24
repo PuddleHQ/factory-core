@@ -20,7 +20,7 @@ use fc_daemon::config::Config;
 use fc_daemon::git::remove_judged;
 use fc_daemon::ledger::AttemptKey;
 use fc_proto::hostlink::v1::{
-    Cleanup, CleanupDone, Disposition, KeptPath, Kill, core_msg, daemon_msg::Body,
+    Cleanup, CleanupDone, Disposition, KeptPath, Kill, TextFile, core_msg, daemon_msg::Body,
     disposition::Action, reject::Reason,
 };
 use serde_json::{Value, json};
@@ -163,6 +163,60 @@ async fn a_cleanup_removes_every_attempt_of_the_job_and_leaves_the_mirror_as_it_
     assert_eq!(worktrees(), before);
     assert!(before.contains("work/T-9/a1"), "{before}");
     assert!(work.join("T-9/a1/README").exists());
+}
+
+/// The whole life of a run that reads a branch (flow 5 §3.10): the core learns
+/// which commit it read, nothing is attested for it, and its directory goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_reads_a_branch_reports_its_commit_and_leaves_nothing() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let head = push_change(&host);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let mut reads = host.assign("J-1", "J-1", &json!({"steps": verdict()}));
+    if let core_msg::Body::Assign(reads) = &mut reads {
+        let worktree = reads.worktree.as_mut().unwrap();
+        worktree.branch = String::new();
+        worktree.read_branch = "change".into();
+        worktree.files = vec![TextFile {
+            name: "question.txt".into(),
+            text: "?".into(),
+        }];
+    }
+    let dir = host.dir.path().join("work/J-1/a1");
+
+    link.send(1, reads).await;
+    let msgs = link.until(is_terminal).await;
+    let question = std::fs::read_to_string(dir.join("question.txt")).unwrap();
+    let servers = host.dir.path().join("state/runs/J-1.a1/mcp.json");
+    let servers = std::fs::read_to_string(servers).unwrap();
+    std::fs::write(dir.join("head/scratch"), "new\n").unwrap();
+    link.send(2, cleanup("J-1", &[])).await;
+    let removed = done(&mut link).await;
+
+    let mut started = Vec::new();
+    for msg in &msgs {
+        if let Some(Body::Started(s)) = &msg.body {
+            started.push((
+                s.worktree_path.clone(),
+                s.branch.clone(),
+                s.base_sha.clone(),
+            ));
+        }
+    }
+    assert_eq!(started, [(dir.display().to_string(), String::new(), head)]);
+    let Some(Body::Result(result)) = &msgs.last().unwrap().body else {
+        panic!("no result: {msgs:#?}")
+    };
+    assert_eq!(result.branch, None);
+    assert_eq!(
+        (question.as_str(), servers.as_str()),
+        ("?", r#"{"mcpServers":{}}"#)
+    );
+    assert_eq!(removed, answer("J-1", &[&dir], &[]));
+    assert!(!host.dir.path().join("work/J-1").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

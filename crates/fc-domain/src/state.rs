@@ -10,7 +10,7 @@ use crate::ids::{
 use crate::knobs;
 use crate::landing::REVIEW;
 use crate::model::{
-    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
+    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Checkout, CleanupOf, Conclusion,
     CoreConfig, Effect, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties, HostState,
     JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval, LimitSource, Limits,
     MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason,
@@ -238,11 +238,10 @@ pub struct Registration {
 }
 
 impl Registration {
-    /// Whether the daemon can place what the kind works on. An older one takes
-    /// a judged head from the mirror, which a worker can write, or leaves out
-    /// a file that the prompt of a review names (F5-J44).
-    pub(crate) fn places(&self, kind: JobKind) -> bool {
-        !kind.judges_a_head() || self.protocol.minor >= knobs::JUDGED_HEAD_MINOR
+    /// Whether the daemon can place what a run works on.
+    #[must_use]
+    pub fn places(&self, checkout: Checkout) -> bool {
+        self.protocol.minor >= checkout.daemon_minor()
     }
 }
 

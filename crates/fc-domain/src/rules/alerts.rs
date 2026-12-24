@@ -508,11 +508,9 @@ fn repos_without_a_reviewer(state: &State) -> impl Iterator<Item = Alert> + '_ {
 }
 
 fn unfittable(candidate: &Candidate<'_>) -> Alert {
-    let daemon = if candidate.class().kind.judges_a_head() {
-        let minor = knobs::JUDGED_HEAD_MINOR;
-        format!(", with a daemon of protocol minor {minor} or later")
-    } else {
-        String::new()
+    let daemon = match candidate.class().kind.checkout().daemon_minor() {
+        0 => String::new(),
+        minor => format!(", with a daemon of protocol minor {minor} or later"),
     };
     Alert {
         kind: AlertKind::Unfittable,

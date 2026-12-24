@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use fc_proto::hostlink::v1::Worktree;
@@ -145,7 +145,7 @@ impl Drop for KillGroup {
 /// that takes only one that is stuck in the kernel.
 const KILLED_LIMIT: Duration = Duration::from_secs(10);
 
-/// Git in the repository of a judged head (`place_judged`), on a commit
+/// Git in the repository of a run that only reads (`place_read_only`), on a commit
 /// somebody else wrote. The only config it reads is that repository's own,
 /// which names no remote, filter, driver, hook or monitor: not the user's
 /// config and not the system's. It reads no attributes of the commit and no
@@ -215,8 +215,25 @@ async fn output_until(
     Ok(Some(out.context("running git")?))
 }
 
-static MIRROR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
-    LazyLock::new(Default::default);
+/// One lock for each mirror.
+type Locks = LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>;
+
+/// Held by a placement from its clone to its end.
+static MIRROR_LOCKS: Locks = LazyLock::new(Default::default);
+/// Held while the worktrees of the mirror and their branches change. A
+/// removal takes this one only, so it never waits for a fetch, which has no
+/// limit.
+static WORKTREE_LOCKS: Locks = LazyLock::new(Default::default);
+
+async fn locked(locks: &Locks, mirror: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = locks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(mirror.to_owned())
+        .or_default()
+        .clone();
+    lock.lock_owned().await
+}
 
 #[must_use]
 pub fn mirror_path(cfg: &Config, repo: &str) -> PathBuf {
@@ -242,28 +259,29 @@ pub fn worktree_path(cfg: &Config, task_id: &str, attempt: u32) -> PathBuf {
 
 /// Creates the attempt's worktree on `task/<task_id>` (`wt.branch`), from the
 /// branch's remote head when it exists, else `start_from_sha`, else the
-/// remote head of `base_branch` as this fetch found it. A judged head is
-/// placed by `place_judged` instead, without the mirror and its lock.
+/// remote head of `base_branch` as this fetch found it. What a run only reads
+/// is placed by `place_read_only` instead, without the mirror and its lock.
 /// Idempotent: a leftover directory of the same attempt is replaced, since
 /// nothing was spawned in it.
+///
+/// Another worktree that holds the branch lets go of it (`Linked::let_go`),
+/// whichever task it is of. `in_use` gives the directory of every other
+/// attempt that still runs on this host. When one of them is in the way, this
+/// is an error and every worktree is as it was (F5-J110). Commits that origin
+/// does not have get a ref first (`keep_commits`).
 pub async fn prepare(
     cfg: &Config,
     helper: &str,
     key: &AttemptKey,
     wt: &Worktree,
+    in_use: impl Fn() -> std::io::Result<Vec<(AttemptKey, PathBuf)>>,
 ) -> anyhow::Result<Placed> {
     let path = worktree_path(cfg, &wt.task_id, key.attempt);
-    if wt.judged_head {
-        return place_judged(cfg, helper, key, &path, wt).await;
+    if wt.only_reads() {
+        return place_read_only(cfg, helper, key, &path, wt).await;
     }
     let mirror = mirror_path(cfg, &wt.repo);
-    let lock = MIRROR_LOCKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(mirror.clone())
-        .or_default()
-        .clone();
-    let _guard = lock.lock().await;
+    let _placing = locked(&MIRROR_LOCKS, &mirror).await;
 
     if !mirror.join("HEAD").exists() {
         std::fs::create_dir_all(&cfg.mirror_root)?;
@@ -299,19 +317,34 @@ pub async fn prepare(
     }
     git_authed(&mirror, helper, &["fetch", "--prune", "origin"]).await?;
 
-    if path.exists() {
-        // Best effort: whatever is left, prune and `worktree add -B` settle it.
-        git(
-            &mirror,
-            &["worktree", "remove", "--force", &path.to_string_lossy()],
-        )
-        .await
-        .ok();
-        std::fs::remove_dir_all(&path).ok();
+    let _moving = locked(&WORKTREE_LOCKS, &mirror).await;
+    let linked = linked(&mirror)?;
+    let mut in_the_way = vec![&path];
+    for worktree in &linked {
+        if !worktree.holds(&wt.branch)?.is_empty() {
+            in_the_way.push(&worktree.path);
+        }
     }
+    refuse_in_use(&in_the_way, &in_use()?)?;
+    let branch = format!("refs/heads/{}", wt.branch);
+    keep_commits(&mirror, &wt.branch, &mirror, &branch).await?;
+    for worktree in linked.iter().filter(|w| real(&w.path) == real(&path)) {
+        keep_commits(&mirror, &wt.branch, &worktree.entry, "HEAD").await?;
+    }
+    if let Err(e) = drop_old_commits(&mirror).await {
+        crate::log(&format!("old commits stay in {LEFT}: {e:#}"));
+    }
+    // Best effort: whatever is left, prune and `worktree add -B` settle it.
+    // The second `--force` is for a worktree that somebody locked.
+    let own = path.to_string_lossy();
+    let remove = ["worktree", "remove", "--force", "--force", &own];
+    git(&mirror, &remove).await.ok();
+    std::fs::remove_dir_all(&path).ok();
     git(&mirror, &["worktree", "prune"]).await?;
+    for worktree in self::linked(&mirror)? {
+        worktree.let_go(&mirror, &wt.branch).await?;
+    }
     let task_dir = path.parent().context("worktree path has a parent")?;
-    detach_siblings(task_dir).await;
 
     let remote_head = |branch: &str| {
         let commit = format!("refs/remotes/origin/{branch}^{{commit}}");
@@ -463,22 +496,25 @@ impl JudgedDir {
 
 /// The integration branch's tip in the repository of a judged head.
 const JUDGED_BASE: &str = "refs/judged/base";
+/// The tip of the branch in the repository of a run that reads it.
+const READ_HEAD: &str = "refs/read/head";
 
-/// Places the commit a run judges (`Worktree.judged_head`) in `dir`: the
-/// commit itself, detached and on no branch, in `head`, its diff against
-/// the merge base with the integration branch in `base.diff`, and each text
-/// of the core that is not empty in its file: `last_failure`,
-/// `previous_verdict` and `task_text`. The run starts in `dir`, which is no
-/// repository, so the runtime reads the checkout as files and takes no
-/// settings from it. The daemon writes the diff, because the run has no shell
-/// to ask git for it.
+/// Places what a run only reads in `dir`: a commit, detached and on no branch,
+/// in `head`, and the core's texts in files beside it. For a run that judges
+/// (`Worktree.judged_head`) that is the commit the core names, with its diff
+/// against the merge base with the integration branch in `base.diff`. For any
+/// other it is the head of `Worktree.read_branch` at this fetch, without its
+/// history, and `Placed.base_sha` says which commit that was. The run starts
+/// in `dir`, which is no repository, so the runtime reads the checkout as
+/// files and takes no settings from it. The daemon writes the diff, because
+/// the run has no shell to ask git for it.
 ///
 /// `head` is a repository of its own, and the commit and the integration
 /// branch come into it straight from the remote. A run with a shell shares
 /// the mirror and can write its refs, its config and its objects, so nothing
 /// here comes from the mirror. The fetch names the URL and the helper on its
 /// command line: the repository keeps no remote and no credential helper.
-async fn place_judged(
+async fn place_read_only(
     cfg: &Config,
     helper: &str,
     key: &AttemptKey,
@@ -491,7 +527,6 @@ async fn place_judged(
         until: Instant::now() + length,
         marker: marker(cfg, key),
     };
-    let head = wt.start_from_sha.as_str();
     let checkout = dir.join(judged::CHECKOUT);
     let of_job = cfg.work_root.join(&wt.task_id);
     std::fs::create_dir_all(&of_job).with_context(|| format!("creating {}", of_job.display()))?;
@@ -506,28 +541,23 @@ async fn place_judged(
     // No template: a template directory can hold hooks and `info/attributes`.
     let init = ["init", "--quiet", "--template=", judged::CHECKOUT];
     git_judged(dir, &placement, &init).await?;
-    let authed = authed(helper);
     let url = cfg.repo_url(&wt.repo);
-    let base = format!("+refs/heads/{}:{JUDGED_BASE}", wt.base_branch);
-    let mut fetch: Vec<&str> = authed.iter().map(String::as_str).collect();
-    fetch.extend([
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        // FETCH_HEAD would hold the URL.
-        "--no-write-fetch-head",
-        // Maintenance can detach, and then no kill of the group reaches it.
-        "--no-auto-maintenance",
-        &url,
-        head,
-        &base,
-    ]);
-    git_judged(&checkout, &placement, &fetch).await?;
-    kill::at(kill::REVIEW, "placement-after-fetch");
+    let head = if wt.judged_head {
+        let base = format!("+refs/heads/{}:{JUDGED_BASE}", wt.base_branch);
+        let what = [url.as_str(), &wt.start_from_sha, &base];
+        fetch(&checkout, &placement, helper, &what).await?;
+        kill::at(kill::REVIEW, "placement-after-fetch");
+        wt.start_from_sha.clone()
+    } else {
+        let branch = format!("+refs/heads/{}:{READ_HEAD}", wt.read_branch);
+        let what = ["--depth=1", &url, &branch];
+        fetch(&checkout, &placement, helper, &what).await?;
+        git_judged(&checkout, &placement, &["rev-parse", "--verify", READ_HEAD]).await?
+    };
     git_judged(
         &checkout,
         &placement,
-        &["checkout", "--quiet", "--detach", head],
+        &["checkout", "--quiet", "--detach", &head],
     )
     .await?;
     // A checkout that could not write all of a file still exits 0, so its
@@ -539,10 +569,69 @@ async fn place_judged(
     git_judged(&checkout, &placement, &changed)
         .await
         .context("the checkout does not hold the files of the head")?;
-    let main = &wt.base_branch;
+    if wt.judged_head {
+        write_diff(dir, &checkout, &placement, wt).await?;
+    }
+    for (name, text) in [
+        (judged::LAST_FAILURE, &wt.last_failure),
+        (judged::PREVIOUS_VERDICT, &wt.previous_verdict),
+        (judged::TASK, &wt.task_text),
+    ] {
+        if !text.is_empty() {
+            write_text(dir, name, text)?;
+        }
+    }
+    for file in &wt.files {
+        write_text(dir, &file.name, &file.text)?;
+    }
+    unfinished.placed = true;
+    Ok(Placed {
+        worktree: dir.to_owned(),
+        branch: String::new(),
+        base_sha: head,
+    })
+}
+
+fn write_text(dir: &Path, name: &str, text: &str) -> anyhow::Result<()> {
+    std::fs::write(dir.join(name), text).with_context(|| format!("writing {name}"))
+}
+
+/// Fetches `what`, the URL and the refspecs, into the repository of a run
+/// that only reads.
+async fn fetch(
+    checkout: &Path,
+    placement: &Placement,
+    helper: &str,
+    what: &[&str],
+) -> anyhow::Result<()> {
+    let authed = authed(helper);
+    let mut fetch: Vec<&str> = authed.iter().map(String::as_str).collect();
+    fetch.extend([
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        // FETCH_HEAD would hold the URL.
+        "--no-write-fetch-head",
+        // Maintenance can detach, and then no kill of the group reaches it.
+        "--no-auto-maintenance",
+    ]);
+    fetch.extend(what);
+    git_judged(checkout, placement, &fetch).await?;
+    Ok(())
+}
+
+/// Writes the diff of a judged head against its one merge base with the
+/// integration branch.
+async fn write_diff(
+    dir: &Path,
+    checkout: &Path,
+    placement: &Placement,
+    wt: &Worktree,
+) -> anyhow::Result<()> {
+    let (head, main) = (wt.start_from_sha.as_str(), &wt.base_branch);
     let bases = git_judged(
-        &checkout,
-        &placement,
+        checkout,
+        placement,
         &["merge-base", "--all", JUDGED_BASE, head],
     )
     .await
@@ -562,42 +651,207 @@ async fn place_judged(
     let file = std::fs::File::create(&diff)?;
     // `.gitmodules` of the head can say that a submodule's change is ignored.
     let args = ["diff", "--ignore-submodules=none", &bases, head];
-    git_judged_to(&checkout, &placement, &args, file.into()).await?;
+    git_judged_to(checkout, placement, &args, file.into()).await?;
     if std::fs::metadata(&diff)?.len() == 0 {
         bail!("the head changes nothing against {main}");
     }
-    for (name, text) in [
-        (judged::LAST_FAILURE, &wt.last_failure),
-        (judged::PREVIOUS_VERDICT, &wt.previous_verdict),
-        (judged::TASK, &wt.task_text),
-    ] {
-        if !text.is_empty() {
-            std::fs::write(dir.join(name), text).with_context(|| format!("writing {name}"))?;
-        }
-    }
-    unfinished.placed = true;
-    Ok(Placed {
-        worktree: dir.to_owned(),
-        branch: String::new(),
-        base_sha: head.to_owned(),
-    })
+    Ok(())
 }
 
-/// An earlier attempt's worktree of the same task still has the branch
-/// checked out; detaching it lets the new attempt take the branch. Its
-/// commits stay reachable from its HEAD until cleanup. `prepare` has
-/// removed the new attempt's own directory before.
-async fn detach_siblings(task_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(task_dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.join(".git").exists() {
-            // Best effort: a sibling that keeps the branch fails `worktree add -B` loudly.
-            git(&p, &["checkout", "--quiet", "--detach"]).await.ok();
+/// A worktree of the mirror. `entry` is its git directory in the mirror, and
+/// the daemon reads and changes the worktree there only. The `.git` in the
+/// worktree itself is the run's to write, and can name another repository.
+struct Linked {
+    path: PathBuf,
+    entry: PathBuf,
+}
+
+/// What keeps a branch in a worktree. Git moves no branch that one of these
+/// names, and a worktree can have more than one of them.
+enum Hold {
+    Head,
+    /// The file that names the branch being rebased.
+    Rebase(&'static str),
+    /// The branches that `git rebase --update-refs` moves at its end.
+    UpdateRefs,
+    Bisect,
+}
+
+const UPDATE_REFS: &str = "rebase-merge/update-refs";
+/// Where `git bisect reset` goes back to: a branch without `refs/heads/`, or
+/// a commit.
+const BISECT_START: &str = "BISECT_START";
+
+/// The text of a file, or `None` when it is not there.
+fn text_of(file: &Path) -> anyhow::Result<Option<String>> {
+    match std::fs::read(file) {
+        Ok(text) => Ok(Some(String::from_utf8_lossy(&text).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => bail!("reading {}: {e}", file.display()),
+    }
+}
+
+/// The worktrees that the mirror has an entry for, also those whose directory
+/// is gone.
+fn linked(mirror: &Path) -> anyhow::Result<Vec<Linked>> {
+    let mut linked = Vec::new();
+    let entries = mirror.join("worktrees");
+    if !entries.try_exists()? {
+        return Ok(linked);
+    }
+    for entry in std::fs::read_dir(entries)? {
+        let entry = entry?.path();
+        // Git can write the path relative to the entry.
+        let git_file = text_of(&entry.join("gitdir"))?.map(|file| entry.join(file.trim_end()));
+        if let Some(path) = git_file.as_deref().and_then(Path::parent) {
+            let path = path.to_owned();
+            linked.push(Linked { path, entry });
         }
     }
+    Ok(linked)
+}
+
+impl Linked {
+    fn holds(&self, branch: &str) -> anyhow::Result<Vec<Hold>> {
+        let full = format!("refs/heads/{branch}");
+        let has_line = |file: &str, line: &str| {
+            let text = text_of(&self.entry.join(file))?;
+            anyhow::Ok(text.is_some_and(|text| text.lines().any(|l| l == line)))
+        };
+        let mut holds = Vec::new();
+        if has_line("HEAD", &format!("ref: {full}"))? {
+            holds.push(Hold::Head);
+        }
+        for file in ["rebase-merge/head-name", "rebase-apply/head-name"] {
+            if has_line(file, &full)? {
+                holds.push(Hold::Rebase(file));
+            }
+        }
+        if has_line(UPDATE_REFS, &full)? {
+            holds.push(Hold::UpdateRefs);
+        }
+        if has_line(BISECT_START, branch)? {
+            holds.push(Hold::Bisect);
+        }
+        Ok(holds)
+    }
+
+    /// Lets go of the branch and changes no file and no index entry of the
+    /// worktree. A merge, a rebase or a bisect there goes on as one that was
+    /// started from a commit and not from a branch. The commands that end one
+    /// (`git rebase --quit`, `git bisect reset`) would lose where it was, and
+    /// `git checkout --detach` refuses a worktree with an unfinished merge.
+    async fn let_go(&self, mirror: &Path, branch: &str) -> anyhow::Result<()> {
+        let full = format!("refs/heads/{branch}");
+        for hold in self.holds(branch)? {
+            match hold {
+                Hold::Head => {
+                    let detach = ["--git-dir=.", "update-ref", "--no-deref", "HEAD", "HEAD"];
+                    git(&self.entry, &detach).await?;
+                }
+                // What git itself writes for a rebase without a branch.
+                Hold::Rebase(file) => std::fs::write(self.entry.join(file), "detached HEAD\n")?,
+                Hold::UpdateRefs => {
+                    let file = self.entry.join(UPDATE_REFS);
+                    let text = text_of(&file)?.unwrap_or_default();
+                    // Three lines for each branch: its name, the commit
+                    // before the rebase and the commit after it.
+                    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+                    let others = lines
+                        .chunks(3)
+                        .filter(|of| of.first().is_none_or(|name| name.trim_end() != full));
+                    std::fs::write(file, others.flatten().copied().collect::<String>())?;
+                }
+                Hold::Bisect => {
+                    let tip = git(mirror, &["rev-parse", "--verify", &full]).await?;
+                    std::fs::write(self.entry.join(BISECT_START), format!("{tip}\n"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The refs that keep commits a placement would leave without a name:
+/// `refs/left/<task>/<commit>`.
+const LEFT: &str = "refs/left";
+/// How many days such a ref stays.
+const LEFT_DAYS: u64 = 30;
+
+/// Gives the commit that `name` has in `git_dir` a ref in the mirror, when
+/// origin does not have it. The branch is about to move and the worktree to
+/// go, and git deletes a commit that nothing names (F5-J113).
+async fn keep_commits(
+    mirror: &Path,
+    branch: &str,
+    git_dir: &Path,
+    name: &str,
+) -> anyhow::Result<()> {
+    let commit = format!("{name}^{{commit}}");
+    let read = ["--git-dir=.", "rev-parse", "--verify", "--quiet", &commit];
+    let Ok(tip) = git(git_dir, &read).await else {
+        return Ok(());
+    };
+    let unpushed = ["rev-list", "-n1", &tip, "--not", "--remotes=origin"];
+    if git(mirror, &unpushed).await?.is_empty() {
+        return Ok(());
+    }
+    let task = branch.strip_prefix("task/").unwrap_or(branch);
+    let left = format!("{LEFT}/{task}/{tip}");
+    // Its reflog says since when it is there, and git adds no line for a ref
+    // that stays the same. `name` still has the commit meanwhile.
+    git(mirror, &["update-ref", "-d", &left]).await?;
+    let why = "left by a placement";
+    let keep = ["update-ref", "--create-reflog", "-m", why, &left, &tip];
+    git(mirror, &keep).await?;
+    crate::log(&format!(
+        "commits of {branch} that origin does not have stay for {LEFT_DAYS} days: git -C {} log {left}",
+        mirror.display()
+    ));
+    Ok(())
+}
+
+/// Deletes the refs of `keep_commits` that are older than `LEFT_DAYS`. One
+/// without a reflog is older: git drops the lines of a reflog after 90 days.
+async fn drop_old_commits(mirror: &Path) -> anyhow::Result<()> {
+    let refs = git(mirror, &["for-each-ref", "--format=%(refname)", LEFT]).await?;
+    let glob = format!("--glob={LEFT}/*");
+    let dates = ["log", "-g", &glob, "--date=unix", "--format=%gD"];
+    let dates = git(mirror, &dates).await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let is_new = |left: &str| {
+        dates.lines().any(|line| {
+            let since = line.strip_prefix(left).and_then(|at| at.strip_prefix("@{"));
+            let since = since.and_then(|at| at.strip_suffix('}')?.parse().ok());
+            since.is_some_and(|since| now.saturating_sub(since) / (24 * 60 * 60) < LEFT_DAYS)
+        })
+    };
+    for left in refs.lines().filter(|left| !is_new(left)) {
+        git(mirror, &["update-ref", "-d", left]).await?;
+    }
+    Ok(())
+}
+
+/// The path without links, as git names a worktree.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// An error when one of `worktrees` is the directory of an attempt of
+/// `in_use`, or is in it.
+fn refuse_in_use(worktrees: &[&PathBuf], in_use: &[(AttemptKey, PathBuf)]) -> anyhow::Result<()> {
+    for worktree in worktrees {
+        let of = |(_, dir): &&(AttemptKey, PathBuf)| real(worktree).starts_with(real(dir));
+        if let Some((key, _)) = in_use.iter().find(of) {
+            bail!(
+                "the worktree {} is in use: attempt {} of {} still runs there",
+                worktree.display(),
+                key.attempt,
+                key.job_id
+            );
+        }
+    }
+    Ok(())
 }
 
 /// How often the head is asked for before the result goes without it.
@@ -660,9 +914,11 @@ pub async fn keep_reason(path: &Path) -> Option<String> {
 }
 
 /// Removes a worktree that passed the keep rules, its local branch when no
-/// other worktree holds it, and prunes the list.
+/// other worktree holds it, and prunes the list. A placement that moves the
+/// branch between two worktrees is over first.
 pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyhow::Result<()> {
     let mirror = mirror_path(cfg, repo);
+    let _removing = locked(&WORKTREE_LOCKS, &mirror).await;
     git(&mirror, &["worktree", "remove", &path.to_string_lossy()]).await?;
     // Fails while another worktree holds the branch, which then stays.
     git(&mirror, &["branch", "-D", branch]).await.ok();

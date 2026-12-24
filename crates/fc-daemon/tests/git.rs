@@ -13,11 +13,21 @@ use std::time::Duration;
 
 use common::{LOG_IN, git, web_remote};
 use fc_daemon::config::Config;
-use fc_daemon::git::{keep_reason, mirror_path, prepare, remove, worktree_path};
+use fc_daemon::git::{self, keep_reason, mirror_path, remove, worktree_path};
 use fc_daemon::ledger::{AttemptKey, Placed};
-use fc_proto::hostlink::v1::Worktree;
+use fc_proto::hostlink::v1::{TextFile, Worktree};
 
 const HELPER: &str = "!true";
+
+/// `git::prepare` on a host where no other attempt runs.
+async fn prepare(
+    cfg: &Config,
+    helper: &str,
+    key: &AttemptKey,
+    wt: &Worktree,
+) -> anyhow::Result<Placed> {
+    git::prepare(cfg, helper, key, wt, || Ok(Vec::new())).await
+}
 
 struct Rig {
     dir: tempfile::TempDir,
@@ -89,6 +99,7 @@ impl Rig {
             last_failure: String::new(),
             previous_verdict: String::new(),
             task_text: String::new(),
+            ..Worktree::default()
         }
     }
 
@@ -411,8 +422,8 @@ async fn a_commit_in_a_worktree_starts_no_maintenance_and_the_mirrors_fetch_stil
     std::fs::write(wt.join("two"), "x\n").unwrap();
     git(&wt, &["add", "two"]);
     let daemons = [&ME[..], &["commit", "-q", "-m", "two"]].concat();
-    fc_daemon::git::git(&wt, &daemons).await.unwrap();
-    fc_daemon::git::git(&wt, &["push", "-q"]).await.unwrap();
+    git::git(&wt, &daemons).await.unwrap();
+    git::git(&wt, &["push", "-q"]).await.unwrap();
     let kept = keep_reason(&wt).await;
     remove(&rig.cfg, &repo, &wt, "task/T-1").await.unwrap();
 
@@ -474,6 +485,508 @@ async fn removing_a_worktree_drops_its_branch_unless_another_worktree_holds_it()
         )),
         "{e:#}"
     );
+}
+
+/// Places `task` on `branch`, while the attempts of `in_use` run.
+async fn place_on(
+    rig: &Rig,
+    task: &str,
+    branch: &str,
+    in_use: &[(&str, &Path)],
+) -> Result<Placed, String> {
+    let wt = Worktree {
+        branch: branch.into(),
+        ..rig.wt(task, "")
+    };
+    let in_use = || {
+        let used = |(job, path): &(&str, &Path)| (job_key(job), path.to_path_buf());
+        Ok(in_use.iter().map(used).collect())
+    };
+    git::prepare(
+        &rig.cfg,
+        HELPER,
+        &job_key(&format!("J-{task}")),
+        &wt,
+        in_use,
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// The branch a worktree has checked out, `HEAD` for none, and its commit.
+fn at(worktree: &Path) -> [String; 2] {
+    [
+        git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        git(worktree, &["rev-parse", "HEAD"]),
+    ]
+}
+
+fn on(branch: &str, commit: &str) -> [String; 2] {
+    [branch.to_owned(), commit.to_owned()]
+}
+
+/// A fix row works on the branch of another row (J79), whose last worktree
+/// can be on the same host. It keeps what nobody committed or pushed.
+#[tokio::test]
+async fn a_branch_moves_from_the_worktree_of_another_task_which_keeps_its_work() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    std::fs::write(owner.join("unpushed"), "x\n").unwrap();
+    git(&owner, &["add", "unpushed"]);
+    git(&owner, &["commit", "-q", "-m", "unpushed"]);
+    let unpushed = git(&owner, &["rev-parse", "HEAD"]);
+    std::fs::write(owner.join("README"), "edited\n").unwrap();
+    std::fs::write(owner.join("staged"), "x\n").unwrap();
+    git(&owner, &["add", "staged"]);
+    std::fs::write(owner.join("new"), "x\n").unwrap();
+    let pushed = rig.push("task/T-1", "pushed");
+
+    let fixer = place_on(&rig, "T-2", "task/T-1", &[]).await.unwrap();
+    git(&rig.mirror(), &["gc", "-q", "--prune=now"]);
+
+    assert_eq!(fixer.base_sha, pushed);
+    assert_eq!(at(&fixer.worktree), on("task/T-1", &pushed));
+    assert_eq!(at(&owner), on("HEAD", &unpushed));
+    assert_eq!(
+        git(&owner, &["status", "--porcelain"]),
+        "M README\nA  staged\n?? new"
+    );
+    assert_eq!(git(&owner, &["show", "HEAD:unpushed"]), "x");
+    assert_eq!(
+        std::fs::read_to_string(owner.join("README")).unwrap(),
+        "edited\n"
+    );
+}
+
+/// A run can make worktrees of its own, so one branch can have two holders.
+/// The one that is not in use stays as it is too.
+#[tokio::test]
+async fn a_branch_in_use_by_a_running_attempt_is_refused_and_no_worktree_is_detached() {
+    let mut rig = Rig::new();
+    // Git names a worktree without links, and the daemon by its work root.
+    let real = rig.dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    rig.cfg.work_root = rig.dir.path().join("link");
+    symlink(&real, &rig.cfg.work_root).unwrap();
+    let ended = rig.place("T-1", 1, "").await.worktree;
+    let running = rig.place("T-3", 1, "").await.worktree;
+    let nested = running.join("nested");
+    let add = ["worktree", "add", "-q", "--detach"];
+    git(&running, &[&add[..], &[&nested.to_string_lossy()]].concat());
+    let checkout = ["checkout", "-q", "--ignore-other-worktrees", "task/T-1"];
+    git(&nested, &checkout);
+
+    let refused = place_on(&rig, "T-2", "task/T-1", &[("J-T-3", &running)]).await;
+    let held = [&ended, &nested].map(|worktree| at(worktree));
+    let once_ended = place_on(&rig, "T-2", "task/T-1", &[]).await.unwrap();
+
+    assert_eq!(
+        refused,
+        Err(format!(
+            "the worktree {} is in use: attempt 1 of J-T-3 still runs there",
+            real.join("T-3/a1/nested").display()
+        ))
+    );
+    let on_the_branch = on("task/T-1", &rig.base_sha);
+    assert_eq!(held, [on_the_branch.clone(), on_the_branch.clone()]);
+    assert_eq!(at(&once_ended.worktree), on_the_branch);
+    let detached = on("HEAD", &rig.base_sha);
+    assert_eq!(
+        [&ended, &nested].map(|worktree| at(worktree)),
+        [detached.clone(), detached]
+    );
+}
+
+/// Attempts are counted per job, so the first attempts of two jobs of a task
+/// have one directory.
+#[tokio::test]
+async fn the_directory_of_a_running_attempt_of_another_job_is_not_replaced() {
+    let rig = Rig::new();
+    let running = rig.place("T-1", 1, "").await.worktree;
+    git(&running, &["checkout", "-q", "--detach"]);
+    std::fs::write(running.join("new"), "x\n").unwrap();
+
+    let refused = place_on(&rig, "T-1", "task/T-1", &[("J-0", &running)]).await;
+
+    assert_eq!(
+        refused,
+        Err(format!(
+            "the worktree {} is in use: attempt 1 of J-0 still runs there",
+            running.display()
+        ))
+    );
+    assert!(running.join("new").exists());
+}
+
+/// The refs that keep commits origin does not have.
+fn left(rig: &Rig) -> Vec<String> {
+    let refs = ["for-each-ref", "--format=%(refname)", "refs/left"];
+    let refs = git(&rig.mirror(), &refs);
+    refs.lines().map(str::to_owned).collect()
+}
+
+/// Writes `text` to `file` of a worktree and commits it.
+fn commit(worktree: &Path, file: &str, text: &str) -> String {
+    std::fs::write(worktree.join(file), text).unwrap();
+    git(worktree, &["add", file]);
+    git(worktree, &["commit", "-qm", text.trim()]);
+    git(worktree, &["rev-parse", "HEAD"])
+}
+
+const AS_SOMEBODY: [&str; 6] = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@example.invalid",
+    "-c",
+    "core.editor=true",
+];
+
+/// A run that dies in a merge or a rebase with conflicts leaves its worktree
+/// so. Git moves no branch out of either by a checkout.
+#[tokio::test]
+async fn a_worktree_in_the_middle_of_a_merge_or_a_rebase_lets_go_and_can_still_finish_it() {
+    let commands: [(&[&str], &[&str]); 3] = [
+        (&["merge"], &["commit", "-q"]),
+        (&["rebase"], &["rebase", "--continue"]),
+        (&["rebase", "--apply"], &["rebase", "--continue"]),
+    ];
+    for (command, finish) in commands {
+        let rig = Rig::new();
+        let theirs = commit(&rig.seed, "README", "theirs\n");
+        git(&rig.seed, &["push", "-q", "origin", "HEAD:main"]);
+        let owner = rig.place("T-1", 1, "").await.worktree;
+        git(&owner, &["reset", "-q", "--hard", &rig.base_sha]);
+        let ours = commit(&owner, "README", "ours\n");
+        let start = [&AS_SOMEBODY[..], command, &[theirs.as_str()]].concat();
+        assert!(!git_ok(&owner, &start));
+        let conflict = std::fs::read_to_string(owner.join("README")).unwrap();
+        assert!(conflict.contains("ours\n") && conflict.contains("theirs\n"));
+        let head = git(&owner, &["rev-parse", "HEAD"]);
+
+        let fixer = place_on(&rig, "T-2", "task/T-1", &[]).await;
+
+        let fixer = fixer.unwrap().worktree;
+        assert_eq!(at(&fixer), on("task/T-1", &theirs), "{command:?}");
+        assert_eq!(at(&owner), on("HEAD", &head), "{command:?}");
+        assert_eq!(git(&owner, &["status", "--porcelain"]), "UU README");
+        assert_eq!(
+            std::fs::read_to_string(owner.join("README")).unwrap(),
+            conflict
+        );
+        assert_eq!(left(&rig), [format!("refs/left/T-1/{ours}")]);
+
+        std::fs::write(owner.join("README"), "both\n").unwrap();
+        git(&owner, &["add", "README"]);
+        assert!(git_ok(&owner, &[&AS_SOMEBODY[..], finish].concat()));
+        assert_eq!(git(&owner, &["show", "HEAD:README"]), "both");
+        assert_eq!(git(&owner, &["branch", "--show-current"]), "");
+        assert_eq!(at(&fixer), on("task/T-1", &theirs), "{command:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_in_the_middle_of_a_bisect_lets_go_and_goes_back_to_its_last_commit() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    for text in ["1", "2", "3"] {
+        commit(&owner, "count", text);
+    }
+    let last = commit(&owner, "count", "4");
+    git(&owner, &["bisect", "start", "HEAD", &rig.base_sha]);
+    let middle = git(&owner, &["rev-parse", "HEAD"]);
+    std::fs::write(owner.join("scratch"), "x").unwrap();
+    git(&owner, &["add", "scratch"]);
+
+    let fixer = place_on(&rig, "T-2", "task/T-1", &[]).await;
+
+    let fixer = fixer.unwrap().worktree;
+    assert_eq!(at(&fixer), on("task/T-1", &rig.base_sha));
+    assert_eq!(at(&owner), on("HEAD", &middle));
+    assert_ne!(middle, last);
+    assert_eq!(git(&owner, &["status", "--porcelain"]), "A  scratch");
+    assert_eq!(left(&rig), [format!("refs/left/T-1/{last}")]);
+    git(&owner, &["bisect", "reset"]);
+    assert_eq!(at(&owner), on("HEAD", &last));
+}
+
+/// `git rebase --update-refs` moves every branch between the base and the head
+/// at its end, and holds them until then.
+#[tokio::test]
+async fn a_rebase_of_another_branch_that_would_move_this_one_at_its_end_no_longer_does() {
+    let rig = Rig::new();
+    let theirs = commit(&rig.seed, "README", "theirs\n");
+    git(&rig.seed, &["push", "-q", "origin", "HEAD:main"]);
+    let mirror = rig.mirror();
+    let owner = rig.place("T-2", 1, "").await.worktree;
+    git(&owner, &["reset", "-q", "--hard", &rig.base_sha]);
+    let below = commit(&owner, "README", "ours\n");
+    for branch in ["task/T-0", "task/T-1"] {
+        git(&mirror, &["branch", branch, &below]);
+    }
+    commit(&owner, "top", "top\n");
+    let start = [&AS_SOMEBODY[..], &["rebase", "--update-refs", &theirs]].concat();
+    assert!(!git_ok(&owner, &start));
+
+    let fixer = place_on(&rig, "T-3", "task/T-1", &[]).await;
+
+    let fixer = fixer.unwrap().worktree;
+    assert_eq!(at(&fixer), on("task/T-1", &theirs));
+    assert_eq!(left(&rig), [format!("refs/left/T-1/{below}")]);
+    std::fs::write(owner.join("README"), "both\n").unwrap();
+    git(&owner, &["add", "README"]);
+    let finish = [&AS_SOMEBODY[..], &["rebase", "--continue"]].concat();
+    assert!(git_ok(&owner, &finish));
+    let top = git(&owner, &["rev-parse", "HEAD"]);
+    assert_eq!(at(&owner), on("task/T-2", &top));
+    // The other branch that the rebase names moves with it.
+    let moved = git(&owner, &["rev-parse", "HEAD~1"]);
+    assert_eq!(git(&mirror, &["rev-parse", "task/T-0"]), moved);
+    assert_eq!(at(&fixer), on("task/T-1", &theirs));
+}
+
+/// A run can write the `.git` of its worktree.
+#[tokio::test]
+async fn a_repository_that_a_run_put_in_the_place_of_its_worktree_is_not_touched() {
+    for linked in [true, false] {
+        let rig = Rig::new();
+        let owner = rig.place("T-1", 1, "").await.worktree;
+        let elsewhere = rig.dir.path().join("elsewhere");
+        let own = if linked { &elsewhere } else { &owner };
+        std::fs::remove_file(owner.join(".git")).unwrap();
+        let init = ["init", "-q", "-b", "task/T-1"];
+        git(
+            rig.dir.path(),
+            &[&init[..], &[&own.to_string_lossy()]].concat(),
+        );
+        let commit = commit(own, "README", "of the run\n");
+        if linked {
+            let git_dir = format!("gitdir: {}\n", elsewhere.join(".git").display());
+            std::fs::write(owner.join(".git"), git_dir).unwrap();
+        }
+
+        let fixer = place_on(&rig, "T-2", "task/T-1", &[]).await;
+
+        assert_eq!(at(own), on("task/T-1", &commit), "linked: {linked}");
+        assert_eq!(
+            fixer.map(|placed| at(&placed.worktree)),
+            Ok(on("task/T-1", &rig.base_sha)),
+            "linked: {linked}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_that_cannot_be_looked_at_fails_the_placement() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    let start = rig.mirror().join("worktrees/a1/BISECT_START");
+    std::fs::create_dir(&start).unwrap();
+
+    let placed = place_on(&rig, "T-2", "task/T-1", &[]).await;
+
+    let why = format!("reading {}: Is a directory (os error 21)", start.display());
+    assert_eq!(placed, Err(why));
+    assert_eq!(at(&owner), on("task/T-1", &rig.base_sha));
+}
+
+/// `git worktree lock` keeps the entry of a directory that is gone.
+#[tokio::test]
+async fn a_worktree_whose_directory_is_gone_holds_no_branch() {
+    for (lock, next) in [(false, "T-2"), (true, "T-2"), (true, "T-1")] {
+        let rig = Rig::new();
+        let owner = rig.place("T-1", 1, "").await.worktree;
+        if lock {
+            git(&owner, &["worktree", "lock", "."]);
+        }
+        std::fs::remove_dir_all(&owner).unwrap();
+
+        let placed = place_on(&rig, next, "task/T-1", &[]).await;
+
+        assert_eq!(
+            placed.map(|placed| at(&placed.worktree)),
+            Ok(on("task/T-1", &rig.base_sha)),
+            "locked: {lock}, next: {next}"
+        );
+    }
+}
+
+/// Two jobs of one row have the same directory for their first attempts.
+#[tokio::test]
+async fn commits_that_were_never_pushed_outlast_the_worktree_that_is_replaced() {
+    for detached in [false, true] {
+        let rig = Rig::new();
+        let first = rig.place("T-1", 1, "").await.worktree;
+        assert_eq!(left(&rig), Vec::<String>::new());
+        if detached {
+            git(&first, &["checkout", "-q", "--detach"]);
+        }
+        let unpushed = commit(&first, "work", "x\n");
+
+        let second = rig.place("T-1", 1, "").await.worktree;
+
+        assert_eq!(at(&second), on("task/T-1", &rig.base_sha));
+        let kept = format!("refs/left/T-1/{unpushed}");
+        assert_eq!(left(&rig), [kept.as_str()], "detached: {detached}");
+        let work = git(&rig.mirror(), &["show", &format!("{kept}:work")]);
+        assert_eq!(work, "x");
+    }
+}
+
+#[tokio::test]
+async fn commits_that_a_branch_left_go_30_days_after_the_last_time() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    let tip = commit(&owner, "work", "x\n");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (hour, day) = (60 * 60, 24 * 60 * 60);
+    let refs = [
+        ("T-7", None),
+        ("T-8", Some(now - 30 * day - 60)),
+        // A placement takes less than an hour.
+        ("T-9", Some(now - 30 * day + hour)),
+        ("T-1", Some(now - 40 * day)),
+    ];
+    for (task, at) in refs {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(rig.mirror()).arg("update-ref");
+        if let Some(at) = at {
+            git.env("GIT_COMMITTER_DATE", format!("{at} +0000"));
+            git.arg("--create-reflog");
+        }
+        let made = git
+            .args([&format!("refs/left/{task}/{tip}"), &tip])
+            .status();
+        assert!(made.unwrap().success());
+    }
+
+    rig.place("T-1", 1, "").await;
+
+    assert_eq!(
+        left(&rig),
+        ["T-1", "T-9"].map(|task| format!("refs/left/{task}/{tip}"))
+    );
+}
+
+/// A git that was killed leaves the lock of the ref that it wrote.
+#[tokio::test]
+async fn an_old_ref_that_cannot_be_deleted_stops_no_placement() {
+    let rig = Rig::new();
+    rig.place("T-1", 1, "").await;
+    let old = "refs/left/T-9/old";
+    git(&rig.mirror(), &["update-ref", old, &rig.base_sha]);
+    std::fs::write(rig.mirror().join(format!("{old}.lock")), "").unwrap();
+
+    let next = rig.place("T-2", 1, "").await.worktree;
+
+    assert_eq!(at(&next), on("task/T-2", &rig.base_sha));
+    assert_eq!(left(&rig), [old]);
+}
+
+#[tokio::test]
+async fn a_branch_of_the_same_name_in_another_repo_stays_where_it_is() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    let other = rig.dir.path().join("other.git");
+    let clone = ["clone", "-q", "--bare"];
+    let (from, to) = (rig.remote.to_string_lossy(), other.to_string_lossy());
+    git(rig.dir.path(), &[&clone[..], &[&from, &to]].concat());
+    let wt = Worktree {
+        repo: other.display().to_string(),
+        branch: "task/T-1".into(),
+        ..rig.wt("T-2", "")
+    };
+    let in_use = || Ok(vec![(job_key("J-T-1"), owner.clone())]);
+
+    let elsewhere = git::prepare(&rig.cfg, HELPER, &job_key("J-T-2"), &wt, in_use)
+        .await
+        .unwrap();
+
+    let on_the_branch = on("task/T-1", &rig.base_sha);
+    assert_eq!(at(&elsewhere.worktree), on_the_branch);
+    assert_eq!(at(&owner), on_the_branch);
+}
+
+/// Git runs `script` in the mirror's `reference-transaction` hook for each
+/// change of the local branch `task/T-1`, with the state of the change as `$1`.
+fn on_a_change_of_the_branch(rig: &Rig, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = rig.mirror().join("hooks/reference-transaction");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let text = format!("#!/bin/sh\ngrep -q ' refs/heads/task/T-1$' || exit 0\n{script}\n");
+    std::fs::write(&hook, text).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hook
+}
+
+/// The daemon can die there too: the next placement does the same again.
+#[tokio::test]
+async fn a_placement_that_ends_after_the_detach_is_done_again() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    std::fs::write(owner.join("new"), "x\n").unwrap();
+    let pushed = rig.push("task/T-1", "pushed");
+    let hook = on_a_change_of_the_branch(&rig, "exit 1");
+
+    let cut_off = place_on(&rig, "T-2", "task/T-1", &[]).await;
+    let between = at(&owner);
+    std::fs::remove_file(hook).unwrap();
+    let again = place_on(&rig, "T-2", "task/T-1", &[]).await.unwrap();
+
+    assert!(cut_off.is_err(), "{cut_off:?}");
+    let detached = on("HEAD", &rig.base_sha);
+    assert_eq!([between, at(&owner)], [detached.clone(), detached]);
+    assert!(owner.join("new").exists());
+    assert_eq!(at(&again.worktree), on("task/T-1", &pushed));
+}
+
+/// The cleanup of the owner's worktree deletes its branch when no worktree
+/// holds it, and between the detach and the add none does.
+#[tokio::test]
+async fn a_cleanup_waits_for_a_placement_that_moves_the_branch() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    let pushed = rig.push("task/T-1", "pushed");
+    let [moving, go] = ["moving", "go"].map(|name| rig.dir.path().join(name));
+    on_a_change_of_the_branch(
+        &rig,
+        &format!(
+            "[ $1 = committed ] && mkdir {} || exit 0\nwhile [ ! -e {} ]; do sleep 0.02; done",
+            moving.display(),
+            go.display()
+        ),
+    );
+    let repo = rig.remote.display().to_string();
+    let cleanup = async {
+        let deadline = std::time::Instant::now() + common::WAIT;
+        while !moving.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the branch never moves"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut removal = std::pin::pin!(remove(&rig.cfg, &repo, &owner, "task/T-1"));
+        // As long as a removal that does not wait takes, and more.
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut removal).await;
+        std::fs::write(&go, "").unwrap();
+        match early {
+            Ok(done) => done,
+            Err(_) => removal.await,
+        }
+    };
+
+    let (fixer, cleaned) = tokio::join!(place_on(&rig, "T-2", "task/T-1", &[]), cleanup);
+
+    assert_eq!(
+        fixer.map(|placed| at(&placed.worktree)),
+        Ok(on("task/T-1", &pushed))
+    );
+    cleaned.unwrap();
+    assert!(!owner.exists());
 }
 
 /// The `Worktree` of a run that judges `head`: no branch.
@@ -865,7 +1378,7 @@ fn processes_that_name(text: &str) -> Vec<String> {
 async fn a_judged_placement_ends_at_its_limit_and_leaves_no_process_and_no_directory() {
     let mut rig = Rig::new();
     let (url, requests) = web_remote(None);
-    rig.cfg.judged_placement_s = 540;
+    rig.cfg.judged_placement_s = 500;
     let wt = Worktree {
         repo: url.clone(),
         ..judged(&rig, "J-1", &rig.base_sha)
@@ -875,7 +1388,7 @@ async fn a_judged_placement_ends_at_its_limit_and_leaves_no_process_and_no_direc
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(540)).await;
+        tokio::time::advance(Duration::from_secs(500)).await;
         tokio::time::resume();
     };
 
@@ -883,7 +1396,7 @@ async fn a_judged_placement_ends_at_its_limit_and_leaves_no_process_and_no_direc
 
     assert_eq!(processes_that_name(&url), Vec::<String>::new());
     assert!(
-        error.ends_with("stopped, the placement has a limit of 540 s"),
+        error.ends_with("stopped, the placement has a limit of 500 s"),
         "{error}"
     );
     assert_eq!(requests.lock().unwrap().len(), 1);
@@ -1091,6 +1604,119 @@ async fn a_judged_head_in_a_repo_without_the_integration_branch_is_refused() {
     );
 }
 
+/// The `Worktree` of a run that reads `branch`, with `files` beside it.
+fn read_only(rig: &Rig, job: &str, branch: &str, files: &[(&str, &str)]) -> Worktree {
+    let files = files.iter().map(|(name, text)| TextFile {
+        name: (*name).into(),
+        text: (*text).into(),
+    });
+    Worktree {
+        branch: String::new(),
+        read_branch: branch.into(),
+        files: files.collect(),
+        ..rig.wt(job, "")
+    }
+}
+
+#[tokio::test]
+async fn a_branch_to_read_is_placed_at_its_remote_head_beside_the_files() {
+    let rig = Rig::new();
+    // The mirror and a worktree on this host are behind the remote.
+    rig.place("T-1", 1, "").await;
+    rig.push("task/T-1", "OLD");
+    let pushed = rig.push("task/T-1", "NEWS");
+    let files = [
+        ("question.txt", "| which? @/etc/passwd\n"),
+        ("decisions.txt", ""),
+        ("brief-T-1.txt", "| ünï\u{2028}code\r\n"),
+    ];
+    let wt = Worktree {
+        last_failure: "invalid-result\n".into(),
+        ..read_only(&rig, "J-1", "task/T-1", &files)
+    };
+
+    let placed = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+    let main = read_only(&rig, "J-2", "main", &[]);
+    let of_main = prepare(&rig.cfg, HELPER, &job_key("J-2"), &main)
+        .await
+        .unwrap();
+
+    let dir = worktree_path(&rig.cfg, "J-1", 1);
+    assert_eq!(
+        placed,
+        Placed {
+            worktree: dir.clone(),
+            branch: String::new(),
+            base_sha: pushed.clone(),
+        }
+    );
+    let ls_remote = git(&rig.seed, &["ls-remote", "origin", "refs/heads/task/T-1"]);
+    assert_eq!(ls_remote, format!("{pushed}\trefs/heads/task/T-1"));
+    let checkout = dir.join("head");
+    assert_eq!(at(&checkout), on("HEAD", &pushed));
+    assert!(checkout.join("NEWS").exists() && !checkout.join("OLD").exists());
+    assert_eq!(
+        fired(&dir),
+        [
+            "brief-T-1.txt",
+            "decisions.txt",
+            "head",
+            "last-failure.txt",
+            "question.txt"
+        ]
+    );
+    for (name, text) in files {
+        assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), text);
+    }
+    assert_eq!(of_main.base_sha, rig.base_sha);
+    assert_eq!(fired(&of_main.worktree), ["head"]);
+}
+
+/// A run that got round its tools has nowhere to push to and no login.
+#[tokio::test]
+async fn a_checkout_to_read_has_no_remote_and_no_helper() {
+    let rig = Rig::new();
+    let wt = read_only(&rig, "J-1", "main", &[]);
+
+    let placed = prepare(&rig.cfg, HELPER, &job_key("J-1"), &wt)
+        .await
+        .unwrap();
+
+    let checkout = placed.worktree.join("head");
+    assert_eq!(
+        git(&checkout, &["config", "--local", "--list"]),
+        "core.repositoryformatversion=0\ncore.filemode=true\ncore.bare=false\n\
+         core.logallrefupdates=true"
+    );
+    let of_the_fetch = [
+        rig.remote.with_extension("").display().to_string(),
+        HELPER.to_owned(),
+    ];
+    assert_eq!(
+        files_that_hold(&checkout.join(".git"), &of_the_fetch),
+        Vec::<PathBuf>::new()
+    );
+    assert!(!git_ok(&checkout, &["push", "origin", "HEAD:main"]));
+    assert!(!rig.mirror().exists());
+}
+
+#[tokio::test]
+async fn a_branch_to_read_that_the_remote_does_not_have_is_refused_by_its_name() {
+    let rig = Rig::new();
+    // A tag of that name is no branch.
+    git(&rig.seed, &["tag", "task/T-9", &rig.base_sha]);
+    git(&rig.seed, &["push", "-q", "origin", "task/T-9"]);
+
+    let error = refused(&rig, "J-1", &read_only(&rig, "J-1", "task/T-9", &[])).await;
+
+    assert!(
+        error.ends_with("fatal: couldn't find remote ref refs/heads/task/T-9"),
+        "{error}"
+    );
+}
+
 /// The names of the commands that ran, each of which leaves a file.
 fn fired(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -1292,7 +1918,7 @@ async fn a_judged_head_is_placed_under_a_work_root_that_is_a_link() {
 async fn complaint(script: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let alias = format!("alias.x=!{script}");
-    let error = fc_daemon::git::git(dir.path(), &["-c", &alias, "x"])
+    let error = git::git(dir.path(), &["-c", &alias, "x"])
         .await
         .unwrap_err()
         .to_string();

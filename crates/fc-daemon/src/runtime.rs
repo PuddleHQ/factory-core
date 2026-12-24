@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use fc_proto::hostlink::v1::{Assign, RuntimeInfo};
+use fc_proto::hostlink::v1::{Assign, RuntimeInfo, Worktree};
 use tokio::process::Command;
 
 use crate::config::RuntimeConfig;
@@ -135,12 +135,12 @@ pub fn claude_args(
     worktree: &Path,
     resume_session: Option<&str>,
 ) -> Vec<String> {
-    // A run that judges a head loads no settings file at all: the project's
-    // would be the head's, with its hooks, and its instruction files are
+    // A run that only reads loads no settings file at all: the project's
+    // would be the checkout's, with its hooks, and its instruction files are
     // excluded at every depth.
-    let judged = assign.worktree.as_ref().is_some_and(|w| w.judged_head);
+    let only_reads = assign.worktree.as_ref().is_some_and(Worktree::only_reads);
     let mut excludes = ancestor_memory_excludes(worktree);
-    let sources = if judged {
+    let sources = if only_reads {
         excludes.extend(nested_memory_excludes(worktree));
         ""
     } else {

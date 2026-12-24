@@ -432,7 +432,42 @@ pub enum Tier {
     Frontier,
 }
 
+/// What the daemon places for a run (flow 5 §3.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkout {
+    /// A worktree on a branch, which the run writes.
+    Worktree,
+    /// A commit somebody else wrote, with its diff.
+    JudgedHead,
+    /// The head of a branch, to read. No kind has it yet: the drafter, the
+    /// judge and the investigator of deaths will.
+    ReadBranch,
+}
+
+impl Checkout {
+    /// The `protocol_minor` from which a daemon can place it. An older one
+    /// takes a judged head from the mirror, which a worker can write, or
+    /// leaves out a file that the prompt of a review names (F5-J44). It
+    /// rejects the head of a branch.
+    #[must_use]
+    pub fn daemon_minor(self) -> u32 {
+        match self {
+            Self::Worktree => 0,
+            Self::JudgedHead => knobs::JUDGED_HEAD_MINOR,
+            Self::ReadBranch => knobs::READ_BRANCH_MINOR,
+        }
+    }
+}
+
 impl JobKind {
+    #[must_use]
+    pub fn checkout(self) -> Checkout {
+        match self {
+            Self::Worker => Checkout::Worktree,
+            Self::Review => Checkout::JudgedHead,
+        }
+    }
+
     /// Whether a run of this kind judges a head somebody else wrote (a
     /// review, and later an exit check, a judge and an investigator). The
     /// author of that head must not reach anything through the run, so it
@@ -441,10 +476,7 @@ impl JobKind {
     /// (flow 5 §4.1, F5-J33).
     #[must_use]
     pub fn judges_a_head(self) -> bool {
-        match self {
-            Self::Worker => false,
-            Self::Review => true,
-        }
+        self.checkout() == Checkout::JudgedHead
     }
 
     /// §8.1: the budgets of a run of this kind.

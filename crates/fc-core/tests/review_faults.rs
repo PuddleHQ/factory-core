@@ -25,9 +25,10 @@ use std::time::Duration;
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A run that adds its pid to `pids`, takes one turn, and then says what comes
-/// from `fifo`.
+/// from `fifo`. It takes a second to end on a SIGTERM, so a run that starts
+/// before the one before it has ended is seen beside it (F6-J151).
 fn takes_a_turn(pids: &Path, fifo: &Path) -> Value {
-    json!({"spawn_log": pids.display().to_string(), "steps": [
+    json!({"spawn_log": pids.display().to_string(), "ends_in_ms": 1000, "steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
         {"emit": {"type": "assistant", "message": {"id": "m1", "content": [],
             "usage": {"input_tokens": 3, "output_tokens": 7}}}},

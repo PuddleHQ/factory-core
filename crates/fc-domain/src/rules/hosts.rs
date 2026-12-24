@@ -56,7 +56,7 @@ pub(crate) fn sessions(state: &State) -> Batch {
         }
         let reported = running.iter().any(|r| r.at == at);
         let registration = host.registration.as_ref();
-        let is_placed = registration.is_some_and(|r| r.places(job.kind()));
+        let is_placed = registration.is_some_and(|r| r.places(job.kind().checkout()));
         if reported || attempt.state != AttemptState::Assigned || !is_placed {
             out.extend(death(
                 state,

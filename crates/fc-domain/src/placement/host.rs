@@ -69,7 +69,8 @@ impl HostRoom<'_> {
 
     /// It has the tags, and its daemon can place what the kind works on.
     fn serves(&self, class: &TaskClass) -> bool {
-        self.registration.tags.is_superset(&class.tags) && self.registration.places(class.kind)
+        self.registration.tags.is_superset(&class.tags)
+            && self.registration.places(class.kind.checkout())
     }
 
     /// It is not lost, and offers one of these runtimes with a slot when it

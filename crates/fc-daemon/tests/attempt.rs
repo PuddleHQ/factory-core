@@ -201,6 +201,7 @@ bin = "{FAKE}"
                 last_failure: String::new(),
                 previous_verdict: String::new(),
                 task_text: String::new(),
+                ..Worktree::default()
             }),
             ..Assign::default()
         }
@@ -471,11 +472,221 @@ async fn a_judged_head_that_changes_nothing_is_rejected_as_a_worktree_failure() 
     assert!(!rig.worktree("J-6").exists());
 }
 
+/// A kill does not wait for the end of the earlier attempt, which this one
+/// waits 40 s for (F6-J151), nor for the placement after it.
+#[tokio::test]
+async fn a_kill_ends_an_attempt_that_waits_for_an_earlier_one_before_it_is_placed() {
+    let rig = Rig::new(vec![]);
+    let earlier = AttemptRecord {
+        key: key("A7-1"),
+        task_id: "A7-1".into(),
+        repo: String::new(),
+        phase: Phase::Assigned,
+    };
+    rig.ctx.ledger.put(&earlier).unwrap();
+    let mut assign = rig.assign("A7-1", "fake", &json!({}));
+    assign.attempt = 2;
+    let (run, control) = rig.start(assign);
+    control.send(Control::Directive("a word".into())).unwrap();
+    let cause = Cause::Cancelled;
+    let grace = Duration::from_secs(30);
+    control.send(Control::Kill { cause, grace }).unwrap();
+
+    let ended = tokio::time::timeout(Duration::from_secs(20), run).await;
+
+    ended.expect("the kill ends the wait").unwrap();
+    assert_eq!(
+        rig.bodies(),
+        [Body::Death(Death {
+            job_id: "A7-1".into(),
+            attempt: 2,
+            cause: cause as i32,
+            ..Death::default()
+        })]
+    );
+    assert!(!rig.dir.path().join("work/A7-1").exists());
+}
+
+/// It comes while the attempt waits for an earlier one, or is placed.
+#[tokio::test]
+async fn a_directive_that_comes_before_the_runtime_is_there_goes_to_the_run() {
+    for waits in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("directive");
+        let script = format!(
+            "read -r prompt; echo {init}; read -r d; printf '%s\\n' \"$d\" > {got}; echo {result}",
+            init = init_line(),
+            result = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
+            got = got.display(),
+        );
+        let rig = Rig::new(vec![("sh", sh(&script))]);
+        let mut earlier = AttemptRecord {
+            key: key("A7-2"),
+            task_id: "A7-2".into(),
+            repo: String::new(),
+            phase: Phase::Assigned,
+        };
+        if waits {
+            rig.ctx.ledger.put(&earlier).unwrap();
+        }
+        let mut assign = rig.assign("A7-2", "sh", &json!({}));
+        assign.attempt = 2;
+        let (run, control) = rig.start(assign);
+        control
+            .send(Control::Directive("look at the tests".into()))
+            .unwrap();
+        // The run gets to its wait, or into its placement.
+        tokio::task::yield_now().await;
+        earlier.phase = Phase::Ended { placed: None };
+        rig.ctx.ledger.put(&earlier).unwrap();
+
+        tokio::time::timeout(common::WAIT, run)
+            .await
+            .expect("the runtime gets the directive")
+            .unwrap();
+
+        assert!(matches!(rig.bodies().last(), Some(Body::Result(_))));
+        assert_eq!(
+            std::fs::read_to_string(&got).unwrap(),
+            attempt::user_line("look at the tests"),
+            "waits: {waits}"
+        );
+    }
+}
+
+/// An assignment of `job`, a row of its own, on the branch of `owner`.
+fn on_the_branch_of(rig: &Rig, owner: &str, job: &str, script: &Value) -> Assign {
+    let mut assign = rig.assign(job, "fake", script);
+    assign.worktree.as_mut().unwrap().branch = format!("task/{owner}");
+    assign
+}
+
+fn started(bodies: &[Body]) -> Vec<String> {
+    let mut jobs = Vec::new();
+    for body in bodies {
+        if let Body::Started(started) = body {
+            jobs.push(started.job_id.clone());
+        }
+    }
+    jobs
+}
+
+fn in_use(rig: &Rig, owner: &str, job: &str) -> Body {
+    Body::Reject(Reject {
+        job_id: job.into(),
+        attempt: 1,
+        reason: Reason::WorktreeFailed as i32,
+        detail: format!(
+            "the worktree {} is in use: attempt 1 of {owner} still runs there",
+            rig.worktree(owner).display()
+        ),
+    })
+}
+
+/// A fix row and the owner of its branch on one host (J79).
+#[tokio::test]
+async fn a_run_on_the_branch_of_another_is_rejected_until_that_one_has_ended() {
+    let rig = Rig::new(vec![]);
+    let hangs = json!({"steps": [init("sess-1"), {"hang": true}]});
+    let (owner, kill) = rig.start(rig.assign("A5-1", "fake", &hangs));
+    rig.until(|bodies| !started(bodies).is_empty()).await;
+    let fix = |job| on_the_branch_of(&rig, "A5-1", job, &json!({"steps": [init("sess-2")]}));
+
+    let beside = rig.run(fix("A5-2")).await;
+    let owner_is_on = git(&rig.worktree("A5-1"), &["branch", "--show-current"]);
+    kill.send(Control::Kill {
+        cause: Cause::Cancelled,
+        grace: Duration::ZERO,
+    })
+    .unwrap();
+    owner.await.unwrap();
+    let after = rig.run(fix("A5-3")).await;
+
+    assert_eq!(beside.last(), Some(&in_use(&rig, "A5-1", "A5-2")));
+    assert_eq!(owner_is_on, "task/A5-1");
+    assert_eq!(started(&after), ["A5-1", "A5-3"]);
+    assert_eq!(
+        ["A5-1", "A5-3"].map(|job| git(&rig.worktree(job), &["branch", "--show-current"])),
+        ["", "task/A5-1"]
+    );
+}
+
+/// Such an attempt has no runtime yet, and is about to start one.
+#[tokio::test]
+async fn an_attempt_has_its_worktree_from_its_assignment_on() {
+    let rig = Rig::new(vec![]);
+    let script = json!({"steps": [init("sess-1")]});
+    rig.run(rig.assign("A8-1", "fake", &script)).await;
+    let placed = rig.placed("A8-1");
+    let phases = [
+        ("A8-2", Phase::Assigned),
+        ("A8-3", Phase::Accepted { placed }),
+    ];
+
+    for (job, phase) in phases {
+        let mut owner = rig.record("A8-1").unwrap();
+        owner.phase = phase;
+        rig.ctx.ledger.put(&owner).unwrap();
+        let bodies = rig.run(on_the_branch_of(&rig, "A8-1", job, &script)).await;
+        assert_eq!(bodies.last(), Some(&in_use(&rig, "A8-1", job)));
+    }
+
+    let on = git(&rig.worktree("A8-1"), &["branch", "--show-current"]);
+    assert_eq!(on, "task/A8-1");
+}
+
+#[tokio::test]
+async fn of_two_runs_on_one_branch_that_start_at_once_one_is_rejected() {
+    let rig = Rig::new(vec![]);
+    let hangs = json!({"steps": [init("sess-1"), {"hang": true}]});
+    let jobs = ["A6-1", "A6-2"];
+    for job in jobs {
+        let key = key(job);
+        let task_id = job.into();
+        let (repo, phase) = (String::new(), Phase::Assigned);
+        // `Link::assign` records both before either is placed.
+        rig.ctx
+            .ledger
+            .put(&AttemptRecord {
+                key,
+                task_id,
+                repo,
+                phase,
+            })
+            .unwrap();
+    }
+    let runs = jobs.map(|job| rig.start(on_the_branch_of(&rig, "A6-0", job, &hangs)));
+
+    let bodies = rig
+        .until(|bodies| {
+            !started(bodies).is_empty() && bodies.iter().any(|b| matches!(b, Body::Reject(_)))
+        })
+        .await;
+    for (_, kill) in &runs {
+        let cause = Cause::Cancelled;
+        kill.send(Control::Kill {
+            cause,
+            grace: Duration::ZERO,
+        })
+        .ok();
+    }
+    for (run, _) in runs {
+        run.await.unwrap();
+    }
+
+    let [first] = &started(&bodies)[..] else {
+        panic!("one run: {bodies:#?}")
+    };
+    let second = jobs.into_iter().find(|job| job != first).unwrap();
+    assert!(bodies.contains(&in_use(&rig, first, second)), "{bodies:#?}");
+}
+
 #[tokio::test]
 async fn a_kill_that_comes_before_the_spawn_ends_the_attempt_without_a_runtime() {
     let rig = Rig::new(vec![]);
     let script = json!({"spawn_log": rig.spawn_log(), "steps": [init("sess-1")]});
     let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(Control::Directive("a word".into())).unwrap();
     tx.send(Control::Kill {
         cause: Cause::Cancelled,
         grace: Duration::ZERO,

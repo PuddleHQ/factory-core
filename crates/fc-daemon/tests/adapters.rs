@@ -57,7 +57,7 @@ fn the_claude_argv_follows_flow_5_section_4_1() {
 /// instruction file of the head at any depth.
 #[test]
 fn the_claude_argv_of_a_judged_head_loads_nothing_from_the_checkout() {
-    let assign = Assign {
+    let mut assign = Assign {
         model: "m".into(),
         result_schema_json: "{}".into(),
         worktree: Some(Worktree {
@@ -92,6 +92,14 @@ fn the_claude_argv_of_a_judged_head_loads_nothing_from_the_checkout() {
          --tools Read,Glob,Grep"
     );
     assert_eq!(run[13], "");
+
+    // A run that reads a branch gets the same.
+    assign.worktree = Some(Worktree {
+        read_branch: "main".into(),
+        ..Worktree::default()
+    });
+    let (attempt_dir, dir) = ("/s/runs/J-1.a1".as_ref(), "/w/a1".as_ref());
+    assert_eq!(claude_args(&assign, attempt_dir, dir, None), run);
 }
 
 #[test]

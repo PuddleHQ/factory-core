@@ -1,15 +1,18 @@
 //! The wire contracts of the core: `factory.hostlink.v1` between the core and
 //! a host daemon (flow 5 §3.1) and `factory.operator.v1` behind the `core` CLI.
 //! [`branch`] is the one rule both ends of the host link hold a branch name to,
-//! and [`link`] the one rule for the size of a message.
+//! [`checkout`] the one rule for the files beside a checkout, and [`link`] the
+//! one rule for the size of a message.
 
 pub mod branch;
+pub mod checkout;
 pub mod link;
 
 /// Where the run of a `Worktree.judged_head` finds its subject, relative to
 /// its working directory: the checkout of the head, and the diff of the head
 /// against its base. The core names both in the prompt and the daemon makes
-/// both.
+/// both. The run of a `Worktree.read_branch` has `CHECKOUT` and `LAST_FAILURE`
+/// in the same places.
 pub mod judged {
     pub const CHECKOUT: &str = "head";
     pub const DIFF: &str = "base.diff";

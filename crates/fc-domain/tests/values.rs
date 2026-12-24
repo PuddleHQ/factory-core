@@ -3,7 +3,7 @@
 
 use fc_domain::binding::UsageHold;
 use fc_domain::model::*;
-use fc_domain::state::{LimitHit, Pool, Sample};
+use fc_domain::state::{LimitHit, Pool, Registration, Sample};
 use fc_domain::*;
 
 const NOW: Timestamp = Timestamp(1_000_000_000);
@@ -309,4 +309,37 @@ fn a_limit_hit_stops_the_pool_until_its_reset() {
 fn a_review_judges_a_head_and_a_worker_does_not() {
     assert!(JobKind::Review.judges_a_head());
     assert!(!JobKind::Worker.judges_a_head());
+}
+
+/// Flow 5 §3.10: a host is offered a job only when its daemon can place what
+/// the run works on.
+#[test]
+fn an_older_daemon_places_no_judged_head_and_no_branch_to_read() {
+    let daemon = |minor| Registration {
+        boot_id: "boot".into(),
+        daemon_version: "0.1.0".into(),
+        protocol: Protocol { major: 1, minor },
+        tags: Tags::new(),
+        resources: Resources {
+            cores: 8,
+            ram_mb: 1,
+            disk_gb_free: 1,
+            disk_gb_total: 1,
+        },
+        properties: HostProperties::default(),
+        runtimes: vec![],
+    };
+    let places = |minor| {
+        [
+            JobKind::Worker.checkout(),
+            JobKind::Review.checkout(),
+            Checkout::ReadBranch,
+        ]
+        .map(|checkout| daemon(minor).places(checkout))
+    };
+
+    assert_eq!(places(0), [true, false, false]);
+    assert_eq!(places(1), [true, false, false]);
+    assert_eq!(places(2), [true, true, false]);
+    assert_eq!(places(3), [true, true, true]);
 }

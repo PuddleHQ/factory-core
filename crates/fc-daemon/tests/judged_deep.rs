@@ -49,7 +49,9 @@ async fn a_head_deeper_than_the_limit_on_descriptors_leaves_no_directory() {
     };
     let dir = worktree_path(&cfg, "J-1", 1);
 
-    prepare(&cfg, "!true", &key, &wt).await.unwrap();
+    prepare(&cfg, "!true", &key, &wt, || Ok(vec![]))
+        .await
+        .unwrap();
     let was_there = dir.join("head/d/d/d").exists();
     let kept = remove_judged(&cfg, &key).unwrap();
 
@@ -57,7 +59,9 @@ async fn a_head_deeper_than_the_limit_on_descriptors_leaves_no_directory() {
 
     // And the one of a placement that is refused after its checkout.
     git(&host.remote, &["update-ref", "refs/heads/main", &head]);
-    let error = prepare(&cfg, "!true", &key, &wt).await.unwrap_err();
+    let error = prepare(&cfg, "!true", &key, &wt, || Ok(vec![]))
+        .await
+        .unwrap_err();
 
     assert_eq!(
         (error.to_string().as_str(), dir.exists()),
