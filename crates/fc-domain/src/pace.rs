@@ -3,6 +3,7 @@
 //! of it is integer arithmetic on the newest sample, the clock of the last tick
 //! and the starts on record, so a replay gives the same answer.
 
+use crate::binding::UsageHold;
 use crate::ids::{AttemptRef, Bp, PoolId, Span, Timestamp};
 use crate::knobs;
 use crate::model::UsageWindow;
@@ -151,14 +152,7 @@ impl Pool {
     /// with no known end ends last, and of two such ones it names the 5 h one.
     #[must_use]
     pub fn pace_hold(&self, now: Timestamp) -> Option<PaceHold> {
-        let sample = self.last_sample.as_ref()?;
-        let paces: Vec<Pace> = [
-            PaceWindow::FiveH.pace(sample.five_h, now),
-            PaceWindow::SevenD.pace(sample.seven_d, now),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let paces: Vec<Pace> = self.paces(now).collect();
         let named = paces.iter().min_by_key(|pace| {
             let end = pace.end();
             Reverse((pace.mode, end.is_none(), end))
@@ -177,6 +171,35 @@ impl Pool {
             mode: named.mode,
             until: slowly.into_iter().chain(freely).min(),
         })
+    }
+
+    /// The windows that are close to their line or over it.
+    fn paces(&self, now: Timestamp) -> impl Iterator<Item = Pace> {
+        let sample = self.last_sample.iter();
+        sample.flat_map(move |sample| {
+            let five_h = PaceWindow::FiveH.pace(sample.five_h, now);
+            let seven_d = PaceWindow::SevenD.pace(sample.seven_d, now);
+            five_h.into_iter().chain(seven_d)
+        })
+    }
+
+    /// The mode of the pool. `None` is free: pacing limits nothing. In slow mode
+    /// a start can be left, and `pace_hold` holds nothing then.
+    #[must_use]
+    pub fn pace_mode(&self, now: Timestamp) -> Option<PaceMode> {
+        self.paces(now).map(|pace| pace.mode).max()
+    }
+
+    /// When work that is not P0 can next start on the pool, if no more is used:
+    /// `now` when nothing holds it. `None` when no end is known.
+    #[must_use]
+    pub fn next_start(&self, now: Timestamp) -> Option<Timestamp> {
+        let usage = self.hold(now).map(|hold| match hold {
+            UsageHold::Stop { reset_at } => reset_at,
+            UsageHold::Stale => None,
+        });
+        let pace = self.pace_hold(now).map(|hold| hold.until);
+        last(usage.into_iter().chain(pace), now)
     }
 
     /// When slow mode allows the next start. `None` when it does now.

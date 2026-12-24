@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 47;
+pub const STATE_VERSION: u32 = 48;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -79,6 +79,9 @@ pub struct State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hold {
     pub binding: Binding,
+    /// When this reason began to hold it. Another number of the same reason
+    /// does not move it (F4-J34).
+    pub since: Timestamp,
     /// When the wait first lacked room on a host. It goes on while no host has
     /// a free slot (F4-J38) and while a file or the area is taken (F4-J51),
     /// and ends when another gate or a filter binds.

@@ -1209,17 +1209,21 @@ fn sampled(pool: &str, source: SampleSource, sampled_at: Timestamp) -> EventBody
 fn a_usage_sample_records_the_pool_it_names() {
     use pb::usage_sample::Source;
     assert_eq!(
-        daemon_event(&host(), &state(), usage(Source::Probe, "named", true)),
+        daemon_event(&host(), &state(), usage(Source::Probe, "pool-a", true)),
         Ok(Some(sampled(
-            "named",
+            "pool-a",
             SampleSource::Probe,
             Timestamp(1_797_000_001_000)
         )))
     );
     assert_eq!(
-        daemon_event(&host(), &state(), usage(Source::JobStream, "named", false)),
+        daemon_event(
+            &host(),
+            &state(),
+            usage(Source::JobStream, "probe-pool", false)
+        ),
         Ok(Some(sampled(
-            "named",
+            "probe-pool",
             SampleSource::JobStream { at: AT },
             Timestamp(1_797_000_000_250)
         )))
@@ -1268,6 +1272,23 @@ fn a_usage_sample_with_no_pool_to_name_records_nothing() {
         sample.attempt = 2;
     }
     assert_eq!(daemon_event(&host(), &state(), unknown_attempt), Ok(None));
+}
+
+/// F4-J75: each would stay in the state and in every answer of `core status`.
+#[test]
+fn a_pool_that_nobody_has_named_is_refused_from_a_sample_and_a_probe() {
+    let probe = msg(Body::UsageProbe(pb::UsageProbe {
+        pool: "made-up".into(),
+        state: pb::usage_probe::State::Down as i32,
+        detail: "d".into(),
+    }));
+    let sample = usage(pb::usage_sample::Source::Probe, "made-up", true);
+    for message in [probe, sample] {
+        assert_eq!(
+            daemon_event(&host(), &state(), message),
+            Err("a usage pool that neither the config nor `core host add` names".into())
+        );
+    }
 }
 
 #[test]

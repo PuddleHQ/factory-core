@@ -28,6 +28,7 @@ struct Scripted {
     duplicate: bool,
     fail: bool,
     status: pb::StatusReply,
+    queue: pb::QueueReply,
     judgment: pb::JudgmentShowReply,
 }
 
@@ -200,6 +201,14 @@ impl Operator for Scripted {
         Ok(Response::new(self.status.clone()))
     }
 
+    async fn queue(
+        &self,
+        request: Request<pb::QueueRequest>,
+    ) -> Result<Response<pb::QueueReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(self.queue.clone()))
+    }
+
     async fn judgment_show(
         &self,
         request: Request<pb::JudgmentShowRequest>,
@@ -288,6 +297,7 @@ async fn serve_with(duplicate: bool, fail: bool, status: pb::StatusReply, host: 
         duplicate,
         fail,
         status,
+        queue: queue_reply(""),
         judgment: judgment(),
     };
     serve_scripted(scripted, host).await
@@ -1137,6 +1147,115 @@ fn a_character_that_a_person_cannot_see_is_escaped_and_no_other_is() {
     assert_eq!(fc_cli::one_line(seen), format!("{seen}\n"));
 }
 
+/// Every kind of line, each text with `end` behind it.
+fn queue_reply(end: &str) -> pb::QueueReply {
+    let x = |text: &str| format!("{text}{end}");
+    let window = |used: &str, line: Option<&str>| {
+        Some(pb::QueueWindow {
+            used: x(used),
+            line: line.map(x),
+        })
+    };
+    let line = |number, id: &str, band: &str| pb::QueueLine {
+        number,
+        id: x(id),
+        priority: x("P2"),
+        band: if band.is_empty() {
+            String::new()
+        } else {
+            x(band)
+        },
+        wait: x("wait"),
+        since: x("since"),
+        title: x("title"),
+    };
+    pb::QueueReply {
+        running: 2,
+        candidates: 503,
+        waiting: 1,
+        stopped_by: x("limit"),
+        stopped_wait: x("no slot"),
+        pools: vec![
+            pb::QueuePool {
+                pool: x("sub"),
+                mode: x("slow"),
+                five_h: window("49 %", Some("56 %")),
+                seven_d: window("12 %", None),
+                next_start: x("now"),
+            },
+            pb::QueuePool {
+                pool: x("api"),
+                mode: x("stale"),
+                five_h: None,
+                seven_d: None,
+                next_start: x("not known"),
+            },
+        ],
+        unsticks: vec![line(None, "T-9", "")],
+        queue: vec![line(Some(1), "T-3", "P0"), line(None, "T-4", "small work")],
+        left_out: 3,
+    }
+}
+
+#[tokio::test]
+async fn queue_prints_the_pools_the_unsticks_and_each_line_with_its_number() {
+    let core = serve().await;
+
+    assert_eq!(
+        core.cli(&["queue"]).await.unwrap(),
+        "2 running, 503 ready but held, 1 not ready yet; held most often by limit: \"no slot\"\n\
+         pool sub slow | 5 h: 49 % used, line 56 % | 7 d: 12 % used, and it has reset since | the pool lets work that is not P0 start: now\n\
+         pool api stale | 5 h: no sample | 7 d: no sample | the pool lets work that is not P0 start: not known\n\
+         unstick T-9 [P2] | since since: \"wait\" | \"title\"\n\
+         1. T-3 [P2] P0 | since since: \"wait\" | \"title\"\n\
+         - T-4 [P2] small work | since since: \"wait\" | \"title\"\n\
+         3 more wait behind these\n"
+    );
+    assert_eq!(core.requests(), ["QueueRequest"]);
+}
+
+#[tokio::test]
+async fn an_empty_queue_is_one_line() {
+    let scripted = Scripted {
+        received: Received::default(),
+        duplicate: false,
+        fail: false,
+        status: pb::StatusReply::default(),
+        queue: pb::QueueReply::default(),
+        judgment: judgment(),
+    };
+    let core = serve_scripted(scripted, "localhost").await;
+
+    assert_eq!(
+        core.cli(&["queue"]).await.unwrap(),
+        "0 running, 0 ready but held, 0 not ready yet; nothing that is ready is held\n"
+    );
+}
+
+#[tokio::test]
+async fn queue_escapes_the_control_characters_of_every_text() {
+    let scripted = Scripted {
+        received: Received::default(),
+        duplicate: false,
+        fail: false,
+        status: pb::StatusReply::default(),
+        queue: queue_reply(&format!("{FORGED}\"")),
+        judgment: judgment(),
+    };
+    let core = serve_scripted(scripted, "localhost").await;
+
+    // `~` stands for `FORGED` as it is shown.
+    let expected = "2 running, 503 ready but held, 1 not ready yet; held most often by limit~\": \"no slot~\\\"\"\n\
+         pool sub~\" slow~\" | 5 h: 49 %~\" used, line 56 %~\" | 7 d: 12 %~\" used, and it has reset since | the pool lets work that is not P0 start: now~\"\n\
+         pool api~\" stale~\" | 5 h: no sample | 7 d: no sample | the pool lets work that is not P0 start: not known~\"\n\
+         unstick T-9~\" [P2~\"] | since since~\": \"wait~\\\"\" | \"title~\\\"\"\n\
+         1. T-3~\" [P2~\"] P0~\" | since since~\": \"wait~\\\"\" | \"title~\\\"\"\n\
+         - T-4~\" [P2~\"] small work~\" | since since~\": \"wait~\\\"\" | \"title~\\\"\"\n\
+         3 more wait behind these\n"
+        .replace('~', FORGED_SHOWN);
+    assert_eq!(core.cli(&["queue"]).await.unwrap(), expected);
+}
+
 fn judgment() -> pb::JudgmentShowReply {
     pb::JudgmentShowReply {
         judgment_id: "V-3".into(),
@@ -1220,6 +1339,7 @@ async fn judgment_show_escapes_every_text() {
         duplicate: false,
         fail: false,
         status: pb::StatusReply::default(),
+        queue: pb::QueueReply::default(),
         judgment: pb::JudgmentShowReply {
             judgment_id: "V-3".into(),
             kind: x("kind"),
@@ -1365,7 +1485,7 @@ async fn the_binary_prints_a_fresh_key_for_a_command_and_takes_the_token_from_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_binary_prints_no_key_for_status_and_reads_the_token_file_from_the_env() {
+async fn the_binary_prints_no_key_for_a_read_and_reads_the_token_file_from_the_env() {
     let core = serve_with(false, false, pb::StatusReply::default(), "localhost").await;
     let token_file = core.token_file();
     let out = tokio::task::block_in_place(|| {
@@ -1379,7 +1499,18 @@ async fn the_binary_prints_no_key_for_status_and_reads_the_token_file_from_the_e
         (out.status.code(), text(&out.stdout), text(&out.stderr)),
         (Some(0), "last event 0\n".into(), String::new())
     );
-    assert_eq!(core.requests(), ["StatusRequest".to_owned()]);
+    let queue = tokio::task::block_in_place(|| {
+        binary(
+            &core,
+            &["queue"],
+            &[("FC_OPERATOR_TOKEN_FILE", token_file.to_str().unwrap())],
+        )
+    });
+    assert_eq!(
+        (queue.status.code(), text(&queue.stderr)),
+        (Some(0), String::new())
+    );
+    assert_eq!(core.requests(), ["StatusRequest", "QueueRequest"]);
 }
 
 /// The key of the command line comes back on stderr, as a failure does.

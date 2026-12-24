@@ -5,9 +5,10 @@
 use crate::config::{OperatorToken, token_hash};
 use crate::convert::{KEY_SEGMENT_MAX, wire_name};
 use crate::hostlink::{bearer, write_status};
+use crate::queue;
 use crate::stops::{self, End, utc};
 use crate::writer::{Build, Writer, keyed, now};
-use fc_domain::binding::{Binding, Waiter};
+use fc_domain::binding::Waiter;
 use fc_domain::model::{
     Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, ReviewSubject, TaskKind,
     TaskSource, TaskState, TasklessWork, TransitionCause,
@@ -628,6 +629,14 @@ impl Operator for OperatorService {
         Ok(Response::new(status(&self.writer.state())))
     }
 
+    async fn queue(
+        &self,
+        request: Request<pb::QueueRequest>,
+    ) -> Result<Response<pb::QueueReply>, Status> {
+        self.actor(&request)?;
+        Ok(Response::new(queue::reply(&self.writer.state())))
+    }
+
     async fn judgment_show(
         &self,
         request: Request<pb::JudgmentShowRequest>,
@@ -686,7 +695,7 @@ fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
     }
 }
 
-fn head_name(head: &ReviewSubject) -> String {
+pub(crate) fn head_name(head: &ReviewSubject) -> String {
     format!("{}#{} at {}", head.repo, head.pr, head.head_sha)
 }
 
@@ -743,14 +752,8 @@ impl Waits {
     fn of(state: &State) -> Self {
         let mut waits = Self::default();
         for held in Board::of(state).held() {
-            let reason = if let Binding::Stop { scope, until } = &held.binding {
-                stops::named(scope, *until)
-            } else if let Binding::Pace { pool, hold } = &held.binding {
-                hold.words(pool, utc)
-            } else {
-                held.binding.to_string()
-            };
-            match held.waiter {
+            let reason = held.binding.words(utc);
+            match held.waiter() {
                 Waiter::Task { task_id } => waits.tasks.insert(task_id, reason),
                 Waiter::Job { job_id } => waits.jobs.insert(job_id, reason),
             };
@@ -878,7 +881,7 @@ impl<'a> Prs<'a> {
             Some(Err(NoReview::UnstickWaits)) => "unstick waits".into(),
             Some(Err(NoReview::Precheck(rule))) => format!("{rule:?}"),
             Some(Err(NoReview::Failed { job_id, until })) => {
-                format!("{job_id} failed, the next not before {} ms", until.0)
+                format!("{job_id} failed, the next not before {}", utc(until))
             }
             Some(Err(NoReview::Spent)) => format!(
                 "at least {} counted deaths in the failed reviews of the head",
@@ -998,7 +1001,7 @@ fn status(state: &State) -> pb::StatusReply {
         .pools
         .iter()
         .map(|(id, pool)| pb::PoolStatus {
-            pool: id.0.clone(),
+            pool: queue::pool_name(id),
             state: wire_name(pool.state(state.now)),
             five_h_pct: pool
                 .last_sample

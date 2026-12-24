@@ -234,41 +234,36 @@ fn with_tags(tags: &Tags) -> String {
     }
 }
 
-/// The reason in words, for the operator.
-impl fmt::Display for Binding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Binding {
+    /// The reason in words, for the operator, with a time as `time` writes it.
+    #[must_use]
+    pub fn words(&self, time: impl Fn(Timestamp) -> String) -> String {
         match self {
-            Self::Backoff { until } => write!(f, "backoff until {} ms", until.0),
-            Self::Deps { tasks } => write!(f, "waits for {}", list(tasks)),
-            Self::Needs { decisions } => write!(f, "waits for decision {}", list(decisions)),
-            Self::Stop { scope, until } => {
-                write!(f, "{scope} STOP until {} ms", until.0)
-            }
+            Self::Backoff { until } => format!("backoff until {}", time(*until)),
+            Self::Deps { tasks } => format!("waits for {}", list(tasks)),
+            Self::Needs { decisions } => format!("waits for decision {}", list(decisions)),
+            Self::Stop { scope, until } => format!("{scope} STOP until {}", time(*until)),
             Self::Usage { pool, hold } => match hold {
                 UsageHold::Stop {
                     reset_at: Some(reset_at),
-                } => write!(f, "usage limit of {pool} until {} ms", reset_at.0),
+                } => format!("usage limit of {pool} until {}", time(*reset_at)),
                 UsageHold::Stop { reset_at: None } => {
-                    write!(f, "usage limit of {pool}, with no known reset time")
+                    format!("usage limit of {pool}, with no known reset time")
                 }
-                UsageHold::Stale => write!(f, "no fresh usage sample of {pool}"),
+                UsageHold::Stale => format!("no fresh usage sample of {pool}"),
             },
-            Self::Pace { pool, hold } => {
-                f.write_str(&hold.words(pool, |time| format!("{} ms", time.0)))
-            }
+            Self::Pace { pool, hold } => hold.words(pool, time),
             Self::Overlap {
                 task_id,
                 files_unknown: true,
                 ..
-            } => write!(
-                f,
+            } => format!(
                 "waits until GitHub shows which files the pull request of {task_id} changes"
             ),
             Self::Overlap { file, task_id, .. } => {
-                write!(f, "waits for {task_id}, which may change {file}")
+                format!("waits for {task_id}, which may change {file}")
             }
-            Self::AreaCap { area, running } => write!(
-                f,
+            Self::AreaCap { area, running } => format!(
                 "waits for a place in the area {area}: {} are running, and the cap is {}",
                 list(running),
                 knobs::FILL_AREA_CAP
@@ -276,16 +271,14 @@ impl fmt::Display for Binding {
             Self::Runtime {
                 runtime: Some(runtime),
                 tags,
-            } => write!(
-                f,
+            } => format!(
                 "no online host{} has a free slot for {runtime}",
                 with_tags(tags)
             ),
             Self::Runtime { runtime: None, .. } => {
-                write!(f, "the config names no runtime for its tier")
+                "the config names no runtime for its tier".to_owned()
             }
-            Self::Reservation { size, tags } => write!(
-                f,
+            Self::Reservation { size, tags } => format!(
                 "no host{} has {} mcores, {} MB RAM and {} MB disk free",
                 with_tags(tags),
                 size.cores_milli,

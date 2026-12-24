@@ -11,23 +11,25 @@
 use clap::Parser as _;
 use fc_cli::Cli;
 use fc_core::config::{OperatorActor, OperatorToken, token_hash};
-use fc_core::convert::render_prompt;
+use fc_core::convert::{proto_time, render_prompt};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
+use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    AttemptReason, AttestedBy, BranchAttestation, Cause, Check, CloseReason, Conclusion,
-    CoreConfig, DepCause, Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobKind,
-    JobOutcome, JobState, LastRemoval, MergeState, Mergeable, PrState, Priority, Protocol,
+    AttemptReason, AttestedBy, BlockedReason, BranchAttestation, Cause, Check, CloseReason,
+    Conclusion, CoreConfig, DepCause, Edge, Effect, Exit, Footprint, HostLoad, HostProperties,
+    JobKind, JobOutcome, JobState, LastRemoval, MergeState, Mergeable, PrState, Priority, Protocol,
     RejectReason, Resources, ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, StopScope,
-    TaskClass, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
+    TaskClass, TaskKind, TaskSource, TaskState, Taskless, TasklessWork, Tier, Totals,
+    TransitionCause, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptCreated, AttemptRejected, AttemptStarted, CoreBooted, DeathClassified,
     DeathReported, EffectFailed, EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered,
     JobCreated, JobFinished, PrClose, PrClosed, PrObserved, PrReadBack, RepoEnrolled,
     RepoSettingsApplied, ResultReceived, StopCleared, StopSet, TaskCreated, TaskDepChanged,
-    TaskDropRequested, TaskPriorityChanged, TaskUnstuck, TickClock, TickTrigger, TokenMinted,
-    UsageSampled,
+    TaskDropRequested, TaskPriorityChanged, TaskStateChanged, TaskUnstuck, TickClock, TickTrigger,
+    TokenMinted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -113,6 +115,22 @@ fn failed_review(job_id: u64, pr: u64) -> Vec<EventBody> {
 
 /// A core that starts on `log`, and whose `tiers` all run on `claude-cli`.
 async fn core_with(dev_mode: bool, tiers: &[Tier], log: &[EventBody]) -> Core {
+    core_with_pool(dev_mode, tiers, log, None).await
+}
+
+/// A core and a host whose workers use the pool `sub`.
+async fn core_on_pool() -> Core {
+    let core = core_with_pool(true, &[Tier::Standard], &[], Some("sub")).await;
+    core.ready().await;
+    core
+}
+
+async fn core_with_pool(
+    dev_mode: bool,
+    tiers: &[Tier],
+    log: &[EventBody],
+    pool: Option<&str>,
+) -> Core {
     let db = fc_testkit::test_db().await;
     db.append(log).await;
     let mut store = db.store().await;
@@ -129,7 +147,7 @@ async fn core_with(dev_mode: bool, tiers: &[Tier], log: &[EventBody]) -> Core {
                     let choice = RuntimeChoice {
                         runtime: RuntimeName("claude-cli".into()),
                         model: "sonnet".into(),
-                        pool: None,
+                        pool: pool.map(PoolId::from),
                     };
                     (*tier, vec![choice])
                 })
@@ -705,6 +723,11 @@ impl Core {
         self.status().await.tasks[n - 1].prs[0].review.clone()
     }
 
+    async fn queue_as(&self, token: &str) -> Result<pb::QueueReply, tonic::Status> {
+        let answer = self.service.queue(request(token, pb::QueueRequest {}));
+        answer.await.map(tonic::Response::into_inner)
+    }
+
     async fn status(&self) -> pb::StatusReply {
         self.service
             .status(request(USER, pb::StatusRequest {}))
@@ -712,6 +735,11 @@ impl Core {
             .unwrap()
             .into_inner()
     }
+}
+
+/// Whole seconds, as the core shows a time.
+fn utc(at: Timestamp) -> String {
+    proto_time(Timestamp(at.0 - at.0 % 1_000)).to_string()
 }
 
 fn task(key: &str, title: &str) -> pb::TaskAddRequest {
@@ -1856,10 +1884,7 @@ async fn the_answer_to_a_set_priority_names_the_review_of_a_blocked_task() {
     core.die(at, Cause::InvalidResult).await;
 
     let task = core.writer.state().tasks[&TaskId(1)].state.clone();
-    assert!(
-        matches!(task, fc_domain::model::TaskState::Blocked { .. }),
-        "{task:?}"
-    );
+    assert!(matches!(task, TaskState::Blocked { .. }), "{task:?}");
     let answer = core.standing("a", "T-1", "P1").await;
     let place = format!("its review {job} is number 1 of 1 in the queue: hard STOP");
     assert!(answer.starts_with(&place), "{answer}");
@@ -1962,7 +1987,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
     .await;
     let state = core.writer.state();
     let blocked = core.current(1);
-    let fc_domain::model::TaskState::Queued {
+    let TaskState::Queued {
         not_before: Some(backoff),
     } = state.tasks[&TaskId(2)].state
     else {
@@ -1991,7 +2016,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
                     ..task("T-1", "blocked one", "blocked")
                 },
                 pb::TaskStatus {
-                    wait: format!("backoff until {} ms", backoff.0),
+                    wait: format!("backoff until {}", utc(backoff)),
                     current_job: network.job_id.to_string(),
                     attempt: 1,
                     attempt_state: "dead".into(),
@@ -2135,8 +2160,8 @@ async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
             "none".into(),
             format!("running {first}"),
             format!(
-                "none ({first} failed, the next not before {} ms)",
-                failed_at.0 + 21_600_000
+                "none ({first} failed, the next not before {})",
+                utc(failed_at + Span(21_600_000))
             ),
             "none (at least 6 counted deaths in the failed reviews of the head)".into(),
         ]
@@ -2432,7 +2457,7 @@ async fn the_status_shows_the_backoff_and_the_counted_rejects_of_a_review() {
     assert_eq!(
         *both,
         [pb::JobStatus {
-            wait: format!("backoff until {} ms", third.0),
+            wait: format!("backoff until {}", utc(third)),
             rejects: 2,
             ..review_job(job, 3, "rejected")
         }]
@@ -2440,7 +2465,7 @@ async fn the_status_shows_the_backoff_and_the_counted_rejects_of_a_review() {
     assert_eq!(
         last,
         [pb::JobStatus {
-            wait: format!("backoff until {} ms", core.backoff_of(job).0),
+            wait: format!("backoff until {}", utc(core.backoff_of(job))),
             ..review_job(job, 4, "dead")
         }]
     );
@@ -2474,8 +2499,8 @@ async fn a_failed_review_stays_in_the_status_for_a_day_and_its_pr_says_when_the_
     assert_eq!(
         failed.tasks[0].prs[0].review,
         format!(
-            "none ({job} failed, the next not before {} ms)",
-            failed_at.0 + 21_600_000
+            "none ({job} failed, the next not before {})",
+            utc(failed_at + Span(21_600_000))
         )
     );
     assert_eq!(within_the_day, line);
@@ -2585,7 +2610,7 @@ async fn a_row_whose_backoff_has_passed_shows_the_gate_that_holds_it() {
         .await;
     assert_eq!(
         core.writer.state().tasks[&TaskId(1)].state,
-        fc_domain::model::TaskState::Queued {
+        TaskState::Queued {
             not_before: Some(Timestamp(1_000))
         }
     );
@@ -2597,6 +2622,278 @@ async fn a_row_whose_backoff_has_passed_shows_the_gate_that_holds_it() {
             "no online host with linux has a free slot for claude-cli"
         )
     );
+}
+
+/// Since when the recorded reason of the task or the job holds it.
+fn since(core: &Core, of: Waiter) -> String {
+    let state = core.writer.state();
+    let hold = match of {
+        Waiter::Task { task_id } => state.tasks[&task_id].held.clone(),
+        Waiter::Job { job_id } => match &state.jobs[&job_id].owner {
+            Owner::Own { wait, .. } => wait.held.clone(),
+            Owner::Task { .. } => None,
+        },
+    };
+    utc(hold.unwrap().since)
+}
+
+fn row(n: u64) -> Waiter {
+    Waiter::Task { task_id: TaskId(n) }
+}
+
+#[tokio::test]
+async fn the_queue_is_shown_to_both_tokens_and_records_nothing() {
+    let core = queue_of_two().await;
+    core.task_add(behind("t4", "T-1")).await.unwrap();
+    core.set_priority_as(DRIVER, "p", "T-3", "P0")
+        .await
+        .unwrap();
+    let recorded = core.writer.state().last_seq;
+
+    let [by_user, by_driver] = [core.queue_as(USER).await, core.queue_as(DRIVER).await];
+    let stranger = refusal(core.queue_as("fco_other").await);
+
+    let line = |n: u64, number, priority: &str, band: &str, wait: &str| pb::QueueLine {
+        number,
+        id: format!("T-{n}"),
+        priority: priority.into(),
+        band: band.into(),
+        wait: wait.into(),
+        since: since(&core, row(n)),
+        title: core.writer.state().tasks[&TaskId(n)].title.clone(),
+    };
+    let shown = by_user.unwrap();
+    assert_eq!(
+        shown,
+        pb::QueueReply {
+            running: 1,
+            candidates: 2,
+            waiting: 1,
+            stopped_by: "limit".into(),
+            stopped_wait: FULL.into(),
+            pools: vec![pb::QueuePool {
+                pool: "sub".into(),
+                mode: "stale".into(),
+                five_h: None,
+                seven_d: None,
+                next_start: "not known".into(),
+            }],
+            unsticks: Vec::new(),
+            queue: vec![
+                line(3, Some(1), "P0", "P0", FULL),
+                line(2, Some(2), "P2", "normal", FULL),
+                line(4, None, "P2", "normal", "waits for T-1"),
+            ],
+            left_out: 0,
+        }
+    );
+    assert_eq!(by_driver.unwrap(), shown);
+    assert_eq!(
+        stranger,
+        (Code::Unauthenticated, "unknown operator token".into())
+    );
+    assert_eq!(core.writer.state().last_seq, recorded);
+}
+
+#[tokio::test]
+async fn the_queue_shows_a_review_with_its_task_and_an_unstick_above_it() {
+    let core = reviewing_core().await;
+    let job = core.review_a_pr().await;
+    core.reject(core.newest(job), RejectReason::WorktreeFailed)
+        .await;
+    core.standing("p", "T-1", "P3").await;
+    core.task_add(task("t2", "blocks")).await.unwrap();
+    core.block_at_relaunch_cap(2).await;
+    core.stop("s", ["hard", "2099-12-24T17:00:00Z", "release"])
+        .await
+        .unwrap();
+    core.unstick("u", "T-2", "again").await.unwrap();
+
+    let shown = core.queue_as(DRIVER).await.unwrap();
+
+    let stop = "hard STOP until 2099-12-24T17:00:00Z";
+    assert_eq!(
+        shown.unsticks,
+        [pb::QueueLine {
+            number: None,
+            id: "T-2".into(),
+            priority: "P2".into(),
+            band: String::new(),
+            wait: stop.into(),
+            since: since(&core, row(2)),
+            title: "blocks".into(),
+        }]
+    );
+    assert_eq!(
+        shown.queue,
+        [pb::QueueLine {
+            number: None,
+            id: job.to_string(),
+            priority: "P3".into(),
+            band: "normal".into(),
+            wait: format!("backoff until {}", utc(core.backoff_of(job))),
+            since: since(&core, Waiter::Job { job_id: job }),
+            title: "review acme/widgets#12 at abc".into(),
+        }]
+    );
+    assert_eq!(
+        (shown.candidates, shown.waiting, shown.stopped_by.as_str()),
+        (0, 1, "shortage")
+    );
+    assert_eq!(shown.stopped_wait, "");
+}
+
+/// A sample at 48 % holds the row. One at 49 % records nothing, and the queue
+/// shows it.
+#[tokio::test]
+async fn the_queue_shows_the_use_of_now_against_the_line() {
+    let core = core_on_pool().await;
+    let reset = Timestamp(now().0 + Span::hours(400).0);
+    let sampled = |used| {
+        EventBody::UsageSampled(UsageSampled {
+            host_id: host(),
+            pool: PoolId("sub".into()),
+            source: SampleSource::Probe,
+            five_h: UsageWindow {
+                used: Bp(used),
+                resets_at: Some(reset),
+            },
+            seven_d: UsageWindow {
+                used: Bp(100),
+                resets_at: None,
+            },
+            sampled_at: now(),
+        })
+    };
+    core.submit(sampled(4_800)).await;
+    core.task_add(task("t1", "paced")).await.unwrap();
+    core.submit(sampled(4_900)).await;
+
+    let shown = core.queue_as(DRIVER).await.unwrap();
+
+    let next = shown.pools[0].next_start.clone();
+    let wait = format!(
+        "the use of the 5 h window of sub is 49 % and has reached the pacing line of 40 %; the \
+         next start can come at {next} if no more is used"
+    );
+    let window = |used: &str, line: &str| {
+        Some(pb::QueueWindow {
+            used: used.into(),
+            line: Some(line.into()),
+        })
+    };
+    assert_eq!(
+        shown.pools,
+        [pb::QueuePool {
+            pool: "sub".into(),
+            mode: "hold".into(),
+            five_h: window("49 %", "40 %"),
+            seven_d: window("1 %", "20 %"),
+            next_start: next,
+        }]
+    );
+    assert_eq!(shown.queue[0].wait, wait);
+    assert_eq!(shown.stopped_wait, wait);
+}
+
+#[tokio::test]
+async fn the_queue_names_the_mode_of_a_pool_and_a_start_that_can_come_now() {
+    let core = core_on_pool().await;
+    let reset = Timestamp(now().0 + Span::hours(400).0);
+    let mut seen = Vec::new();
+    // The line is at 40 % at the start of a window, and slow mode begins at 34 %.
+    for used in [1_000, 3_500, 9_500] {
+        let window = |used, resets_at| UsageWindow {
+            used: Bp(used),
+            resets_at,
+        };
+        core.submit(EventBody::UsageSampled(UsageSampled {
+            host_id: host(),
+            pool: PoolId("sub".into()),
+            source: SampleSource::Probe,
+            five_h: window(used, Some(reset)),
+            seven_d: window(100, None),
+            sampled_at: now(),
+        }))
+        .await;
+        let pool = core.queue_as(DRIVER).await.unwrap().pools.remove(0);
+        seen.push((pool.mode, pool.next_start));
+    }
+
+    let shown = |mode: &str, next: &str| (mode.to_owned(), next.to_owned());
+    assert_eq!(seen[..2], [shown("free", "now"), shown("slow", "now")]);
+    // A reset after a whole window is taken as the end of that window (F5-J93).
+    let end = core.writer.state().now + Span::hours(5);
+    assert_eq!(seen[2], shown("stop", &utc(end)));
+}
+
+/// Every text at its longest, in characters of four bytes, below an `unstick`
+/// that waits. An old log has a sample for a pool that the core does not know.
+#[tokio::test]
+async fn a_long_queue_is_cut_so_that_a_client_takes_the_answer() {
+    let created = |n: u64| {
+        EventBody::TaskCreated(TaskCreated {
+            task_id: TaskId(n),
+            repo: RepoName("acme/widgets".into()),
+            title: "\u{1f980}".repeat(201),
+            text: String::new(),
+            kind: TaskKind::Worker,
+            goal: None,
+            priority: Priority::P2,
+            footprint: Footprint {
+                files: Vec::new(),
+                area: String::new(),
+            },
+            required_tags: ["\u{1f980}".repeat(2_000)].into(),
+            deps: Vec::new(),
+            needs: Vec::new(),
+            source: TaskSource::Cli,
+        })
+    };
+    let mut log: Vec<EventBody> = (1..=504).map(created).collect();
+    log.push(EventBody::TaskStateChanged(TaskStateChanged {
+        task_id: TaskId(504),
+        from: TaskState::QUEUED,
+        to: TaskState::Blocked {
+            reason: BlockedReason::RelaunchCap,
+        },
+        cause: TransitionCause::RelaunchCap,
+    }));
+    log.push(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(504),
+        reason: "again".into(),
+    }));
+    let unused = UsageWindow {
+        used: Bp(0),
+        resets_at: None,
+    };
+    log.push(EventBody::UsageSampled(UsageSampled {
+        host_id: host(),
+        pool: PoolId("\u{1f980}".repeat(201)),
+        source: SampleSource::Probe,
+        five_h: unused,
+        seven_d: unused,
+        sampled_at: now(),
+    }));
+    let core = core_with(true, &[Tier::Standard], &log).await;
+
+    let shown = core.queue_as(DRIVER).await.unwrap();
+
+    assert_eq!(
+        (shown.unsticks.len(), shown.queue.len(), shown.left_out),
+        (1, 499, 4)
+    );
+    assert_eq!(shown.candidates, 503);
+    let last = shown.queue.last().unwrap();
+    assert_eq!((last.id.as_str(), last.number), ("T-499", Some(499)));
+    let name = format!("{}...", "\u{1f980}".repeat(200));
+    assert_eq!(last.title, name);
+    let [in_queue, in_status] = [&shown.pools[0].pool, &core.status().await.pools[0].pool];
+    assert_eq!((in_queue, in_status), (&name, &name));
+    let wait = format!("no online host with {}...", "\u{1f980}".repeat(980));
+    assert_eq!((&last.wait, &shown.stopped_wait), (&wait, &wait));
+    let bytes = prost::Message::encoded_len(&shown);
+    assert!(bytes < 4 * 1024 * 1024, "{bytes}");
 }
 
 /// A person copies the command out of the alert. The recorded log has the alerts
@@ -2778,7 +3075,7 @@ async fn a_second_stop_replaces_the_first_of_its_scope_and_keeps_its_start() {
     let replaced = core.stop("s1", FREEZE).await.unwrap();
 
     let utc = |at: Timestamp| {
-        let whole = fc_core::convert::proto_time(Timestamp(at.0 / 1_000 * 1_000));
+        let whole = proto_time(Timestamp(at.0 / 1_000 * 1_000));
         whole.to_string()
     };
     let shown = |scope: &str, since, until: &str, reason: &str| pb::StopStatus {
@@ -2986,7 +3283,7 @@ async fn an_end_behind_the_clock_of_the_rules_is_refused_with_that_clock() {
     let refused = refusal(core.stop("new", ["hard", "45m", "r"]).await);
 
     assert_eq!(core.writer.state().last_seq, before);
-    let clock = fc_core::convert::proto_time(ahead);
+    let clock = proto_time(ahead);
     let end = format!("Z has passed: the clock of the core says {clock}");
     assert_eq!(refused.0, Code::FailedPrecondition);
     assert!(refused.1.ends_with(&end), "{refused:?}");

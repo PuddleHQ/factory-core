@@ -53,7 +53,7 @@ fn waiting_row<'a>(state: &State, task: &'a Task) -> Option<Waiting<'a>> {
     Some(Waiting {
         candidate: Candidate::Row(task),
         filter,
-        recorded: task.held.as_ref().map(|hold| &hold.binding),
+        recorded: task.held.as_ref(),
     })
 }
 
@@ -71,7 +71,7 @@ fn waiting_job<'a>(state: &State, job: &'a Job) -> Option<Waiting<'a>> {
     (job.state == JobState::Active && idle).then(|| Waiting {
         candidate: Candidate::Job(job, taskless),
         filter: backoff(state, wait.not_before),
-        recorded: wait.held.as_ref().map(|hold| &hold.binding),
+        recorded: wait.held.as_ref(),
     })
 }
 

@@ -27,8 +27,9 @@ service Operator {
   // else. A clear is also refused when no STOP of the scope is on.
   rpc StopSet(StopSetRequest) returns (StopSetReply);
   rpc StopClear(StopClearRequest) returns (StopClearReply);
-  // The two reads. They record nothing and carry no key.
+  // The three reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
+  rpc Queue(QueueRequest) returns (QueueReply);
   rpc JudgmentShow(JudgmentShowRequest) returns (JudgmentShowReply);
 }
 
@@ -188,6 +189,40 @@ message HostStatus { string host_id = 1; string name = 2; string state = 3;
 message PoolStatus { string pool = 1; string state = 2; float five_h_pct = 3;
                      float seven_d_pct = 4; }
 message AlertStatus { string kind = 1; string subject = 2; string detail = 3; }
+
+message QueueRequest {}
+message QueueReply {
+  uint32 running = 1;                  // the live attempts
+  uint32 candidates = 2;               // ready, and held by a gate
+  uint32 waiting = 3;                  // not ready yet: a filter holds it, such as a dep
+  string stopped_by = 4;               // stop, usage, limit or shortage
+  string stopped_wait = 5;             // what holds candidates most often; empty without one
+  repeated QueuePool pools = 6;
+  repeated QueueLine unsticks = 7;     // they wait outside the queue
+  repeated QueueLine queue = 8;        // in the order in which they launch
+  uint32 left_out = 9;                 // the lines after the last one here
+}
+message QueuePool {
+  string pool = 1;
+  string mode = 2;                     // free, slow, hold, or stop or stale for P0 too
+  QueueWindow five_h = 3;              // absent without a sample, as seven_d
+  QueueWindow seven_d = 4;
+  string next_start = 5;               // when the pool alone lets work that is not P0 start:
+                                       // now, a time or not known
+}
+message QueueWindow {
+  string used = 1;                     // 49 %
+  optional string line = 2;            // absent once the window has reset
+}
+message QueueLine {
+  optional uint32 number = 1;          // among what is ready; absent for anything else
+  string id = 2;                       // T-3 or J-40
+  string priority = 3;
+  string band = 4;                     // in words; empty for an unstick
+  string wait = 5;                     // what holds it, with the numbers of now
+  string since = 6;                    // since when this reason holds it
+  string title = 7;                    // of a task, or the head that a review is for
+}
 
 message JudgmentShowRequest { string judgment_id = 1; }
 message JudgmentShowReply {

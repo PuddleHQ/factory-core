@@ -420,10 +420,15 @@ async fn a_message_the_core_cannot_read_is_recorded_as_refused_and_acked() {
     session.send_as("boot/1", 3, Some(heartbeat())).await;
     session.send(1, None).await;
     session.send(4, Some(heartbeat())).await;
+    let sample = pb::UsageSample {
+        pool: "made-up".into(),
+        ..pb::UsageSample::default()
+    };
+    session.send(5, Some(Body::UsageSample(sample))).await;
 
     assert_eq!(
-        session.take(5).await,
-        [ack(1), ack(1), ack(2), ack(4), ack_as("boot/1", 3)]
+        session.take(6).await,
+        [ack(1), ack(1), ack(2), ack(4), ack(5), ack_as("boot/1", 3)]
     );
     let refused: Vec<(Option<String>, fc_domain::Actor, fc_domain::EventBody)> = h
         .events()
@@ -450,6 +455,10 @@ async fn a_message_the_core_cannot_read_is_recorded_as_refused_and_acked() {
             refusal(
                 None,
                 r#"boot_id "boot/1" must be letters, digits, '-', '_' or '.'"#
+            ),
+            refusal(
+                Some("work-1/boot-1/5"),
+                "a usage pool that neither the config nor `core host add` names"
             ),
         ]
     );

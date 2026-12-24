@@ -70,7 +70,7 @@ fn area_cap(area: &str, running: &[u64]) -> Binding {
 fn held(sim: &Sim, n: u64) -> Option<Binding> {
     let now = Board::of(&sim.state)
         .held()
-        .find(|held| held.waiter == Waiter::Task { task_id: TaskId(n) })
+        .find(|held| held.waiter() == Waiter::Task { task_id: TaskId(n) })
         .map(|held| held.binding);
     let recorded = sim.state.tasks[&TaskId(n)].held.as_ref();
     let is_recorded = match (recorded, &now) {
@@ -1248,7 +1248,7 @@ impl Walk {
                 continue;
             }
             let is_waiter = |row: &&state::Task| {
-                held.waiter
+                held.waiter()
                     == Waiter::Task {
                         task_id: row.task_id,
                     }
@@ -1364,7 +1364,7 @@ impl Walk {
             task_id: row.task_id,
         };
         let board = Board::of(&self.state);
-        let found = board.held().find(|held| held.waiter == waiter);
+        let found = board.held().find(|held| held.waiter() == waiter);
         let found = found.map(|held| held.binding);
         let is_unstick = row.unstick.is_some();
         by_the_flow(&self.state, &self.starts, row, is_unstick, found.as_ref())

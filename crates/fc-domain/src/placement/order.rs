@@ -18,13 +18,23 @@ pub struct SortKey {
     id: Waiter,
 }
 
+/// The first two are one band of flow 4 §3: work of the second is not P0, so
+/// its priority puts it behind the first in any case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Band {
-    /// Also begun work that a P0 row waits for (F4-J64).
+pub enum Band {
     P0,
+    /// Begun work that a P0 row waits for (F4-J64).
+    AsP0,
     /// Maintenance rows of small work.
-    Outranking,
+    Small,
     Rest,
+}
+
+impl SortKey {
+    #[must_use]
+    pub fn band(self) -> Band {
+        self.band
+    }
 }
 
 impl<'a> Board<'a> {
@@ -65,10 +75,12 @@ impl<'a> Board<'a> {
     }
 
     fn band(&self, row: &Task) -> Band {
-        if self.goes_as_p0(row) {
+        if row.is_p0() {
             Band::P0
+        } else if self.goes_as_p0(row) {
+            Band::AsP0
         } else if self.is_small(row) {
-            Band::Outranking
+            Band::Small
         } else {
             Band::Rest
         }

@@ -227,6 +227,17 @@ pub fn message_key(host: &HostId, boot_id: &str, seq: u64) -> Parsed<String> {
     Ok(format!("{host}/{boot_id}/{seq}"))
 }
 
+/// Refuses a pool that no config of the core and no `core host add` has named
+/// (F4-J75). The fold keeps every pool, so a daemon could add them without end.
+///
+/// The reason leaves the name out: each reason is an alert of its own.
+fn known_pool(state: &State, pool: &PoolId) -> Parsed<()> {
+    if state.pools.contains_key(pool) {
+        return Ok(());
+    }
+    Err("a usage pool that neither the config nor `core host add` names".to_owned())
+}
+
 pub fn registered(host_id: &HostId, r: pb::RegisterRequest) -> Parsed<HostRegistered> {
     key_segment("boot_id", &r.boot_id)?;
     countable("last_cmd_seq_applied", r.last_cmd_seq_applied)?;
@@ -525,6 +536,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             let Some(pool) = pool else {
                 return Ok(None);
             };
+            known_pool(state, &pool)?;
             EventBody::UsageSampled(UsageSampled {
                 host_id,
                 pool,
@@ -581,6 +593,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                 pb::usage_probe::State::Down => Some(ProbeDownReason::Gone),
             };
             let pool = PoolId(m.pool);
+            known_pool(state, &pool)?;
             match reason {
                 None => EventBody::UsageProbeRestarted(UsageProbeRestarted {
                     host_id,

@@ -55,6 +55,10 @@ pub enum Command {
     Stop(StopCommand),
     /// STOPs, tasks, hosts, pools and alerts as the core sees them.
     Status,
+    /// What launches next, and why each task and review waits. A number is the
+    /// place among the tasks that are ready. `-` marks one that waits for a
+    /// time, a task or a decision.
+    Queue,
 }
 
 #[derive(Debug, Subcommand)]
@@ -261,7 +265,10 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         clippy::print_stderr,
         reason = "the key goes to stderr so stdout stays the command's output"
     )]
-    if !matches!(cli.command, Command::Status | Command::Judgment(_)) {
+    if !matches!(
+        cli.command,
+        Command::Status | Command::Queue | Command::Judgment(_)
+    ) {
         eprint!(
             "{}",
             one_line(&format!(
@@ -326,6 +333,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         }
         Command::Stop(command) => stop(&mut client, key, command).await?,
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
+        Command::Queue => queue(&client.queue(pb::QueueRequest {}).await?.into_inner()),
         Command::Judgment(JudgmentCommand::Show { judgment }) => {
             let request = pb::JudgmentShowRequest {
                 judgment_id: judgment,
@@ -629,6 +637,70 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             .map(|a| format!("alert {} {} {}", a.kind, a.subject, a.detail)),
     );
     lines
+}
+
+fn queue(reply: &pb::QueueReply) -> Vec<String> {
+    let why = if reply.stopped_wait.is_empty() {
+        "nothing that is ready is held".to_owned()
+    } else {
+        format!(
+            "held most often by {}: {}",
+            reply.stopped_by,
+            quoted(&reply.stopped_wait)
+        )
+    };
+    let mut lines = vec![format!(
+        "{} running, {} ready but held, {} not ready yet; {why}",
+        reply.running, reply.candidates, reply.waiting
+    )];
+    lines.extend(reply.pools.iter().map(|p| {
+        format!(
+            "pool {} {} | 5 h: {} | 7 d: {} | the pool lets work that is not P0 start: {}",
+            p.pool,
+            p.mode,
+            window(p.five_h.as_ref()),
+            window(p.seven_d.as_ref()),
+            p.next_start
+        )
+    }));
+    let line = |place: &str, l: &pb::QueueLine| {
+        let band = if l.band.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", l.band)
+        };
+        format!(
+            "{place} {} [{}]{band} | since {}: {} | {}",
+            l.id,
+            l.priority,
+            l.since,
+            quoted(&l.wait),
+            quoted(&l.title)
+        )
+    };
+    lines.extend(reply.unsticks.iter().map(|l| line("unstick", l)));
+    lines.extend(reply.queue.iter().map(|l| {
+        let place = l.number.map_or_else(|| "-".to_owned(), |n| format!("{n}."));
+        line(&place, l)
+    }));
+    if reply.left_out > 0 {
+        lines.push(format!("{} more wait behind these", reply.left_out));
+    }
+    lines
+}
+
+/// The use of a window against its pacing line.
+fn window(seen: Option<&pb::QueueWindow>) -> String {
+    match seen {
+        None => "no sample".to_owned(),
+        Some(pb::QueueWindow { used, line: None }) => {
+            format!("{used} used, and it has reset since")
+        }
+        Some(pb::QueueWindow {
+            used,
+            line: Some(line),
+        }) => format!("{used} used, line {line}"),
+    }
 }
 
 fn job(j: &pb::JobStatus, state: &str) -> String {
