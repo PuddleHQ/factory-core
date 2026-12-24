@@ -326,6 +326,13 @@ pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
     })
 }
 
+/// Whether the result is one of a drafter (flow 2 §4). What its payload holds is
+/// not read here (F2-J41).
+pub fn parse_drafter_result(payload: &Value) -> Result<(), String> {
+    let kind = JobKind::DecisionDrafter;
+    envelope_of::<Value>("decision-drafter", kind.schema(), payload).map(|_| ())
+}
+
 impl ReviewResult {
     /// Holds the result to the last verdict of the PR, and returns its
     /// findings and its answers as the record keeps them (flow 5 §5.6).

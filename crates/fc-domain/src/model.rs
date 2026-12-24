@@ -5,6 +5,7 @@
 //! no rule that produces a variant: the daemon may report it, and the MWE adds
 //! the rules.
 
+use crate::decision::DraftSubject;
 use crate::ids::{
     AttemptRef, Bp, DecisionId, HostId, JobId, JudgmentId, OptionId, ParseIdError, PoolId, PrRef,
     RepoName, RuntimeName, Size, Span, Tags, TaskId, Timestamp,
@@ -406,6 +407,7 @@ pub enum JobKind {
     Worker,
     Fixer,
     Review,
+    DecisionDrafter,
 }
 
 impl fmt::Display for JobKind {
@@ -414,6 +416,7 @@ impl fmt::Display for JobKind {
             Self::Worker => "worker",
             Self::Fixer => "fixer",
             Self::Review => "review",
+            Self::DecisionDrafter => "decision-drafter",
         })
     }
 }
@@ -446,8 +449,8 @@ pub enum Checkout {
     WorktreeWithFiles,
     /// A commit somebody else wrote, with its diff.
     JudgedHead,
-    /// The head of a branch, to read. No kind has it yet: the drafter, the
-    /// judge and the investigator of deaths will.
+    /// The head of a branch, to read. The judge of a decision and the
+    /// investigator of deaths will have it too.
     ReadBranch,
 }
 
@@ -474,6 +477,7 @@ impl JobKind {
             Self::Worker => Checkout::Worktree,
             Self::Fixer => Checkout::WorktreeWithFiles,
             Self::Review => Checkout::JudgedHead,
+            Self::DecisionDrafter => Checkout::ReadBranch,
         }
     }
 
@@ -490,12 +494,12 @@ impl JobKind {
 
     /// Whether a run of this kind can stop half way and leave its brief to
     /// the next one: its result has an `outcome: checkpoint` (§8.2,
-    /// F5-J100). A review has no brief and no such outcome.
+    /// F5-J100). A run that only reads has no brief and no such outcome.
     #[must_use]
     pub fn hands_over(self) -> bool {
         match self {
             Self::Worker | Self::Fixer => true,
-            Self::Review => false,
+            Self::Review | Self::DecisionDrafter => false,
         }
     }
 
@@ -504,7 +508,7 @@ impl JobKind {
     pub fn limits(self) -> Limits {
         match self {
             Self::Worker | Self::Fixer => knobs::WORKER_LIMITS,
-            Self::Review => knobs::READER_LIMITS,
+            Self::Review | Self::DecisionDrafter => knobs::READER_LIMITS,
         }
     }
 
@@ -515,6 +519,7 @@ impl JobKind {
             Self::Worker => knobs::WORKER_SCHEMA,
             Self::Fixer => knobs::FIXER_SCHEMA,
             Self::Review => knobs::REVIEW_SCHEMA,
+            Self::DecisionDrafter => knobs::DRAFTER_SCHEMA,
         }
     }
 }
@@ -544,7 +549,14 @@ impl ReviewSubject {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TasklessWork {
-    Review { subject: ReviewSubject },
+    Review {
+        subject: ReviewSubject,
+    },
+    /// One draft of a decision (flow 2 §4). `repo` is that of the decision.
+    DecisionDrafter {
+        subject: DraftSubject,
+        repo: RepoName,
+    },
 }
 
 impl TasklessWork {
@@ -552,6 +564,7 @@ impl TasklessWork {
     pub fn kind(&self) -> JobKind {
         match self {
             Self::Review { .. } => JobKind::Review,
+            Self::DecisionDrafter { .. } => JobKind::DecisionDrafter,
         }
     }
 
@@ -560,15 +573,26 @@ impl TasklessWork {
     pub fn review(&self) -> Option<&ReviewSubject> {
         match self {
             Self::Review { subject } => Some(subject),
+            Self::DecisionDrafter { .. } => None,
+        }
+    }
+
+    /// The draft that a drafter writes. `None` for work of another kind.
+    #[must_use]
+    pub fn draft(&self) -> Option<&DraftSubject> {
+        match self {
+            Self::DecisionDrafter { subject, .. } => Some(subject),
+            Self::Review { .. } => None,
         }
     }
 
     /// The repo the job reads, which its token is scoped to (§3.9). `None`
-    /// for a subject that holds no repo (a goal, a decision, an ingest).
+    /// for a subject that holds no repo (a goal, an ingest).
     #[must_use]
     pub fn repo(&self) -> Option<&RepoName> {
         match self {
             Self::Review { subject } => Some(&subject.repo),
+            Self::DecisionDrafter { repo, .. } => Some(repo),
         }
     }
 
@@ -576,7 +600,7 @@ impl TasklessWork {
     #[must_use]
     pub fn tier(&self) -> Tier {
         match self {
-            Self::Review { .. } => Tier::Complex,
+            Self::Review { .. } | Self::DecisionDrafter { .. } => Tier::Complex,
         }
     }
 }
@@ -909,10 +933,11 @@ pub enum Applied {
     Worker { outcome: WorkerOutcome },
     Fixer { outcome: FixerOutcome },
     Review { verdict: ReviewVerdict },
+    DecisionDrafter,
 }
 
 impl Applied {
-    /// How the run of a row ended. `None` for a review, which has no row.
+    /// How the run of a row ended. `None` for a job without one.
     pub(crate) fn of_a_row(self) -> Option<WorkerOutcome> {
         match self {
             Self::Worker { outcome } => Some(outcome),
@@ -920,7 +945,7 @@ impl Applied {
                 FixerOutcome::Finish => WorkerOutcome::Finish,
                 FixerOutcome::Checkpoint => WorkerOutcome::Checkpoint,
             }),
-            Self::Review { .. } => None,
+            Self::Review { .. } | Self::DecisionDrafter => None,
         }
     }
 }
@@ -1428,6 +1453,8 @@ pub enum AlertKind {
     InputRefused,
     /// A job without a task failed at its relaunch cap (flow 11 §2, F5-J1).
     SubjectJobFailed,
+    /// The same of a drafter: its decision has no draft (flow 2 §4).
+    DecisionDraftFailed,
     /// An effect on GitHub keeps failing (F6-J36).
     EffectFailing,
     /// Auto-merge cannot be turned off, so GitHub may merge a head nobody
@@ -1444,14 +1471,15 @@ pub enum Subject {
     Pool { pool: PoolId },
     Pr { pr: PrRef },
     Repo { repo: RepoName },
+    Decision { decision_id: DecisionId },
     Core,
 }
 
 impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
-    /// occurrence and stay, but for those on a host and those on a job
-    /// (F6-J58).
+    /// occurrence and stay, but for those on a host, on a job (F6-J58) and on a
+    /// decision (F2-J42).
     #[must_use]
     pub fn clears(self) -> bool {
         match self {
@@ -1484,7 +1512,8 @@ impl AlertKind {
             | Self::RelaunchCap
             | Self::StartDeadline
             | Self::InputRefused
-            | Self::SubjectJobFailed => false,
+            | Self::SubjectJobFailed
+            | Self::DecisionDraftFailed => false,
         }
     }
 }

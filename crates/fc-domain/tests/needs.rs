@@ -297,6 +297,22 @@ fn alerts(sim: &Sim) -> Vec<(AlertKind, String)> {
     alerts.map(|a| (a.kind, a.detail.clone())).collect()
 }
 
+/// The decision `id` with the draft that its drafter wrote. No job of it is left.
+fn raised_and_drafted(sim: &mut Sim, id: &str) {
+    sim.input(raised(id));
+    let drafter = sim
+        .state
+        .jobs
+        .keys()
+        .next_back()
+        .map_or(0, |job_id| job_id.0);
+    sim.start(at(drafter, 1));
+    let written = json!({"schema": "decision-drafter/1", "kind": "decision-drafter",
+        "payload": {}, "brief_final": brief_final()});
+    sim.input(result(at(drafter, 1), written, None));
+    sim.input(draft(id, "easy"));
+}
+
 /// `idle` alone, since `T0`.
 fn idle(reason: &str) -> Vec<(AlertKind, String)> {
     let detail = format!("nothing runs since 1797000000000: {reason}");
@@ -304,7 +320,8 @@ fn idle(reason: &str) -> Vec<(AlertKind, String)> {
 }
 
 /// The only alert is `idle`: a row that waits for a person is no fault of the
-/// core. T-2 waits for a decision that no log has, and T-3 is behind T-1.
+/// core. T-2 waits for a decision that no log has, and T-3 is behind T-1. The
+/// config has no runtime for the drafters, which is the `limit`.
 #[test]
 fn idle_names_each_decision_that_tasks_wait_for_and_whose_turn_it_is() {
     let mut sim = with_a_row(vec![raised("D-1"), draft("D-1", "fundamental")]);
@@ -324,13 +341,11 @@ fn idle_names_each_decision_that_tasks_wait_for_and_whose_turn_it_is() {
     assert_eq!(early, []);
     assert_eq!(
         first,
-        idle(
-            "shortage; tasks wait for decision D-1 (the user's), D-2 (draft 1 is not written yet)"
-        )
+        idle("limit; tasks wait for decision D-1 (the user's), D-2 (draft 1 is not written yet)")
     );
     assert_eq!(
         alerts(&sim),
-        idle("shortage; tasks wait for decision D-1 (the user's), D-2 (the driver's)")
+        idle("limit; tasks wait for decision D-1 (the user's), D-2 (the driver's)")
     );
 }
 
@@ -344,10 +359,9 @@ fn idle_alerts(sim: &Sim) -> Vec<(AlertKind, String)> {
 /// Both defaults are suspended after the runs.
 #[test]
 fn idle_names_the_decision_of_a_blocked_row_and_not_that_of_a_running_one() {
-    let mut sim = Sim::ready();
+    let mut sim = Sim::ready_with(config_with_complex(None));
     for id in ["D-4", "D-5"] {
-        sim.input(raised(id));
-        sim.input(draft(id, "easy"));
+        raised_and_drafted(&mut sim, id);
         sim.input(defaulted(id, 1, "A"));
     }
     sim.input(EventBody::TaskCreated(row(1, &["D-5"])));
@@ -373,11 +387,10 @@ fn idle_names_the_decision_of_a_blocked_row_and_not_that_of_a_running_one() {
 #[test]
 fn idle_names_the_10_oldest_decisions_and_counts_the_others() {
     let after_2_h = |decisions: u64| {
-        let mut sim = Sim::ready();
+        let mut sim = Sim::ready_with(config_with_complex(None));
         let ids: Vec<String> = (1..=decisions).map(|n| format!("D-{n}")).collect();
         for id in &ids {
-            sim.input(raised(id));
-            sim.input(draft(id, "easy"));
+            raised_and_drafted(&mut sim, id);
         }
         let needs: Vec<&str> = ids.iter().map(String::as_str).collect();
         sim.input(EventBody::TaskCreated(row(1, &needs)));
@@ -397,14 +410,13 @@ fn idle_names_the_10_oldest_decisions_and_counts_the_others() {
 #[test]
 fn a_decision_behind_a_wait_that_ends_by_itself_still_brings_idle() {
     let after_2_h = |ruled: bool| {
-        let mut sim = Sim::ready();
+        let mut sim = Sim::ready_with(config_with_complex(None));
         sim.input(EventBody::StopSet(StopSet {
             scope: StopScope::Area("ui".into()),
             until: sim.clock + Span::hours(9),
             reason: "maintenance".into(),
         }));
-        sim.input(raised("D-1"));
-        sim.input(draft("D-1", "easy"));
+        raised_and_drafted(&mut sim, "D-1");
         if ruled {
             sim.input(defaulted("D-1", 1, "A"));
         }

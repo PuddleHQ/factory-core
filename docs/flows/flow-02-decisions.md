@@ -83,6 +83,8 @@ it is to undo an option. The class says that it cannot be undone.
 
 **Irreversible** (list confirmed, §1.8; the rule **judgment**, F2-J4 and F2-J15).
 The classes are `outward`, `paid`, `user-data`, `security-model` and `credentials`.
+For `paid`, the runs and builds that carry the option out do not count. A dearer model, a larger
+machine, a higher limit on spending or a new paid service for the factory does count (**judgment**, F2-J44).
 A decision becomes irreversible in one of three ways:
 
 - **any** option of a posted draft has a class. This also stops defaults such as
@@ -430,6 +432,36 @@ makes it (confirmed, J66).
 **A failed drafter.** Its deaths follow flow 5. At the cap the job fails, the
 decision keeps its state and cannot default, and a `decision-draft-failed` alert
 names it. The driver orders a new draft with `core decision redraft`.
+
+**What is built** (2026-12-24). A decision that waits for a draft gets one `decision-drafter` job, in the
+pass that raises it or orders the draft. Nothing raises a decision yet, so no such job exists outside tests.
+
+- **One job for each draft number.** Any job of the draft counts, also one that failed or finished. So no
+  tick, restart or replay makes a second one (**judgment**, F2-J40).
+- **Priority.** The rule above holds at every moment, and not only when the job is made. A row that needs
+  the decision later moves its drafter to P1 (F2-J40).
+- **Its files.** The run reads the head of the integration branch of the decision's repo
+  ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)). Beside it lie the texts that others wrote, with the
+  mark of F5-J66 on each line (**judgment**, F2-J43):
+
+| file | holds | when |
+|---|---|---|
+| `question.txt` | the question, its context and the options that were seen | always |
+| `task.txt` | title, text, area, tags and goal of the task the question is about, else of the task whose job raised it | there is such a task |
+| `task-brief.txt` | the brief of that task | it has one |
+| `waiting-tasks.txt` | id, title and text of each task that waits for the decision, and id and title of each that needs it and runs already. The task of a redesign is not in it, because it closes | there is one |
+| `earlier-draft.txt` | the newest draft before this one: the options to keep, the judge's verdict, the marks, the entry | a draft was posted |
+| `other-decisions.txt` | the id, the standing and the question of each other decision, with its repo when that is another one, the open ones first and then the newest | there is one |
+
+  A file has at most 512 KiB, and the core cuts what is longer. A list leaves out whole
+  entries at its end, and says how many.
+- **Its result.** The core checks the envelope and ends the job. It does not read the draft yet: nothing is
+  posted, and the decision stays `raised` (**judgment**, F2-J41). The refusals above are not built.
+- **At the cap** the alert `decision-draft-failed` comes in place of `subject-job-failed`. It names
+  `core decision redraft`, which is not built, and says so (F2-J42). A drafter whose draft nobody waits
+  for any more fails without an alert.
+
+Not built: the brief of the trigger row, the steers, and the cancel of an older drafter by a redraft.
 
 ## 5. The default gate
 
@@ -1001,7 +1033,7 @@ events, appended in the same transaction.
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted` or by a close. `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision; cleared when none is, or by the answer. `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision; cleared when none is, or by the answer. `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
 `decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
 `copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
@@ -1271,6 +1303,34 @@ The next seven are of 2026-12-24, for the shapes of decisions, and came after th
 - **F2-J33**: the first flag of a judgment stays, as the first mark of a decision does, and the
   record itself is never changed. Rejected: a field in `judgment.recorded`, which would be empty
   in every event.
+- **F2-J40** (2026-12-24): a draft number gets one job, whatever became of that job, and only the draft that
+  the decision waits for gets one (§4). After a failure somebody orders the next draft, which has a number of
+  its own. The priority is computed on each pass. The one in `job.created` is what held then, for the
+  record. Rejected: a new job when the last one failed, because the cap would then end nothing.
+  Rejected: the stored priority alone. A row that needs the decision later would wait behind P2 work
+  for its drafter.
+- **F2-J41** (2026-12-24): until the core can read a draft, a result with a good envelope ends the job and changes
+  no decision (§4). Rejected: to refuse each result, because that pays for three runs and raises an
+  alert about a drafter that did its work. Rejected: to read the draft here without its checks,
+  because an entry that no rule has checked could then be stored.
+- **F2-J42** (2026-12-24, narrows §10): the alert `decision-draft-failed` is about the decision, and ends
+  when the decision no longer waits for that draft: a draft came, the decision closed, or a new
+  draft was ordered. It replaces `subject-job-failed`, so one failure is told once. Rejected: to keep it until
+  the next draft is posted. The person who ordered that draft has done what the alert asks, and its drafter raises
+  the alert again when it fails too.
+- **F2-J43** (2026-12-24): the prompt of a drafter holds the core's own words, ids, numbers and the name of the repo.
+  The branch is not in it, because a name such as `@path` makes the runtime read a file (F5-J33). What a run or a person wrote is in files, quoted (§4). A text there cannot pass for an order, as in
+  a review (F5-J66). The prompt also tells the run when `duplicate_of` is possible: in the first
+  draft, not for a redesign, and only when there is another decision. Rejected: the question in the
+  prompt, because the run that raised it chose its words.
+- **F2-J44** (2026-12-24, clarifies the list of [§1.8](../05-glossary.md#18-reversibility); the user has been told of
+  it and has not confirmed it): an option is `paid` when it spends money or uses something that costs money
+  ([§1.2](#12-entry)). The runs and builds that carry the option out do not count. A dearer model, a larger
+  machine, a higher limit on spending or a new paid service for the factory does count. Every option that
+  needs work takes runs, so each decision would else be the user's. Rejected: to leave out all that the factory
+  uses itself. An option such as "run every worker on a dearer model" would then have no class, and could
+  apply with nobody asked. Rejected: to leave it to the drafter, because two runs would class the same
+  option differently.
 
 ## 14. Open questions
 

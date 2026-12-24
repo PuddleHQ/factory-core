@@ -2,7 +2,7 @@
 
 use super::prompt::render_prompt;
 use super::schema::result_schema;
-use super::{fixer, review, wire_name};
+use super::{drafter, fixer, review, wire_name};
 use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
 use fc_domain::state::{Attempt, Job, Owner, State, Task, Wait};
@@ -25,10 +25,11 @@ pub enum Assigned<'a> {
         row: Option<&'a Task>,
         last_verdict: Option<&'a JudgmentRecorded>,
     },
+    Draft(drafter::Order<'a>),
 }
 
 impl<'a> Assigned<'a> {
-    /// `None` for the job of a task the state does not hold.
+    /// `None` for the job of a task or a decision the state does not hold.
     #[must_use]
     pub fn of(state: &'a State, job: &'a Job) -> Option<Self> {
         match &job.owner {
@@ -57,6 +58,14 @@ impl<'a> Assigned<'a> {
                     row: state.row_of(&subject.pr_ref()),
                     last_verdict: state.last_verdict(subject),
                 },
+                TasklessWork::DecisionDrafter { subject, repo } => Self::Draft(drafter::Order {
+                    state,
+                    decision: state.decisions.get(&subject.decision_id)?,
+                    draft: subject,
+                    repo,
+                    priority: state.priority_of(job),
+                    wait,
+                }),
             }),
         }
     }
@@ -69,6 +78,7 @@ impl<'a> Assigned<'a> {
             Self::Task(task) => Some(&task.repo),
             Self::Fix(round) => Some(&round.fix.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
+            Self::Draft(order) => Some(order.repo),
         }
     }
 }
@@ -123,6 +133,10 @@ pub fn assign(
             let (prompt, worktree) = review::run(at.job_id, subject, wait, row, last_verdict);
             (JobKind::Review, prompt, worktree)
         }
+        Assigned::Draft(order) => {
+            let (prompt, worktree) = drafter::run(at.job_id, order, &base_branch);
+            (JobKind::DecisionDrafter, prompt, worktree)
+        }
     };
     // `judged_head` is one property of the kind, so that every kind that
     // judges a head gets the same checkout, tools and runtime settings.
@@ -159,30 +173,35 @@ pub fn assign(
 /// tools are not in `--tools`; under `dontAsk` one that is not pre-approved
 /// is denied, so only the daemon's `brief_update` is allowed and no `mcp__`
 /// deny pattern is needed (a blanket `mcp__*` would deny it too).
+///
+/// Each kind is named here, so a new one gets no tools before somebody chose
+/// them (F5-J130).
 fn tool_profile(kind: JobKind) -> pb::ToolProfile {
     let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-    if kind.judges_a_head() {
+    match kind {
+        JobKind::Worker | JobKind::Fixer => {
+            let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
+            pb::ToolProfile {
+                tools: list(&files_and_shell),
+                allow: list(&[&files_and_shell[..], &["mcp__factory__brief_update"]].concat()),
+                deny: list(&[
+                    "WebFetch",
+                    "WebSearch",
+                    "Bash(git push --force*)",
+                    "Bash(gh *)",
+                    "Bash(curl *)",
+                ]),
+            }
+        }
         // No shell: a prefix rule on a command is no boundary (`git log
         // --output=<file>` writes a file). Nothing is pre-approved either:
         // under `dontAsk` a read inside the working directory needs no
         // approval, and one outside it is denied. A job without a task has
         // no brief to update.
-        return pb::ToolProfile {
+        JobKind::Review | JobKind::DecisionDrafter => pb::ToolProfile {
             tools: list(&["Read", "Glob", "Grep"]),
             allow: Vec::new(),
             deny: Vec::new(),
-        };
-    }
-    let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
-    pb::ToolProfile {
-        tools: list(&files_and_shell),
-        allow: list(&[&files_and_shell[..], &["mcp__factory__brief_update"]].concat()),
-        deny: list(&[
-            "WebFetch",
-            "WebSearch",
-            "Bash(git push --force*)",
-            "Bash(gh *)",
-            "Bash(curl *)",
-        ]),
+        },
     }
 }

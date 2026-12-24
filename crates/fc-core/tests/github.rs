@@ -4619,8 +4619,8 @@ async fn reviews_made(db: &TestDb) -> Vec<(u64, String)> {
             let Work::Taskless(review) = job.work else {
                 return None;
             };
-            let TasklessWork::Review { subject } = review.work;
-            Some((subject.pr, subject.head_sha))
+            let subject = review.work.review()?;
+            Some((subject.pr, subject.head_sha.clone()))
         })
         .collect()
 }

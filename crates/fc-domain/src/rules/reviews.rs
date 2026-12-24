@@ -284,6 +284,9 @@ impl State {
     /// The priority that a job without a task counts with now.
     #[must_use]
     pub fn priority_of(&self, taskless: &Taskless) -> Priority {
+        if let Some(draft) = taskless.work.draft() {
+            return self.priority_of_decision(&draft.decision_id);
+        }
         self.reviewed_row(taskless)
             .map_or_else(|| taskless.priority(), |row| row.priority)
     }

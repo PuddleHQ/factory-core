@@ -472,6 +472,10 @@ reviews off the host as it keeps workers off it, because its purpose is to free 
 with the binding `stop`. A head whose row has an `unstick` that a STOP holds gets no review meanwhile,
 as under a hard STOP ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)).
 
+**A drafter** ([flow 2 §4](flow-02-decisions.md#4-drafting)) is held in the same way: by a hard STOP and a
+STOP on a host tag, and by no STOP on an area, a class or the landing. It repairs nothing, so usage and pace
+hold it too. It is a candidate with the priority of its decision, P1 while a row that has not ended needs it, else P2.
+
 **The pace holds a review as it holds its row** (**judgment**, F4-J59). A review is a candidate
 (§1), and over the line nothing launches that is not P0 (§5, confirmed). So the review of a P0 row
 passes, by the exemptions of its row (§3), and any other one waits, unless a P0 row waits for it

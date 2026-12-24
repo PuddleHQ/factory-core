@@ -197,8 +197,8 @@ pub const BRIEF_FINAL_TEXT_MAX: usize = 32_000;
 pub const WORKER_SCHEMA: &str = "worker/1";
 pub const FIXER_SCHEMA: &str = "fixer/1";
 
-/// The default reservation of a `review` job. It reads a checkout of the repo
-/// and runs nothing, since it has no shell. It takes the worker's until its
+/// The default reservation of a `review` job and of a drafter. It reads a checkout
+/// of the repo and runs nothing, since it has no shell. It takes the worker's until its
 /// class is measured.
 pub const REVIEW_SIZE: Size = WORKER_SIZE;
 
@@ -212,6 +212,7 @@ pub const READER_LIMITS: Limits = Limits {
 };
 
 pub const REVIEW_SCHEMA: &str = "review/1";
+pub const DRAFTER_SCHEMA: &str = "decision-drafter/1";
 
 /// The most findings one review may have. The list is stored in the log and
 /// goes into the `Assign` of the PR's next review (F5-J43).

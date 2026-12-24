@@ -1110,7 +1110,7 @@ job needs, or a later one:
 | 3 | also places the head of a branch to read, with files (F5-J111, below) |
 | 4 | also writes files beside a worktree (F5-J122, below). Minor 3 rejects them, and an older one ignores them |
 
-The core asks for minor 2 for a judged head and for minor 4 for a fixer. A job with no such
+The core asks for minor 2 for a judged head, 3 for a drafter and 4 for a fixer. A job with no such
 host waits with the binding `runtime` and raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
 the waiting job. In the other direction nothing waits: a daemon of minor 2 under an older core
 gets two empty fields and writes no file.
@@ -1128,8 +1128,8 @@ Flow 6 §8 removes the directory once the job has finished
 
 **A job that judges no head** reads the head of the integration branch, or of the row's branch
 [MWE] (**judgment**, F5-J111). The drafter and the judge of a decision and the investigator of
-deaths are such jobs, and nobody has a commit id for them. The daemon can place this, and no kind of
-job asks for it yet. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
+deaths are such jobs, and nobody has a commit id for them. The drafter is built
+([flow 2 §4](flow-02-decisions.md#4-drafting)), and the other two are not. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
 `start_from_sha`, `previous_verdict` and `task_text` empty. The directory is made as for a judged head,
 with these differences:
 
@@ -1272,6 +1272,8 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   (**judgment**, J110). `--bare` and `--safe-mode` were rejected: the first
   refuses the subscription login, the second drops the repo's own
   `CLAUDE.md` too.
+- **Reads outside the directory.** A run that only reads (`judged_head` or `read_branch`) also gets
+  `permissions.blockReadsOutsideWorkingDirectories: true` in `--settings` (**judgment**, F5-J131).
 - **Auto-memory.** The notes that `claude` keeps for the user per repository
   (`MEMORY.md`) are off in every run and in the usage probe. The switch is
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in the `env` block of `--settings`
@@ -1340,7 +1342,9 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
   `curl *`. `investigator`/`exit-check`/`judge`: `--tools "Read Glob Grep
   Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
-  commands, and `brief_update`. A kind that judges a head somebody else wrote
+  commands, and `brief_update`. `decision-drafter`: `--tools "Read Glob Grep"`, with nothing
+  pre-approved, as for `review`. The code names every kind, so a new one has no tools until somebody
+  chooses them (**judgment**, F5-J130). A kind that judges a head somebody else wrote
   runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
   open for the other three. **Consequence of the read-only `Bash`
   auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
@@ -3349,6 +3353,18 @@ The next eight are of 2026-12-23, for the `review` job.
   `handovers` at its fifth handover, as a worker does (§8.2). Its alert names a push to the branch and
   the close of the pull request, because no STOP holds a repair (F4-J7). Rejected: the text of a
   worker, whose first step would hold nothing back.
+- **F5-J130** (2026-12-24): the tool profile is chosen for each kind by name (§4.1). A kind that is not
+  named does not compile, and a test over all kinds fails until it says which tools the new one has. A
+  drafter gets the tools of a review: it reads a repo and texts of others, and it has nothing to run.
+  Rejected: worker tools for each kind that judges no head, as before, because the drafter
+  would then have a shell. Rejected: `Bash` with patterns for a drafter, because a pattern
+  is no boundary (F5-J33).
+- **F5-J131** (2026-12-24): a run that only reads gets `permissions.blockReadsOutsideWorkingDirectories: true`
+  in its `--settings` (§4.1). The file tools then refuse a path outside the working directory in every
+  permission mode, but for files that `claude` itself needs (docs, "Settings reference", 2026-12-24; from
+  2.1.257, below the floor of 2.1.348). It is a second wall behind `dontAsk`. **Open:** `claude` can save a large
+  tool result outside the directory, and the docs do not say whether the run can still read that file. The first
+  live review shows it. Rejected: the same for a worker, whose shell reads outside anyway.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

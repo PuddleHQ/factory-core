@@ -1,6 +1,7 @@
 //! The result schema of a run (flow 5 §5), and the parts that the schema of
 //! each kind is built from.
 
+use super::drafter::drafter_payload_schema;
 use super::fixer::fixer_payload_schema;
 use super::review::review_payload_schema;
 use super::wire_name;
@@ -51,6 +52,7 @@ pub(super) fn result_schema(kind: JobKind) -> String {
         JobKind::Worker => worker_payload_schema(),
         JobKind::Fixer => fixer_payload_schema(),
         JobKind::Review => review_payload_schema(),
+        JobKind::DecisionDrafter => drafter_payload_schema(),
     };
     object(
         &["schema", "kind", "payload", "brief_final"],
