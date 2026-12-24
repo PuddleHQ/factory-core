@@ -972,16 +972,20 @@ branch, every other worktree of the mirror that holds it lets go of it, whicheve
   rebase or a bisect that nobody finished stays, and can still be finished. It goes on as one that was
   started from a commit: a rebase moves no branch at its end, and `git bisect reset` goes back
   to the last commit of the branch. A rebase of another branch that would move this one too
-  (`--update-refs`) moves only the others.
+  (`--update-refs`) moves only the others: the branch goes from the list of refs and from the steps that are
+  left. A worktree whose branch was deleted is detached at the commit that the new attempt starts from.
 - The daemon does this in the worktree's entry in the mirror, and never through the `.git` in the worktree. A
   run can write that file, and a repository that it names or puts there is not touched. A
-  worktree whose directory is gone has only its entry, and that lets go too.
+  worktree whose directory is gone has only its entry, and that lets go too. The daemon knows the entry in
+  git's `files` format of refs only, so it makes every mirror in that one, whatever the default of git is.
 - **Commits that origin does not have get a ref in the mirror first** (**judgment**, F5-J113):
   `refs/left/<task>/<commit>`, where the task is that of the branch. That goes for the last commit of the
   branch, which is about to move, and for the `HEAD` of a worktree whose directory the new attempt gets.
   `git -C <mirror> for-each-ref refs/left` lists them, and the daemon's log names each with the command
-  that shows it. A ref goes at the first placement in the mirror after 30 days. Files that were
-  never committed in a directory that is replaced are gone.
+  that shows it. A ref goes at the first placement in the mirror after 30 days. Its reflog has the date, and
+  the mirror's config has git keep that. Files that were never committed in a directory that is replaced
+  are gone. So are the unpushed commits of a detached worktree whose directory somebody deleted: git
+  forgets its `HEAD` at `git worktree prune`.
 - **An attempt that still runs there is an error.** The placement is a `Reject` with
   `WORKTREE_FAILED` that names the worktree, the job and the attempt, and no worktree is detached.
   The daemon asks its ledger, so an attempt counts from its `Assign` to its terminal message. The

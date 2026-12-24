@@ -288,12 +288,19 @@ pub async fn prepare(
         // A half-made mirror from a failed clone, if any; clone reports any real problem.
         std::fs::remove_dir_all(&mirror).ok();
         let url = cfg.repo_url(&wt.repo);
-        git_authed(
-            &cfg.mirror_root,
-            helper,
-            &["clone", "--bare", &url, &mirror.to_string_lossy()],
-        )
-        .await?;
+        let authed = authed(helper);
+        let mut clone: Vec<&str> = authed.iter().map(String::as_str).collect();
+        let to = mirror.to_string_lossy();
+        clone.extend(["clone", "--bare", &url, &to]);
+        // `Linked` reads and writes the files of this format. A git that
+        // knows no other passes over the variable, and would refuse the
+        // option `--ref-format`.
+        let out = command(&cfg.mirror_root, &clone)
+            .env("GIT_DEFAULT_REF_FORMAT", "files")
+            .output()
+            .await
+            .context("running git")?;
+        answer(&cfg.mirror_root, &clone, &out)?;
         git(
             &mirror,
             &[
@@ -315,7 +322,13 @@ pub async fn prepare(
         git(&mirror, &["config", "--local", "--unset", "core.bare"]).await?;
         git(&mirror, &["config", "--worktree", "core.bare", "true"]).await?;
     }
+    // `drop_old_commits` reads the date of a ref from its reflog.
+    for key in ["reflogExpire", "reflogExpireUnreachable"] {
+        let key = format!("gc.{LEFT}/*.{key}");
+        git(&mirror, &["config", &key, "never"]).await?;
+    }
     git_authed(&mirror, helper, &["fetch", "--prune", "origin"]).await?;
+    let start = start_of(&mirror, wt).await?;
 
     let _moving = locked(&WORKTREE_LOCKS, &mirror).await;
     let linked = linked(&mirror)?;
@@ -341,23 +354,13 @@ pub async fn prepare(
     git(&mirror, &remove).await.ok();
     std::fs::remove_dir_all(&path).ok();
     git(&mirror, &["worktree", "prune"]).await?;
+    // Without its branch, a worktree has no commit of its own to stay at.
+    let tip = commit_of(&mirror, &branch).await;
+    let tip = tip.as_ref().unwrap_or(&start);
     for worktree in self::linked(&mirror)? {
-        worktree.let_go(&mirror, &wt.branch).await?;
+        worktree.let_go(&wt.branch, tip).await?;
     }
     let task_dir = path.parent().context("worktree path has a parent")?;
-
-    let remote_head = |branch: &str| {
-        let commit = format!("refs/remotes/origin/{branch}^{{commit}}");
-        let mirror = mirror.clone();
-        async move { git(&mirror, &["rev-parse", "--verify", "--quiet", &commit]).await }
-    };
-    let start = match remote_head(&wt.branch).await {
-        Ok(sha) => sha,
-        Err(_) if !wt.start_from_sha.is_empty() => wt.start_from_sha.clone(),
-        Err(_) => remote_head(&wt.base_branch).await.with_context(|| {
-            format!("the remote has no integration branch {:?}", wt.base_branch)
-        })?,
-    };
     std::fs::create_dir_all(task_dir)?;
     git(
         &mirror,
@@ -416,6 +419,26 @@ pub async fn prepare(
         branch: wt.branch.clone(),
         base_sha: start,
     })
+}
+
+/// The commit that a worktree starts from, by the refs of the last fetch.
+async fn start_of(mirror: &Path, wt: &Worktree) -> anyhow::Result<String> {
+    let remote = |branch: &str| format!("refs/remotes/origin/{branch}");
+    if let Ok(head) = commit_of(mirror, &remote(&wt.branch)).await {
+        return Ok(head);
+    }
+    if !wt.start_from_sha.is_empty() {
+        return Ok(wt.start_from_sha.clone());
+    }
+    let base = commit_of(mirror, &remote(&wt.base_branch)).await;
+    base.with_context(|| format!("the remote has no integration branch {:?}", wt.base_branch))
+}
+
+/// The commit that `name` has in the git directory `git_dir`.
+async fn commit_of(git_dir: &Path, name: &str) -> anyhow::Result<String> {
+    let commit = format!("{name}^{{commit}}");
+    let read = ["--git-dir=.", "rev-parse", "--verify", "--quiet", &commit];
+    git(git_dir, &read).await
 }
 
 /// The directory of a placement that is not over. Dropped before `placed`
@@ -678,6 +701,9 @@ enum Hold {
 }
 
 const UPDATE_REFS: &str = "rebase-merge/update-refs";
+/// The steps that a rebase still has to do. After `git rebase --edit-todo`,
+/// git writes `UPDATE_REFS` anew from it.
+const REBASE_STEPS: &str = "rebase-merge/git-rebase-todo";
 /// Where `git bisect reset` goes back to: a branch without `refs/heads/`, or
 /// a commit.
 const BISECT_START: &str = "BISECT_START";
@@ -736,22 +762,31 @@ impl Linked {
         Ok(holds)
     }
 
-    /// Lets go of the branch and changes no file and no index entry of the
-    /// worktree. A merge, a rebase or a bisect there goes on as one that was
+    /// Lets go of the branch, whose last commit is `tip`, and changes no file
+    /// and no index entry of the worktree. A merge, a rebase or a bisect there goes on as one that was
     /// started from a commit and not from a branch. The commands that end one
     /// (`git rebase --quit`, `git bisect reset`) would lose where it was, and
     /// `git checkout --detach` refuses a worktree with an unfinished merge.
-    async fn let_go(&self, mirror: &Path, branch: &str) -> anyhow::Result<()> {
+    async fn let_go(&self, branch: &str, tip: &str) -> anyhow::Result<()> {
         let full = format!("refs/heads/{branch}");
         for hold in self.holds(branch)? {
             match hold {
                 Hold::Head => {
-                    let detach = ["--git-dir=.", "update-ref", "--no-deref", "HEAD", "HEAD"];
+                    let detach = ["--git-dir=.", "update-ref", "--no-deref", "HEAD", tip];
                     git(&self.entry, &detach).await?;
                 }
                 // What git itself writes for a rebase without a branch.
                 Hold::Rebase(file) => std::fs::write(self.entry.join(file), "detached HEAD\n")?,
                 Hold::UpdateRefs => {
+                    // Before the other file, which says that there is work.
+                    let steps = self.entry.join(REBASE_STEPS);
+                    let text = text_of(&steps)?.unwrap_or_default();
+                    let moves = |step: &str| {
+                        let words: Vec<&str> = step.split_whitespace().collect();
+                        words == ["update-ref", &full] || words == ["u", &full]
+                    };
+                    let others = text.split_inclusive('\n').filter(|step| !moves(step));
+                    std::fs::write(steps, others.collect::<String>())?;
                     let file = self.entry.join(UPDATE_REFS);
                     let text = text_of(&file)?.unwrap_or_default();
                     // Three lines for each branch: its name, the commit
@@ -763,7 +798,6 @@ impl Linked {
                     std::fs::write(file, others.flatten().copied().collect::<String>())?;
                 }
                 Hold::Bisect => {
-                    let tip = git(mirror, &["rev-parse", "--verify", &full]).await?;
                     std::fs::write(self.entry.join(BISECT_START), format!("{tip}\n"))?;
                 }
             }
@@ -787,9 +821,7 @@ async fn keep_commits(
     git_dir: &Path,
     name: &str,
 ) -> anyhow::Result<()> {
-    let commit = format!("{name}^{{commit}}");
-    let read = ["--git-dir=.", "rev-parse", "--verify", "--quiet", &commit];
-    let Ok(tip) = git(git_dir, &read).await else {
+    let Ok(tip) = commit_of(git_dir, name).await else {
         return Ok(());
     };
     let unpushed = ["rev-list", "-n1", &tip, "--not", "--remotes=origin"];
@@ -812,7 +844,8 @@ async fn keep_commits(
 }
 
 /// Deletes the refs of `keep_commits` that are older than `LEFT_DAYS`. One
-/// without a reflog is older: git drops the lines of a reflog after 90 days.
+/// without a reflog counts as older. The config of the mirror (`prepare`) keeps
+/// git's maintenance from emptying a reflog.
 async fn drop_old_commits(mirror: &Path) -> anyhow::Result<()> {
     let refs = git(mirror, &["for-each-ref", "--format=%(refname)", LEFT]).await?;
     let glob = format!("--glob={LEFT}/*");

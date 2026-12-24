@@ -714,35 +714,60 @@ async fn a_worktree_in_the_middle_of_a_bisect_lets_go_and_goes_back_to_its_last_
 /// at its end, and holds them until then.
 #[tokio::test]
 async fn a_rebase_of_another_branch_that_would_move_this_one_at_its_end_no_longer_does() {
-    let rig = Rig::new();
-    let theirs = commit(&rig.seed, "README", "theirs\n");
-    git(&rig.seed, &["push", "-q", "origin", "HEAD:main"]);
-    let mirror = rig.mirror();
-    let owner = rig.place("T-2", 1, "").await.worktree;
-    git(&owner, &["reset", "-q", "--hard", &rig.base_sha]);
-    let below = commit(&owner, "README", "ours\n");
-    for branch in ["task/T-0", "task/T-1"] {
-        git(&mirror, &["branch", branch, &below]);
+    for edit in [false, true] {
+        let rig = Rig::new();
+        let theirs = commit(&rig.seed, "README", "theirs\n");
+        git(&rig.seed, &["push", "-q", "origin", "HEAD:main"]);
+        let mirror = rig.mirror();
+        let owner = rig.place("T-2", 1, "").await.worktree;
+        git(&owner, &["reset", "-q", "--hard", &rig.base_sha]);
+        let below = commit(&owner, "README", "ours\n");
+        for branch in ["task/T-0", "task/T-1"] {
+            git(&mirror, &["branch", branch, &below]);
+        }
+        commit(&owner, "top", "top\n");
+        let start = [&AS_SOMEBODY[..], &["rebase", "--update-refs", &theirs]].concat();
+        assert!(!git_ok(&owner, &start));
+
+        let fixer = place_on(&rig, "T-3", "task/T-1", &[]).await;
+
+        let fixer = fixer.unwrap().worktree;
+        assert_eq!(at(&fixer), on("task/T-1", &theirs));
+        assert_eq!(left(&rig), [format!("refs/left/T-1/{below}")]);
+        std::fs::write(owner.join("README"), "both\n").unwrap();
+        git(&owner, &["add", "README"]);
+        if edit {
+            // Git reads the branches to move from the list of steps again.
+            let edit = [&AS_SOMEBODY[..], &["rebase", "--edit-todo"]].concat();
+            assert!(git_ok(&owner, &edit));
+        }
+        let finish = [&AS_SOMEBODY[..], &["rebase", "--continue"]].concat();
+        assert!(git_ok(&owner, &finish));
+        let top = git(&owner, &["rev-parse", "HEAD"]);
+        assert_eq!(at(&owner), on("task/T-2", &top));
+        // The other branch that the rebase names moves with it.
+        let moved = git(&owner, &["rev-parse", "HEAD~1"]);
+        assert_eq!(git(&mirror, &["rev-parse", "task/T-0"]), moved);
+        assert_eq!(at(&fixer), on("task/T-1", &theirs));
     }
-    commit(&owner, "top", "top\n");
-    let start = [&AS_SOMEBODY[..], &["rebase", "--update-refs", &theirs]].concat();
-    assert!(!git_ok(&owner, &start));
+}
 
-    let fixer = place_on(&rig, "T-3", "task/T-1", &[]).await;
+/// Nothing names a commit for the worktree then, and its files stay.
+#[tokio::test]
+async fn a_worktree_whose_branch_was_deleted_lets_go_of_the_name() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    std::fs::write(owner.join("README"), "of the run\n").unwrap();
+    git(&owner, &["update-ref", "-d", "HEAD"]);
 
-    let fixer = fixer.unwrap().worktree;
-    assert_eq!(at(&fixer), on("task/T-1", &theirs));
-    assert_eq!(left(&rig), [format!("refs/left/T-1/{below}")]);
-    std::fs::write(owner.join("README"), "both\n").unwrap();
-    git(&owner, &["add", "README"]);
-    let finish = [&AS_SOMEBODY[..], &["rebase", "--continue"]].concat();
-    assert!(git_ok(&owner, &finish));
-    let top = git(&owner, &["rev-parse", "HEAD"]);
-    assert_eq!(at(&owner), on("task/T-2", &top));
-    // The other branch that the rebase names moves with it.
-    let moved = git(&owner, &["rev-parse", "HEAD~1"]);
-    assert_eq!(git(&mirror, &["rev-parse", "task/T-0"]), moved);
-    assert_eq!(at(&fixer), on("task/T-1", &theirs));
+    let fixer = place_on(&rig, "T-2", "task/T-1", &[]).await;
+
+    assert_eq!(
+        fixer.map(|placed| at(&placed.worktree)),
+        Ok(on("task/T-1", &rig.base_sha))
+    );
+    assert_eq!(at(&owner), on("HEAD", &rig.base_sha));
+    assert_eq!(git(&owner, &["status", "--porcelain"]), "M README");
 }
 
 /// A run can write the `.git` of its worktree.
@@ -869,6 +894,27 @@ async fn commits_that_a_branch_left_go_30_days_after_the_last_time() {
         left(&rig),
         ["T-1", "T-9"].map(|task| format!("refs/left/{task}/{tip}"))
     );
+}
+
+/// Git's maintenance drops old lines of a reflog, and the user can have it do
+/// that sooner. The mirror here was made by an older daemon.
+#[tokio::test]
+async fn commits_that_a_branch_left_stay_when_git_keeps_no_other_reflog_for_so_long() {
+    let rig = Rig::new();
+    let owner = rig.place("T-1", 1, "").await.worktree;
+    let tip = commit(&owner, "work", "x\n");
+    let mirror = rig.mirror();
+    for key in ["reflogExpire", "reflogExpireUnreachable"] {
+        let of_the_refs = format!("gc.refs/left/*.{key}");
+        git_ok(&mirror, &["config", "--unset", &of_the_refs]);
+        git(&mirror, &["config", &format!("gc.{key}"), "now"]);
+    }
+
+    rig.place("T-1", 1, "").await;
+    git(&mirror, &["gc", "-q"]);
+    rig.place("T-1", 1, "").await;
+
+    assert_eq!(left(&rig), [format!("refs/left/T-1/{tip}")]);
 }
 
 /// A git that was killed leaves the lock of the ref that it wrote.
