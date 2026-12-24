@@ -545,9 +545,10 @@ fn files_unknown(number: u64, holder: u64, since: Timestamp) -> Alert {
         detail: format!(
             "GitHub has not shown since {} which files it changes, so every task of the repo that \
              names a file waits until it merges. If it changes more than 3,000 files, GitHub never \
-             shows them. Close the pull request on GitHub to let the others go on. T-{holder} then \
-             runs again, unless it is blocked or paused. It can run before the others, and a new \
-             pull request of the same size holds the repo again. If the reads failed, the core \
+             shows them. A close lets the others go on. While T-{holder} is not running, `core task drop \
+             T-{holder} --reason <text>` closes the pull request and ends the task. After a close \
+             on GitHub T-{holder} runs again, unless it is blocked or paused. It can run before \
+             the others, and a new pull request of the same size holds the repo again. If the reads failed, the core \
              tries again by itself. A restart reads them at once, but not while GitHub's rate \
              limit is on",
             since.0

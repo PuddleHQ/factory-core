@@ -501,6 +501,7 @@ impl<G: GitHub> Session<G> {
                 | Intent::OpenPr { .. }
                 | Intent::Arm { .. }
                 | Intent::Disarm { .. }
+                | Intent::ClosePr(_)
                 | Intent::PostStatus { .. }
                 | Intent::Cleanup { .. } => continue,
             };

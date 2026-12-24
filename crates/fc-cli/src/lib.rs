@@ -372,8 +372,14 @@ async fn task(
                 })
                 .await?
                 .into_inner();
+            let closes = if reply.closes.is_empty() {
+                String::new()
+            } else {
+                let prs = reply.closes.join(" and ");
+                format!(": the core closes {prs}, and deletes no branch")
+            };
             vec![format!(
-                "dropped {task} as event {}{}",
+                "dropped {task} as event {}{}{closes}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
             )]
@@ -550,6 +556,11 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
         } else {
             format!(" reason: {}", quoted(&t.drop_reason))
         };
+        let unlinked = if t.unlinked_pr.is_empty() {
+            String::new()
+        } else {
+            format!(" | {}", t.unlinked_pr)
+        };
         let job = if t.current_job.is_empty() {
             String::new()
         } else {
@@ -577,14 +588,19 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
                 } else {
                     format!(", held by {}", pr.landing_held_by)
                 };
+                let close = if pr.close.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {}", pr.close)
+                };
                 format!(
-                    " | {}#{} {} at {}{review}{held}{stopped}",
+                    " | {}#{} {} at {}{review}{held}{stopped}{close}",
                     pr.repo, pr.number, pr.landing_state, pr.head_sha
                 )
             })
             .collect();
         lines.push(format!(
-            "task {} [{}] {}{blocked}{wait}{dropped}{job}{} {}",
+            "task {} [{}] {}{blocked}{wait}{dropped}{job}{}{unlinked} {}",
             t.task_id,
             t.priority,
             t.state,

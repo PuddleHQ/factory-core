@@ -116,7 +116,7 @@ fn wall_clock() -> Timestamp {
 /// One REST read, the probe of the tests of the budget and the transport:
 /// the open PR of `task/T-1`.
 async fn read(gh: &HttpGitHub) -> Result<Option<PrHandle>> {
-    gh.find_open_pr(&repo(), "task/T-1").await
+    gh.find_open_pr(&repo(), "task/T-1", "master", &[]).await
 }
 
 /// Reads once and returns the rate limit the read fails with, after
@@ -292,7 +292,9 @@ async fn a_403_that_is_no_rate_limit_is_an_api_error() {
 
 #[tokio::test]
 async fn a_repeated_read_is_conditional_and_a_304_answers_from_the_cache() {
-    let prs = json!([{"number": 7, "head": {"sha": "abc"}}]).to_string();
+    let prs = json!([{"number": 7, "head": {"sha": "abc", "repo": {"id": 1}},
+        "base": {"ref": "master", "repo": {"id": 1}}}])
+    .to_string();
     let (base, seen) = serve(vec![
         (200, vec![("etag", "\"v1\"".into())], prs),
         (304, vec![], String::new()),
@@ -335,8 +337,10 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
             ]}}}}]}
         })
     };
+    let mut of_a_fork = pr(9, "task/T-9");
+    of_a_fork["isCrossRepository"] = json!(true);
     let graphql = json!({"data": {"repository": {
-        "open": {"nodes": [pr(7, "task/T-1"), pr(8, "renovate/x")]},
+        "open": {"nodes": [pr(7, "task/T-1"), pr(8, "renovate/x"), of_a_fork]},
         "t3": {"number": 3, "headRefName": "task/T-0", "headRefOid": "h0", "baseRefName": "master",
                "state": "MERGED", "isDraft": false, "mergeable": "UNKNOWN", "autoMergeRequest": null,
                "mergeQueueEntry": null, "changedFiles": 0, "mergeCommit": {"oid": "m0"}, "commits": {"nodes": []}},
@@ -711,23 +715,47 @@ async fn every_call_carries_the_token_and_the_api_version() {
     }
 }
 
+/// A fork can have the same owner and the same branch name, and the repository
+/// of a head can be gone.
 #[tokio::test]
-async fn the_open_pr_of_a_head_is_looked_up_by_owner_and_branch() {
+async fn the_open_pr_of_a_head_is_one_of_the_repo_itself_into_the_base() {
+    let of = |number: u64, head_repo: serde_json::Value, base: &str| {
+        json!({"number": number, "head": {"sha": format!("h{number}"), "repo": head_repo},
+            "base": {"ref": base, "repo": {"id": 1}}})
+    };
+    let of_t_1 = json!([
+        of(5, json!({"id": 2}), "master"),
+        of(6, json!(null), "master"),
+        of(4, json!({"id": 1}), "release"),
+        of(7, json!({"id": 1}), "master"),
+        of(8, json!({"id": 1}), "master"),
+    ]);
     let (base, seen) = serve(vec![
-        ok(&json!([{"number": 7, "head": {"sha": "h1"}}, {"number": 8, "head": {"sha": "h2"}}])),
+        ok(&of_t_1),
+        ok(&of_t_1),
+        ok(&json!([of(5, json!({"id": 2}), "master")])),
         ok(&json!([])),
     ])
     .await;
     let gh = client(&base);
 
     assert_eq!(
-        gh.find_open_pr(&repo(), "task/T-1").await.unwrap(),
+        gh.find_open_pr(&repo(), "task/T-1", "master", &[])
+            .await
+            .unwrap(),
         Some(PrHandle {
             number: 7,
-            head_sha: "h1".into()
+            head_sha: "h7".into()
         })
     );
-    assert_eq!(gh.find_open_pr(&repo(), "task/T-2").await.unwrap(), None);
+    let linked = gh
+        .find_open_pr(&repo(), "task/T-1", "master", &[5, 4])
+        .await;
+    assert_eq!(linked.unwrap().map(|pr| pr.number), Some(4));
+    for branch in ["task/T-2", "task/T-3"] {
+        let of_nobody = gh.find_open_pr(&repo(), branch, "master", &[]).await;
+        assert_eq!(of_nobody.unwrap(), None);
+    }
 
     assert_eq!(
         request_lines(&seen.lock().unwrap())[0],
@@ -749,7 +777,9 @@ async fn every_name_in_a_url_is_escaped() {
     let gh = client(&base);
 
     gh.observe(&odd, "release/1.0#a%b", &[]).await.unwrap();
-    gh.find_open_pr(&odd, "task/T-1+x~y_z").await.unwrap();
+    gh.find_open_pr(&odd, "task/T-1+x~y_z", "master", &[])
+        .await
+        .unwrap();
 
     assert_eq!(
         request_lines(&seen.lock().unwrap()),
@@ -797,7 +827,9 @@ async fn a_repo_name_with_no_owner_is_refused_before_any_call() {
     let unsupported = GitHubError::Unsupported("factory-core is not owner/repo".into());
 
     assert_eq!(
-        gh.find_open_pr(&bare, "task/T-1").await.unwrap_err(),
+        gh.find_open_pr(&bare, "task/T-1", "master", &[])
+            .await
+            .unwrap_err(),
         unsupported
     );
     assert_eq!(
@@ -1761,7 +1793,7 @@ async fn a_403_with_a_retry_after_is_a_rate_limit() {
     .await;
 
     let error = client(&base)
-        .find_open_pr(&repo(), "task/T-1")
+        .find_open_pr(&repo(), "task/T-1", "master", &[])
         .await
         .unwrap_err();
 
@@ -1873,10 +1905,18 @@ async fn branch_rules_of_another_shape_fail_the_poll() {
 /// Read as "no open PR", such an answer had the core create a second one.
 #[tokio::test]
 async fn an_open_pr_lookup_of_another_shape_is_an_error() {
+    let on_master = json!({"ref": "master", "repo": {"id": 1}});
     for (prs, what) in [
         (json!({"message": "Moved"}), "list of pull requests"),
-        (json!([{"number": 7}]), "head sha"),
-        (json!([{"head": {"sha": "h1"}}]), "number"),
+        (json!([{"number": 7}]), "repository id"),
+        (
+            json!([{"number": 7, "head": {"repo": {"id": 1}}, "base": on_master}]),
+            "head sha",
+        ),
+        (
+            json!([{"head": {"sha": "h1", "repo": {"id": 1}}, "base": on_master}]),
+            "number",
+        ),
     ] {
         let (base, _) = serve(vec![ok(&prs)]).await;
 
@@ -2231,7 +2271,7 @@ fn page<S: serde::Serialize>(paths: &[S]) -> Answer {
 
 /// The answer to the check after the last page: PR `number` is at `head`.
 fn head_of(number: u64, head: &str) -> Answer {
-    let node = json!({"headRefOid": head, "autoMergeRequest": null,
+    let node = json!({"headRefOid": head, "state": "OPEN", "autoMergeRequest": null,
         "mergeQueueEntry": null, "mergeCommit": null});
     ok(&json!({"data": {"repository": {format!("t{number}"): node}}}))
 }
@@ -3396,8 +3436,9 @@ fn arm_answer(node: &serde_json::Value) -> Answer {
 
 #[tokio::test]
 async fn the_read_before_an_arm_is_one_call_that_asks_for_no_changed_files() {
-    let node = json!({"headRefOid": "h7", "autoMergeRequest": {"enabledAt": "2026-12-20T00:00:00Z"},
-        "mergeQueueEntry": {"state": "QUEUED"}, "mergeCommit": {"oid": "m7"}});
+    let node = json!({"headRefOid": "h7", "state": "OPEN", "autoMergeRequest": {"enabledAt": "2026-12-20T00:00:00Z"},
+        "mergeQueueEntry": {"state": "QUEUED"}, "mergeCommit": {"oid": "m7"},
+        "timelineItems": {"nodes": [{"createdAt": "2026-12-20T00:00:01Z"}]}});
     let (base, seen) = serve(vec![arm_answer(&node)]).await;
 
     let state = client(&base).arm_state(&pr_ref(7)).await.unwrap();
@@ -3408,7 +3449,9 @@ async fn the_read_before_an_arm_is_one_call_that_asks_for_no_changed_files() {
             head_sha: "h7".into(),
             auto_merge: true,
             queued: true,
-            merged: true,
+            merge_commit: Some("m7".into()),
+            closed: false,
+            reopened_at: Some("2026-12-20T00:00:01Z".into()),
         }
     );
     let seen = seen.lock().unwrap();
@@ -3420,7 +3463,7 @@ async fn the_read_before_an_arm_is_one_call_that_asks_for_no_changed_files() {
 
 #[tokio::test]
 async fn the_read_before_an_arm_tells_a_pr_with_nothing_on() {
-    let node = json!({"headRefOid": "h7", "autoMergeRequest": null,
+    let node = json!({"headRefOid": "h7", "state": "OPEN", "autoMergeRequest": null,
         "mergeQueueEntry": null, "mergeCommit": null});
     let (base, _) = serve(vec![arm_answer(&node)]).await;
 
@@ -3430,16 +3473,40 @@ async fn the_read_before_an_arm_tells_a_pr_with_nothing_on() {
             head_sha: "h7".into(),
             auto_merge: false,
             queued: false,
-            merged: false,
+            merge_commit: None,
+            closed: false,
+            reopened_at: None,
         })
     );
+}
+
+#[tokio::test]
+async fn the_read_before_a_close_tells_a_closed_pr_from_a_merged_one() {
+    for (state, commit, merged, closed) in [
+        ("CLOSED", json!(null), None, true),
+        ("MERGED", json!({"oid": "m7"}), Some("m7".to_owned()), false),
+    ] {
+        let node = json!({"headRefOid": "h7", "state": state, "autoMergeRequest": null,
+            "mergeQueueEntry": null, "mergeCommit": commit});
+        let (base, _) = serve(vec![arm_answer(&node)]).await;
+
+        let read = client(&base).arm_state(&pr_ref(7)).await.unwrap();
+
+        assert_eq!((read.is_merged(), read.closed), (!closed, closed));
+        assert_eq!(read.merge_commit, merged);
+    }
 }
 
 /// A PR that was not read is an error and never "auto-merge is off".
 #[tokio::test]
 async fn the_read_before_an_arm_fails_on_a_pr_it_did_not_read() {
-    let whole = json!({"headRefOid": "h7", "autoMergeRequest": null,
+    let whole = json!({"headRefOid": "h7", "state": "OPEN", "autoMergeRequest": null,
         "mergeQueueEntry": null, "mergeCommit": null});
+    let with = |field: &str, value: serde_json::Value| {
+        let mut node = whole.clone();
+        node[field] = value;
+        arm_answer(&node)
+    };
     let without = |field: &str| {
         let mut node = whole.clone();
         node.as_object_mut().unwrap().remove(field);
@@ -3463,6 +3530,9 @@ async fn the_read_before_an_arm_fails_on_a_pr_it_did_not_read() {
         (without("autoMergeRequest"), shape()),
         (without("mergeQueueEntry"), shape()),
         (without("mergeCommit"), shape()),
+        (without("state"), shape()),
+        (with("state", json!("LOCKED")), shape()),
+        (with("mergeCommit", json!({"sha": "m7"})), shape()),
         (ok(&json!({"data": {}})), no("repository")),
         (ok(&json!({"data": null})), no("data")),
     ] {

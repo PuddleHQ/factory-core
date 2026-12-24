@@ -198,6 +198,23 @@ pub(crate) fn has_failed(state: &State, record: &LandingRecord) -> bool {
         && last().is_some_and(|(_, job)| job.state == JobState::Failed)
 }
 
+/// Whether a review of the open PR's head failed and none gave a verdict yet.
+/// Another one may run by now.
+pub(crate) fn has_failed_before(state: &State, record: &LandingRecord) -> bool {
+    let mut of_the_head =
+        reviews_of(state, &record.pr).filter(|(subject, _)| subject.head_sha == record.head_sha);
+    record.is_open()
+        && is_unjudged(state, record)
+        && of_the_head.any(|(_, job)| job.state == JobState::Failed)
+}
+
+/// Whether the job is a review of a PR whose row has ended.
+pub(super) fn has_no_row(state: &State, job: &Job) -> bool {
+    let record = subject(job).and_then(|subject| state.landing(&subject.pr_ref()));
+    let task = record.and_then(|record| state.tasks.get(&record.task_id));
+    task.is_some_and(|task| task.state.is_terminal())
+}
+
 /// Whether the repo requires `review` and the core has no verdict on the head.
 fn is_unjudged(state: &State, record: &LandingRecord) -> bool {
     let own = own_verdict(state, &record.pr, &record.head_sha);

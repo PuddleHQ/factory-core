@@ -1,21 +1,22 @@
 //! The effect runner: drives every GitHub intent in the outbox (repo
-//! settings, token mint and revoke, the read of a branch, PR open, arm,
-//! disarm, `review` status)
-//! and records each outcome as a read-back input. Every effect reads first
-//! and writes only when the read shows the write did not happen (flow 6 §2
-//! step 5), so re-driving the outbox after a restart is safe (J88 step 3).
+//! settings, token mint and revoke, the read of a branch, PR open and close,
+//! arm, disarm, `review` status) and records each outcome as a read-back
+//! input. Every effect reads first and writes only when the read shows the
+//! write did not happen (flow 6 §2 step 5), so re-driving the outbox after a
+//! restart is safe (J88 step 3).
 
 use crate::kill;
+use crate::stops::utc;
 use crate::writer::Writer;
 use fc_domain::model::Effect;
 use fc_domain::payload::{
-    BranchRead, EffectFailed, LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied,
-    ReviewStatus, TokenMinted, TokenRevoked,
+    BranchRead, EffectFailed, LanderArm, LanderDisarm, PrClose, PrClosed, PrReadBack,
+    RepoSettingsApplied, ReviewStatus, TokenMinted, TokenRevoked,
 };
 use fc_domain::result::parse_worker_result;
-use fc_domain::state::{FailingEffect, State};
+use fc_domain::state::{Close, FailingEffect, State};
 use fc_domain::{Actor, AttemptRef, EventBody, Intent, PrRef, RepoName, TaskId};
-use fc_github::{GitHub, GitHubError, NewPr};
+use fc_github::{ArmState, ClosedPr, GitHub, GitHubError, NewPr};
 use fc_store::NewEvent;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -217,31 +218,7 @@ async fn execute<G: GitHub>(
             repo,
             branch,
             ..
-        } => {
-            kill::at("pr-before-create");
-            let (title, body) = pr_text(state, task_id);
-            let read_back = |handle: fc_github::PrHandle| PrReadBack {
-                task_id,
-                repo: repo.clone(),
-                number: handle.number,
-                head_sha: handle.head_sha,
-            };
-            // The lookup finds a PR a crashed run created (F6-J3).
-            if let Some(open) = gh.find_open_pr(&repo, &branch).await? {
-                let updated = gh.update_pr(&repo, open.number, &title, &body).await?;
-                return Ok(EventBody::PrUpdated(read_back(updated)));
-            }
-            let new = NewPr {
-                repo: repo.clone(),
-                head: branch,
-                base: integration_branch(state, &repo),
-                title,
-                body,
-            };
-            let created = gh.create_pr(&new).await?;
-            kill::at("pr-after-create");
-            Ok(EventBody::PrOpened(read_back(created)))
-        }
+        } => open_pr(gh, state, task_id, repo, branch).await,
         Intent::Arm { pr, head_sha } => {
             if !armed_on_github(gh, &pr, &head_sha).await? {
                 gh.enable_auto_merge(&pr, &head_sha).await?;
@@ -261,6 +238,7 @@ async fn execute<G: GitHub>(
                 reason,
             }))
         }
+        Intent::ClosePr(asked) => close(gh, state, asked).await,
         Intent::PostStatus {
             status,
             description,
@@ -296,9 +274,14 @@ async fn read_branch<G: GitHub>(
 /// an entry to take out (F6-J80). A merged PR can show auto-merge on for good,
 /// and nothing is left there to turn off.
 async fn disarm<G: GitHub>(gh: &G, pr: &PrRef) -> Result<(), GitHubError> {
-    let mut seen = gh.arm_state(pr).await?;
+    let seen = gh.arm_state(pr).await?;
+    disarm_seen(gh, pr, seen).await
+}
+
+/// The disarm of a PR that was read as `seen` just now.
+async fn disarm_seen<G: GitHub>(gh: &G, pr: &PrRef, mut seen: ArmState) -> Result<(), GitHubError> {
     let mut off = Ok(());
-    if seen.auto_merge && !seen.merged {
+    if seen.auto_merge && !seen.is_merged() {
         off = gh.disable_auto_merge(pr).await;
         seen = gh.arm_state(pr).await?;
     }
@@ -307,7 +290,7 @@ async fn disarm<G: GitHub>(gh: &G, pr: &PrRef) -> Result<(), GitHubError> {
     }
     // The read decides, not the answer to the call: the call has nothing to
     // turn off when the queue did it first, or when the PR merged.
-    if seen.auto_merge && !seen.merged {
+    if seen.auto_merge && !seen.is_merged() {
         off?;
         // This read is older than the call, so it may miss an entry too.
         return Err(GitHubError::Api {
@@ -316,6 +299,85 @@ async fn disarm<G: GitHub>(gh: &G, pr: &PrRef) -> Result<(), GitHubError> {
         });
     }
     Ok(())
+}
+
+/// Creates the PR of the task, or updates the one that its branch has.
+async fn open_pr<G: GitHub>(
+    gh: &G,
+    state: &State,
+    task_id: TaskId,
+    repo: RepoName,
+    branch: String,
+) -> Result<EventBody, GitHubError> {
+    kill::at("pr-before-create");
+    let (title, body) = pr_text(state, task_id);
+    let read_back = |handle: fc_github::PrHandle| PrReadBack {
+        task_id,
+        repo: repo.clone(),
+        number: handle.number,
+        head_sha: handle.head_sha,
+    };
+    let base = integration_branch(state, &repo);
+    let linked = state.tasks.get(&task_id).into_iter().flat_map(|t| &t.prs);
+    let linked: Vec<u64> = linked
+        .filter(|pr| pr.repo == repo)
+        .map(|pr| pr.number)
+        .collect();
+    // The lookup finds a PR a crashed run created (F6-J3).
+    if let Some(open) = gh.find_open_pr(&repo, &branch, &base, &linked).await? {
+        let updated = gh.update_pr(&repo, open.number, &title, &body).await?;
+        return Ok(EventBody::PrUpdated(read_back(updated)));
+    }
+    let new = NewPr {
+        repo: repo.clone(),
+        head: branch,
+        base,
+        title,
+        body,
+    };
+    let created = gh.create_pr(&new).await?;
+    kill::at("pr-after-create");
+    Ok(EventBody::PrOpened(read_back(created)))
+}
+
+/// Closes the PR of a row that ended (F6-J14). Nothing may merge it on the way,
+/// so it is disarmed first, whoever armed it. The read after that finds a PR
+/// that merged or that somebody closed, also after a restart, and GitHub's
+/// answer to the close finds one that merged since (F6-J41). One that somebody
+/// opened again after the request was closed in between, so the close is done,
+/// and whoever opened it keeps it open, with its place in the queue (F6-J141).
+async fn close<G: GitHub>(gh: &G, state: &State, asked: PrClose) -> Result<EventBody, GitHubError> {
+    let pr = asked.pr_ref();
+    let asked_for = state.landing(&pr).and_then(|record| record.close.as_ref());
+    let is_reopened = |seen: &ArmState| {
+        matches!(
+            asked_for,
+            Some(Close::Requested { at, .. }) if seen.reopened_at > Some(utc(*at))
+        )
+    };
+    let mut seen = gh.arm_state(&pr).await?;
+    if !is_reopened(&seen) {
+        disarm_seen(gh, &pr, seen).await?;
+        seen = gh.arm_state(&pr).await?;
+    }
+    let closed = if seen.closed || seen.is_merged() || is_reopened(&seen) {
+        ClosedPr {
+            head_sha: seen.head_sha,
+            merge_commit: seen.merge_commit,
+        }
+    } else {
+        kill::at("close-before");
+        let closed = gh.close_pr(&pr).await?;
+        kill::at("close-after");
+        closed
+    };
+    Ok(EventBody::PrClosed(PrClosed {
+        close: PrClose {
+            head_sha: closed.head_sha,
+            ..asked
+        },
+        merge_commit_sha: closed.merge_commit,
+    }))
 }
 
 /// Posts the status unless the newest `review` status on the commit is
@@ -355,7 +417,7 @@ async fn armed_on_github<G: GitHub>(
     head_sha: &str,
 ) -> Result<bool, GitHubError> {
     let seen = gh.arm_state(pr).await?;
-    Ok(seen.head_sha == head_sha && (seen.auto_merge || seen.queued || seen.merged))
+    Ok(seen.head_sha == head_sha && (seen.auto_merge || seen.queued || seen.is_merged()))
 }
 
 fn integration_branch(state: &State, repo: &RepoName) -> String {

@@ -108,8 +108,10 @@ The first line that fits applies, and again if it fits the new task too:
   knows whether it is still needed. Both commands are built.
   A row behind a follow-up that has `needs` has the same way out, because no decision can be
   answered yet. That row gets no alert while other work runs (F4-J43).
-- **Successors that go round** (**judgment**, F4-J40). Two tasks can each be dropped as a
-  duplicate of the other, or a follow-up as a duplicate of the task that it finishes. Then no
+- **Successors that go round** (**judgment**, F4-J40). A result that names a duplicate is refused when
+  the successors of that task lead back to the row (**judgment**, F4-J70). A log from before that rule
+  can hold two tasks that were each dropped as a duplicate of the other, or a follow-up that was
+  dropped as a duplicate of the task that it finishes. Then no
   task does the work, and an edge would move round for ever. An edge whose task leads into such
   a circle stays where it is. A `done` edge is not met and raises `dep-dropped`. An `ended` edge
   is met as in the last line of the table, because the task has ended.
@@ -138,20 +140,19 @@ The first line that fits applies, and again if it fits the new task too:
   it a row could launch before the undo that it waits for. The dep need not be a lost one: the
   driver may also remove a dep on a task that still runs.
 - **`core task drop <task> --reason …`** (**judgment**, F4-J24) drops an unstarted
-  row, and its active jobs end as `cancelled`. It is refused for a `running`
-  or ended row, without a reason, and for a row with an open PR while the core cannot close
-  that PR yet ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). One `running` row
-  is taken: a row with no live attempt whose PR no review can judge
+  row, and its active jobs end as `cancelled`. The core closes each open PR of the row and
+  deletes no branch ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). The answer names
+  those PRs. The command is refused for a `running` or ended row, and without a reason. One
+  `running` row is taken: a row with no live attempt whose PR had a failed review of its current head and no verdict on it
   ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). Who may use it is
-  [open question 2](#open-questions). Built, except for that one `running` row: it comes with
-  the close of a PR, which the core cannot do yet.
+  [open question 2](#open-questions). Built.
 - **What a drop meets on its way** (**judgment**, F4-J44).
-  - A PR that the core still opens counts as open, as in F4-J42. The row is refused until the
-    PR is there and closed. Otherwise the PR could appear after the drop, and nobody would
-    close it. When the core gave up opening it, the refusal names `core effect retry`.
-  - A `running` row that waits on its PR cannot be dropped until the core can close that PR.
+  - A row whose PR the core still opens is refused until `core status` shows that PR. Then the
+    answer can name what it closes (F6-J145). When the core gave up opening it, the refusal names
+    `core effect retry`.
+  - Another `running` row that waits on its PR is refused, because the PR can still land.
     A close on GitHub does not help: the row then launches in the same pass when a host has
-    room. A close does help for an unstarted row.
+    room.
   - A PR that somebody closed and opened again holds the row too (**judgment**, F4-J45). The
     close took it from the row, so `core status` does not show it, and the refusal names it.
     One that is opened again after the drop stays open. The core does not review or arm it.
@@ -793,7 +794,7 @@ F4-J22; `pr-files-unknown` **judgment**, F4-J52). Each clears when its condition
 | `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
 | `dep-dropped` | an unstarted row waits on a `done` edge to a dropped task or to a row of a replaced ruling with no successor, or to a task whose successors go round (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
-| `pr-files-unknown` | nobody has known the files of an open PR for 15 min, and a candidate of the repo names a file (F4-J52) | the overlap gate holds the repo. The driver closes the PR, or waits until it merges |
+| `pr-files-unknown` | nobody has known the files of an open PR for 15 min, and a candidate of the repo names a file (F4-J52) | the overlap gate holds the repo. The driver drops the row, which closes the PR, or waits until it merges. A `running` row takes no drop, and there only a close on GitHub helps |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
 wait began has ended by then, so a longer wait shows that later launches took
@@ -986,8 +987,9 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 15. **Removing an `ended` edge by command, or any edge of a row that is not unstarted**:
     refused (F4-J23).
 16. **Dropping a row that is not unstarted by command, or any row without a reason**: refused. A
-    row with an open PR, or with one that the core still opens, is refused until the core can
-    close that PR (F4-J24, F4-J44). The one exception is a `running` row with no live attempt whose PR no review can judge
+    row whose PR the core still opens is refused until that PR is there, and one whose lost PR is open
+    again until that is closed (F4-J24, F4-J44, F4-J45). The one exception is a
+    `running` row with no live attempt whose PR had a failed review of its current head and no verdict on it
     ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34).
 17. **A STOP whose end has passed, or with a time from now of more than 90 days, or with no
     reason, or with a reason of more than 1000 characters, and the clear of a scope that is not
@@ -1091,7 +1093,8 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
 - **F4-J23** (2026-12-22): one edge per task, where `done` wins; the driver removes no `ended`
   edge; the wait condition of a paused row is [v1].
 - **F4-J24** (2026-12-22): `core task drop`, what it takes and what it refuses. F6-J34
-  (2026-12-23) adds the one `running` row that it takes.
+  (2026-12-23) adds the one `running` row that it takes. Since F6-J140 (2026-12-24) it takes a row
+  with an open PR, and the core closes that PR.
 - **F4-J25** (2026-12-22): the time of a checkpoint counts with the run that finishes the job.
 - **F4-J26** (2026-12-22): `id` orders a row before the jobs that take its position.
 - **F4-J27** (2026-12-22): a STOP on a host tag that leaves no host binds as `stop`.
@@ -1218,10 +1221,11 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   ends the job of a row counts, also `hold` and `finish-needs-decision`. A review never counts, and
   neither does the job of an `unstick`: short fixes would make a class of long work small. The class is
   the one that the reservation of the run was charged to. The median is the nearest rank, as for the
-  size of a class (J107).
-- **F4-J67** (2026-12-24, changes F4-J37): `fill.stopped` cites the binding of the first candidate in
-  the total order, and not of the lowest number. The first one is the row that a person waits for. A
-  new priority can so give a new `fill.stopped`.
+  size of a class (J107). The time that a result waits for GitHub (F5-J83) counts as time of the run, so
+  after a long outage a class can look larger than it is, never smaller.
+- **F4-J67** (2026-12-24, changes F4-J37): `fill.stopped` names the most common reason, and the first task
+  in the total order among those that this reason holds, not the one with the lowest number. The first
+  one is the row that a person waits for. A new priority can so give a new `fill.stopped`.
 - **F4-J68** (2026-12-24): small work can keep band 2 waiting for as long as it comes. That follows
   from the confirmed bands, so it is written down with its ways out and gets no rule. Rejected: a share
   of the starts for band 2, or a row that rises with its age, because nobody asked for either and the
@@ -1230,6 +1234,9 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   the review of a P3 row can wait behind new P2 work, while the row keeps its files and its place in
   the area. When a P0 row waits for that, the review goes as P0 work (F4-J64). In every other case, to
   raise the row lands it sooner. A review whose row has ended or lost the PR keeps P1.
+- **F4-J70** (2026-12-24, adds to F4-J40): a `duplicate` result is refused when the named task ended because
+  this row, or a row that leads to it, does its work. Accepted, both rows would be gone and nobody would do
+  the work. The refusal is the one for an unknown task, and the next attempt reads why.
 
 All are reversible defaults.
 

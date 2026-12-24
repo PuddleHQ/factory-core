@@ -13,14 +13,15 @@ use fc_domain::model::{
     TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, Repeats, RepoEnrolled, StopCleared,
-    StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskPriorityChanged, TaskUnstuck,
+    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, PrClose, Repeats, RepoEnrolled,
+    StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskPriorityChanged,
+    TaskUnstuck,
 };
 use fc_domain::placement::{Board, Candidate};
-use fc_domain::state::{Job, LandingRecord, Owner, State, Task};
+use fc_domain::state::{Close, FailingEffect, Job, LandingRecord, Owner, State, Task};
 use fc_domain::{
-    Actor, Bp, Event, EventBody, GoalId, HostId, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
-    PrRef, RepoName, Span, TaskId, knobs,
+    Actor, Bp, Event, EventBody, GoalId, HostId, Intent, JobId, JudgmentId, NoReview, ParseIdError,
+    PoolId, PrRef, RepoName, Span, TaskId, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -184,6 +185,17 @@ fn dropped(events: &[Event], seq: u64, task_id: TaskId) -> Result<(), Status> {
         "event {seq} did not drop {task_id}: the task launched before the core applied it. Wait \
          for the end of the run, then drop it again under a new key"
     )))
+}
+
+/// The pull requests that the core closes for the drop that appended `events`.
+fn closes(events: &[Event]) -> Vec<String> {
+    let of = |event: &Event| {
+        let EventBody::PrCloseRequested(asked) = &event.body else {
+            return None;
+        };
+        Some(asked.pr_ref().to_string())
+    };
+    events.iter().filter_map(of).collect()
 }
 
 pub(crate) fn task_kind(text: &str) -> Result<TaskKind, String> {
@@ -438,6 +450,7 @@ impl Operator for OperatorService {
         Ok(Response::new(pb::TaskDropReply {
             event_seq: input.seq,
             duplicate: matches!(appended, Appended::Duplicate(_)),
+            closes: closes(appended.events()),
         }))
     }
 
@@ -869,6 +882,13 @@ impl<'a> Prs<'a> {
         )
     }
 
+    fn gave_up_closing(&self, asked: &PrClose) -> bool {
+        let failing = Intent::ClosePr(asked.clone())
+            .effect()
+            .and_then(|effect| self.state.failing(&effect));
+        failing.is_some_and(FailingEffect::is_given_up)
+    }
+
     fn status(&self, pr: &PrRef) -> pb::PrStatus {
         let landing = self.landings.get(pr);
         pb::PrStatus {
@@ -884,7 +904,29 @@ impl<'a> Prs<'a> {
             landing_held_by: landing
                 .and_then(|l| self.state.landing_stop_of(l))
                 .map_or_else(String::new, |stop| stops::named(&stop.scope, stop.until)),
+            close: match landing.and_then(|l| l.close.as_ref()) {
+                Some(Close::Requested { asked, .. }) if self.gave_up_closing(asked) => {
+                    "the core gave up closing it: `core effect retry --reason <text>` tries it \
+                     again"
+                        .into()
+                }
+                Some(Close::Requested { .. }) => "the core closes it".into(),
+                Some(Close::MergedFirst) => "merged before the core could close it".into(),
+                None => String::new(),
+            },
         }
+    }
+}
+
+/// The row ended while the core opened its PR, and no answer is on record. An
+/// answer can be lost after GitHub made the PR (F6-J140).
+fn unlinked_pr(task: &Task) -> String {
+    let is_unanswered = task.state.is_terminal() && task.prs.is_empty();
+    match &task.pr_intent {
+        Some(intent) if is_unanswered => {
+            format!("a pull request from {} may be open", intent.branch)
+        }
+        Some(_) | None => String::new(),
     }
 }
 
@@ -918,6 +960,7 @@ fn status(state: &State) -> pb::StatusReply {
                 counted_deaths: current.map_or(0, |(job, _)| job.counted_deaths),
                 prs: task.prs.iter().map(|pr| prs.status(pr)).collect(),
                 drop_reason: task.drop.clone().unwrap_or_default(),
+                unlinked_pr: unlinked_pr(task),
             }
         })
         .collect();

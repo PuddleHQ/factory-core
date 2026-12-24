@@ -414,7 +414,8 @@ fn p4_refuses_a_pr_whose_task_is_not_running() {
                 Subject::Pr { pr: pr(7) },
                 &format!(
                     "P4 refuses {HEAD}: T-1 is not running. It is blocked. Start a new run with \
-                     `core task unstick T-1 --reason <text>`, or close the PR on GitHub and then drop the task"
+                     `core task unstick T-1 --reason <text>`, or end it with \
+                     `core task drop T-1 --reason <text>`, which closes the PR"
                 ),
             ),
         ]

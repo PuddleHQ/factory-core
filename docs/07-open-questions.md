@@ -1299,8 +1299,8 @@ them. Five of them narrow something that is confirmed:
   of the log that its own version of the rules decided.
 - **F4-J24, on round 4** (a user drop, in the UI only and always available). Both halves
   change. The MWE drops a task with a command, and whether the driver may give it is a
-  question for the user. The command is refused without a reason, and for a row with an open
-  PR until the core can close that PR.
+  question for the user. The command is refused without a reason, and for a row whose PR the
+  core still opens.
 - **F4-J28, on F4-Q6 A** (the area cap of 2). The cap counts per repo and leaves out a row
   without an area, so with several repos more than 2 rows of an area can run.
 - **F4-J22, on round 9** (a goal joins the current or the next milestone, and the driver may

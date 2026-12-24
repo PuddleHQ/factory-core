@@ -15,20 +15,20 @@ use fc_core::operator::OperatorService;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Alert, AlertKind, BranchAttestation, BranchHead, Check, Conclusion, CoreConfig, DisarmReason,
-    Exit, Footprint, HostProperties, JobState, LandingState, LastRemoval, MergeState, Mergeable,
-    PrState, PrecheckRule, Priority, Protocol, QueueEntry, RejectReason, Resources, ReviewSubject,
-    RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, StopScope, Subject, TaskKind,
-    TaskSource, TaskState, TasklessWork, Tier, Totals, Work,
+    Alert, AlertKind, BranchAttestation, BranchHead, Cause, Check, Conclusion, CoreConfig,
+    DisarmReason, Effect, Exit, Footprint, HostProperties, JobState, LandingState, LastRemoval,
+    MergeState, Mergeable, PrState, PrecheckRule, Priority, Protocol, QueueEntry, RejectReason,
+    Resources, ReviewSubject, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, StopScope,
+    Subject, TaskKind, TaskSource, TaskState, TasklessWork, Tier, Totals, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRead, BranchRunObserved, CoreBooted,
-    EffectRetried, GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm,
-    LanderDisarm, PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
-    ResultReceived, RulesObserved, StopCleared, StopSet, TaskCreated, TaskUnstuck, TokenMinted,
-    TokenRevoked,
+    DeathReported, EffectFailed, EffectRetried, GhPoll, GhRateLimited, HostEnrolled,
+    HostRegistered, InputRefused, LanderArm, LanderDisarm, PrObserved, PrReadBack, PrUnreadable,
+    RepoEnrolled, RepoSettingsApplied, ResultReceived, RulesObserved, StopCleared, StopSet,
+    TaskCreated, TaskDropRequested, TaskUnstuck, TokenMinted, TokenRevoked,
 };
-use fc_domain::state::{FailingEffect, Owner, Revoke};
+use fc_domain::state::{Close, FailingEffect, Owner, Revoke};
 use fc_domain::{
     Actor, AttemptRef, Event, EventBody, HostId, Kind, NoReview, PrRef, RepoName, RuntimeName,
     Span, TaskId, Timestamp,
@@ -276,9 +276,11 @@ impl GitHub for Scripted {
         &self,
         repo: &RepoName,
         head: &str,
+        base: &str,
+        linked: &[u64],
     ) -> fc_github::Result<Option<PrHandle>> {
         self.enter("find_open_pr")?;
-        self.fake.find_open_pr(repo, head).await
+        self.fake.find_open_pr(repo, head, base, linked).await
     }
 
     async fn branch_head(
@@ -1032,6 +1034,23 @@ async fn attest_finish(
     head: &str,
     verified: serde_json::Value,
 ) {
+    let outcome = serde_json::json!({
+        "outcome": "finish",
+        "branch": {"name": format!("task/T-{n}"), "head_sha": head},
+        "pr": {"title": "ignored", "body_md": "Adds GET /health."}
+    });
+    attest_result(writer, at, n, head, outcome, verified).await;
+}
+
+/// Runs the attempt `at` of T-`n` to `outcome`, with its branch at `head`.
+async fn attest_result(
+    writer: &Writer,
+    at: AttemptRef,
+    n: u64,
+    head: &str,
+    outcome: serde_json::Value,
+    verified: serde_json::Value,
+) {
     let branch = format!("task/T-{n}");
     until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
@@ -1062,11 +1081,7 @@ async fn attest_finish(
     let payload = serde_json::json!({
         "schema": "worker/1",
         "kind": "worker",
-        "payload": {
-            "outcome": "finish",
-            "branch": {"name": branch, "head_sha": head},
-            "pr": {"title": "ignored", "body_md": "Adds GET /health."}
-        },
+        "payload": outcome,
         "brief_final": {
             "finished": "the endpoint serves",
             "done": ["the route"],
@@ -1773,6 +1788,23 @@ async fn a_head_queued_before_the_first_read_with_auto_merge_off_needs_the_deque
     );
 }
 
+/// The head merged with auto-merge still on, before the core read the PR.
+/// There is nothing left to turn off.
+#[tokio::test]
+async fn a_head_that_merged_before_the_first_read_takes_no_other_call() {
+    let after = taken_back_while(|gh| gh.before("arm_state", merge_the_head)).await;
+
+    assert_eq!(
+        after,
+        TakenBack {
+            calls: vec!["arm_state"],
+            failures: vec![],
+            pr: PrState::Merged,
+            record: LandingState::Merged,
+        }
+    );
+}
+
 /// GitHub shows the entry only after the last read of the disarm. It is still
 /// the one of the arm that ended (F6-J102).
 #[tokio::test]
@@ -2001,7 +2033,9 @@ async fn a_read_from_before_auto_merge_went_off_does_not_end_the_disarm() {
                 head_sha: PUSHED_HEAD.into(),
                 auto_merge: true,
                 queued: false,
-                merged: false,
+                merge_commit: None,
+                closed: false,
+                reopened_at: None,
             });
         });
     })
@@ -4977,6 +5011,424 @@ async fn red_with_a_second_attempt(
         attempt: attempt.no,
     };
     (writer, runner, second)
+}
+
+/// What the core did about the open PR of a row that ended, and what is left.
+#[derive(Debug, PartialEq)]
+struct Closing {
+    calls: Vec<&'static str>,
+    pr: PrState,
+    auto_merge: bool,
+    queued: bool,
+    record: LandingState,
+    close: Option<Close>,
+    /// The head and the merge commit of each `pr.closed`.
+    read_backs: Vec<(String, Option<String>)>,
+}
+
+fn drop_first() -> EventBody {
+    EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "nobody needs it".into(),
+    })
+}
+
+/// T-1 waits for its next attempt behind its red PR.
+async fn queued_behind_its_pr(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+) -> (Writer, tokio::task::JoinHandle<()>) {
+    let (writer, runner, second) = red_with_a_second_attempt(db, gh).await;
+    let death = DeathReported {
+        host_id: HostId("h1".into()),
+        at: second,
+        cause: Cause::Network,
+        exit: Exit::default(),
+        limit_reset_at: None,
+        schema_errors: vec![],
+        wip_push: None,
+        raw_tail_ref: None,
+    };
+    input(&writer, EventBody::DeathReported(death)).await;
+    (writer, runner)
+}
+
+async fn read_backs_of_closes(db: &TestDb) -> Vec<(String, Option<String>)> {
+    let of_a_close = |event: Event| {
+        let EventBody::PrClosed(closed) = event.body else {
+            return None;
+        };
+        Some((closed.close.head_sha, closed.merge_commit_sha))
+    };
+    let events = recorded(db, |b| matches!(b, EventBody::PrClosed(_))).await;
+    events.into_iter().filter_map(of_a_close).collect()
+}
+
+/// The calls on the PR from the `start`th call on.
+fn calls_on_the_pr(gh: &Scripted, start: usize) -> Vec<&'static str> {
+    let calls = gh.calls().split_off(start).into_iter();
+    let on_the_pr = ["arm_state", "disable_auto_merge", "dequeue", "close_pr"];
+    calls.filter(|call| on_the_pr.contains(call)).collect()
+}
+
+/// Somebody drops T-1 while GitHub does what `meanwhile` asks for.
+async fn dropped_while(meanwhile: impl FnOnce(&Scripted)) -> Closing {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = queued_behind_its_pr(&db, &gh).await;
+    let before = gh.calls().len();
+    meanwhile(&gh);
+    input(&writer, drop_first()).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrClosed(_))).await;
+    let calls = calls_on_the_pr(&gh, before);
+    observe_and_record(&gh, &writer).await;
+
+    let state = writer.state();
+    assert!(state.tasks[&TaskId(1)].state.is_terminal());
+    assert_eq!(state.tasks[&TaskId(1)].prs, [pr()]);
+    let world = gh.fake.world().unwrap();
+    assert!(world.repos[&repo()].branches.contains_key("task/T-1"));
+    let pr = the_pr(&gh);
+    let record = landing_of(&writer);
+    Closing {
+        calls,
+        pr: pr.state,
+        auto_merge: pr.auto_merge,
+        queued: pr.queued,
+        record: record.state,
+        close: record.close,
+        read_backs: read_backs_of_closes(&db).await,
+    }
+}
+
+fn closed_after(calls: &[&'static str]) -> Closing {
+    Closing {
+        calls: calls.to_vec(),
+        pr: PrState::Closed,
+        auto_merge: false,
+        queued: false,
+        record: LandingState::Closed,
+        close: None,
+        read_backs: vec![(TASK_HEAD.into(), None)],
+    }
+}
+
+fn merged_after(calls: &[&'static str]) -> Closing {
+    Closing {
+        pr: PrState::Merged,
+        record: LandingState::Merged,
+        close: Some(Close::MergedFirst),
+        read_backs: vec![(TASK_HEAD.into(), Some(MERGE_COMMIT.into()))],
+        ..closed_after(calls)
+    }
+}
+
+/// Group 12 of flow 6 §3.5. The branch stays.
+#[tokio::test]
+async fn the_open_pr_of_a_dropped_row_is_closed() {
+    let after = dropped_while(|_| {}).await;
+
+    assert_eq!(after, closed_after(&["arm_state", "arm_state", "close_pr"]));
+}
+
+/// Somebody armed it, and GitHub holds it in the queue. A close that left both
+/// could still merge.
+#[tokio::test]
+async fn a_queued_pr_of_a_dropped_row_leaves_the_queue_before_it_is_closed() {
+    let after = dropped_while(|gh| {
+        set_queue(gh, FakeQueue::Holds);
+        queue_the_head(gh, true);
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        closed_after(&[
+            "arm_state",
+            "disable_auto_merge",
+            "arm_state",
+            "dequeue",
+            "arm_state",
+            "close_pr"
+        ])
+    );
+}
+
+/// GitHub was first: before the core read the PR, or between that read and the
+/// close. The row stays dropped, and its record says that the work landed.
+#[tokio::test]
+async fn a_pr_that_merges_before_the_close_is_read_back_as_merged() {
+    let before_the_read = dropped_while(merge_the_head).await;
+    let before_the_close = dropped_while(|gh| gh.before("close_pr", merge_the_head)).await;
+
+    assert_eq!(before_the_read, merged_after(&["arm_state", "arm_state"]));
+    assert_eq!(
+        before_the_close,
+        merged_after(&["arm_state", "arm_state", "close_pr"])
+    );
+}
+
+/// The request names the head that the core knew.
+#[tokio::test]
+async fn a_head_pushed_just_before_the_close_is_the_one_that_is_recorded() {
+    let after = dropped_while(|gh| {
+        gh.before("close_pr", |gh| {
+            gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
+        });
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        Closing {
+            read_backs: vec![(PUSHED_HEAD.into(), None)],
+            ..closed_after(&["arm_state", "arm_state", "close_pr"])
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_pr_that_somebody_closed_first_is_not_closed_again() {
+    let after = dropped_while(|gh| change_the_pr(gh, |pr| pr.state = PrState::Closed)).await;
+
+    assert_eq!(after, closed_after(&["arm_state", "arm_state"]));
+}
+
+/// The core does not know whether GitHub did it, so it reads again.
+#[tokio::test]
+async fn a_close_whose_answer_is_lost_is_read_back_and_not_sent_again() {
+    let after = dropped_while(|gh| gh.lose("close_pr")).await;
+
+    assert_eq!(
+        after,
+        closed_after(&[
+            "arm_state",
+            "arm_state",
+            "close_pr",
+            "arm_state",
+            "arm_state"
+        ])
+    );
+}
+
+fn open_again(gh: &Scripted, at: &str) {
+    change_the_pr(gh, |pr| {
+        pr.state = PrState::Open;
+        pr.reopened_at = Some(at.into());
+    });
+}
+
+/// The core closed it and does not know that. Whoever opened it again since
+/// then, and queued it, keeps it open and in the queue.
+#[tokio::test]
+async fn a_pr_that_somebody_opens_again_after_a_lost_answer_is_not_closed_once_more() {
+    let after = dropped_while(|gh| {
+        set_queue(gh, FakeQueue::Holds);
+        gh.lose("close_pr");
+        gh.before("close_pr", |gh| {
+            gh.before("arm_state", |gh| {
+                open_again(gh, "2999-01-01T00:00:00Z");
+                queue_the_head(gh, false);
+            });
+        });
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        Closing {
+            pr: PrState::Open,
+            queued: true,
+            record: LandingState::Queued,
+            ..closed_after(&["arm_state", "arm_state", "close_pr", "arm_state"])
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_pr_that_somebody_opened_again_before_the_drop_is_closed() {
+    let after = dropped_while(|gh| open_again(gh, "2026-01-01T00:00:00Z")).await;
+
+    assert_eq!(after, closed_after(&["arm_state", "arm_state", "close_pr"]));
+}
+
+/// Somebody gave the linked pull request another base. The new result updates
+/// it, and P2 refuses its base.
+#[tokio::test]
+async fn a_linked_pr_with_another_base_is_updated_and_gets_no_second_one() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner, second) = red_with_a_second_attempt(&db, &gh).await;
+    change_the_pr(&gh, |pr| pr.base = "release".into());
+
+    report_finish_at(&writer, &gh, second, 1, PUSHED_HEAD, serde_json::json!([])).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrUpdated(_))).await;
+
+    assert_eq!(gh.count("create_pr"), 1);
+    let world = gh.fake.world().unwrap();
+    assert_eq!(world.repos[&repo()].prs.len(), 1);
+    assert_eq!(writer.state().tasks[&TaskId(1)].prs, [pr()]);
+}
+
+/// GitHub refused the pull request of T-1, and then the row ended. A person
+/// opens one from its branch by hand. A log of an older core can also hold
+/// failures from after the end, as long as that core still owed the call.
+#[tokio::test]
+async fn a_pr_that_a_person_opens_from_the_branch_of_an_ended_row_is_left_alone() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    for _ in 0..12 {
+        gh.fail("create_pr", GitHubError::Refused("no commits".into()));
+    }
+    let writer = start_with(&db, standard_tier()).await;
+    let runner = tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    enrol(&writer).await;
+    until(&writer, settings_applied).await;
+    let first = dispatch_one(&writer).await;
+    report_finish(&writer, &gh, first, 1, serde_json::json!([])).await;
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::EffectGivenUp(_))).await;
+    tokio::time::resume();
+    let unlinked = status_of_core(&writer).await.tasks[0].unlinked_pr.clone();
+    assert_eq!(unlinked, "");
+    let unstick = TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "decide first".into(),
+    };
+    input(&writer, EventBody::TaskUnstuck(unstick)).await;
+    let state = writer.state();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    let second = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+    let undecided =
+        serde_json::json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let verified = serde_json::json!([]);
+    attest_result(&writer, second, 1, TASK_HEAD, undecided, verified).await;
+    assert!(writer.state().tasks[&TaskId(1)].state.is_terminal());
+    let unlinked = status_of_core(&writer).await.tasks[0].unlinked_pr.clone();
+    assert_eq!(unlinked, "a pull request from task/T-1 may be open");
+    let by_hand = NewPr {
+        repo: repo(),
+        head: "task/T-1".into(),
+        base: "main".into(),
+        title: "By hand".into(),
+        body: "A person wrote this.".into(),
+    };
+    gh.fake.create_pr(&by_hand).await.unwrap();
+    let before = the_pr(&gh);
+    let calls = gh.calls().len();
+    let retry = || {
+        EventBody::EffectRetried(EffectRetried {
+            reason: "try again".into(),
+        })
+    };
+
+    input(&writer, retry()).await;
+    let of_an_older_core = EffectFailed {
+        effect: Effect::OpenPr {
+            task_id: TaskId(1),
+            at: first,
+        },
+        refusals: 12,
+        failing_s: 1_100,
+        reason: "GitHub refused the call: no commits".into(),
+    };
+    input(&writer, EventBody::EffectFailed(of_an_older_core)).await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    drop(writer);
+    let writer = run_core(&db, &gh).await;
+    input(&writer, retry()).await;
+    tokio::time::pause();
+    // The runner has had its turn long before the poller read twice.
+    poll_until(|| gh.count("observe") > 2).await;
+
+    let on_a_pr = ["find_open_pr", "create_pr", "update_pr", "close_pr"];
+    let made: Vec<_> = gh.calls().split_off(calls);
+    assert_eq!(
+        made.iter().filter(|c| on_a_pr.contains(c)).count(),
+        0,
+        "{made:?}"
+    );
+    let after = the_pr(&gh);
+    assert_eq!(
+        (after.state, after.title, after.body),
+        (PrState::Open, before.title, before.body)
+    );
+    assert_eq!(writer.state().tasks[&TaskId(1)].prs, []);
+    assert_eq!(effect_alerts(&writer.state()), []);
+}
+
+/// GitHub is away for a while, in each step of the close.
+#[tokio::test]
+async fn a_close_that_github_does_not_answer_is_tried_again() {
+    let after = dropped_while(|gh| {
+        gh.fail("arm_state", api_error());
+        gh.fail("close_pr", api_error());
+    })
+    .await;
+
+    assert_eq!(
+        after,
+        closed_after(&[
+            "arm_state",
+            "arm_state",
+            "arm_state",
+            "close_pr",
+            "arm_state",
+            "arm_state",
+            "close_pr"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_close_that_github_refuses_is_given_up_and_done_after_a_retry() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = queued_behind_its_pr(&db, &gh).await;
+    until(&writer, |state| {
+        state.outbox().iter().all(|i| i.effect().is_none())
+    })
+    .await;
+    for _ in 0..12 {
+        gh.fail("close_pr", not_found());
+    }
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    input(&writer, drop_first()).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::EffectGivenUp(_))).await;
+    // The wait shows that no try follows.
+    tokio::time::sleep(Duration::from_hours(24)).await;
+    let given_up = (
+        gh.count("close_pr"),
+        the_pr(&gh).state,
+        effect_alerts(&writer.state()),
+    );
+
+    let retry = EffectRetried {
+        reason: "the token has the scope now".into(),
+    };
+    input(&writer, EventBody::EffectRetried(retry)).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrClosed(_))).await;
+
+    let alert = Alert {
+        kind: AlertKind::EffectFailing,
+        subject: Subject::Pr { pr: pr() },
+        detail: format!(
+            "close the pull request of T-1, which has ended (given up at {}; `core effect retry \
+             --reason <text>` tries it again): GitHub answered 404: {{\"message\":\"Not \
+             Found\"}}",
+            given_up_at(&db).await
+        ),
+    };
+    assert_eq!(given_up, (12, PrState::Open, vec![alert]));
+    assert_eq!(gh.count("close_pr"), 13);
+    assert_eq!(the_pr(&gh).state, PrState::Closed);
+    assert_eq!(effect_alerts(&writer.state()), []);
 }
 
 fn is_at(state: &fc_domain::State, head: &str) -> bool {

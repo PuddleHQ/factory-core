@@ -132,7 +132,10 @@ async fn a_second_handle_finds_the_pr_the_first_created() {
     let restarted = FileFake::open(dir.path().join("github.json"));
 
     assert_eq!(
-        restarted.find_open_pr(&repo(), "task/T-1").await.unwrap(),
+        restarted
+            .find_open_pr(&repo(), "task/T-1", "master", &[])
+            .await
+            .unwrap(),
         Some(PrHandle {
             number: 1,
             head_sha: HEAD.into()
@@ -240,7 +243,9 @@ async fn an_unknown_repo_or_pr_is_a_404() {
     let other: RepoName = "PuddleHQ/other".into();
 
     assert_eq!(
-        fake.find_open_pr(&other, "task/T-1").await.unwrap_err(),
+        fake.find_open_pr(&other, "task/T-1", "master", &[])
+            .await
+            .unwrap_err(),
         not_found("repo PuddleHQ/other")
     );
     assert_eq!(
@@ -309,16 +314,28 @@ async fn the_open_pr_of_a_head_is_the_open_one_on_that_branch() {
     fake.create_pr(&second).await.unwrap();
 
     assert_eq!(
-        fake.find_open_pr(&repo(), "task/T-2").await.unwrap(),
+        fake.find_open_pr(&repo(), "task/T-2", "master", &[])
+            .await
+            .unwrap(),
         Some(PrHandle {
             number: 2,
             head_sha: BASE.into()
         })
     );
-    assert_eq!(fake.find_open_pr(&repo(), "task/T-3").await.unwrap(), None);
+    assert_eq!(
+        fake.find_open_pr(&repo(), "task/T-3", "master", &[])
+            .await
+            .unwrap(),
+        None
+    );
 
     fake.merge(&pr_ref(2), BASE).await.unwrap();
-    assert_eq!(fake.find_open_pr(&repo(), "task/T-2").await.unwrap(), None);
+    assert_eq!(
+        fake.find_open_pr(&repo(), "task/T-2", "master", &[])
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 /// F5-J83: a branch holds work while no merged pull request had its head.
@@ -750,11 +767,11 @@ async fn a_world_file_that_cannot_be_read_fails_every_call() {
     std::fs::create_dir(&directory).unwrap();
 
     let corrupt = FileFake::open(corrupt)
-        .find_open_pr(&repo(), "task/T-1")
+        .find_open_pr(&repo(), "task/T-1", "master", &[])
         .await
         .unwrap_err();
     let directory = FileFake::open(directory)
-        .find_open_pr(&repo(), "task/T-1")
+        .find_open_pr(&repo(), "task/T-1", "master", &[])
         .await
         .unwrap_err();
 
@@ -822,7 +839,9 @@ async fn a_followed_git_repo_moves_the_branches_and_prs() {
 
     let second = commit(&remote, "second");
     assert_eq!(
-        fake.find_open_pr(&repo(), "task/T-1").await.unwrap(),
+        fake.find_open_pr(&repo(), "task/T-1", "master", &[])
+            .await
+            .unwrap(),
         Some(PrHandle {
             number: 1,
             head_sha: second
@@ -867,7 +886,10 @@ async fn a_followed_path_that_is_no_git_repo_fails_every_call() {
     let missing = dir.path().join("missing");
 
     fake.follow_git(&repo(), &missing).unwrap();
-    let error = fake.find_open_pr(&repo(), "task/T-1").await.unwrap_err();
+    let error = fake
+        .find_open_pr(&repo(), "task/T-1", "master", &[])
+        .await
+        .unwrap_err();
 
     assert_eq!(
         error,
@@ -991,7 +1013,9 @@ async fn a_pr_with_no_whole_list_of_files_reads_with_unknown_files() {
             head_sha: HEAD.into(),
             auto_merge: false,
             queued: false,
-            merged: false,
+            merge_commit: None,
+            closed: false,
+            reopened_at: None,
         })
     );
     let not_read = |pr: u64, reason: &str| {
@@ -1458,7 +1482,13 @@ async fn closing_a_pr_closes_an_open_one_and_leaves_a_merged_one() {
         head_sha: HEAD.into(),
         merge_commit: None,
     });
+    let reads = async || {
+        let read = fake.arm_state(&pr_ref(2)).await.unwrap();
+        (read.closed, read.is_merged())
+    };
+    assert_eq!(reads().await, (false, false));
     assert_eq!(fake.close_pr(&pr_ref(2)).await, closed);
+    assert_eq!(reads().await, (true, false));
     assert_eq!(fake.close_pr(&pr_ref(2)).await, closed);
     let repo_now = fake.world().unwrap().repos[&repo()].clone();
     assert_eq!(repo_now.prs[1].state, PrState::Closed);

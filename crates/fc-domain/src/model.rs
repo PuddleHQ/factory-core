@@ -119,6 +119,15 @@ pub enum DropReason {
     User,
 }
 
+/// How the row ended whose open PR the core closes (F6-J14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseReason {
+    /// It is `done`, and another task finishes its work.
+    FinishedBy,
+    Dropped,
+}
+
 /// The check or test a `not-reproducible` hold records (flow 5 §5.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldCheck {
@@ -1327,6 +1336,11 @@ pub enum Effect {
     Disarm {
         pr: PrRef,
     },
+    /// The close of an ended task's PR (F6-J14).
+    ClosePr {
+        task_id: TaskId,
+        pr: PrRef,
+    },
     /// The status `review` on commit `sha`.
     PostStatus {
         pr: PrRef,
@@ -1352,9 +1366,10 @@ impl Effect {
             Self::ReadBranch { task_id, .. } | Self::OpenPr { task_id, .. } => {
                 Subject::Task { task_id: *task_id }
             }
-            Self::Arm { pr, .. } | Self::Disarm { pr } | Self::PostStatus { pr, .. } => {
-                Subject::Pr { pr: pr.clone() }
-            }
+            Self::Arm { pr, .. }
+            | Self::Disarm { pr }
+            | Self::ClosePr { pr, .. }
+            | Self::PostStatus { pr, .. } => Subject::Pr { pr: pr.clone() },
         }
     }
 }
@@ -1377,6 +1392,9 @@ impl fmt::Display for Effect {
             Self::Arm { head_sha, .. } => write!(f, "turn auto-merge on for {head_sha}"),
             Self::Disarm { .. } => {
                 f.write_str("turn auto-merge off and take the head out of the merge queue")
+            }
+            Self::ClosePr { task_id, .. } => {
+                write!(f, "close the pull request of {task_id}, which has ended")
             }
             Self::PostStatus {
                 sha, judgment_id, ..

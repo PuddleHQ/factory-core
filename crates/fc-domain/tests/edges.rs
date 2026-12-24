@@ -372,8 +372,8 @@ fn a_task_dropped_for_another_reason_holds_the_row_with_an_alert() {
     assert_eq!(edges_of(&sim, 2), [(1, Until::Done)]);
 }
 
-/// Each is a duplicate of the other, so nobody does the work. The edge does
-/// not move round, and the pass settles.
+/// Each is a duplicate of the other, so nobody does the work. A log from before
+/// F4-J70 can hold that. The edge does not move round, and the pass settles.
 #[test]
 fn an_edge_into_a_circle_of_duplicates_is_lost() {
     let (mut sim, _) = Sim::running();
@@ -382,11 +382,45 @@ fn an_edge_into_a_circle_of_duplicates_is_lost() {
     sim.input(waiting_for(3, &[1]));
     assert_eq!(edges_of(&sim, 3), [(2, Until::Done)]);
 
-    let decisions = hold_duplicate(&mut sim, 2, 1);
+    let decisions = put(&mut sim, 2, duplicate_of(1));
 
     assert_eq!(on_edges(decisions), []);
     assert_eq!(sim.task_state(3), queued(None));
     assert_eq!(sim.state.alerts, [lost(3, 2)]);
+}
+
+/// T-1 ended because T-2 does its work. Dropped as a duplicate of T-1, nobody
+/// would do it. The run gets the refusal and starts again.
+#[test]
+fn a_duplicate_that_leads_back_to_the_row_is_refused() {
+    for through_a_third in [false, true] {
+        let (mut sim, _) = Sim::running();
+        sim.start_task(2);
+        if through_a_third {
+            sim.input(waiting_for(3, &[]));
+            put(&mut sim, 3, duplicate_of(2));
+            put(&mut sim, 1, duplicate_of(3));
+        } else {
+            put(&mut sim, 1, finished_by(2));
+        }
+
+        let decisions = hold_duplicate(&mut sim, 2, 1);
+
+        let refusal = decisions.iter().find_map(|body| {
+            let EventBody::ResultRefused(refused) = body else {
+                return None;
+            };
+            Some((refused.refusal, refused.reason.clone()))
+        });
+        assert_eq!(
+            refusal,
+            Some((
+                ResultRefusal::UnknownTask,
+                "duplicate of T-1, which ended because T-2 does its work".to_owned()
+            ))
+        );
+        assert_eq!(sim.task_state(2), TaskState::Running);
+    }
 }
 
 /// The task has ended, and that is all that an `ended` edge waits for.
@@ -397,7 +431,7 @@ fn an_ended_edge_into_a_circle_of_duplicates_is_met() {
     hold_duplicate(&mut sim, 1, 2);
     sim.input(row_with(3, vec![ended(1)]));
 
-    hold_duplicate(&mut sim, 2, 1);
+    put(&mut sim, 2, duplicate_of(1));
 
     assert_eq!(sim.task_state(3), TaskState::Running);
     assert_eq!(sim.state.alerts, []);
@@ -445,17 +479,20 @@ fn an_ended_edge_waits_until_the_pr_of_the_dropped_task_closes() {
     assert_eq!(sim.state.alerts, []);
 }
 
+/// The core owes a row that ended no pull request (F6-J140). One that a call
+/// under way still makes is closed.
 #[test]
-fn an_ended_edge_waits_for_a_pr_that_the_core_still_opens() {
+fn an_ended_edge_does_not_wait_for_a_pr_that_the_core_will_not_open() {
     let (mut sim, first) = Sim::running();
     sim.input(finish_with_branch(first, HEAD));
     sim.input(row_with(2, vec![ended(1)]));
 
+    let while_opening = sim.task_state(2);
+
     put(&mut sim, 1, BY_USER);
 
-    assert_eq!(sim.task_state(2), queued(None));
-    sim.input(pr_opened(7, HEAD));
-    assert_eq!(sim.task_state(2), queued(None));
+    assert_eq!(while_opening, queued(None));
+    assert_eq!(sim.task_state(2), TaskState::Running);
 }
 
 #[test]
