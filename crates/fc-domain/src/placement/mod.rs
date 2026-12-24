@@ -11,8 +11,9 @@
 //! - `gates`: the gates on the candidate and its runtime (flow 4 §4).
 //! - `taken`: what the rows in flight hold, for the gates 5 and 6.
 //! - `host`: the last gate, which also picks the host (flow 5 §2.1).
-//! - `waited_for`: what the pace lets pass for a P0 row that waits.
-//! - `size`: what a candidate's reservation is charged (§1.3).
+//! - `waited_for`: what goes as P0 work for a P0 row that waits.
+//! - `size`: what the runs of a class say about the next one: what its
+//!   reservation is charged (§1.3), and whether it is small work.
 
 mod filters;
 mod gates;
@@ -28,6 +29,7 @@ use crate::model::{TaskClass, Taskless, Tier};
 use crate::pace::PaceHold;
 use crate::state::{Job, State, Task};
 use host::HostRoom;
+pub use order::SortKey;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use taken::Taken;
@@ -51,6 +53,8 @@ pub struct Board<'a> {
     waited_for: OnceCell<BTreeSet<TaskId>>,
     /// The classes with enough measured peaks to be sized by them.
     sizes: Vec<(&'a TaskClass, Size)>,
+    /// The classes whose runs are short.
+    small: BTreeSet<&'a TaskClass>,
 }
 
 impl<'a> Board<'a> {
@@ -72,6 +76,7 @@ impl<'a> Board<'a> {
             taken: OnceCell::new(),
             waited_for: OnceCell::new(),
             sizes: size::measured(state),
+            small: size::small(state),
         }
     }
 
@@ -170,7 +175,7 @@ impl<'a> Board<'a> {
             let binding = waiting.filter.or_else(|| self.place(&candidate).err())?;
             Some(Held {
                 waiter: candidate.waiter(),
-                in_queue: !candidate.is_unstick(),
+                place: (!candidate.is_unstick()).then(|| self.sort_key(&candidate)),
                 binding,
                 recorded: waiting.recorded,
             })
@@ -190,8 +195,9 @@ struct Waiting<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held<'a> {
     pub waiter: Waiter,
-    /// `false` for an `unstick`, which waits outside the launch queue.
-    pub in_queue: bool,
+    /// Its place in the launch queue. `None` for an `unstick`, which waits
+    /// outside it.
+    pub place: Option<SortKey>,
     /// What holds it, with the numbers of this moment.
     pub binding: Binding,
     /// What the last `queue.held` of this wait recorded.

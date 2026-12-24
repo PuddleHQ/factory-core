@@ -553,8 +553,8 @@ fn another_pool_is_the_same_reason_for_the_2_h() {
     place_review(&mut sim, head(7, HEAD));
     sim.wait(Span::hours(1));
 
-    // The row comes before the job, and its pool is another one.
-    let on_row = sim.input(add_task(1, Priority::P2));
+    // The row goes before the job, and its pool is another one.
+    let on_row = sim.input(add_task(1, Priority::P0));
     sim.wait(just_under(Span::hours(1)));
     let early = alerts(&sim);
     sim.wait(ONE_MS);

@@ -164,6 +164,14 @@ pub enum TaskCommand {
         /// The task that it no longer waits for.
         dep: String,
     },
+    /// Give a task that has not ended another priority. It launches in that
+    /// place from now on, and so do the reviews of its pull request.
+    SetPriority {
+        task: String,
+        /// P0, P1, P2 or P3. P0 goes first, and the pace of usage does not hold
+        /// it.
+        priority: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -383,6 +391,24 @@ async fn task(
                 "removed the dep of {task} on {dep} as event {}{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
+            )]
+        }
+        TaskCommand::SetPriority { task, priority } => {
+            let reply = client
+                .task_set_priority(pb::TaskSetPriorityRequest {
+                    idempotency_key: key,
+                    task_id: task.clone(),
+                    priority,
+                })
+                .await?
+                .into_inner();
+            vec![format!(
+                "set {task} from {} to {} as event {}{}: {}",
+                reply.from,
+                reply.to,
+                reply.event_seq,
+                duplicate_note(reply.duplicate),
+                reply.standing
             )]
         }
     })

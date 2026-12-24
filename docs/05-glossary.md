@@ -620,8 +620,8 @@ parent's priority, confirmed 2026-12-19 (defaults review), J10). The per-source
 priorities are confirmed 2026-12-19 (defaults review; J14). The MWE flows add
 sources (**judgment**): known faults, ingest maintenance items and surgery bugs at
 P2, and red release runs at P1 ([flow 1 §1](flows/flow-01-task-lifecycle.md#1-creation)).
-The user may change a priority with `core task set-priority` or in the UI; the
-change is an event, effective in the next pass (F4-J6).
+The driver and the user may change a priority with `core task set-priority` (F4-J65), and
+the user also in the UI; the change is an event, effective in the next pass (F4-J6).
 
 **Sources and the maintenance lane** (confirmed 2026-12-19, round 9). Every row
 either links a goal or is in the **maintenance lane** (no goal, no milestone;

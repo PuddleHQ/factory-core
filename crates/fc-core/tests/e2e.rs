@@ -17,6 +17,7 @@ mod common;
 use common::daemon::StubDaemon;
 use common::*;
 use fc_domain::brief::Claim;
+use fc_domain::model::Priority::{P0, P1, P2};
 use fc_domain::model::{Check, CleanupOf, Conclusion, TaskState};
 use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
 use fc_domain::{AttemptRef, EventBody, RepoName, Span, TaskId, Timestamp};
@@ -1068,5 +1069,72 @@ async fn the_pace_holds_a_p2_row_over_a_restart_and_lets_it_go_when_the_line_has
     assert!(reached.ends_with(&end), "{before}");
     assert!(after_restart.starts_with(used), "{after_restart}");
     assert!(after_restart.ends_with(&end), "{after_restart}");
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+}
+
+/// The use is over the pacing line, so two P2 rows wait. `core task
+/// set-priority` puts the younger one first, and P0 takes it past the line. A
+/// restart of the core keeps both, and the other row still waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_raised_to_p0_passes_the_line_that_holds_an_older_one() {
+    let mut h = Harness::with_config(CI, "pool = \"sub\"\n").await;
+    h.start(None).await;
+    let daemon = enrol(&mut h).await;
+    daemon.ends_with("T-2", json!({"outcome": "finish"}));
+    daemon.shows_usage(70.0, fc_core::writer::now() + Span::hours(3));
+    wait_for("the sample", &mut h, async |h| {
+        types(&h.events().await).contains(&"usage.sampled")
+    })
+    .await;
+    add_row(&h, "older", None).await;
+    add_row(&h, "younger", None).await;
+    let set = async |h: &Harness, key: &str, priority: &str| {
+        let line = ["--idem-key", key, "task", "set-priority", "T-2", priority];
+        h.cli(&line).await.unwrap()
+    };
+
+    let raised = set(&h, "raise", "P1").await;
+    h.stop().await;
+    h.start(None).await;
+    let retried = set(&h, "raise", "P1").await;
+    let held = h.cli(&["status"]).await.unwrap();
+    let urgent = set(&h, "urgent", "P0").await;
+    let refused = h.cli(&["task", "set-priority", "T-2", "P0"]).await;
+    wait_for("the end of T-2", &mut h, async |h| {
+        shows(h, "task T-2 [P0] done").await
+    })
+    .await;
+    let after = h.cli(&["status"]).await.unwrap();
+    h.stop().await;
+
+    let events = h.events().await;
+    let changes = events.iter().filter_map(|e| {
+        let EventBody::TaskPriorityChanged(change) = &e.body else {
+            return None;
+        };
+        Some((e.seq, change.from, change.to))
+    });
+    let [(first, P2, P1), (second, P1, P0)] = changes.collect::<Vec<_>>()[..] else {
+        panic!("two changes in {:?}", types(&events));
+    };
+    let place = "it is number 1 of 2 in the queue: the use of the 5 h window of sub is 70 %";
+    for (answer, note) in [
+        (&raised, ""),
+        (&retried, " (already recorded under this key)"),
+    ] {
+        let start = format!("set T-2 from P2 to P1 as event {first}{note}: {place}");
+        assert!(answer.starts_with(&start), "{answer}");
+    }
+    assert!(held.contains("task T-2 [P1] queued held: "), "{held}");
+    let start = format!("set T-2 from P1 to P0 as event {second}: it ");
+    assert!(urgent.starts_with(&start), "{urgent}");
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("T-2 is "), "{refused}");
+    assert!(after.contains("task T-1 [P2] queued held: "), "{after}");
+    let launches = types(&events)
+        .iter()
+        .filter(|name| **name == "attempt.created")
+        .count();
+    assert_eq!(launches, 1);
     fc_testkit::assert_replays(&mut h.db.store().await).await;
 }

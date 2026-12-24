@@ -16,7 +16,7 @@ use fc_domain::payload::*;
 use fc_domain::placement::Board;
 use fc_domain::*;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 const A: &str = "src/a.rs";
@@ -929,9 +929,9 @@ fn usage_hold(state: &State) -> Option<Binding> {
     Some(usage(hold))
 }
 
-/// Whether the pace may hold the row: not when it is P0, and not when it has
-/// begun and a P0 row that waits cannot start before its end.
-fn may_be_paced(state: &State, row: &state::Task) -> bool {
+/// Whether the row goes as P0 work: it is P0, or it has begun and a P0 row that
+/// waits cannot start before its end.
+fn goes_as_p0(state: &State, row: &state::Task) -> bool {
     let first = state.tasks.values().filter(|t| t.priority == Priority::P0);
     let mut next: Vec<&state::Task> = first.collect();
     let mut seen = BTreeSet::new();
@@ -945,7 +945,7 @@ fn may_be_paced(state: &State, row: &state::Task) -> bool {
             }
         }
     }
-    row.priority != Priority::P0 && !seen.contains(&row.task_id)
+    row.priority == Priority::P0 || seen.contains(&row.task_id)
 }
 
 /// The rows that a queued row waits for, by its first filter or gate.
@@ -986,7 +986,7 @@ fn by_the_flow(
     if hold.is_some() {
         return hold;
     }
-    let pace = paced(state, starts).filter(|_| may_be_paced(state, row));
+    let pace = paced(state, starts).filter(|_| !goes_as_p0(state, row));
     if let Some((mode, window)) = pace {
         let is_it = |found: &&Binding| matches!(found, Binding::Pace { hold, .. } if (hold.mode, hold.window) == (mode, window));
         let binding = found.filter(is_it).cloned();
@@ -994,6 +994,64 @@ fn by_the_flow(
         return binding;
     }
     if is_unstick { None } else { shared(state, row) }
+}
+
+/// Whether nothing before the gates holds the queued row.
+fn is_candidate(state: &State, row: &state::Task) -> bool {
+    let TaskState::Queued { not_before } = row.state else {
+        return false;
+    };
+    let is_done = |id: &TaskId| matches!(state.tasks[id].state, TaskState::Done { .. });
+    not_before.is_none_or(|until| until <= state.now) && row.deps.keys().all(is_done)
+}
+
+/// Area and tags. Every row of these walks is a worker with no goal.
+type Class = (String, Tags);
+
+fn class_of(row: &state::Task) -> Class {
+    (row.footprint.area.clone(), row.required_tags.clone())
+}
+
+/// The row that flow 4 §3 lets go first, of those that pass every gate: P0 with
+/// the begun work that P0 waits for, then small work, then the rest, each by
+/// priority and age. Every run of these walks takes no time, so a class is small
+/// from its fifth applied result.
+fn first_by_the_flow(
+    state: &State,
+    starts: &[Timestamp],
+    applied: &BTreeMap<Class, u32>,
+) -> Option<(TaskId, &'static str)> {
+    let passes = |row: &&state::Task| {
+        let is_paced = || paced(state, starts).is_some() && !goes_as_p0(state, row);
+        is_candidate(state, row)
+            && stopped(state, row).is_none()
+            && usage_hold(state).is_none()
+            && !is_paced()
+            && shared(state, row).is_none()
+    };
+    let key = |row: &state::Task| {
+        let runs = applied.get(&class_of(row)).copied().unwrap_or(0);
+        let is_small = runs >= 5 && !row.footprint.area.is_empty();
+        let band = match (goes_as_p0(state, row), is_small) {
+            (true, _) => 0,
+            (_, true) => 1,
+            (_, false) => 2,
+        };
+        (band, row.priority, row.task_id)
+    };
+    let mut keys: Vec<_> = state.tasks.values().filter(passes).map(key).collect();
+    keys.sort();
+    let &(band, priority, task_id) = keys.first()?;
+    let what = if band == 0 && priority != Priority::P0 && keys.len() > 1 {
+        "a row that a P0 row waits for goes before another"
+    } else if band == 1 && keys.iter().any(|(_, other, _)| *other < priority) {
+        "small work goes before a higher priority"
+    } else if keys.iter().any(|(_, _, other)| *other < task_id) {
+        "a row goes before an older one"
+    } else {
+        "a launch"
+    };
+    Some((task_id, what))
 }
 
 /// What the open pull requests of the row change. `None` is unknown.
@@ -1065,6 +1123,9 @@ struct Walk {
     has_probe: bool,
     /// The starts that slow mode counts.
     starts: Vec<Timestamp>,
+    /// The results of each class that ended their job, without those of an
+    /// `unstick`.
+    applied: BTreeMap<Class, u32>,
     reached: BTreeSet<&'static str>,
 }
 
@@ -1087,9 +1148,19 @@ impl Walk {
             sampled_at: T0,
             has_probe: true,
             starts: vec![],
+            applied: [].into(),
             reached: [].into(),
         };
         walk.sample();
+        // On every second board `ui` is small work from the start.
+        if seed % 2 == 1 {
+            for n in 1..=5 {
+                let mut row = without_area(n);
+                row.footprint.area = "ui".into();
+                walk.input(&EventBody::TaskCreated(row));
+                walk.turn(TaskId(n), true);
+            }
+        }
         walk
     }
 
@@ -1138,7 +1209,13 @@ impl Walk {
                 let is_unstick = launch.reason == AttemptReason::Unstick;
                 let held = by_the_flow(&before, &self.starts, row, is_unstick, None);
                 assert_eq!(held, None, "{launch:?}");
-                assert_eq!(launch.paced, may_be_paced(&before, row), "{launch:?}");
+                if !is_unstick {
+                    let first = first_by_the_flow(&before, &self.starts, &self.applied);
+                    let (first, what) = first.unwrap();
+                    assert_eq!(task_id, first, "{launch:?}");
+                    self.reached.insert(what);
+                }
+                assert_eq!(launch.paced, !goes_as_p0(&before, row), "{launch:?}");
                 if launch.paced {
                     self.starts.push(self.clock);
                 } else if row.priority != Priority::P0 && paced(&before, &self.starts).is_some() {
@@ -1147,6 +1224,14 @@ impl Walk {
                 }
                 let gpu = StopScope::HostTag("gpu".into());
                 assert!(launch.host_id.0 == "h1" || !before.stop_is_on(&gpu));
+            }
+            if let EventBody::ResultApplied(result) = event
+                && let job = &before.jobs[&result.at.job_id]
+                && job.attempts[0].reason != AttemptReason::Unstick
+                && let state::Owner::Task { task_id, .. } = job.owner
+            {
+                let class = class_of(&before.tasks[&task_id]);
+                *self.applied.entry(class).or_default() += 1;
             }
             before.apply(&Event {
                 seq: before.last_seq + 1,
@@ -1169,7 +1254,7 @@ impl Walk {
             };
             let row = self.rows().find(is_waiter).unwrap();
             let found = Some(&held.binding);
-            let flow = by_the_flow(&self.state, &self.starts, row, !held.in_queue, found);
+            let flow = by_the_flow(&self.state, &self.starts, row, held.place.is_none(), found);
             assert_eq!(found, flow.as_ref());
             let what = if let Binding::Stop { scope, .. } = &held.binding {
                 match scope {
@@ -1263,12 +1348,8 @@ impl Walk {
     /// The gate that holds the row. `None` for one that waits for something
     /// before the gates, or for no attempt.
     fn gate_of(&self, row: &state::Task) -> Option<Binding> {
-        let is_done = |id: &TaskId| matches!(self.state.tasks[id].state, TaskState::Done { .. });
         let waits = match row.state {
-            TaskState::Queued { not_before } => {
-                row.deps.keys().all(is_done)
-                    && not_before.is_none_or(|until| until <= self.state.now)
-            }
+            TaskState::Queued { .. } => is_candidate(&self.state, row),
             TaskState::Running
             | TaskState::Paused { .. }
             | TaskState::Blocked { .. }
@@ -1554,7 +1635,7 @@ impl Walk {
     fn add_row(&mut self) {
         let n = self.state.next_task_id().0;
         let mut row = without_area(n);
-        row.priority = self.of(&[Priority::P0, Priority::P2]);
+        row.priority = self.a_priority();
         row.footprint.files = self.files();
         row.footprint.area = self.of(&["", "ui", "core"]).into();
         if self.dice.below(4) == 0 {
@@ -1564,6 +1645,22 @@ impl Walk {
             row.deps = vec![Edge::done(TaskId(1 + self.dice.below(n - 1)))];
         }
         self.input(&EventBody::TaskCreated(row));
+    }
+
+    /// Every second one is P0, for the pace.
+    fn a_priority(&mut self) -> Priority {
+        use Priority::{P0, P1, P2, P3};
+        self.of(&[P0, P0, P0, P1, P2, P3])
+    }
+
+    fn set_priority(&mut self, task_id: TaskId) {
+        let from = self.state.tasks[&task_id].priority;
+        let to = self.a_priority();
+        self.input(&EventBody::TaskPriorityChanged(TaskPriorityChanged {
+            task_id,
+            from,
+            to,
+        }));
     }
 
     /// A STOP is set for at most 12 min, or one is cleared.
@@ -1739,7 +1836,8 @@ enum End {
     OpensPr,
 }
 
-/// Each launch and each hold is what the flow says, and nothing stands still:
+/// Each launch is of the first row in the total order that passes the gates.
+/// Each hold is what the flow says, and nothing stands still:
 /// while no row runs, a row waits for a file only when its holder is blocked,
 /// in backoff or held by a STOP. A STOP holds the rows that it names and no
 /// other one. The pace holds no P0 row and none that has begun and that a P0 row
@@ -1759,6 +1857,10 @@ fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
                 37..=38 => walk.usage(),
                 3..=13 if rows.len() < 8 => walk.add_row(),
                 _ if rows.is_empty() => walk.add_row(),
+                35..=36 => {
+                    let row = walk.of(&rows);
+                    walk.set_priority(row);
+                }
                 _ => {
                     let row = walk.of(&rows);
                     walk.turn(row, false);
@@ -1790,6 +1892,10 @@ fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
         reached.extend(walk.reached);
     }
     let mut expected = BTreeSet::from([
+        "a launch",
+        "a row goes before an older one",
+        "a row that a P0 row waits for goes before another",
+        "small work goes before a higher priority",
         "a STOP on a class",
         "a STOP on a host tag",
         "a STOP on an area",
@@ -1819,65 +1925,121 @@ fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
     assert_eq!(reached, expected);
 }
 
-// Five tests, so that each takes less than 10 s on a quiet machine. Each case is
-// met by one of them.
+// Eight tests, so that each takes less than 10 s on a quiet machine. Each case
+// is met by one of them.
 
 #[test]
-fn no_random_board_from_0_to_39_deadlocks() {
+fn no_random_board_from_0_to_24_deadlocks() {
     no_board_deadlocks(
-        0..40,
+        0..25,
         &[
             "idle 2 h after an end",
-            "idle on a stale pool",
-            "overlap with a row in backoff",
-            "overlap with a row that a STOP holds",
+            "idle for one row at its pull request alone",
             "quiet under a hard STOP that ends first",
         ],
     );
 }
 
 #[test]
-fn no_random_board_from_40_to_79_deadlocks() {
-    no_board_deadlocks(40..80, &["quiet beside the pace"]);
-}
-
-#[test]
-fn no_random_board_from_80_to_119_deadlocks() {
+fn no_random_board_from_25_to_49_deadlocks() {
     no_board_deadlocks(
-        80..120,
+        25..50,
         &[
             "overlap with a row in backoff",
             "overlap with a row that a STOP holds",
+            "quiet beside the pace",
+            "quiet under a hard STOP that ends first",
+            "quiet until the reset of the pool",
+            "quiet with a row behind a dep",
+            "the stop of the pool",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_50_to_74_deadlocks() {
+    no_board_deadlocks(
+        50..75,
+        &[
+            "a row that a P0 row waits for goes before another",
+            "a row that a P0 row waits for passes the pace",
+            "idle beside the pace",
+            "idle on a stale pool",
+            "overlap with a row in backoff",
             "quiet beside the pace",
         ],
     );
 }
 
 #[test]
-fn no_random_board_from_120_to_159_deadlocks() {
+fn no_random_board_from_75_to_99_deadlocks() {
     no_board_deadlocks(
-        120..160,
+        75..100,
         &[
+            "idle for one blocked row alone",
             "idle for one row at its pull request alone",
             "idle on a stale pool",
             "overlap with a row in backoff",
-            "overlap with a row that a STOP holds",
+            "quiet beside the pace",
             "quiet under a hard STOP that ends first",
+            "small work goes before a higher priority",
         ],
     );
 }
 
 #[test]
-fn no_random_board_from_160_to_199_deadlocks() {
+fn no_random_board_from_100_to_124_deadlocks() {
     no_board_deadlocks(
-        160..200,
+        100..125,
         &[
+            "a row that a P0 row waits for goes before another",
+            "idle 2 h after an end",
+            "idle for one blocked row alone",
+            "idle for one row at its pull request alone",
+            "idle on a stale pool",
+            "overlap with a row that a STOP holds",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_125_to_149_deadlocks() {
+    no_board_deadlocks(
+        125..150,
+        &[
+            "a row that a P0 row waits for passes the pace",
             "idle 2 h after an end",
             "idle for one row at its pull request alone",
             "idle on a stale pool",
             "overlap with a row in backoff",
             "quiet beside the pace",
             "quiet under a hard STOP that ends first",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_150_to_174_deadlocks() {
+    no_board_deadlocks(
+        150..175,
+        &[
+            "idle 2 h after an end",
+            "idle beside the pace",
+            "idle for one blocked row alone",
+            "overlap with a row that a STOP holds",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_175_to_199_deadlocks() {
+    no_board_deadlocks(
+        175..200,
+        &[
+            "a row that a P0 row waits for goes before another",
+            "idle on a stale pool",
+            "overlap with a row in backoff",
+            "overlap with a row that a STOP holds",
         ],
     );
 }

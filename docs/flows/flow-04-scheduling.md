@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J64 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J69 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -247,7 +247,7 @@ to right:
 
 | band | who | label |
 |---|---|---|
-| 0 | priority P0 | confirmed (round 8b) |
+| 0 | priority P0, and the begun work that a P0 row waits for (§4) | confirmed (round 8b); the begun work **judgment** (F4-J64) |
 | 1 | the outranking set: no goal, and a failing signal, a `high` or `critical` security finding, or small work that is not generated | confirmed (rounds 8b and 9, J77; "not generated" 2026-12-22) |
 | 2 | goal work, and the rest of the maintenance lane, generated rows included | confirmed (J36); generated rows **judgment** (F4-J20) |
 
@@ -298,14 +298,38 @@ source, area, severity and class. It stores no separate mark, so a changed class
 median takes effect at once (**judgment**, F4-J5). *Small* means a one-area row
 that is not generated and whose class has at least 5 runs with a median under
 `small_task_min`, 30 min (confirmed). A run counts when its result was applied, and the class keeps its
-last 20. A run that died early says nothing about size (**judgment**, F4-J5). A checkpoint
+last 20. A run that died early says nothing about size (**judgment**, F4-J5). Neither do the runs
+of an `unstick`, which mend work that another run did (**judgment**, F4-J66). A checkpoint
 is not a run of its own: its time is added to the run that finishes the job (**judgment**,
 F4-J25). Without that time a class of long tasks could look small, since the last run after
-a checkpoint can be short.
+a checkpoint can be short. The median of an even number of runs is the lower of the two in the
+middle, and one of exactly 30 min is not small (**judgment**, F4-J66).
+
+**A stream of small work can keep the rest waiting** (**judgment**, F4-J68). Band 1 goes before
+band 2 whatever the priorities, so a P3 row of small work goes before a P1 row of the rest. While
+such rows keep coming, a P1 row of band 2 gets only what they leave. The order has no rule against
+it, and adds none. Two gates limit it:
+
+- The area cap leaves one area at most 2 running rows in a repo. A stream in one area cannot fill
+  hosts with more slots than that. Streams in several areas can.
+- Slow mode has 2 starts in 30 min for each pool, and small work can take both.
+
+A person can do this:
+
+- Raise the row that waits to P0 with `core task set-priority`. It then goes before all small work,
+  and the pace does not hold it either. When it waits for the files or the place of a row that has
+  begun, that row and its review go as P0 work too (F4-J64). P1 is not enough.
+- Hold the small work with `core stop set --scope task-class=<kind>:<area>:<tag,tag>` or
+  `--scope area=<area>`. Only the user may.
+- Drop the small rows that nobody needs.
+
+To lower the small rows to P3 changes only their order among themselves.
 
 **Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode takes
 its task's sort position. A `review` job takes that of the row whose attempt pushed
-the head, with that row's P0 exemptions. Every other one sorts in band 2 at the active
+the head: the band, the priority and the age. It has that row's P0 exemptions too. `core status`
+shows that priority. A review whose row has ended or lost the PR has its own priority, P1 when it has
+none, and its own age (**judgment**, F4-J69). Every other one sorts in band 2 at the active
 milestone's position, with the priority that its own flow sets: a decision drafter is P1
 or P2 (F2-J3), and the job of a generator run has its generator's priority. That is P3 for
 the quality review and P2 for the planner's `survey`. A job for which no flow sets a priority
@@ -314,7 +338,17 @@ is P1, because goal work or a decision waits on its result. The planner's `decom
 
 **Raising a row.** `core task set-priority <task> <P0–P3>` records
 `task.priority_changed`, and the row sorts by its new priority in the next pass
-(the command **judgment**, F4-J6).
+(the command **judgment**, F4-J6). It lowers a row too. The driver and the user may use it, and it
+takes every row that has not ended (**judgment**, F4-J65):
+
+| the row | what the new priority does |
+|---|---|
+| `queued` | it takes the new place in this pass. Raised to P0 it passes the pacing line, and lowered from P0 it waits for the line again |
+| `running`, with a live attempt | the run goes on. The reviews of its PR and the next launch go by the new priority. So do the follow-ups that its result makes |
+| `running`, at its PR | a review that waits takes the new place in this pass. One that runs goes on |
+| `paused` or `blocked` | a review that waits takes the new place in this pass. The next launch of the row goes by the new priority |
+
+A start that slow mode has counted stays counted. Follow-ups that exist keep their priority.
 
 **The experiment's row-source ladder is gone** (confirmed, F4-Q7 A). Rows are
 created when their events arrive, and this order alone decides launches.
@@ -417,7 +451,7 @@ passes, by the exemptions of its row (§3), and any other one waits, unless a P0
 (F4-J64, below). It is also one of the 2 starts of slow mode. A finished head can therefore wait for
 its review until the line has risen.
 
-**The pace lets pass what a P0 row waits for** (**judgment**, F4-J64). P0 runs up to the stop at 90 %
+**What a P0 row waits for goes as P0 work** (**judgment**, F4-J64). P0 runs up to the stop at 90 %
 (§5, confirmed). A finished P2 row keeps its files and its place while the pace holds its review, and in
 the week that can last for days. So the pace treats a review, a relaunch and an `unstick` of a row as
 P0 work when both hold:
@@ -440,8 +474,12 @@ P0 work when both hold:
 - **It can be missing with two pools for a tier** (known gap). When the stop of the first pool holds the
   P0 row, its binding names that pool and no row, also when a file or a place is all that keeps it from
   the second pool. Then the pace holds that other row until its line has risen.
-- **It changes the pace alone.** Such a start takes no start of slow mode, and `attempt.created` records
-  that. The stop of the pool, a STOP and the host hold it as before, and its place in the order stays.
+- **It has the place of P0 in the order too.** The review and the relaunch sort in band 0 (§3), behind
+  the P0 rows, because the priority and the age of their row stay. In band 2 a stream of new P2 rows
+  could keep the review of a P3 row waiting, and the P0 row behind it, without end and without an
+  alert. `core status` still shows the priority of the row.
+- **It changes nothing else.** Such a start takes no start of slow mode, and `attempt.created` records
+  that. The stop of the pool, a STOP and the host hold it as before.
 
 **What a held row keeps.** A STOP blocks launches only. A row that it holds after a death keeps the
 files of its open PR and, while it is `running`, its place in the area. So a row that the STOP does not
@@ -724,7 +762,7 @@ same pass changes nothing, because the core records after the walk.
 
 If candidates are held by different bindings, the reason is the kind of binding that
 holds the most, and ties go to the earlier gate. The event cites it as it binds the first
-row of that kind, rows before jobs and each by number (**judgment**, F4-J37). The event carries
+candidate of that kind in the total order (**judgment**, F4-J67). The event carries
 all the counts. No
 value exists for a cap the factory invents (verified, the idle night of
 2026-10-26). The core computes the reason afresh on every pass, so it cannot go
@@ -957,6 +995,8 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 18. **A STOP with an unknown scope, a scope without its value, a class that is not
     `<kind>:<area>:<tag,tag>`, a kind that no task has, or an empty tag**: refused with the way to
     write it (F4-J54).
+19. **`core task set-priority` on an unknown or ended row, with the priority that the row has, or
+    with anything but P0, P1, P2 or P3**: refused, and nothing is recorded (F4-J65).
 
 ## 10. UI view
 
@@ -984,6 +1024,14 @@ happens now:
 
 When nothing has the value, the answer ends with `No registered host has the tag now` or
 `No open task is one of them now`.
+
+The answer to `core task set-priority` names the old and the new priority, and where the row stands
+after the pass (**judgment**, F4-J65):
+
+- `set T-2 from P3 to P1 as event 41: it is number 1 of 3 in the queue: no online host with linux has a free slot for claude-cli`
+- `set T-4 from P2 to P0 as event 42: it is no candidate yet: waits for T-1`
+- `set T-1 from P2 to P1 as event 43: it is running: its reviews and its next launch go by the new priority`
+- `set T-1 from P1 to P3 as event 44: its review J-40 is number 2 of 2 in the queue: hard STOP until 2026-12-24T17:00:00Z`
 
 `core status` prints one line for each STOP that is on, before the tasks: its scope, since when,
 until when and its reason. A row, an `unstick` or a review that a STOP holds names it as its wait,
@@ -1153,11 +1201,35 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   from their dispatch, also those from before it began.
 - **F4-J64** (2026-12-24, corrects F4-J59): the pace lets pass the work of a row that has begun and
   that a waiting P0 row waits for. A row has begun when a run of it has started. Without this rule, two
-  finished P2 rows of an area kept a P0 row waiting for 60 h, until the week's line had risen. It can
+  finished P2 rows of an area kept a P0 row waiting for 60 h, until the week's line had risen. The same
+  work takes band 0 in the order, by the same rule. Without that, a stream of P2 rows kept a P0 row
+  waiting for the review of a P3 row for as long as it came. It can
   start more than needed: every holder of a full area, and work before a P0 row that no host fits. Known
   gap: with two pools for a tier it can be missing, because the P0 row then names the stop of the first
   pool. Rejected: to let a row pass that has not begun, because that is new work that is not P0 over the
   line. Rejected: to let every review pass (F4-J59).
+- **F4-J65** (2026-12-24, adds to F4-J6): `core task set-priority` takes every row that has not ended,
+  from the driver and from the user, as `core task add` lets both make a P0 row (open question 4). It
+  ends no run. The priority that the row has is refused, because a command that changes nothing would
+  look like one that did. The answer says where the row stands after the pass. A retry with the same
+  key gives the first event and the place of now, and names a later change. Rejected: only `queued`
+  rows, because the reviews of a row at its PR go by its priority.
+- **F4-J66** (2026-12-24, adds to F4-J5 and F4-J25): what a run measures. Every applied result that
+  ends the job of a row counts, also `hold` and `finish-needs-decision`. A review never counts, and
+  neither does the job of an `unstick`: short fixes would make a class of long work small. The class is
+  the one that the reservation of the run was charged to. The median is the nearest rank, as for the
+  size of a class (J107).
+- **F4-J67** (2026-12-24, changes F4-J37): `fill.stopped` cites the binding of the first candidate in
+  the total order, and not of the lowest number. The first one is the row that a person waits for. A
+  new priority can so give a new `fill.stopped`.
+- **F4-J68** (2026-12-24): small work can keep band 2 waiting for as long as it comes. That follows
+  from the confirmed bands, so it is written down with its ways out and gets no rule. Rejected: a share
+  of the starts for band 2, or a row that rises with its age, because nobody asked for either and the
+  first weeks of the MWE show whether it happens.
+- **F4-J69** (2026-12-24, adds to F4-J1, ends F5-J34): a review takes the whole place of its row. So
+  the review of a P3 row can wait behind new P2 work, while the row keeps its files and its place in
+  the area. When a P0 row waits for that, the review goes as P0 work (F4-J64). In every other case, to
+  raise the row lands it sooner. A review whose row has ended or lost the PR keeps P1.
 
 All are reversible defaults.
 
@@ -1201,8 +1273,8 @@ is not a decision.
    P0 fixers and to the user's own use (2026-12-19). G5 gives it to P0 work and names no
    fixers (2026-12-19), and F4-Q5 A sets one ceiling per priority, 80 % and 90 %
    (2026-12-22). This flow follows the last two and gives it to every P0 row
-   ([§4](#4-the-gates)). The driver can make a row P0, so it can spend usage up to the stop
-   at 90 %.
+   ([§4](#4-the-gates)). The driver can make a row P0, also one that waits, with
+   `core task set-priority`. So it can spend usage up to the stop at 90 %.
    **Default:** every P0 row may use it. If the answer is "only fixers", any other P0 row
    waits at the pacing line.
 

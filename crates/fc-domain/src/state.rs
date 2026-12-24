@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 44;
+pub const STATE_VERSION: u32 = 45;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -63,9 +63,8 @@ pub struct State {
     pub brief_refusals: Vec<BriefRefusal>,
     /// Each owed effect on GitHub whose last try failed (F6-J36).
     pub failing_effects: Vec<FailingEffect>,
-    /// The measured peaks of each task class, what admission sizes the
-    /// class by (§1.3).
-    pub class_peaks: Vec<ClassPeaks>,
+    /// What the runs of each task class measured.
+    pub class_stats: Vec<ClassStats>,
     /// Why the last pass stopped launching.
     pub fill: Fill,
     /// When the last attempt that was live ended. The first boot counts as
@@ -102,12 +101,17 @@ pub struct Fill {
     pub binding: Option<Binding>,
 }
 
-/// The last `CLASS_PEAKS_KEPT` measured peaks of one task class, oldest
-/// first. A reservation released with no resource sample adds none.
+/// What the last runs of one task class measured, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClassPeaks {
+pub struct ClassStats {
     pub class: TaskClass,
+    /// What admission sizes the class by (§1.3), at most `CLASS_PEAKS_KEPT`. A
+    /// reservation released with no resource sample adds none.
     pub peaks: Vec<Size>,
+    /// How long the job of each applied result ran, with the runs that ended
+    /// in a checkpoint (F4-J25), at most `CLASS_RUNS_KEPT`. It says whether the
+    /// class is small work (flow 4 §3).
+    pub runs: Vec<Span>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1223,10 +1227,17 @@ impl State {
     /// The measured peaks of `class`, oldest first.
     #[must_use]
     pub fn peaks_of(&self, class: &TaskClass) -> &[Size] {
-        self.class_peaks
-            .iter()
-            .find(|c| c.class == *class)
-            .map_or(&[], |c| c.peaks.as_slice())
+        self.stats_of(class).map_or(&[], |c| c.peaks.as_slice())
+    }
+
+    /// How long the applied runs of `class` took, oldest first.
+    #[must_use]
+    pub fn runs_of(&self, class: &TaskClass) -> &[Span] {
+        self.stats_of(class).map_or(&[], |c| c.runs.as_slice())
+    }
+
+    fn stats_of(&self, class: &TaskClass) -> Option<&ClassStats> {
+        self.class_stats.iter().find(|c| c.class == *class)
     }
 
     /// Every attempt whose kill no host answered, with that kill's order

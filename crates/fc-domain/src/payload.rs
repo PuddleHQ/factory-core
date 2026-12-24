@@ -118,6 +118,14 @@ pub struct TaskUnstickCancelled {
     pub reason: String,
 }
 
+/// `core task set-priority`. The row sorts by `to` from the next pass on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPriorityChanged {
+    pub task_id: TaskId,
+    pub from: Priority,
+    pub to: Priority,
+}
+
 /// `core task drop`. The core answers with the end of the row and its jobs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDropRequested {

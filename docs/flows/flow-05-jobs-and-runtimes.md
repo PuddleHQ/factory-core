@@ -2524,7 +2524,8 @@ Reversible defaults, for the register in
   - The reservation default is the worker's until the class has measured peaks.
 - **F5-J34** — until a `review` job takes the position of its row (F4-J1), it
   sorts by its own `priority` (P1 when it has none) and then by `created_seq`. The
-  core creates it with no priority.
+  core creates it with no priority. *Ended 2026-12-24: it takes the place of its row
+  (F4-J69), and this holds only for a review without one.*
 - **F5-J35** (2026-12-22) — the text of `result.refused.reason` is a recorded
   decision, and replay recomputes it. So the text for a payload never changes. A
   worker result of another kind keeps the skeleton's text, `` unknown variant

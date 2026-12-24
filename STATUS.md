@@ -1278,9 +1278,10 @@ one out, because a new test of the other called a helper with its old arguments.
 `changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
 `core task remove-dep` and `core task drop` (#87), the commands `core stop set` and `core stop clear`
 for a hard and a landing STOP (#111), overlap and the area cap (#115), the scopes of a STOP for a host
-tag, an area and a class of tasks (#120, F4-J54 to F4-J58), and pacing (#122, F4-J59 to F4-J64) are
-built. The alert `idle` asks each open row whether its wait ends by itself (F4-J57). The
-total order and `core queue` follow. Every STOP on a launch holds `core task unstick` too, and so does
+tag, an area and a class of tasks (#120, F4-J54 to F4-J58), pacing (#122, F4-J59 to F4-J64), and the
+total order with `core task set-priority` (F4-J65 to F4-J69) are built. The alert `idle` asks each
+open row whether its wait ends by itself (F4-J57). `core queue` follows. Every STOP on a launch holds
+`core task unstick` too, and so does
 pacing (F4-J33). From `fill.stopped` on, the parts are separate modules.
 
 **Versions.** `STATE_VERSION` and `RULES_VERSION` are taken in the order of landing: a branch
