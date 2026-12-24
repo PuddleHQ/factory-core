@@ -252,7 +252,7 @@ fn an_entry_starts_the_count_again_and_a_block_only_the_wait() {
     arm_again(&mut sim);
     poll(&mut sim, held());
     let blocked = record(&sim).unqueued_arms;
-    poll(&mut sim, entered);
+    poll_after(&mut sim, Span::mins(2), entered);
 
     assert_eq!((blocked, record(&sim).unqueued_arms), (1, 0));
 
@@ -262,6 +262,33 @@ fn an_entry_starts_the_count_again_and_a_block_only_the_wait() {
     poll(&mut sim, clean());
     assert_eq!(poll_after(&mut sim, Span::secs(119), clean()), []);
     assert_eq!(poll_after(&mut sim, Span::secs(1), clean()), left_out());
+}
+
+/// GitHub passes over every other arm, and the queue fails the arms between
+/// before their entry counts (F6-J111). A person has to look at that too.
+#[test]
+fn arms_that_github_passes_over_are_counted_across_entries_that_the_queue_fails_at_once() {
+    let (mut sim, mut last) = given_up_after(1);
+    let mut out = clean();
+    out.auto_merge = false;
+
+    for _ in 1..3 {
+        arm_again(&mut sim);
+        assert_eq!(poll_after(&mut sim, Span::secs(30), queued()), []);
+        let failed = poll_after(&mut sim, Span::secs(60), out.clone());
+        assert_eq!(failed, [arm_requested(HEAD)]);
+        sim.input(armed(HEAD));
+        poll(&mut sim, clean());
+        last = poll_after(&mut sim, Span::mins(2), clean());
+    }
+
+    assert_eq!(
+        last,
+        [
+            disarm_requested(DisarmReason::NotQueued),
+            EventBody::AlertRaised(not_queued(AFTER_ARMS)),
+        ]
+    );
 }
 
 #[test]
@@ -456,24 +483,64 @@ fn a_landing_stop_ends_the_alert_after_three_arms_until_it_is_over() {
 
     let stopped = sim.input(landing_stop());
     let can_unstick = sim.state.can_unstick(TaskId(1));
+    sim.input(disarmed(DisarmReason::LandingStop));
     let released = sim.input(landing_stop_ends());
 
-    assert_eq!(stopped, [EventBody::AlertCleared(not_queued(AFTER_ARMS))]);
+    assert_eq!(
+        stopped,
+        [
+            disarm_requested(DisarmReason::LandingStop),
+            EventBody::AlertCleared(not_queued(AFTER_ARMS)),
+        ]
+    );
     assert_eq!(can_unstick, Ok(()));
-    assert_eq!(released, [EventBody::AlertRaised(not_queued(AFTER_ARMS))]);
+    assert_eq!(
+        released,
+        [
+            arm_requested(HEAD),
+            EventBody::AlertRaised(not_queued(AFTER_ARMS)),
+        ]
+    );
 }
 
-/// Off without on would leave the head unarmed for the whole STOP.
+/// The STOP takes the head out, and that is no arm in vain.
 #[test]
-fn a_landing_stop_holds_the_disarm_for_another_arm() {
+fn a_landing_stop_does_not_count_as_an_arm_that_github_passed_over() {
     let mut sim = passed_over();
-    sim.input(landing_stop());
+    let mut off = clean();
+    off.auto_merge = false;
 
-    let stopped = poll_after(&mut sim, Span::mins(2), clean());
+    let stopped = sim.input(landing_stop());
+    sim.input(disarmed(DisarmReason::LandingStop));
+    let later = poll_after(&mut sim, Span::mins(5), off);
     let released = sim.input(landing_stop_ends());
 
-    assert_eq!(stopped, []);
-    assert_eq!(released, left_out());
+    assert_eq!(stopped, [disarm_requested(DisarmReason::LandingStop)]);
+    assert_eq!(later, []);
+    assert_eq!(released, [arm_requested(HEAD)]);
+    assert_eq!(record(&sim).unqueued_arms, 0);
+}
+
+/// The core holds the head itself now, so the rule on GitHub is no question.
+#[test]
+fn a_landing_stop_ends_the_alert_of_a_head_that_github_blocks() {
+    let mut sim = armed_pr();
+    poll(&mut sim, held());
+    poll_after(&mut sim, Span::mins(15), held());
+
+    let stopped = sim.input(landing_stop());
+
+    assert_eq!(
+        stopped,
+        [
+            disarm_requested(DisarmReason::LandingStop),
+            EventBody::AlertCleared(not_queued(HELD)),
+        ]
+    );
+    assert_eq!(
+        sim.state.can_unstick(TaskId(1)),
+        Err(Refused(NOT_STUCK.into()))
+    );
 }
 
 /// The disarm is no failure of the queue and no fault of the task.
@@ -723,18 +790,18 @@ fn an_entry_that_the_disarm_took_out_is_no_failure_of_the_queue() {
     assert_eq!(record(&sim).state, LandingState::Green);
 }
 
-/// Nobody can say which of the two came first, so the next answer decides.
+/// Before that it can be the one that the disarm took out, in an answer that
+/// GitHub gives late.
 #[test]
-fn an_entry_from_the_moment_of_the_disarm_does_not_count_yet() {
+fn an_entry_counts_from_two_minutes_after_the_disarm_on() {
     let (mut sim, _) = given_up_after(1);
     sim.input(disarmed(DisarmReason::NotQueued));
 
-    poll(&mut sim, queued());
-    let at_the_moment = record(&sim).was_queued;
-    sim.wait(Span(1));
-    poll(&mut sim, queued());
+    poll_after(&mut sim, Span(119_999), queued());
+    let before = record(&sim).was_queued;
+    poll_after(&mut sim, Span(1), queued());
 
-    assert!(!at_the_moment);
+    assert!(!before);
     assert!(record(&sim).was_queued);
 }
 

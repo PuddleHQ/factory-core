@@ -65,6 +65,8 @@ struct Scripted {
     between: Mutex<Vec<(&'static str, Between)>>,
     /// What the next `arm_state` answers, whatever GitHub holds by then.
     stale: Mutex<Option<ArmState>>,
+    /// What is left of the hourly budget, as each `observe` says.
+    remaining: Mutex<u32>,
     /// Calls whose next answer is lost after GitHub did the write.
     lost: Mutex<Vec<&'static str>>,
     calls: Mutex<Vec<(&'static str, Instant)>>,
@@ -94,6 +96,7 @@ impl Scripted {
             failures: Mutex::new(VecDeque::new()),
             between: Mutex::new(Vec::new()),
             stale: Mutex::new(None),
+            remaining: Mutex::new(5_000),
             lost: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             observed: Mutex::new(Vec::new()),
@@ -304,7 +307,11 @@ impl GitHub for Scripted {
             .push((Instant::now(), tracked.to_vec()));
         let seen = self.fake.observe(repo, integration_branch, tracked).await;
         drop(self.answers.lock().await);
-        seen
+        let rate_remaining = *self.remaining.lock().unwrap();
+        seen.map(|snapshot| RepoSnapshot {
+            rate_remaining,
+            ..snapshot
+        })
     }
 
     async fn arm_state(&self, pr: &PrRef) -> fc_github::Result<ArmState> {
@@ -618,11 +625,9 @@ fn spawn_poller(gh: &Arc<Scripted>, writer: &Writer) {
 }
 
 fn spawn_poller_with(gh: &Arc<Scripted>, writer: &Writer, fast: Duration, slow: Duration) {
-    tokio::spawn(poller::run(
-        gh.clone(),
-        writer.clone(),
-        Cadence { fast, slow },
-    ));
+    let late = fast;
+    let cadence = Cadence { fast, slow, late };
+    tokio::spawn(poller::run(gh.clone(), writer.clone(), cadence));
 }
 
 /// The cadence of a landing on the real clock: the runner's idle wait would
@@ -1668,15 +1673,7 @@ async fn an_entry_that_shows_under_a_landing_stop_waits_outside_the_queue_and_me
         landing_of(&writer).disarm_requested.map(|d| d.reason),
         Some(DisarmReason::NotQueued)
     );
-    input(
-        &writer,
-        EventBody::StopSet(StopSet {
-            scope: StopScope::Landing,
-            until: now() + Span::hours(1),
-            reason: "release freeze".into(),
-        }),
-    )
-    .await;
+    landing_stop(&writer).await;
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     recorded_nth(&db, &writer, 0, |b| {
         matches!(b, EventBody::LanderDisarmed(_))
@@ -1694,13 +1691,7 @@ async fn an_entry_that_shows_under_a_landing_stop_waits_outside_the_queue_and_me
     let polls = gh.count("observe");
     until(&writer, |_| gh.count("observe") >= polls + 3).await;
     let under_the_stop = (the_pr(&gh).state, landing_of(&writer).state);
-    input(
-        &writer,
-        EventBody::StopCleared(StopCleared {
-            scope: StopScope::Landing,
-        }),
-    )
-    .await;
+    landing_stop_ends(&writer).await;
     until_merged(&writer).await;
 
     assert_eq!(under_the_stop, (PrState::Open, LandingState::Green));
@@ -1718,6 +1709,145 @@ async fn an_entry_that_shows_under_a_landing_stop_waits_outside_the_queue_and_me
         ]
     );
     assert_eq!(writer.state().alerts, []);
+}
+
+async fn landing_stop(writer: &Writer) {
+    let stop = StopSet {
+        scope: StopScope::Landing,
+        until: now() + Span::hours(1),
+        reason: "release freeze".into(),
+    };
+    input(writer, EventBody::StopSet(stop)).await;
+}
+
+async fn landing_stop_ends(writer: &Writer) {
+    let scope = StopScope::Landing;
+    input(writer, EventBody::StopCleared(StopCleared { scope })).await;
+}
+
+/// The core armed the head, and a poll showed it in `state`. A landing STOP
+/// starts, and GitHub could merge the head from then on. The STOP ends after
+/// three polls. The poller and the effects are the core's own.
+async fn stopped_in(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer, state: LandingState) {
+    until(writer, |s| s.landing(&pr()).unwrap().state == state).await;
+
+    landing_stop(writer).await;
+    recorded_once(db, writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
+    change_the_pr(gh, |pr| pr.kept_out = KeptOut::No);
+    set_queue(gh, FakeQueue::Runs);
+    let polls = gh.count("observe");
+    until(writer, |_| gh.count("observe") >= polls + 3).await;
+    let under_the_stop = (the_pr(gh).state, landing_of(writer).state);
+    landing_stop_ends(writer).await;
+    until_merged(writer).await;
+
+    assert_eq!(under_the_stop, (PrState::Open, LandingState::Green));
+    assert_eq!(
+        lander_events(db).await,
+        [
+            "lander.arm_requested",
+            "lander.armed",
+            "disarm for LandingStop",
+            "lander.disarmed",
+            "lander.arm_requested",
+            "lander.armed",
+        ]
+    );
+    assert_eq!(writer.state().alerts, []);
+}
+
+#[tokio::test]
+async fn an_armed_head_does_not_merge_under_a_landing_stop_and_merges_after_it() {
+    let gh = Scripted::new();
+    let db = armed_before_the_scan(&gh, Span::secs(1), MergeState::Clean).await;
+    let writer = run_core(&db, &gh).await;
+
+    stopped_in(&db, &gh, &writer, LandingState::Armed).await;
+
+    assert_eq!(gh.count("dequeue"), 0);
+}
+
+#[tokio::test]
+async fn a_queued_head_does_not_merge_under_a_landing_stop_and_merges_after_it() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.before("enable_auto_merge", |gh| set_queue(gh, FakeQueue::Holds));
+    let (writer, _runner) = finish_and_arm(&db, &gh, serde_json::json!([])).await;
+
+    stopped_in(&db, &gh, &writer, LandingState::Queued).await;
+
+    assert_eq!(gh.count("dequeue"), 1);
+}
+
+/// GitHub begins to queue the head just as auto-merge goes off, so the entry
+/// shows after the last read of the disarm. The next read of a landing is an
+/// hour away here, and a queue can merge sooner than that (F6-J113).
+#[tokio::test]
+async fn an_entry_that_shows_after_the_disarm_of_a_landing_stop_is_out_before_the_next_poll() {
+    let gh = Scripted::new();
+    let db = armed_before_the_scan(&gh, Span::secs(1), MergeState::Clean).await;
+    let writer = start_with(&db, standard_tier()).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    let polls = gh.count("observe");
+    let cadence = Cadence {
+        fast: HOUR,
+        slow: HOUR,
+        late: LANDING_FAST,
+    };
+    tokio::spawn(poller::run(gh.clone(), writer.clone(), cadence));
+    until(&writer, |_| gh.count("observe") > polls).await;
+
+    landing_stop(&writer).await;
+    recorded_nth(&db, &writer, 0, |b| {
+        matches!(b, EventBody::LanderDisarmed(_))
+    })
+    .await;
+    set_queue(&gh, FakeQueue::Holds);
+    queue_the_head(&gh, false);
+    recorded_nth(&db, &writer, 1, |b| {
+        matches!(b, EventBody::LanderDisarmed(_))
+    })
+    .await;
+
+    assert_eq!(gh.count("dequeue"), 1);
+    assert_eq!(the_pr(&gh).state, PrState::Open);
+}
+
+/// The gaps between the first three reads after a disarm under a landing STOP,
+/// with `remaining` left of the hourly budget.
+async fn gaps_after_a_disarm(remaining: u32) -> Vec<u128> {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
+    runner.abort();
+    landing_stop(&writer).await;
+    let disarmed = EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(),
+        head_sha: TASK_HEAD.into(),
+        reason: DisarmReason::LandingStop,
+    });
+    input(&writer, disarmed).await;
+    *gh.remaining.lock().unwrap() = remaining;
+    tokio::time::pause();
+    let cadence = Cadence {
+        fast: HOUR,
+        slow: SLOW,
+        late: FAST,
+    };
+    tokio::spawn(poller::run(gh.clone(), writer.clone(), cadence));
+    until(&writer, |_| gh.count("observe") >= 3).await;
+    gh.gap_secs("observe")[..2].to_vec()
+}
+
+#[tokio::test]
+async fn a_repo_is_read_more_often_after_a_disarm_until_the_budget_runs_low() {
+    assert_eq!(gaps_after_a_disarm(1_000).await, [1, 1]);
+}
+
+#[tokio::test]
+async fn a_low_budget_ends_the_reads_after_a_disarm() {
+    assert_eq!(gaps_after_a_disarm(999).await, [10, 10]);
 }
 
 /// A read that still shows auto-merge on is older than the call that turned
@@ -3005,7 +3135,7 @@ async fn a_disarm_github_refuses_is_never_given_up_and_raises_the_gravest_alert(
     let alert = Alert {
         kind: AlertKind::DisarmFailing,
         subject: Subject::Pr { pr: pr() },
-        detail: r#"turn auto-merge off: GitHub answered 404: {"message":"Not Found"}"#.into(),
+        detail: r#"turn auto-merge off and take the head out of the merge queue, and until then GitHub can merge the head: GitHub answered 404: {"message":"Not Found"}"#.into(),
     };
     assert_eq!(alerts, slice::from_ref(&alert));
     assert_eq!(on_restart, [alert]);
@@ -3271,9 +3401,9 @@ async fn a_pr_whose_changed_files_stay_unknown_is_armed_and_merges() {
     assert_eq!(gh.fake.world().unwrap().repos[&repo()].merged, [1]);
 }
 
-/// An answer to a question from before a disarm does not say that the queue
-/// holds the head (F6-J93). When the next poll shows the same entry it does,
-/// and without that the core would miss that the queue then fails the head.
+/// An answer to a question from before a disarm says nothing about the time
+/// after it. When the next poll shows the same entry, the entry outlived its
+/// arm, and without that news the core would leave it there (F6-J102).
 #[tokio::test]
 async fn an_entry_that_only_an_answer_from_before_a_disarm_showed_is_news_once() {
     let db = fc_testkit::test_db().await;
@@ -3294,15 +3424,16 @@ async fn an_entry_that_only_an_answer_from_before_a_disarm_showed_is_news_once()
         reason: DisarmReason::NotQueued,
     });
     input(&writer, disarmed).await;
-    let before = landing_of(&writer).was_queued;
-    // Nothing takes the entry out here (F6-J102).
+    let before = landing_of(&writer).disarm_requested;
+    // Nothing takes the entry out here.
     runner.abort();
 
     let first = poll_once(&db, &gh, &writer).await;
     let second = poll_once(&db, &gh, &writer).await;
 
     assert_eq!((first, second), ("gh.pr_observed", "gh.poll"));
-    assert_eq!((before, landing_of(&writer).was_queued), (false, true));
+    let after = landing_of(&writer).disarm_requested.map(|d| d.reason);
+    assert_eq!((before, after), (None, Some(DisarmReason::NotArmed)));
 }
 
 /// The commit of a queue entry changes when GitHub builds the entry anew,

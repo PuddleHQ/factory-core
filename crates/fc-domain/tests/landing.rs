@@ -499,14 +499,15 @@ fn a_stop_of_another_scope_takes_back_no_arm() {
 #[test]
 fn a_disarm_is_carried_out_during_a_landing_stop() {
     let (mut sim, _) = armed_at_head();
-    sim.input(EventBody::StopSet(StopSet {
+    sim.input(observed(auto_merge_on(HEAD2, None)));
+
+    let on_stop = sim.input(EventBody::StopSet(StopSet {
         scope: StopScope::Landing,
         until: T0 + Span::hours(1),
         reason: "release freeze".into(),
     }));
 
-    sim.input(observed(auto_merge_on(HEAD2, None)));
-
+    assert_eq!(on_stop, vec![]);
     assert_eq!(
         landing_intents(&sim),
         vec![Intent::Disarm {

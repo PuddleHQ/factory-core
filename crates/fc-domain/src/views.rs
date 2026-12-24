@@ -295,6 +295,25 @@ impl State {
             .is_some_and(|(_, until)| now < until)
     }
 
+    /// Whether GitHub can still queue a head of the repo whose arm just ended,
+    /// with no new arm after it (F6-J113). During a rate limit no read helps.
+    #[must_use]
+    pub fn expects_a_late_entry(&self, repo: &RepoName, now: Timestamp) -> bool {
+        let limited_until = self
+            .repos
+            .get(repo)
+            .and_then(|record| record.rate_limited_until);
+        let just_ended = |record: &LandingRecord| {
+            let is_armed_again = record.arm_requested || record.was_armed;
+            let ended = record
+                .arm_ended
+                .filter(|_| !is_armed_again && record.is_open());
+            ended.is_some_and(|at| now < at + knobs::LATE_ENTRY)
+        };
+        let mut landings = self.landings.iter().filter(|l| l.pr.repo == *repo);
+        limited_until.is_none_or(|until| until <= now) && landings.any(just_ended)
+    }
+
     /// The current attempt of the PR's row, if it attested another head than
     /// the one on record, and until when GitHub is expected to show it.
     pub(crate) fn awaited_head(&self, record: &LandingRecord) -> Option<(&Attempt, Timestamp)> {

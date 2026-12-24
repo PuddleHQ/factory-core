@@ -944,8 +944,15 @@ fn posted_verdicts() -> Sim {
         until: sim.clock + Span::mins(8),
         reason: "freeze".into(),
     }));
-    sim.input(seen(7, HEAD, Some(&q2)));
+    sim.input(EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::LandingStop,
+    }));
+    sim.input(seen(7, HEAD, None));
     up_to(&mut sim, Span::mins(8));
+    sim.input(armed(HEAD));
+    sim.input(seen(7, HEAD, Some(&q2)));
     sim.input(seen(8, HEAD, None));
     let requested: Vec<(u64, &str)> = sim
         .log
@@ -1486,6 +1493,75 @@ fn named_waits() -> Sim {
     sim
 }
 
+/// Two landing STOPs. The first takes an armed head out, gets a later end and
+/// ends by itself. The second takes the head out of the queue and ends while
+/// GitHub refuses that. GitHub shows the old entry twice more, before the next
+/// arm and after it. Then the head merges.
+fn stopped_landings() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let show = |sim: &mut Sim, change: fn(&mut PrObserved)| {
+        sim.wait(Span::secs(20));
+        let mut seen = observation(HEAD, Some(Conclusion::Success));
+        seen.observed_at = sim.clock;
+        change(&mut seen);
+        sim.input(observed(seen));
+    };
+    let stop = |sim: &mut Sim, span: Span| {
+        sim.input(EventBody::StopSet(StopSet {
+            scope: StopScope::Landing,
+            until: sim.clock + span,
+            reason: "release freeze".into(),
+        }));
+    };
+    let take_out = |sim: &mut Sim, reason: DisarmReason| {
+        let disarm = sim.state.landings[0].disarm_requested.clone().unwrap();
+        assert_eq!(disarm.reason, reason);
+        sim.input(EventBody::LanderDisarmed(disarm));
+    };
+    let queued = |seen: &mut PrObserved| {
+        seen.queue_entry = Some(QueueEntry {
+            state: "QUEUED".into(),
+            commit_sha: None,
+        });
+    };
+    show(&mut sim, |_| {});
+    sim.input(armed(HEAD));
+    show(&mut sim, |seen| seen.auto_merge = true);
+    stop(&mut sim, Span::mins(5));
+    take_out(&mut sim, DisarmReason::LandingStop);
+    stop(&mut sim, Span::mins(10));
+    sim.wait(Span::mins(10));
+    sim.input(armed(HEAD));
+    show(&mut sim, queued);
+    stop(&mut sim, Span::hours(1));
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::Disarm { pr: pr(7) },
+        refusals: 0,
+        failing_s: 121,
+        reason: "GitHub answered 502".into(),
+    }));
+    assert_eq!(sim.state.alerts[0].kind, AlertKind::DisarmFailing);
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+    take_out(&mut sim, DisarmReason::LandingStop);
+    show(&mut sim, queued);
+    take_out(&mut sim, DisarmReason::NotArmed);
+    show(&mut sim, |_| {});
+    show(&mut sim, queued);
+    sim.input(armed(HEAD));
+    show(&mut sim, |_| {});
+    assert_eq!(sim.state.landings[0].state, LandingState::Green);
+    sim.input(armed(HEAD));
+    show(&mut sim, |seen| {
+        seen.state = PrState::Merged;
+        seen.merge_commit_sha = Some(HEAD2.into());
+    });
+    assert!(sim.state.tasks[&TaskId(1)].state.is_terminal());
+    assert_eq!(sim.state.alerts, []);
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -1519,6 +1595,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(ended_refusals());
     runs.push(dropped_after_a_refusal());
     runs.push(named_waits());
+    runs.push(stopped_landings());
     runs
 }
 
