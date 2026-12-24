@@ -1017,9 +1017,9 @@ async fn the_user_takes_an_armed_head_out_with_a_landing_stop_and_lands_it_with_
     assert_eq!(
         answer,
         format!(
-            "landing STOP until 2099-12-24T17:00:00Z as event {}: the core arms nothing and \
-             takes out the heads that it armed, jobs go on. On a repo that does not require \
-             `review`, a head that GitHub is just queueing can still merge: look at its merged \
+            "landing STOP until 2099-12-24T17:00:00Z as event {}: the core arms nothing, also \
+             no repaired pull request, and takes out the heads that it armed. Jobs go on. On a \
+             repo that does not require `review`, a head that GitHub is just queueing can still merge: look at its merged \
              pull requests in a few minutes\n",
             seq_of("stop.set")
         )

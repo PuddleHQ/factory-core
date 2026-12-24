@@ -12,8 +12,8 @@ use crate::event::EventBody;
 use crate::ids::{JobId, JudgmentId, PrRef, Timestamp};
 use crate::knobs;
 use crate::landing::{
-    OwnVerdict, is_review, lacks_only_the_verdict, own_verdict, precheck_before_review,
-    requires_review,
+    OwnVerdict, is_review, lacks_only_the_verdict, last_attested, own_verdict,
+    precheck_before_review, requires_review,
 };
 use crate::model::{
     Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, Priority, ReviewSubject,
@@ -24,7 +24,7 @@ use crate::state::{Hold, Job, LandingRecord, Owner, Repo, State, Task};
 use std::collections::BTreeMap;
 
 /// The subject of a review. `None` for the job of a task's row.
-fn subject(job: &Job) -> Option<&ReviewSubject> {
+pub(super) fn subject(job: &Job) -> Option<&ReviewSubject> {
     match &job.owner {
         Owner::Own { job: taskless, .. } => taskless.work.review(),
         Owner::Task { .. } => None,
@@ -260,13 +260,25 @@ pub(crate) fn row<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s Ta
         .filter(|task| !task.state.is_terminal() && task.prs.contains(&record.pr))
 }
 
+/// The fix row that pushed the head, also when it has ended (F4-J81), or else
+/// the row of the pull request. `None` once that one has ended or lost the pull
+/// request.
+pub(super) fn row_of_head<'s>(state: &'s State, head: &ReviewSubject) -> Option<&'s Task> {
+    let record = state.landing(&head.pr_ref())?;
+    let owner = row(state, record)?;
+    let fix_row = last_attested(state, record, owner)
+        .filter(|last| last.head == Some(head.head_sha.as_str()))
+        .and_then(|last| state.tasks.get(&last.fix_row?));
+    Some(fix_row.unwrap_or(owner))
+}
+
 impl State {
-    /// The row whose place in the launch queue a review takes (F4-J1). `None`
-    /// once the row has ended or lost the pull request.
+    /// The row whose place in the launch queue a review takes (F4-J1): the one
+    /// that pushed the head. `None` once the row of the pull request has ended or
+    /// lost it.
     #[must_use]
     pub fn reviewed_row(&self, taskless: &Taskless) -> Option<&Task> {
-        let subject = taskless.work.review()?;
-        row(self, self.landing(&subject.pr_ref())?)
+        row_of_head(self, taskless.work.review()?)
     }
 
     /// The priority that a job without a task counts with now.

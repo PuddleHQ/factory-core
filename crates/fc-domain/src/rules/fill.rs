@@ -173,9 +173,15 @@ fn idle(state: &State) -> Option<Alert> {
     if state.now - since < knobs::IDLE_REASON_STALE || ahead::goes_on_by_itself(state) {
         return None;
     }
+    // A STOP is not what a repair waits for (F4-J82).
+    let of_the_pass = state.fill.binding.as_ref();
+    let binding = of_the_pass
+        .filter(|binding| !matches!(binding, Binding::Stop { .. }))
+        .or_else(|| ahead::holds_a_repair(state))
+        .or(of_the_pass);
     // The binding may change while the reason stands, so it is no part of the
     // alert.
-    let reason = name(IdleReason::of(state.fill.binding.as_ref()));
+    let reason = name(IdleReason::of(binding));
     Some(Alert {
         kind: AlertKind::Idle,
         subject: Subject::Core,

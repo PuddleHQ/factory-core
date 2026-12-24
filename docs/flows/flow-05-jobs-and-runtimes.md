@@ -328,7 +328,8 @@ The tick reads its clock as an event (`tick.clock`, J47) and walks the computed
 each job it picks a host by this deterministic rule (**judgment**, F5-J8):
 
 1. candidates: hosts `online`, tags ⊇ the task's required tags, no scoped STOP
-   on the host's tags ([§1.6](../05-glossary.md#16-knobs)), the runtime of the
+   on the host's tags ([§1.6](../05-glossary.md#16-knobs); a repair takes a
+   stopped host when no other candidate has room, F4-J80), the runtime of the
    tier's mapping available with a free slot, the runtime's pool admitting the
    row's priority ([§1.14](../05-glossary.md#114-usage_state)), `max_jobs` not
    reached;

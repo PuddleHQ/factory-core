@@ -1,11 +1,29 @@
-//! The end of a fix row, which repairs the pull request of another row (flow 1
-//! §4, flow 6 §7). Its runs end like those of any row.
+//! A fix row, which repairs the pull request of another row: what the gates
+//! treat as a repair (flow 4 §4), and its end (flow 1 §4, flow 6 §7). Its runs
+//! end like those of any row.
 
 use super::{Batch, cancelled_jobs, reviews, stopped};
+use crate::binding::Waiter;
 use crate::event::EventBody;
 use crate::model::{DropReason, FixOf, JobState, LandingState, TaskState, TransitionCause};
 use crate::payload::TaskStateChanged;
 use crate::state::{LandingRecord, State, Task};
+
+impl State {
+    /// Whether what waits is a repair: a fix row, or the review of a head that
+    /// one pushed. No STOP on launches, no pace, no file and no area holds it
+    /// (F4-J7).
+    pub(crate) fn is_repair(&self, waiter: Waiter) -> bool {
+        let row = match waiter {
+            Waiter::Task { task_id } => self.tasks.get(&task_id),
+            Waiter::Job { job_id } => {
+                let head = self.jobs.get(&job_id).and_then(reviews::subject);
+                head.and_then(|head| reviews::row_of_head(self, head))
+            }
+        };
+        row.is_some_and(|row| row.fix_of.is_some())
+    }
+}
 
 /// Ends the first fix row that is over. A live attempt is stopped first, so the
 /// row keeps the branch until its run has ended.

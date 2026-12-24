@@ -436,7 +436,7 @@ pub(crate) struct LastPush<'a> {
     /// The head that it attested.
     pub head: Option<&'a str>,
     /// The fix row, when the attempt is one of it.
-    fix_row: Option<TaskId>,
+    pub fix_row: Option<TaskId>,
 }
 
 /// The attempt of a fix row that attested the last head of the pull request, or

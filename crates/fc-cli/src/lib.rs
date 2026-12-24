@@ -117,11 +117,14 @@ pub enum JudgmentCommand {
 #[derive(Debug, Subcommand)]
 pub enum StopCommand {
     /// Stop launching or landing until a time, for all work or for a part of
-    /// it. It replaces the STOP of its scope that is on. Only the user may.
+    /// it. The repairs of pull requests go on, with the reviews of what they
+    /// push. It replaces the STOP of its scope that is on. Only the user may.
     Set {
-        /// `hard`: nothing new is launched. `landing`: the core arms nothing
-        /// and takes out what it armed. `host-tag=<tag>`: no host with the tag
-        /// gets a new job. `area=<area>` and
+        /// `hard`: nothing new is launched, but repairs. `landing`: the core
+        /// arms nothing, also no repaired pull request, and takes out what it
+        /// armed.
+        /// `host-tag=<tag>`: no host with the tag gets a new job, but for a
+        /// repair that no other host takes. `area=<area>` and
         /// `task-class=<kind>:<area>:<tag,tag>`, as `worker:ui:linux`: no such
         /// task is launched.
         #[arg(long)]
@@ -169,7 +172,8 @@ pub enum TaskCommand {
         dep: String,
     },
     /// Give a task that has not ended another priority. It launches in that
-    /// place from now on, and so do the reviews of its pull request.
+    /// place from now on, and so do the reviews of its pull request, unless
+    /// a fix row pushed the head.
     SetPriority {
         task: String,
         /// P0, P1, P2 or P3. P0 goes first, and the pace of usage does not hold

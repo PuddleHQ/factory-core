@@ -267,12 +267,10 @@ fn stop_landings(sim: &mut Sim) {
     }));
 }
 
-fn stop_everything(sim: &mut Sim) {
-    sim.input(EventBody::StopSet(StopSet {
-        scope: StopScope::Hard,
-        until: T0 + Span::hours(9),
-        reason: "maintenance".into(),
-    }));
+fn take_every_slot(sim: &mut Sim) {
+    let mut host = registration("h1", 16, &[]);
+    host.runtimes = vec![runtime(true, 0)];
+    sim.input(EventBody::HostRegistered(host));
 }
 
 // ---------- the fence ----------
@@ -767,13 +765,13 @@ fn a_run_that_attested_no_head_holds_no_head_of_a_later_run() {
     assert_eq!(arms(&on_the_verdict), [HEAD3]);
 }
 
-/// No host has room, so both rows wait. The word of a person goes first, and
+/// No host has a slot, so both rows wait. The word of a person goes first, and
 /// the two never run at once.
 #[test]
 fn a_fix_row_that_waits_for_a_host_ends_when_the_owner_is_to_launch() {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    stop_everything(&mut sim);
+    take_every_slot(&mut sim);
     add_fix(&mut sim, 2);
     assert_eq!(sim.task_state(2), queued(None));
 
@@ -884,7 +882,7 @@ fn a_refused_pull_request_being_fixed_is_not_stuck() {
 fn a_fix_row_that_never_ran_is_dropped_with_its_pull_request() {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    stop_everything(&mut sim);
+    take_every_slot(&mut sim);
     add_fix(&mut sim, 2);
 
     let decisions = show_closed(&mut sim, HEAD);
@@ -1098,7 +1096,7 @@ fn owner_is_blocked() -> Sim {
 #[test]
 fn the_drop_of_the_owner_drops_a_fix_row_that_waits_and_closes_the_pull_request_once() {
     let mut sim = owner_is_blocked();
-    stop_everything(&mut sim);
+    take_every_slot(&mut sim);
     add_fix(&mut sim, 2);
     sim.state.admit(&drop_task(1)).unwrap();
 
@@ -1223,7 +1221,7 @@ fn a_fix_row_goes_on_by_itself_while_its_owner_does_and_the_other_way_round() {
     stop_landings(&mut sim);
     let waits_for_the_stop = idles(&mut sim);
 
-    // The red head waits for T-2, which a STOP on a class holds.
+    // The red head waits for T-2, which waits for a row that a STOP holds.
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
     sim.input(EventBody::StopSet(StopSet {
@@ -1231,8 +1229,11 @@ fn a_fix_row_goes_on_by_itself_while_its_owner_does_and_the_other_way_round() {
         until: T0 + Span::hours(9),
         reason: "a release".into(),
     }));
+    let mut stopped = without_area(3);
+    stopped.footprint.area = "ui".into();
+    sim.input(EventBody::TaskCreated(stopped));
     let mut row = fix_row(2);
-    row.footprint.area = "ui".into();
+    row.deps = vec![Edge::done(TaskId(3))];
     sim.input(EventBody::TaskCreated(row));
     assert_eq!(sim.task_state(2), queued(None));
     let waits_for_the_fix_row = idles(&mut sim);
