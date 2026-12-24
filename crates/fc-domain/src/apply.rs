@@ -13,16 +13,17 @@ use crate::model::{
     HostProperties, HostState, JobOutcome, JobState, KillReason, LandingState, LastRemoval,
     RejectReason, TaskClass, TaskState, Until, Work, WorkerOutcome,
 };
+use crate::pace::PaceWindow;
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
     JobCreated, Judged, ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::{Outcome, parse_worker_result};
-use crate::rules::ahead;
+use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup, Close,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, Leftover,
-    LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal,
+    LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registered,
     Registration, Release, Removals, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run,
     Sample, State, Stop, Stray, Task, Token, Wait,
 };
@@ -86,6 +87,10 @@ impl State {
                     rules_version: e.rules_version,
                 });
                 self.boot_count += 1;
+                // A core that starts again and again is no fault of a host.
+                for host in self.hosts.values_mut() {
+                    host.unproven.clear();
+                }
                 self.retry_effects();
                 self.config = e.config.clone();
                 let pools: Vec<PoolId> = e
@@ -161,6 +166,7 @@ impl State {
                     session_opened_at: None,
                     online_since: None,
                     load: None,
+                    unproven: Vec::new(),
                 });
             }
             EventBody::TaskCreated(e) => self.task_created(seq, e),
@@ -220,6 +226,13 @@ impl State {
                     host.last_cmd_acked = e.last_cmd_seq_applied;
                     host.pending_register = Some(e.running.clone());
                     host.finished.clone_from(&e.finished);
+                    host.unproven.push(Registered {
+                        at: now,
+                        boot_id: e.boot_id.clone(),
+                    });
+                    if host.unproven.len() > knobs::RECONNECTS_ALERT {
+                        host.unproven.remove(0);
+                    }
                 }
                 self.set_host_state(&e.host_id, HostState::Online);
             }
@@ -241,6 +254,7 @@ impl State {
             EventBody::HostHeartbeat(e) => {
                 if let Some(host) = self.touch(&e.host_id) {
                     host.load = Some(e.load);
+                    host.unproven.clear();
                     if let Some(registration) = &mut host.registration {
                         registration.runtimes.clone_from(&e.runtimes);
                     }
@@ -271,8 +285,8 @@ impl State {
                     .is_none_or(|last| last.sampled_at <= sampled_at);
                 if is_newest {
                     pool.last_sample = Some(Sample {
-                        five_h: e.five_h,
-                        seven_d: e.seven_d,
+                        five_h: e.five_h.within(PaceWindow::FiveH.span(), self.now),
+                        seven_d: e.seven_d.within(PaceWindow::SevenD.span(), self.now),
                         sampled_at,
                         source: e.source,
                         seq,
@@ -493,9 +507,10 @@ impl State {
                 self.activity(&e.host_id, e.at);
             }
             EventBody::RuntimeLimitError(e) => {
+                let reset_at = self.limit_reset(e.reset_at);
                 if let Some(attempt) = self.activity(&e.host_id, e.at) {
                     attempt.limit.get_or_insert(LimitSignal {
-                        reset_at: e.reset_at,
+                        reset_at,
                         hit_recorded: false,
                     });
                 }
@@ -587,13 +602,14 @@ impl State {
                 self.stray_answered(e.at, &e.host_id);
                 self.ended_late(e.at, &e.host_id);
                 let now = self.now;
+                let limit_reset_at = self.limit_reset(e.limit_reset_at);
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
                     && attempt.death_report.is_none()
                 {
                     attempt.death_report = Some(DeathReport {
                         cause: e.cause,
-                        limit_reset_at: e.limit_reset_at,
+                        limit_reset_at,
                         schema_errors: e.schema_errors.clone(),
                         at: now,
                         seq,
@@ -668,12 +684,16 @@ impl State {
                     number: e.number,
                 };
                 // One that the core found, and did not make, can be a person's.
+                // An ended row does not link it and keeps the intent, so
+                // `core status` still says that a PR may be open (F6-J140).
                 let is_found = matches!(body, EventBody::PrUpdated(_));
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
-                    if task.prs.contains(&pr) || is_found && task.state.is_terminal() {
+                    if task.prs.contains(&pr) {
                         // The read-back closes the intent, and links nothing.
                         task.pr_intent = None;
-                    } else if let Some(intent) = &mut task.pr_intent {
+                    } else if let Some(intent) = &mut task.pr_intent
+                        && !(is_found && task.state.is_terminal())
+                    {
                         intent.number = Some(e.number);
                     }
                 }
@@ -1369,7 +1389,28 @@ impl State {
         }
     }
 
+    /// The reset of a limit that a host reported: no later than a whole window
+    /// of the longest kind from now.
+    fn limit_reset(&self, reset_at: Option<Timestamp>) -> Option<Timestamp> {
+        reset_at.map(|at| at.min(self.now + PaceWindow::SevenD.span()))
+    }
+
+    /// The most bytes of a brief under the rules that recorded these events.
+    fn brief_max(&self) -> usize {
+        let since = BRIEF_MAX_BYTES_SINCE;
+        let limited = self
+            .boot
+            .as_ref()
+            .is_some_and(|boot| boot.rules_version >= since);
+        if limited {
+            knobs::BRIEF_MAX_BYTES
+        } else {
+            usize::MAX
+        }
+    }
+
     fn brief_updated(&mut self, e: &BriefUpdated) {
+        let max = self.brief_max();
         let live = self
             .attempt_of(&e.host_id, e.at)
             .is_some_and(|a| a.state.is_live());
@@ -1377,7 +1418,7 @@ impl State {
         let outcome = match task {
             // Refusal 6: only the current attempt writes, and only its own brief.
             Some(task) if live && task.task_id.to_string() == e.brief_key => {
-                task.brief.update(&e.ops, e.ts_host)
+                task.brief.update(&e.ops, e.ts_host, max)
             }
             _ => Err(vec![format!(
                 "{} may not write brief {}",
@@ -1439,9 +1480,10 @@ impl State {
             attempt.reported_head_sha.clone_from(&head);
         }
         let last = parsed.map(|result| result.brief_final);
+        let max = self.brief_max();
         if let Some(task) = self.task_of_mut(e.at.job_id) {
             if let Some(last) = last {
-                task.brief.merge_final(&last);
+                task.brief.merge_final(&last, max);
             }
             if let Some(head) = head {
                 task.brief.state.head_sha = Some(head);

@@ -2,7 +2,7 @@
 //! reservation is charged (§1.3), and whether it is small work (flow 4 §3).
 //! Measured, never estimated.
 
-use super::Board;
+use super::{Board, Candidate};
 use crate::ids::Size;
 use crate::knobs;
 use crate::model::{JobKind, TaskClass};
@@ -11,16 +11,18 @@ use std::collections::BTreeSet;
 
 impl Board<'_> {
     /// The nearest-rank percentile of each dimension of the class's measured
-    /// peaks once there are enough of them, else the per-kind default.
-    pub(super) fn class_size(&self, class: &TaskClass) -> Size {
-        let measured = self.sizes.iter().find(|(measured, _)| *measured == class);
-        measured.map_or(
-            match class.kind {
-                JobKind::Worker => knobs::WORKER_SIZE,
-                JobKind::Review => knobs::REVIEW_SIZE,
-            },
-            |(_, size)| *size,
-        )
+    /// peaks once there are enough of them, else the per-kind default. A
+    /// measured one is at most the whole of a host as it is now (F5-J93).
+    pub(super) fn class_size(&self, candidate: &Candidate<'_>) -> Size {
+        let class = candidate.class();
+        let default = match class.kind {
+            JobKind::Worker => knobs::WORKER_SIZE,
+            JobKind::Review => knobs::REVIEW_SIZE,
+        };
+        let measured = self.sizes.iter().find(|(measured, _)| **measured == class);
+        measured.map_or(default, |(_, size)| {
+            self.whole_host(candidate, *size, default).unwrap_or(*size)
+        })
     }
 }
 

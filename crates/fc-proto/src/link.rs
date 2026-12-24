@@ -26,6 +26,50 @@ pub const DAEMON_MSG_MAX: usize = 1024 * 1024;
 /// is for what travels with it: the exit, the totals and the attestation.
 pub const RESULT_PAYLOAD_MAX: usize = DAEMON_MSG_MAX - 64 * 1024;
 
+/// The bytes of `msg` as it is sent.
+pub fn size(msg: &impl Message) -> usize {
+    msg.encoded_len()
+}
+
+/// The most levels of a JSON text that a run wrote: its result, or a value of
+/// a `brief_update` (F5-J90). `serde_json` reads 127 levels, and each thing
+/// that holds the text on its way adds levels of its own.
+pub const JSON_DEPTH_MAX: usize = 64;
+
+/// Why the JSON of `what` is not carried, when it has more levels than
+/// [`JSON_DEPTH_MAX`]. A text that is no JSON is left to its parser.
+#[must_use]
+pub fn too_deep(what: &str, json: &[u8]) -> Option<String> {
+    let levels = depth(json);
+    (levels > JSON_DEPTH_MAX).then(|| {
+        format!(
+            "{what} is nested {levels} levels deep, and JSON of at most {JSON_DEPTH_MAX} levels is carried"
+        )
+    })
+}
+
+/// How many arrays and objects of `json` are open at once at the most. It
+/// parses nothing, because a parser has a limit of its own.
+fn depth(json: &[u8]) -> usize {
+    let (mut open, mut deepest) = (0_usize, 0);
+    let (mut in_string, mut escaped) = (false, false);
+    for byte in json {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = in_string,
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'[' | b'{' => {
+                open += 1;
+                deepest = deepest.max(open);
+            }
+            b']' | b'}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
 /// The bytes of `msg` as it is sent, when its reader would end the stream
 /// on it: more than [`MESSAGE_MAX`].
 pub fn unreadable(msg: &impl Message) -> Option<usize> {
@@ -129,7 +173,7 @@ fn refused(result: RunResult, bytes: usize) -> Death {
 }
 
 /// Cuts `text` to at most `share` bytes, the note included.
-fn cut(text: &mut String, share: usize) {
+pub fn cut(text: &mut String, share: usize) {
     let was = text.len();
     if was <= share {
         return;

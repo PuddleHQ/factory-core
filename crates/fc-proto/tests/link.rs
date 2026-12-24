@@ -8,7 +8,8 @@ use fc_proto::hostlink::v1::{
     UsageSample, core_msg, daemon_msg::Body, runtime_event::Kind,
 };
 use fc_proto::link::{
-    DAEMON_MSG_MAX, Fitted, MESSAGE_MAX, Oversize, RESULT_PAYLOAD_MAX, fit, unreadable,
+    DAEMON_MSG_MAX, Fitted, MESSAGE_MAX, Oversize, RESULT_PAYLOAD_MAX, fit, size, too_deep,
+    unreadable,
 };
 use prost::Message;
 
@@ -34,12 +35,60 @@ fn rejected(msg: DaemonMsg) -> (String, String) {
     (reject.job_id, reject.detail)
 }
 
+/// A tag and a length, a byte each, before the text of a field.
+#[test]
+fn the_size_of_a_message_is_what_it_takes_on_the_link() {
+    let kept = KeptPath {
+        path: "src/lib.rs".into(),
+        ..KeptPath::default()
+    };
+
+    assert_eq!((size(&KeptPath::default()), size(&kept)), (0, 12));
+}
+
 #[test]
 fn the_limits_are_a_mebibyte_to_send_and_sixteen_to_read() {
     assert_eq!(
         (DAEMON_MSG_MAX, RESULT_PAYLOAD_MAX, MESSAGE_MAX),
         (1_048_576, 983_040, 16_777_216)
     );
+}
+
+/// F5-J90. A bracket inside a string opens nothing, also behind an escaped
+/// quote.
+#[test]
+fn the_levels_of_a_json_text_are_its_open_arrays_and_objects() {
+    let wrapped = |inner: &str, levels: usize| {
+        let half = levels / 2;
+        ["{\"k\":[".repeat(half), inner.to_owned(), "]}".repeat(half)].concat()
+    };
+    let told = |levels: usize| {
+        Some(format!(
+            "it is nested {levels} levels deep, and JSON of at most 64 levels is carried"
+        ))
+    };
+
+    for (inner, more) in [
+        ("1", 0),
+        ("[],[],{}", 1),
+        (r#""[[[{{{""#, 0),
+        (r#""\"[[[", "\\", []"#, 1),
+        (r#""\\\"[[", [[]], "a""#, 2),
+    ] {
+        assert_eq!(too_deep("it", wrapped(inner, 64 - 2).as_bytes()), None);
+        assert_eq!(
+            too_deep("it", wrapped(inner, 64).as_bytes()),
+            if more == 0 { None } else { told(64 + more) }
+        );
+        assert_eq!(
+            too_deep("it", wrapped(inner, 66).as_bytes()),
+            told(66 + more)
+        );
+    }
+    // No JSON: its parser says what is wrong with it.
+    assert_eq!(too_deep("it", b"]]]]\\[1"), None);
+    assert_eq!(too_deep("it", b""), None);
+    assert_eq!(too_deep("it", "[".repeat(65).as_bytes()), told(65));
 }
 
 #[test]

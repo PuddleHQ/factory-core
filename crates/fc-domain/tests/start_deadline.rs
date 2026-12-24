@@ -137,6 +137,46 @@ fn a_new_session_restarts_the_clock_of_an_assigned_attempt() {
     assert_eq!(at_the_new_one, not_started());
 }
 
+/// The session of a core that was down longer than `HOST_LOST` counts in full.
+#[test]
+fn the_clock_of_an_attempt_from_before_a_long_stop_of_the_core_starts_at_its_session() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    sim.input(minted(J));
+    sim.advance(Span::hours(3));
+    sim.boot(config(None));
+    sim.advance(Span::mins(4));
+    sim.input(register("h1", 16, &[]));
+
+    let before = sim.wait(Span::secs(580));
+    let at_the_deadline = sim.wait(Span::secs(20));
+
+    assert_eq!(before, vec![]);
+    assert_eq!(at_the_deadline, not_started());
+}
+
+/// Issue 59: 41 registrations in 45 s, with a message that ends each session.
+/// The session ends, and the daemon registers again within about a second.
+#[test]
+fn registering_again_and_again_does_not_hold_the_deadline_off() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    sim.input(minted(J));
+    let dispatched = sim.clock;
+    let mut ended_after = None;
+
+    for _ in 0..41 * 40 {
+        sim.advance(Span(1_100));
+        sim.input(register("h1", 16, &[]));
+        if ended_after.is_none() && !sim.attempt_state(J).is_live() {
+            ended_after = Some(sim.clock - dispatched);
+        }
+    }
+
+    // 10 min for the last session that counts, and 10 min for the attempt.
+    assert_eq!(ended_after, Some(Span(1_200_100)));
+}
+
 #[test]
 fn a_silent_host_is_left_to_host_loss() {
     let mut sim = Sim::ready();

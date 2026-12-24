@@ -358,6 +358,32 @@ fn a_result_of_exactly_the_most_bytes_a_message_carries_is_valid() {
     );
 }
 
+/// F5-J90: the run is asked once more, as for a result that is too large.
+#[test]
+fn a_result_nested_too_deep_is_resumed_once_with_both_depths() {
+    let nested = |levels: usize| -> serde_json::Value {
+        serde_json::from_str(&(["[".repeat(levels), "]".repeat(levels)].concat())).unwrap()
+    };
+    assert_eq!(
+        verdict(&ended_with(&nested(64)), None, None, 100_000),
+        Verdict::Valid {
+            payload: nested(64)
+        }
+    );
+    let errors = vec![
+        "the result is nested 65 levels deep, and JSON of at most 64 levels is carried: submit a \
+         flatter one"
+            .to_owned(),
+    ];
+    assert_eq!(
+        verdict(&ended_with(&nested(65)), None, None, 100_000),
+        Verdict::Resume {
+            errors,
+            context_tokens: 0
+        }
+    );
+}
+
 /// F5-J53: the run is asked once more, and the answer to that is final.
 #[test]
 fn a_result_one_byte_too_large_is_resumed_once_with_both_sizes_then_invalid() {

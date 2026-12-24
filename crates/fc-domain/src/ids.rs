@@ -279,6 +279,16 @@ impl Size {
         }
     }
 
+    /// The smaller value of each dimension.
+    #[must_use]
+    pub fn min(self, other: Self) -> Self {
+        Self {
+            cores_milli: self.cores_milli.min(other.cores_milli),
+            ram_mb: self.ram_mb.min(other.ram_mb),
+            disk_mb: self.disk_mb.min(other.disk_mb),
+        }
+    }
+
     #[must_use]
     pub fn fits_within(self, capacity: Self) -> bool {
         self.cores_milli <= capacity.cores_milli

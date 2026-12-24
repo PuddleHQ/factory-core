@@ -100,7 +100,7 @@ fn time(text: &str) -> Option<Timestamp> {
 
 /// Whole seconds in UTC, as `2026-12-24T17:00:00Z`.
 pub(crate) fn utc(at: Timestamp) -> String {
-    let whole = Timestamp(at.0 - at.0.rem_euclid(1_000));
+    let whole = Timestamp(at.0.saturating_sub(at.0.rem_euclid(1_000)));
     proto_time(whole).to_string()
 }
 
@@ -299,5 +299,7 @@ mod tests {
     #[test]
     fn a_time_is_shown_in_whole_seconds_of_utc() {
         assert_eq!(utc(Timestamp(1_999)), "1970-01-01T00:00:01Z");
+        // Issue 62: a daemon can name any time.
+        assert_eq!(utc(Timestamp(i64::MIN)), "-292275055-05-16T16:47:04.192Z");
     }
 }

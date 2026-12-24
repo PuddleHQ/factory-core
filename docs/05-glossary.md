@@ -1225,7 +1225,9 @@ questions`, `Next step` (an exact command), `Finished` (at close). BRIEF_MAX_LIN
 **warning**, not a refusal — one line per item, evidence is a command or a path,
 never a pasted log. Confirmed 2026-12-19 (defaults review; J13): the experiment never
 enforced a cap — README says "about 40 lines", while the brief-check prompt says
-"under ~200 lines" (`work/README.md:808`); a hard refusal has no precedent. A rejected option and a dead
+"under ~200 lines" (`work/README.md:808`); a hard refusal has no precedent. One technical exception
+(**judgment**, F5-J92; the user may change it): a brief has at most 256,000 bytes. An update over
+that is refused with a reason, a result never is, and what the next run goes on from is kept. A rejected option and a dead
 end are required: they are the two facts a successor most often re-discovers at
 full price.
 

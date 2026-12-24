@@ -2538,12 +2538,14 @@ it.
   ended it first. The core then owes that PR no more, also after a restart or a retry. Only a call
   that was under way can still create one, and `pr.opened` says so: that PR is linked and its close is
   requested in one batch. When the call found a PR (`pr.updated`), a person can have opened it, so it
-  is neither linked nor closed. Rejected: to look for the PR after the end, which closed the PR that a
-  person opened by hand from the branch. Known gap: the answer to the create is lost, or the core dies
+  is neither linked nor closed. It can also be the core's own, from a create whose answer was lost, so
+  `core status` goes on to say that a pull request may be open. Rejected: to look for the PR after the
+  end, which closed the PR that a person opened by hand from the branch. Known gap: the answer to the create is lost, or the core dies
   before it records that answer, and the row ends before the next try. That PR stays open. `core
   status` says on the row that a pull request from its branch may be open, also when GitHub had refused
   the create. Known gap: a call that was under way when the row ended finds the PR of a person, and
-  overwrites its title and body once.
+  overwrites its title and body once. Known gap: `core status` goes on to say that a pull request may
+  be open, also after the one that the call found is merged or closed, because the core does not follow it.
   Rejected: a rule that closes every open PR of every ended row. It would close a PR that a person
   opened again. It would also close, at the first start of this version, the PRs of rows that ended
   long ago, which a person may have taken over. Those stay open, and `pr-refused` names a green one.
@@ -2558,6 +2560,8 @@ it.
   difference is closed once more. With one that is behind, a PR opened again just before the row ended
   stays open. `core task drop` still refuses a row that has not
   ended and whose lost PR is open again (F4-J45), because that PR is not in its `prs`.
+  Known gap: after a lost answer to a close, a PR that somebody opens again and queues can merge
+  before the next poll, and the record then stays `closed`.
 - **F6-J142** (2026-12-24): the close as an effect. Unless the PR was opened again since the request
   (F6-J141), it takes the steps of a disarm first, whoever
   armed the head, because a close that left the queue entry could still merge. Then it reads the

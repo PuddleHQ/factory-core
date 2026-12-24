@@ -165,7 +165,14 @@ glossary ([§1.3](../05-glossary.md#13-host_tags); **judgment**, J69, F5-J4).
   reservation on release. The class size is the p90 of the class's last 20 peaks
   once 5 samples exist, else the per-kind default (worker: 4 cores, 8 GB RAM,
   20 GB disk) (J56). [S] records peaks; [MWE] admits on them (confirmed, batch 1;
-  built 2026-12-20). A peak counts only when the attempt sent at least one
+  built 2026-12-20). A measured size is at most the whole of a host as it is now:
+  the host that serves the class and holds the most of it, by its disk first, then
+  its RAM, then its cores. Else the class would fit no host again. A host without
+  room for the default size, or for the measured one when that is smaller, does
+  not count. When none counts, the size stays and `unfittable` is raised. A host
+  that is `lost`, or that offers no runtime of the tier with a slot, sets the size
+  only when no other host counts (**judgment**, F5-J93). A
+  peak counts only when the attempt sent at least one
   `ResourceSample`; the p90 is the nearest rank, taken per dimension; the last
   20 are the class's last 20 releases (**judgment**, J107).
 - **Sampling** (daemon): every `resource_sample_ms` (default 10 s) the daemon
@@ -639,7 +646,38 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
   headers, unless its bearer token is that of an enrolled host. So only an
   enrolled host makes the core read a message of up to MESSAGE_MAX.
 
-  Two ends are open, and neither raises an alert:
+- **No message of a daemon ends the core** (**judgment**, F5-J90; issue 62). A bad one is recorded
+  as refused and acked, so the spool of its daemon goes on, and the log that it leaves can be read:
+  - **JSON of a run has at most 64 levels** of arrays and objects (JSON_DEPTH_MAX): the value of a
+    `brief_update` and the result. The parser reads 127, and the event adds levels of its own. The
+    store could not read such an event back, which ended the core, and then each start on that log.
+    The daemon refuses a deeper one to its run (§3.11, §7.4). From a daemon without the rule, a
+    `BriefUpdate` becomes `input.refused`, with `BriefUpdateReply` `ok: false`, and a `Result`
+    becomes the `invalid-result` death that says so.
+  - **A number that the core counts on from is at most 2^63 - 1**: `seq`, the `cmd_seq` of a
+    `CmdAck` and `last_cmd_seq_applied`. A `seq` over it makes no key, so the refusal has none. A
+    `Register` with such a `last_cmd_seq_applied` is refused. The reason does not repeat the
+    number, because each reason is an alert of its own.
+  - **A time or a quantity outside its range is recorded as the nearest one that fits.**
+  - **A number in the JSON of a run is recorded in the form in which the store returns it**: `1e16`
+    as an integer, and -0.0 as 0.0. Else a replay would see another value than the rules saw.
+  - **A list has at most 1,000 entries** (LIST_MAX). An entry can take one byte in a message and 90
+    in the store. A longer list of runtimes or brief ops is refused. A longer list of errors or
+    paths is cut, so that the end of a run or of a cleanup is not lost.
+  - **A `Register` has at most DAEMON_MSG_MAX bytes**, and lists as above. Another one is refused
+    with `invalid_argument`. The spool holds no `Register`, so nothing waits behind it.
+  - **A refusal is short, and one host raises at most 10 alerts with them.** A reason can quote what
+    the daemon sent. It is cut at 512 bytes. Further refusals are in the log only, and the tenth
+    alert says so.
+  - **The key of an operator command and the name of a host have at most 128 bytes.** Each becomes a
+    part of an event's key, and the index of the store refuses a long one. They are refused with
+    `invalid_argument`. No other input of an operator becomes a part of a key.
+  - **An ack of a message without a key ends no wait.** Its `seq` is no place in the spool, so a
+    result that a `Register` named as finished is still awaited.
+  - **An older log stays readable.** The store reads JSON of any depth, and doubles in all their
+    digits. The last `seq` of a series is its highest one in range.
+
+  Two ends stay open. The message stays where it is, and the host raises `host-reconnects`:
   - A daemon without the rule that holds a message over MESSAGE_MAX, and any
     daemon whose message does not decode, such as a string that is no UTF-8.
     gRPC gives the core a status and no message. The core ends that session
@@ -653,9 +691,18 @@ message BriefUpdateReply { string request_id = 1; bool ok = 2;
     `Assign` again in every session while no `Accept` is recorded, and writes
     a line to its log that names the attempt and both sizes.
 
-  In both the host registers again every second and stays `online`.
-  START_DEADLINE does not end the attempt, because it counts from the opening
-  of the host's session at the earliest, and every new session moves it.
+  In both the host registers again every second and stays `online`, because a
+  `Register` is a sign of life.
+- **A host that registers without end raises an alert** (**judgment**, F5-J91; issue 59).
+  `host-reconnects`, on the host: 10 registrations within 10 min (RECONNECTS_ALERT,
+  RECONNECTS_SPAN) and no `Heartbeat` in between. A daemon sends its first heartbeat 10 s after its
+  session opened, so none of those sessions lasted 10 s. The text names the likely cause. If each
+  registration has another `boot_id` than the one before, the daemon ends soon after its start, or
+  two daemons use the token of this host. Otherwise one end cannot read a message, and the log of
+  the core or of the daemon names it. The alert clears at the next heartbeat, or when the
+  registrations are further apart. A start of the core empties the count. An update of the daemon, a
+  laptop that wakes now and then, and a network that drops but lets heartbeats through stay silent.
+  The start deadline ends the attempt meanwhile (§7.5).
 - **Core → daemon.** Every command carries the next per-host `cmd_seq`; the
   daemon applies commands in order, records the last applied `cmd_seq` on disk,
   and returns `CmdAck`. On `Register` it reports `last_cmd_seq_applied`, and
@@ -1052,7 +1099,9 @@ for up to 10 s and returns (`accepted`, with any directives, or `refused:`
 and the errors). With no reply by then the call answers `accepted, pending`.
 An update whose message would be over DAEMON_MSG_MAX is answered `refused:`
 with the bytes of that message and the limit, and is not spooled
-(**judgment**, F5-J53; §3.2).
+(**judgment**, F5-J53; §3.2). So is an op whose value has more than 64 levels. A
+request that cannot be read at all is answered with an error and its `id`:
+without a reply the run would wait until its wall clock (**judgment**, F5-J90).
 `submit_result` is not built: `claude -p`, the only runtime, returns its
 result as `structured_output`.
 
@@ -1685,7 +1734,14 @@ writes it ([§1.15](../05-glossary.md#115-brief); **judgment**, J82).
 | — | `last_failure {kind, schema_errors}` | — | the core, on an `invalid-result` death (J58) |
 
 - **Validation.** The core validates every op against the field types; a
-  refused op returns its errors to the agent (`BriefUpdateReply`). Over
+  refused op returns its errors to the agent (`BriefUpdateReply`). A call that
+  makes the brief longer than BRIEF_MAX_BYTES (256,000) is refused whole, with
+  both numbers and the fields that a job can replace (**judgment**, F5-J92). The
+  bytes are those of the JSON in the prompt, without the fields that the core
+  stamps. A brief that is too long already may get shorter. A result whose
+  `brief_final` makes it longer stands. The lists that it adds to are left out,
+  and `finished`, `next_step` and the open questions are kept, each cut at
+  32,000 bytes. `finished` says what is left out, and how many open questions. Over
   BRIEF_MAX_LINES (40) is a warning, not a refusal (J13). The resume fields
   check and the staleness alert are §1.15's.
 - **Events.** Each accepted call is one `brief.updated {brief_key, job_id,
@@ -1839,7 +1895,7 @@ limit hit (G33) confirms that shape as a fixture.
   the run is resumed with it like a run whose result breaks its schema. A
   second result over the limit is the death `invalid-result` with that error,
   so the run is asked once and the next attempt reads the error as
-  `last_failure`.
+  `last_failure`. The same holds for a result of more than 64 levels (F5-J90).
 - If the resume also fails, or the session was too large, the attempt dies with
   `invalid-result`, which counts. The relaunch carries `last_failure {kind,
   schema_errors}` in the brief (J58).
@@ -1874,12 +1930,14 @@ judgment):
   this core boot, but which has no `Started`, `Result` or `Death`, ends START_DEADLINE (default
   10 min) after its `Accept`, or after its dispatch while it has none. The clock runs from no
   earlier than the opening of the host's current session, since a new session sends the `Assign`
-  again. The core records `death.classified {cause: runtime-dropped, attested_by: core, counted:
-  false}` with the usual release and relaunch, and the alert `start-deadline` on the host, once
-  per job and host while it stands. It ends when that host starts an attempt on the same
-  runtime, of whichever job (F6-J58). The core sends no `Kill`: a `Started` that comes later is
-  a stray and is killed (refusal 2). A silent host is left to host loss (§3.6) (**judgment**,
-  J111).
+  again. That opening counts as no later than HOST_LOST_MIN (10 min) after the `Accept`, the
+  dispatch or the start of the core, so a host that registers without end does not hold the
+  deadline off: the attempt ends at most 20 min after it (**judgment**, F5-J91). The core
+  records `death.classified {cause: runtime-dropped, attested_by: core, counted: false}` with
+  the usual release and relaunch, and the alert `start-deadline` on the host, once per job and
+  host while it stands. It ends when that host starts an attempt on the same runtime, of
+  whichever job (F6-J58). The core sends no `Kill`: a `Started` that comes later is a stray and
+  is killed (refusal 2). A silent host is left to host loss (§3.6) (**judgment**, J111).
 - **The fifth missed start in a row fails a job without a task** (**judgment**,
   F5-J62; issue 85). A missed start is an attempt that ended at its start deadline
   after the core had a token for it, so its `Assign` was owed to the host. An attempt
@@ -2256,8 +2314,8 @@ after which a recorded input gives other decisions raises the version.
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples. It follows the end of its attempt at once, except after a death at the kill deadline: then it waits for the daemon's word that the run is over (§7.7, F5-J55) |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
-| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
-| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected`, `start-deadline` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over | UI alert removed |
+| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, `host-reconnects`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, `host-reconnects`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected`, `start-deadline` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -2330,6 +2388,11 @@ verified or confirmed; one that only follows from a definition is judgment.
     refused as `runtime` (judgment, F5-J44).
 26. **A task whose title and text have more than 256,000 bytes together**: `core task add`
     refuses it with both numbers (judgment, F5-J65).
+27. **JSON of a run with more than 64 levels, or a `seq`, a `cmd_seq` or a `last_cmd_seq_applied`
+    over 2^63 - 1**: refused and acked, or refused at `Register` (judgment, F5-J90). So is a
+    message with more than 1,000 runtimes or brief ops, and a `Register` over DAEMON_MSG_MAX.
+28. **A `brief_update` that makes the brief longer than 256,000 bytes**: refused whole, with both
+    numbers (judgment, F5-J92).
 
 ## 11. UI view
 
@@ -2902,6 +2965,57 @@ The next eight are of 2026-12-23, for the `review` job.
   read of the daemon failed. That loses nothing, and costs a counted relaunch. Open: a result that
   waits keeps its host slot and its reservation. Open: commits that undo each other are work too,
   so they get a pull request with an empty diff.
+- **F5-J90** (2026-12-24, issue 62): one bad message of a daemon is refused and acked, and never
+  ends the core or stops a start from the log (§3.2). Before, a value of 127 levels was recorded and
+  could not be read back, a `seq` over 2^63 - 1 made a key that the next `Register` could not count,
+  and an extreme `ts_host` overflowed. The limit is 64 levels, far over any schema of §5 and half of
+  what the parser reads. A `Result` over it is a death and no refusal, as in F5-J53: the attempt has
+  its end, and the next one reads why. A log from before the limit is read as it is.
+  The review of the fix found two more such inputs. The largest double came back from the store with
+  309 digits, which the parser took for out of range. A `Register` of 6 MB with 3,000,000 empty
+  runtimes passed a limit of the store. A heartbeat with 500,000 made each commit take 25 s and more.
+  Rejected: to refuse a double outside a range of our own, because a log can hold one already.
+  Rejected: a limit on the bytes alone, because an empty entry takes 90 times as many in the store.
+  Rejected: a repair of the log, because it is append-only. Rejected: to skip an event that cannot be read,
+  because a replay would then reach another state. Rejected: to refuse a `Register` whose spool or
+  finished attempts name a `seq` over the range. The core only compares those, and the host would
+  never come back.
+  Open: a refused `Register` is told to the daemon and is not in the log of the core.
+  Open: the alerts of refusals have no end of their own, and after the tenth of a host a new kind
+  of refusal is in the log only.
+- **F5-J91** (2026-12-24, issue 59; narrows J111): registrations without a heartbeat between them
+  are the sign of sessions that do not last (§3.2), and the opening of a session holds the start
+  deadline off by at most HOST_LOST_MIN (§7.5). Before, 41 registrations in 45 s raised nothing, and
+  each one moved the deadline. The clamp is the one of F5-J57. Rejected: a count of registrations
+  alone, because a poor network would raise it. Rejected: progress of the acked `seq`, because an
+  idle host has none to make. Rejected: the deadline from the `Accept` or the dispatch alone, because
+  a daemon that restarts for an update would lose the time that its new session needs.
+  Rejected: to make such a host `suspect`, because its other runs may be healthy.
+- **F5-J92** (2026-12-24, issue 59): a brief has at most 256,000 bytes of what jobs write (§6), the
+  limit of the text of a task (F5-J65). Before, 17 updates of 1 MiB made an `Assign` over MESSAGE_MAX,
+  which no daemon reads. Texts of a daemon that the core keeps in a brief, such as a path or the
+  errors of a result, have only the limit of a message. So the prompt cuts the whole brief at 1 MiB
+  as well, and the longest prompt of a worker is about 1.6 MB. Rejected: to refuse a result
+  whose `brief_final` is too long, because the run is paid for. Rejected: to leave out the whole
+  `brief_final`, because the next run would go on from the `next_step` before it. Rejected: to cut
+  the oldest entries, because a dead end that is gone is tried again, and nobody is told. The limit
+  holds from rules version 27. An update that an older core accepted stays when its log is rebuilt.
+  J13 says that an over-long brief is a warning and no refusal, and the user confirmed that. This
+  limit is a technical exception to it, far over the 40 lines that J13 is about. The user may change it.
+- **F5-J93** (2026-12-24, issue 62): what a daemon measures is held to what can be. The size
+  of a class is at most the whole of a host under its load ceiling (§1.3), and a reset of a usage
+  window at most the length of that window from now (flow 4 §5). The reset of a limit counts for at most
+  7 days. Before, one sample without a bound sized a class so that it fit no host, and one reset
+  centuries ahead stopped a pool until then. No operator command ends either. A real reset is never
+  further away. Rejected: to cut the sample when it comes. The free
+  disk of a host goes down as it works, so a class that filled one would not fit it after the next
+  `Register`. Rejected: to cut the size to any host, because a run would then start on a full disk.
+  Too little disk fails a run, and too few cores only slow it, so the disk goes first. A lost host may
+  never come back, and the class would wait for it beside an empty one. It still counts when it is
+  the only one with room, or a short loss would raise `unfittable`. A host under a STOP counts as
+  before: the row waits for the end of the STOP, which it names.
+  Rejected: to take such a reset as not known. The pool would then open only after
+  a new sample. Rejected: to refuse the message, because the rest of it is good.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

@@ -5,9 +5,11 @@
 //! it records a tick and the input, the decisions `fc_domain::step` makes for
 //! each, and the new projection, and commits them together or not at all.
 
+mod deep;
 mod nul;
 mod schema;
 
+use deep::Deep;
 use fc_domain::payload::{InputRefused, TickClock, TickTrigger};
 use fc_domain::state::STATE_VERSION;
 use fc_domain::{
@@ -101,10 +103,11 @@ fn projection_name() -> String {
 
 fn decode(row: &Row) -> Result<Event, StoreError> {
     let seq = u64::try_from(row.get::<_, i64>(0))?;
+    let Deep(payload) = row.get(3);
     let envelope = Envelope {
         event_type: row.get(1),
         version: u32::try_from(row.get::<_, i32>(2))?,
-        payload: nul::unescape_json(row.get(3)),
+        payload: nul::unescape_json(payload),
     };
     let actor = nul::unescape(row.get(4)).into_owned();
     let idem_key: Option<&str> = row.get(5);
@@ -158,7 +161,8 @@ async fn projection(db: &impl GenericClient) -> Result<Option<(u64, State)>, Sto
         )
         .await?;
     Ok(row.and_then(|row| {
-        let state = serde_json::from_value(nul::unescape_json(row.get(1))).ok()?;
+        let Deep(data) = row.get(1);
+        let state = serde_json::from_value(nul::unescape_json(data)).ok()?;
         Some((u64::try_from(row.get::<_, i64>(0)).ok()?, state))
     }))
 }
@@ -326,11 +330,18 @@ impl Store {
 
     /// The highest `n` among the keys `<prefix><n>`: for a daemon message
     /// series keyed `<host_id>/<boot_id>/<seq>`, the last recorded seq.
+    ///
+    /// A log can hold a number over a `bigint`, from a core that did not
+    /// refuse it (F5-J90). It names no message to go on from.
     pub async fn last_key_number(&self, prefix: &str) -> Result<u64, StoreError> {
         let row = self
             .client
             .query_one(
-                "select coalesce(max(substr(idempotency_key, length($1) + 1)::bigint), 0)
+                "select coalesce(
+                     max(substr(idempotency_key, length($1) + 1)::numeric)
+                         filter (where substr(idempotency_key, length($1) + 1)::numeric
+                             <= 9223372036854775807),
+                     0)::bigint
                  from events
                  where left(idempotency_key, length($1)) = $1
                    and substr(idempotency_key, length($1) + 1) ~ '^[0-9]+$'",

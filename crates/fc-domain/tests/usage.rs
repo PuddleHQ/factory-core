@@ -230,3 +230,52 @@ fn a_probe_report_is_recorded_for_the_ui_and_changes_no_verdict() {
         }
     );
 }
+
+/// A daemon can name any reset. The pool waits for no more than the window.
+#[test]
+fn a_reset_further_away_than_its_window_is_taken_as_the_end_of_a_whole_window() {
+    let far = Some(Timestamp(i64::MAX));
+    let mut body = sample(100, 100, T0);
+    if let EventBody::UsageSampled(sampled) = &mut body {
+        sampled.five_h.resets_at = far;
+        sampled.seven_d.resets_at = far;
+    }
+    let mut sim = Sim::ready_on_subscription();
+
+    sim.input(body);
+
+    let kept = sim.state.pools[&pool()].last_sample.clone().unwrap();
+    assert_eq!(kept.five_h.resets_at, Some(sim.clock + Span::hours(5)));
+    assert_eq!(kept.seven_d.resets_at, Some(sim.clock + Span::hours(168)));
+}
+
+#[test]
+fn a_limit_that_resets_centuries_ahead_stops_the_pool_for_a_week_at_most() {
+    let run = || {
+        let mut sim = Sim::ready_on_subscription();
+        sim.input(sample(10, 10, T0));
+        let at = sim.start_task(1);
+        (sim, at)
+    };
+    let week = |sim: &Sim| Some(sim.clock + Span::hours(168));
+    let (mut in_stream, at) = run();
+    let (mut in_death, dead) = run();
+
+    in_stream.input(EventBody::RuntimeLimitError(RuntimeLimitError {
+        host_id: "h1".into(),
+        at,
+        window: "seven_day".into(),
+        reset_at: Some(Timestamp(i64::MAX)),
+    }));
+    let mut report = death(dead, Cause::Usage);
+    if let EventBody::DeathReported(report) = &mut report {
+        report.limit_reset_at = Some(Timestamp(i64::MAX));
+    }
+    in_death.input(report);
+
+    for sim in [in_stream, in_death] {
+        let limit = sim.state.pools[&pool()].limit.as_ref();
+        assert_eq!(limit.map(|limit| limit.reset_at), week(&sim));
+        sim.assert_replays();
+    }
+}

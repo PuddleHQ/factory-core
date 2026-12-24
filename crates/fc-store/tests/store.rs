@@ -252,6 +252,58 @@ async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
     assert_eq!(store.rebuild().await.unwrap(), state);
 }
 
+/// Issue 62: a core from before the limit on nested JSON recorded what
+/// `serde_json` reads, 127 levels, and the levels of the event came on top.
+/// The log is append-only, so every later core has to read that event.
+#[tokio::test]
+async fn an_event_nested_deeper_than_a_message_can_be_is_read_back() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    // The largest double, which `jsonb` gives back as 309 digits.
+    let deep = [&"[".repeat(127), "1.7976931348623157e308", &"]".repeat(127)].concat();
+    let value: serde_json::Value = serde_json::from_str(&deep).unwrap();
+    let at = AttemptRef {
+        job_id: JobId(9),
+        attempt: 1,
+    };
+    let update = NewEvent::new(
+        Actor::Daemon("h1".into()),
+        EventBody::BriefUpdated(BriefUpdated {
+            host_id: "h1".into(),
+            at,
+            brief_key: "T-1".into(),
+            request_id: "req-1".into(),
+            ops: vec![BriefOp {
+                op: BriefOpKind::Set,
+                field: "next_step".into(),
+                value: value.clone(),
+            }],
+            ts_host: T0,
+        }),
+    )
+    .with_key("h1/boot-a/1");
+    let EventBody::ResultReceived(result) = hostile_result().body else {
+        panic!("a result");
+    };
+    let result = NewEvent::new(
+        Actor::Daemon("h1".into()),
+        EventBody::ResultReceived(ResultReceived {
+            payload: value,
+            ..result
+        }),
+    )
+    .with_key("h1/boot-a/2");
+
+    for input in [update, result] {
+        let recorded = store.submit(&mut state, T0, input.clone()).await.unwrap();
+        let again = store.submit(&mut state, T0, input).await.unwrap();
+        assert_eq!(again.events(), &recorded.events()[1..]);
+    }
+
+    assert_eq!(store.rebuild().await.unwrap(), state);
+    assert_eq!(store.load_state().await.unwrap(), state);
+}
+
 #[tokio::test]
 async fn the_projection_is_the_state_at_the_end_of_the_log() {
     let db = test_db().await;
@@ -472,6 +524,11 @@ async fn the_last_number_of_a_key_series_is_its_highest_recorded_seq() {
         "h1/boot-a/10",
         "h1/boot-b/40",
         "h1/boot-a/x",
+        "h1/boot-c/9223372036854775807",
+        // Issue 62: recorded before the core refused such a seq.
+        "h1/boot-a/9223372036854775808",
+        "h1/boot-a/18446744073709551615",
+        "h1/boot-d/18446744073709551615",
     ]
     .into_iter()
     .enumerate()
@@ -482,6 +539,11 @@ async fn the_last_number_of_a_key_series_is_its_highest_recorded_seq() {
 
     assert_eq!(store.last_key_number("h1/boot-a/").await.unwrap(), 10);
     assert_eq!(store.last_key_number("h1/boot-b/").await.unwrap(), 40);
+    assert_eq!(
+        store.last_key_number("h1/boot-c/").await.unwrap(),
+        9_223_372_036_854_775_807
+    );
+    assert_eq!(store.last_key_number("h1/boot-d/").await.unwrap(), 0);
     assert_eq!(store.last_key_number("h2/boot-a/").await.unwrap(), 0);
 }
 
