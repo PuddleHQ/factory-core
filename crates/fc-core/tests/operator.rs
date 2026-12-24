@@ -2248,6 +2248,20 @@ async fn the_status_of_a_pr_says_what_its_active_review_waits_for() {
     );
 }
 
+/// Flow 6 §14: a repo that no longer requires `review` keeps the review that
+/// runs, and the status does not call one that has ended running.
+#[tokio::test]
+async fn the_status_of_a_pr_leaves_out_a_review_that_ended_without_a_verdict() {
+    let core = reviewing_core().await;
+    let job = core.review_a_pr().await;
+    core.require(&["ci"]).await;
+    let active = core.review_status(1).await;
+    core.exhaust(job).await;
+    let ended = core.review_status(1).await;
+
+    assert_eq!([active, ended], [format!("running {job}"), "none".into()]);
+}
+
 /// Flow 6 §1, §3.3: on a repo that requires `review`, the state in the status
 /// follows the verdict beside it. A pass whose head another PR blocks is green,
 /// and the status says what holds it back.

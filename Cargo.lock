@@ -657,6 +657,7 @@ dependencies = [
  "fc-store",
  "postgresql_embedded",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-postgres",
