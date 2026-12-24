@@ -1269,3 +1269,69 @@ async fn a_task_raised_to_p0_passes_the_line_that_holds_an_older_one() {
     assert_eq!(launches, 1);
     fc_testkit::assert_replays(&mut h.db.store().await).await;
 }
+
+/// Each time of the text as `<time>`.
+fn without_times(text: &str) -> String {
+    let is_time = |word: &str| word.len() == 20 && word.starts_with("20") && word.ends_with('Z');
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some(at) = (0..rest.len()).find(|at| rest.get(*at..at + 20).is_some_and(is_time)) {
+        shown.push_str(&rest[..at]);
+        shown.push_str("<time>");
+        rest = &rest[at + 20..];
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// Flow 4 §10: what `core queue` prints of a small factory with no host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_queue_says_in_its_order_why_each_task_waits() {
+    let mut h = Harness::with_config(CI, &format!("{COMPLEX}pool = \"reviews\"\n")).await;
+    h.start(None).await;
+    enrol_repo(&mut h).await;
+    let empty = h.cli(&["queue"]).await.unwrap();
+    add_row(&h, "an old one", None).await;
+    add_row(&h, "behind it", Some("T-1")).await;
+    add_row(&h, "a \"new\"\nline", None).await;
+    h.cli(&["task", "set-priority", "T-3", "P0"]).await.unwrap();
+    let stop = [
+        "stop",
+        "set",
+        "--scope",
+        "area=docs",
+        "--until",
+        "2h",
+        "--reason",
+        "x",
+    ];
+    h.cli_with("user.token", &stop).await.unwrap();
+    let mut stopped = TASK_ADD.to_vec();
+    let area = stopped.iter().position(|arg| *arg == "core").unwrap();
+    stopped[area] = "docs";
+    h.cli(&stopped).await.unwrap();
+
+    let shown = h.cli(&["queue"]).await.unwrap();
+    h.stop().await;
+
+    let pool = "pool reviews stale | 5 h: no sample | 7 d: no sample | the pool lets work that is not P0 start: \
+                not known\n";
+    assert_eq!(
+        empty,
+        format!(
+            "0 running, 0 ready but held, 0 not ready yet; nothing that is ready is held\n{pool}"
+        )
+    );
+    let full = "\"no online host with linux has a free slot for fake\"";
+    assert_eq!(
+        without_times(&shown),
+        format!(
+            "0 running, 3 ready but held, 1 not ready yet; held most often by limit: {full}\n\
+             {pool}\
+             1. T-3 [P0] P0 | since <time>: {full} | \"a \\\"new\\\"\\nline\"\n\
+             2. T-1 [P2] normal | since <time>: {full} | \"an old one\"\n\
+             - T-2 [P2] normal | since <time>: \"waits for T-1\" | \"behind it\"\n\
+             3. T-4 [P2] normal | since <time>: \"area=docs STOP until <time>\" | \"add a health endpoint\"\n"
+        )
+    );
+}

@@ -341,6 +341,7 @@ impl State {
                     };
                     *held = Some(Hold {
                         binding: e.binding.clone(),
+                        since: now,
                         no_room_since,
                     });
                 }

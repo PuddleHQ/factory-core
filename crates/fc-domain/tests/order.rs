@@ -13,7 +13,7 @@ use fc_domain::binding::*;
 use fc_domain::model::*;
 use fc_domain::pace::PaceMode;
 use fc_domain::payload::*;
-use fc_domain::placement::{Board, Candidate};
+use fc_domain::placement::{Band, Board, Candidate, SortKey};
 use fc_domain::state::Refused;
 use fc_domain::*;
 use serde_json::json;
@@ -629,7 +629,7 @@ fn over_the_line() -> Sim {
 fn paced(sim: &Sim, n: u64) -> bool {
     let held = Board::of(&sim.state)
         .held()
-        .find(|held| held.waiter == of_row(n));
+        .find(|held| held.waiter() == of_row(n));
     matches!(held.map(|held| held.binding),
         Some(Binding::Pace { hold, .. }) if hold.mode == PaceMode::Hold)
 }
@@ -660,4 +660,147 @@ fn a_row_raised_to_p0_passes_the_line_and_one_lowered_waits_for_it() {
     assert!(!paced(&sim, lowered));
     sim.input(set_priority(lowered, Priority::P0, Priority::P2));
     assert!(paced(&sim, lowered));
+}
+
+/// One slot and 12 rows: some behind another row, some that no host takes, and
+/// some under a STOP. The rows of `ui` are small work.
+fn random_board(dice: &mut Dice) -> Sim {
+    let mut sim = one_slot();
+    runs(&mut sim, "ui", &mins([10; 5]));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Area("ops".into()),
+        until: T0 + Span::hours(2_000),
+        reason: "maintenance".into(),
+    }));
+    let first = next(&sim);
+    for n in first..first + 12 {
+        let area = pick(dice, &["ui", "core", "docs", "ops"]);
+        let mut row = row(&sim, area, any_priority(dice));
+        if dice.below(6) == 0 {
+            row.required_tags = ["gpu".to_owned()].into();
+        }
+        if n > first && dice.below(3) == 0 {
+            row.deps = vec![Edge::done(TaskId(first + dice.below(n - first)))];
+        }
+        sim.input(EventBody::TaskCreated(row));
+    }
+    sim
+}
+
+fn any_priority(dice: &mut Dice) -> Priority {
+    pick(
+        dice,
+        &[Priority::P0, Priority::P1, Priority::P2, Priority::P3],
+    )
+}
+
+fn pick<T: Copy>(dice: &mut Dice, from: &[T]) -> T {
+    from[usize::try_from(dice.below(from.len() as u64)).unwrap()]
+}
+
+/// The first row of the view that the end of `running` lets go: it waits for
+/// the slot or for that row alone.
+fn next_in_the_view(sim: &Sim, running: u64) -> Option<Waiter> {
+    let after = Binding::Deps {
+        tasks: [TaskId(running)].into(),
+    };
+    let view = sim.state.queue_view();
+    let mut freed = view.queue.iter().filter(|waits| {
+        let binding = &waits.held.binding;
+        let is_open = match waits.held.candidate {
+            Candidate::Row(row) => {
+                row.footprint.area != "ops" && !row.required_tags.contains("gpu")
+            }
+            Candidate::Job(..) => true,
+        };
+        *binding == no_slot(&["linux"]) || (*binding == after && is_open)
+    });
+    freed.next().map(|waits| waits.held.waiter())
+}
+
+/// A person reads the first row that nothing else holds. That one launches when
+/// the slot is free.
+#[test]
+fn the_first_free_row_of_the_view_launches_next_on_any_board() {
+    let mut launched = 0;
+    for seed in 0..10 {
+        let mut dice = Dice(seed);
+        let mut sim = random_board(&mut dice);
+        loop {
+            let mut rows = sim.state.tasks.values();
+            let Some(row) = rows.find(|task| task.state == TaskState::Running) else {
+                break;
+            };
+            let (n, is_small) = (row.task_id.0, row.footprint.area == "ui");
+            if let Some((row, from)) = any_waiting(&sim, &mut dice) {
+                let to = any_priority(&mut dice);
+                sim.input(set_priority(row, from, to));
+            }
+            let at = sim.current(n);
+            work(&mut sim, at, Span::mins(if is_small { 10 } else { 40 }));
+            let expected = next_in_the_view(&sim, n);
+            let view = sim.state.queue_view().queue;
+            let candidates = view.iter().filter(|waits| waits.number.is_some());
+            let numbered: Vec<_> = candidates
+                .clone()
+                .filter_map(|waits| waits.number)
+                .collect();
+            let order: Vec<_> = candidates.map(|waits| waits.held.waiter()).collect();
+            assert_eq!(order, queue(&sim), "seed {seed}");
+            assert_eq!(numbered, Vec::from_iter(1..=order.len()), "seed {seed}");
+
+            finish(&mut sim, at);
+
+            let running = sim.state.tasks.values();
+            let next = running.filter(|task| task.state == TaskState::Running);
+            let next: Vec<_> = next.map(|task| of_row(task.task_id.0)).collect();
+            assert_eq!(next, Vec::from_iter(expected), "seed {seed} after T-{n}");
+            launched += next.len();
+        }
+    }
+    assert!(launched > 30, "{launched}");
+}
+
+/// Any row that waits, with its priority.
+fn any_waiting(sim: &Sim, dice: &mut Dice) -> Option<(u64, Priority)> {
+    let rows = sim.state.tasks.values();
+    let waiting: Vec<_> = rows
+        .filter(|task| task.state == queued(None))
+        .map(|task| (task.task_id.0, task.priority))
+        .collect();
+    (!waiting.is_empty()).then(|| pick(dice, &waiting))
+}
+
+#[test]
+fn the_view_says_which_band_a_row_is_in() {
+    let mut sim = one_slot();
+    runs(&mut sim, "ui", &mins([10; 5]));
+    let begun = add(&mut sim, "core", Priority::P3);
+    let at = sim.current(begun);
+    sim.start(at);
+    sim.input(death(at, Cause::Network));
+    let busy = add(&mut sim, "docs", Priority::P2);
+    let mut behind = row(&sim, "docs", Priority::P0);
+    behind.deps = vec![Edge::done(TaskId(begun))];
+    let urgent = behind.task_id.0;
+    sim.input(EventBody::TaskCreated(behind));
+    let rest = add(&mut sim, "docs", Priority::P1);
+    let small = add(&mut sim, "ui", Priority::P3);
+
+    let view = sim.state.queue_view();
+
+    let bands = view.queue.iter().map(|waits| {
+        let band = waits.held.place.map(SortKey::band);
+        (waits.held.waiter(), band)
+    });
+    assert_eq!(sim.task_state(busy), TaskState::Running);
+    assert_eq!(
+        bands.collect::<Vec<_>>(),
+        [
+            (of_row(urgent), Some(Band::P0)),
+            (of_row(begun), Some(Band::AsP0)),
+            (of_row(small), Some(Band::Small)),
+            (of_row(rest), Some(Band::Rest)),
+        ]
+    );
 }

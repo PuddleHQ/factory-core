@@ -1008,9 +1008,44 @@ Rendered from state (confirmed 2026-12-13). The layout is **judgment** (F4-J18).
 | where | the user sees | the user can do |
 |---|---|---|
 | Queue (`core queue` in the MWE) | every waiting and queued row and job in order, with its band, its binding with current numbers, and how long it has been bound; above them the held `unstick` requests (F4-J33) | change a priority; remove a dep; drop a row |
-| Header line | "N running, M candidates; stopped by: <idle reason>" | — |
-| Pool | used % against the line for both windows, and the mode: free, slow or hold | — |
+| Header line | "N running, M ready but held, K not ready yet; held most often by <idle reason>" | — |
+| Pool | used % against the line for both windows, the mode, and when the pool lets work that is not P0 start | — |
 | Alerts | the five alerts of §6 | acknowledge |
+
+**`core queue`** (F4-J71 to F4-J74) is a read for the driver and the user, and it records nothing.
+Every fact comes from the function that a launch goes by (`State::queue_view`), at the clock of the last
+pass. An example at 12:00Z, with a STOP on the area `core` and a pool over its line:
+
+```
+0 running, 3 ready but held, 1 not ready yet; held most often by stop: "area=core STOP until 2026-12-24T14:00:38Z"
+pool sub hold | 5 h: 70 % used, line 56 % | 7 d: 0 % used, line 20 % | the pool lets work that is not P0 start: 2026-12-24T13:45:43Z
+unstick T-1 [P2] | since 2026-12-24T12:00:38Z: "area=core STOP until 2026-12-24T14:00:38Z" | "add a health endpoint"
+1. T-3 [P0] P0 | since 2026-12-24T12:00:39Z: "no online host with gpu has a free slot for claude-cli" | "train the model"
+- T-4 [P1] normal | since 2026-12-24T12:00:39Z: "waits for T-2" | "publish the manual"
+2. T-5 [P1] normal | since 2026-12-24T12:00:39Z: "area=core STOP until 2026-12-24T14:00:38Z" | "fix the parser"
+3. T-2 [P2] normal | since 2026-12-24T12:00:39Z: "the use of the 5 h window of sub is 70 % and has reached the pacing line of 56 %; the next start can come at 2026-12-24T13:45:43Z if no more is used" | "write the manual"
+```
+
+- **The header.** *Running* counts the live attempts. A row at its pull request is not one of them.
+  *Ready but held* are the candidates, which only a gate holds, and *not ready yet* is what a filter
+  holds (§1). The reason is that of §6, with the numbers of now. It is the one that holds the most of what
+  is ready, and in a tie the earlier gate of §4. Without one the header says `nothing that is ready is held`.
+- **A pool.** The mode is `free`, `slow` or `hold` for work that is not P0. `stop` and `stale` take its
+  place when the usage gate holds P0 work too. The start is `now`, a time, or `not known`. This is the view of the
+  pool alone: a STOP or a full host can still hold everything. A window whose reset has passed shows its
+  last use and no line.
+- **The list** is in the total order (§3). A candidate has its number, the one that the answer to
+  `core task set-priority` names. A row or job that a filter holds has `-` at the place that it takes
+  once it is a candidate. The band is `P0`, `goes as P0, because a P0 task waits for it`
+  (F4-J64), `small work` or `normal`. A review shows the priority and the band of its task.
+- **What launches next** is the first line whose reason ends and that no later gate holds. With several
+  choices in a tier, the line shows the reason of the first choice, and another choice can free the row
+  earlier.
+- **Since** is when the present reason began to hold it. Another number of the same reason does not
+  move it (F4-J34).
+- **Not in the list:** a `paused` or `blocked` row. The review that such a row waits for is.
+- **At most 500 lines**, the `unstick` lines included. Behind them stands `12 more wait behind these`. A
+  title and the name of a pool are cut after 200 characters, and a reason after 1,000.
 
 `core stop set --scope <scope> --until <end> --reason <text>` and
 `core stop clear --scope <scope>` are the commands of a STOP, with the scopes of §4. `--until` takes a time
@@ -1077,7 +1112,7 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   counts as a usage fact.
 - **F4-J16**: the conditions of `fill-violation` and `idle`.
 - **F4-J17**: `reservation-wait` after 3 h.
-- **F4-J18**: the UI layout and `core queue`.
+- **F4-J18**: the UI layout and `core queue`. Built 2026-12-24 as §10 shows it.
 - **F4-J19**: an edge is met by `done` or, for the core's own chains, by the end of
   the task; edges follow `finished_by`, duplicates and the successor under a new ruling,
   also when the old task is `done`, and an edge to a row of a replaced ruling is never
@@ -1238,6 +1273,26 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
 - **F4-J70** (2026-12-24, adds to F4-J40): a `duplicate` result is refused when the named task ended because
   this row, or a row that leads to it, does its work. Accepted, both rows would be gone and nobody would do
   the work. The refusal is the one for an unknown task, and the next attempt reads why.
+- **F4-J71** (2026-12-24, adds to F4-J18): `core queue` is one list in the total order, and a row that
+  a filter holds has `-` in place of a number. Rejected: two lists, because the place that a waiting row
+  will take is then not to be seen. Rejected: to number it too, because the numbers would differ from
+  those of `core task set-priority`.
+- **F4-J72** (2026-12-24, adds to F4-J18): a pool that the usage gate holds shows `stop` or `stale` in
+  place of the pacing mode, because P0 work waits too. The next start is the later end of the limit and
+  of the pace.
+- **F4-J73** (2026-12-24, adds to F4-J15): the state keeps when the reason on record began, from the
+  `tick.clock` of its pass, and no rule reads it. Rejected: the time of the event in the log, because the
+  view is a function of the state. Rejected: the start of the whole wait, because the question is how
+  long this reason holds.
+- **F4-J74** (2026-12-24): the limits of the answer, 500 lines, 200 characters of a title and 1,000 of a
+  reason. A gRPC client takes 4 MiB, and one title can have 256 KB. The 500 longest lines have about
+  2.5 MB. Each pool adds at most 1 KB, and only the config and `core host add` add pools (F4-J75).
+- **F4-J75** (2026-12-24, adds to J124): the core refuses a usage sample or a probe report for a pool that
+  no config of this core and no `core host add` has named, and acks it. The state keeps every pool, so one
+  daemon could make `core status` and `core queue` too large to read. A pool that a later config leaves
+  out stays known, because an attempt that started on it still reports its use. The rule holds for what
+  comes in. A log that has such a sample still starts. Rejected: only the pools of the config in force,
+  because the probe of a host can be for a pool that no tier uses.
 
 All are reversible defaults.
 

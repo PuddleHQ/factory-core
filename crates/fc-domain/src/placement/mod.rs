@@ -24,12 +24,12 @@ mod taken;
 mod waited_for;
 
 use crate::binding::{Binding, UsageHold, Waiter};
-use crate::ids::{HostId, PoolId, RepoName, RuntimeName, Size, Tags, TaskId};
+use crate::ids::{HostId, PoolId, RepoName, RuntimeName, Size, Tags, TaskId, Timestamp};
 use crate::model::{RuntimeChoice, TaskClass, Taskless, Tier};
 use crate::pace::PaceHold;
-use crate::state::{Job, State, Task};
+use crate::state::{Hold, Job, State, Task};
 use host::HostRoom;
-pub use order::SortKey;
+pub use order::{Band, SortKey};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use taken::Taken;
@@ -171,13 +171,13 @@ impl<'a> Board<'a> {
         let unsticks = self.state.unsticks().map(|task| Waiting {
             candidate: Candidate::Row(task),
             filter: None,
-            recorded: task.held.as_ref().map(|hold| &hold.binding),
+            recorded: task.held.as_ref(),
         });
         unsticks.chain(self.waiting()).filter_map(|waiting| {
             let candidate = waiting.candidate;
             let binding = waiting.filter.or_else(|| self.place(&candidate).err())?;
             Some(Held {
-                waiter: candidate.waiter(),
+                candidate,
                 place: (!candidate.is_unstick()).then(|| self.sort_key(&candidate)),
                 binding,
                 recorded: waiting.recorded,
@@ -191,20 +191,37 @@ struct Waiting<'a> {
     candidate: Candidate<'a>,
     /// The first filter that holds it. `None` makes it a candidate.
     filter: Option<Binding>,
-    recorded: Option<&'a Binding>,
+    recorded: Option<&'a Hold>,
 }
 
 /// A row or job that cannot launch now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held<'a> {
-    pub waiter: Waiter,
+    pub candidate: Candidate<'a>,
     /// Its place in the launch queue. `None` for an `unstick`, which waits
     /// outside it.
     pub place: Option<SortKey>,
     /// What holds it, with the numbers of this moment.
     pub binding: Binding,
     /// What the last `queue.held` of this wait recorded.
-    pub recorded: Option<&'a Binding>,
+    recorded: Option<&'a Hold>,
+}
+
+impl Held<'_> {
+    #[must_use]
+    pub fn waiter(&self) -> Waiter {
+        self.candidate.waiter()
+    }
+
+    /// Since when this reason holds it. `None` until a `queue.held` records the
+    /// reason.
+    #[must_use]
+    pub fn since(&self) -> Option<Timestamp> {
+        let hold = self.recorded?;
+        hold.binding
+            .same_subject(&self.binding)
+            .then_some(hold.since)
+    }
 }
 
 /// Something the core could launch now if the gates admit it (flow 4 §1): a

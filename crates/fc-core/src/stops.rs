@@ -170,7 +170,7 @@ pub(crate) fn on_unstick(state: &State, task_id: TaskId) -> String {
     let waiter = Waiter::Task { task_id };
     let board = Board::of(state);
     let mut held = board.held();
-    match held.find(|held| held.waiter == waiter) {
+    match held.find(|held| held.waiter() == waiter) {
         Some(Held {
             binding: Binding::Stop { scope, until },
             ..

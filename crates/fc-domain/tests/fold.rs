@@ -672,6 +672,7 @@ fn a_terminal_state_ends_the_wait_of_a_row_and_of_a_job() {
     assert_eq!(sim.state.tasks[&TaskId(1)].held, None);
     let hold = Some(state::Hold {
         binding: backoff(T0),
+        since: T0,
         no_room_since: None,
     });
     assert_eq!(waiting.tasks[&TaskId(1)].held, hold);

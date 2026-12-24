@@ -110,7 +110,7 @@ fn held(sim: &Sim, n: u64) -> Option<Binding> {
 
 fn binding_of(sim: &Sim, waiter: Waiter) -> Option<Binding> {
     let board = Board::of(&sim.state);
-    let hold = board.held().find(|held| held.waiter == waiter)?;
+    let hold = board.held().find(|held| held.waiter() == waiter)?;
     Some(hold.binding)
 }
 

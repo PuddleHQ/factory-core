@@ -2,12 +2,12 @@
 //! standing still in silence (flow 4 §6, steps 3 to 5).
 
 use super::{Batch, ahead, name};
-use crate::binding::{Binding, IdleReason, Waiter};
+use crate::binding::{Binding, BindingKind, IdleReason, Waiter};
 use crate::event::EventBody;
 use crate::knobs;
 use crate::model::{Alert, AlertKind, Subject};
 use crate::payload::{FillStopped, QueueHeld};
-use crate::placement::Board;
+use crate::placement::{Board, Held};
 use crate::state::State;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,40 +20,21 @@ use std::collections::{BTreeMap, BTreeSet};
 /// that ends in the pass that began it records nothing. One walk gives both,
 /// so that both have the numbers of this pass.
 pub(crate) fn record(state: &State) -> Batch {
-    let mut out = Batch::new();
-    let mut held = BTreeMap::new();
-    let mut waiting = BTreeMap::new();
-    let mut in_order = BTreeMap::new();
-    for row in Board::of(state).held() {
-        let kind = row.binding.kind();
-        if let Some(place) = row.place {
-            let counts = if kind.is_filter() {
-                &mut waiting
-            } else {
-                in_order.insert((kind, place), row.binding.clone());
-                &mut held
-            };
-            *counts.entry(kind).or_insert(0_u32) += 1;
-        }
-        if !row
-            .recorded
-            .is_some_and(|last| last.same_subject(&row.binding))
-        {
-            out.push(EventBody::QueueHeld(QueueHeld {
-                subject: row.waiter,
+    let rows: Vec<Held<'_>> = Board::of(state).held().collect();
+    let Stopped {
+        binding,
+        held,
+        waiting,
+    } = Stopped::of(&rows);
+    let unrecorded = rows.into_iter().filter(|row| row.since().is_none());
+    let mut out: Batch = unrecorded
+        .map(|row| {
+            EventBody::QueueHeld(QueueHeld {
+                subject: row.waiter(),
                 binding: row.binding,
-            }));
-        }
-    }
-    // Ties go to the earlier gate.
-    let most = held
-        .iter()
-        .max_by_key(|(kind, count)| (**count, Reverse(**kind)))
-        .map(|(kind, _)| *kind);
-    let binding = in_order
-        .into_iter()
-        .find(|((kind, _), _)| Some(*kind) == most)
-        .map(|(_, binding)| binding);
+            })
+        })
+        .collect();
     if !same_reason(state.fill.binding.as_ref(), binding.as_ref()) {
         let live = state.live_attempts().count();
         out.push(EventBody::FillStopped(FillStopped {
@@ -65,6 +46,53 @@ pub(crate) fn record(state: &State) -> Batch {
         }));
     }
     out
+}
+
+/// Why nothing more launches, from everything that waits.
+pub(crate) struct Stopped {
+    /// Of the gate that holds the most candidates, the binding of the first of
+    /// them in the total order (F4-J67). `None` when nothing is a candidate.
+    pub binding: Option<Binding>,
+    /// The candidates per gate.
+    pub held: BTreeMap<BindingKind, u32>,
+    /// The rows and jobs that are no candidate, per filter.
+    pub waiting: BTreeMap<BindingKind, u32>,
+}
+
+impl Stopped {
+    /// An `unstick` has no place in the queue and counts for nothing here.
+    pub(crate) fn of(rows: &[Held<'_>]) -> Self {
+        let mut held = BTreeMap::new();
+        let mut waiting = BTreeMap::new();
+        let mut in_order = BTreeMap::new();
+        for row in rows {
+            let Some(place) = row.place else {
+                continue;
+            };
+            let kind = row.binding.kind();
+            let counts = if kind.is_filter() {
+                &mut waiting
+            } else {
+                in_order.insert((kind, place), &row.binding);
+                &mut held
+            };
+            *counts.entry(kind).or_insert(0_u32) += 1;
+        }
+        // Ties go to the earlier gate.
+        let most = held
+            .iter()
+            .max_by_key(|(kind, count)| (**count, Reverse(**kind)))
+            .map(|(kind, _)| *kind);
+        let binding = in_order
+            .into_iter()
+            .find(|((kind, _), _)| Some(*kind) == most)
+            .map(|(_, binding)| binding.clone());
+        Self {
+            binding,
+            held,
+            waiting,
+        }
+    }
 }
 
 fn same_reason(recorded: Option<&Binding>, now: Option<&Binding>) -> bool {
@@ -344,6 +372,7 @@ mod tests {
             waits.deps = [1, 3].map(|n| (TaskId(n), Until::Done)).into();
             waits.held = Some(Hold {
                 binding: binding.clone(),
+                since: NOW,
                 no_room_since: None,
             });
             state.tasks.get_mut(&TaskId(3)).unwrap().state = TaskState::Running;

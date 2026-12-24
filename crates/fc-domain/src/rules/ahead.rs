@@ -194,6 +194,7 @@ mod tests {
             let row = state.tasks.get_mut(&TaskId(n)).unwrap();
             row.held = Some(Hold {
                 binding,
+                since: Timestamp(0),
                 no_room_since: None,
             });
         }

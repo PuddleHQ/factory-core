@@ -378,6 +378,6 @@ fn a_binding_says_its_reason_in_words() {
     ];
 
     for (binding, expected) in words {
-        assert_eq!(binding.to_string(), expected);
+        assert_eq!(binding.words(|time| format!("{} ms", time.0)), expected);
     }
 }

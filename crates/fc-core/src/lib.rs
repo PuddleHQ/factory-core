@@ -10,6 +10,7 @@ pub mod hostlink;
 pub mod kill;
 pub mod operator;
 pub mod poller;
+mod queue;
 mod stops;
 pub mod tls;
 pub mod writer;

@@ -2277,7 +2277,7 @@ after which a recorded input gives other decisions raises the version.
 | `host.heartbeat` | input | daemon | `host_id`, `load`, `runtimes[]` | lease renewed; availability |
 | `host.cmd_acked` | input | daemon | `host_id`, `cmd_seq`, `kill_of?` (v2: the attempt, when the command was the `Kill` of a stray; the session that sent it fills it in) | the highest `cmd_seq` applied; with `kill_of`, that `Kill` is no longer owed (§3.2, F5-J47) |
 | `host.suspect` / `host.lost` / `host.recovered` | decision | core | `host_id`, `silence_s` | host state (§1.4) |
-| `usage.sampled` | input | daemon (the usage probe or a job stream, §1.6) | `pool`, `source` (`probe` \| `job-stream`), `job_id?`, `attempt?`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)); renews the pool's freshness, whatever the source (J102) |
+| `usage.sampled` | input | daemon (the usage probe or a job stream, §1.6) | `pool`, `source` (`probe` \| `job-stream`), `job_id?`, `attempt?`, `five_h_pct`, `seven_d_pct`, resets, `sampled_at` | pool input ([§1.14](../05-glossary.md#114-usage_state)); renews the pool's freshness, whatever the source (J102). Refused for a pool that neither the config nor `core host add` names (F4-J75) |
 | `usage.probe_down` | input | daemon | `pool`, `reason` (`gone`, `no-refresh`), `detail` | UI; the pool goes `stale` only by age (§1.6) |
 | `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |

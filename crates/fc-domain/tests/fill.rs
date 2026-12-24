@@ -795,6 +795,7 @@ fn a_wait_for_room_goes_on_through_a_time_without_a_slot() {
         hold,
         Some(state::Hold {
             binding: no_room(),
+            since: sim.clock,
             no_room_since: Some(T0),
         })
     );
@@ -832,6 +833,7 @@ fn a_wait_for_room_goes_on_while_a_file_or_the_area_is_taken() {
             held(&sim),
             Some(state::Hold {
                 binding,
+                since: sim.clock,
                 no_room_since,
             })
         );
@@ -882,10 +884,12 @@ fn a_row_that_waited_for_a_slot_starts_the_3_h_when_it_lacks_room() {
         (
             Some(state::Hold {
                 binding: no_slot(&["linux"]),
+                since: T0,
                 no_room_since: None,
             }),
             Some(state::Hold {
                 binding: no_room(),
+                since: T0 + Span::secs(20),
                 no_room_since: Some(T0 + Span::secs(20)),
             })
         )
@@ -907,10 +911,12 @@ fn a_stop_ends_the_wait_for_room() {
         (
             Some(state::Hold {
                 binding: hard_stop(until),
+                since: T0 + Span::hours(1),
                 no_room_since: None,
             }),
             Some(state::Hold {
                 binding: no_room(),
+                since: until,
                 no_room_since: Some(until),
             })
         )
