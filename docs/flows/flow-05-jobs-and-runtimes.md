@@ -2091,9 +2091,10 @@ the review of every later head of its pull request.
   - Its token is revoked at the death, and the core mints no new one for an
     attempt that is not current (refusal 13). Revocation is best effort, and in
     the `dev` mode there is none (§3.9).
-  - It can therefore still push the task's branch for a while. No push of it
-    lands unseen: the lander lands only a head that the current attempt speaks
-    for (§3.7).
+  - It can therefore still push the task's branch for a while. The lander
+    arms only a head that the current attempt speaks for (§3.7). A push after
+    that arm takes the arm back at the poll that shows it. On a repo that does
+    not require `review`, GitHub can merge the push before that poll.
     - A push before the new run starts is the head that the new run starts
       from. The new run has it in its worktree and answers for what it finishes.
     - A push while the new run works moves the branch under it. A `finish` of
@@ -2767,7 +2768,8 @@ The next eight are of 2026-12-23, for the `review` job.
   token with no refresh, and by the head-sha fence (F5-J13), which is the guarantee. No lease
   guards the push itself: the old run can move the branch until its token ends. This is the
   position of the zombie of a lost host (§3.6), and the design accepted it there. The fence
-  holds only because an attempt speaks for no head but its own (F5-J60).
+  holds only because an attempt speaks for no head but its own (F5-J60). It guards the arm. What is
+  pushed after the arm can land before the next poll on a repo that does not require `review`.
 - **F5-J57** (2026-12-23): the kill deadline counts from the order, from no earlier than the
   core's boot and the time since when the host is online without a break
   (`Host.online_since`). Rejected: from the opening of the session, as START_DEADLINE
