@@ -5,15 +5,16 @@
 use crate::config::{OperatorToken, token_hash};
 use crate::convert::wire_name;
 use crate::hostlink::{bearer, write_status};
-use crate::writer::{Build, Writer, keyed};
-use fc_domain::binding::Waiter;
+use crate::stops::{self, End, utc};
+use crate::writer::{Build, Writer, keyed, now};
+use fc_domain::binding::{Binding, Waiter};
 use fc_domain::model::{
     Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, ReviewSubject, TaskKind,
     TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, Repeats, RepoEnrolled, TaskCreated,
-    TaskDepChanged, TaskDropRequested, TaskUnstuck,
+    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, Repeats, RepoEnrolled, StopCleared,
+    StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskUnstuck,
 };
 use fc_domain::placement::Board;
 use fc_domain::state::{Job, LandingRecord, Owner, State};
@@ -52,6 +53,18 @@ impl OperatorService {
             .find(|t| t.hash == hash)
             .map(|t| t.actor.actor())
             .ok_or_else(|| Status::unauthenticated("unknown operator token"))
+    }
+
+    /// The actor of a command about a STOP, which the driver may not give
+    /// (F4-J21).
+    fn user<T>(&self, request: &Request<T>) -> Result<Actor, Status> {
+        let actor = self.actor(request)?;
+        if actor == Actor::User {
+            return Ok(actor);
+        }
+        Err(Status::permission_denied(
+            "only the user sets or clears a STOP: ask the user",
+        ))
     }
 
     /// Records the command and returns the recorded input with whether it
@@ -111,10 +124,24 @@ where
     }
 }
 
-/// The longest reason of a drop, in characters. `core status` shows it on the
-/// line of its task, so it is far shorter than the reason of an `unstick`,
-/// which a worker reads as its instructions.
-const MAX_DROP_REASON: usize = 1_000;
+/// The longest reason that `core status` shows on a line, of a drop or a STOP,
+/// in characters. The reason of an `unstick`, which a worker reads as its
+/// instructions, may be far longer.
+const MAX_SHOWN_REASON: usize = 1_000;
+
+/// Checks the reason of `command`, which `core status` shows.
+fn check_shown_reason(command: &str, reason: &str) -> Result<(), Status> {
+    if reason.trim().is_empty() {
+        return Err(invalid(format!("{command} needs --reason")));
+    }
+    let length = reason.chars().count();
+    if length > MAX_SHOWN_REASON {
+        return Err(invalid(format!(
+            "a reason has at most {MAX_SHOWN_REASON} characters, and this one has {length}"
+        )));
+    }
+    Ok(())
+}
 
 /// Refuses to answer `requested` with the record of another request, which
 /// used the key first: another command, or the same with other arguments.
@@ -122,11 +149,15 @@ fn same_command(recorded: &Event, requested: &EventBody) -> Result<(), Status> {
     if recorded.body == *requested {
         return Ok(());
     }
-    Err(Status::failed_precondition(format!(
+    Err(key_is_taken(recorded))
+}
+
+fn key_is_taken(recorded: &Event) -> Status {
+    Status::failed_precondition(format!(
         "this request did nothing: the key was first used by event {}, with another command or \
          other arguments. Use a new key",
         recorded.seq
-    )))
+    ))
 }
 
 /// Whether the core dropped the task, from what it appended for the request
@@ -384,15 +415,7 @@ impl Operator for OperatorService {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
         let task_id = id(&r.task_id)?;
-        if r.reason.trim().is_empty() {
-            return Err(invalid("a drop needs --reason"));
-        }
-        let length = r.reason.chars().count();
-        if length > MAX_DROP_REASON {
-            return Err(invalid(format!(
-                "a reason has at most {MAX_DROP_REASON} characters, and this one has {length}"
-            )));
-        }
+        check_shown_reason("a drop", &r.reason)?;
         let requested = EventBody::TaskDropRequested(TaskDropRequested {
             task_id,
             reason: r.reason,
@@ -447,6 +470,75 @@ impl Operator for OperatorService {
         Ok(Response::new(pb::EffectRetryReply {
             event_seq: input.seq,
             duplicate,
+        }))
+    }
+
+    async fn stop_set(
+        &self,
+        request: Request<pb::StopSetRequest>,
+    ) -> Result<Response<pb::StopSetReply>, Status> {
+        let actor = self.user(&request)?;
+        let r = request.into_inner();
+        let scope = stops::scope(&r.scope).map_err(invalid)?;
+        let end: End = r.until.parse().map_err(invalid)?;
+        check_shown_reason("a STOP", &r.reason)?;
+        let reason = r.reason.clone();
+        // Only a new key gets here, so a retry after the end has its answer.
+        let build: Build = Box::new(move |state| {
+            let now = now();
+            let until = end.after(now);
+            // The clock of the rules never goes back, so it can be ahead.
+            let clock = state.now.max(now);
+            if until <= clock {
+                return Err(format!(
+                    "a STOP needs an end after now, and {} has passed: the clock of the core says \
+                     {}",
+                    utc(until),
+                    utc(clock)
+                ));
+            }
+            Ok(EventBody::StopSet(StopSet {
+                scope,
+                until,
+                reason,
+            }))
+        });
+        let (input, duplicate) = self.record(&r.idempotency_key, actor, build).await?;
+        let set = if let EventBody::StopSet(set) = &input.body
+            && set.scope == scope
+            && set.reason == r.reason
+            && end.gave(set.until, input.recorded_at)
+        {
+            set
+        } else {
+            return Err(key_is_taken(&input));
+        };
+        Ok(Response::new(pb::StopSetReply {
+            event_seq: input.seq,
+            duplicate,
+            scope: scope.to_string(),
+            until: utc(set.until),
+            effect: stops::effect(&self.writer.state(), set).into(),
+        }))
+    }
+
+    async fn stop_clear(
+        &self,
+        request: Request<pb::StopClearRequest>,
+    ) -> Result<Response<pb::StopClearReply>, Status> {
+        let actor = self.user(&request)?;
+        let r = request.into_inner();
+        let scope = stops::scope(&r.scope).map_err(invalid)?;
+        let cleared = EventBody::StopCleared(StopCleared { scope });
+        let command = cleared.clone();
+        let (input, duplicate) = self
+            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(command)))
+            .await?;
+        same_command(&input, &cleared)?;
+        Ok(Response::new(pb::StopClearReply {
+            event_seq: input.seq,
+            duplicate,
+            newer: stops::newer(&self.writer.state(), scope),
         }))
     }
 
@@ -573,7 +665,11 @@ impl Waits {
     fn of(state: &State) -> Self {
         let mut waits = Self::default();
         for held in Board::of(state).held() {
-            let reason = held.binding.to_string();
+            let reason = if let Binding::Stop { scope, until } = held.binding {
+                stops::named(scope, until)
+            } else {
+                held.binding.to_string()
+            };
             match held.waiter {
                 Waiter::Task { task_id } => waits.tasks.insert(task_id, reason),
                 Waiter::Job { job_id } => waits.jobs.insert(job_id, reason),
@@ -674,6 +770,9 @@ impl<'a> Prs<'a> {
                 .get(pr)
                 .map_or_else(String::new, |(by, id)| format!("{by} ({id} block)")),
             review: landing.map_or_else(|| "none".into(), |l| self.review(l)),
+            landing_held_by: landing
+                .and_then(|l| self.state.landing_stop_of(l))
+                .map_or_else(String::new, |stop| stops::named(stop.scope, stop.until)),
         }
     }
 }
@@ -765,6 +864,7 @@ fn status(state: &State) -> pb::StatusReply {
         hosts,
         pools,
         alerts,
+        stops: stops::on(state),
     }
 }
 

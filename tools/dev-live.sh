@@ -4,10 +4,11 @@
 # `factory-daemon` with the real `claude -p`. All state is in .local/live/.
 #
 #   tools/dev-live.sh build          build the binaries
-#   tools/dev-live.sh postgres       start Postgres and write core.toml once
+#   tools/dev-live.sh postgres       start Postgres; write core.toml, the token of the driver and that of the user (user.token) once
 #   tools/dev-live.sh core           start factory-core (needs `gh auth login`)
 #   tools/dev-live.sh daemon         start factory-daemon (after `host add`)
-#   tools/dev-live.sh cli <args>     run the `core` CLI against this instance
+#   tools/dev-live.sh cli <args>     run the `core` CLI against this instance, as the driver
+#   tools/dev-live.sh user <args>    the same as the user, who alone sets a STOP
 #   tools/dev-live.sh replay-check   check the log against the projection (--diff: with today's rules; --to <seq>: only up to there)
 #   tools/dev-live.sh stop [core|daemon|postgres]
 #
@@ -49,11 +50,24 @@ stop() {
   rm -f "$live/$name.pid"
 }
 
+cli() {
+  exec "$bin/core" --endpoint "https://127.0.0.1:$port" --ca "$live/tls/ca.pem" \
+    --token-file "$live/$1" "${@:2}"
+}
+
+# The [[operator_tokens]] entry of the token in the file $2, for the actor $1.
+token_entry() {
+  printf '[[operator_tokens]]\nactor = "%s"\nhash = "%s"\n' "$1" "$("$bin/factory-core" token-hash <"$live/$2")"
+}
+
 write_configs() {
   umask 077
-  if [[ ! -f $live/operator.token ]]; then
-    echo "fco_$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$live/operator.token"
-  fi
+  local name
+  for name in operator.token user.token; do
+    if [[ ! -f $live/$name ]]; then
+      echo "fco_$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$live/$name"
+    fi
+  done
   if [[ ! -f $live/core.toml ]]; then
     cat >"$live/core.toml" <<EOF
 listen = "127.0.0.1:$port"
@@ -69,15 +83,18 @@ backend = "http"
 [credentials]
 mode = "dev"
 
-[[operator_tokens]]
-actor = "driver"
-hash = "$("$bin/factory-core" token-hash <"$live/operator.token")"
+$(token_entry driver operator.token)
+
+$(token_entry user user.token)
 
 [[tiers.standard]]
 runtime = "claude-cli"
 model = "sonnet"
 pool = "subscription"
 EOF
+  elif ! grep -q '^actor = "user"' "$live/core.toml"; then
+    echo "core.toml has no token of the user, so nobody can set a STOP. Add this and restart the core:"
+    token_entry user user.token
   fi
   if [[ ! -f $live/daemon.toml ]]; then
     cat >"$live/daemon.toml" <<EOF
@@ -115,9 +132,15 @@ daemon)
   start daemon "$bin/factory-daemon" run --config "$live/daemon.toml"
   ;;
 cli)
-  shift
-  exec "$bin/core" --endpoint "https://127.0.0.1:$port" --ca "$live/tls/ca.pem" \
-    --token-file "$live/operator.token" "$@"
+  cli operator.token "${@:2}"
+  ;;
+user)
+  if [[ ! -f $live/user.token ]]; then
+    echo "there is no token of the user. Run \`tools/dev-live.sh postgres\`, add the entry that it prints to" \
+      "core.toml, and restart the core." >&2
+    exit 1
+  fi
+  cli user.token "${@:2}"
   ;;
 replay-check)
   exec "$bin/fc-dev" replay-check --url-file "$live/pg/url" "${@:2}"
@@ -134,7 +157,7 @@ stop)
   esac
   ;;
 *)
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
   ;;
 esac

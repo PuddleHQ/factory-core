@@ -1241,9 +1241,9 @@ that has a landing record but no running task.
   - **An old answer after a short STOP** (**judgment**, F6-J111). For a moment GitHub can still show
     the entry that the disarm took out. An entry counts for `queue-failed` only in an answer from at
     least 2 min after the last arm ended.
-  - **What the driver sees.** `core status` shows a head that was taken out as `green`. It does not
-    show the STOP, and no command sets one yet
-    ([flow 4 §10](flow-04-scheduling.md#10-ui-view)).
+  - **What the driver sees.** `core status` shows the STOP, with its end and its reason. A head that
+    was taken out is `green`, with `held by landing STOP until <time>` beside it (F4-J48). The user
+    sets and ends the STOP with `core stop` ([flow 4 §10](flow-04-scheduling.md#10-ui-view)).
 - **A hard STOP holds no landing** (confirmed 2026-12-13, [§1.6](../05-glossary.md#16-knobs): it blocks
   launching only, and "reconciling, merging and closing continue"). The core goes on arming, and
   takes no head out.
@@ -2428,8 +2428,8 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 
 | where | the user sees | the user can do |
 |---|---|---|
-| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43) | read the PR; read the verdict with `core judgment show`; drop the task |
-| Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | a STOP scoped to `landing` (flow 3) |
+| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43), and `held by landing STOP until <time>` (F4-J48) | read the PR; read the verdict with `core judgment show`; drop the task |
+| Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | `core stop set --scope landing`, by the user alone ([flow 4 §4](flow-04-scheduling.md#4-the-gates)) |
 | Alerts | a disarm that fails, before all others; red, conflicting and refused PRs (skeleton), armed PRs that GitHub does not queue, failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task; for `pr-not-queued`, `unstick`, or put the PR in the queue on GitHub |
 
 The `review` of a PR is that of its current head. A job for another head is not shown there,

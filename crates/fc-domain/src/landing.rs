@@ -5,11 +5,13 @@
 use crate::ids::{PrRef, RepoName, Timestamp};
 use crate::knobs;
 use crate::model::{
-    Check, Conclusion, LandingState, Mergeable, PrState, PrecheckRule, ReviewSubject,
+    Check, Conclusion, DisarmReason, LandingState, Mergeable, PrState, PrecheckRule, ReviewSubject,
     ReviewVerdict, StopScope, TaskState,
 };
 use crate::payload::{Judged, JudgmentRecorded, PrObserved};
-use crate::state::{AutoMerge, LandingRecord, Refusal, Repo, RepoSettings, State, Task, Unqueued};
+use crate::state::{
+    AutoMerge, LandingRecord, Refusal, Repo, RepoSettings, State, Stop, Task, Unqueued,
+};
 
 /// The required check that no workflow reports: it is the core's verdict.
 pub(crate) const REVIEW: &str = "review";
@@ -329,6 +331,11 @@ pub(crate) fn may_arm(
     if state.stop_is_on(StopScope::Landing) {
         return None;
     }
+    checked(state, record)
+}
+
+/// `may_arm` as it would answer with no landing STOP.
+fn checked(state: &State, record: &LandingRecord) -> Option<Result<(), (PrecheckRule, String)>> {
     let task = state.tasks.get(&record.task_id)?;
     let repo = state.repos.get(&record.pr.repo)?;
     let looks_again_until = first_look_until(state, record);
@@ -336,6 +343,23 @@ pub(crate) fn may_arm(
         return None;
     }
     Some(precheck(state, record, task, repo))
+}
+
+impl State {
+    /// The landing STOP, if it is what keeps the head from its merge: the core
+    /// takes the head out for it, or would arm the green head without it. A
+    /// merged or closed PR waits for nothing.
+    #[must_use]
+    pub fn landing_stop_of(&self, record: &LandingRecord) -> Option<&Stop> {
+        let stop = self.stop(StopScope::Landing).filter(|_| record.is_open())?;
+        let is_taken_out = record
+            .disarm_requested
+            .as_ref()
+            .is_some_and(|disarm| disarm.reason == DisarmReason::LandingStop);
+        let is_held =
+            || record.state == LandingState::Green && checked(self, record) == Some(Ok(()));
+        (is_taken_out || is_held()).then_some(stop)
+    }
 }
 
 /// Until when the core waits for GitHub to show the head that the current

@@ -344,10 +344,12 @@ fn a_stop_replaces_the_stop_of_its_scope_and_a_clear_ends_only_its_scope() {
     let mut state = Sim::ready().state;
     state = fold(&state, stop(StopScope::Hard, T0 + Span::mins(1)));
     state = fold(&state, stop(StopScope::Landing, T0 + Span::mins(2)));
+    state.now = T0 + Span::secs(40);
     state = fold(&state, stop(StopScope::Hard, hard_until));
 
     let hard = Stop {
         scope: StopScope::Hard,
+        since: T0,
         until: hard_until,
         reason: "hold".into(),
     };
@@ -356,6 +358,7 @@ fn a_stop_replaces_the_stop_of_its_scope_and_a_clear_ends_only_its_scope() {
         vec![
             Stop {
                 scope: StopScope::Landing,
+                since: T0,
                 until: T0 + Span::mins(2),
                 reason: "hold".into(),
             },
@@ -369,6 +372,18 @@ fn a_stop_replaces_the_stop_of_its_scope_and_a_clear_ends_only_its_scope() {
         }),
     );
     assert_eq!(cleared.stops, vec![hard]);
+}
+
+#[test]
+fn a_stop_that_is_set_after_the_end_of_the_last_one_starts_anew() {
+    let mut state = Sim::ready().state;
+    state = fold(&state, stop(StopScope::Hard, T0 + Span::mins(1)));
+    state.now = T0 + Span::mins(1);
+
+    let again = fold(&state, stop(StopScope::Hard, T0 + Span::mins(9)));
+
+    let since: Vec<Timestamp> = again.stops.iter().map(|stop| stop.since).collect();
+    assert_eq!(since, [T0 + Span::mins(1)]);
 }
 
 #[test]

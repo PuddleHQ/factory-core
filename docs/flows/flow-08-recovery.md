@@ -298,8 +298,9 @@ core tries again every effect on GitHub that it gave up
 
 There is no command that edits arbitrary state. If a repair needs a state change
 that no command offers, the missing command or the wrong rule is the bug, and
-the repair is a code fix. A hard STOP and the usage limits stay with the user
-(confirmed, G36; kept 2026-12-22, F4-J21).
+the repair is a code fix. A STOP (`core stop set`, `core stop clear`) and the usage limits stay
+with the user (confirmed, G36; kept 2026-12-22, F4-J21). The core refuses both commands from the
+driver's token.
 
 ### 7.3 A code fix while the core runs
 

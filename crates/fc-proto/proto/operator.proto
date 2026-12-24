@@ -20,6 +20,10 @@ service Operator {
   rpc TaskRemoveDep(TaskRemoveDepRequest) returns (TaskRemoveDepReply);
   // Tries every given-up effect on GitHub again (F6-J36).
   rpc EffectRetry(EffectRetryRequest) returns (EffectRetryReply);
+  // The user's token alone (F4-J21). Both refuse a key first used for something
+  // else. A clear is also refused when no STOP of the scope is on.
+  rpc StopSet(StopSetRequest) returns (StopSetReply);
+  rpc StopClear(StopClearRequest) returns (StopClearReply);
   // The two reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
   rpc JudgmentShow(JudgmentShowRequest) returns (JudgmentShowReply);
@@ -90,6 +94,27 @@ message EffectRetryRequest {
 }
 message EffectRetryReply { uint64 event_seq = 1; bool duplicate = 2; }
 
+// A scope is text, so a new one needs no new field: hard or landing now, and
+// a scope with a value as `area=ui` later.
+message StopSetRequest {
+  string idempotency_key = 1;
+  string scope = 2;
+  string until = 3;                    // 45m, 2h, 3d, or 2026-12-24T18:00+01:00
+  string reason = 4;                   // at most 1000 characters
+}
+message StopSetReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string scope = 3;
+  string until = 4;                    // 2026-12-24T17:00:00Z
+  string effect = 5;                   // what it holds now, in words
+}
+
+message StopClearRequest { string idempotency_key = 1; string scope = 2; }
+message StopClearReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string newer = 3;                    // a STOP set after this clear, in words
+}
+
 message StatusRequest {}
 message StatusReply {
   uint64 last_event_seq = 1;
@@ -101,6 +126,11 @@ message StatusReply {
   // The jobs without a task that failed in the last 24 h. They have a list of
   // their own because a CLI from before it prints each of `jobs` as active.
   repeated JobStatus failed_jobs = 7;
+  repeated StopStatus stops = 8;       // those that are on
+}
+message StopStatus {
+  string scope = 1; string until = 2; string reason = 3;
+  string since = 4;                    // when the scope was first stopped, without a break since
 }
 message TaskStatus {
   string task_id = 1; string title = 2; string priority = 3;
@@ -125,7 +155,9 @@ message PrStatus { string repo = 1; uint64 number = 2; string landing_state = 3;
                    string review_held_by = 5;
                    // of this head: V-3 block, running J-41, or none, with
                    // what holds it back such as none (P6)
-                   string review = 6; }
+                   string review = 6;
+                   // the landing STOP that took the head out or holds its arm
+                   string landing_held_by = 7; }
 message HostStatus { string host_id = 1; string name = 2; string state = 3;
                      uint32 live_attempts = 4; }
 message PoolStatus { string pool = 1; string state = 2; float five_h_pct = 3;

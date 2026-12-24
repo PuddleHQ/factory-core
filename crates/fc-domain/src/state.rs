@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 38;
+pub const STATE_VERSION: u32 = 39;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -971,6 +971,9 @@ pub struct Refusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stop {
     pub scope: StopScope,
+    /// Since when the scope is stopped without a break: a STOP that replaces
+    /// one that is on keeps its start.
+    pub since: Timestamp,
     pub until: Timestamp,
     pub reason: String,
 }
