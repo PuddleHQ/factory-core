@@ -289,7 +289,8 @@ subscription pool runs the probe:
   `UsageProbe{state: DOWN}`, kills what is left of the probe and starts a new
   one, then reports `UsageProbe{state: RESTARTED}`; restarts back off 1, 2, 4 …
   up to 10 min (confirmed: the daemon restarts a dead probe; the schedule
-  **judgment**, J97).
+  **judgment**, J97). A session that tmux does not start is tried 5 times, 200 ms
+  apart, and is then `DOWN` with the error of tmux (**judgment**, F5-J106).
 - **Start.** `claude` asks once whether to trust the probe's own folder, with
   "No, exit" selected. The daemon sends the arrow key, and Enter only once the
   pane has the mark of the selection (`❯` or `>`) before "Yes" and not before
@@ -3017,6 +3018,13 @@ The next eight are of 2026-12-23, for the `review` job.
   before: the row waits for the end of the STOP, which it names.
   Rejected: to take such a reset as not known. The pool would then open only after
   a new sample. Rejected: to refuse the message, because the rest of it is good.
+- **F5-J106** (2026-12-24): a `new-session` that tmux refuses is tried 5 times, 200 ms apart, and the
+  last error is reported (§1.6). A tmux server exits with its last session. The probe kills the old
+  session and starts the new one right after it, so that call can reach the server while it exits,
+  and fails with "server exited unexpectedly". The daemon dropped that error, and the host had no
+  probe until the next look, 10 min later. Rejected: to wait for the end of the server, because tmux
+  gives no sign of it, and a server that stays for another session has no end. Rejected: to leave
+  the old session until the new one runs, because both have the same name and the same folder.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

@@ -195,7 +195,15 @@ async fn each_prompt_of_a_session_brings_a_sample() {
 
 /// A daemon of `host`, linked with probe pool `subscription:t`.
 async fn probing(core: &mut Core, host: &Host) -> (Daemon, Link) {
-    let daemon = Daemon(host.spawn_daemon(1));
+    probing_in(core, host, &[]).await
+}
+
+async fn probing_in(
+    core: &mut Core,
+    host: &Host,
+    env: &[(&str, &std::path::Path)],
+) -> (Daemon, Link) {
+    let daemon = Daemon(host.spawn_daemon_in(1, env));
     core.register().await;
     let reply = RegisterReply {
         session_epoch: 1,
@@ -397,6 +405,78 @@ async fn the_probe_starts_claude_without_auto_memory_and_the_accounts_mcp_server
     assert_eq!(
         settings["env"],
         serde_json::json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
+    );
+}
+
+/// The first report or sample of a probe whose tmux fails its first
+/// `failures` calls of `new-session`, as it does when the call reaches a
+/// server that is about to exit.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+async fn first_message_after(failures: u32) -> Option<Body> {
+    let mut core = Core::start().await;
+    let bin = tempfile::tempdir().unwrap();
+    let tmux = bin.path().join("tmux");
+    let script = format!(
+        r#"#!/bin/bash
+PATH=${{PATH#*:}}
+for arg; do
+  if [ "$arg" = new-session ]; then
+    echo >> "$0.calls"
+    if [ "$(wc -l < "$0.calls")" -le {failures} ]; then
+      echo "server exited unexpectedly" >&2
+      exit 1
+    fi
+  fi
+done
+exec tmux "$@"
+"#
+    );
+    std::fs::write(&tmux, script).unwrap();
+    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let fake = fake_claude(bin.path(), FAKE_CLAUDE);
+    let config = format!(
+        "[probe]\ninterval_s = 1\nrefresh_wait_s = 30\ncommand = \"{}\"\n",
+        fake.display()
+    );
+    let host = Host::with_config(&core, &config);
+    let _tmux = host.probe_tmux();
+    let env = [("PATH", std::path::Path::new(&path))];
+    let (_daemon, mut link) = probing_in(&mut core, &host, &env).await;
+    let messages = link.until(|b| probe_msg(b).is_some()).await;
+    messages.last().and_then(|m| m.body.clone())
+}
+
+/// F5-J106: the session before it was the last one of its server, which can
+/// still be there when the new one starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_starts_although_the_server_of_the_session_before_it_is_exiting() {
+    let first = first_message_after(1).await;
+    assert_eq!(
+        first.as_ref().and_then(probe_msg).as_deref(),
+        Some("sample subscription:t 11 Probe")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_that_tmux_starts_no_session_for_is_down_at_once_with_the_reason() {
+    let first = first_message_after(1000).await;
+    let Some(Body::UsageProbe(report)) = first else {
+        panic!("no report: {first:?}")
+    };
+    assert_eq!(
+        (report.state(), report.detail.as_str()),
+        (
+            State::Down,
+            "tmux starts no session: server exited unexpectedly"
+        )
     );
 }
 
