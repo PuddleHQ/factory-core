@@ -65,6 +65,62 @@ pub enum Control {
     Directive(String),
 }
 
+/// What the core orders an attempt to do.
+struct Controls {
+    /// The directives that came before the runtime was there.
+    early: VecDeque<String>,
+    coming: mpsc::UnboundedReceiver<Control>,
+}
+
+impl Controls {
+    /// The next order, the early ones first; `None` when no more can come.
+    async fn recv(&mut self) -> Option<Control> {
+        match self.early.pop_front() {
+            Some(text) => Some(Control::Directive(text)),
+            None => self.coming.recv().await,
+        }
+    }
+
+    /// The cause and the grace of `control` when it is a kill. A directive
+    /// is kept for the run.
+    fn kill_or_keep(&mut self, control: Control) -> Option<(Cause, Duration)> {
+        match control {
+            Control::Kill { cause, grace } => Some((cause, grace)),
+            Control::Directive(text) => {
+                self.early.push_back(text);
+                None
+            }
+        }
+    }
+
+    /// The first kill that comes. Never returns when none does.
+    async fn killed(&mut self) -> (Cause, Duration) {
+        while let Some(control) = self.coming.recv().await {
+            if let Some(kill) = self.kill_or_keep(control) {
+                return kill;
+            }
+        }
+        std::future::pending().await
+    }
+
+    /// The first kill of those orders that have come.
+    fn killed_by_now(&mut self) -> Option<(Cause, Duration)> {
+        while let Ok(control) = self.coming.try_recv() {
+            if let Some(kill) = self.kill_or_keep(control) {
+                return Some(kill);
+            }
+        }
+        None
+    }
+
+    /// Returns when the grace of the first kill that comes is over, and never
+    /// when none comes.
+    async fn end_of_grace(&mut self) {
+        let (_, grace) = self.killed().await;
+        tokio::time::sleep(grace).await;
+    }
+}
+
 /// Reads the environment of process `pid`.
 pub type Environ = Arc<dyn Fn(i32) -> std::io::Result<Vec<u8>> + Send + Sync>;
 
@@ -156,6 +212,22 @@ impl Ctx {
         Ok(records)
     }
 
+    /// The directory of every live attempt but `key`. An attempt has its
+    /// directory from its `Assigned` record on, whose path is known before
+    /// it is placed. As in `task_records`, no attempt that has sent its
+    /// terminal message reads as live.
+    fn used_beside(&self, key: &AttemptKey) -> std::io::Result<Vec<(AttemptKey, PathBuf)>> {
+        let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+        let others = self.ledger.all()?.into_iter();
+        Ok(others
+            .filter(|r| r.phase.is_live() && r.key != *key)
+            .map(|r| {
+                let path = git::worktree_path(&self.cfg, &r.task_id, r.key.attempt);
+                (r.key, path)
+            })
+            .collect())
+    }
+
     fn run_dir(&self, key: &AttemptKey) -> PathBuf {
         self.cfg
             .state_dir
@@ -193,7 +265,11 @@ pub fn marker(cfg: &Config, key: &AttemptKey) -> String {
 }
 
 /// Drives an attempt whose `Assigned` record is already durable.
-pub async fn run(ctx: Arc<Ctx>, assign: Assign, mut ctl: mpsc::UnboundedReceiver<Control>) {
+pub async fn run(ctx: Arc<Ctx>, assign: Assign, ctl: mpsc::UnboundedReceiver<Control>) {
+    let mut ctl = Controls {
+        early: VecDeque::new(),
+        coming: ctl,
+    };
     let wt = assign.worktree.clone().unwrap_or_default();
     let key = AttemptKey {
         job_id: assign.job_id.clone(),
@@ -238,12 +314,7 @@ enum End {
     clippy::too_many_lines,
     reason = "one attempt's whole protocol in order: place, accept, run, resume, verdict"
 )]
-async fn drive(
-    ctx: &Ctx,
-    assign: &Assign,
-    rec: &mut AttemptRecord,
-    ctl: &mut mpsc::UnboundedReceiver<Control>,
-) -> End {
+async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Controls) -> End {
     let key = rec.key.clone();
     let Some(rt) = ctx
         .runtimes
@@ -256,23 +327,6 @@ async fn drive(
             format!("runtime `{}` is not available", assign.runtime),
         );
     };
-    link::earlier_attempts_end(ctx, rec).await;
-    let helper = git::helper_command(&ctx.exe, &ctx.cfg.cred_socket(), &key);
-    let wt = assign.worktree.clone().unwrap_or_default();
-    let placed = match git::prepare(&ctx.cfg, &helper, &key, &wt).await {
-        Ok(p) => p,
-        Err(e) => return End::Rejected(Reason::WorktreeFailed, format!("{e:#}")),
-    };
-    rec.phase = Phase::Accepted {
-        placed: placed.clone(),
-    };
-    ctx.put(rec);
-    ctx.send(Body::Accept(Accept {
-        job_id: key.job_id.clone(),
-        attempt: key.attempt,
-    }));
-    kill::at(&assign.kind, "accept-before-spawn");
-
     let death =
         |cause: Cause, exit: Option<Exit>, p: Option<&StreamParser>, errors: Vec<String>| {
             Body::Death(Death {
@@ -293,13 +347,38 @@ async fn drive(
                 ..Death::default()
             })
         };
-    if let Ok(Control::Kill { cause, .. }) = ctl.try_recv() {
+    tokio::select! {
+        // First, so that a kill during a placement always waits for its end.
+        biased;
+        () = link::earlier_attempts_end(ctx, rec) => {}
+        (cause, _) = ctl.killed() => {
+            return End::Terminal(Box::new(death(cause, None, None, Vec::new())));
+        }
+    }
+    let helper = git::helper_command(&ctx.exe, &ctx.cfg.cred_socket(), &key);
+    let wt = assign.worktree.clone().unwrap_or_default();
+    let in_use = || ctx.used_beside(&key);
+    let placed = match git::prepare(&ctx.cfg, &helper, &key, &wt, in_use).await {
+        Ok(p) => p,
+        Err(e) => return End::Rejected(Reason::WorktreeFailed, format!("{e:#}")),
+    };
+    rec.phase = Phase::Accepted {
+        placed: placed.clone(),
+    };
+    ctx.put(rec);
+    ctx.send(Body::Accept(Accept {
+        job_id: key.job_id.clone(),
+        attempt: key.attempt,
+    }));
+    kill::at(&assign.kind, "accept-before-spawn");
+
+    if let Some((cause, _)) = ctl.killed_by_now() {
         return End::Terminal(Box::new(death(cause, None, None, Vec::new())));
     }
 
     let dir = ctx.run_dir(&key);
-    // A run that judges a head has no brief, so it gets no MCP server.
-    let servers = if wt.judged_head {
+    // A run that only reads has no brief, so it gets no MCP server.
+    let servers = if wt.only_reads() {
         serde_json::json!({"mcpServers": {}})
     } else {
         mcp_config(ctx, &key)
@@ -366,7 +445,7 @@ async fn drive(
                 context_tokens: *context_tokens,
             })),
         }));
-        let prompt = resume_prompt(wt.judged_head.then_some(placed.worktree.as_path()), errors);
+        let prompt = resume_prompt(wt.only_reads().then_some(placed.worktree.as_path()), errors);
         if let Some(walks) = &last.late {
             walks.stop();
         }
@@ -420,8 +499,8 @@ async fn drive(
     )))
 }
 
-/// §3.7: the remote head of the attempt's branch. A run that judges a head
-/// has no branch, so nothing is attested for it.
+/// §3.7: the remote head of the attempt's branch. A run that only reads has
+/// no branch, so nothing is attested for it.
 ///
 /// The run is over and its result is valid, so a kill that comes now changes
 /// neither. It gives the read its grace, and the result then goes to the core
@@ -432,14 +511,14 @@ async fn attest(
     assign: &Assign,
     placed: &Placed,
     key: &AttemptKey,
-    ctl: &mut mpsc::UnboundedReceiver<Control>,
+    ctl: &mut Controls,
 ) -> Option<BranchAttestation> {
     if placed.branch.is_empty() {
         return None;
     }
     let read = tokio::select! {
         read = git::remote_head(&ctx.cfg, key, placed) => read,
-        () = end_of_grace(ctl) => Err(anyhow::anyhow!("stopped at the end of a kill's grace")),
+        () = ctl.end_of_grace() => Err(anyhow::anyhow!("stopped at the end of a kill's grace")),
     };
     let absent = read.as_ref().is_ok_and(String::is_empty);
     let remote_head_sha = read.unwrap_or_else(|e| {
@@ -457,17 +536,6 @@ async fn attest(
         read_at: Some(SystemTime::now().into()),
         absent,
     })
-}
-
-/// Returns when the grace of the first kill that `ctl` brings is over, and
-/// never when it brings none.
-async fn end_of_grace(ctl: &mut mpsc::UnboundedReceiver<Control>) {
-    while let Some(control) = ctl.recv().await {
-        if let Control::Kill { grace, .. } = control {
-            return tokio::time::sleep(grace).await;
-        }
-    }
-    std::future::pending::<()>().await;
 }
 
 struct RunEnd {
@@ -519,7 +587,7 @@ impl Run<'_> {
         resume: Option<&str>,
         prompt: &str,
         mut parser: StreamParser,
-        ctl: &mut mpsc::UnboundedReceiver<Control>,
+        ctl: &mut Controls,
         sampler: &mut Sampler,
         started: Option<&mut AttemptRecord>,
     ) -> std::io::Result<RunEnd> {
@@ -727,12 +795,12 @@ impl Run<'_> {
 
 /// The line that asks a run for its result once more, with what was wrong
 /// with the last one. The errors quote what the run returned. A run that
-/// judges a head gets them as a file in `judged_dir` that the line names:
+/// only reads gets them as a file in `read_dir`, its own, that the line names:
 /// the CLI reads the file that an `@path` in a prompt names, without a tool
 /// call and past the run's read boundary. A worker has a shell, so its
 /// prompt is no boundary and holds the errors.
-fn resume_prompt(judged_dir: Option<&Path>, errors: &[String]) -> String {
-    let Some(dir) = judged_dir else {
+fn resume_prompt(read_dir: Option<&Path>, errors: &[String]) -> String {
+    let Some(dir) = read_dir else {
         return format!("submit your result: {}", errors.join("; "));
     };
     // Best effort: without the file the run still learns that its result

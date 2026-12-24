@@ -248,6 +248,17 @@ message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
 // `last-failure.txt` beside `base.diff`. It is never part of a prompt: the
 // CLI reads the file that an `@path` in a prompt names, without a tool call
 // and past the run's read boundary.
+//
+// read_branch (protocol_minor 3): the run reads the head of this branch and
+// judges nothing (flow 5 §3.10, F5-J111). task_id is then the job's own id,
+// and branch, start_from_sha, previous_verdict and task_text are empty. The
+// directory is as for a judged head, with `head` and `last-failure.txt`, and
+// has no diff. `Started.base_sha` is the commit that was checked out, and
+// `Started.branch` is empty. A daemon before minor 3 sees an Assign without a
+// branch and rejects it.
+//
+// files (read_branch only): written beside `head`, in this order, also when a
+// text is empty. `fc_proto::checkout::check_files` says what they may be.
 message Worktree { reserved 2; string repo = 1; string branch = 3;
                    string start_from_sha = 4; string task_id = 5;
                    string base_branch = 6; bool judged_head = 7;
@@ -255,7 +266,9 @@ message Worktree { reserved 2; string repo = 1; string branch = 3;
                    // The content of the files that a review reads beside the
                    // head (F5-J44, F5-J45). Empty: there is no such file. A
                    // daemon before protocol_minor 2 ignores both.
-                   string previous_verdict = 9; string task_text = 10; }
+                   string previous_verdict = 9; string task_text = 10;
+                   string read_branch = 11; repeated TextFile files = 12; }
+message TextFile { string name = 1; string text = 2; }
 message ToolProfile { repeated string tools = 1; repeated string allow = 2;
                       repeated string deny = 3; }
 // task_id is the id of a task, or of a job without one. The daemon reads no

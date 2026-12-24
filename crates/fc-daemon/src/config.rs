@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
+use crate::link::RUN_ENDS;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -43,7 +45,7 @@ pub struct Config {
     pub resource_sample_ms: u64,
     /// The limit on the placement of a judged head, in seconds: the fetch,
     /// the checkout and the diff together (default 5 min, F5-J41). From 1 to
-    /// 540.
+    /// 500.
     #[serde(default = "default_judged_placement_s")]
     pub judged_placement_s: u64,
     /// The limit on one try to read the remote head of a branch after a run,
@@ -117,10 +119,11 @@ impl Default for ProbeConfig {
 pub const START_DEADLINE_S: u64 = 600;
 
 /// The highest `judged_placement_s`. The daemon has to say why a placement
-/// ended before the core's deadline does it. The 60 s between them are for
-/// the 10 s that the daemon waits for the git processes it killed, for the
-/// removal of the directory and for the way to the core.
-const JUDGED_PLACEMENT_MAX_S: u64 = START_DEADLINE_S - 60;
+/// ended before the core's deadline does it. Between them are the wait for an
+/// earlier attempt, which comes before the placement, and 60 s: for the 10 s
+/// that the daemon waits for the git processes it killed, for the removal of
+/// the directory and for the way to the core.
+const JUDGED_PLACEMENT_MAX_S: u64 = START_DEADLINE_S - 60 - RUN_ENDS.as_secs();
 
 /// The highest `remote_head_try_s`. The three tries, their pauses and the
 /// ends of their git processes then take less than the 5 min after which the

@@ -425,6 +425,7 @@ disk_gb_total = 100
                 last_failure: String::new(),
                 previous_verdict: String::new(),
                 task_text: String::new(),
+                ..Worktree::default()
             }),
             token: Some(TokenGrant {
                 job_id: job.into(),

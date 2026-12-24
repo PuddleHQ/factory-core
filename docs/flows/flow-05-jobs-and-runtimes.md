@@ -566,7 +566,8 @@ message Assign {
   Worktree worktree = 9;               // repo, base_branch, branch, start_from_sha;
                                        // judged_head and last_failure for a kind
                                        // that judges a head (§3.10, F5-J33);
-                                       // previous_verdict, task_text (F5-J44, J45)
+                                       // previous_verdict, task_text (F5-J44, J45);
+                                       // read_branch, files (§3.10, F5-J111)
   ToolProfile tools = 10;              // per kind, in code (§4.1)
   TokenGrant token = 11;               // never written to the spool
 }
@@ -763,7 +764,8 @@ epoch are refused (refusal 4).
   reservation, and the task relaunches fresh from the brief as a new attempt. A
   `core-restart` death does **not** count (§7.3; **judgment**, J78, F5-J12) and
   has no backoff. The daemon places the new attempt when the old run has ended, or
-  after 40 s (**judgment**, F6-J151).
+  after 40 s (**judgment**, F6-J151). A run that has not ended by then still holds its
+  worktree, so an attempt on its branch is rejected (§3.10, F5-J110).
 - **An attempt that ended while the stream was down is not relaunched**
   (**judgment**, J106). At a `Register` the skeleton also ends every
   `accepted` or `running` attempt of the host that the daemon does not
@@ -863,7 +865,9 @@ that never saw it.
 - A `Kill` that comes while the daemon places the attempt (§3.10) waits until the
   placement is over. Then the daemon sends the `Accept` and the `Death`, and starts no
   runtime. A placement that fails ends in its `Reject`. For a judged head the wait is at
-  most about `judged_placement_s` (300 s). A worker's placement has no limit.
+  most about `judged_placement_s` (300 s). A worker's placement has no limit. Before the
+  placement the daemon can wait for an earlier attempt of the job (F6-J151). A `Kill` ends that
+  wait at once: the daemon sends the `Death` alone, and places nothing.
 - `Interrupt` [v1]: OpenCode only — abort the current generation and keep the
   session, used to deliver a directive (§8.2). `claude -p` has no equivalent;
   the adapter reports it unsupported.
@@ -962,6 +966,42 @@ maintenance on, so the fetch for each new worktree maintains the object store
 that the worktrees share (**judgment**, F5-J30). Removal is flow 6's cleanup ([flow 6
 §8](flow-06-landing.md#8-cleanup)).
 
+**Two rows on one branch** (**judgment**, F5-J110). Git lets only one worktree of a mirror have a
+branch. A `fix_of` row and the row it repairs can be on one host, so before the daemon checks out a
+branch, every other worktree of the mirror that holds it lets go of it, whichever row it is of:
+
+- Its `HEAD` is detached at the commit it was on. No file and no index entry changes. A merge, a
+  rebase or a bisect that nobody finished stays, and can still be finished. It goes on as one that was
+  started from a commit: a rebase moves no branch at its end, and `git bisect reset` goes back
+  to the last commit of the branch. A rebase of another branch that would move this one too
+  (`--update-refs`) moves only the others: the branch goes from the list of refs and from the steps that are
+  left. A worktree whose branch was deleted is detached at the commit that the new attempt starts from.
+- The daemon does this in the worktree's entry in the mirror, and never through the `.git` in the worktree. A
+  run can write that file, and a repository that it names or puts there is not touched. A
+  worktree whose directory is gone has only its entry, and that lets go too. The daemon knows the entry in
+  git's `files` format of refs only, so it makes every mirror in that one, whatever the default of git is.
+- **Commits that origin does not have get a ref in the mirror first** (**judgment**, F5-J113):
+  `refs/left/<task>/<commit>`, where the task is that of the branch. That goes for the last commit of the
+  branch, which is about to move, and for the `HEAD` of a worktree whose directory the new attempt gets.
+  `git -C <mirror> for-each-ref refs/left` lists them, and the daemon's log names each with the command
+  that shows it. A ref goes at the first placement in the mirror after 30 days. Its reflog has the date, and
+  the mirror's config has git keep that. Files that were never committed in a directory that is replaced
+  are gone. So are the unpushed commits of a detached worktree whose directory somebody deleted: git
+  forgets its `HEAD` at `git worktree prune`.
+- **An attempt that still runs there is an error.** The placement is a `Reject` with
+  `WORKTREE_FAILED` that names the worktree, the job and the attempt, and no worktree is detached.
+  The daemon asks its ledger, so an attempt counts from its `Assign` to its terminal message. The
+  directory of the new attempt counts too: attempts are counted per job, so the first attempts of
+  two jobs of one row have the same directory.
+- Of two attempts that are placed on one branch at once, the first gets it and the second is
+  rejected.
+- A cleanup that comes meanwhile waits for the checkout, and not for the fetch before it. It deletes a
+  branch that no worktree holds, and between the detach and the checkout none does.
+- A daemon that dies between the two leaves a detached worktree. The next placement does the same
+  again.
+
+The same branch in another repo is in another mirror, and stays where it is.
+
 A kind that judges a head somebody else wrote gets no worktree (**judgment**,
 F5-J33). Its `Assign` sets `Worktree.judged_head`, names the commit in
 `start_from_sha` and names no branch. The daemon makes `<root>/<job_id>/a<attempt>`
@@ -1043,7 +1083,7 @@ learns its path.
   only touched is accepted.
 - The placement takes longer than the daemon's setting `judged_placement_s` (300 s), from
   the first git command to the diff (**judgment**, F5-J41). The daemon kills its git processes and
-  the text names the limit. The setting is at most 540 s, a minute under
+  the text names the limit. The setting is at most 500 s, 100 s under
   START_DEADLINE (10 min), so the daemon's own reason arrives first. The size of the diff has no limit.
 
 A `Kill` does not stop a placement. It waits for the end of it (§3.8).
@@ -1062,8 +1102,9 @@ job needs, or a later one:
 | 0 | takes the head, the base and the diff from the mirror, which a worker can write |
 | 1 | fetches them from GitHub (F5-J39) |
 | 2 | also writes `previous-verdict.txt` and `task.txt`. Minor 1 ignores the two fields, and its run cannot answer (§5.6) |
+| 3 | also places the head of a branch to read, with files (F5-J111, below) |
 
-The core asks for minor 2. A job with no such host waits with the binding `runtime` and
+The core asks for minor 2 for a judged head. A job with no such host waits with the binding `runtime` and
 raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
 the waiting job. In the other direction nothing waits: a daemon of minor 2 under an older core
 gets two empty fields and writes no file.
@@ -1078,6 +1119,39 @@ the PR had a `block`, that result is refused once, and the next attempt has the 
 
 Flow 6 §8 removes the directory once the job has finished
 ([flow 6 §8](flow-06-landing.md#8-cleanup), F6-J31).
+
+**A job that judges no head** reads the head of the integration branch, or of the row's branch
+[MWE] (**judgment**, F5-J111). The drafter and the judge of a decision and the investigator of
+deaths are such jobs, and nobody has a commit id for them. The daemon can place this, and no kind of
+job asks for it yet. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
+`start_from_sha`, `previous_verdict` and `task_text` empty. The directory is made as for a judged head,
+with these differences:
+
+- `head` holds the head of the branch on the remote at the fetch, without its history
+  (`--depth=1`). `Started.base_sha` says which commit that was. `Started.branch` is empty.
+- There is no `base.diff`.
+- `Worktree.files` is a list of names and texts. The daemon writes each beside `head`, in the order of the list,
+  also when a text is empty, so the prompt can name every file of the list. A directory has no order:
+  what the order means to the run is for the prompt to say.
+- A branch that the remote does not have is a `Reject` with `WORKTREE_FAILED` and git's words, which
+  name it. The daemon reads no other branch in its place, because the prompt names the one that
+  the core asked for.
+
+All else holds as above: no remote, no push URL and no credential helper in the repository, nothing of the
+mirror, no settings or instructions of the checkout, no MCP server, `last-failure.txt`, the time limit, and
+the cleanup. The job's id names the directory, and the daemon refuses another `task_id`: a
+placement deletes what is in its directory, and that of a task can hold the uncommitted work of a run.
+
+**What the files may be** (**judgment**, F5-J112). Names and texts come from the core and can hold the words of
+a run. A name is letters, digits, `-` and `_`, starts with a letter or a digit, and ends with `.txt`,
+in at most 100 bytes. So it is one path segment, and never `head`, `CLAUDE.md` or a settings file. A
+name is used once, and `last-failure.txt` is the daemon's own. There are at most 16 files, and their
+names and texts have at most 4 MiB together, a quarter of MESSAGE_MAX (§3.2). The daemon refuses the
+`Assign` otherwise, with `OTHER`, and the text gives the number of the file and not its name. The
+rule is one function in `fc-proto`, so that the core can hold its files to it before it sends them.
+
+The core offers such a job only to a daemon of `protocol_minor` 3 or later. An older one sees an
+`Assign` that names no branch, and rejects it.
 
 ### 3.11 The daemon-local MCP server
 
@@ -2398,6 +2472,11 @@ verified or confirmed; one that only follows from a definition is judgment.
     message with more than 1,000 runtimes or brief ops, and a `Register` over DAEMON_MSG_MAX.
 28. **A `brief_update` that makes the brief longer than 256,000 bytes**: refused whole, with both
     numbers (judgment, F5-J92).
+29. **An attempt on a branch that the worktree of a running attempt of the host has**: rejected, and
+    no worktree is detached (judgment, F5-J110).
+30. **A file beside a checkout whose name is not one plain `.txt` name, a second one of a name, more
+    than 16 of them, or more than 4 MiB**: refused by the daemon (judgment, F5-J112). So is a
+    checkout to read whose directory is not that of its job (judgment, F5-J111).
 
 ## 11. UI view
 
@@ -2646,8 +2725,9 @@ The next eight are of 2026-12-23, for the `review` job.
   nothing looks like a review.
 - **F5-J41**: a placement of a judged head may take 5 min. Rejected: START_DEADLINE alone,
   because it ends the attempt as `runtime-dropped`, which is not counted, and leaves the git
-  processes running. `judged_placement_s` is from 1 to 540, and the daemon does not start with
-  another value. The 60 s up to START_DEADLINE (600 s) are for the 10 s that the daemon waits
+  processes running. `judged_placement_s` is from 1 to 500, and the daemon does not start with
+  another value. Of the 100 s up to START_DEADLINE (600 s), 40 s are for the wait for an earlier attempt,
+  which comes before the placement (F6-J151). The other 60 s are for the 10 s that the daemon waits
   for the git processes it killed, for the removal of the directory and for the way to the
   core. Rejected: a limit on the size, because a large diff can be right.
 - **F5-J42** (narrows J81; [07-open-questions.md](../07-open-questions.md#the-review-job-before-the-code-2026-12-23)
@@ -3029,6 +3109,38 @@ The next eight are of 2026-12-23, for the `review` job.
   probe until the next look, 10 min later. Rejected: to wait for the end of the server, because tmux
   gives no sign of it, and a server that stays for another session has no end. Rejected: to leave
   the old session until the new one runs, because both have the same name and the same folder.
+- **F5-J110** (2026-12-24): every worktree of the mirror that holds a branch lets go of it before a new
+  attempt gets it, and a running attempt there is an error (§3.10). Before, the daemon looked only
+  in the directory of the attempt's own row, so a fix row (J79) was rejected on the host that had
+  the worktree of the row it repairs. A detach that failed was ignored. It now rejects the placement
+  with git's own words. This narrows F6-J151: a worker's attempt no longer
+  starts beside an earlier one that outlasted its 40 s. It is rejected and tried again, because two
+  runs on one branch overwrite each other's push. Rejected: `git checkout --detach`, which refuses a
+  worktree with an unfinished merge. Rejected: `git rebase --quit` and `git bisect reset HEAD`, because
+  they lose where the work was, and the second fails on a conflict. Rejected: `git worktree add --force`, because git still refuses
+  to move the branch. Rejected: a wait for the attempt that runs there, because the core sends no
+  second attempt to a branch that a live one holds, and only a run that it has given up can be
+  there. Rejected: a look for processes in the worktree in place of the ledger, because an attempt
+  has none before its runtime starts.
+- **F5-J111** (2026-12-24, extends F5-J39): a job that judges no head names a branch, and the daemon
+  checks out its head on the remote and says which commit that was (§3.10). It takes `protocol_minor`
+  3. Rejected: the core asks GitHub for the commit first, because a read it does not record is an
+  input it must not use (J127). Rejected: a worktree of the mirror, because a run with a shell can
+  change what the mirror holds (F5-J39). Rejected: the integration branch when the named one is gone,
+  because the prompt would name a branch that the run did not read, and nobody would be told.
+  Rejected: the whole history, because a run without a shell cannot read it.
+- **F5-J112** (2026-12-24): the files beside such a checkout are a list, held to one rule for names
+  and sizes (§3.10). Rejected: a field for each text, as a review has, because every new kind would
+  take a new `protocol_minor`. Rejected: any name that is one path segment, because the runtime
+  takes instructions from `CLAUDE.md` in its working directory. Rejected: a limit for each file,
+  because the sum is what a message and a disk have to hold.
+- **F5-J113** (2026-12-24): commits that origin does not have get a ref before a placement moves their
+  branch or replaces their worktree, for 30 days (§3.10). In a rebase or a bisect the branch alone
+  names them, and git deletes a commit that nothing names. The daemon asks only whether origin has them, also
+  when a worktree still names them, because the `HEAD` of that one can move on. Rejected: a ref under
+  `refs/worktree/`, because git's maintenance does not see those of another worktree. Rejected: a push to
+  origin, because nobody asked for that branch there. Rejected: no end, because every repair would add
+  refs for ever.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

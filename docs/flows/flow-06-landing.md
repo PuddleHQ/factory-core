@@ -996,7 +996,7 @@ against a local bare repository:
     PR does not find it. A poll skips the PR of a fork. A PR that the row links already is found with
     another base too, and the row gets no second one.
 
-**13. The proof.** A whole task with one review, with `kill -9` at each point. After each: one
+**13. The proof.** A whole task with one review, with `kill -9` at each point. After the last death: one
 judgment on the head, one status per commit, one merge, `done`, no process and no directory of a
 run, and a log that replays.
 
@@ -1801,7 +1801,7 @@ progress.)
   which means every directory that the daemon's ledger holds for that job. So the directory
   of an attempt that died before its `Started` goes too. A rejected attempt leaves none: the
   daemon removes it with the `Reject`.
-- **[MWE] The directory of a judged head** ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees))
+- **[MWE] The directory of a judged head**, and that of a branch to read ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)),
   has other keep rules (F6-J31). The daemon knows it in its ledger: the attempt's directory is
   named after its own job, and its branch is empty. An attempt whose placement was cut off
   names no path and no branch, and counts too. The daemon keeps the directory only for a live
@@ -2665,7 +2665,9 @@ it.
   attempt at once ([flow 5 §3.5](flow-05-jobs-and-runtimes.md#35-re-attach-protocol-vs-kill-and-relaunch-mwe-policy)).
   The old run has the grace of its kill, up to 30 s, so the two ran side by side when a runtime was
   slow to end on its SIGTERM. The fault suite found it. The wait ends after 40 s at most, as that of a cleanup
-  does, and the log of the daemon says so. Rejected: that the core waits for the `Death`, because a
+  does, and the log of the daemon says so. A judged head is then placed beside the old run, and a
+  worktree on its branch is refused (F5-J110). A `Kill` of the waiting attempt ends the wait at once, and
+  a directive that comes meanwhile goes to its run. Rejected: that the core waits for the `Death`, because a
   daemon that lost its state never sends one.
 - **F6-J160** (2026-12-24, narrows J57 and F6-J13 for `fix_of` rows): the owner and its fix rows push to
   one branch, so a live attempt of any of them holds the PR. The rule goes by the owner and not by

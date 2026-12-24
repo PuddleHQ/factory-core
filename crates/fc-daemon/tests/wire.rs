@@ -2,7 +2,7 @@
 //! leave out.
 
 use fc_daemon::wire::check;
-use fc_proto::hostlink::v1::{Assign, Worktree, core_msg::Body};
+use fc_proto::hostlink::v1::{Assign, TextFile, Worktree, core_msg::Body};
 
 fn assign(job: &str, base_branch: &str, start_from_sha: &str) -> Body {
     Body::Assign(Assign {
@@ -18,6 +18,7 @@ fn assign(job: &str, base_branch: &str, start_from_sha: &str) -> Body {
             last_failure: String::new(),
             previous_verdict: String::new(),
             task_text: String::new(),
+            ..Worktree::default()
         }),
         ..Assign::default()
     })
@@ -128,5 +129,84 @@ fn a_judged_head_names_its_commit_and_no_branch() {
     assert_eq!(
         judged("", &no_hex),
         Err(format!("start_from_sha {no_hex:?} is not a commit id"))
+    );
+}
+
+/// What is wrong with a checkout to read of the job `J-1` after `change`.
+fn read_checkout(change: impl Fn(&mut Worktree)) -> Result<(), String> {
+    let mut worktree = Worktree {
+        repo: "/srv/remote.git".into(),
+        base_branch: "main".into(),
+        task_id: "J-1".into(),
+        read_branch: "task/T-1".into(),
+        last_failure: "invalid-result\n".into(),
+        files: vec![TextFile {
+            name: "question.txt".into(),
+            text: "?".into(),
+        }],
+        ..Worktree::default()
+    };
+    change(&mut worktree);
+    check(&Body::Assign(Assign {
+        job_id: "J-1".into(),
+        attempt: 1,
+        worktree: Some(worktree),
+        ..Assign::default()
+    }))
+}
+
+#[test]
+fn a_checkout_to_read_names_a_branch_and_nothing_of_another_placement() {
+    let changes: [fn(&mut Worktree); 5] = [
+        |wt| wt.judged_head = true,
+        |wt| wt.branch = "task/T-1".into(),
+        |wt| wt.start_from_sha = "a".repeat(40),
+        |wt| wt.previous_verdict = "V-1".into(),
+        |wt| wt.task_text = "T-1".into(),
+    ];
+
+    assert_eq!(read_checkout(|_| ()), Ok(()));
+    for (n, change) in changes.into_iter().enumerate() {
+        assert_eq!(
+            read_checkout(change),
+            Err("a checkout to read names its branch and its files only".into()),
+            "change {n}"
+        );
+    }
+    assert_eq!(
+        read_checkout(|wt| wt.read_branch = "-x".into()),
+        Err("read_branch \"-x\" is not a branch name the factory takes: it starts with '-'".into())
+    );
+}
+
+/// The placement deletes what is in its directory, and `T-1/a1` can hold the
+/// uncommitted work of a run.
+#[test]
+fn a_checkout_to_read_is_not_placed_in_the_directory_of_a_task() {
+    assert_eq!(
+        read_checkout(|wt| wt.task_id = "T-1".into()),
+        Err("a checkout to read is placed for its job \"J-1\", not for \"T-1\"".into())
+    );
+}
+
+#[test]
+fn the_files_of_a_checkout_to_read_are_checked_and_no_other_run_has_any() {
+    let out = |wt: &mut Worktree| wt.files[0].name = "../question.txt".into();
+    let no_branch = |wt: &mut Worktree| {
+        wt.read_branch = String::new();
+        wt.branch = "task/T-1".into();
+    };
+
+    assert_eq!(
+        read_checkout(out),
+        Err(
+            "the name of file 1 must be letters, digits, '-' or '_' and then '.txt', \
+             starting with a letter or a digit, and at most 100 bytes"
+                .into()
+        )
+    );
+    assert_eq!(
+        read_checkout(no_branch),
+        Err("only a checkout to read has files beside it".into())
     );
 }

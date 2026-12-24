@@ -35,7 +35,7 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
             (reg.protocol_major, reg.protocol_minor),
             reg.tags.clone()
         ),
-        ("h-test", (1, 2), vec!["linux".to_owned()])
+        ("h-test", (1, 3), vec!["linux".to_owned()])
     );
     assert_eq!(
         reg.runtimes
@@ -733,6 +733,35 @@ async fn a_url_the_users_git_config_rewrites_is_not_rewritten_for_a_judged_head(
             .contains("elsewhere.git' does not appear to be a git repository"),
         "{}",
         reject.detail
+    );
+}
+
+/// Git can keep refs in another format, and a later version does so unless it
+/// is told not to. A git that does not know the format runs this test too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_moves_to_the_next_run_also_where_git_has_another_default_for_refs() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let format = Path::new("reftable");
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("GIT_DEFAULT_REF_FORMAT", format)]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"outcome": "finish"}))]});
+
+    link.send(1, host.assign("J-1", "T-1", &steps)).await;
+    link.until(is_terminal).await;
+    let core_msg::Body::Assign(mut fix) = host.assign("J-2", "T-2", &steps) else {
+        unreachable!()
+    };
+    fix.worktree.as_mut().unwrap().branch = "task/T-1".into();
+    link.send(2, core_msg::Body::Assign(fix)).await;
+    let of_the_fix = link
+        .until(|b| matches!(b, Body::Reject(_)) || is_terminal(b))
+        .await;
+
+    assert_eq!(
+        shapes(&of_the_fix),
+        ["accept J-2", "started J-2", "init sess-1", "result J-2"]
     );
 }
 

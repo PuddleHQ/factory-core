@@ -16,6 +16,7 @@
 //! (starts the `factory` server of `<state-dir>/mcp.json`, initializes it,
 //! calls the tool and appends the tool's text to `log`). Like `claude -p`,
 //! after it emits a `result` it waits for stdin to close before exiting 0.
+//! With `"ends_in_ms": n` beside the steps, it ends that long after a SIGTERM.
 //! Run with `--resume <session>`, it plays `resume_steps` of the saved script.
 #![expect(
     clippy::expect_used,
@@ -29,7 +30,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use fc_proto::judged::CHECKOUT;
+use nix::sys::signal::{Signal, raise};
 use serde_json::Value;
+use tokio::signal::unix::{SignalKind, signal};
 
 /// `--hide <pid file> <end file>`: hides the environment of this process, as
 /// `ssh-agent` does, writes its pid, and runs until the end file is there or
@@ -45,6 +48,25 @@ fn hide(pid_file: &Path, end: &Path) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// From now on this process ends `wait` after a SIGTERM, and not at once.
+fn end_slowly(wait: Duration) {
+    let (ready, is_ready) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime.expect("a runtime").block_on(async {
+            let mut term = signal(SignalKind::terminate()).expect("a SIGTERM handler");
+            ready.send(()).expect("main waits");
+            term.recv().await;
+        });
+        // No condition to wait for: the time that this process takes to end.
+        std::thread::sleep(wait);
+        raise(Signal::SIGKILL).expect("a signal to this process");
+    });
+    is_ready.recv().expect("the handler is there");
 }
 
 /// Appends `line` to the file `log`.
@@ -83,6 +105,9 @@ fn main() {
         std::fs::write(&saved, script.to_string()).expect("save script");
         (script, "steps")
     };
+    if let Some(ms) = script["ends_in_ms"].as_u64() {
+        end_slowly(Duration::from_millis(ms));
+    }
     if let Some(log) = script["spawn_log"].as_str() {
         append(log, &format!("{} {steps_key}", std::process::id()));
     }

@@ -224,15 +224,15 @@ fn the_probes_wait_for_a_start_is_from_a_second_to_ten_minutes() {
 }
 
 #[test]
-fn the_limit_on_a_judged_placement_ends_a_minute_before_the_start_deadline_of_the_core() {
+fn the_limit_on_a_judged_placement_leaves_room_for_the_wait_before_it_and_a_minute() {
     let with = |seconds: u64| format!("{REQUIRED}judged_placement_s = {seconds}\n");
     let dir = tempfile::tempdir().unwrap();
     let taken = |seconds| load(dir.path(), &with(seconds)).unwrap().judged_placement_s;
-    assert_eq!([taken(1), taken(540)], [1, 540]);
+    assert_eq!([taken(1), taken(500)], [1, 500]);
     assert_eq!(
-        [error(&with(0)), error(&with(541))],
-        [0, 541].map(|seconds| format!(
-            "judged_placement_s is {seconds}, and must be from 1 to 540: the core ends an attempt \
+        [error(&with(0)), error(&with(501))],
+        [0, 501].map(|seconds| format!(
+            "judged_placement_s is {seconds}, and must be from 1 to 500: the core ends an attempt \
              that has not started after 600 s"
         ))
     );
