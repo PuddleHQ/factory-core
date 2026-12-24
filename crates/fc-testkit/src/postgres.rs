@@ -12,6 +12,7 @@ use fc_store::Store;
 use postgresql_embedded::{PostgreSQL, Settings};
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::fs::File;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -108,12 +109,42 @@ fn settings() -> Settings {
     }
 }
 
+/// `PostgreSQL::setup`, with one process at a time that installs.
+///
+/// Alone, `setup` lets every process that finds no installation unpack one of
+/// its own and rename it into place, and the rename fails when another process
+/// was first. The file it calls a lock keeps nobody out.
+///
+/// The kernel drops this lock with the process that holds it, however that
+/// ends. What a killed process leaves behind is no installation: `setup`
+/// unpacks beside it, and the rename comes last.
+///
+/// # Errors
+///
+/// The lock cannot be taken, or `setup` fails.
+pub async fn set_up(postgres: &mut PostgreSQL) -> postgresql_embedded::Result<()> {
+    let installation = postgres.settings().installation_dir.clone();
+    let mut lock = None;
+    if let Some(parent) = installation.parent()
+        && !installation.exists()
+    {
+        std::fs::create_dir_all(parent)?;
+        let file = File::create(parent.join("fc-testkit.lock"))?;
+        file.lock()?;
+        // Those that waited for the installation make their data directories
+        // at the same time.
+        lock = (!installation.exists()).then_some(file);
+    }
+    let done = postgres.setup().await;
+    drop(lock);
+    done
+}
+
 async fn start() -> Server {
     let mut postgres = PostgreSQL::new(settings());
     // Before anything exists on disk, so a kill during startup is covered too.
     spawn_watchdog(&postgres);
-    postgres
-        .setup()
+    set_up(&mut postgres)
         .await
         .expect("the bundled Postgres installs");
     if let Err(error) = postgres.start().await {

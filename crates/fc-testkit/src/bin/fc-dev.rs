@@ -26,7 +26,7 @@
 use fc_domain::replay::{Diff, Outcome, Part, ReplayError, Replayed, diff, replay, replay_cut};
 use fc_domain::{Event, RULES_VERSION};
 use fc_store::{Snapshot, Store, StoreError};
-use fc_testkit::check_projection;
+use fc_testkit::{check_projection, set_up};
 use postgresql_embedded::{PostgreSQL, Settings, Status};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -120,7 +120,7 @@ fn server(dir: &Path, port: u16) -> Result<PostgreSQL, Error> {
 #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
 async fn start(dir: PathBuf, port: u16, database: String) -> Result<(), Error> {
     let mut postgres = server(&dir, port)?;
-    postgres.setup().await?;
+    set_up(&mut postgres).await?;
     if postgres.status() != Status::Started {
         postgres.start().await?;
     }
