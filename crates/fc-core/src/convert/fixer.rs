@@ -301,10 +301,15 @@ fn brief_file(what: &str, brief: &Brief) -> String {
         finished: brief.finished.as_deref(),
         last_failure: brief.last_failure.as_ref(),
     };
-    let mut rest = json!(brief);
-    if let Value::Object(fields) = &mut rest {
-        fields.retain(|name, _| !["next_step", "finished", "last_failure"].contains(&&**name));
-    }
+    let whole = json!(brief);
+    let rest: serde_json::Map<String, Value> = whole
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !["next_step", "finished", "last_failure"].contains(&name.as_str()))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let rest = Value::Object(rest);
     let mut text = format!(
         "{}\n{rest:#}",
         serde_json::to_string_pretty(&first).unwrap_or_default()
