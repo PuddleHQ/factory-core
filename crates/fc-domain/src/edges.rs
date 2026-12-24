@@ -3,7 +3,7 @@
 
 use crate::ids::TaskId;
 use crate::model::{DepCause, DropReason, TaskState, Until};
-use crate::state::{LandingRecord, PrIntent, Refused, State, Task};
+use crate::state::{LandingRecord, Refused, State, Task};
 use std::collections::BTreeSet;
 
 /// Where an edge stands. The waiting filter, the move and the alert all read
@@ -40,13 +40,11 @@ fn successor(task: &Task) -> Option<(TaskId, DepCause)> {
     }
 }
 
-/// Whether a PR of the task is open, or the core still opens or links one.
+/// Whether a PR of a task that ended is open. The core opens no other one for it
+/// (F6-J140), and links one that just opened before it reads any edge.
 fn has_open_pr(state: &State, task: &Task) -> bool {
     let is_open = |pr| state.landing(pr).is_some_and(LandingRecord::is_open);
-    let is_opened = |intent: &PrIntent| intent.number.is_some();
-    task.pr_to_open().is_some()
-        || task.pr_intent.as_ref().is_some_and(is_opened)
-        || task.prs.iter().any(is_open)
+    task.prs.iter().any(is_open)
 }
 
 impl State {

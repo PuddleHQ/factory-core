@@ -334,6 +334,19 @@ fn an_answer_from_before_the_close_does_not_open_the_pull_request_again() {
     assert_eq!(landing(&sim), LandingState::Closed);
 }
 
+/// The core records the close after GitHub made it. So a poll that asked at that
+/// time asked after the close: somebody opened it again.
+#[test]
+fn an_answer_from_the_time_of_the_close_shows_that_somebody_opened_the_pull_request_again() {
+    let mut sim = closing();
+    sim.input(closed(None));
+
+    let on_open = poll(&mut sim, red);
+
+    assert_eq!(on_open, []);
+    assert_eq!(landing(&sim), LandingState::Red);
+}
+
 /// Whoever opens it again wants it open. The core has no row for it.
 #[test]
 fn a_pull_request_that_somebody_opens_again_stays_open_and_the_core_lands_nothing() {
@@ -923,6 +936,34 @@ fn an_armed_head_is_disarmed_and_closed() {
     // The head is green, and no pre-check says that its row has ended.
     assert_eq!(landing(&sim), LandingState::Green);
     assert_eq!(on_disarm, []);
+}
+
+/// The answer to the close came 2 min after the disarm. It says that no entry
+/// outlived the arm, so the poller has nothing more to record (F6-J102).
+#[test]
+fn the_answer_to_the_close_ends_the_wait_for_an_entry_of_the_arm_that_ended() {
+    let mut sim = landing_on(&["ci"]);
+    poll(&mut sim, |_| {});
+    sim.input(armed(HEAD));
+    let paused = TaskState::Paused {
+        reason: "later".into(),
+    };
+    sim.input(changed(
+        1,
+        TaskState::Running,
+        paused,
+        TransitionCause::Hold,
+    ));
+    let asked = sim.state.landings[0].disarm_requested.clone().unwrap();
+    sim.input(EventBody::LanderDisarmed(asked));
+    give_drop(&mut sim, 1);
+    sim.advance(Span::secs(120));
+    let awaits = |sim: &Sim| sim.state.landings[0].awaits_answer(sim.clock);
+    let before = awaits(&sim);
+
+    sim.input(closed(None));
+
+    assert_eq!((before, awaits(&sim)), (true, false));
 }
 
 fn close_effect() -> Effect {

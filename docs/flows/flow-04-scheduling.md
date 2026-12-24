@@ -126,8 +126,8 @@ The first line that fits applies, and again if it fits the new task too:
   at a time, after every rule that ends a row and before anything launches. Each move is one
   `task.dep_changed`, so a chain of two follow-ups gives two. A `running` row keeps its edges. If
   it returns to `queued`, they move then.
-- **A PR that the core still opens counts as open** for an `ended` edge (**judgment**, F4-J42).
-  Without that, the row could launch just before the PR appears.
+- **An open PR of the row that ended** keeps an `ended` edge waiting (**judgment**, F4-J42). A PR
+  that the core had yet to open does not: the core owes a row that ended none (F6-J140).
 - **A row behind a row that waits** has no alert of its own (**judgment**, F4-J43). `core status`
   shows for each row what holds it, so the reader follows the names: T-2 waits for T-3, and T-3
   waits for decision D-1. What needs a person is at the end of that line: a decision, a blocked
@@ -534,8 +534,8 @@ and its binding are built with it (**judgment**, F4-J29).
   would bring back the coarse groups that the user rejected on 2026-12-01, when
   one big row held 85 rows behind 3 launches (verified). A glob row is covered
   once its PR shows its real files.
-- **A PR that the core still opens counts as open** (**judgment**, F4-J49), as for an `ended`
-  edge (F4-J42), and nobody knows its files yet. So it holds every file of the repo, and so does
+- **A PR that the core still opens counts as open** (**judgment**, F4-J49), and nobody
+  knows its files yet. So it holds every file of the repo, and so does
   one that no poll has shown.
   - The pass that takes the result of a run also frees its slot. Without this rule the next row
     launches in that pass, and the files of the PR come too late for it.
@@ -1132,7 +1132,7 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
 - **F4-J41** (2026-12-23, adds to F4-J19): when edges move, and which edges the search for a
   cycle follows.
 - **F4-J42** (2026-12-23, adds to F4-J19): a PR that the core still opens keeps an `ended` edge
-  waiting.
+  waiting. Since F6-J140 (2026-12-24) the core opens none for a row that ended, so only an open PR does.
 - **F4-J43** (2026-12-23): a row behind a row that waits is no alert. `core status` shows the
   line.
 - **F4-J44** (2026-12-23, adds to F4-J24): a drop is refused while the core still opens the
