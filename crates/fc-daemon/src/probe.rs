@@ -23,6 +23,11 @@ const REFRESH_WAIT_MAX: Duration = Duration::from_secs(120);
 /// How long a daemon that stops waits for tmux to end the probe.
 const END_WAIT: Duration = Duration::from_secs(5);
 
+/// How often the daemon tries to start the probe's session, and how long it
+/// waits between two tries.
+const NEW_SESSION_TRIES: u32 = 5;
+const NEW_SESSION_WAIT: Duration = Duration::from_millis(200);
+
 /// The daemon's own tmux server, not the user's.
 pub struct Tmux {
     socket: PathBuf,
@@ -41,11 +46,31 @@ impl Tmux {
 
     /// What tmux answers to `args`, if it succeeds.
     async fn call(&self, args: &[&str]) -> Option<String> {
-        let _turn = self.turn.acquire().await.ok()?;
+        self.try_call(args).await.ok()
+    }
+
+    /// What tmux answers to `args`, or its error.
+    async fn try_call(&self, args: &[&str]) -> Result<String, String> {
+        let _turn = self.turn.acquire().await.map_err(|e| e.to_string())?;
         self.run(args).await
     }
 
-    async fn run(&self, args: &[&str]) -> Option<String> {
+    /// Starts a session. The session that ended just before it can have been
+    /// the last one of the server, and a call that reaches the server while it
+    /// exits fails. So a failed start is tried again (F5-J106).
+    async fn new_session(&self, args: &[&str]) -> Result<(), String> {
+        let mut tries = 1;
+        while let Err(why) = self.try_call(args).await {
+            if tries == NEW_SESSION_TRIES {
+                return Err(format!("tmux starts no session: {why}"));
+            }
+            tries += 1;
+            tokio::time::sleep(NEW_SESSION_WAIT).await;
+        }
+        Ok(())
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<String, String> {
         let out = Command::new("tmux")
             .arg("-S")
             .arg(&self.socket)
@@ -53,10 +78,12 @@ impl Tmux {
             .args(args)
             .output()
             .await
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        }
     }
 
     /// Ends the server with the probe's session, also one that a crashed
@@ -68,7 +95,7 @@ impl Tmux {
             if let Ok(turn) = self.turn.acquire().await {
                 turn.forget();
             }
-            self.run(&["kill-server"]).await;
+            self.run(&["kill-server"]).await.ok();
         };
         if tokio::time::timeout(END_WAIT, ending).await.is_err() {
             crate::log(&format!(
@@ -352,7 +379,7 @@ impl Probe {
             &dir,
         ];
         args.extend(self.command.iter().map(String::as_str));
-        self.tmux.call(&args).await;
+        self.tmux.new_session(&args).await?;
         let wait = Duration::from_secs(self.cfg.start_wait_s);
         let mut last = Screen::Blank;
         match tokio::time::timeout(wait, self.pass_first_screen(&mut last)).await {
