@@ -1008,16 +1008,16 @@ Rendered from state (confirmed 2026-12-13). The layout is **judgment** (F4-J18).
 | where | the user sees | the user can do |
 |---|---|---|
 | Queue (`core queue` in the MWE) | every waiting and queued row and job in order, with its band, its binding with current numbers, and how long it has been bound; above them the held `unstick` requests (F4-J33) | change a priority; remove a dep; drop a row |
-| Header line | "N running, M ready but held, K not ready yet; held most often by <idle reason>" | — |
+| Header line | "N running, M ready but held, K not ready yet, 1 unstick held; held most often by <idle reason>" | — |
 | Pool | used % against the line for both windows, the mode, and when the pool lets work that is not P0 start | — |
 | Alerts | the five alerts of §6 | acknowledge |
 
-**`core queue`** (F4-J71 to F4-J74) is a read for the driver and the user, and it records nothing.
+**`core queue`** (F4-J71 to F4-J75) is a read for the driver and the user, and it records nothing.
 Every fact comes from the function that a launch goes by (`State::queue_view`), at the clock of the last
 pass. An example at 12:00Z, with a STOP on the area `core` and a pool over its line:
 
 ```
-0 running, 3 ready but held, 1 not ready yet; held most often by stop: "area=core STOP until 2026-12-24T14:00:38Z"
+0 running, 3 ready but held, 1 not ready yet, 1 unstick held; held most often by stop: "area=core STOP until 2026-12-24T14:00:38Z"
 pool sub hold | 5 h: 70 % used, line 56 % | 7 d: 0 % used, line 20 % | the pool lets work that is not P0 start: 2026-12-24T13:45:43Z
 unstick T-1 [P2] | since 2026-12-24T12:00:38Z: "area=core STOP until 2026-12-24T14:00:38Z" | "add a health endpoint"
 1. T-3 [P0] P0 | since 2026-12-24T12:00:39Z: "no online host with gpu has a free slot for claude-cli" | "train the model"
@@ -1029,7 +1029,8 @@ unstick T-1 [P2] | since 2026-12-24T12:00:38Z: "area=core STOP until 2026-12-24T
 - **The header.** *Running* counts the live attempts. A row at its pull request is not one of them.
   *Ready but held* are the candidates, which only a gate holds, and *not ready yet* is what a filter
   holds (§1). The reason is that of §6, with the numbers of now. It is the one that holds the most of what
-  is ready, and in a tie the earlier gate of §4. Without one the header says `nothing that is ready is held`.
+  is ready, and in a tie the earlier gate of §4. Without one the header ends after the counts. The held
+  `unstick` requests are counted apart, and only when there are any.
 - **A pool.** The mode is `free`, `slow` or `hold` for work that is not P0. `stop` and `stale` take its
   place when the usage gate holds P0 work too. The start is `now`, a time, or `not known`. This is the view of the
   pool alone: a STOP or a full host can still hold everything. A window whose reset has passed shows its

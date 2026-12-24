@@ -545,6 +545,8 @@ fn apply_worker(
                 source: TaskSource::NeedsDecision {
                     parent: task.task_id,
                 },
+                fix_of: None,
+                rulings: Vec::new(),
             }));
             out.push(transition(
                 TaskState::Done {
@@ -584,6 +586,8 @@ fn follow_up_rows(state: &State, parent: &Task, entries: &[FollowUp]) -> Batch {
                 source: TaskSource::FollowUp {
                     parent: parent.task_id,
                 },
+                fix_of: None,
+                rulings: Vec::new(),
             })
         })
         .collect()

@@ -8,7 +8,7 @@ use crate::model::{
     Check, Conclusion, DisarmReason, LandingState, LastRemoval, Mergeable, PrState, PrecheckRule,
     ReviewSubject, ReviewVerdict, StopScope, TaskState,
 };
-use crate::payload::{Judged, JudgmentRecorded, PrClosed, PrObserved};
+use crate::payload::{JudgmentRecorded, PrClosed, PrObserved};
 use crate::state::{
     AutoMerge, Close, LandingRecord, Refusal, Repo, RepoSettings, State, Stop, Task, Unqueued,
 };
@@ -79,11 +79,11 @@ impl<'s> OwnVerdict<'s> {
         if !requires_review(state, repo) {
             return Self::NotRequired;
         }
-        let Some(judgment) = judgment() else {
+        let judged = judgment().and_then(|judgment| Some((judgment, judgment.judged.review()?)));
+        let Some((judgment, review)) = judged else {
             return Self::Missing;
         };
-        let Judged::Review { verdict, .. } = &judgment.judged;
-        match verdict {
+        match review.verdict {
             ReviewVerdict::Pass | ReviewVerdict::Notes => Self::Passes(judgment),
             ReviewVerdict::Block => Self::Blocks(judgment),
         }
@@ -121,7 +121,7 @@ pub(crate) fn closed(state: &State, record: &mut LandingRecord, seq: u64, e: &Pr
         record.state = LandingState::Closed;
         if merged {
             record.state = LandingState::Merged;
-            note_merge(state, record);
+            note_merge(state, record, e.merge_commit_sha.as_deref());
         }
         return;
     };
@@ -137,9 +137,18 @@ pub(crate) fn closed(state: &State, record: &mut LandingRecord, seq: u64, e: &Pr
     observe(state, record, seq, &seen);
 }
 
-fn note_merge(state: &State, record: &mut LandingRecord) {
+/// A poll can bring the run of the merge commit before it brings the merge, so
+/// a run of that commit is no run from before it.
+fn note_merge(state: &State, record: &mut LandingRecord, merge_commit: Option<&str>) {
     let own = own_verdict(state, &record.pr, &record.head_sha);
     record.merged_unreviewed = (!own.lets_land()).then(|| record.head_sha.clone());
+    let runs = state.repos.get(&record.pr.repo).map(|r| &r.branch_runs);
+    record.runs_at_merge = runs
+        .into_iter()
+        .flatten()
+        .filter(|(_, run)| Some(run.head_sha.as_str()) != merge_commit)
+        .map(|(workflow, run)| (workflow.clone(), run.head_sha.clone()))
+        .collect();
 }
 
 /// Folds one observation, the event `seq`, into the record.
@@ -196,7 +205,7 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
     let known_merged = record.state == LandingState::Merged;
     settle(state, record);
     if record.state == LandingState::Merged && !known_merged {
-        note_merge(state, record);
+        note_merge(state, record, seen.merge_commit_sha.as_deref());
     }
     // Whoever opens the PR or queues the head again is not the core. Nothing
     // resets `was_queued` at a new arm, since no rule arms a head that is

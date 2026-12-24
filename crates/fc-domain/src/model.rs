@@ -6,8 +6,8 @@
 //! the rules.
 
 use crate::ids::{
-    AttemptRef, Bp, HostId, JobId, JudgmentId, ParseIdError, PoolId, PrRef, RepoName, RuntimeName,
-    Size, Span, Tags, TaskId, Timestamp,
+    AttemptRef, Bp, DecisionId, HostId, JobId, JudgmentId, OptionId, ParseIdError, PoolId, PrRef,
+    RepoName, RuntimeName, Size, Span, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use serde::{Deserialize, Serialize};
@@ -115,8 +115,13 @@ pub enum BlockedReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum DropReason {
-    DuplicateOf { task_id: TaskId },
+    DuplicateOf {
+        task_id: TaskId,
+    },
     User,
+    /// The pull request that a fix row repairs was closed and not merged
+    /// (F6-J14). Its [`FixOf`] says which one.
+    PrClosed,
 }
 
 /// How the row ended whose open PR the core closes (F6-J14).
@@ -268,6 +273,106 @@ pub enum TaskSource {
     FollowUp { parent: TaskId },
     /// The follow-up of a `finish-needs-decision` result (Q1).
     NeedsDecision { parent: TaskId },
+    /// A round of the fixer ladder (flow 1 §4). Its [`FixOf`] says of what.
+    Fix,
+    /// A row of the option that a decision was ruled for (flow 2 §6).
+    Decision {
+        decision_id: DecisionId,
+        option_id: OptionId,
+    },
+    /// The research that a steer of a decision asked for (flow 2 §2).
+    Steer { decision_id: DecisionId },
+}
+
+/// The pull request of another row that a row repairs (flow 1 §1, J79).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixOf {
+    /// The row that the pull request belongs to. The fix goes to its branch.
+    pub task_id: TaskId,
+    pub repo: RepoName,
+    pub pr: u64,
+    /// The head that the round started on, which the fix has to move (flow 5
+    /// §5.2). The first head of an attempt does not say it: an attempt before
+    /// it can have pushed.
+    pub head_sha: String,
+    pub reason: FixReason,
+}
+
+impl FixOf {
+    #[must_use]
+    pub fn pr_ref(&self) -> PrRef {
+        PrRef {
+            repo: self.repo.clone(),
+            number: self.pr,
+        }
+    }
+}
+
+/// Why a round started (flow 1 §4), as the core knew it then. The record of the
+/// pull request can move on before a later attempt of the row starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum FixReason {
+    /// The core's own verdict on the head is `block`. The judgment has the
+    /// findings. `checks` are the required checks that failed as well.
+    Block {
+        judgment_id: JudgmentId,
+        checks: Vec<FailedCheck>,
+    },
+    /// Required checks failed on the head, and the core's verdict does not
+    /// block it.
+    Checks { checks: Vec<FailedCheck> },
+    /// The head conflicts with the base branch.
+    Conflict,
+    /// The merge queue took the head out without a merge. `reason` is GitHub's
+    /// word for it, and empty when GitHub names none.
+    QueueRemoval { reason: GithubText },
+}
+
+/// A required check that failed on the head of a fix round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedCheck {
+    pub name: GithubText,
+    pub run_id: Option<u64>,
+}
+
+impl FailedCheck {
+    /// The first [`knobs::FIX_CHECKS_MAX`] of the `failed` checks.
+    pub fn list<'c>(failed: impl IntoIterator<Item = &'c Check>) -> Vec<Self> {
+        let failed = failed.into_iter().take(knobs::FIX_CHECKS_MAX);
+        failed
+            .map(|check| Self {
+                name: GithubText::new(&check.name),
+                run_id: check.run_id,
+            })
+            .collect()
+    }
+}
+
+/// A text that GitHub wrote, cut to [`knobs::FIX_TEXT_MAX`] characters. Others
+/// can choose it, so a run gets it in a file and never in its prompt (F5-J33).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GithubText(String);
+
+impl GithubText {
+    #[must_use]
+    pub fn new(text: &str) -> Self {
+        Self(text.chars().take(knobs::FIX_TEXT_MAX).collect())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One ruling of a decision (flow 2 §6). The number goes up when another
+/// option replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulingRef {
+    pub decision_id: DecisionId,
+    pub ruling_no: u32,
 }
 
 // ---------- jobs and attempts (flow 5) ----------
@@ -394,6 +499,14 @@ impl TasklessWork {
     pub fn kind(&self) -> JobKind {
         match self {
             Self::Review { .. } => JobKind::Review,
+        }
+    }
+
+    /// The head that a review judges. `None` for work of another kind.
+    #[must_use]
+    pub fn review(&self) -> Option<&ReviewSubject> {
+        match self {
+            Self::Review { subject } => Some(subject),
         }
     }
 

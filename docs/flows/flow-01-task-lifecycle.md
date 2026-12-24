@@ -120,8 +120,17 @@ the row otherwise:
 - `prs` ([§1.1](../05-glossary.md#11-taskstate)): the structured PR column, empty at creation; the core fills it
   when a PR is linked, through the one event `task.pr_linked` (confirmed
   2026-12-13, Q2; the event **judgment**, J93).
-- `fix_of` — on a fixer row only: `{task_id, repo, pr}`, the task whose PR it
-  fixes (confirmed 2026-12-20, decision A). The fixer's job pushes to that
+- `fix_of` — on a fixer row only: `{task_id, repo, pr, head_sha, reason}`, the task whose PR it
+  fixes (confirmed 2026-12-20, decision A), the head that the round started on, and why it started. A
+  round can take several attempts, and the head that a later one starts from can be the
+  push of an earlier one, so only the row can say which head the fix has to move
+  (**judgment**, J79). The `reason` is `block` with the id of the judgment and the
+  required checks that failed as well, `checks` with the failed required checks,
+  `conflict`, or `queue-removal` with GitHub's word for it. A check has its name and its
+  run id. The row keeps the reason because the PR can move on before a later attempt
+  starts. It names at most FIX_CHECKS_MAX (50) checks, and each text of GitHub is cut to
+  FIX_TEXT_MAX (500) characters (**judgment**, J79). The run gets those texts in a file
+  and never in its prompt (F5-J33). The fixer's job pushes to that
   task's PR branch; the PR stays in the original task's `prs`, and the original
   stays `running` (`waiting-on-pr`). A `red`-mode investigator on the ladder is
   a `fix_of` row too (**judgment**, J79).

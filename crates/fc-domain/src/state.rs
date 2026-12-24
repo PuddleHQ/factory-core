@@ -11,16 +11,16 @@ use crate::knobs;
 use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
-    CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobKind,
-    JobState, KeptPath, KillReason, LandingState, LastRemoval, LimitSource, Limits, MergeState,
-    PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason, ReleaseCause,
-    Resources, ReviewSubject, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
-    StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals,
-    Until, UsageWindow,
+    CoreConfig, Effect, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties, HostState,
+    JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval, LimitSource, Limits,
+    MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason,
+    ReleaseCause, Resources, ReviewSubject, RevokeOutcome, RulingRef, RunningAttempt, RuntimeInfo,
+    SampleSource, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless,
+    Tier, Totals, Until, UsageWindow,
 };
 use crate::pace::PacedStart;
 use crate::payload::{
-    InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrClose, PrObserved, ReviewStatus,
+    InputRefused, JudgmentRecorded, LanderDisarm, PrClose, PrHeadAttested, PrObserved, ReviewStatus,
 };
 use crate::rules::reviews;
 use serde::{Deserialize, Serialize};
@@ -29,8 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
-/// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 48;
+/// to `State` or to what `apply` does. A change that shows only after an event
+/// that no log holds yet needs none, since no stored state has it.
+pub const STATE_VERSION: u32 = 49;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -396,6 +397,13 @@ pub struct Task {
     pub deps: BTreeMap<TaskId, Until>,
     pub needs: Vec<DecisionId>,
     pub source: TaskSource,
+    /// On a fix row only: what it repairs.
+    pub fix_of: Option<FixOf>,
+    /// The rulings that the row exists for (F2-J16).
+    pub rulings: Vec<RulingRef>,
+    /// The rulings that a launch of the row followed: the one in force of each
+    /// decision that it needed then (F2-J17).
+    pub ran_with: Vec<RulingRef>,
     pub state: TaskState,
     /// J101: the task's newest job. "The task's current attempt" is this
     /// job's newest attempt.
@@ -838,7 +846,8 @@ pub struct Removals {
 /// newest observed head. `arm_requested`, `was_queued`, `was_armed`,
 /// `unqueued`, `unqueued_arms`, `removals.settled` and `refusal` hold for that
 /// head only and reset when it changes; `auto_merge`, `disarm_requested`,
-/// `arm_ended` and `removals.latest` are about the PR and outlive a head.
+/// `arm_ended`, `removals.latest` and `attested` are about the PR and outlive
+/// a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
     pub pr: PrRef,
@@ -885,6 +894,14 @@ pub struct LandingRecord {
     /// passing verdict of the core on it, on a repo that required `review`
     /// then. It is judged once and stays (F6-J32).
     pub merged_unreviewed: Option<String>,
+    /// The commit of the newest completed run of each workflow on the
+    /// integration branch when the core saw the merge, without a run of the
+    /// merge commit itself. A run that tells whether the merge broke something
+    /// is on another commit than these (F6-J10).
+    pub runs_at_merge: BTreeMap<String, String>,
+    /// The last head that a fix row pushed. The row that the PR belongs to
+    /// attests its own heads with its results.
+    pub attested: Option<PrHeadAttested>,
     pub refusal: Option<Refusal>,
     /// The `review.status_requested` of the PR that no opposite status of
     /// another PR covered. They outlive a head: a commit gets one status per
@@ -1146,8 +1163,8 @@ impl State {
     #[must_use]
     pub fn verdict_on(&self, head: &ReviewSubject) -> Option<&JudgmentRecorded> {
         self.judgments.values().find(|judgment| {
-            let Judged::Review { subject, .. } = &judgment.judged;
-            subject == head
+            let review = judgment.judged.review();
+            review.is_some_and(|review| review.subject == head)
         })
     }
 
@@ -1157,8 +1174,10 @@ impl State {
     #[must_use]
     pub fn last_verdict(&self, head: &ReviewSubject) -> Option<&JudgmentRecorded> {
         self.judgments.values().rev().find(|judgment| {
-            let Judged::Review { subject, .. } = &judgment.judged;
-            subject.pr_ref() == head.pr_ref() && subject.head_sha != head.head_sha
+            judgment.judged.review().is_some_and(|review| {
+                let subject = review.subject;
+                subject.pr_ref() == head.pr_ref() && subject.head_sha != head.head_sha
+            })
         })
     }
 

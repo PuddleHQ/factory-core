@@ -640,17 +640,22 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
 }
 
 fn queue(reply: &pb::QueueReply) -> Vec<String> {
+    let unsticks = match reply.unsticks.len() {
+        0 => String::new(),
+        1 => ", 1 unstick held".to_owned(),
+        n => format!(", {n} unsticks held"),
+    };
     let why = if reply.stopped_wait.is_empty() {
-        "nothing that is ready is held".to_owned()
+        String::new()
     } else {
         format!(
-            "held most often by {}: {}",
+            "; held most often by {}: {}",
             reply.stopped_by,
             quoted(&reply.stopped_wait)
         )
     };
     let mut lines = vec![format!(
-        "{} running, {} ready but held, {} not ready yet; {why}",
+        "{} running, {} ready but held, {} not ready yet{unsticks}{why}",
         reply.running, reply.candidates, reply.waiting
     )];
     lines.extend(reply.pools.iter().map(|p| {

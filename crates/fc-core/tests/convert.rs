@@ -117,6 +117,8 @@ fn state_with(probe_pool: Option<&str>) -> State {
             deps: Vec::new(),
             needs: Vec::new(),
             source: TaskSource::Cli,
+            fix_of: None,
+            rulings: Vec::new(),
         }),
     );
     apply(

@@ -1,0 +1,157 @@
+//! What an attempt works on, and the `Assign` that tells a daemon.
+
+use super::prompt::render_prompt;
+use super::schema::result_schema;
+use super::{review, wire_name};
+use fc_domain::model::{JobKind, ReviewSubject, TasklessWork};
+use fc_domain::payload::JudgmentRecorded;
+use fc_domain::state::{Attempt, Job, Owner, State, Task, Wait};
+use fc_domain::{AttemptRef, RepoName};
+use fc_proto::hostlink::v1 as pb;
+
+/// The daemon's scripted runtime (`fc-fake-runtime`).
+pub const FAKE_RUNTIME: &str = "fake";
+
+/// What an attempt works on, which its `Assign` is built from: the row of a
+/// task's job, or the subject of a job without a task.
+#[derive(Debug, Clone, Copy)]
+pub enum Assigned<'a> {
+    Task(&'a Task),
+    Review {
+        subject: &'a ReviewSubject,
+        wait: &'a Wait,
+        /// The row that the PR belongs to.
+        row: Option<&'a Task>,
+        last_verdict: Option<&'a JudgmentRecorded>,
+    },
+}
+
+impl<'a> Assigned<'a> {
+    /// `None` for the job of a task the state does not hold.
+    #[must_use]
+    pub fn of(state: &'a State, job: &'a Job) -> Option<Self> {
+        match &job.owner {
+            Owner::Task { task_id, .. } => state.tasks.get(task_id).map(Self::Task),
+            Owner::Own { job, wait, .. } => Some(match &job.work {
+                TasklessWork::Review { subject } => Self::Review {
+                    subject,
+                    wait,
+                    row: state.row_of(&subject.pr_ref()),
+                    last_verdict: state.last_verdict(subject),
+                },
+            }),
+        }
+    }
+
+    /// The repo the attempt's checkout is of. `None` for work that reads
+    /// no repo.
+    #[must_use]
+    pub fn repo(&self) -> Option<&'a RepoName> {
+        match self {
+            Self::Task(task) => Some(&task.repo),
+            Self::Review { subject, .. } => Some(&subject.repo),
+        }
+    }
+}
+
+/// `remote` is where the daemon clones and pushes: the repo name, or the
+/// path or URL the config maps it to. `base_branch` is the repo's
+/// integration branch, whose head the daemon resolves on the remote (J127).
+#[must_use]
+pub fn assign(
+    work: Assigned<'_>,
+    at: AttemptRef,
+    attempt: &Attempt,
+    remote: String,
+    base_branch: String,
+    token: Option<pb::TokenGrant>,
+) -> pb::Assign {
+    let fake = attempt.runtime.0 == FAKE_RUNTIME;
+    let (kind, rendered_prompt, worktree) = match work {
+        Assigned::Task(task) => (
+            JobKind::from(task.kind),
+            // The test runtime's prompt is its script: the task text as given.
+            if fake {
+                task.text.clone()
+            } else {
+                render_prompt(task, &task.brief)
+            },
+            pb::Worktree {
+                branch: task.branch(),
+                start_from_sha: task.brief.state.head_sha.clone().unwrap_or_default(),
+                task_id: task.task_id.to_string(),
+                ..pb::Worktree::default()
+            },
+        ),
+        Assigned::Review {
+            subject,
+            wait,
+            row,
+            last_verdict,
+        } => {
+            let (prompt, worktree) = review::run(at.job_id, subject, wait, row, last_verdict);
+            (JobKind::Review, prompt, worktree)
+        }
+    };
+    // `judged_head` is one property of the kind, so that every kind that
+    // judges a head gets the same checkout, tools and runtime settings.
+    let worktree = pb::Worktree {
+        repo: remote,
+        base_branch,
+        judged_head: kind.judges_a_head(),
+        ..worktree
+    };
+    let limits = kind.limits();
+    pb::Assign {
+        job_id: at.job_id.to_string(),
+        attempt: at.attempt,
+        kind: wire_name(kind),
+        runtime: attempt.runtime.0.clone(),
+        model: attempt.model.clone(),
+        rendered_prompt,
+        result_schema_json: result_schema(kind),
+        limits: Some(pb::Limits {
+            turn_ceiling: limits.turn_ceiling,
+            token_budget: limits.token_budget,
+            token_ceiling: limits.token_ceiling,
+            result_resume_max_tokens: limits.result_resume_max_tokens,
+        }),
+        worktree: Some(worktree),
+        tools: Some(tool_profile(kind)),
+        token,
+    }
+}
+
+/// The tools of a job kind (flow 5 §4.1, F5-J18): the built-in tools that
+/// exist in the run, the ones pre-approved under `dontAsk`, and the deny
+/// patterns. No profile has `gh`: the core is the only GitHub client. MCP
+/// tools are not in `--tools`; under `dontAsk` one that is not pre-approved
+/// is denied, so only the daemon's `brief_update` is allowed and no `mcp__`
+/// deny pattern is needed (a blanket `mcp__*` would deny it too).
+fn tool_profile(kind: JobKind) -> pb::ToolProfile {
+    let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    if kind.judges_a_head() {
+        // No shell: a prefix rule on a command is no boundary (`git log
+        // --output=<file>` writes a file). Nothing is pre-approved either:
+        // under `dontAsk` a read inside the working directory needs no
+        // approval, and one outside it is denied. A job without a task has
+        // no brief to update.
+        return pb::ToolProfile {
+            tools: list(&["Read", "Glob", "Grep"]),
+            allow: Vec::new(),
+            deny: Vec::new(),
+        };
+    }
+    let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
+    pb::ToolProfile {
+        tools: list(&files_and_shell),
+        allow: list(&[&files_and_shell[..], &["mcp__factory__brief_update"]].concat()),
+        deny: list(&[
+            "WebFetch",
+            "WebSearch",
+            "Bash(git push --force*)",
+            "Bash(gh *)",
+            "Bash(curl *)",
+        ]),
+    }
+}

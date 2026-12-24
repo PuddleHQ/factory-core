@@ -15,7 +15,6 @@ use crate::model::{
     Alert, AlertKind, BlockedReason, JobState, LandingState, PoolState, RejectReason, Subject,
     TaskState, TasklessWork, Tier,
 };
-use crate::payload::Judged;
 use crate::placement::{Board, Candidate};
 use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, Stall, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -406,11 +405,11 @@ fn review_mismatches(state: &State) -> impl Iterator<Item = Alert> + '_ {
             format!("merged at {head} without a passing verdict of the core")
         } else {
             let shown = reviews::contradiction(state, record).filter(|shown| shown.is_later)?;
-            let Judged::Review { verdict, .. } = &shown.judgment.judged;
+            let review = shown.judgment.judged.review()?;
             format!(
                 "GitHub shows the opposite of {} {} on {}",
                 shown.judgment.judgment_id,
-                name(*verdict),
+                name(review.verdict),
                 record.head_sha
             )
         };

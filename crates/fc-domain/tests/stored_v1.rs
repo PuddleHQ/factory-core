@@ -455,3 +455,196 @@ fn a_v1_row_without_a_list_of_deps_does_not_decode() {
         assert!(matches!(error, DecodeError::Payload { .. }), "{error:?}");
     }
 }
+
+/// A v2 row was from before rows that repair a pull request and rows that a
+/// decision made.
+#[test]
+fn a_v2_row_repairs_nothing_and_comes_from_no_ruling() {
+    let deps = json!([{"task_id": "T-1", "until": "ended"}]);
+    let expected = TaskCreated {
+        deps: vec![Edge {
+            task_id: TaskId(1),
+            until: Until::Ended,
+        }],
+        fix_of: None,
+        rulings: Vec::new(),
+        ..task(3, Priority::P2)
+    };
+
+    let body = EventBody::from_envelope(stored("task.created", 2, row_v1(&deps))).unwrap();
+
+    assert_eq!(body, EventBody::TaskCreated(expected));
+    let now = body.to_envelope();
+    assert_eq!(now.version, 3);
+    assert_eq!(now.payload["fix_of"], Value::Null);
+    assert_eq!(now.payload["rulings"], json!([]));
+}
+
+/// `row` as the log keeps it, once it reads back as the same row.
+fn stored_row(row: TaskCreated) -> Value {
+    let body = EventBody::TaskCreated(row);
+    assert_eq!(body.kind(), Kind::Decision);
+    let envelope = body.to_envelope();
+    assert_eq!(EventBody::from_envelope(envelope.clone()).unwrap(), body);
+    envelope.payload
+}
+
+fn fix_of(reason: FixReason) -> FixOf {
+    FixOf {
+        task_id: TaskId(1),
+        repo: REPO.into(),
+        pr: 7,
+        head_sha: HEAD.into(),
+        reason,
+    }
+}
+
+/// Flow 1 §1.
+#[test]
+fn a_fix_row_is_stored_with_the_pull_request_and_the_head_that_it_repairs() {
+    let payload = stored_row(TaskCreated {
+        source: TaskSource::Fix,
+        fix_of: Some(fix_of(FixReason::Conflict)),
+        ..task(2, Priority::P0)
+    });
+
+    assert_eq!(payload["source"], json!({"kind": "fix"}));
+    assert_eq!(
+        payload["fix_of"],
+        json!({
+            "task_id": "T-1",
+            "repo": REPO,
+            "pr": 7,
+            "head_sha": HEAD,
+            "reason": {"kind": "conflict"},
+        })
+    );
+    assert_eq!(fix_of(FixReason::Conflict).pr_ref(), pr(7));
+}
+
+/// Flow 1 §4.
+#[test]
+fn a_fix_row_is_stored_with_why_its_round_started() {
+    let failed = |name: &str, run_id| Check {
+        name: name.into(),
+        required: true,
+        conclusion: Some(Conclusion::Failure),
+        run_id,
+    };
+    let stored = |reason| {
+        let row = stored_row(TaskCreated {
+            source: TaskSource::Fix,
+            fix_of: Some(fix_of(reason)),
+            ..task(2, Priority::P0)
+        });
+        row["fix_of"]["reason"].clone()
+    };
+    let checks = FailedCheck::list(&[failed("test", Some(9)), failed("lint", None)]);
+
+    assert_eq!(
+        stored(FixReason::Block {
+            judgment_id: JudgmentId(3),
+            checks: Vec::new(),
+        }),
+        json!({"kind": "block", "judgment_id": "V-3", "checks": []})
+    );
+    assert_eq!(
+        stored(FixReason::Checks { checks }),
+        json!({"kind": "checks", "checks": [
+            {"name": "test", "run_id": 9},
+            {"name": "lint", "run_id": null},
+        ]})
+    );
+    assert_eq!(
+        stored(FixReason::QueueRemoval {
+            reason: GithubText::new("failed_checks"),
+        }),
+        json!({"kind": "queue-removal", "reason": "failed_checks"})
+    );
+}
+
+/// J79: a row is stored for good, so no text of GitHub makes it large.
+#[test]
+fn the_reason_of_a_fix_round_has_limits() {
+    let failed: Vec<Check> = (0..51)
+        .map(|n| Check {
+            name: format!("{n}{}", "\u{e9}".repeat(600)),
+            required: true,
+            conclusion: Some(Conclusion::Failure),
+            run_id: Some(n),
+        })
+        .collect();
+
+    let named = FailedCheck::list(&failed);
+
+    assert_eq!(named.len(), 50);
+    assert_eq!(named[49].run_id, Some(49));
+    let name = format!("49{}", "\u{e9}".repeat(498));
+    assert_eq!(named[49].name.as_str(), name);
+}
+
+/// Flow 2 §6 and §10.
+#[test]
+fn a_row_of_a_decision_is_stored_with_its_option_and_its_ruling() {
+    let decision_id = DecisionId::from("D-1");
+    let option = stored_row(TaskCreated {
+        needs: vec![decision_id.clone()],
+        source: TaskSource::Decision {
+            decision_id: decision_id.clone(),
+            option_id: "A".into(),
+        },
+        rulings: vec![RulingRef {
+            decision_id: decision_id.clone(),
+            ruling_no: 1,
+        }],
+        ..task(4, Priority::P2)
+    });
+    let research = stored_row(TaskCreated {
+        source: TaskSource::Steer { decision_id },
+        ..task(5, Priority::P2)
+    });
+
+    assert_eq!(
+        option["source"],
+        json!({"kind": "decision", "decision_id": "D-1", "option_id": "A"})
+    );
+    assert_eq!(
+        option["rulings"],
+        json!([{"decision_id": "D-1", "ruling_no": 1}])
+    );
+    assert_eq!(
+        research["source"],
+        json!({"kind": "steer", "decision_id": "D-1"})
+    );
+}
+
+/// Flow 6 §7 and §11.
+#[test]
+fn the_end_of_a_fix_row_and_the_head_it_pushed_are_stored_as_flow_6_names_them() {
+    let dropped = changed(
+        2,
+        TaskState::Running,
+        TaskState::Dropped {
+            reason: DropReason::PrClosed,
+        },
+        TransitionCause::PrClosed,
+    );
+    let attested = head_attested(7, HEAD2, at(20, 1));
+
+    for body in [&dropped, &attested] {
+        assert_eq!(&EventBody::from_envelope(body.to_envelope()).unwrap(), body);
+    }
+    assert_eq!(
+        dropped.to_envelope().payload["to"],
+        json!({"state": "dropped", "reason": {"kind": "pr-closed"}})
+    );
+    assert_eq!(
+        serde_json::to_value(&attested).unwrap(),
+        json!({
+            "type": "pr.head_attested", "version": 1,
+            "payload": {
+                "repo": REPO, "number": 7, "head_sha": HEAD2, "job_id": "J-20", "attempt": 1
+            }
+        })
+    );
+}

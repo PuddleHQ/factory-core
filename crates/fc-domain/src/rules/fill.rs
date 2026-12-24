@@ -235,6 +235,8 @@ mod tests {
             deps: vec![],
             needs: vec![],
             source: TaskSource::Cli,
+            fix_of: None,
+            rulings: Vec::new(),
         })
     }
 

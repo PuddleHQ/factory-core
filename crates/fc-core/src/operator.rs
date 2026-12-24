@@ -10,11 +10,11 @@ use crate::stops::{self, End, utc};
 use crate::writer::{Build, Writer, keyed, now};
 use fc_domain::binding::Waiter;
 use fc_domain::model::{
-    Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, ReviewSubject, TaskKind,
-    TaskSource, TaskState, TasklessWork, TransitionCause,
+    Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, ReviewSubject, ReviewVerdict,
+    TaskKind, TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    EffectRetried, HostEnrolled, Judged, JudgmentRecorded, PrClose, Repeats, RepoEnrolled,
+    Answer, EffectRetried, HostEnrolled, Judged, JudgmentRecorded, PrClose, Repeats, RepoEnrolled,
     StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskPriorityChanged,
     TaskUnstuck,
 };
@@ -398,6 +398,8 @@ impl Operator for OperatorService {
                 deps,
                 needs: Vec::new(),
                 source: TaskSource::Cli,
+                fix_of: None,
+                rulings: Vec::new(),
             }))
         });
         let (input, duplicate) = self.record(&r.idempotency_key, actor, build).await?;
@@ -653,13 +655,29 @@ impl Operator for OperatorService {
 }
 
 fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
-    let id = judgment.judgment_id;
-    let Judged::Review {
-        subject,
-        verdict,
-        previous,
-        ..
-    } = &judgment.judged;
+    let shown = match &judgment.judged {
+        Judged::Review {
+            subject,
+            verdict,
+            previous,
+            ..
+        } => review_shown(judgment, subject, *verdict, previous),
+    };
+    pb::JudgmentShowReply {
+        judgment_id: judgment.judgment_id.to_string(),
+        kind: wire_tag(&judgment.judged),
+        job_id: judgment.job_id.to_string(),
+        reason: judgment.reason.clone(),
+        ..shown
+    }
+}
+
+fn review_shown(
+    judgment: &JudgmentRecorded,
+    subject: &ReviewSubject,
+    verdict: ReviewVerdict,
+    previous: &[Answer],
+) -> pb::JudgmentShowReply {
     let answers = previous.iter().map(|answer| pb::JudgmentAnswer {
         finding: answer.finding.clone(),
         fixed: answer.fixed,
@@ -684,18 +702,22 @@ fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
         }
     });
     pb::JudgmentShowReply {
-        judgment_id: id.to_string(),
-        kind: wire_tag(&judgment.judged),
-        job_id: judgment.job_id.to_string(),
         subject: head_name(subject),
         verdict: wire_name(verdict),
-        reason: judgment.reason.clone(),
         findings: findings.collect(),
         previous: answers.collect(),
+        ..pb::JudgmentShowReply::default()
     }
 }
 
-pub(crate) fn head_name(head: &ReviewSubject) -> String {
+/// What a job without a task works on.
+pub(crate) fn subject_name(work: &TasklessWork) -> String {
+    match work {
+        TasklessWork::Review { subject } => head_name(subject),
+    }
+}
+
+fn head_name(head: &ReviewSubject) -> String {
     format!("{}#{} at {}", head.repo, head.pr, head.head_sha)
 }
 
@@ -725,9 +747,7 @@ fn job_statuses(state: &State, waits: &Waits, pick: impl Fn(&Job) -> bool) -> Ve
         Some(pb::JobStatus {
             job_id: job.job_id.to_string(),
             kind: wire_name(taskless.work.kind()),
-            subject: match &taskless.work {
-                TasklessWork::Review { subject } => head_name(subject),
-            },
+            subject: subject_name(&taskless.work),
             priority: format!("{:?}", state.priority_of(taskless)),
             wait: waits.jobs.get(&job.job_id).cloned().unwrap_or_default(),
             attempt: attempt.map_or(0, |a| a.no),
@@ -817,7 +837,7 @@ struct Prs<'a> {
     /// The PR and the verdict that hold back the review of the first PR.
     held: BTreeMap<&'a PrRef, (&'a PrRef, JudgmentId)>,
     /// The verdict on each head.
-    verdicts: BTreeMap<Head<'a>, &'a JudgmentRecorded>,
+    verdicts: BTreeMap<Head<'a>, (JudgmentId, ReviewVerdict)>,
     /// The active review of each head.
     active: BTreeMap<Head<'a>, JobId>,
     waits: &'a Waits,
@@ -831,14 +851,13 @@ impl<'a> Prs<'a> {
         let head = |head: &'a ReviewSubject| (&head.repo, head.pr, head.head_sha.as_str());
         let active = state.jobs.values().filter_map(|job| match &job.owner {
             Owner::Own { job: taskless, .. } if job.state == JobState::Active => {
-                let TasklessWork::Review { subject } = &taskless.work;
-                Some((head(subject), job.job_id))
+                Some((head(taskless.work.review()?), job.job_id))
             }
             Owner::Own { .. } | Owner::Task { .. } => None,
         });
-        let verdicts = state.judgments.values().map(|judgment| {
-            let Judged::Review { subject, .. } = &judgment.judged;
-            (head(subject), judgment)
+        let verdicts = state.judgments.values().filter_map(|judgment| {
+            let review = judgment.judged.review()?;
+            Some((head(review.subject), (judgment.judgment_id, review.verdict)))
         });
         Self {
             state,
@@ -855,9 +874,8 @@ impl<'a> Prs<'a> {
     fn review(&self, landing: &LandingRecord) -> String {
         let pr = &landing.pr;
         let at = (&pr.repo, pr.number, landing.head_sha.as_str());
-        if let Some(judgment) = self.verdicts.get(&at) {
-            let Judged::Review { verdict, .. } = &judgment.judged;
-            return format!("{} {}", judgment.judgment_id, wire_name(verdict));
+        if let Some((judgment_id, verdict)) = self.verdicts.get(&at) {
+            return format!("{judgment_id} {}", wire_name(verdict));
         }
         let held = match self.state.review_due(pr) {
             // A repo that stopped to require `review` keeps the job it has.

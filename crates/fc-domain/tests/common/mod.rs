@@ -342,6 +342,8 @@ pub fn task(n: u64, priority: Priority) -> TaskCreated {
         deps: vec![],
         needs: vec![],
         source: TaskSource::Cli,
+        fix_of: None,
+        rulings: Vec::new(),
     }
 }
 
@@ -876,6 +878,15 @@ pub fn armed(sha: &str) -> EventBody {
     EventBody::LanderArmed(LanderArm {
         pr: pr(7),
         head_sha: sha.into(),
+    })
+}
+
+/// A fix row's attempt `at` pushed `sha` to pull request `number`.
+pub fn head_attested(number: u64, sha: &str, at: AttemptRef) -> EventBody {
+    EventBody::PrHeadAttested(PrHeadAttested {
+        pr: pr(number),
+        head_sha: sha.into(),
+        at,
     })
 }
 

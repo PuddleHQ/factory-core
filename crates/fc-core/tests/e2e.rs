@@ -1318,9 +1318,7 @@ async fn the_queue_says_in_its_order_why_each_task_waits() {
                 not known\n";
     assert_eq!(
         empty,
-        format!(
-            "0 running, 0 ready but held, 0 not ready yet; nothing that is ready is held\n{pool}"
-        )
+        format!("0 running, 0 ready but held, 0 not ready yet\n{pool}")
     );
     let full = "\"no online host with linux has a free slot for fake\"";
     assert_eq!(

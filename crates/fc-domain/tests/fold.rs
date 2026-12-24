@@ -709,3 +709,116 @@ fn a_change_of_an_edge_that_the_state_does_not_hold_changes_nothing() {
         assert_ignored(&sim.state, EventBody::TaskDepChanged(change));
     }
 }
+
+#[test]
+fn a_new_row_keeps_what_it_repairs_and_its_rulings_and_ran_with_none() {
+    let fix_of = FixOf {
+        task_id: TaskId(1),
+        repo: REPO.into(),
+        pr: 7,
+        head_sha: HEAD.into(),
+        reason: FixReason::Conflict,
+    };
+    let rulings = vec![RulingRef {
+        decision_id: "D-1".into(),
+        ruling_no: 2,
+    }];
+    let created = EventBody::TaskCreated(TaskCreated {
+        source: TaskSource::Fix,
+        fix_of: Some(fix_of.clone()),
+        rulings: rulings.clone(),
+        ..task(2, Priority::P0)
+    });
+
+    let state = fold(&State::default(), created);
+
+    let row = state.tasks.get(&TaskId(2)).expect("row");
+    assert_eq!(
+        (&row.fix_of, &row.rulings, &row.ran_with),
+        (&Some(fix_of), &rulings, &vec![])
+    );
+}
+
+#[test]
+fn the_head_that_a_fix_row_pushed_last_is_on_the_record_of_its_pull_request() {
+    let (mut sim, at) = Sim::running();
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    let attested = |state: &State| {
+        let last = state.landing(&pr(7)).expect("record").attested.clone();
+        last.map(|last| (last.head_sha, last.at))
+    };
+    let (first, second) = (self::at(20, 1), self::at(30, 1));
+
+    let after_one = fold(&sim.state, head_attested(7, HEAD2, first));
+    let after_two = fold(&after_one, head_attested(7, HEAD, second));
+
+    assert_eq!(attested(&sim.state), None);
+    assert_eq!(attested(&after_one), Some((HEAD2.to_owned(), first)));
+    assert_eq!(attested(&after_two), Some((HEAD.to_owned(), second)));
+    assert_ignored(&sim.state, head_attested(8, HEAD2, first));
+}
+
+/// F6-J10: a run that ended before the merge says nothing of it.
+#[test]
+fn a_merge_keeps_the_commit_of_each_run_that_the_core_knew_by_then() {
+    let run = |workflow: &str, sha: &str| {
+        EventBody::GhBranchRunObserved(BranchRunObserved {
+            repo: REPO.into(),
+            branch: "main".into(),
+            head_sha: sha.into(),
+            workflow: workflow.into(),
+            conclusion: Conclusion::Success,
+            run_id: 5,
+        })
+    };
+    let (mut sim, at) = Sim::running();
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    let before = fold(&fold(&sim.state, run("ci", "b1")), run("docs", "b0"));
+    let merged = PrObserved {
+        state: PrState::Merged,
+        ..seen(7, HEAD)
+    };
+
+    let after = fold(&before, observed(merged.clone()));
+    let later = fold(&fold(&after, run("ci", "b2")), observed(merged));
+
+    let known = |state: &State| state.landing(&pr(7)).expect("record").runs_at_merge.clone();
+    let runs = [("ci", "b1"), ("docs", "b0")].map(|(w, sha)| (w.to_owned(), sha.to_owned()));
+    assert_eq!(known(&before), [].into());
+    assert_eq!(known(&after), runs.clone().into());
+    assert_eq!(known(&later), runs.into());
+}
+
+/// A poll that cannot read the pull request still brings the run of its merge
+/// commit, and the next one shows the merge.
+#[test]
+fn a_run_of_the_merge_commit_is_not_one_from_before_the_merge() {
+    let run = |workflow: &str, sha: &str| {
+        EventBody::GhBranchRunObserved(BranchRunObserved {
+            repo: REPO.into(),
+            branch: "main".into(),
+            head_sha: sha.into(),
+            workflow: workflow.into(),
+            conclusion: Conclusion::Failure,
+            run_id: 5,
+        })
+    };
+    let (mut sim, at) = Sim::running();
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    let before = fold(&fold(&sim.state, run("ci", "m")), run("docs", "b0"));
+
+    let after = fold(
+        &before,
+        observed(PrObserved {
+            state: PrState::Merged,
+            merge_commit_sha: Some("m".into()),
+            ..seen(7, HEAD)
+        }),
+    );
+
+    let known = &after.landing(&pr(7)).expect("record").runs_at_merge;
+    assert_eq!(*known, [("docs".to_owned(), "b0".to_owned())].into());
+}

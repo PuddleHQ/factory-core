@@ -19,17 +19,14 @@ use crate::model::{
     AttestedBy, Cause, Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, Priority,
     ReviewSubject, StatusState, StopScope, Taskless, TasklessWork, Work,
 };
-use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
+use crate::payload::{AttemptKillOrdered, JudgmentRecorded, ReviewStatus};
 use crate::state::{AttemptState, Hold, Job, LandingRecord, Owner, Repo, State, Task};
 use std::collections::BTreeMap;
 
 /// The subject of a review. `None` for the job of a task's row.
 fn subject(job: &Job) -> Option<&ReviewSubject> {
     match &job.owner {
-        Owner::Own { job: taskless, .. } => {
-            let TasklessWork::Review { subject } = &taskless.work;
-            Some(subject)
-        }
+        Owner::Own { job: taskless, .. } => taskless.work.review(),
         Owner::Task { .. } => None,
     }
 }
@@ -266,7 +263,7 @@ impl State {
     /// once the row has ended or lost the pull request.
     #[must_use]
     pub fn reviewed_row(&self, taskless: &Taskless) -> Option<&Task> {
-        let TasklessWork::Review { subject } = &taskless.work;
+        let subject = taskless.work.review()?;
         row(self, self.landing(&subject.pr_ref())?)
     }
 
@@ -362,9 +359,9 @@ pub(crate) fn held(state: &State) -> BTreeMap<&PrRef, Holder<'_>> {
     let verdicts: BTreeMap<_, _> = state
         .judgments
         .values()
-        .map(|judgment| {
-            let Judged::Review { subject: of, .. } = &judgment.judged;
-            ((&of.repo, of.pr, of.head_sha.as_str()), judgment)
+        .filter_map(|judgment| {
+            let of = judgment.judged.review()?.subject;
+            Some(((&of.repo, of.pr, of.head_sha.as_str()), judgment))
         })
         .collect();
     let mut heads: BTreeMap<_, Vec<&LandingRecord>> = BTreeMap::new();
@@ -482,19 +479,18 @@ pub(crate) fn statuses(state: &State) -> Batch {
 
 /// What the status says, in the core's own words. No word of the reviewer is
 /// in it, since the reviewer read text of the author (F6-J28).
-pub(crate) fn description(judgment: &JudgmentRecorded) -> String {
-    let Judged::Review {
-        verdict, evidence, ..
-    } = &judgment.judged;
-    let blocking = evidence.iter().filter(|finding| finding.blocking).count();
-    let findings = match evidence.len() {
+pub(crate) fn description(judgment: &JudgmentRecorded) -> Option<String> {
+    let review = judgment.judged.review()?;
+    let blocking = review.evidence.iter().filter(|finding| finding.blocking);
+    let findings = match review.evidence.len() {
         1 => "1 finding".to_owned(),
         n => format!("{n} findings"),
     };
-    format!(
-        "{} {} by {}: {findings}, {blocking} blocking",
+    Some(format!(
+        "{} {} by {}: {findings}, {} blocking",
         judgment.judgment_id,
-        name(*verdict),
-        judgment.job_id
-    )
+        name(review.verdict),
+        judgment.job_id,
+        blocking.count()
+    ))
 }

@@ -16,7 +16,7 @@ use crate::model::{
 use crate::pace::PaceWindow;
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
-    JobCreated, Judged, ResultApplied, TaskCreated, TaskPrLinked,
+    JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::{Outcome, parse_worker_result};
 use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
@@ -584,10 +584,9 @@ impl State {
             EventBody::ResultApplied(e) => self.result_applied(e),
             EventBody::JudgmentRecorded(e) => {
                 self.judgments.insert(e.judgment_id, e.clone());
-                let Judged::Review { subject, .. } = &e.judged;
-                let pr = subject.pr_ref();
+                let pr = e.judged.review().map(|review| review.subject.pr_ref());
                 self.each_landing(|state, record| {
-                    if record.pr == pr {
+                    if pr.as_ref() == Some(&record.pr) {
                         landing::settle(state, record);
                     }
                 });
@@ -712,6 +711,11 @@ impl State {
                     self.failing_effects.retain(
                         |f| !matches!(&f.effect, Effect::ClosePr { pr: of, .. } if *of == pr),
                     );
+                }
+            }
+            EventBody::PrHeadAttested(e) => {
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
+                    record.attested = Some(e.clone());
                 }
             }
             EventBody::GhPrUnreadable(e) => {
@@ -1236,6 +1240,9 @@ impl State {
             deps,
             needs: e.needs.clone(),
             source: e.source.clone(),
+            fix_of: e.fix_of.clone(),
+            rulings: e.rulings.clone(),
+            ran_with: Vec::new(),
             state: TaskState::QUEUED,
             current_job: None,
             jobs: Vec::new(),
@@ -1599,6 +1606,8 @@ impl State {
             unqueued: None,
             unqueued_arms: 0,
             merged_unreviewed: None,
+            runs_at_merge: BTreeMap::new(),
+            attested: None,
             refusal: None,
             review_posts: Vec::new(),
         });

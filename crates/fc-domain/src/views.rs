@@ -259,8 +259,8 @@ impl State {
                 let asked = record
                     .review_post(&status)
                     .is_some_and(|post| post.posted_at.is_none());
-                if let Some(judgment) = self.judgments.get(&status.judgment_id).filter(|_| asked) {
-                    let description = reviews::description(judgment);
+                let judgment = self.judgments.get(&status.judgment_id).filter(|_| asked);
+                if let Some(description) = judgment.and_then(reviews::description) {
                     out.push(Intent::PostStatus {
                         status,
                         description,
@@ -615,6 +615,7 @@ impl State {
             | EventBody::PrOpenRequested(_)
             | EventBody::PrOpened(_)
             | EventBody::PrUpdated(_)
+            | EventBody::PrHeadAttested(_)
             | EventBody::GhPrObserved(_)
             | EventBody::GhPrUnreadable(_)
             | EventBody::GhBranchRunObserved(_)
