@@ -1262,16 +1262,24 @@ and #94, which the live run waited for, and #93. Fixed since 2026-12-24, from th
 the reviews of the landing changes: an armed head that GitHub does not queue (#102), a repaired pull request that
 waited for its next read (#106), pull requests that waited in silence (#108), the user's memory
 notes in a run and a usage probe that outlived its daemon (#103), and the trust dialog of the
-probe (#107). Since #110 a landing STOP takes out the heads that the core armed. Issues 105 and 109, from those reviews, are open. #68 is
-outside the units: no message of a daemon is too large to pass (issue 56). When two pull
+probe (#107). Since #110 a landing STOP takes out the heads that the core armed. A head that
+the queue fails between two polls counts as failed (#114). The daemon limits its read of the
+pushed head and cleans up after a host that was lost (#117), and it ends a leftover process that
+hides its environment (#118). A `finish` that names no branch
+no longer closes a row whose branch holds work that is not merged (#123; F5-J83 names the gaps).
+Three weaker reads of GitHub stay open as issue 121. The gates hold on a busy machine (#119): when
+only a late test catches a mutant, that test runs again alone, without and with the mutant. A new
+test should take less than 15 s.
+#68 is outside the units: no message of a daemon is too large to pass (issue 56). When two pull
 requests are to land together, build and test their merge first. On 2026-12-23 the queue threw
 one out, because a new test of the other called a helper with its old arguments.
 
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
 `changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
 `core task remove-dep` and `core task drop` (#87), the commands `core stop set` and `core stop clear`
-for a hard and a landing STOP (#111), overlap and the area cap, and the scopes of a STOP for a host
-tag, an area and a class of tasks (F4-J54 to F4-J58), and pacing (F4-J59 to F4-J64) are built. The
+for a hard and a landing STOP (#111), overlap and the area cap (#115), the scopes of a STOP for a host
+tag, an area and a class of tasks (#120, F4-J54 to F4-J58), and pacing (#122, F4-J59 to F4-J64) are
+built. The alert `idle` asks each open row whether its wait ends by itself (F4-J57). The
 total order and `core queue` follow. Every STOP on a launch holds `core task unstick` too, and so does
 pacing (F4-J33). From `fill.stopped` on, the parts are separate modules.
 
