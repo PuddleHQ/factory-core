@@ -930,8 +930,8 @@ async fn a_runtime_that_closes_its_stdout_on_sigterm_is_still_sigkilled_after_th
 /// leaves its worktree.
 fn sh_until(file: &str) -> String {
     format!(
-        "end=$(($(date +%s) + 180)); \
-         until [ -e {file} ] || [ ! -e \"$PWD\" ] || [ $(date +%s) -ge $end ]; do sleep 0.05; done"
+        "n=0; until [ -e {file} ] || [ ! -e \"$PWD\" ] || [ $n -ge 3600 ]; \
+         do n=$((n + 1)); sleep 0.05; done"
     )
 }
 
