@@ -10,8 +10,8 @@ use crate::ids::{
     RuntimeName, Size, Tags, TaskId, Timestamp,
 };
 use crate::model::{
-    Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, CleanupOf,
-    Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge, Effect, Exit,
+    Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
+    CleanupOf, Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge, Effect, Exit,
     FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath, KillReason,
     LastRemoval, LimitSource, Limits, MergeState, Mergeable, PrState, PrecheckRule, Priority,
     ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal,
@@ -533,8 +533,33 @@ pub struct ResultReceived {
     pub exit: Exit,
     pub totals: Totals,
     pub branch_attestation: Option<BranchAttestation>,
+    /// The daemon read the remote, and the branch is not there. With neither
+    /// this nor an attestation, nobody knows what the run left (F5-J83).
+    pub branch_absent: bool,
     pub result_resumed: bool,
     pub raw_tail_ref: Option<String>,
+}
+
+/// The core asks GitHub what is on the task's branch before it applies a
+/// `finish` that names none (F5-J83).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchReadOrdered {
+    pub task_id: TaskId,
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub repo: RepoName,
+    pub branch: String,
+}
+
+/// The answer to a [`BranchReadOrdered`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchRead {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub repo: RepoName,
+    pub branch: String,
+    /// `None`: the repo has no such branch.
+    pub head: Option<BranchHead>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

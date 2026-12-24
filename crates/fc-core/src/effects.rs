@@ -1,5 +1,6 @@
 //! The effect runner: drives every GitHub intent in the outbox (repo
-//! settings, token mint and revoke, PR open, arm, disarm, `review` status)
+//! settings, token mint and revoke, the read of a branch, PR open, arm,
+//! disarm, `review` status)
 //! and records each outcome as a read-back input. Every effect reads first
 //! and writes only when the read shows the write did not happen (flow 6 §2
 //! step 5), so re-driving the outbox after a restart is safe (J88 step 3).
@@ -8,12 +9,12 @@ use crate::kill;
 use crate::writer::Writer;
 use fc_domain::model::Effect;
 use fc_domain::payload::{
-    EffectFailed, LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied, ReviewStatus,
-    TokenMinted, TokenRevoked,
+    BranchRead, EffectFailed, LanderArm, LanderDisarm, PrReadBack, RepoSettingsApplied,
+    ReviewStatus, TokenMinted, TokenRevoked,
 };
 use fc_domain::result::parse_worker_result;
 use fc_domain::state::{FailingEffect, State};
-use fc_domain::{Actor, EventBody, Intent, PrRef, TaskId};
+use fc_domain::{Actor, AttemptRef, EventBody, Intent, PrRef, RepoName, TaskId};
 use fc_github::{GitHub, GitHubError, NewPr};
 use fc_store::NewEvent;
 use std::collections::HashMap;
@@ -208,6 +209,9 @@ async fn execute<G: GitHub>(
                 outcome,
             }))
         }
+        Intent::ReadBranch {
+            at, repo, branch, ..
+        } => read_branch(gh, state, at, repo, branch).await,
         Intent::OpenPr {
             task_id,
             repo,
@@ -268,6 +272,23 @@ async fn execute<G: GitHub>(
             unreachable!("an intent with no effect on GitHub")
         }
     }
+}
+
+async fn read_branch<G: GitHub>(
+    gh: &G,
+    state: &State,
+    at: AttemptRef,
+    repo: RepoName,
+    branch: String,
+) -> Result<EventBody, GitHubError> {
+    let base = integration_branch(state, &repo);
+    let head = gh.branch_head(&repo, &branch, &base).await?;
+    Ok(EventBody::BranchRead(BranchRead {
+        at,
+        repo,
+        branch,
+        head,
+    }))
 }
 
 /// While auto-merge is on, GitHub can put the head in the queue at any moment.
@@ -337,7 +358,7 @@ async fn armed_on_github<G: GitHub>(
     Ok(seen.head_sha == head_sha && (seen.auto_merge || seen.queued || seen.merged))
 }
 
-fn integration_branch(state: &State, repo: &fc_domain::RepoName) -> String {
+fn integration_branch(state: &State, repo: &RepoName) -> String {
     state
         .repos
         .get(repo)

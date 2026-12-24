@@ -419,7 +419,8 @@ async fn drive(
 ///
 /// The run is over and its result is valid, so a kill that comes now changes
 /// neither. It gives the read its grace, and the result then goes to the core
-/// with the head that was read, or with none (F5-J80).
+/// with the head that was read, or with none (F5-J80). Only a read that worked
+/// says that the branch is absent (F5-J83).
 async fn attest(
     ctx: &Ctx,
     assign: &Assign,
@@ -434,6 +435,7 @@ async fn attest(
         read = git::remote_head(&ctx.cfg, key, placed) => read,
         () = end_of_grace(ctl) => Err(anyhow::anyhow!("stopped at the end of a kill's grace")),
     };
+    let absent = read.as_ref().is_ok_and(String::is_empty);
     let remote_head_sha = read.unwrap_or_else(|e| {
         crate::log(&format!("{key:?} is reported without a remote head: {e:#}"));
         String::new()
@@ -447,6 +449,7 @@ async fn attest(
         branch: placed.branch.clone(),
         remote_head_sha,
         read_at: Some(SystemTime::now().into()),
+        absent,
     })
 }
 

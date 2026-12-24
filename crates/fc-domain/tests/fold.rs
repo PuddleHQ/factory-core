@@ -484,6 +484,7 @@ fn with_result(payload: &Value, base: Option<&str>) -> (State, AttemptRef) {
     attempt_mut(&mut state, at).result = Some(ReceivedResult {
         payload: worker_payload(payload),
         attestation: Some(attestation("task/T-9", HEAD)),
+        left: state::Leftover::Unread,
         totals: Totals::default(),
     });
     (state, at)
@@ -528,6 +529,7 @@ fn an_applied_finish_whose_payload_does_not_parse_records_no_head_it_did_not_sta
     attempt_mut(&mut state, at).result = Some(ReceivedResult {
         payload: json!({"schema": "worker/1"}),
         attestation: Some(attestation("task/T-9", HEAD)),
+        left: state::Leftover::Unread,
         totals: Totals::default(),
     });
     let mut expected = advanced(&state);

@@ -1205,6 +1205,7 @@ fn attested(repo: &str) -> pb::BranchAttestation {
         branch: "task/T-1".into(),
         remote_head_sha: "1111111111111111111111111111111111111111".into(),
         read_at: None,
+        absent: false,
     }
 }
 

@@ -15,7 +15,7 @@ pub use fake::{
 };
 pub use http::{HttpGitHub, install_crypto_provider};
 
-use fc_domain::model::{RevokeOutcome, StatusState};
+use fc_domain::model::{BranchHead, RevokeOutcome, StatusState};
 use fc_domain::payload::{BranchRunObserved, PrObserved, PrUnreadable};
 use fc_domain::{PrRef, RepoName, Span, Timestamp};
 use sha2::{Digest, Sha256};
@@ -349,6 +349,16 @@ pub trait GitHub: Send + Sync + 'static {
         repo: &RepoName,
         head: &str,
     ) -> impl Future<Output = Result<Option<PrHandle>>> + Send;
+
+    /// What is on `branch`, seen from the integration branch `base` (F5-J83).
+    /// `None` says that the repo was read and has no such branch. A repo or a
+    /// `base` that GitHub cannot read is an error.
+    fn branch_head(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+        base: &str,
+    ) -> impl Future<Output = Result<Option<BranchHead>>> + Send;
 
     fn create_pr(&self, pr: &NewPr) -> impl Future<Output = Result<PrHandle>> + Send;
 

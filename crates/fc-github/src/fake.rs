@@ -29,7 +29,7 @@ use crate::{
     check_commit, check_status, fmt, is_factory_branch, is_review,
 };
 use fc_domain::model::{
-    Check, Conclusion, LastRemoval, MergeState, Mergeable, PrState, QueueEntry,
+    BranchHead, Check, Conclusion, LastRemoval, MergeState, Mergeable, PrState, QueueEntry,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -614,6 +614,27 @@ impl GitHub for FileFake {
                     number: pr.number,
                     head_sha: pr.head_sha.clone(),
                 }))
+        })
+    }
+
+    /// The fake knows no ancestry: a head that is not the base's counts as
+    /// commits that the base lacks.
+    async fn branch_head(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+        base: &str,
+    ) -> Result<Option<BranchHead>> {
+        self.call(|world| {
+            let repo = repo_mut(world, repo)?;
+            let merged = |sha: &String| {
+                let mut prs = repo.prs.iter();
+                prs.any(|pr| pr.state == PrState::Merged && pr.head_sha == *sha && pr.base == base)
+            };
+            Ok(repo.branches.get(branch).map(|sha| BranchHead {
+                sha: sha.clone(),
+                unmerged: repo.branches.get(base) != Some(sha) && !merged(sha),
+            }))
         })
     }
 

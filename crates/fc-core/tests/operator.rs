@@ -355,6 +355,7 @@ impl Core {
             }),
             exit: Exit::default(),
             totals: Totals::default(),
+            branch_absent: false,
             branch_attestation: Some(BranchAttestation {
                 repo: RepoName("acme/widgets".into()),
                 branch: branch.into(),

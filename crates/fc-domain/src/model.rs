@@ -755,6 +755,15 @@ pub struct BranchAttestation {
     pub read_at: Timestamp,
 }
 
+/// The head of a task's branch, as the core read it at GitHub (F5-J83).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchHead {
+    pub sha: String,
+    /// It has commits that the integration branch lacks, and no pull request
+    /// into that branch was merged at this head.
+    pub unmerged: bool,
+}
+
 // ---------- hosts ----------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1302,6 +1311,11 @@ pub enum Effect {
         at: AttemptRef,
         fingerprint: String,
     },
+    /// What the run of `at` left on the branch of its task (F5-J83).
+    ReadBranch {
+        task_id: TaskId,
+        at: AttemptRef,
+    },
     OpenPr {
         task_id: TaskId,
         at: AttemptRef,
@@ -1335,7 +1349,9 @@ impl Effect {
             Self::MintToken { at } | Self::RevokeToken { at, .. } => {
                 Subject::Job { job_id: at.job_id }
             }
-            Self::OpenPr { task_id, .. } => Subject::Task { task_id: *task_id },
+            Self::ReadBranch { task_id, .. } | Self::OpenPr { task_id, .. } => {
+                Subject::Task { task_id: *task_id }
+            }
             Self::Arm { pr, .. } | Self::Disarm { pr } | Self::PostStatus { pr, .. } => {
                 Subject::Pr { pr: pr.clone() }
             }
@@ -1350,6 +1366,12 @@ impl fmt::Display for Effect {
             Self::MintToken { at } => write!(f, "mint the token of {at}"),
             Self::RevokeToken { at, fingerprint } => {
                 write!(f, "revoke token {fingerprint} of {at}")
+            }
+            Self::ReadBranch { at, .. } => {
+                write!(
+                    f,
+                    "read what is on the branch after {at}, whose result waits"
+                )
             }
             Self::OpenPr { at, .. } => write!(f, "open the pull request of {at}"),
             Self::Arm { head_sha, .. } => write!(f, "turn auto-merge on for {head_sha}"),

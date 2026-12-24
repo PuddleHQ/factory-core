@@ -505,7 +505,8 @@ message Result {
   string raw_tail_ref = 8;             // Attachment id (≤ 64 KB, J58)
 }
 message BranchAttestation { string repo = 1; string branch = 2;
-                            string remote_head_sha = 3; Timestamp read_at = 4; }
+                            string remote_head_sha = 3; Timestamp read_at = 4;
+                            bool absent = 5; }  // the read worked, no such branch (F5-J83)
 message Death {
   string job_id = 1; uint32 attempt = 2;
   Cause cause = 3;                     // closed set, §7.1 (J78 names)
@@ -780,7 +781,9 @@ the design does not rely on it (**judgment**, F5-J13).
 times, 2 s apart. Each try has the daemon's setting `remote_head_try_s` (30 s, at most 60). At
 that limit the daemon kills the git processes of the try. After the third failure the `Result`
 goes out without a remote head, and the daemon's log says why. The core then has no attested
-head, so it refuses a result that names a branch as `unattested-head` (§5.2). A `Kill` that comes
+head, so it refuses a result that names a branch as `unattested-head` (§5.2). For a result that
+names none, it reads the branch itself (§5.2). Only a read that worked and found no branch sets
+`absent`, so the core can tell it from a read that failed (F5-J83). A `Kill` that comes
 during the read gives it `grace_s`. After that the `Result` goes out as above: the run was over
 before the kill, so its result stands.
 
@@ -791,7 +794,8 @@ pushed. An attempt speaks for one of two heads:
 
 - the head that its result names, when the daemon read the same one (§5.2);
 - the head that its worktree was made from (`Started.base_sha`), when its `finish`
-  names no branch and the daemon read that same head after the run.
+  names no branch and that same head was read after the run, by the daemon or by the
+  core (§5.2).
 
 Only such a head becomes the attempt's `reported_head_sha`. So a push by a run
 that outlived its attempt (§3.6, §7.7) does not land by the word of a later attempt
@@ -1393,16 +1397,16 @@ typed field):
 
 | outcome | core applies | label |
 |---|---|---|
-| `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6); `task.pr_linked` adds it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates and the row has no PR and no PR intent, unless its branch moved under the attempt. A row with a PR stays `running`. Both by the rule below the table | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13); the `finish` with no branch on a row with a PR **judgment** (F5-J60) |
+| `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6); `task.pr_linked` adds it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates, the row has no PR and no PR intent, and its branch holds no work that is not merged. A row with an open PR stays `running`. Both by the rules below the table | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13); the `finish` with no branch **judgment** (F5-J60, F5-J83) |
 | `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)). The typed `outcome: checkpoint` is the only checkpoint signal; there is no text marker | verified + confirmed (D-180); the typed field **judgment** (F5-J21) |
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
-| `finish-needs-decision` | follow-up carrying the context with `needs` on the decision; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
+| `finish-needs-decision` | follow-up carrying the context with `needs` on the decision, and where the pushed work is; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
 | `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone, and its `needs` and `rulings[]`, with the rulings that the parent ran with added [MWE] ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). If the parent's goal is no longer `open`, the row goes to the maintenance lane instead of being refused ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; `needs` and `rulings[]` **judgment** (F2-J16, F2-J17); the maintenance lane **judgment** (F11-J28); the cap **judgment** (J123) |
 | fixer | additionally: the attested head must differ from the head the round started on, and equal `branch.head_sha` (T-2072); the core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
 
 The PR title and body are display text only; no rule reads them (confirmed, Q2).
 
-**A `finish` that names no branch, on a row with a PR or a PR intent** (**judgment**,
+**A `finish` that names no branch, on a row with an open PR or a PR intent** (**judgment**,
 F5-J60). It never closes the row (flow 6 refusal 6). What it means for the PR
 depends on the daemon's read of the branch after the run:
 
@@ -1417,35 +1421,60 @@ depends on the daemon's read of the branch after the run:
   and the row relaunches at once. The next attempt starts from the head that is
   on the branch by then. It can speak for that head, or push and name its own.
   At the relaunch cap the row is `blocked` with the alert `relaunch-cap`.
-- **Every PR of the row has merged, and no PR intent is open.** The result is
-  applied whatever the read is. No head is left to speak for, and GitHub may
-  have deleted the branch. The row closes `done` by the computed path
-  ([flow 6 §7](flow-06-landing.md#7-done-semantics)).
 
 So such a result never leaves a PR at a head that no attempt speaks for with
 nobody told. Before this rule the daemon's read alone was taken as the attempt's
 word, and a head that another run had pushed could land.
 
-**The same `finish` on a row with no PR and no PR intent** closes the row `done`,
-as the table says. One case is refused in the same way and with the same reason
-(**judgment**, F5-J60): the daemon read a head on the row's branch, and it is not
-the head that the attempt started from. Work was pushed while the attempt ran, by
-it or by another run, and `done` would leave it on the branch with nobody told.
+**The same `finish` on a row with no open PR** closes the row, and nobody looks at its
+branch after that. A row has no open PR when it never had one, or when every PR of it has
+merged. So the core first makes sure that nothing is left on the branch (**judgment**,
+F5-J83). It does not take the word of the run for it: the run may not know that an earlier
+attempt pushed.
 
-- **The daemon read no head.** The branch is not on the remote, so nothing was
-  pushed. The row closes. This is the finish of a task that needed no change.
-  A read that failed looks the same to the core, and closes the row too (open, F5-J80).
-- **The read is the head that the attempt started from.** The row closes. The
-  attempt had that head in its worktree and ends the task without a pull request
-  for it.
-- **The read is another head.** Refused. The next attempt starts from that head.
-  It can name the branch, which opens the pull request, or finish again with no
-  branch, which closes the row by the case above.
+1. **The daemon says that the branch is not there** (`absent`). The row closes at once.
+   This is the finish of a task that needed no change.
+2. **The daemon read a head that the attempt did not start from.** The result is refused as
+   on a row with an open PR (F5-J60). Work was pushed moments ago, and GitHub may not show it
+   to the core yet. One case closes the row instead: the core has a PR of the row on record as
+   merged into the integration branch at exactly that head.
+3. **Every other result waits.** The daemon read the head that the attempt started from, or
+   its read failed, or it is an older daemon that does not say. The core records
+   `branch.read_ordered` and reads the branch at GitHub with its own login, as an effect
+   ([flow 6 §6.1](flow-06-landing.md#61-effects-that-keep-failing-s)). The answer comes back
+   as `branch.read`, and it replaces what the daemon read.
 
-No result that flow 1 or this section names is lost by this. A worker that did not
-push reads as one of the first two cases. A worker that pushed is told by its
-prompt to name the branch (§3.10). One that pushed and names none costs one
-counted attempt, and the next one decides.
+What the core then does:
+
+| on the branch | the core |
+|---|---|
+| nothing: no such branch, or no commit that the integration branch lacks, or a head that a PR of this repo into the integration branch merged (a squash leaves the commits off that branch) | applies the result. A row that had no PR closes `done`. One whose PRs all merged closes by the computed path ([flow 6 §7](flow-06-landing.md#7-done-semantics)) |
+| work, and the head is the one that the attempt started from | applies the result and asks for a pull request at that head (`pr.open_requested`). The attempt had that head in its worktree and speaks for it (§3.7). The work of the earlier attempt gets its CI and its review like any other |
+| work, at another head | refuses the result as `unattested-head`, with the reason `result names no branch, the attempt started from <sha>, GitHub has <branch> at <sha>`. The next attempt starts from that head |
+| nobody knows: GitHub refused the read until the core gave it up | refuses the result as `unattested-head`, with the reason `result names no branch, and GitHub does not say what is on <branch>: <GitHub's text>`. The next attempt can end in the same question. The third counted death brings the row to `relaunch-cap`. The alert names the last reason, and `core task unstick` and `core task drop` take the row |
+
+**While the result waits**, the run is over and the attempt still counts as live. It keeps
+its host slot and its reservation, and the row takes no `unstick` and no `drop`. No deadline,
+kill or host loss ends it: the host may be lost, and the daemon or the core may restart. The
+question stands in the state of the core and is asked again after each failure. After 15 min
+of failures the alert `effect-failing` names the task and the result that waits. While GitHub
+gives no answer at all, the result waits as long as that lasts. Results of other attempts do
+not wait for it.
+
+**Versions.** The daemon needs nothing new for this, so `protocol_minor` stays. An older
+daemon never sets `absent`, so the core asks GitHub for each such result of it. An older core
+ignores the field and closes the row as before.
+
+No result that flow 1 or this section names is lost by this. A worker that needed no
+change has no branch on the remote, or finds nothing left on it, and its row closes. A
+worker that pushed is told by its prompt and by the schema to name the branch. One that
+pushed and names none costs one counted attempt, and the next one decides.
+
+**The follow-up of a `finish-needs-decision`** works on a branch of its own. Its text is the
+text of the row before it, and says where the work so far is (**judgment**, F5-J83): `The work
+of T-1 so far is on the branch task/T-1`, with the `git merge` that brings it in. The core says
+`may be` when nobody read the branch, and nothing when the daemon found no branch. It does not
+ask GitHub for this.
 
 ### 5.3 `investigator` payload [MWE]
 
@@ -1775,7 +1804,8 @@ limit hit (G33) confirms that shape as a fixture.
   reason `relaunch-cap`, and an investigator in `deaths` mode is dispatched
   (verified, `find-dead.sh`: "relaunched twice: set blocked"; confirmed, round
   2; flow 1 §5). **[S]** The skeleton has no investigator: at the cap the task
-  is blocked and an alert is raised, and the driver's `unstick` clears it by
+  is blocked and an alert is raised, which names the reason when the last death was a
+  result that the core refused, and the driver's `unstick` clears it by
   creating a new worker job (attempt reason `unstick`) that starts with no
   counted deaths (**judgment**, J98). In the MWE the investigator comes first, and
   `unstick` needs an open surgery
@@ -2215,7 +2245,9 @@ after which a recorded input gives other decisions raises the version.
 | `directive.delivered` | input | daemon | `job_id`, `attempt`, `channel` | — |
 | `attempt.result_resumed` | input | daemon | `job_id`, `attempt`, `errors`, `context_tokens` | — |
 | `attachment.stored` | input | daemon | `id`, `job_id`, `attempt`, `kind`, `size`, `sha256` | raw tail (J58) |
-| `result.received` | input | daemon | `job_id`, `attempt`, `payload`, `exit`, `totals`, `branch_attestation`, `raw_tail_ref` | — |
+| `result.received` | input | daemon | `job_id`, `attempt`, `payload`, `exit`, `totals`, `branch_attestation`, `branch_absent`, `raw_tail_ref`. v2 added `branch_absent`, and a stored v1 reads as `false` (F5-J83) | — |
+| `branch.read_ordered` | decision | core | `task_id`, `job_id`, `attempt`, `repo`, `branch` | the result waits, and the core reads the branch at GitHub (§5.2) |
+| `branch.read` | input (read-back) | GitHub via core | `job_id`, `attempt`, `repo`, `branch`, `head?` (`sha`, `unmerged`); no `head` when there is no such branch | the result is decided |
 | `result.applied` | decision | core | `job_id`, `attempt`, `transitions[]` (flow 1 events it caused) | attempt `ended`; job `succeeded` |
 | `result.refused` | decision | core | `job_id`, `attempt`, `refusal`, `reason` | death `invalid-result` |
 | `death.reported` | input | daemon | `job_id`, `attempt`, `cause`, `exit`, `limit_reset_at?`, `schema_errors?`, `wip_push?`, `raw_tail_ref` | — |
@@ -2695,9 +2727,7 @@ The next eight are of 2026-12-23, for the `review` job.
   head that it started from when its `finish` names no branch and the daemon reads that same
   head after the run (§3.7). No other read of the daemon becomes its `reported_head_sha`. A
   `finish` with no branch on a row with a PR, whose branch moved or was not read, is refused
-  as `unattested-head` (§5.2), unless every PR of the row has merged. On a row with no PR
-  the same `finish` is refused when the daemon read a head other than the one the attempt
-  started from, and closes the row otherwise. Before, the daemon's read after any `finish`
+  as `unattested-head` (§5.2). F5-J83 decides the same `finish` on a row with no open PR. Before, the daemon's read after any `finish`
   was the attempt's word. A run that outlived its attempt (§7.7, §3.6) could push while the relaunch worked,
   the relaunch could end with `{"outcome": "finish"}`, and the core armed the pushed head when
   it was green. Rejected: recording no head and applying the result. The PR would then wait
@@ -2812,10 +2842,8 @@ The next eight are of 2026-12-23, for the `review` job.
   one. The limit is longer than the 20 s for which the credential helper waits for a token. Three
   tries of 60 s end before KILL_DEADLINE. Rejected: a death `network` after the last try, because
   it would throw away a result that was paid for. Rejected: a death
-  with the kill's cause when a `Kill` comes during the read, for the same reason. Open: the core
-  cannot tell a read that failed from a branch that is not there. A `finish` that names no branch
-  on a row with no PR then closes the row, also when the run pushed. The attestation needs a field
-  for it, and the core a rule.
+  with the kill's cause when a `Kill` comes during the read, for the same reason. F5-J83 is
+  the rule for a read that failed when the result names no branch.
   Open: the git calls that place a worker's worktree have no limit. A fetch that hangs also holds
   the lock of the mirror, so no other worker of that repo is placed until the daemon restarts.
   The git calls of a task's cleanup have none either, and one that hangs holds up every later
@@ -2842,6 +2870,37 @@ The next eight are of 2026-12-23, for the `review` job.
   that sits out 30 s fails as late as a test that ran out of time, and the mutants gate cannot tell
   the two apart. The limit of 10 min is half the time after which the core takes the usage numbers
   for too old.
+- **F5-J83** (2026-12-24, issues 79 and 116; extends F5-J60 and F5-J80): a `finish` that names no
+  branch closes a row with no open PR only when nothing is left on the row's branch. The core reads
+  that at GitHub itself, unless the daemon said that the branch is not there, or saw a push during
+  the run (§5.2). Before, two results closed the row with its work on a branch, with no pull
+  request and no alert. In the first,
+  an earlier attempt had pushed the work, and the last one added nothing and so named no branch. In
+  the second, the read of the daemon failed three times, and the core took that for "nothing was
+  pushed". Both came from one cause: the core closed the row on the word of the run, and asked
+  nobody who knows. GitHub that is away for some minutes costs those minutes and no person.
+  Rejected: the core asks the daemon to read again. The host may be gone, it needs a new message and
+  a `protocol_minor`, and the daemon would ask the same GitHub. Rejected: the daemon compares the
+  branch with its base. An older daemon would not, and the read can fail in the same way. Rejected:
+  a field that says that the read failed. An older daemon would not set it, and its silence would
+  read as "nothing was pushed". Rejected: refuse the result when the branch holds the work of an
+  earlier attempt. The next run finds the same branch and gives the same answer, up to
+  `relaunch-cap`. Rejected: an alert or a question at once, because most such outages end by
+  themselves. Rejected: a result whose read was given up waits for `core effect retry`. It would
+  keep its slot, and neither `unstick` nor `drop` would take the row.
+  A `finish-needs-decision` closes its row too, and its follow-up is told where the work is. Before,
+  it got the same text and no word of the branch, and began again.
+  Open: `hold` does not look at the branch. `not-reproducible` leaves the row `blocked` and
+  `duplicate` leaves it `dropped`, with pushed work on the branch and no alert that says so.
+  Open: when the read of the daemon failed, GitHub may not show the push of that run to the core
+  yet, and the row then closes as before. The tries of the daemon take some seconds, which makes it
+  unlikely; how long GitHub can take was not measured. The daemon could report
+  `refs/remotes/origin/<branch>` with a failed read: a push from the worktree moves that ref, so it
+  is the last head that the daemon knows, and the core could refuse on it as on a head that was read.
+  Open: a result that names a branch, or that ends a row with an open PR, is still refused when the
+  read of the daemon failed. That loses nothing, and costs a counted relaunch. Open: a result that
+  waits keeps its host slot and its reservation. Open: commits that undo each other are work too,
+  so they get a pull request with an empty diff.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

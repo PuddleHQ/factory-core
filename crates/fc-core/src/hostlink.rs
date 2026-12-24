@@ -497,6 +497,7 @@ impl<G: GitHub> Session<G> {
                 | Intent::Assign { .. }
                 | Intent::Kill { .. }
                 | Intent::RevokeToken { .. }
+                | Intent::ReadBranch { .. }
                 | Intent::OpenPr { .. }
                 | Intent::Arm { .. }
                 | Intent::Disarm { .. }

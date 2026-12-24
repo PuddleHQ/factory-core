@@ -121,8 +121,12 @@ message Result {
   bool result_resumed = 7;             // §7.4
   string raw_tail_ref = 8;             // Attachment id (≤ 64 KB, J58)
 }
+// absent: the read worked, and the remote has no such branch. An empty
+// remote_head_sha without it says that nobody could read the branch, or that
+// the daemon is from before the field (F5-J83).
 message BranchAttestation { string repo = 1; string branch = 2;
-                            string remote_head_sha = 3; google.protobuf.Timestamp read_at = 4; }
+                            string remote_head_sha = 3; google.protobuf.Timestamp read_at = 4;
+                            bool absent = 5; }
 message Death {
   string job_id = 1; uint32 attempt = 2;
   Cause cause = 3;                     // closed set, §7.1 (J78 names)

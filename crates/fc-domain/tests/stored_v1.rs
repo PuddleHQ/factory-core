@@ -71,6 +71,23 @@ const AT: AttemptRef = AttemptRef {
     attempt: 1,
 };
 
+/// F5-J83: a stored result of before the field says nothing of the branch.
+#[test]
+fn a_v1_result_does_not_say_that_the_branch_is_absent() {
+    let mut envelope = result(AT, json!({}), None).to_envelope();
+    assert_eq!(envelope.version, 2);
+    envelope.version = 1;
+    envelope
+        .payload
+        .as_object_mut()
+        .unwrap()
+        .remove("branch_absent");
+
+    let body = EventBody::from_envelope(envelope).unwrap();
+
+    assert_eq!(body, unread(AT, json!({})));
+}
+
 fn stored(event_type: &str, version: u32, payload: Value) -> Envelope {
     Envelope {
         event_type: event_type.into(),

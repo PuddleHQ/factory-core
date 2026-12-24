@@ -779,6 +779,7 @@ fn result(payload_json: &[u8]) -> pb::Result {
             branch: "task/T-1".into(),
             remote_head_sha: "feed".into(),
             read_at: Some(wire_time(1_797_000_100, 0)),
+            absent: false,
         }),
         result_resumed: true,
         raw_tail_ref: "tail-1".into(),
@@ -806,6 +807,7 @@ fn a_result_records_payload_exit_totals_and_attestation() {
                 cache_write_tokens: 4_000,
                 cost_usd_micros: 123_457,
             },
+            branch_absent: false,
             branch_attestation: Some(BranchAttestation {
                 repo: RepoName("acme/widgets".into()),
                 branch: "task/T-1".into(),
@@ -828,6 +830,7 @@ fn a_bare_result_keeps_non_json_bytes_as_text_and_records_no_attestation() {
             branch: "task/T-1".into(),
             remote_head_sha: String::new(),
             read_at: None,
+            absent: false,
         }),
         result_resumed: false,
         raw_tail_ref: String::new(),
@@ -841,11 +844,40 @@ fn a_bare_result_keeps_non_json_bytes_as_text_and_records_no_attestation() {
             payload: json!("not json"),
             exit: Exit::default(),
             totals: Totals::default(),
+            branch_absent: false,
             branch_attestation: None,
             result_resumed: false,
             raw_tail_ref: None,
         })
     );
+}
+
+/// F5-J83: only a daemon that read the remote says that the branch is not
+/// there. An older one never does, and neither does one whose read failed.
+#[test]
+fn a_result_says_whether_the_branch_is_absent_or_was_not_read() {
+    let told = |absent, head: &str| {
+        let mut result = result(b"{}");
+        let branch = result.branch.as_mut().unwrap();
+        (branch.absent, branch.remote_head_sha) = (absent, head.into());
+        let EventBody::ResultReceived(e) = event(Body::Result(result)) else {
+            panic!("a result")
+        };
+        (e.branch_absent, e.branch_attestation.is_some())
+    };
+    assert_eq!(told(true, ""), (true, false));
+    assert_eq!(told(false, ""), (false, false));
+    assert_eq!(told(false, "feed"), (false, true));
+    assert_eq!(told(true, "feed"), (false, true), "a head was read");
+
+    let bare = pb::Result {
+        branch: None,
+        ..result(b"{}")
+    };
+    let EventBody::ResultReceived(e) = event(Body::Result(bare)) else {
+        panic!("a result")
+    };
+    assert!(!e.branch_absent);
 }
 
 fn death(cause: pb::Cause, schema_errors_json: &str) -> Body {
@@ -865,6 +897,7 @@ fn death(cause: pb::Cause, schema_errors_json: &str) -> Body {
             branch: "task/T-1".into(),
             remote_head_sha: "wip1".into(),
             read_at: None,
+            absent: false,
         }),
         raw_tail_ref: String::new(),
     })
