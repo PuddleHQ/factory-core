@@ -28,7 +28,7 @@ use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase};
 use crate::runtime::{ClaudeCli, Fake, Runtime};
 use crate::spool::{Outbox, Spool};
 use crate::stream::cause_of_kill_reason;
-use crate::{git, host, probe, wire};
+use crate::{git, host, kill, probe, wire};
 
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// 1: a judged head and its base come from the remote and not from the
@@ -53,6 +53,7 @@ pub struct Daemon {
 /// (F5-J77). The runtimes run on: the next start reports them, and the core
 /// has them killed (§3.5).
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
+    kill::check_env()?;
     for dir in [&cfg.state_dir, &cfg.work_root, &cfg.mirror_root] {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -582,6 +583,26 @@ fn have_ended<'a>(ctx: &Ctx, mut attempts: impl Iterator<Item = &'a AttemptKey>)
     })
 }
 
+/// Waits until no earlier attempt of the job runs here (F6-J151). At a
+/// `Register` the core gives up the run that the daemon reports and sends the
+/// next attempt at once, while the old run has the grace of its kill to end in.
+/// A run that outlasts the wait has no kill that works, and holds the next one
+/// back no longer.
+pub(crate) async fn earlier_attempts_end(ctx: &Ctx, rec: &AttemptRecord) {
+    let mut earlier: Vec<AttemptKey> = Vec::new();
+    for record in ctx.task_records(&rec.task_id).unwrap_or_default() {
+        if record.key.job_id == rec.key.job_id && record.key.attempt < rec.key.attempt {
+            earlier.push(record.key);
+        }
+    }
+    if !holds_within(RUN_ENDS, || have_ended(ctx, earlier.iter())).await {
+        crate::log(&format!(
+            "{:?} starts beside an earlier attempt, which has not ended",
+            rec.key
+        ));
+    }
+}
+
 /// Flow 6 §8, F6-J31: removes the directory of every attempt of a job that
 /// judged a head. `attempts` are those the ledger holds, whatever became of
 /// them: an attempt whose placement was cut off names no path.
@@ -779,6 +800,46 @@ mod tests {
             phase,
         };
         ctx.ledger.put(&record).unwrap();
+    }
+
+    /// How long attempt 2 of `J-1` waits, when attempt `n` of `job` runs for
+    /// `lives_s`.
+    async fn waits_for(job: &str, n: u32, lives_s: u64) -> u64 {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = unlinked(dir.path());
+        let record = |job: &str, attempt, phase| AttemptRecord {
+            key: AttemptKey {
+                job_id: job.into(),
+                attempt,
+            },
+            task_id: "T-1".into(),
+            repo: String::new(),
+            phase,
+        };
+        let own = record("J-1", 2, Phase::Assigned);
+        ctx.ledger.put(&own).unwrap();
+        ctx.ledger.put(&record(job, n, Phase::Assigned)).unwrap();
+        let start = tokio::time::Instant::now();
+        let ends = async {
+            // No wait for a condition: it is how long the other attempt runs,
+            // and the paused clock jumps it.
+            tokio::time::sleep(Duration::from_secs(lives_s)).await;
+            let ended = Phase::Ended { placed: None };
+            ctx.ledger.put(&record(job, n, ended)).unwrap();
+        };
+        let waits = async {
+            earlier_attempts_end(&ctx, &own).await;
+            start.elapsed().as_secs()
+        };
+        tokio::join!(waits, ends).0
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_waits_for_an_earlier_one_of_its_job_and_40_seconds_at_most() {
+        assert_eq!(waits_for("J-1", 1, 3).await, 3);
+        assert_eq!(waits_for("J-1", 1, 100).await, 40);
+        assert_eq!(waits_for("J-1", 3, 100).await, 0, "a later attempt");
+        assert_eq!(waits_for("J-0", 1, 100).await, 0, "another job");
     }
 
     fn sent(ctx: &Ctx) -> Vec<Body> {

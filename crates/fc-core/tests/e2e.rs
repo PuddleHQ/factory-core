@@ -109,7 +109,7 @@ async fn task_to_done_on(mut h: Harness, kill_at: Option<&str>) -> (Harness, Stu
         // the same key is the first recording.
         assert_eq!(
             kill_at,
-            Some("dispatch-before-commit"),
+            Some("worker:dispatch-before-commit"),
             "task add failed: {lost}"
         );
         h.wait_exit().await;
@@ -448,12 +448,12 @@ macro_rules! kill_point {
     };
 }
 
-kill_point!(killed_before_the_dispatch_commits, "dispatch-before-commit", attempts: 1);
-kill_point!(killed_after_the_commit_before_assign, "assign-before-send", attempts: 1);
-kill_point!(killed_after_assign_before_accept, "assign-after-send", attempts: 2);
-kill_point!(killed_after_accept_before_started, "accept-after-commit", attempts: 2);
-kill_point!(killed_mid_run, "turn-after-commit", attempts: 2);
-kill_point!(killed_after_the_result_before_its_ack, "result-before-ack", attempts: 1);
+kill_point!(killed_before_the_dispatch_commits, "worker:dispatch-before-commit", attempts: 1);
+kill_point!(killed_after_the_commit_before_assign, "worker:assign-before-send", attempts: 1);
+kill_point!(killed_after_assign_before_accept, "worker:assign-after-send", attempts: 2);
+kill_point!(killed_after_accept_before_started, "worker:accept-after-commit", attempts: 2);
+kill_point!(killed_mid_run, "worker:turn-after-commit", attempts: 2);
+kill_point!(killed_after_the_result_before_its_ack, "worker:result-before-ack", attempts: 1);
 kill_point!(
     killed_after_the_pr_intent_before_the_call,
     "pr-before-create",

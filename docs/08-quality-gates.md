@@ -206,8 +206,8 @@ when the log names no failed test.
    on the first and fail on the second within 30 s, which is sooner than a test
    gives up a wait. A later failure proves it when the first took at most half
    that time. A mutant that makes a loop endless is proven this way. Both times
-   leave out the build of the workspace, which `daemon_e2e` otherwise does in its
-   own time (103 s to 119 s of a test's time on CI, 2026-12-24).
+   leave out the build of the workspace, which `daemon_e2e` and `review_faults` of
+   `fc-core` otherwise do in their own time (103 s to 119 s of a test's time on CI, 2026-12-24).
 2. A mutant that passes them alone was caught by the load. It runs once more
    against every test. A test must then fail within 10 s, or the gate fails.
 

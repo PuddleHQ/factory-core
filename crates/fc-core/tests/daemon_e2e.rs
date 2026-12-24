@@ -14,6 +14,7 @@
 
 mod common;
 
+use common::rig::*;
 use common::*;
 use fc_domain::model::{
     Applied, Check, CleanupOf, Conclusion, JobOutcome, JobState, KillReason, ReviewSubject,
@@ -27,467 +28,8 @@ use serde_json::{Value, json};
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        // No detached `git maintenance run --auto` left in a worktree that the
-        // daemon's cleanup would see as a live process.
-        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-/// The prefixes of the variables cargo sets for one package's build and
-/// tests, and not for cargo itself.
-const PACKAGE_VARS: [&str; 4] = [
-    "CARGO_PKG_",
-    "CARGO_MANIFEST_",
-    "CARGO_BIN_",
-    "CARGO_CRATE_",
-];
-
-/// The binaries of other packages that a test runs.
-#[derive(Clone)]
-struct Bins {
-    daemon: PathBuf,
-    runtime: PathBuf,
-    cli: PathBuf,
-}
-
-/// The binaries, built once. They belong to other packages, so
-/// cargo does not build them for this one's tests. The build asked for is
-/// the workspace's test build: under `cargo test --workspace` and `cargo
-/// nextest run --workspace` it is already done, so nothing is rebuilt and
-/// the daemon binary that other tests are running is not replaced. Cargo
-/// names the files: where they land depends on its version and its target
-/// directory, and cannot be read off this test's own path.
-fn bins() -> &'static Bins {
-    static BINS: OnceLock<Bins> = OnceLock::new();
-    BINS.get_or_init(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut nested = Command::new(cargo);
-        // A test runs with the variables cargo sets for its own package.
-        // Build scripts that watch them (ring's does) would take them for a
-        // change and rebuild every crate above them.
-        for (var, _) in std::env::vars_os() {
-            let name = var.to_string_lossy();
-            if PACKAGE_VARS.iter().any(|prefix| name.starts_with(prefix)) {
-                nested.env_remove(&var);
-            }
-        }
-        let built = nested
-            .args(["test", "--workspace", "--no-run", "-q"])
-            .arg("--message-format=json")
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .stderr(Stdio::inherit())
-            .output()
-            .unwrap();
-        assert!(built.status.success(), "the workspace builds");
-        let messages: Vec<Value> = String::from_utf8_lossy(&built.stdout)
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect();
-        let bin = |name: &str| {
-            let path: PathBuf = messages
-                .iter()
-                .filter(|m| {
-                    m["reason"] == "compiler-artifact"
-                        && m["target"]["name"] == name
-                        && m["target"]["kind"] == json!(["bin"])
-                        && m["profile"]["test"] == false
-                })
-                .find_map(|m| m["executable"].as_str())
-                .unwrap_or_default()
-                .into();
-            assert!(
-                path.is_file(),
-                "cargo's build messages name `{}` as the binary `{name}`, which is not a file",
-                path.display()
-            );
-            path
-        };
-        Bins {
-            daemon: bin("factory-daemon"),
-            runtime: bin("fc-fake-runtime"),
-            cli: bin("core"),
-        }
-    })
-}
-
-fn result_line(head: &str) -> String {
-    let envelope = json!({
-        "schema": "worker/1",
-        "kind": "worker",
-        "payload": {
-            "outcome": "finish",
-            "branch": {"name": "task/T-1", "head_sha": head},
-            "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
-        },
-        "brief_final": {
-            "finished": "the endpoint answers 200",
-            "done": ["added the route"],
-            "verified": [{"claim": "the test passes", "command": "cargo test healthz"}],
-            "decisions": [],
-            "dead_ends": [],
-            "next_step": "none"
-        }
-    });
-    json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
-        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20},
-        "total_cost_usd": 0.01})
-    .to_string()
-}
-
-/// A new named pipe in `dir`.
-fn mkfifo(dir: &Path, name: &str) -> PathBuf {
-    let path = dir.join(name);
-    let made = Command::new("mkfifo").arg(&path).status().unwrap();
-    assert!(made.success());
-    path
-}
-
-/// A bare repo with one seed commit on `master`.
-fn seed_remote(work: &Path) -> PathBuf {
-    let remote = work.join("remote.git");
-    git(
-        work,
-        &[
-            "init",
-            "-q",
-            "--bare",
-            "-b",
-            "master",
-            remote.to_str().unwrap(),
-        ],
-    );
-    let seed = work.join("seed");
-    git(
-        work,
-        &[
-            "clone",
-            "-q",
-            remote.to_str().unwrap(),
-            seed.to_str().unwrap(),
-        ],
-    );
-    std::fs::write(seed.join("README"), "seed\n").unwrap();
-    git(&seed, &["add", "README"]);
-    git(&seed, &["commit", "-q", "-m", "seed"]);
-    git(&seed, &["push", "-q", "origin", "HEAD:master"]);
-    remote
-}
-
-/// A core on the file GitHub, a bare repo it follows, and a real daemon
-/// enrolled as `work-1`.
-struct Rig {
-    h: Harness,
-    work: tempfile::TempDir,
-    remote: PathBuf,
-    daemon: tokio::process::Child,
-}
-
-impl Rig {
-    /// The core requires `checks`. `core_config` and `runtimes` are appended to
-    /// the core's and the daemon's config; `runtimes` may use `{fake}` for the
-    /// scripted runtime.
-    async fn start(checks: &str, core_config: &str, runtimes: &str) -> Self {
-        let Bins {
-            daemon: daemon_bin,
-            runtime: runtime_bin,
-            ..
-        } = bins().clone();
-        let work = tempfile::tempdir().unwrap();
-        let remote = seed_remote(work.path());
-        let config = format!(
-            "{core_config}\n[remotes]\n\"{REPO}\" = \"{}\"\n",
-            remote.display()
-        );
-        let mut h = Harness::with_config(checks, &config).await;
-        h.fake.follow_git(&RepoName::from(REPO), &remote).unwrap();
-        h.start(None).await;
-        h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
-            .await
-            .unwrap();
-        let out = h
-            .cli(&["host", "add", "work-1", "--tags", "linux"])
-            .await
-            .unwrap();
-        let token = out
-            .lines()
-            .find_map(|l| l.strip_prefix("token (shown once): "))
-            .unwrap();
-        std::fs::write(work.path().join("host.token"), token).unwrap();
-        let p = |name: &str| work.path().join(name).display().to_string();
-        std::fs::write(
-            work.path().join("daemon.toml"),
-            format!(
-                r#"core_url = "https://127.0.0.1:{port}"
-ca_cert = "{ca}"
-host_id = "work-1"
-host_token_file = "{token}"
-tags = ["linux"]
-state_dir = "{state}"
-work_root = "{work_root}"
-mirror_root = "{mirrors}"
-resource_sample_ms = 200
-[resources]
-cores = 16
-ram_mb = 65536
-disk_gb_free = 500
-disk_gb_total = 1000
-{runtimes}
-"#,
-                port = h.port,
-                ca = h.ca().display(),
-                token = p("host.token"),
-                state = p("state"),
-                work_root = p("work"),
-                mirrors = p("mirrors"),
-                runtimes = runtimes.replace("{fake}", &runtime_bin.display().to_string()),
-            ),
-        )
-        .unwrap();
-        let daemon_log = std::fs::File::create(work.path().join("daemon.log")).unwrap();
-        let daemon = tokio::process::Command::new(&daemon_bin)
-            .args(["run", "--config", &p("daemon.toml")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(daemon_log)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let rig = Self {
-            h,
-            work,
-            remote,
-            daemon,
-        };
-        rig.until(
-            "the daemon registers",
-            Duration::from_secs(60),
-            async |rig| {
-                rig.h
-                    .cli(&["status"])
-                    .await
-                    .unwrap()
-                    .contains("host work-1 online")
-            },
-        )
-        .await;
-        rig
-    }
-
-    fn path(&self, name: &str) -> String {
-        self.work.path().join(name).display().to_string()
-    }
-
-    fn daemon_log(&self) -> String {
-        std::fs::read_to_string(self.work.path().join("daemon.log")).unwrap_or_default()
-    }
-
-    /// Waits for the start of the one review, and returns its directory.
-    async fn placed_review(&self) -> PathBuf {
-        let started = async |rig: &Self| {
-            let events = rig.h.events().await;
-            events.into_iter().find_map(|e| {
-                let EventBody::AttemptStarted(started) = e.body else {
-                    return None;
-                };
-                is_review(&started).then(|| PathBuf::from(started.worktree_path))
-            })
-        };
-        let within = Duration::from_secs(60);
-        self.until("attempt.started", within, async |rig| {
-            started(rig).await.is_some()
-        })
-        .await;
-        started(self).await.unwrap()
-    }
-
-    /// Waits until `n` runs have started that are reviews, or that are not, and
-    /// returns the directory of the last one.
-    async fn started(&self, reviews: bool, n: usize) -> PathBuf {
-        let paths = async |rig: &Self| -> Vec<PathBuf> {
-            let events = rig.h.events().await;
-            let started = events.into_iter().filter_map(|e| {
-                let EventBody::AttemptStarted(started) = e.body else {
-                    return None;
-                };
-                (is_review(&started) == reviews).then(|| PathBuf::from(started.worktree_path))
-            });
-            started.collect()
-        };
-        let what = format!("start {n} of a run (a review: {reviews})");
-        self.until(&what, Duration::from_secs(60), async |rig| {
-            paths(rig).await.len() >= n
-        })
-        .await;
-        let paths = paths(self).await;
-        assert_eq!(paths.len(), n, "{paths:?}");
-        paths[n - 1].clone()
-    }
-
-    /// Pushes `script` as the change of T-1, for the review of that head to
-    /// play. Returns the head.
-    fn push_script(&self, script: &Value) -> String {
-        let seed = self.work.path().join("seed");
-        std::fs::write(seed.join("fake-script.json"), script.to_string()).unwrap();
-        git(&seed, &["add", "fake-script.json"]);
-        git(&seed, &["commit", "-q", "-m", "a change to review"]);
-        git(&seed, &["push", "-q", "origin", "HEAD:refs/heads/task/T-1"]);
-        git(&seed, &["rev-parse", "HEAD"])
-    }
-
-    /// The core armed to die at `point` dies there, and another starts.
-    async fn take_over_after(&mut self, point: &str) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !self.h.exited() {
-            assert!(Instant::now() < deadline, "no death:\n{}", self.h.log());
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(
-            self.h.log().contains(&format!("kill point {point}")),
-            "{}",
-            self.h.log()
-        );
-        self.h.start(None).await;
-    }
-
-    async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Self) -> bool) {
-        let deadline = Instant::now() + within;
-        while !done(self).await {
-            assert!(
-                Instant::now() < deadline,
-                "{what} did not happen; core:\n{}\ndaemon:\n{}\nevents: {:?}",
-                self.h.log(),
-                self.daemon_log(),
-                types(&self.h.events().await)
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-
-    /// Adds the one task, whose text is the file `text_file`.
-    async fn add_task(&self, title: &str, files: &str, text_file: &str) {
-        self.h
-            .cli(&[
-                "task",
-                "add",
-                "--repo",
-                REPO,
-                "--title",
-                title,
-                "--maintenance",
-                "--priority",
-                "P2",
-                "--footprint-files",
-                files,
-                "--footprint-area",
-                "core",
-                "--tags",
-                "linux",
-                "--text-file",
-                &self.path(text_file),
-            ])
-            .await
-            .unwrap();
-    }
-
-    /// Adds the one task. Its run makes `commit` and pushes it, takes the
-    /// `steps`, and ends with a `finish` that names the pushed head. Returns
-    /// that head.
-    async fn work_and_push(&self, commit: &Value, steps: &[Value]) -> String {
-        // The runtime pushes, then blocks reading its result from a FIFO; the
-        // test writes the result once it sees the pushed head, which the
-        // runtime cannot know in advance.
-        let fifo = mkfifo(self.work.path(), "result.fifo");
-        let mut script = vec![
-            json!({"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Bash"]}}),
-            json!({"commit_push": commit}),
-        ];
-        script.extend_from_slice(steps);
-        script.push(json!({"replay": fifo.display().to_string()}));
-        std::fs::write(
-            self.work.path().join("script.json"),
-            json!({"steps": script}).to_string(),
-        )
-        .unwrap();
-        let watcher = {
-            let remote = self.remote.clone();
-            tokio::task::spawn_blocking(move || {
-                let deadline = Instant::now() + Duration::from_secs(60);
-                loop {
-                    let head = Command::new("git")
-                        .arg("-C")
-                        .arg(&remote)
-                        .args(["rev-parse", "--verify", "-q", "refs/heads/task/T-1"])
-                        .output()
-                        .unwrap();
-                    if head.status.success() {
-                        let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-                        std::fs::write(&fifo, format!("{}\n", result_line(&head))).unwrap();
-                        return head;
-                    }
-                    assert!(Instant::now() < deadline, "the runtime never pushed");
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            })
-        };
-        self.add_task("add a health endpoint", "src/**", "script.json")
-            .await;
-        watcher.await.unwrap()
-    }
-
-    /// Waits until the log has an event that `wanted` accepts.
-    async fn until_event(&self, what: &str, wanted: impl Fn(&EventBody) -> bool) {
-        self.until(what, Duration::from_secs(60), async |rig| {
-            rig.h.events().await.iter().any(|e| wanted(&e.body))
-        })
-        .await;
-    }
-
-    /// Waits for the cleanup, stops both processes, and checks that the
-    /// task is done with one PR, merged once, its worktree removed and the
-    /// log replayable. Returns the PR's head.
-    async fn landed(&mut self, within: Duration) -> String {
-        let of_task = |body: &EventBody| matches!(body, EventBody::CleanupDone(done) if done.of == CleanupOf::Task(TaskId(1)));
-        self.until("the cleanup of the task", within, async |rig| {
-            rig.h.events().await.iter().any(|e| of_task(&e.body))
-        })
-        .await;
-        self.daemon.kill().await.unwrap();
-        self.h.stop().await;
-        let mut store = self.h.db.store().await;
-        let state = store.rebuild().await.unwrap();
-        assert_eq!(
-            state.tasks[&TaskId(1)].state,
-            TaskState::Done { finished_by: None }
-        );
-        let world = self.h.fake.world().unwrap();
-        let repo = &world.repos[&RepoName::from(REPO)];
-        assert_eq!(repo.prs.len(), 1, "one PR");
-        assert_eq!(repo.merged, [1], "one merge");
-        assert!(
-            !self.work.path().join("work/T-1/a1").exists(),
-            "the worktree was cleaned up"
-        );
-        fc_testkit::assert_replays(&mut store).await;
-        repo.prs[0].head_sha.clone()
-    }
-}
+use std::process::Command;
+use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
@@ -560,11 +102,6 @@ async fn one_task_lands_through_the_real_daemon_and_the_real_claude() {
     );
 }
 
-/// Whether the attempt is one of a review: it works on no branch.
-fn is_review(started: &AttemptStarted) -> bool {
-    started.branch.is_empty()
-}
-
 /// T-1's pull request is open, and CI passes from now on, so the core makes a
 /// review of it. The scripted runtime reads the `review` from the checkout of
 /// the head, which is the only place that holds it. Returns the head.
@@ -572,8 +109,7 @@ fn is_review(started: &AttemptStarted) -> bool {
 /// With `kill_at`, the core that makes the review is armed to die there. The
 /// one before it has seen the whole run of the worker.
 async fn pull_request_to_review(review: &Value, kill_at: Option<&str>) -> (Rig, String) {
-    let runtime = "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n";
-    let mut rig = Rig::start(CI_AND_REVIEW, COMPLEX, runtime).await;
+    let mut rig = Rig::reviewing([None, None]).await;
     rig.h.ci_after(u32::MAX);
     let commit = json!({"file": "fake-script.json", "content": review.to_string(), "message": "a change to review"});
     let head = rig.work_and_push(&commit, &[]).await;
@@ -588,45 +124,6 @@ async fn pull_request_to_review(review: &Value, kill_at: Option<&str>) -> (Rig, 
     }
     rig.h.ci_after(0);
     (rig, head)
-}
-
-/// The directory of a judged `head`, whose one change is its script.
-fn assert_holds_the_head(dir: &Path, head: &str) {
-    assert_eq!(
-        git(&dir.join("head"), &["rev-parse", "HEAD"]),
-        head,
-        "the checkout is the reviewed head"
-    );
-    let diff = std::fs::read_to_string(dir.join("base.diff")).unwrap();
-    assert_eq!(
-        diff.lines().find(|line| line.starts_with("+++ ")),
-        Some("+++ b/fake-script.json"),
-        "the daemon wrote the diff of the head against its base"
-    );
-}
-
-/// The last line of a run that gives one note on the head it reviews.
-fn review_result() -> Value {
-    review_result_of(&json!({
-        "verdict": "notes",
-        "findings": [{"file": "README", "what": "one word", "why": "it says little",
-            "way_out": "say what the repo is", "blocking": false}],
-        "summary": "one note"
-    }))
-}
-
-/// The last line of a review whose result has this payload.
-fn review_result_of(payload: &Value) -> Value {
-    let envelope = json!({
-        "schema": "review/1",
-        "kind": "review",
-        "payload": payload,
-        "brief_final": {"finished": "reviewed the head", "done": [], "verified": [],
-            "decisions": [], "dead_ends": [], "next_step": "none"}
-    });
-    json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
-        "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
-        "total_cost_usd": 0.01})
 }
 
 /// The log holds one judgment, the verdict of `review_result` on `head`.
@@ -859,22 +356,23 @@ async fn a_task_goes_from_its_row_to_done_through_the_cores_own_review() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_killed_before_the_result_of_a_review_commits_records_one_verdict() {
-    a_task_lands_on_one_verdict(Some("result-before-commit")).await;
+    a_task_lands_on_one_verdict(Some("review:result-before-commit")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_killed_before_the_ack_of_a_reviews_result_records_one_verdict() {
-    a_task_lands_on_one_verdict(Some("result-before-ack")).await;
+    a_task_lands_on_one_verdict(Some("review:result-before-ack")).await;
 }
 
 /// A review runs without an end, and a push moves the head of its pull
-/// request. With `kill_at`, the core dies there and another takes over.
-async fn a_review_of_an_old_head_is_cancelled(kill_at: Option<&str>) {
+/// request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_ends_the_process_of_the_review_of_the_old_head() {
     let hang = json!({"steps": [
         {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
         {"hang": true}
     ]});
-    let (mut rig, _) = pull_request_to_review(&hang, kill_at).await;
+    let (mut rig, _) = pull_request_to_review(&hang, None).await;
     rig.until_event(
         "the start of the review",
         |body| matches!(body, EventBody::AttemptStarted(started) if is_review(started)),
@@ -888,9 +386,6 @@ async fn a_review_of_an_old_head_is_cancelled(kill_at: Option<&str>) {
         &["commit", "-q", "--allow-empty", "-m", "a new head"],
     );
     git(&seed, &["push", "-q", "origin", "HEAD:refs/heads/task/T-1"]);
-    if let Some(point) = kill_at {
-        rig.take_over_after(point).await;
-    }
     rig.until_event(
         "the end of the review",
         |body| matches!(body, EventBody::JobFinished(e) if e.outcome == JobOutcome::Cancelled),
@@ -936,31 +431,12 @@ async fn a_review_of_an_old_head_is_cancelled(kill_at: Option<&str>) {
     fc_testkit::assert_replays(&mut store).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_push_ends_the_process_of_the_review_of_the_old_head() {
-    a_review_of_an_old_head_is_cancelled(None).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_core_killed_before_it_sends_the_kill_of_a_review_still_ends_it() {
-    a_review_of_an_old_head_is_cancelled(Some("kill-before-send")).await;
-}
-
-/// The steps of a run that says it started and then what comes from `fifo`.
-fn play(fifo: &Path) -> Value {
-    json!({"steps": [
-        {"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": ["Read"]}},
-        {"replay": fifo.display().to_string()}
-    ]})
-}
-
 /// Flow 6 §3.5, group 11, end to end: a `block`, an `unstick`, a new head, and
 /// a second review that reads the first verdict and answers it. Then the task
 /// lands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_review_after_a_block_reads_the_verdict_and_answers_its_findings() {
-    let runtime = "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n";
-    let mut rig = Rig::start(CI_AND_REVIEW, COMPLEX, runtime).await;
+    let mut rig = Rig::reviewing([None, None]).await;
     let [worker, first, second] =
         ["worker", "first", "second"].map(|name| mkfifo(rig.work.path(), name));
     let say = |fifo: &Path, line: &dyn std::fmt::Display| {

@@ -479,7 +479,7 @@ pub fn alive(pid: i32) -> bool {
 }
 
 /// Polls `done` every 100 ms for up to `WAIT`.
-pub async fn eventually(done: impl Fn() -> bool) -> bool {
+pub async fn eventually(mut done: impl FnMut() -> bool) -> bool {
     let deadline = std::time::Instant::now() + WAIT;
     while std::time::Instant::now() < deadline {
         if done() {
