@@ -342,9 +342,13 @@ fn the_fifth_handover_of_a_job_raises_one_alert_and_the_job_goes_on() {
 
         let job = sim.current(1).job_id;
         let detail = format!(
-            "5 runs of {job} handed over, and {what}. The next run starts all the same. Look at \
-             the branch. A STOP that covers T-1 (`core stop set`) holds it back once its run \
-             ends, and `core task drop T-1 --reason <text>` ends it then"
+            "5 runs of {job} handed over, and {what}. No number of handovers ends a job. To step \
+             in, hold T-1 back with `core stop set --scope \"task-class=worker:core:linux\" \
+             --until <time> --reason <text>`, which holds the other tasks of its class too, and \
+             wait until its run ends. Then push the help to task/T-1: the next run starts from \
+             the remote head of that branch. Or give the task up with `core task drop T-1 \
+             --reason <text>`, which is final. After either one, clear the STOP with `core stop \
+             clear --scope \"task-class=worker:core:linux\"`"
         );
         let alert = Alert {
             kind: AlertKind::Handovers,
@@ -358,25 +362,43 @@ fn the_fifth_handover_of_a_job_raises_one_alert_and_the_job_goes_on() {
     }
 }
 
-/// The two commands that the alert names, one after the other.
+/// The commands that the alert names, one after the other.
 #[test]
-fn a_stop_holds_a_task_back_after_its_handover_and_a_drop_ends_it() {
+fn a_stop_holds_a_task_back_after_its_handover_until_it_is_cleared_and_a_drop_ends_it() {
     let (mut sim, _) = handed_over(5, |_| Some(HEAD));
     let at = sim.current(1);
     sim.start(at);
+    let scope = StopScope::TaskClass(worker_class());
     sim.input(EventBody::StopSet(StopSet {
-        scope: StopScope::Hard,
+        scope: scope.clone(),
         until: T0 + Span::hours(48),
         reason: "T-1 hands over and over".into(),
     }));
 
     sim.input(checkpoint(at));
     let after_the_run = sim.task_state(1);
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: scope.clone(),
+    }));
+    let next = sim.current(1);
+    sim.start_from(next, HEAD2);
+    let helped = sim.state.attempt(next).unwrap().state.clone();
+
+    sim.input(EventBody::StopSet(StopSet {
+        scope,
+        until: T0 + Span::hours(48),
+        reason: "T-1 is too large".into(),
+    }));
+    sim.input(checkpoint(next));
     sim.input(EventBody::TaskDropRequested(TaskDropRequested {
         task_id: TaskId(1),
         reason: "too large".into(),
     }));
 
     assert_eq!(after_the_run, TaskState::Queued { not_before: None });
+    assert_eq!(
+        (next.attempt, helped),
+        (at.attempt + 1, AttemptState::Running)
+    );
     assert!(matches!(sim.task_state(1), TaskState::Dropped { .. }));
 }

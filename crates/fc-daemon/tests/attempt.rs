@@ -1914,6 +1914,31 @@ async fn a_kill_after_the_result_ends_the_run_and_keeps_its_result() {
     }
 }
 
+/// Such a result is asked for once more, and a run that was killed is not.
+#[tokio::test]
+async fn a_kill_after_a_result_nested_too_deep_is_a_death_and_starts_no_second_run() {
+    let nested: Value = serde_json::from_str(&["[".repeat(70), "]".repeat(70)].concat()).unwrap();
+    let script = format!(
+        "echo start >> starts; read -r prompt; echo {init}; echo {too_deep}; cat; touch closed; \
+         {wait}",
+        init = init_line(),
+        too_deep = sh_line(result(&nested).get("emit").unwrap()),
+        wait = sh_until("never"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let kill = (Cause::Cancelled, common::LONG_GRACE);
+    let (last, _) = kill_run(&rig, "A31-1", Some("closed"), &[kill]).await;
+    let exit = Exit {
+        runtime_subtype: "success".into(),
+        ..exit_signal(15)
+    };
+    assert_eq!(last, death("A31-1", Cause::Cancelled, Some(exit), ""));
+    assert_eq!(
+        std::fs::read_to_string(rig.worktree("A31-1").join("starts")).unwrap(),
+        "start\n"
+    );
+}
+
 /// The clock of the daemon stands still but for its timers, so the 30 s take
 /// no time here.
 #[tokio::test]

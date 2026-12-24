@@ -856,9 +856,10 @@ that never saw it.
   `budget-exceeded`, `unknown` for a hung run, §7.5). `claude -p` exits 143 on SIGTERM (verified, round 10
   research). The exit of the runtime's process ends the run, whoever still
   holds its stdout (§7.6), so a `Kill` always ends it.
-- A `Kill` that comes after a `result` with an output ends the run and not that result: the
-  daemon reports the `Result`, whatever the kill is for (**judgment**, F5-J103). The work is done
-  and paid for.
+- A `Kill` that comes after a valid `result` ends the run and not that result: the daemon
+  reports the `Result`, whatever the kill is for (**judgment**, F5-J103). The work is done
+  and paid for. After an invalid one the kill is a `Death`, and the daemon does not ask for
+  another `result`.
 - A `Kill` that comes while the daemon places the attempt (§3.10) waits until the
   placement is over. Then the daemon sends the `Accept` and the `Death`, and starts no
   runtime. A placement that fails ends in its `Reject`. For a judged head the wait is at
@@ -2210,8 +2211,10 @@ the brief and the pushed branch, and nothing is counted (flow 1 §3).
 **Handovers have no cap** (**judgment**, F5-J105). A task that is too large for its runs hands
 over again and again, and none of those runs fails. So the fifth handover of a job raises the
 alert `handovers` on its task, once for the job. It says whether the branch has moved since the
-first of them, and what a person can do: look at the branch, hold the task back with a STOP, and
-drop it while it waits. The next run starts all the same.
+first of them, and what a person can do: set a STOP on the class of the task and wait until its
+run ends. No scope names one task, so that STOP holds the other tasks of the class too. Then the
+person pushes help to the branch of the task, because the next run starts from its remote head, or
+drops the task, which is final. The last step is to clear the STOP.
 
 **Who gets it** (**judgment**, F5-J100, F5-J101):
 
@@ -3098,12 +3101,14 @@ The next eight are of 2026-12-23, for the `review` job.
   no output after that one counts (§8.2). A new turn could push a commit after the `finish`, and
   it could have 150 more turns. For a run that was not told, the last `result` with an output
   counts, as before: its background command can end after the first one, and it then
-  pushes and returns the new head. A kill that comes after a `result` with an output does not
-  undo it (§3.8). Rejected: to trust the text alone, which says that nothing changes then.
-  Rejected: to end every run at its first `result`, and to keep the first one of every run,
-  because both lose the work of that background turn: the branch then has another head than the
-  `result`, and the core refuses it. Rejected: a kill that wins over a `result`, because the
-  next run would do the work again.
+  pushes and returns the new head. A kill that comes after a valid `result` does not
+  undo it (§3.8). One case still loses a `finish`: a run that was not told returns it, pushes in a
+  background turn, and the usage limit then kills it before the next `result`. The head has moved
+  since the `finish`, so the core refuses that `result`, and the death counts. Rejected: to trust
+  the text alone, which says that nothing changes then. Rejected: to end every run at its first
+  `result`, and to keep the first one of every run, because both lose the work of that background
+  turn: the branch then has another head than the `result`, and the core refuses it. Rejected: a
+  kill that wins over a `result`, because the next run would do the work again.
 - **F5-J104** (2026-12-24): a run past its budget that returns a valid `finish` has finished (§8.2).
   §8.2 said that a run which ends past budget without `outcome: checkpoint` dies. It means a run
   that a ceiling ends. Rejected: to count that `finish` as a death, because the work is done and
@@ -3111,7 +3116,8 @@ The next eight are of 2026-12-23, for the `review` job.
 - **F5-J105** (2026-12-24): the fifth handover of a job raises the alert `handovers`, and nothing
   stops the job (§8.2). The number is that of `infra-requeues` (§7.1). It counts the handovers of the
   job, in a row or not. The alert reports one occurrence and stays, as `infra-requeues` does. It
-  names a STOP and `core task drop`, and not `core task unstick`, which refuses a row that is
+  names the STOP on the class of the task and help on its branch before `core task drop`, because
+  only the drop is final. It does not name `core task unstick`, which refuses a row that is
   queued or runs without a stuck pull request (J98). Rejected: a cap that blocks the row,
   because a handover does not count (flow 1 refusal 10, confirmed as J13). Whether there should be
   one is a [question for the user](#12-open-questions). Rejected: an alert at each handover from

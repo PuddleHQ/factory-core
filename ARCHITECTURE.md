@@ -134,7 +134,7 @@ the first difference and exits 0.
 - A run gets at most one directive on stdin. A run that got one is ended with SIGTERM
   once its `result` is in, because a directive that it has not read would start a new
   turn, and no output after that `result` counts. For any other run the last `result` with
-  an output counts. A kill that comes after one keeps it (F5-J103).
+  an output counts. A kill that comes after a valid one keeps it (F5-J103).
 - `fake` adapter: a scripted runtime for tests (emit turns, read a directive, write a
   commit, push, return a result, die, hang).
 

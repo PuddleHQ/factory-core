@@ -70,9 +70,14 @@ impl StreamParser {
     }
 
     /// Whether the run returned a structured output.
-    #[must_use]
-    pub fn has_output(&self) -> bool {
+    fn has_output(&self) -> bool {
         (self.result.as_ref()).is_some_and(|r| r.structured_output.is_some())
+    }
+
+    /// Whether the run returned an output that the core can take.
+    #[must_use]
+    pub fn has_valid_output(&self) -> bool {
+        matches!(verdict(self, None, None, 0), Verdict::Valid { .. })
     }
 
     pub fn feed(&mut self, line: &str, now: SystemTime) -> Vec<Out> {

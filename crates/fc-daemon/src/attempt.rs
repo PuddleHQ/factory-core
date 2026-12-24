@@ -576,8 +576,8 @@ impl Run<'_> {
                 c = ctl.recv(), if ctl_open => match c {
                     Some(Control::Kill { cause, grace }) if !killed => {
                         killed = true;
-                        // A kill ends the run and not a result that is in.
-                        ordered = (!parser.has_output()).then_some(cause);
+                        // A kill ends the run and not a valid result that is in.
+                        ordered = (!parser.has_valid_output()).then_some(cause);
                         signal_group(group, Signal::SIGTERM);
                         sigkill_at = Some(tokio::time::Instant::now() + grace);
                     }
