@@ -133,6 +133,10 @@ pub const READ_BRANCH_MINOR: u32 = 3;
 /// (flow 5 §3.10, F5-J122).
 pub const BESIDE_FILES_MINOR: u32 = 4;
 
+/// `REPAIR_CHECKS_WAIT_H`: how long a repair waits for checks that run again,
+/// its own or those of the pull request before it (F6-J174, F6-J176).
+pub const REPAIR_CHECKS_WAIT: Span = Span::hours(2);
+
 /// `IDLE_REASON_STALE_H`: nothing has run, and one idle reason has stood, for
 /// this long (flow 4 §6).
 pub const IDLE_REASON_STALE: Span = Span::hours(2);
@@ -223,6 +227,11 @@ pub const REVIEW_FINDINGS_MAX: usize = 50;
 /// control characters escaped in JSON. A gRPC message may have 4 MiB.
 pub const REVIEW_NAME_MAX: usize = 500;
 pub const REVIEW_TEXT_MAX: usize = 2_000;
+
+/// `FIX_ROUNDS_MAX`: how many fix rounds the core starts by itself for one pull
+/// request, over all of its heads (flow 1 §4, J11). With 0 it starts none, and
+/// each red or conflicting pull request waits for a person.
+pub const FIX_ROUNDS_MAX: usize = 3;
 
 /// The most failed checks that the reason of a fix round names, and the most
 /// characters of each text of GitHub in it (J79). They are stored with the row.

@@ -215,7 +215,7 @@ fn an_edge_that_moved_to_a_follow_up_is_not_met_by_the_merge_of_the_reviewed_pul
     let mut sim = Sim::ready_with(config_with_complex(None));
     let review = reviewed_by_the_core(&mut sim);
     sim.input(waiting_for(2, &[1]));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),

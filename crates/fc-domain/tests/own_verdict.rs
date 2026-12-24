@@ -190,11 +190,12 @@ fn a_block_makes_the_pull_request_red_in_its_own_pass_whatever_github_shows() {
         let on_verdict = block(&mut sim, head(7, HEAD));
 
         assert_eq!(state_of(&sim, 7), Some(LandingState::Red));
-        assert!(on_verdict.contains(&alert(AlertKind::PrRed, Subject::Pr { pr: pr(7) }, HEAD)));
+        assert!(names(&on_verdict).contains(&"task.created"));
         assert_eq!(owed_arms(&sim), 0);
         let seen = shows(&sim, HEAD, others);
         sim.input(observed(seen));
         assert_eq!(state_of(&sim, 7), Some(LandingState::Red));
+        block_round(&mut sim);
         assert_eq!(sim.state.can_unstick(TaskId(1)), Ok(()));
         sim.assert_replays();
     }
@@ -275,7 +276,7 @@ fn the_workers_second_head_is_not_armed_on_a_forged_review() {
         auto_merge: true,
         ..seen
     };
-    sim.input(observed(auto_merge_on(observation(HEAD, FAIL))));
+    sim.input(observed(auto_merge_on(observation(HEAD, STOPPED))));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "ci is red".into(),
@@ -313,7 +314,7 @@ fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
     };
     for verdict_first in [true, false] {
         let mut sim = landing_on(&["ci", "review"]);
-        sim.input(observed(observation(HEAD, FAIL)));
+        sim.input(observed(observation(HEAD, STOPPED)));
         sim.input(EventBody::TaskUnstuck(TaskUnstuck {
             task_id: TaskId(1),
             reason: "ci is red".into(),
@@ -389,11 +390,8 @@ fn a_blocked_pull_request_is_red_at_once_when_it_is_back_on_a_shared_head() {
     let back = sim.input(of_8(&sim, HEAD));
 
     assert_eq!(state_of(&sim, 8), Some(LandingState::Red));
-    // The refusal of the head in between ends.
-    assert_eq!(
-        names(&back),
-        ["review.status_requested", "alert.cleared", "alert.raised"]
-    );
+    // The fix round of the block still runs, so nothing else follows.
+    assert_eq!(names(&back), ["review.status_requested"]);
     let armed_prs: Vec<u64> = sim
         .state
         .outbox()
@@ -776,7 +774,7 @@ fn only_the_first_read_that_shows_review_gains_it() {
 fn a_dropped_check_that_failed_on_the_head_counts_until_the_next_observation() {
     let mut sim = landing_on(&["ci", "lint"]);
     let lint = |sim: &Sim, required: bool| {
-        let mut seen = shows(sim, HEAD, &[("lint", Some(Conclusion::Failure))]);
+        let mut seen = shows(sim, HEAD, &[("lint", STOPPED)]);
         seen.checks.last_mut().unwrap().required = required;
         observed(seen)
     };
@@ -923,6 +921,8 @@ fn a_record_forced_to_green_without_a_verdict_is_refused() {
         sim.input(green(HEAD));
         if blocked {
             block(&mut sim, head(7, HEAD));
+            // The lander waits for the end of the fix round.
+            block_round(&mut sim);
         }
         sim.state.landings[0].state = LandingState::Green;
 

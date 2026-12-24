@@ -3,7 +3,8 @@
 //! nothing that the core knows is a row that waits for somebody.
 
 use super::reviews;
-use crate::binding::{Binding, UsageHold, Waiter};
+use super::rounds::{self, NoRound};
+use crate::binding::{Binding, RepairHold, UsageHold, Waiter};
 use crate::ids::{RepoName, TaskId};
 use crate::model::{StopScope, TaskState};
 use crate::state::{Hold, State, Task};
@@ -52,6 +53,15 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
         Binding::Overlap { task_id, .. } => End::WithEach(vec![*task_id]),
         Binding::Deps { tasks } => End::WithEach(tasks.iter().copied().collect()),
         Binding::AreaCap { area, .. } => End::WithAPlace { area },
+        Binding::Repair { hold, .. } => match hold {
+            // After this long the row ends.
+            RepairHold::NotRed => End::Known,
+            RepairHold::Behind { task_id } => End::WithEach(vec![*task_id]),
+            RepairHold::Unread
+            | RepairHold::TakenOut
+            | RepairHold::Stopped
+            | RepairHold::RedBranch { .. } => End::Unknown,
+        },
         Binding::Needs { .. } | Binding::Runtime { .. } | Binding::Reservation { .. } => {
             End::Unknown
         }
@@ -81,7 +91,8 @@ pub(crate) fn goes_on_by_itself(state: &State) -> bool {
         && waits.all(|(waiter, hold)| rows.goes_on(waiter, hold))
 }
 
-/// What holds the first repair that has no end ahead. No STOP does.
+/// What holds the first repair that has no end ahead. No STOP does, because
+/// each has an end.
 pub(crate) fn holds_a_repair(state: &State) -> Option<&Binding> {
     let open = open_rows(state);
     let rows = OpenRows::of(state, &open);
@@ -147,7 +158,11 @@ impl<'a> OpenRows<'a> {
             }
             TaskState::Running => match &row.fix_of {
                 Some(fix) => self.going.contains(&fix.task_id),
-                None => self.lands_by_itself(row) || self.is_fixed_by_itself(row),
+                None => {
+                    self.lands_by_itself(row)
+                        || self.is_fixed_by_itself(row)
+                        || self.is_repaired_after_a_stop(row)
+                }
             },
             TaskState::Paused { .. }
             | TaskState::Blocked { .. }
@@ -174,6 +189,16 @@ impl<'a> OpenRows<'a> {
     fn is_fixed_by_itself(&self, row: &Task) -> bool {
         let mut fixes = self.state.fixes_of(row.task_id);
         fixes.any(|fix| self.going.contains(&fix.task_id))
+    }
+
+    /// Whether each open pull request of the row gets a repair once the STOP on
+    /// the repairs ends (F4-J84).
+    fn is_repaired_after_a_stop(&self, row: &Task) -> bool {
+        let records = row.prs.iter().filter_map(|pr| self.state.landing(pr));
+        let mut open = records.filter(|record| record.is_open()).peekable();
+        open.peek().is_some()
+            && open
+                .all(|record| matches!(rounds::due(self.state, record), Err(NoRound::Stopped(_))))
     }
 
     /// Whether what waits has an end ahead.
@@ -213,7 +238,7 @@ impl<'a> OpenRows<'a> {
 mod tests {
     use super::*;
     use crate::event::EventBody;
-    use crate::ids::Timestamp;
+    use crate::ids::{PrRef, Timestamp};
     use crate::model::{FixOf, FixReason, Footprint, Priority, TaskKind, TaskSource};
     use crate::payload::TaskCreated;
 
@@ -306,6 +331,34 @@ mod tests {
             checks: Vec::new(),
         });
         assert!(!goes_on_by_itself(&state));
+    }
+
+    #[test]
+    fn a_repair_that_waits_for_checks_or_for_another_one_has_an_end() {
+        let repair = |hold: RepairHold| Binding::Repair {
+            pr: PrRef {
+                repo: "acme/widgets".into(),
+                number: 7,
+            },
+            hold,
+        };
+        let after = |n: u64| repair(RepairHold::Behind { task_id: TaskId(n) });
+        let red_branch = RepairHold::RedBranch {
+            workflow: "ci".into(),
+            branch: "main".into(),
+        };
+        let cases = [
+            ([repair(RepairHold::NotRed), after(1), after(2)], true),
+            ([repair(RepairHold::Unread), after(1), backoff()], false),
+            ([backoff(), repair(RepairHold::Unread), backoff()], false),
+            ([backoff(), repair(RepairHold::Stopped), backoff()], false),
+            ([backoff(), repair(RepairHold::TakenOut), backoff()], false),
+            ([backoff(), repair(red_branch), backoff()], false),
+        ];
+        for (holds, goes_on) in cases {
+            let state = rows(holds.clone());
+            assert_eq!(goes_on_by_itself(&state), goes_on, "{holds:?}");
+        }
     }
 
     /// The core lets no circle in, and one would wait for ever.

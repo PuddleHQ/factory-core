@@ -666,7 +666,7 @@ fn a_review_ends_with_the_row_and_with_a_merge_that_leaves_the_row_running() {
     let ends: [&dyn Fn(AttemptRef) -> EventBody; 2] = [&by_the_merge, &by_the_row];
     for end in ends {
         let (mut sim, review) = reviewing();
-        sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+        sim.input(observed(observation(HEAD, STOPPED)));
         sim.input(EventBody::TaskUnstuck(TaskUnstuck {
             task_id: TaskId(1),
             reason: "red PR".into(),
@@ -688,7 +688,7 @@ fn a_head_that_was_on_record_before_the_review_does_not_cancel_it() {
     let review = request(&mut sim, 7, HEAD2);
     sim.start(review);
 
-    let same_head = sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    let same_head = sim.input(observed(observation(HEAD, STOPPED)));
     let its_own = sim.input(new_head());
     let next = sim.input(observed(observation(HEAD, None)));
 

@@ -105,12 +105,15 @@ fn a_block_is_recorded_with_its_findings_between_the_result_and_the_end_of_the_j
             "review.status_requested",
             "cleanup.requested",
             "token.revoke_ordered",
-            "alert.raised"
+            // The fix round for what it found, and its launch.
+            "task.created",
+            "job.created",
+            "attempt.created",
+            "reservation.charged",
+            "task.state_changed",
+            "job.assign_pending",
+            "token.mint_ordered"
         ]
-    );
-    assert_eq!(
-        decisions[7],
-        alert(AlertKind::PrRed, Subject::Pr { pr: pr(7) }, HEAD)
     );
     assert_eq!(decisions[2], released(review, ReleaseCause::Ended));
     assert_eq!(

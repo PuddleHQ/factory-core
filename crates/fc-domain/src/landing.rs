@@ -319,7 +319,7 @@ fn landing_state(
         PrState::Open if record.was_queued && record.disarm_requested.is_none() => {
             LandingState::QueueFailed
         }
-        PrState::Open if required_check_failed(seen, required, own) => LandingState::Red,
+        PrState::Open if is_red(seen, required, own) => LandingState::Red,
         PrState::Open if record.refusal.is_some() => LandingState::Refused,
         PrState::Open if record.is_armed() && own.lets_land() => LandingState::Armed,
         PrState::Open if is_green(seen, required, own) => LandingState::Green,
@@ -339,17 +339,29 @@ fn counts(name: &str, own: OwnVerdict<'_>) -> bool {
     matches!(own, OwnVerdict::NotRequired) || !is_review(name)
 }
 
-fn required_check_failed(
-    seen: &PrObserved,
-    required: Option<&[String]>,
-    own: OwnVerdict<'_>,
-) -> bool {
+fn is_red(seen: &PrObserved, required: Option<&[String]>, own: OwnVerdict<'_>) -> bool {
+    let mut failed = required_checks_failed(seen, required, own);
+    matches!(own, OwnVerdict::Blocks(_)) || failed.next().is_some()
+}
+
+fn required_checks_failed<'s>(
+    seen: &'s PrObserved,
+    required: Option<&'s [String]>,
+    own: OwnVerdict<'s>,
+) -> impl Iterator<Item = &'s Check> {
     let failed = |c: &Check| c.conclusion.is_some_and(|done| !done.passes());
-    matches!(own, OwnVerdict::Blocks(_))
-        || seen
-            .checks
-            .iter()
-            .any(|c| counts(&c.name, own) && is_required(c, required) && failed(c))
+    let counts = move |c: &Check| counts(&c.name, own) && is_required(c, required);
+    seen.checks.iter().filter(move |c| counts(c) && failed(c))
+}
+
+/// The required checks on GitHub that make the head red, whatever the core's
+/// own verdict on it.
+pub(crate) fn failed_checks<'s>(state: &'s State, record: &'s LandingRecord) -> Vec<&'s Check> {
+    let own = own_verdict(state, &record.pr, &record.head_sha);
+    let required = required_checks(state, &record.pr.repo);
+    let seen = record.observation.iter();
+    seen.flat_map(|seen| required_checks_failed(seen, required, own))
+        .collect()
 }
 
 /// Green: every check the ruleset requires has a passing conclusion on the
@@ -372,6 +384,17 @@ pub(crate) fn lacks_only_the_verdict(state: &State, record: &LandingRecord) -> b
         && required_with_review(state, &record.pr.repo)
             .zip(record.observation.as_ref())
             .is_some_and(|(required, seen)| all_pass(seen, required, OwnVerdict::Missing))
+}
+
+/// Whether every required check of the head passes, whatever the core's own
+/// review says of it.
+pub(crate) fn checks_pass(state: &State, record: &LandingRecord) -> bool {
+    let own = own_verdict(state, &record.pr, &record.head_sha);
+    let required = required_checks(state, &record.pr.repo);
+    let seen = record.observation.as_ref();
+    required
+        .zip(seen)
+        .is_some_and(|(required, seen)| all_pass(seen, required, own))
 }
 
 /// Whether each required check that counts beside `own` has a passing

@@ -844,13 +844,13 @@ fn on_github(h: &Harness) -> (Vec<String>, fc_github::FakePr) {
     (repo.branches.into_keys().collect(), pr)
 }
 
-/// T-1's pull request is red, and the run of an `unstick` could not reproduce
-/// that. The core dies at `kill_at`, and starts again.
+/// The check of T-1's pull request was stopped, which starts no fix round, and
+/// the run of an `unstick` could not reproduce a fault. The core dies at `kill_at`, and starts again.
 async fn blocked_behind_a_red_pr(h: &mut Harness, kill_at: Option<&str>) -> StubDaemon {
     h.fake
         .with_world(|world| {
             let repo = world.repos.entry(RepoName::from(REPO)).or_default();
-            repo.ci.checks = vec![("ci".into(), Conclusion::Failure)];
+            repo.ci.checks = vec![("ci".into(), Conclusion::Cancelled)];
         })
         .unwrap();
     h.start(kill_at).await;

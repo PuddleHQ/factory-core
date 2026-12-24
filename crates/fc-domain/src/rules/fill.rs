@@ -163,7 +163,9 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
             // A job needs no decision.
             Waiter::Job { .. } => true,
         },
-        Binding::Stop { .. }
+        // Whether a run would help the pull request is for the walk to say too.
+        Binding::Repair { .. }
+        | Binding::Stop { .. }
         | Binding::Usage { .. }
         | Binding::Pace { .. }
         | Binding::Overlap { .. }

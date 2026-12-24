@@ -6,7 +6,7 @@
 //! needs an upcaster.
 //! A filter or gate brings its variant with it.
 
-use crate::ids::{DecisionId, JobId, PoolId, RuntimeName, Size, Tags, TaskId, Timestamp};
+use crate::ids::{DecisionId, JobId, PoolId, PrRef, RuntimeName, Size, Tags, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{StopScope, Subject};
 use crate::pace::{PaceHold, PaceMode};
@@ -45,6 +45,12 @@ pub enum Binding {
     },
     Needs {
         decisions: BTreeSet<DecisionId>,
+    },
+    /// The row repairs `pr`, and a run would not help it now (flow 6 §9).
+    Repair {
+        pr: PrRef,
+        #[serde(flatten)]
+        hold: RepairHold,
     },
     Stop {
         scope: StopScope,
@@ -94,6 +100,7 @@ pub enum BindingKind {
     Backoff,
     Deps,
     Needs,
+    Repair,
     Stop,
     Usage,
     Pace,
@@ -129,9 +136,10 @@ impl IdleReason {
                 | BindingKind::Runtime
                 | BindingKind::Reservation,
             ) => Self::Limit,
-            Some(BindingKind::Backoff | BindingKind::Deps | BindingKind::Needs) | None => {
-                Self::Shortage
-            }
+            Some(
+                BindingKind::Backoff | BindingKind::Deps | BindingKind::Needs | BindingKind::Repair,
+            )
+            | None => Self::Shortage,
         }
     }
 }
@@ -147,6 +155,57 @@ pub enum UsageHold {
     Stale,
 }
 
+/// Why a fix row does not launch though a host is free (F6-J174 to F6-J176).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum RepairHold {
+    /// GitHub has not answered since the core started.
+    Unread,
+    /// Its checks run again, or it can merge.
+    NotRed,
+    /// The merge queue took the head out.
+    TakenOut,
+    /// The checks that did not pass were stopped or never ran.
+    Stopped,
+    /// The integration branch is red itself.
+    RedBranch { workflow: String, branch: String },
+    /// The failed checks of another pull request are under repair.
+    Behind { task_id: TaskId },
+}
+
+impl RepairHold {
+    /// Whether nothing but a person or a red integration branch ends it.
+    pub(crate) fn is_for_a_person(&self) -> bool {
+        match self {
+            Self::TakenOut | Self::Stopped | Self::RedBranch { .. } => true,
+            Self::Unread | Self::NotRed | Self::Behind { .. } => false,
+        }
+    }
+
+    /// The reason in words, for the repair of `pr`.
+    pub(crate) fn words(&self, pr: &PrRef) -> String {
+        match self {
+            Self::Unread => format!("waits for the first answer of GitHub about {pr}"),
+            Self::NotRed => format!("waits for the checks of {pr}, which is not red now"),
+            Self::TakenOut => {
+                "the merge queue took the head out, and no repair starts for that".to_owned()
+            }
+            Self::Stopped => {
+                "the checks that did not pass were stopped or never ran, and no change of the code \
+                 helps against that. Start them again on GitHub"
+                    .to_owned()
+            }
+            Self::RedBranch { workflow, branch } => format!(
+                "{workflow} fails on {branch} as well, so the fault can be there. The repair \
+                 starts once it passes there"
+            ),
+            Self::Behind { task_id } => {
+                format!("waits for {task_id}, which repairs failed checks of the same repo")
+            }
+        }
+    }
+}
+
 impl Binding {
     #[must_use]
     pub fn kind(&self) -> BindingKind {
@@ -154,6 +213,7 @@ impl Binding {
             Self::Backoff { .. } => BindingKind::Backoff,
             Self::Deps { .. } => BindingKind::Deps,
             Self::Needs { .. } => BindingKind::Needs,
+            Self::Repair { .. } => BindingKind::Repair,
             Self::Stop { .. } => BindingKind::Stop,
             Self::Usage { .. } => BindingKind::Usage,
             Self::Pace { .. } => BindingKind::Pace,
@@ -189,7 +249,7 @@ impl Binding {
             Self::Pace { pool, hold } => {
                 matches!(other, Self::Pace { pool: p, hold: h } if p == pool && h.same_state(*hold))
             }
-            Self::Overlap { .. } => self == other,
+            Self::Repair { .. } | Self::Overlap { .. } => self == other,
             Self::AreaCap { area, running: _ } => {
                 matches!(other, Self::AreaCap { area: a, .. } if a == area)
             }
@@ -246,6 +306,7 @@ impl Binding {
             Self::Needs { decisions } => {
                 format!("waits for {}", state.decisions_in_words(decisions))
             }
+            Self::Repair { pr, hold } => hold.words(pr),
             Self::Stop { scope, until } => format!("{scope} STOP until {}", time(*until)),
             Self::Usage { pool, hold } => match hold {
                 UsageHold::Stop {

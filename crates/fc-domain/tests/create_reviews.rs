@@ -118,23 +118,8 @@ fn hard_stop(until: Timestamp) -> EventBody {
     })
 }
 
-fn unstick(reason: &str) -> EventBody {
-    EventBody::TaskUnstuck(TaskUnstuck {
-        task_id: TaskId(1),
-        reason: reason.into(),
-    })
-}
-
-/// The driver's `unstick`, whose worker pushes `sha` and finishes.
-fn push_by_unstick(sim: &mut Sim, sha: &str) {
-    sim.input(unstick("red PR"));
-    let worker = sim.current(1);
-    sim.start(worker);
-    sim.input(finish_with_branch(worker, sha));
-}
-
 fn red(sha: &str) -> EventBody {
-    observed(observation(sha, Some(Conclusion::Failure)))
+    observed(observation(sha, STOPPED))
 }
 
 fn closed(sha: &str) -> EventBody {
@@ -267,7 +252,11 @@ fn a_head_whose_other_check_fails_is_red_and_gets_no_review() {
 
     assert_eq!(
         decisions,
-        vec![alert(AlertKind::PrRed, Subject::Pr { pr: pr(7) }, HEAD)]
+        vec![alert(
+            AlertKind::PrRed,
+            Subject::Pr { pr: pr(7) },
+            &left(HEAD, 0, NO_FAULT)
+        )]
     );
     assert_eq!(due(&sim), held(NoReview::NotReady));
 }
@@ -287,10 +276,7 @@ fn only_the_other_required_checks_count() {
         (vec!["ci", "review"], vec![with("review", passed)], false),
         (
             vec!["ci", "review"],
-            vec![
-                with("ci", passed),
-                with("review", Some(Conclusion::Failure)),
-            ],
+            vec![with("ci", passed), with("review", STOPPED)],
             true,
         ),
         // GitHub requires `lint`, and the recorded ruleset does not name it.
@@ -388,7 +374,7 @@ fn a_repo_that_does_not_require_review_lands_without_one() {
 #[test]
 fn a_pull_request_that_cannot_land_as_it_is_gets_no_review() {
     type Change = fn(&mut PrObserved);
-    let cases: [(Change, NoReview); 5] = [
+    let cases: [(Change, NoReview); 4] = [
         (|_| {}, NoReview::NotRequired),
         (
             |seen| seen.draft = true,
@@ -401,10 +387,6 @@ fn a_pull_request_that_cannot_land_as_it_is_gets_no_review() {
         (
             |seen| seen.head_sha = HEAD2.into(),
             NoReview::Precheck(PrecheckRule::P1),
-        ),
-        (
-            |seen| seen.mergeable = Mergeable::Conflicting,
-            NoReview::NotReady,
         ),
     ];
     for (change, why) in cases {
@@ -427,6 +409,28 @@ fn a_pull_request_that_cannot_land_as_it_is_gets_no_review() {
         assert_eq!(all_reviews(&sim), [head(7, HEAD)], "{why:?}");
         sim.assert_replays();
     }
+}
+
+/// A fix round repairs it, and the head that it pushes gets the review. When
+/// the round comes to nothing, the old head has its conflict still.
+#[test]
+fn a_pull_request_in_conflict_gets_no_review_until_somebody_ends_that() {
+    let mut sim = opened();
+    let mut conflicting = observation(HEAD, Some(Conclusion::Success));
+    conflicting.mergeable = Mergeable::Conflicting;
+
+    sim.input(observed(conflicting));
+    let while_it_is_repaired = due(&sim);
+    block_round(&mut sim);
+    let after_the_round = due(&sim);
+    let before = all_reviews(&sim);
+    sim.input(green(HEAD));
+
+    assert_eq!(while_it_is_repaired, held(NoReview::LiveAttempt));
+    assert_eq!(after_the_round, held(NoReview::NotReady));
+    assert_eq!(before, []);
+    assert_eq!(all_reviews(&sim), [head(7, HEAD)]);
+    sim.assert_replays();
 }
 
 /// A pass would not land it: somebody queued it, and what the queue threw out
@@ -499,7 +503,7 @@ fn a_refused_head_that_an_unstick_attests_gets_its_review() {
     sim.input(requiring(&["ci", "review"]));
     let before = due(&sim);
 
-    push_by_unstick(&mut sim, HEAD2);
+    repair(&mut sim, HEAD2);
     let attested = (sim.state.landing(&pr(7)).unwrap().state, due(&sim));
 
     assert_eq!(before, held(NoReview::Precheck(PrecheckRule::P1)));
@@ -515,8 +519,7 @@ fn a_refused_head_that_an_unstick_attests_gets_its_review() {
 /// shows, a head that gets a review is green and armed on its pass.
 #[test]
 fn a_head_that_gets_a_review_is_armed_by_its_pass_and_by_nothing_before() {
-    const CONCLUSIONS: [Option<Conclusion>; 3] =
-        [None, Some(Conclusion::Success), Some(Conclusion::Failure)];
+    const CONCLUSIONS: [Option<Conclusion>; 3] = [None, Some(Conclusion::Success), STOPPED];
     let of = |name: &str, required, conclusion| Check {
         name: name.into(),
         required,
@@ -622,7 +625,7 @@ fn a_pull_request_of_a_repo_that_is_not_our_own_gets_no_review() {
 fn a_pull_request_whose_row_has_a_live_attempt_or_does_not_run_gets_no_review() {
     let mut sim = opened();
     sim.input(red(HEAD));
-    sim.input(unstick("red PR"));
+    sim.input(unstick(1, "red PR"));
     let job = sim.current(1).job_id.0;
 
     sim.input(green(HEAD));
@@ -649,7 +652,7 @@ fn an_unstick_that_is_cancelled_frees_the_head_in_the_same_pass() {
     let mut sim = opened();
     sim.input(red(HEAD));
     sim.input(hard_stop(T0 + Span::hours(1)));
-    sim.input(unstick("red PR"));
+    sim.input(unstick(1, "red PR"));
 
     let decisions = sim.input(green(HEAD));
 
@@ -694,7 +697,7 @@ fn the_review_of_the_next_head_is_created_in_the_pass_that_ends_the_old_one() {
     let (mut sim, first) = reviewed();
     sim.start(at(first, 1));
     sim.input(red(HEAD));
-    push_by_unstick(&mut sim, HEAD2);
+    repair(&mut sim, HEAD2);
 
     let on_new_head = sim.input(green(HEAD2));
     let while_it_ends = due(&sim);
@@ -742,7 +745,7 @@ fn a_head_with_a_verdict_gets_no_other_review_also_when_it_comes_back() {
     judge(&mut sim, head(7, HEAD), "block", &[true]);
     sim.input(red(HEAD));
     // After a `block` the pushed head gets a new review.
-    push_by_unstick(&mut sim, HEAD2);
+    repair(&mut sim, HEAD2);
     judge(&mut sim, head(7, HEAD2), "notes", &[false]);
 
     for sha in [HEAD2, HEAD, HEAD2] {
@@ -988,7 +991,7 @@ fn the_core_wakes_by_itself_for_the_next_review_of_a_head() {
 fn the_next_head_after_a_failed_review_gets_its_own_at_once() {
     let (mut sim, job) = reviewed();
     rejected_five_times(&mut sim, job);
-    push_by_unstick(&mut sim, HEAD2);
+    repair(&mut sim, HEAD2);
 
     let decisions = sim.input(green(HEAD2));
 
@@ -1030,7 +1033,7 @@ fn a_head_on_which_two_reviews_fail_at_the_relaunch_cap_gets_no_third() {
     assert_eq!(all_reviews(&sim).len(), 2);
 
     // The alert stands while the worker makes the next head.
-    sim.input(unstick("split this"));
+    sim.input(unstick(1, "split this"));
     let worker = sim.current(1);
     sim.start(worker);
     sim.input(finish_with_branch(worker, HEAD2));
@@ -1223,7 +1226,7 @@ fn a_host_that_rejects_the_next_review_too_has_the_alerts_of_that_one_only() {
 
     // The next head is another subject, so the failed review keeps its own
     // alert. What the host said about the old head is over.
-    push_by_unstick(&mut sim, HEAD2);
+    repair(&mut sim, HEAD2);
     sim.input(green(HEAD2));
 
     assert_eq!(sim.state.alerts, five_rejects(second)[5..]);
@@ -1370,7 +1373,7 @@ fn an_unstick_takes_a_row_whose_heads_last_review_failed_and_holds_the_next_one(
         let end = sim.clock + Span::hours(7);
         sim.input(hard_stop(end));
 
-        let decisions = sim.input(unstick("split this"));
+        let decisions = sim.input(unstick(1, "split this"));
         let while_it_waits = due(&sim);
         leap(&mut sim, Span(Span::hours(7).0 - 1));
         let before = all_reviews(&sim).len();
@@ -1426,7 +1429,7 @@ fn an_unstick_takes_no_row_for_a_failed_review_that_is_beside_the_point() {
 fn the_next_job_of_the_row_does_not_have_the_reason_of_an_unstick() {
     let mut sim = opened();
     sim.input(red(HEAD));
-    sim.input(unstick("red PR"));
+    sim.input(unstick(1, "red PR"));
     let worker = sim.current(1);
     sim.start(worker);
     let reason = |sim: &Sim| sim.state.tasks[&TaskId(1)].unstuck_for.clone();

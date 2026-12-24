@@ -267,15 +267,26 @@ const UPCASTERS: &[Upcaster] = &[
         },
     },
     // F4-J8: v1 had the scopes `hard` and `landing`, which v2 stores in the
-    // same way. The version tells older code that it cannot read the others.
+    // same way. v3 added `repairs` (F4-J84). The version tells older code that
+    // it cannot read the others.
     Upcaster {
         event_type: "stop.set",
         from_version: 1,
         apply: |old| old,
     },
     Upcaster {
+        event_type: "stop.set",
+        from_version: 2,
+        apply: |old| old,
+    },
+    Upcaster {
         event_type: "stop.cleared",
         from_version: 1,
+        apply: |old| old,
+    },
+    Upcaster {
+        event_type: "stop.cleared",
+        from_version: 2,
         apply: |old| old,
     },
 ];
@@ -345,8 +356,8 @@ catalogue! {
     Input    "task.priority_changed"   v 1 => TaskPriorityChanged(TaskPriorityChanged),
     Input    "task.unstuck"            v 1 => TaskUnstuck(TaskUnstuck),
     Decision "task.unstick_cancelled"  v 1 => TaskUnstickCancelled(TaskUnstickCancelled),
-    Input    "stop.set"                v 2 => StopSet(StopSet),
-    Input    "stop.cleared"            v 2 => StopCleared(StopCleared),
+    Input    "stop.set"                v 3 => StopSet(StopSet),
+    Input    "stop.cleared"            v 3 => StopCleared(StopCleared),
 
     Input    "host.registered"         v 2 => HostRegistered(HostRegistered),
     Decision "host.session_opened"     v 1 => HostSessionOpened(HostSessionOpened),

@@ -192,7 +192,7 @@ fn every_armed_head_is_taken_out_in_the_pass_of_the_stop() {
 #[test]
 fn an_armed_head_that_turned_red_is_taken_out_and_is_not_armed_while_it_is_red() {
     let mut red = waiting();
-    red.checks = vec![check(Some(Conclusion::Failure))];
+    red.checks = vec![check(STOPPED)];
     let mut sim = landing_on(&["ci"]);
     poll(&mut sim, free());
     sim.input(armed(HEAD));
@@ -484,7 +484,7 @@ fn a_failure_of_the_queue_after_a_stop_is_still_one() {
         [alert(
             AlertKind::PrQueueFailed,
             Subject::Pr { pr: pr(7) },
-            HEAD
+            &left(HEAD, 0, TAKEN_OUT)
         )]
     );
 }
@@ -508,7 +508,7 @@ fn a_head_names_the_landing_stop_only_while_that_is_what_keeps_it_from_its_merge
     poll(&mut sim, free());
     let taken_out = named(&sim);
     let mut red = free();
-    red.checks = vec![check(Some(Conclusion::Failure))];
+    red.checks = vec![check(STOPPED)];
     poll(&mut sim, red);
     let while_red = named(&sim);
     poll(

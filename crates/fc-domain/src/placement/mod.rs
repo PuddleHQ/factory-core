@@ -119,11 +119,9 @@ impl<'a> Board<'a> {
         is_paced: impl Fn() -> bool,
     ) -> Result<Placement, Binding> {
         let class = candidate.class();
+        gates::stop(self, candidate.waiter(), &class)?;
         // The host and the pool hold a repair as they hold other work.
         let is_repair = self.state.is_repair(candidate.waiter());
-        if !is_repair {
-            gates::stop(self, &class)?;
-        }
         let size = self.class_size(candidate);
         let choices = self.choices(candidate);
         // An `unstick` is outside the queue, and neither gate holds it.

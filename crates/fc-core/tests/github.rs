@@ -4923,7 +4923,10 @@ async fn a_head_that_the_queue_fails_between_two_polls_is_armed_once_and_alerted
         [Alert {
             kind: AlertKind::PrQueueFailed,
             subject: Subject::Pr { pr: pr() },
-            detail: TASK_HEAD.into(),
+            detail: format!(
+                "{TASK_HEAD} after 0 of 3 fix rounds: the merge queue took the head out, and no \
+                 repair starts for that. `core task unstick T-1 --reason <text>` starts a run of T-1"
+            ),
         }]
     );
 }

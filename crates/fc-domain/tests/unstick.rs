@@ -21,17 +21,21 @@ fn red_pr() -> (Sim, AttemptRef) {
     let (mut sim, at) = Sim::running();
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     (sim, at)
 }
 
 /// The `pr-red` alert of PR 7 ends: the PR is held by a live attempt, or no
 /// longer red.
 fn red_cleared() -> EventBody {
+    red_cleared_that_said(NO_FAULT)
+}
+
+fn red_cleared_that_said(why: &str) -> EventBody {
     EventBody::AlertCleared(Alert {
         kind: AlertKind::PrRed,
         subject: Subject::Pr { pr: pr(7) },
-        detail: HEAD.into(),
+        detail: left(HEAD, 0, why),
     })
 }
 
@@ -107,7 +111,9 @@ fn the_head_an_unstick_job_attests_passes_the_fence() {
                 pr: pr(7),
                 head_sha: HEAD2.into()
             }),
-            red_cleared(),
+            red_cleared_that_said(&format!(
+                "none starts, because the current attempt attested {HEAD2}"
+            )),
         ]
     );
 }
@@ -133,7 +139,7 @@ fn an_attested_head_is_awaited_for_ten_minutes_until_github_shows_it() {
         awaited(&sim, Span::mins(10) + Span(-1)),
         awaited(&sim, Span::mins(10)),
     ];
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     let old_head_again = awaited(&sim, Span(0));
     sim.input(unstick());
     let third = sim.current(1);
@@ -141,7 +147,7 @@ fn an_attested_head_is_awaited_for_ten_minutes_until_github_shows_it() {
     sim.start(third);
     sim.input(finish_with_branch(third, HEAD2));
     let reported_again = awaited(&sim, Span(0));
-    sim.input(observed(observation(HEAD2, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD2, STOPPED)));
 
     assert_eq!((at_rest, while_it_runs), (false, false));
     assert_eq!(reported, [true, true, false]);
@@ -156,13 +162,13 @@ fn a_pr_that_somebody_opens_again_awaits_no_head_of_its_old_row() {
     let (mut sim, _) = red_pr();
     sim.input(observed(PrObserved {
         state: PrState::Closed,
-        ..observation(HEAD, Some(Conclusion::Failure))
+        ..observation(HEAD, STOPPED)
     }));
     let second = sim.current(1);
     sim.start(second);
     sim.input(finish_with_branch(second, HEAD2));
 
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
 
     let (_, attempt) = sim
         .state
@@ -234,7 +240,12 @@ fn an_unstick_waits_for_a_host_and_is_placed_when_one_fits() {
 fn waiting_unstick() -> Sim {
     let (mut sim, _) = red_pr();
     sim.advance(Span::secs(30)).tick();
-    sim.input(unstick());
+    let decisions = sim.input(unstick());
+    // T-1 is to launch, so the pull request needs nobody.
+    assert_eq!(
+        decisions,
+        vec![row_held(1, no_slot(&["linux"])), red_cleared()]
+    );
     sim
 }
 
@@ -251,7 +262,7 @@ fn unstick_cancelled(state: &str) -> EventBody {
 #[test]
 fn a_waiting_unstick_is_cancelled_when_its_pr_merges_and_the_task_closes_done() {
     let mut sim = waiting_unstick();
-    let mut merged = observation(HEAD, Some(Conclusion::Failure));
+    let mut merged = observation(HEAD, STOPPED);
     merged.state = PrState::Merged;
 
     let on_merge = sim.input(observed(merged));
@@ -272,7 +283,6 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_merges_and_the_task_closes_done() 
                 host_id: "h1".into(),
                 paths: vec!["/work/J-13/a1".into()],
             }),
-            red_cleared(),
         ]
     );
     // The host is back, and no job starts on the merged task.
@@ -300,7 +310,6 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_turns_green() {
                 head_sha: HEAD.into()
             }),
             unstick_cancelled("Running"),
-            red_cleared(),
         ]
     );
     assert_eq!(sim.state.tasks[&TaskId(1)].unstick, None);
@@ -334,7 +343,6 @@ fn a_waiting_unstick_is_cancelled_when_its_pr_closes_and_the_task_requeues() {
             // The row now waits in the queue: that is a wait of its own.
             row_held(1, no_slot(&["linux"])),
             fill_stopped(IdleReason::Limit, no_slot(&["linux"]), 0),
-            red_cleared(),
         ]
     );
     let next = sim.current(1);
@@ -362,13 +370,16 @@ fn an_unstick_waits_for_the_end_of_a_hard_stop() {
 
     assert_eq!(
         under_stop,
-        vec![row_held(
-            1,
-            Binding::Stop {
-                scope: StopScope::Hard,
-                until: T0 + Span::hours(5),
-            }
-        )]
+        vec![
+            row_held(
+                1,
+                Binding::Stop {
+                    scope: StopScope::Hard,
+                    until: T0 + Span::hours(5),
+                }
+            ),
+            red_cleared(),
+        ]
     );
     assert_eq!(waiting, Some("red PR".to_owned()));
     let new = sim.current(1);
@@ -380,7 +391,6 @@ fn an_unstick_waits_for_the_end_of_a_hard_stop() {
             charged(new, 1, "h1"),
             assign_pending(new, "h1"),
             mint_ordered(new),
-            red_cleared(),
         ]
     );
 }
@@ -408,7 +418,7 @@ fn p4_refuses_a_pr_whose_task_is_not_running() {
                 rule: PrecheckRule::P4,
                 binding_fact: "T-1 is not running".into(),
             }),
-            red_cleared(),
+            red_cleared_that_said("none starts, because T-1 is not running"),
             alert(
                 AlertKind::PrRefused,
                 Subject::Pr { pr: pr(7) },
