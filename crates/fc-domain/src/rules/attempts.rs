@@ -114,6 +114,9 @@ pub(crate) fn rejects(state: &State) -> Batch {
             },
             cause: TransitionCause::Rejected,
         }));
+        if reviews::is_cancelled(state, job) {
+            out.push(finished(job, JobOutcome::Cancelled));
+        }
         return out;
     }
     state

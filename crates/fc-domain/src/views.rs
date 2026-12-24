@@ -4,7 +4,7 @@
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
-use crate::landing::first_look_until;
+use crate::landing::{first_look_until, last_push};
 use crate::model::{
     CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
     Priority, ReviewSubject, StopScope, TaskState,
@@ -360,13 +360,15 @@ impl State {
         limited_until.is_none_or(|until| until <= now) && landings.any(just_ended)
     }
 
-    /// The current attempt of the PR's row, if it attested another head than
-    /// the one on record, and until when GitHub is expected to show it.
-    pub(crate) fn awaited_head(&self, record: &LandingRecord) -> Option<(&Attempt, Timestamp)> {
-        let (_, attempt) = self.current_attempt(reviews::row(self, record)?)?;
-        let attested = attempt.reported_head_sha.as_ref()?;
-        let until = attempt.last_activity? + knobs::HEAD_WAIT;
-        (*attested != record.head_sha).then_some((attempt, until))
+    /// The attempt that wrote the branch of the PR last, if it attested another
+    /// head than the one on record, and until when GitHub is expected to show it.
+    pub(crate) fn awaited_head<'a>(
+        &'a self,
+        record: &'a LandingRecord,
+    ) -> Option<(&'a Attempt, Timestamp)> {
+        let last = last_push(self, record, reviews::row(self, record)?)?;
+        let until = last.attempt.last_activity? + knobs::HEAD_WAIT;
+        (last.head? != record.head_sha).then_some((last.attempt, until))
     }
 
     /// Whether the current head of `pr` needs a review now, and why not when

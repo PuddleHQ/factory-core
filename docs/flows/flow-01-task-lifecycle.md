@@ -212,6 +212,8 @@ initiates everything else.
 | queued/paused/blocked → dropped | user event | via the UI only. [MWE] `core task drop` ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters), F4-J24); whether the driver may use it is [open question 2 of flow 4](flow-04-scheduling.md#open-questions) | event valid; always available (confirmed 2026-12-19, round 4), which F4-J24 narrows. [MWE] The core closes the row's open PRs (F6-J14). A row whose PR the core still opens is refused until that PR is there (F4-J44). It also takes a `running` row whose PR no review can judge (**judgment**, F6-J34) | user only |
 | queued/paused/blocked → dropped [MWE] | computed | the row's `rulings[]` or `ran_with[]` names a replaced ruling, or its goal was withdrawn | reason `ruling-replaced` or `goal-withdrawn`. The rule also catches a running row that would return to `queued` or become `blocked` (**judgment**, F2-J16, F2-J17, F11-J28; [flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling)) | core only |
 | any non-terminal → dropped [MWE] | computed | a `fix_of` row whose PR was closed unmerged | reason `pr-closed`; a live attempt is cancelled (**judgment**, F6-J14) | core only |
+| any non-terminal → done with `finished_by` [MWE] | computed | a `fix_of` row with no live attempt, and another row writes the branch of its PR next: a later round, or the owner of the PR | — (**judgment**, F6-J161) | core only |
+| any non-terminal → done [MWE] | computed | a `fix_of` row whose PR merged | a row at rest waits until the integration branch is green after the merge; a row that would launch again closes at once; a live attempt is cancelled first (**judgment**, F6-J165) | core only |
 | any → done with `finished_by`, or → dropped [MWE] | the row still has an open PR | — | the core closes that PR in the same transaction's intent ([flow 6 §7](flow-06-landing.md#7-done-semantics); **judgment**, F6-J14) | core only |
 | queued/paused/blocked → done [MWE] | computed, once after a restore | a PR of the row's branch merged after the dump | the core links the PR; the brief only has to exist, and the core writes a restore brief for a task that has none ([flow 8 §9](flow-08-recovery.md#9-backup-and-restore-mwe); **judgment**, F8-J14, F8-J15) | core only |
 | done/dropped → archived | archive step | automatic, same tick | the terminal state exists; a `done` row's brief exists (validating, or the handed-over brief of a `finished_by` close); a `dropped` row archives without a brief (verified: `board-set` refused only `done` with no brief, T-3029); the row moves off the active board; build output is scheduled for cleanup ([§6](#6-archive)) | core only |
@@ -265,6 +267,9 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    queue-failed/merge-failed PR — fresh per round, the old worker stopped first
    (traps `fresh-fixer`: resumed agents drop directives). The fixer's prompt names
    the brief's handoff section, the PR, the failing run and every later directive.
+   A new round closes the earlier fixer row `done` with `finished_by` the new one, and
+   one row at a time writes the branch ([flow 6 §7](flow-06-landing.md#7-done-semantics),
+   **judgment**, F6-J161).
 2. **Counting** (confirmed 2026-12-19 (defaults review), J11). The core counts the
    fixer rows it created for the PR (`fix_of`, J79) — per PR, across all of
    that PR's heads, not per head — from its own store; a dispatched

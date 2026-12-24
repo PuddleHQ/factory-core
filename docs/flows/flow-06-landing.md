@@ -244,8 +244,10 @@ it fixes (confirmed 2026-12-20, decision A). Its job pushes to the existing PR
 branch; no new PR is opened, and the PR stays in the `prs` of the task that
 owns it. The core records the new head from the fixer's attestation as
 `pr.head_attested {repo, number, head_sha, job_id, attempt}` (**judgment**,
-J93) and re-evaluates the landing record. The fence of §4 P1 then accepts the
-head the fixer's current attempt attested (J79).
+J93) in the batch of the `result.applied`, and re-evaluates the landing record. The
+fence of §4 P1 then accepts the head that the fixer's attempt attested (J79), until
+the owner attests a later one (F6-J160). A result without its attestation makes P1
+refuse every head (F6-J167), so the old one is not armed in between.
 
 ## 3. Required checks and the merge queue [S]
 
@@ -1029,6 +1031,25 @@ the test moves.
 `review:turn-after-commit`, or it would hit the worker's run (**judgment**, F6-J150). An unknown
 point fails the start of the core and of the daemon.
 
+**14. Fix rows** (F6-J160 to F6-J167):
+
+1. A head is armed at `aaa`, and a fix row starts: one disarm for `live-attempt`, and no arm while
+   it runs. The same for a head that the queue holds, and for an arm that was not carried out.
+   The run is lost: P1 refuses `aaa`, green as it is, until the host reports the end of the run.
+2. The fix row attests `bbb`, and a review passes it: one arm of `bbb`. A person pushes `ccc`: P1
+   refuses it. A fix row that dies vouches for no head. Another task finishes in between: `bbb` is
+   armed all the same.
+3. Two fix rows after each other, a second one while the first runs, an `unstick` of the owner, and
+   an owner that waits for its relaunch: one row goes on, and no two attempts are live on the branch.
+4. The PR is closed while the fix row is queued, has no token, runs, or was told to stop and the PR
+   opens again: the row is `dropped`, also when its host rejects the run. After that the owner is
+   requeued, or keeps the PR that is open again.
+5. The PR merges while the fix row rests, runs, is blocked, or waits for a relaunch. Only a run that
+   is news closes the one that rests, and a workflow that was red before the merge does not hold it.
+6. Random runs of one PR with its owner, fix rows, reviews, a person, a landing STOP and a host that
+   goes silent: every arm is of the last attested head, with a passing verdict where the repo
+   requires one, and never beside a run that can still push.
+
 ## 4. Lander pre-check
 
 Run by the core on the PR's head **before arming**, and before its review where the repo
@@ -1038,7 +1059,7 @@ fact and leaves the PR unarmed (**judgment** unless labelled, F6-J5):
 
 | # | check | refuses when | label |
 |---|---|---|---|
-| P1 | head-sha fence | the PR head ≠ the `reported_head_sha` of the **current** attempt of the job that owns the branch | J57 ([flow 5 §3.7](flow-05-jobs-and-runtimes.md#37-the-head-sha-fence)) |
+| P1 | head-sha fence | the PR head ≠ the `reported_head_sha` of the **current** attempt of the job that owns the branch. [MWE] Once a fixer row attested a head after it, that head counts. While a later run of a fixer row is lost, no head counts (F6-J167) | J57 ([flow 5 §3.7](flow-05-jobs-and-runtimes.md#37-the-head-sha-fence)), F6-J160 |
 | P2 | base | the base is not the repo's integration branch | judgment |
 | P3 | spec-id deletion | the diff deletes a spec requirement id that any goal cites | confirmed (G31, batch 4) |
 | P4 | ownership | the PR is not in the `prs` of a `running` task, or the task is dropped | confirmed (structured linkage, Q2) |
@@ -1144,6 +1165,17 @@ that has a landing record but no running task.
   queue empty and is not read as `queue-failed`. A fifth case is an arm that
   GitHub does not act on (`not-queued`, below), and a sixth is a landing STOP
   (`landing-stop`, below).
+- **[MWE] A fixer row holds the PR like its owner** (**judgment**, F6-J160). While the owner or a
+  fixer row of its PR has a live attempt, the core arms nothing on the branch, starts no review of
+  its head, and calls the PR neither red nor refused in an alert. A fixer row that starts also takes
+  a head out that the queue holds by the core's arm.
+- **[MWE] A lost run of a fixer row holds the head too** (**judgment**, F6-J167). A run is lost when
+  the core ended it and its host never said that it is over: nobody answered its kill, its host or
+  the session of its host was lost, or it got its order to start and never did. It can still push. So
+  P1 refuses every head that was attested before that run began, and the alert `pr-refused` names the
+  fixer row. The refusal ends when a later run attests a head, and `core task unstick` of the owner
+  starts one. After a kill it also ends when the host reports the end of the run or registers
+  without it.
 - **An arm that GitHub does not act on is made again** (**judgment**, F6-J90 to F6-J92). The core
   armed the head, GitHub could merge it now (§1), and no queue holds it. After 2 min of that the
   core disarms the head for `not-queued`. Once `lander.disarmed` is read back, the head is `green`
@@ -1679,13 +1711,15 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   the computed path, provided its brief validates (confirmed, flow 1 §2:
   "computed: every PR in `prs` merged and no land process"; brief, T-3029). A
   worker's `finish` result alone never closes a row that has a PR (refusal 6).
-- **[MWE] A fix counts only when the integration branch is green.** A fix row closes `done`
-  only when the first completed run of each required workflow on an
-  integration-branch commit that contains the fix's merge commit is green. If
-  the workflow only runs on dispatch or schedule, the core dispatches it
-  (verified, the `ci-fix` trap; flow 1 §4 step 5). Until then the row stays
-  `running`, holding no reservation (**judgment** for "first run containing the
-  merge commit", F6-J10).
+- **[MWE] A fix counts only when the integration branch is green.** After the merge a fix row
+  closes `done` at the first completed run that is news on the integration branch, when no workflow
+  with such a run fails (**judgment**, F6-J10, F6-J165). A run is news when its commit
+  is not the one that the core knew for that workflow at the merge. A red one leaves the row
+  `running`, with the alert `integration-red`. If the workflow only runs on dispatch or schedule,
+  the core dispatches it (verified, the `ci-fix` trap; flow 1 §4 step 5). Until then the row stays
+  `running`. It holds no reservation, no file and no place in its area (F6-J163).
+  - A fix row that is `queued` or `blocked` at the merge is `done` at once, because it would launch
+    for a branch that landed. A live attempt is cancelled first, and the owner is `done` after that.
 - **A PR closed unmerged by an actor other than the core** (confirmed
   principle 2026-12-20, decision B: the factory clears stuck tasks itself;
   the rule **judgment**, J80): `task.pr_unlinked` removes it from `prs`, and the
@@ -1726,7 +1760,13 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
 - **[MWE] A `fix_of` row whose PR is closed, by anyone, is dropped** with reason
   `pr-closed`, also while it is `running`. The core cancels its attempt
   (**judgment**, F6-J14). A fix counts only after its PR has merged, so the row
-  could never be `done`.
+  could never be `done`. The owner is unlinked and goes back to the queue once that
+  attempt has ended, because its next job writes the same branch (**judgment**, F6-J162).
+- **[MWE] One row at a time writes the branch of a PR** (**judgment**, F6-J161). It is the fix row
+  with a live attempt. Without one it is the owner, when that runs, is `queued` or has an `unstick`
+  that waits. Else it is the newest fix row. Every other fix row of the PR closes `done` with
+  `finished_by` that row. While a fix row has a live attempt, `core task unstick` and `core task
+  drop` refuse the owner.
 
 ## 8. Cleanup
 
@@ -2627,6 +2667,63 @@ it.
   slow to end on its SIGTERM. The fault suite found it. The wait ends after 40 s at most, as that of a cleanup
   does, and the log of the daemon says so. Rejected: that the core waits for the `Death`, because a
   daemon that lost its state never sends one.
+- **F6-J160** (2026-12-24, narrows J57 and F6-J13 for `fix_of` rows): the owner and its fix rows push to
+  one branch, so a live attempt of any of them holds the PR. The rule goes by the owner and not by
+  the number of the PR. After a close the owner opens the next PR from the same branch, and an old
+  fix row could still push to it. P1 takes the head of the last `pr.head_attested`, and a head that the
+  owner attests after it takes its place. Rejected: the head of the younger job, because the number of a job
+  says when it was created and not who pushed last. Rejected: P1 takes any head that some attempt
+  attested, because an older head can come back with a force-push. A fix row that starts also takes a head
+  out of the queue that the core armed. For an attempt of the owner that stays as it was, because an
+  `unstick` needs a PR that is not in the queue.
+- **F6-J161** (2026-12-24): one row at a time writes the branch, in the order of §7. The run that
+  lives goes first, so no run is ever stopped for a row that waits. The owner comes before a waiting
+  fix row, because a person asked for that run or it began before the round. Rejected: the later fix row waits
+  in the queue until the earlier one is over. It needs a reason to wait of its own, and it would then
+  start from a head that nobody asked it to fix. Rejected: the earlier fix row stays open beside the later
+  one, because then nothing says which of them the merge ends.
+- **F6-J162** (2026-12-24, narrows J80): when a person closes a PR under repair, its owner is unlinked
+  and requeued after the fix row's attempt has ended. The new job of the owner writes the same branch.
+  Rejected: to requeue it at once, because two runs would then push to one branch. The order to stop
+  is final, as for a review (F6-J51): the fix row is dropped also when somebody opens the PR again
+  before the run has ended, and also when something else ends that run or its host rejects it. A kill
+  that no host answers ends the wait at its deadline (F5-J55), as for any row, and the run can still
+  push. The owner's next run then speaks for the branch, and until it does nothing is armed (F6-J167).
+  Rejected: to wait for the host, because that can last until a person restarts its daemon.
+- **F6-J163** (2026-12-24, with F4-J14): a fix row holds no file and no place in an area. Its owner
+  holds the files of the PR, and the fix row rests until the integration branch is green, which can
+  take long. Rejected: to hold them only while it runs, because a row that wants those files waits
+  for the owner anyway.
+- **F6-J164** (2026-12-24, widens F6-J145): `core task drop` takes a fix row that is `running` with no
+  live attempt. It is the way out of a wait for a run that never comes. It closes no PR, and the
+  head that the row attested can still land. Rejected: to refuse it like any `running` row, because
+  no command would end it.
+- **F6-J165** (2026-12-24, replaces the "first run containing the merge commit" of F6-J10): after the
+  merge, one new completed run is enough, when no workflow with a new run fails. The core does not
+  know which commits a run contains. A workflow whose newest run is still the one on record at the
+  merge says nothing about the fix, green or red. Rejected: a new run of every workflow, because one that
+  runs at night or only for some paths would hold the row for long. Rejected: the newest run of every
+  workflow must pass, because one that was red before the merge would hold the row for as long as it
+  stays red. Rejected: the first new run alone, because the branch is not green while another workflow is
+  red since the merge. The price: with two workflows the row can close before the slower one fails.
+  `integration-red` then says so. Open: on a repo without any run on the integration branch the row
+  stays `running` until somebody drops it (F6-J164), and nothing says what it waits for. The dispatch of
+  such a run is not built.
+- **F6-J166** (2026-12-24, adds to F4-J57): for the alert `idle`, a fix row at rest goes on by itself when
+  its owner does, and an owner whose PR waits for a fix row goes on when that row does. After the
+  merge a fix row waits for a run that the core cannot see coming, so `idle` may name that wait.
+- **F6-J167** (2026-12-24, extends F5-J56 to `fix_of` rows): no head is armed that was attested before
+  a run of a fix row began, when that run can have pushed another one that the core does not know. That
+  is a lost run, or one whose result is applied while its `pr.head_attested` is not on record. For the
+  owner's own runs this holds already: a new attempt has attested nothing, so P1 refuses. Every lost
+  run counts, and not only the newest, because the death of the next one says nothing of the one
+  before. A row that ended counts as well, because its run lives on without it. The state does not keep whether
+  a daemon that registered again still had the run, so a run that ended `core-restart` counts as lost,
+  and the relaunch of its row ends that. Rejected: only a run that had started, because a host that was
+  lost may have started it and not said so. Rejected: to hold the arm in silence, because nothing would
+  then ask for a person when the row has ended. Rejected: P1 alone, because it reads the head before the arm, and
+  on a repo without `review` GitHub then merges what is pushed after it. Open, as for every row (F5-J56): a
+  lost run that still lives can push after the head of a later run is armed.
 - **F6-J113**: for a minute after an arm ended, the repo is read every 10 s and not every 60 s, while
   no new arm of the core follows. GitHub can begin to queue the head just as auto-merge goes off, and
   the entry then shows after the last read of the disarm. A fast queue merged it before the next

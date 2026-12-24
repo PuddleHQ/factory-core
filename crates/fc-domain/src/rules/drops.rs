@@ -1,12 +1,10 @@
 //! `core task drop` (flow 4 §2, F4-J24): which row it takes, and the end of
 //! that row.
 
-use super::{Batch, finished, landing, reviews};
+use super::{Batch, cancelled_jobs, landing, reviews};
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId};
-use crate::model::{
-    CloseReason, DropReason, Effect, JobOutcome, JobState, TaskState, TransitionCause,
-};
+use crate::model::{CloseReason, DropReason, Effect, TaskState, TransitionCause};
 use crate::payload::TaskStateChanged;
 use crate::state::{LandingRecord, Refused, State, Task};
 
@@ -21,10 +19,9 @@ impl State {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
         };
-        if self.has_live_attempt(task) {
-            return Err(Refused(format!(
-                "{task_id} has a live attempt: wait for the end of its run"
-            )));
+        if let Some(writer) = self.writer_of(task) {
+            let why = writer.is_at_work_on(task_id);
+            return Err(Refused(format!("{why}: wait for the end of its run")));
         }
         let open = || {
             let records = task.prs.iter().filter_map(|pr| self.landing(pr));
@@ -53,6 +50,9 @@ impl State {
                     first.pr
                 )
             }
+            // A fix row at rest waits for its pull request or for a run of the
+            // integration branch, and holds nothing (F6-J164).
+            (TaskState::Running, None) if task.fix_of.is_some() => return Ok(()),
             (TaskState::Running, None) => format!(
                 "{task_id} is running: only a queued, paused or blocked task can be dropped"
             ),
@@ -107,14 +107,8 @@ pub(crate) fn drops(state: &State) -> Batch {
         },
         cause: TransitionCause::Dropped,
     });
-    let active = task
-        .jobs
-        .iter()
-        .filter_map(|id| state.jobs.get(id))
-        .filter(|job| job.state == JobState::Active)
-        .map(|job| finished(job, JobOutcome::Cancelled));
     std::iter::once(ended)
-        .chain(active)
+        .chain(cancelled_jobs(state, task))
         .chain(landing::closes(state, task, CloseReason::Dropped))
         .collect()
 }

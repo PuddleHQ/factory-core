@@ -1,0 +1,1733 @@
+//! Flow 1 §4 and flow 6 §4, §5, §7: a fix row, which repairs the pull request
+//! of another row. No rule and no command makes one yet, so these tests fold
+//! `task.created`, and the end of a run that pushed a fix.
+
+#![expect(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
+mod common;
+use common::*;
+use fc_domain::model::*;
+use fc_domain::payload::*;
+use fc_domain::state::AttemptState;
+use fc_domain::*;
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+const HEAD3: &str = "3333333333333333333333333333333333333333";
+const DROPPED: TaskState = TaskState::Dropped {
+    reason: DropReason::PrClosed,
+};
+const CAPPED: TaskState = TaskState::Blocked {
+    reason: BlockedReason::RelaunchCap,
+};
+const NONE: [&str; 0] = [];
+const DONE: TaskState = TaskState::Done { finished_by: None };
+
+/// T-`n`, which repairs PR 7 of T-1. The core makes such a row as a decision.
+/// With a source of the command line it is an input, so a replay recomputes
+/// what follows from it.
+fn fix_row(n: u64) -> TaskCreated {
+    TaskCreated {
+        source: TaskSource::Cli,
+        fix_of: Some(FixOf {
+            task_id: TaskId(1),
+            repo: REPO.into(),
+            pr: 7,
+            head_sha: HEAD.into(),
+            reason: FixReason::Conflict,
+        }),
+        ..without_area(n)
+    }
+}
+
+fn add_fix(sim: &mut Sim, n: u64) -> Vec<EventBody> {
+    sim.input(EventBody::TaskCreated(fix_row(n)))
+}
+
+fn apply(state: &mut State, recorded_at: Timestamp, body: EventBody) {
+    state.apply(&Event {
+        seq: state.last_seq + 1,
+        recorded_at,
+        actor: Actor::Core,
+        idem_key: None,
+        body,
+    });
+}
+
+/// Folds events that no rule decides yet, and lets the core decide.
+fn fold_in(sim: &mut Sim, bodies: Vec<EventBody>) -> Vec<EventBody> {
+    for body in bodies {
+        apply(&mut sim.state, sim.clock, body);
+    }
+    sim.tick()
+}
+
+/// The run `at` ends, and says that it pushed `sha` to the branch of T-1.
+fn push_of(at: AttemptRef, sha: &str) -> [EventBody; 4] {
+    let applied = EventBody::ResultApplied(ResultApplied {
+        at,
+        outcome: Applied::Worker {
+            outcome: WorkerOutcome::Finish,
+        },
+    });
+    [
+        finish_with_branch(at, sha),
+        applied,
+        released(at, ReleaseCause::Ended),
+        job_finished(at.job_id.0, JobOutcome::Succeeded),
+    ]
+}
+
+/// The run `at` of a fix row ends, and pushed `sha` to the branch of T-1.
+fn pushes(sim: &mut Sim, at: AttemptRef, sha: &str) -> Vec<EventBody> {
+    let mut batch = push_of(at, sha).to_vec();
+    batch.push(head_attested(7, sha, at));
+    fold_in(sim, batch)
+}
+
+/// GitHub shows PR 7 now.
+fn show(sim: &mut Sim, sha: &str, change: impl FnOnce(&mut PrObserved)) -> Vec<EventBody> {
+    let mut shown = seen(7, sha);
+    shown.observed_at = sim.clock;
+    change(&mut shown);
+    sim.input(observed(shown))
+}
+
+fn show_green(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
+    show(sim, sha, |_| {})
+}
+
+fn show_armed(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
+    show(sim, sha, |shown| shown.auto_merge = true)
+}
+
+fn show_red(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
+    show(sim, sha, |shown| {
+        shown.checks[0].conclusion = Some(Conclusion::Failure);
+    })
+}
+
+fn show_closed(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
+    show(sim, sha, |shown| shown.state = PrState::Closed)
+}
+
+fn show_merged(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
+    show(sim, sha, |shown| shown.state = PrState::Merged)
+}
+
+fn branch_run(workflow: &str, sha: &str, conclusion: Conclusion) -> EventBody {
+    EventBody::GhBranchRunObserved(BranchRunObserved {
+        repo: REPO.into(),
+        branch: "main".into(),
+        head_sha: sha.into(),
+        workflow: workflow.into(),
+        conclusion,
+        run_id: 5,
+    })
+}
+
+/// PR 7 of T-1 is open at `HEAD`, and the core's review passes that head.
+fn reviewed() -> Sim {
+    let mut sim = landing_on(&["ci", "review"]);
+    show_green(&mut sim, HEAD);
+    pass(&mut sim, head(7, HEAD));
+    sim
+}
+
+/// The core armed `HEAD`, and GitHub shows it.
+fn armed_by_the_core() -> Sim {
+    let mut sim = reviewed();
+    sim.input(armed(HEAD));
+    show_armed(&mut sim, HEAD);
+    sim
+}
+
+/// PR 7 is red at `HEAD`, and T-2 runs to repair it.
+fn being_fixed() -> (Sim, AttemptRef) {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    add_fix(&mut sim, 2);
+    let at = sim.current(2);
+    sim.start(at);
+    (sim, at)
+}
+
+/// The heads that `decisions` ask to arm.
+fn arms(decisions: &[EventBody]) -> Vec<&str> {
+    let mut heads = Vec::new();
+    for event in decisions {
+        if let EventBody::LanderArmRequested(arm) = event {
+            heads.push(arm.head_sha.as_str());
+        }
+    }
+    heads
+}
+
+fn disarm(sha: &str, reason: DisarmReason) -> LanderDisarm {
+    LanderDisarm {
+        pr: pr(7),
+        head_sha: sha.into(),
+        reason,
+    }
+}
+
+fn disarms(decisions: &[EventBody]) -> Vec<LanderDisarm> {
+    let mut asked = Vec::new();
+    for event in decisions {
+        if let EventBody::LanderDisarmRequested(disarm) = event {
+            asked.push(disarm.clone());
+        }
+    }
+    asked
+}
+
+fn kill(at: AttemptRef) -> EventBody {
+    EventBody::AttemptKillOrdered(AttemptKillOrdered {
+        at,
+        host_id: "h1".into(),
+        reason: KillReason::Cancelled,
+    })
+}
+
+fn drop_task(n: u64) -> EventBody {
+    EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(n),
+        reason: "nobody needs it".into(),
+    })
+}
+
+fn unstick(n: u64) -> EventBody {
+    EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(n),
+        reason: "try again".into(),
+    })
+}
+
+fn refusal(sim: &Sim, command: &EventBody) -> String {
+    sim.state.admit(command).unwrap_err().to_string()
+}
+
+/// Every run of row `n` ends with a death that counts, until its row blocks.
+fn spend_relaunches(sim: &mut Sim, n: u64) {
+    for _ in 0..3 {
+        let at = sim.current(n);
+        sim.start(at);
+        sim.input(death(at, Cause::InvalidResult));
+    }
+    assert_eq!(sim.task_state(n), CAPPED);
+}
+
+fn finished_by(n: u64) -> TaskState {
+    TaskState::Done {
+        finished_by: Some(TaskId(n)),
+    }
+}
+
+fn refused(sha: &str, fact: String) -> EventBody {
+    EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
+        pr: pr(7),
+        head_sha: sha.into(),
+        rule: PrecheckRule::P1,
+        binding_fact: fact,
+    })
+}
+
+fn no_head_of(n: u64) -> EventBody {
+    refused(HEAD, format!("the last fix row, T-{n}, attested no head"))
+}
+
+/// No host speaks for `mins` minutes.
+fn silence(sim: &mut Sim, mins: i64) -> Vec<EventBody> {
+    let mut decisions = Vec::new();
+    for _ in 0..mins {
+        sim.clock = sim.clock + Span::mins(1);
+        decisions.extend(sim.tick());
+    }
+    decisions
+}
+
+fn kinds(sim: &Sim) -> Vec<AlertKind> {
+    sim.state.alerts.iter().map(|alert| alert.kind).collect()
+}
+
+fn has_job(decisions: &[EventBody]) -> bool {
+    names(decisions).contains(&"job.created")
+}
+
+fn stop_landings(sim: &mut Sim) {
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(9),
+        reason: "a release".into(),
+    }));
+}
+
+fn stop_everything(sim: &mut Sim) {
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(9),
+        reason: "maintenance".into(),
+    }));
+}
+
+// ---------- the fence ----------
+
+#[test]
+fn an_armed_head_is_disarmed_when_a_fix_row_starts_and_not_armed_while_it_runs() {
+    let mut sim = armed_by_the_core();
+
+    let on_start = add_fix(&mut sim, 2);
+    let at = sim.current(2);
+    sim.start(at);
+    sim.input(EventBody::LanderDisarmed(disarm(
+        HEAD,
+        DisarmReason::LiveAttempt,
+    )));
+    let while_it_runs = show_green(&mut sim, HEAD);
+
+    assert_eq!(
+        disarms(&on_start),
+        [disarm(HEAD, DisarmReason::LiveAttempt)]
+    );
+    assert_eq!(while_it_runs, vec![]);
+}
+
+#[test]
+fn the_head_that_a_fix_row_attested_is_armed_after_its_review_and_no_other_head() {
+    let (mut sim, at) = being_fixed();
+    let on_end = pushes(&mut sim, at, HEAD2);
+
+    let on_new_head = show_green(&mut sim, HEAD2);
+    let on_verdict = pass(&mut sim, head(7, HEAD2));
+    let on_foreign_head = show_green(&mut sim, HEAD3);
+
+    assert_eq!(arms(&on_end), NONE);
+    assert_eq!(arms(&on_new_head), NONE);
+    assert_eq!(arms(&on_verdict), [HEAD2]);
+    assert_eq!(
+        on_foreign_head[0],
+        refused(HEAD3, format!("the last fix row, T-2, attested {HEAD2}"))
+    );
+    assert_eq!(arms(&on_foreign_head), NONE);
+}
+
+// ---------- the end of the pull request ----------
+
+#[test]
+fn a_person_who_closes_the_pull_request_ends_its_fix_row_first_and_then_requeues_its_row() {
+    let (mut sim, at) = being_fixed();
+
+    let on_close = show_closed(&mut sim, HEAD);
+    let on_death = sim.input(death(at, Cause::Cancelled));
+
+    assert_eq!(on_close[0], kill(at));
+    assert_eq!(sim.task_state(2), DROPPED);
+    let requeued = changed(
+        1,
+        TaskState::Running,
+        queued(None),
+        TransitionCause::PrClosed,
+    );
+    let dropped = changed(2, TaskState::Running, DROPPED, TransitionCause::PrClosed);
+    let order: Vec<_> = on_death
+        .iter()
+        .filter(|event| **event == requeued || **event == dropped)
+        .collect();
+    assert_eq!(order, [&dropped, &requeued]);
+}
+
+#[test]
+fn a_row_is_not_dropped_while_a_fix_row_of_its_pull_request_runs() {
+    let (sim, _) = being_fixed();
+
+    assert_eq!(
+        refusal(&sim, &drop_task(1)),
+        "T-2 repairs the pull request of T-1 and has a live attempt: wait for the end of its run"
+    );
+}
+
+#[test]
+fn a_fix_row_is_done_with_the_first_green_run_of_the_integration_branch_after_the_merge() {
+    let (mut sim, at) = being_fixed();
+    pushes(&mut sim, at, HEAD2);
+    show_green(&mut sim, HEAD2);
+    pass(&mut sim, head(7, HEAD2));
+    sim.input(branch_run("ci", "b1", Conclusion::Success));
+
+    show_merged(&mut sim, HEAD2);
+    let at_the_merge = (sim.task_state(1), sim.task_state(2));
+    sim.input(branch_run("ci", "b2", Conclusion::Failure));
+    let on_red = sim.task_state(2);
+    let alerts = sim.state.alerts.clone();
+    let on_green = sim.input(branch_run("ci", "b3", Conclusion::Success));
+
+    assert_eq!(at_the_merge, (DONE, TaskState::Running));
+    assert_eq!(on_red, TaskState::Running);
+    assert_eq!(
+        alerts,
+        [Alert {
+            kind: AlertKind::IntegrationRed,
+            subject: Subject::Repo { repo: REPO.into() },
+            detail: "ci run 5".into(),
+        }]
+    );
+    assert_eq!(
+        on_green[0],
+        changed(2, TaskState::Running, DONE, TransitionCause::PrsMerged)
+    );
+}
+
+// ---------- a run that may live on after its death ----------
+
+/// The row of the lost run ended with it, so no next run of it takes the hold
+/// over: the refusal asks for a person.
+#[test]
+fn a_run_of_a_fix_row_whose_host_never_answers_the_kill_holds_the_head_of_the_owner() {
+    let (mut sim, at) = being_fixed();
+    show_closed(&mut sim, HEAD);
+    show_green(&mut sim, HEAD);
+
+    let decisions = sim.wait(Span::mins(6));
+    let states = (sim.task_state(1), sim.task_state(2));
+    let alerts = kinds(&sim);
+    let on_the_same_head = show_green(&mut sim, HEAD);
+    let a_way_out = sim.state.admit(&unstick(1));
+    let on_the_late_end = sim.input(death(at, Cause::Cancelled));
+
+    assert_eq!(states, (TaskState::Running, DROPPED));
+    assert_eq!(arms(&decisions), NONE);
+    assert!(decisions.contains(&no_head_of(2)), "{decisions:?}");
+    assert!(alerts.contains(&AlertKind::PrRefused), "{alerts:?}");
+    assert_eq!(arms(&on_the_same_head), NONE);
+    assert_eq!(a_way_out, Ok(()));
+    assert_eq!(arms(&on_the_late_end), [HEAD]);
+    assert!(!kinds(&sim).contains(&AlertKind::PrRefused));
+    sim.assert_replays();
+}
+
+/// The run hangs, and nobody closes the pull request.
+#[test]
+fn a_fix_row_that_waits_after_a_lost_run_holds_the_head_that_turned_green() {
+    let (mut sim, at) = being_fixed();
+    while sim.attempt_state(at).is_live() {
+        sim.wait(Span::mins(1));
+    }
+    let waits = sim.task_state(2);
+
+    let on_green = show_green(&mut sim, HEAD);
+
+    assert!(matches!(waits, TaskState::Queued { .. }), "{waits:?}");
+    assert_eq!(sim.clock, T0 + Span::mins(25));
+    assert_eq!(arms(&on_green), NONE);
+    assert!(on_green.contains(&no_head_of(2)), "{on_green:?}");
+}
+
+/// The next run ends with a word of its host. The one before it never did.
+#[test]
+fn a_run_on_a_lost_host_holds_the_head_also_after_the_next_run_died() {
+    let (mut sim, first) = being_fixed();
+    silence(&mut sim, 11);
+    let of_the_first = sim.attempt_state(first);
+    let while_lost = show_green(&mut sim, HEAD);
+    sim.input(register("h1", 16, &[]));
+    let second = sim.current(2);
+    sim.start(second);
+    sim.input(death(second, Cause::Network));
+
+    let after_the_second = show_green(&mut sim, HEAD);
+
+    let lost = AttemptState::Dead {
+        cause: Cause::HostLost,
+        counted: false,
+    };
+    assert_eq!(of_the_first, lost);
+    assert_eq!(second, at(first.job_id.0, 2));
+    assert_eq!(arms(&while_lost), NONE);
+    assert_eq!(arms(&after_the_second), NONE);
+    assert_eq!(sim.state.landing(&pr(7)).unwrap().refusal, {
+        let binding_fact = "the last fix row, T-2, attested no head".into();
+        let rule = PrecheckRule::P1;
+        Some(state::Refusal { rule, binding_fact })
+    });
+}
+
+/// The host is lost before it accepts the run. It may have the order to start it,
+/// which goes out with the token.
+#[test]
+fn a_run_that_a_lost_host_did_not_accept_holds_the_head_when_its_order_went_out() {
+    let arms_after = |is_ordered: bool| {
+        let mut sim = reviewed();
+        show_red(&mut sim, HEAD);
+        add_fix(&mut sim, 2);
+        let at = sim.current(2);
+        if is_ordered {
+            sim.input(minted(at));
+        }
+        silence(&mut sim, 11);
+        assert!(!sim.attempt_state(at).is_live());
+        arms(&show_green(&mut sim, HEAD)).len()
+    };
+
+    assert_eq!((arms_after(true), arms_after(false)), (0, 1));
+}
+
+/// The start deadline ends a run that was told to stop, and its row with it. The
+/// daemon can still start it.
+#[test]
+fn a_run_that_its_host_never_started_holds_the_head() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    add_fix(&mut sim, 2);
+    let at = sim.current(2);
+    sim.input(minted(at));
+    show_closed(&mut sim, HEAD);
+    show_red(&mut sim, HEAD);
+    sim.wait(Span::mins(10));
+
+    let on_green = show_green(&mut sim, HEAD);
+
+    assert_eq!(sim.task_state(2), DROPPED);
+    assert_eq!(arms(&on_green), NONE);
+    assert!(on_green.contains(&no_head_of(2)), "{on_green:?}");
+}
+
+/// `pr.head_attested` is in the batch of the `result.applied` (flow 6 §2). A
+/// core that recorded it a pass later arms nothing in between.
+#[test]
+fn the_old_head_is_not_armed_between_the_result_of_a_fix_row_and_its_attestation() {
+    let (mut sim, at) = being_fixed();
+    show_green(&mut sim, HEAD);
+
+    let on_the_result = fold_in(&mut sim, push_of(at, HEAD2).to_vec());
+    let on_the_attestation = fold_in(&mut sim, vec![head_attested(7, HEAD2, at)]);
+    show_green(&mut sim, HEAD2);
+    let on_the_verdict = pass(&mut sim, head(7, HEAD2));
+
+    assert_eq!(arms(&on_the_result), NONE);
+    assert!(on_the_result.contains(&no_head_of(2)), "{on_the_result:?}");
+    assert_eq!(arms(&on_the_attestation), NONE);
+    assert_eq!(arms(&on_the_verdict), [HEAD2]);
+}
+
+// ---------- what else can hold or push the head ----------
+
+#[test]
+fn a_fix_row_takes_a_head_that_the_core_armed_out_of_the_merge_queue() {
+    let mut sim = armed_by_the_core();
+    show(&mut sim, HEAD, |shown| {
+        shown.queue_entry = Some(QueueEntry {
+            state: "QUEUED".into(),
+            commit_sha: None,
+        });
+    });
+
+    let on_start = add_fix(&mut sim, 2);
+
+    assert_eq!(
+        disarms(&on_start),
+        [disarm(HEAD, DisarmReason::LiveAttempt)]
+    );
+}
+
+#[test]
+fn an_arm_that_was_not_carried_out_is_withdrawn_when_a_fix_row_starts() {
+    let mut sim = reviewed();
+    let arms_owed = |sim: &Sim| {
+        let outbox = sim.state.outbox();
+        let is_arm = |intent: &&Intent| matches!(intent, Intent::Arm { .. });
+        outbox.iter().filter(is_arm).count()
+    };
+    let before = arms_owed(&sim);
+
+    let on_start = add_fix(&mut sim, 2);
+
+    assert_eq!((before, arms_owed(&sim)), (1, 0));
+    assert_eq!(disarms(&on_start), []);
+}
+
+#[test]
+fn the_end_of_another_row_leaves_the_head_that_a_fix_row_attested() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    let of_another_row = sim.start_row(without_area(3));
+    add_fix(&mut sim, 2);
+    let at = sim.current(2);
+    sim.start(at);
+    pushes(&mut sim, at, HEAD2);
+
+    let payload = json!({"outcome": "finish",
+        "branch": {"name": "task/T-3", "head_sha": HEAD3},
+        "pr": {"title": "t", "body_md": "b"}});
+    let attested = Some(attestation("task/T-3", HEAD3));
+    sim.input(result(of_another_row, worker_payload(&payload), attested));
+    show_green(&mut sim, HEAD2);
+    let on_the_verdict = pass(&mut sim, head(7, HEAD2));
+
+    assert_eq!(sim.attempt_state(of_another_row), AttemptState::Ended);
+    assert_eq!(arms(&on_the_verdict), [HEAD2]);
+}
+
+/// The dead run said nothing of the branch. So the head of T-1 is still the
+/// last one that the core has from an attempt of its own.
+#[test]
+fn a_fix_row_that_dies_leaves_the_attested_head_and_vouches_for_no_other() {
+    let (mut sim, at) = being_fixed();
+    sim.input(death(at, Cause::Network));
+    let TaskState::Queued {
+        not_before: Some(waits_until),
+    } = sim.task_state(2)
+    else {
+        panic!("{:?}", sim.task_state(2));
+    };
+
+    let on_its_push = show_green(&mut sim, HEAD2);
+    let on_the_old_head = show_green(&mut sim, HEAD);
+    let relaunched = sim.wait(Span(waits_until.0 - T0.0));
+
+    let fact = format!("the current attempt attested {HEAD}");
+    assert_eq!(on_its_push[0], refused(HEAD2, fact));
+    assert_eq!(arms(&on_its_push), NONE);
+    assert_eq!(arms(&on_the_old_head), [HEAD]);
+    assert_eq!(sim.current(2), self::at(at.job_id.0, 2));
+    assert_eq!(arms(&relaunched), NONE);
+    let record = sim.state.landing(&pr(7)).unwrap();
+    assert!(!record.arm_requested && !record.is_armed());
+}
+
+#[test]
+fn only_an_attempt_that_repairs_the_pull_request_vouches_for_its_head() {
+    let mut sim = reviewed();
+    let mut other = without_area(3);
+    other.fix_of = Some(FixOf {
+        pr: 8,
+        ..fix_row(3).fix_of.unwrap()
+    });
+    let of_no_fix_row = sim.start_row(without_area(2));
+    let job = 5000;
+    let of_another_pr = at(job, 1);
+    let mut state = sim.state.clone();
+    for body in [
+        EventBody::TaskCreated(other),
+        job_created(job, 3),
+        attempt_created(of_another_pr, "h1", AttemptReason::First),
+    ] {
+        apply(&mut state, sim.clock, body);
+    }
+
+    for at in [of_no_fix_row, of_another_pr, at(999, 1)] {
+        sim.state = state.clone();
+        let decisions = fold_in(&mut sim, vec![head_attested(7, HEAD2, at)]);
+        let decisions = [decisions, show_green(&mut sim, HEAD2)].concat();
+
+        let fact = format!("the current attempt attested {HEAD}");
+        assert!(decisions.contains(&refused(HEAD2, fact)), "{at:?}");
+        assert!(!arms(&decisions).contains(&HEAD2), "{at:?}");
+    }
+}
+
+#[test]
+fn the_second_of_two_fix_rows_ends_the_first_and_speaks_for_the_branch() {
+    let (mut sim, first) = being_fixed();
+    pushes(&mut sim, first, HEAD2);
+    show_red(&mut sim, HEAD2);
+
+    let on_second = add_fix(&mut sim, 3);
+    let second = sim.current(3);
+    sim.start(second);
+    let while_it_runs = show_green(&mut sim, HEAD2);
+    pushes(&mut sim, second, HEAD3);
+    let on_new_head = show_green(&mut sim, HEAD3);
+    let on_verdict = pass(&mut sim, head(7, HEAD3));
+    let on_old_head = show_green(&mut sim, HEAD2);
+
+    assert_eq!(
+        on_second[0],
+        changed(
+            2,
+            TaskState::Running,
+            finished_by(3),
+            TransitionCause::FinishedBy
+        )
+    );
+    assert_eq!(while_it_runs, vec![]);
+    assert_eq!(arms(&on_new_head), NONE);
+    assert_eq!(arms(&on_verdict), [HEAD3]);
+    let fact = format!("the last fix row, T-3, attested {HEAD3}");
+    assert!(on_old_head.contains(&refused(HEAD2, fact)));
+    assert_eq!(arms(&on_old_head), NONE);
+}
+
+/// Two rounds cannot run at once. The one that runs is never stopped for one
+/// that waits.
+#[test]
+fn a_fix_row_that_runs_ends_one_that_was_added_after_it() {
+    let (mut sim, at) = being_fixed();
+
+    let decisions = add_fix(&mut sim, 3);
+
+    assert_eq!(sim.task_state(3), finished_by(2));
+    assert!(!has_job(&decisions));
+    assert_eq!(sim.attempt_state(at), AttemptState::Running);
+}
+
+#[test]
+fn an_unstick_of_the_owner_ends_a_fix_row_that_waits_and_then_speaks_for_the_branch() {
+    let (mut sim, at) = being_fixed();
+    pushes(&mut sim, at, HEAD2);
+    show_red(&mut sim, HEAD2);
+
+    let on_unstick = sim.input(unstick(1));
+    let by_hand = sim.current(1);
+    sim.start_from(by_hand, HEAD2);
+    let while_it_runs = show_green(&mut sim, HEAD2);
+    let on_its_end = sim.input(finish_with_branch(by_hand, HEAD3));
+    sim.input(pr_opened(7, HEAD3));
+    show_green(&mut sim, HEAD3);
+    let on_verdict = pass(&mut sim, head(7, HEAD3));
+
+    assert_eq!(
+        on_unstick[0],
+        changed(
+            2,
+            TaskState::Running,
+            finished_by(1),
+            TransitionCause::FinishedBy
+        )
+    );
+    assert_eq!(while_it_runs, vec![]);
+    let fact = format!("the current attempt attested {HEAD3}");
+    assert!(on_its_end.contains(&refused(HEAD2, fact)), "{on_its_end:?}");
+    assert_eq!(arms(&on_verdict), [HEAD3]);
+}
+
+/// The number of a job says when it was created, and not who pushed last. No
+/// rule lets the two rows take turns like this (F6-J161), so the fold is given
+/// the runs.
+#[test]
+fn the_last_head_counts_and_not_the_youngest_job() {
+    let (mut sim, older) = being_fixed();
+    let younger = at(5000, 1);
+    let of_the_owner = [
+        job_created(5000, 1),
+        attempt_created(younger, "h1", AttemptReason::Unstick),
+    ];
+    for body in of_the_owner.into_iter().chain(push_of(younger, HEAD2)) {
+        apply(&mut sim.state, sim.clock, body);
+    }
+
+    let on_end = pushes(&mut sim, older, HEAD3);
+    show_green(&mut sim, HEAD3);
+    let on_verdict = pass(&mut sim, head(7, HEAD3));
+    let on_the_owners = show_green(&mut sim, HEAD2);
+
+    assert_eq!(arms(&on_end), NONE);
+    assert_eq!(arms(&on_verdict), [HEAD3]);
+    let fact = format!("the last fix row, T-2, attested {HEAD3}");
+    assert!(on_the_owners.contains(&refused(HEAD2, fact)));
+}
+
+/// The same for a run of a younger job that ended before, and attested nothing.
+#[test]
+fn a_run_that_attested_no_head_holds_no_head_of_a_later_run() {
+    let (mut sim, first) = being_fixed();
+    sim.input(death(first, Cause::Network));
+    let of_a_younger_job = at(5000, 1);
+    let relaunch = AttemptReason::Relaunch;
+    for body in [
+        EventBody::TaskCreated(fix_row(3)),
+        job_created(5000, 3),
+        attempt_created(of_a_younger_job, "h1", AttemptReason::First),
+    ] {
+        apply(&mut sim.state, sim.clock, body);
+    }
+    for body in push_of(of_a_younger_job, HEAD2) {
+        apply(&mut sim.state, sim.clock, body);
+    }
+    let its_row_ends = changed(3, TaskState::Running, DROPPED, TransitionCause::PrClosed);
+    apply(&mut sim.state, sim.clock, its_row_ends);
+    sim.clock = sim.clock + Span::mins(1);
+    let last = at(first.job_id.0, 2);
+    let start = tick(sim.state.tick_no + 1, sim.clock, TickTrigger::Input);
+    apply(&mut sim.state, sim.clock, start);
+    apply(
+        &mut sim.state,
+        sim.clock,
+        attempt_created(last, "h1", relaunch),
+    );
+
+    pushes(&mut sim, last, HEAD3);
+    show_green(&mut sim, HEAD3);
+    let on_the_verdict = pass(&mut sim, head(7, HEAD3));
+
+    assert_eq!(arms(&on_the_verdict), [HEAD3]);
+}
+
+/// No host has room, so both rows wait. The word of a person goes first, and
+/// the two never run at once.
+#[test]
+fn a_fix_row_that_waits_for_a_host_ends_when_the_owner_is_to_launch() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    stop_everything(&mut sim);
+    add_fix(&mut sim, 2);
+    assert_eq!(sim.task_state(2), queued(None));
+
+    let decisions = sim.input(unstick(1));
+
+    assert_eq!(sim.task_state(2), finished_by(1));
+    assert!(!has_job(&decisions));
+}
+
+#[test]
+fn an_owner_that_waits_for_its_relaunch_ends_a_fix_row() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    sim.input(unstick(1));
+    let at = sim.current(1);
+    sim.start(at);
+    sim.input(death(at, Cause::Network));
+    assert!(matches!(sim.task_state(1), TaskState::Queued { .. }));
+
+    let decisions = add_fix(&mut sim, 2);
+
+    assert_eq!(sim.task_state(2), finished_by(1));
+    assert!(!has_job(&decisions));
+}
+
+#[test]
+fn an_unstick_of_the_owner_is_refused_while_a_fix_row_runs() {
+    let (sim, _) = being_fixed();
+
+    assert_eq!(
+        refusal(&sim, &unstick(1)),
+        "T-2 repairs the pull request of T-1 and has a live attempt"
+    );
+}
+
+#[test]
+fn a_landing_stop_holds_the_fixed_head_until_it_ends() {
+    let (mut sim, at) = being_fixed();
+    stop_landings(&mut sim);
+    pushes(&mut sim, at, HEAD2);
+    show_green(&mut sim, HEAD2);
+
+    let on_verdict = pass(&mut sim, head(7, HEAD2));
+    let on_end = sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+
+    assert_eq!(arms(&on_verdict), NONE);
+    assert_eq!(arms(&on_end), [HEAD2]);
+}
+
+/// GitHub can lag behind the push. The old head is then no push of somebody
+/// else (F6-J101).
+#[test]
+fn the_core_waits_for_github_to_show_the_head_of_a_fix_row() {
+    let (mut sim, at) = being_fixed();
+    sim.input(turn(at, 1));
+    let is_awaited = |sim: &Sim| {
+        let record = sim.state.landing(&pr(7)).unwrap();
+        sim.state.awaits_head(record, sim.clock)
+    };
+
+    pushes(&mut sim, at, HEAD2);
+    let on_the_end = is_awaited(&sim);
+    show_green(&mut sim, HEAD2);
+
+    assert!(on_the_end);
+    assert!(!is_awaited(&sim));
+}
+
+#[test]
+fn a_pull_request_being_fixed_is_not_stuck_and_gets_no_review() {
+    let mut sim = landing_on(&["ci", "review"]);
+    show_red(&mut sim, HEAD);
+    let before = kinds(&sim);
+
+    add_fix(&mut sim, 2);
+    let at = sim.current(2);
+    sim.start(at);
+    let while_it_runs = kinds(&sim);
+    let on_green = show(&mut sim, HEAD, |shown| {
+        shown.checks.truncate(1);
+    });
+    pushes(&mut sim, at, HEAD2);
+    show_red(&mut sim, HEAD2);
+
+    assert_eq!(before, [AlertKind::PrRed]);
+    assert_eq!(while_it_runs, []);
+    assert!(!has_job(&on_green));
+    assert_eq!(kinds(&sim), [AlertKind::PrRed]);
+}
+
+#[test]
+fn a_refused_pull_request_being_fixed_is_not_stuck() {
+    let mut sim = reviewed();
+    show_green(&mut sim, HEAD3);
+    assert_eq!(kinds(&sim), [AlertKind::PrRefused]);
+
+    let decisions = add_fix(&mut sim, 2);
+
+    assert_eq!(kinds(&sim), []);
+    assert!(has_job(&decisions));
+}
+
+// ---------- the other ends of a fix row ----------
+
+#[test]
+fn a_fix_row_that_never_ran_is_dropped_with_its_pull_request() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    stop_everything(&mut sim);
+    add_fix(&mut sim, 2);
+
+    let decisions = show_closed(&mut sim, HEAD);
+
+    assert_eq!(
+        decisions[0],
+        changed(2, queued(None), DROPPED, TransitionCause::PrClosed)
+    );
+    assert_eq!(sim.task_state(1), queued(None));
+    sim.assert_replays();
+}
+
+/// No host knows the attempt yet, so nothing waits for the end of a run.
+#[test]
+fn a_fix_row_without_a_token_ends_in_the_pass_of_the_close() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    add_fix(&mut sim, 2);
+    let at = sim.current(2);
+
+    let decisions = show_closed(&mut sim, HEAD);
+
+    assert!(!decisions.contains(&kill(at)));
+    assert_eq!(sim.task_state(2), DROPPED);
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    assert_ne!(sim.current(1).job_id, at.job_id);
+    sim.assert_replays();
+}
+
+#[test]
+fn a_fix_row_that_was_told_to_stop_is_dropped_also_when_the_pull_request_opens_again() {
+    let (mut sim, at) = being_fixed();
+    show_closed(&mut sim, HEAD);
+    show_red(&mut sim, HEAD);
+
+    sim.input(death(at, Cause::Cancelled));
+
+    assert_eq!(sim.task_state(2), DROPPED);
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    assert_eq!(sim.state.tasks[&TaskId(1)].prs, [pr(7)]);
+    sim.assert_replays();
+}
+
+/// The third counted death would block the row and ask for a person.
+#[test]
+fn a_fix_row_that_was_told_to_stop_is_dropped_whatever_ends_its_run() {
+    let (mut sim, at) = being_fixed();
+    sim.input(death(at, Cause::InvalidResult));
+    let second = sim.current(2);
+    sim.start(second);
+    sim.input(death(second, Cause::InvalidResult));
+    let third = sim.current(2);
+    sim.start(third);
+    show_closed(&mut sim, HEAD);
+
+    let decisions = sim.input(death(third, Cause::InvalidResult));
+
+    assert_eq!(sim.task_state(2), DROPPED);
+    assert!(
+        !names(&decisions).contains(&"alert.raised"),
+        "{decisions:?}"
+    );
+    sim.assert_replays();
+}
+
+/// A host that has no room for the run ends it as well.
+#[test]
+fn a_fix_row_that_was_told_to_stop_is_dropped_when_its_host_rejects_the_run() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    add_fix(&mut sim, 2);
+    let at = sim.current(2);
+    sim.input(minted(at));
+    let on_the_close = show_closed(&mut sim, HEAD);
+    show_red(&mut sim, HEAD);
+
+    let decisions = sim.input(EventBody::AttemptRejected(AttemptRejected {
+        at,
+        host_id: "h1".into(),
+        reason: RejectReason::Capacity,
+        detail: String::new(),
+    }));
+
+    assert_eq!(on_the_close[0], kill(at));
+    assert!(decisions.contains(&job_finished(at.job_id.0, JobOutcome::Cancelled)));
+    assert_eq!(sim.task_state(2), DROPPED);
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    sim.assert_replays();
+}
+
+/// Its host may still run it. As for the run of any row, the next run of the
+/// owner speaks for the branch, whatever a lost one pushes (F5-J56).
+#[test]
+fn the_owner_goes_on_once_the_kill_of_a_fix_row_got_no_answer_for_its_deadline() {
+    let (mut sim, _) = being_fixed();
+    show_closed(&mut sim, HEAD);
+
+    let before = sim.wait(Span::mins(4));
+    let state_before = sim.task_state(2);
+    sim.wait(Span::mins(2));
+
+    assert!(!has_job(&before));
+    assert_eq!(state_before, TaskState::Running);
+    assert_eq!(sim.task_state(2), DROPPED);
+    assert_ne!(sim.current(1).job_id, at(13, 1).job_id);
+}
+
+#[test]
+fn a_merge_stops_the_fix_row_before_the_owner_is_done() {
+    let (mut sim, at) = being_fixed();
+
+    let on_merge = show_merged(&mut sim, HEAD);
+    let owner_waits = sim.task_state(1);
+    sim.input(death(at, Cause::Cancelled));
+    let on_death = (sim.task_state(1), sim.task_state(2));
+    sim.input(branch_run("ci", "b1", Conclusion::Success));
+
+    assert_eq!(on_merge[0], kill(at));
+    assert_eq!(owner_waits, TaskState::Running);
+    assert_eq!(on_death, (DONE, TaskState::Running));
+    assert_eq!(sim.task_state(2), DONE);
+    sim.assert_replays();
+}
+
+/// It would launch for a branch that landed.
+#[test]
+fn a_merge_ends_a_fix_row_that_waits_for_its_relaunch() {
+    let (mut sim, at) = being_fixed();
+    sim.input(death(at, Cause::Network));
+
+    let decisions = show_merged(&mut sim, HEAD);
+
+    assert_eq!(sim.task_state(2), DONE);
+    assert!(decisions.contains(&job_finished(at.job_id.0, JobOutcome::Cancelled)));
+    sim.assert_replays();
+}
+
+/// It waits for a person, and its next run would push to a branch that landed.
+#[test]
+fn a_merge_ends_a_blocked_fix_row() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    add_fix(&mut sim, 2);
+    spend_relaunches(&mut sim, 2);
+
+    show_merged(&mut sim, HEAD);
+
+    assert_eq!((sim.task_state(1), sim.task_state(2)), (DONE, DONE));
+    sim.assert_replays();
+}
+
+#[test]
+fn a_fix_row_waits_for_news_of_the_integration_branch() {
+    let merge = "4444444444444444444444444444444444444444";
+    let (mut sim, at) = being_fixed();
+    pushes(&mut sim, at, HEAD2);
+    sim.input(branch_run("ci", "b1", Conclusion::Success));
+    sim.input(branch_run("docs", "b1", Conclusion::Success));
+    let mut delayed = sim.state.clone();
+    show_merged(&mut sim, HEAD2);
+
+    sim.input(branch_run("ci", "b1", Conclusion::Success));
+    let on_an_old_run = sim.task_state(2);
+    sim.input(branch_run("docs", "b2", Conclusion::Failure));
+    sim.input(branch_run("ci", "b2", Conclusion::Success));
+    let while_docs_is_red = sim.task_state(2);
+    sim.input(branch_run("docs", "b3", Conclusion::Success));
+
+    assert_eq!(on_an_old_run, TaskState::Running);
+    assert_eq!(while_docs_is_red, TaskState::Running);
+    assert_eq!(sim.task_state(2), DONE);
+
+    // The core reads the run of the merge commit before the merge.
+    std::mem::swap(&mut sim.state, &mut delayed);
+    sim.input(branch_run("ci", merge, Conclusion::Success));
+    let before_the_merge = sim.task_state(2);
+    show(&mut sim, HEAD2, |shown| {
+        shown.state = PrState::Merged;
+        shown.merge_commit_sha = Some(merge.into());
+    });
+
+    assert_eq!(before_the_merge, TaskState::Running);
+    assert_eq!(sim.task_state(2), DONE);
+}
+
+/// A workflow that runs at night. It may be red for weeks.
+#[test]
+fn a_workflow_without_a_run_since_the_merge_says_nothing_of_the_fix() {
+    let (mut sim, at) = being_fixed();
+    pushes(&mut sim, at, HEAD2);
+    sim.input(branch_run("nightly", "b0", Conclusion::Failure));
+    sim.input(branch_run("ci", "b1", Conclusion::Success));
+    show_merged(&mut sim, HEAD2);
+    let at_the_merge = sim.task_state(2);
+
+    sim.input(branch_run("ci", "b2", Conclusion::Success));
+
+    assert_eq!(at_the_merge, TaskState::Running);
+    assert_eq!(sim.task_state(2), DONE);
+}
+
+/// The owner is blocked, with its red pull request open.
+fn owner_is_blocked() -> Sim {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    sim.input(unstick(1));
+    spend_relaunches(&mut sim, 1);
+    sim
+}
+
+#[test]
+fn the_drop_of_the_owner_drops_a_fix_row_that_waits_and_closes_the_pull_request_once() {
+    let mut sim = owner_is_blocked();
+    stop_everything(&mut sim);
+    add_fix(&mut sim, 2);
+    sim.state.admit(&drop_task(1)).unwrap();
+
+    let decisions = sim.input(drop_task(1));
+
+    let closes = names(&decisions);
+    let closes = closes.iter().filter(|name| **name == "pr.close_requested");
+    assert_eq!(closes.count(), 1);
+    assert_eq!(sim.task_state(2), DROPPED);
+    assert!(!has_job(&decisions));
+    sim.assert_replays();
+}
+
+/// The pull request belongs to the owner, so the end of a fix row closes
+/// nothing (F6-J140).
+#[test]
+fn a_fix_row_that_waits_can_be_dropped_and_its_pull_request_stays_open() {
+    let (mut sim, at) = being_fixed();
+    let while_it_runs = refusal(&sim, &drop_task(2));
+    pushes(&mut sim, at, HEAD2);
+    show_green(&mut sim, HEAD2);
+    sim.state.admit(&drop_task(2)).unwrap();
+
+    let on_drop = sim.input(drop_task(2));
+    let on_verdict = pass(&mut sim, head(7, HEAD2));
+
+    assert_eq!(
+        while_it_runs,
+        "T-2 has a live attempt: wait for the end of its run"
+    );
+    let by_the_user = TaskState::Dropped {
+        reason: DropReason::User,
+    };
+    assert_eq!(sim.task_state(2), by_the_user);
+    assert!(!names(&on_drop).contains(&"pr.close_requested"));
+    assert_eq!(arms(&on_verdict), [HEAD2]);
+}
+
+#[test]
+fn a_blocked_fix_row_holds_nothing_and_an_unstick_makes_it_the_writer_again() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    add_fix(&mut sim, 2);
+    spend_relaunches(&mut sim, 2);
+    let armed_while_blocked = arms(&show_green(&mut sim, HEAD)).len();
+
+    let on_unstick = sim.input(unstick(2));
+    let at = sim.current(2);
+    sim.start(at);
+    pushes(&mut sim, at, HEAD2);
+    show_green(&mut sim, HEAD2);
+    let on_verdict = pass(&mut sim, head(7, HEAD2));
+
+    assert_eq!(armed_while_blocked, 1);
+    assert!(has_job(&on_unstick));
+    assert_eq!(arms(&on_verdict), [HEAD2]);
+}
+
+#[test]
+fn a_fix_row_of_no_known_pull_request_is_dropped_before_it_launches() {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+
+    let decisions = add_fix(&mut sim, 2);
+
+    assert_eq!(
+        decisions,
+        vec![changed(2, queued(None), DROPPED, TransitionCause::PrClosed)]
+    );
+}
+
+// ---------- the board ----------
+
+/// The owner of the pull request holds its files. A fix row rests for as long
+/// as its pull request does, and after the merge as well.
+#[test]
+fn a_fix_row_holds_no_file_and_no_place_in_its_area() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    let footprint = |file: &str| Footprint {
+        files: vec![file.into()],
+        area: "ui".into(),
+    };
+    let mut row = fix_row(2);
+    row.footprint = footprint("src/a.rs");
+    let at = sim.start_row(row);
+    pushes(&mut sim, at, HEAD2);
+    show(&mut sim, HEAD2, |shown| shown.changed_files = Some(vec![]));
+
+    for (n, file) in [(3, "src/a.rs"), (4, "src/b.rs")] {
+        let mut row = without_area(n);
+        row.footprint = footprint(file);
+        sim.input(EventBody::TaskCreated(row));
+    }
+
+    let states = [2, 3, 4].map(|n| sim.task_state(n));
+    assert_eq!(states, [const { TaskState::Running }; 3]);
+    assert!(
+        sim.state
+            .current_attempt(&sim.state.tasks[&TaskId(4)])
+            .is_some()
+    );
+}
+
+#[test]
+fn a_fix_row_goes_on_by_itself_while_its_owner_does_and_the_other_way_round() {
+    let idles = |sim: &mut Sim| {
+        sim.wait(Span::hours(3));
+        kinds(sim).contains(&AlertKind::Idle)
+    };
+    // The green head waits for the end of the STOP, and T-2 waits for it.
+    let (mut sim, at) = being_fixed();
+    pushes(&mut sim, at, HEAD2);
+    show_green(&mut sim, HEAD2);
+    pass(&mut sim, head(7, HEAD2));
+    let mut held = sim.state.clone();
+    show(&mut sim, HEAD2, |shown| {
+        shown.checks[0].conclusion = None;
+    });
+    let waits_for_somebody = idles(&mut sim);
+    std::mem::swap(&mut sim.state, &mut held);
+    stop_landings(&mut sim);
+    let waits_for_the_stop = idles(&mut sim);
+
+    // The red head waits for T-2, which a STOP on a class holds.
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Area("ui".into()),
+        until: T0 + Span::hours(9),
+        reason: "a release".into(),
+    }));
+    let mut row = fix_row(2);
+    row.footprint.area = "ui".into();
+    sim.input(EventBody::TaskCreated(row));
+    assert_eq!(sim.task_state(2), queued(None));
+    let waits_for_the_fix_row = idles(&mut sim);
+
+    assert!(waits_for_somebody);
+    assert!(!waits_for_the_stop);
+    assert!(!waits_for_the_fix_row);
+}
+
+#[test]
+fn the_end_of_the_pull_request_clears_the_wait_of_a_fix_row_for_room() {
+    let mut sim = reviewed();
+    show_red(&mut sim, HEAD);
+    sim.input(register("h1", 2, &[]));
+    add_fix(&mut sim, 2);
+    sim.wait(Span::hours(5));
+    let while_open = kinds(&sim).contains(&AlertKind::ReservationWait);
+
+    show_closed(&mut sim, HEAD);
+
+    assert!(while_open);
+    assert_eq!(sim.task_state(2), DROPPED);
+    let of_the_fix_row = Subject::Task { task_id: TaskId(2) };
+    assert!(!sim.state.alerts.iter().any(|a| a.subject == of_the_fix_row));
+}
+
+// ---------- random runs ----------
+
+/// PR 7 as GitHub has it.
+struct Hub {
+    head: String,
+    state: PrState,
+    auto_merge: bool,
+    ci: Option<Conclusion>,
+}
+
+struct Walk {
+    sim: Sim,
+    dice: Dice,
+    hub: Hub,
+    /// Whether the repo requires `review`.
+    is_reviewed: bool,
+    /// Every run on the branch of T-1 that a host was asked to start.
+    runs: Vec<AttemptRef>,
+    /// The runs whose host said that they are over.
+    over: BTreeSet<AttemptRef>,
+    /// The last head that a run of the core named at its end, and how many runs
+    /// there were by then.
+    attested: String,
+    runs_then: usize,
+    heads: Vec<String>,
+    /// The heads that a review of the core passed.
+    passed: BTreeSet<String>,
+    next_row: u64,
+    pushed: u64,
+    reached: BTreeSet<&'static str>,
+}
+
+impl Walk {
+    fn new(seed: u64) -> Self {
+        let is_reviewed = seed.is_multiple_of(2);
+        let checks: &[&str] = if is_reviewed {
+            &["ci", "review"]
+        } else {
+            &["ci"]
+        };
+        let mut sim = landing_on(checks);
+        // Up to two rows have a place on `h1`, and a review as well.
+        sim.input(register("h1", 64, &[]));
+        Self {
+            sim,
+            dice: Dice(seed),
+            hub: Hub {
+                head: HEAD.into(),
+                state: PrState::Open,
+                auto_merge: false,
+                ci: None,
+            },
+            is_reviewed,
+            runs: Vec::new(),
+            over: [].into(),
+            attested: HEAD.into(),
+            runs_then: 0,
+            heads: vec![HEAD.into()],
+            passed: [].into(),
+            next_row: 2,
+            pushed: 0,
+            reached: [].into(),
+        }
+    }
+
+    /// The live attempts of rows that push to the branch of T-1.
+    fn writers(&self) -> Vec<(u64, AttemptRef)> {
+        let writes = |row: &&state::Task| row.branch() == "task/T-1";
+        let rows = self.sim.state.tasks.values().filter(writes);
+        rows.filter_map(|row| {
+            let (job, attempt) = self.sim.state.current_attempt(row)?;
+            let at = at(job.job_id.0, attempt.no);
+            attempt.state.is_live().then_some((row.task_id.0, at))
+        })
+        .collect()
+    }
+
+    fn input(&mut self, body: EventBody) {
+        let decisions = self.sim.input(body);
+        self.check(&decisions);
+    }
+
+    /// The runs that the core gave up, and that no host said the end of.
+    fn lost(&self) -> Vec<AttemptRef> {
+        let is_lost = |at: &&AttemptRef| {
+            let is_live = self.sim.attempt_state(**at).is_live();
+            !is_live && !self.over.contains(at)
+        };
+        self.runs.iter().filter(is_lost).copied().collect()
+    }
+
+    fn check(&mut self, decisions: &[EventBody]) {
+        let writers = self.writers();
+        assert!(writers.len() <= 1, "two runs on one branch: {writers:?}");
+        let Some(record) = self.sim.state.landing(&pr(7)) else {
+            return;
+        };
+        let later = self.runs.iter().skip(self.runs_then);
+        let can_push: Vec<_> = later.filter(|at| !self.over.contains(at)).collect();
+        for sha in arms(decisions) {
+            assert_eq!(sha, self.attested, "an arm of a head that is not the last");
+            let is_judged = !self.is_reviewed || self.passed.contains(sha);
+            assert!(is_judged, "an arm of an unjudged head");
+            assert!(can_push.is_empty(), "an arm while {can_push:?} can push");
+            self.reached.insert("an arm");
+        }
+        if !can_push.is_empty() {
+            assert!(!record.arm_requested, "an arm while {can_push:?} can push");
+        }
+        let refusal = record.refusal.as_ref();
+        if refusal.is_some_and(|refusal| refusal.binding_fact.ends_with(", attested no head")) {
+            self.reached.insert("a lost run that holds a green head");
+        }
+        if let [(row, _)] = writers[..] {
+            assert!(!record.arm_requested, "an arm while T-{row} can push");
+            let is_on = record.is_armed() || record.was_armed;
+            let is_off = record.disarm_requested.is_some() || !record.is_open();
+            assert!(!is_on || is_off, "{record:?} while T-{row} can push");
+            if row > 1 && is_on {
+                self.reached.insert("a fix row of an armed head");
+            }
+        }
+        for row in self.sim.state.tasks.values().filter(|t| t.fix_of.is_some()) {
+            let is_live = writers.iter().any(|(n, _)| *n == row.task_id.0);
+            let end = match &row.state {
+                TaskState::Dropped {
+                    reason: DropReason::PrClosed,
+                } => "a fix row of a closed pull request",
+                TaskState::Done {
+                    finished_by: Some(TaskId(1)),
+                } => "a fix row that the owner overtook",
+                TaskState::Done {
+                    finished_by: Some(_),
+                } => "a fix row that the next one ended",
+                TaskState::Done { finished_by: None } => "a fix row that landed",
+                TaskState::Dropped { .. } => "a fix row that a person dropped",
+                TaskState::Queued { .. }
+                | TaskState::Running
+                | TaskState::Paused { .. }
+                | TaskState::Blocked { .. } => {
+                    assert!(record.state != LandingState::Closed || is_live, "{row:?}");
+                    "a fix row that goes on"
+                }
+            };
+            self.reached.insert(end);
+        }
+        let pr_is_closed = record.state == LandingState::Closed;
+        let owner = &self.sim.state.tasks[&TaskId(1)];
+        if pr_is_closed && owner.prs.contains(&pr(7)) && !owner.state.is_terminal() {
+            assert!(!writers.is_empty(), "nobody requeues T-1");
+            self.reached
+                .insert("a close that waits for the end of a fix row");
+        }
+    }
+
+    fn one_of<T: Clone>(&mut self, of: &[T]) -> T {
+        let n = self.dice.below(of.len() as u64);
+        of[usize::try_from(n).unwrap()].clone()
+    }
+
+    fn new_head(&mut self) -> String {
+        self.pushed += 1;
+        let head = format!("{:040}", self.pushed);
+        self.heads.push(head.clone());
+        head
+    }
+
+    fn poll(&mut self) {
+        let mut shown = seen(7, &self.hub.head);
+        shown.observed_at = self.sim.clock;
+        shown.state = self.hub.state;
+        shown.auto_merge = self.hub.auto_merge;
+        shown.checks[0].conclusion = self.hub.ci;
+        self.input(observed(shown));
+    }
+
+    /// The run of a row goes on, or ends in one of its ways.
+    fn a_run(&mut self) {
+        let Some(&(row, at)) = self.writers().first() else {
+            return;
+        };
+        if self.sim.attempt_state(at) != AttemptState::Running {
+            if !self.runs.contains(&at) {
+                self.runs.push(at);
+            }
+            // A message of the host can be late, or never come.
+            let come = self.one_of(&[1, 2, 3, 3, 3, 3]);
+            for body in [minted(at), accept("h1", at), started("h1", at)]
+                .into_iter()
+                .take(come)
+            {
+                if self.writers().contains(&(row, at)) {
+                    self.input(body);
+                }
+            }
+            return;
+        }
+        let how = self.dice.below(6);
+        if how == 0 {
+            // It pushed, and says nothing of it.
+            self.hub.head = self.new_head();
+        }
+        if how < 3 {
+            let causes = [Cause::Network, Cause::InvalidResult, Cause::BudgetExceeded];
+            let cause = self.one_of(&causes);
+            self.over.insert(at);
+            self.input(death(at, cause));
+            return;
+        }
+        let sha = self.new_head();
+        (self.hub.head, self.attested) = (sha.clone(), sha.clone());
+        self.over.insert(at);
+        self.runs_then = self.runs.len();
+        self.hub.ci = None;
+        if row == 1 {
+            self.input(finish_with_branch(at, &sha));
+            if self.sim.state.tasks[&TaskId(1)].pr_intent.is_some() {
+                self.hub.state = PrState::Open;
+                self.input(pr_opened(7, &sha));
+            }
+        } else {
+            let decisions = pushes(&mut self.sim, at, &sha);
+            self.check(&decisions);
+        }
+    }
+
+    /// A run that nobody hears of any more pushes, or its host speaks again.
+    fn a_lost_run(&mut self) {
+        let lost = self.lost();
+        if lost.is_empty() {
+            return;
+        }
+        let at = self.one_of(&lost);
+        if self.dice.below(2) == 0 {
+            self.hub.head = self.new_head();
+        } else {
+            self.over.insert(at);
+            self.input(death(at, Cause::Cancelled));
+        }
+    }
+
+    /// `h1` is lost, or its daemon starts again at once. It has all of its runs
+    /// after that, or none.
+    fn a_new_session(&mut self) {
+        if self.dice.below(2) == 0 {
+            let decisions = silence(&mut self.sim, 11);
+            self.check(&decisions);
+        }
+        let mut running = Vec::new();
+        if self.dice.below(2) == 0 {
+            running = self.lost();
+            let live = self.sim.state.live_attempts();
+            running.extend(live.map(|(job, attempt)| at(job.job_id.0, attempt.no)));
+        } else {
+            self.over.extend(&self.runs);
+        }
+        self.input(register("h1", 64, &running));
+        // The order to start a run is sent again to a daemon that has none.
+        let sim = &self.sim;
+        self.over.retain(|at| !sim.attempt_state(*at).is_live());
+    }
+
+    fn a_review(&mut self) {
+        let Some((job, subject)) = active_review(&self.sim, 7) else {
+            return;
+        };
+        let record = &self.sim.state.jobs[&JobId(job)];
+        let Some(attempt) = record.attempts.last().filter(|a| a.state.is_live()) else {
+            return;
+        };
+        let at = at(job, attempt.no);
+        self.sim.start(at);
+        if self.sim.attempt_state(at) != AttemptState::Running {
+            return;
+        }
+        let blocks = self.dice.below(4) == 0;
+        if !blocks {
+            self.passed.insert(subject.head_sha.clone());
+        }
+        let last = self.sim.state.last_verdict(&subject);
+        let findings = last.into_iter().flat_map(JudgmentRecorded::findings);
+        let answers: Vec<_> = findings
+            .map(|(id, _)| json!({"finding": id.to_string(), "fixed": true, "why": "changed"}))
+            .collect();
+        let finding = json!({"file": "a", "what": "w", "why": "c", "way_out": "d",
+            "blocking": true});
+        let payload = json!({
+            "verdict": if blocks { "block" } else { "pass" },
+            "findings": if blocks { vec![finding] } else { vec![] },
+            "previous": answers, "summary": "s"
+        });
+        self.input(result(at, review_result(&payload), None));
+    }
+
+    /// The core's calls to GitHub are carried out.
+    fn effects(&mut self) {
+        for intent in self.sim.state.outbox() {
+            if let Intent::Arm { pr, head_sha } = intent {
+                if head_sha == self.hub.head {
+                    self.hub.auto_merge = true;
+                    self.input(EventBody::LanderArmed(LanderArm { pr, head_sha }));
+                }
+            } else if let Intent::Disarm {
+                pr,
+                head_sha,
+                reason,
+            } = intent
+            {
+                self.hub.auto_merge = false;
+                self.input(EventBody::LanderDisarmed(LanderDisarm {
+                    pr,
+                    head_sha,
+                    reason,
+                }));
+            }
+        }
+    }
+
+    fn command(&mut self, body: EventBody) {
+        if self.sim.state.admit(&body).is_ok() {
+            self.input(body);
+        }
+    }
+
+    fn somebody_acts(&mut self) {
+        let rows: Vec<u64> = self.sim.state.tasks.keys().map(|id| id.0).collect();
+        match self.dice.below(8) {
+            0 | 1 => self.command(unstick(1)),
+            2 => {
+                let row = self.one_of(&rows);
+                self.command(unstick(row));
+            }
+            3 => {
+                let row = self.one_of(&rows);
+                self.command(drop_task(row));
+            }
+            4 => {
+                let old = self.one_of(&self.heads.clone());
+                let heads = [self.new_head(), self.attested.clone(), old];
+                self.hub.head = self.one_of(&heads);
+            }
+            5 => {
+                let on = self.sim.state.stop_is_on(&StopScope::Landing);
+                if on {
+                    let scope = StopScope::Landing;
+                    self.command(EventBody::StopCleared(StopCleared { scope }));
+                } else {
+                    stop_landings(&mut self.sim);
+                }
+            }
+            6 if self.hub.state != PrState::Merged => {
+                let states = [PrState::Closed, PrState::Open, PrState::Merged];
+                self.hub.state = self.one_of(&states);
+            }
+            _ => self.input(branch_run(
+                "ci",
+                &self.pushed.to_string(),
+                Conclusion::Success,
+            )),
+        }
+    }
+
+    fn step(&mut self) {
+        match self.dice.below(14) {
+            0 => {
+                let row = self.next_row;
+                self.next_row += 1;
+                let decisions = add_fix(&mut self.sim, row);
+                self.check(&decisions);
+            }
+            1..=3 => self.a_run(),
+            4 | 5 => self.poll(),
+            6 | 7 => {
+                let ends = [
+                    Conclusion::Success,
+                    Conclusion::Success,
+                    Conclusion::Failure,
+                ];
+                self.hub.ci = Some(self.one_of(&ends));
+                self.poll();
+            }
+            8 => self.a_review(),
+            9 => self.effects(),
+            10 => self.somebody_acts(),
+            11 => self.a_lost_run(),
+            12 if self.dice.below(3) == 0 => self.a_new_session(),
+            _ => {
+                let mins = self.one_of(&[1, 5, 15]);
+                let decisions = self.sim.wait(Span::mins(mins));
+                self.check(&decisions);
+            }
+        }
+    }
+}
+
+fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
+    let mut reached = BTreeSet::new();
+    for seed in seeds {
+        let mut walk = Walk::new(seed);
+        for _ in 0..120 {
+            walk.step();
+        }
+        reached.append(&mut walk.reached);
+    }
+    let all = [
+        "a close that waits for the end of a fix row",
+        "a fix row of a closed pull request",
+        "a fix row of an armed head",
+        "a fix row that a person dropped",
+        "a fix row that goes on",
+        "a fix row that landed",
+        "a fix row that the next one ended",
+        "a fix row that the owner overtook",
+        "a lost run that holds a green head",
+        "an arm",
+    ];
+    assert_eq!(reached, BTreeSet::from(all));
+}
+
+#[test]
+fn no_head_is_armed_beside_a_run_on_random_boards_0_to_19() {
+    no_head_is_armed_beside_a_run(0..20);
+}
+
+#[test]
+fn no_head_is_armed_beside_a_run_on_random_boards_20_to_39() {
+    no_head_is_armed_beside_a_run(20..40);
+}
+
+#[test]
+fn no_head_is_armed_beside_a_run_on_random_boards_40_to_59() {
+    no_head_is_armed_beside_a_run(40..60);
+}
+
+#[test]
+fn no_head_is_armed_beside_a_run_on_random_boards_60_to_79() {
+    no_head_is_armed_beside_a_run(60..80);
+}
+
+#[test]
+fn no_head_is_armed_beside_a_run_on_random_boards_80_to_99() {
+    no_head_is_armed_beside_a_run(80..100);
+}
+
+// ---------- nothing makes such a row yet ----------
+
+/// The change that brings the first rule that does takes this test out.
+/// `core task add` sends no `fix_of`: `fc-core/tests/operator.rs` compares its
+/// whole event.
+#[test]
+fn no_result_makes_a_row_that_repairs_a_pull_request() {
+    let row = json!({
+        "name": "fix it", "text": "do", "deps": [], "required_tags": [],
+        "footprint": {"files": [], "area": ""}
+    });
+    let results = [
+        json!({"outcome": "finish", "follow_ups": [row]}),
+        json!({"outcome": "checkpoint", "follow_ups": [row]}),
+    ];
+    for payload in results {
+        let (mut sim, at) = Sim::running();
+        let decisions = sim.input(result(at, worker_payload(&payload), None));
+        let mut made = Vec::new();
+        for event in &decisions {
+            if let EventBody::TaskCreated(row) = event {
+                made.push((&row.source, &row.fix_of));
+            }
+        }
+        let parent = TaskId(1);
+        assert_eq!(made, [(&TaskSource::FollowUp { parent }, &None)]);
+    }
+}

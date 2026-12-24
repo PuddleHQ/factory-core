@@ -6,7 +6,7 @@
 //! on the job, so a cancel neither asks for one nor takes one back.
 
 use super::dispatch::job_created;
-use super::{Batch, at, death, finished, name};
+use super::{Batch, finished, name, stopped};
 use crate::binding::Waiter;
 use crate::event::EventBody;
 use crate::ids::{JobId, JudgmentId, PrRef, Timestamp};
@@ -16,11 +16,11 @@ use crate::landing::{
     requires_review,
 };
 use crate::model::{
-    AttestedBy, Cause, Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, Priority,
-    ReviewSubject, StatusState, StopScope, Taskless, TasklessWork, Work,
+    Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, Priority, ReviewSubject,
+    StatusState, StopScope, Taskless, TasklessWork, Work,
 };
-use crate::payload::{AttemptKillOrdered, JudgmentRecorded, ReviewStatus};
-use crate::state::{AttemptState, Hold, Job, LandingRecord, Owner, Repo, State, Task};
+use crate::payload::{JudgmentRecorded, ReviewStatus};
+use crate::state::{Hold, Job, LandingRecord, Owner, Repo, State, Task};
 use std::collections::BTreeMap;
 
 /// The subject of a review. `None` for the job of a task's row.
@@ -119,7 +119,7 @@ pub(crate) fn due(state: &State, record: &LandingRecord) -> Result<ReviewSubject
             NoReview::Active { job_id }
         });
     }
-    if state.has_live_attempt(task) {
+    if state.writer_of(task).is_some() {
         return Err(NoReview::LiveAttempt);
     }
     if task.unstick.is_some() {
@@ -218,10 +218,12 @@ fn is_unjudged(state: &State, record: &LandingRecord) -> bool {
     matches!(own, OwnVerdict::Missing)
 }
 
-/// Whether the end of a review's run, whatever it is, ends the job too
-/// (F6-J51). An order to cancel stands, also when the head comes back.
+/// Whether the end of the run, whatever it is, ends the job too: that of a
+/// review (F6-J51), or of a fix row (F6-J162). An order to cancel stands, also
+/// when the head comes back or somebody opens the pull request again.
 pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
-    subject(job).is_some() && (cancel_ordered(job) || has_left_its_head(state, job))
+    let is_fix = || state.task_of(job).is_some_and(|row| row.fix_of.is_some());
+    (subject(job).is_some() || is_fix()) && (cancel_ordered(job) || has_left_its_head(state, job))
 }
 
 fn cancel_ordered(job: &Job) -> bool {
@@ -283,25 +285,12 @@ pub(crate) fn cancel(state: &State) -> Batch {
         .values()
         .filter(|job| job.state == JobState::Active)
         .filter(|job| has_left_its_head(state, job))
-        .find_map(|job| {
-            let Some(attempt) = job.attempts.last().filter(|a| a.state.is_live()) else {
-                return Some(vec![finished(job, JobOutcome::Cancelled)]);
-            };
-            // No `Assign` goes out before the token, so no host knows the
-            // attempt, and a `Kill` would overtake the `Assign` (F6-J52).
-            if attempt.state == AttemptState::Assigned && attempt.tokens.is_empty() {
-                let by = AttestedBy::Core;
-                return Some(death(state, job, attempt, Cause::Cancelled, by, None));
-            }
-            let ending = attempt.kill_ordered.is_some() || attempt.end_received();
-            (!ending).then(|| {
-                vec![EventBody::AttemptKillOrdered(AttemptKillOrdered {
-                    at: at(job, attempt),
-                    host_id: attempt.host_id.clone(),
-                    reason: KillReason::Cancelled,
-                })]
-            })
-        })
+        .find_map(
+            |job| match job.attempts.last().filter(|a| a.state.is_live()) {
+                Some(attempt) => stopped(state, job, attempt),
+                None => Some(vec![finished(job, JobOutcome::Cancelled)]),
+            },
+        )
         .unwrap_or_default()
 }
 

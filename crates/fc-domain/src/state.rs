@@ -442,10 +442,23 @@ impl Task {
         self.priority == Priority::P0
     }
 
-    /// F5-J16: one branch per task, whichever job writes it.
+    /// F5-J16: one branch per task, whichever job writes it. A fix row writes
+    /// the branch of the task whose pull request it repairs.
     #[must_use]
     pub fn branch(&self) -> String {
-        format!("task/{}", self.task_id)
+        let owner = self.fix_of.as_ref().map_or(self.task_id, |fix| fix.task_id);
+        format!("task/{owner}")
+    }
+
+    /// Why a command cannot take the row `owner` while this one, its writer,
+    /// has a live attempt.
+    pub(crate) fn is_at_work_on(&self, owner: TaskId) -> String {
+        let writer = self.task_id;
+        if writer == owner {
+            format!("{owner} has a live attempt")
+        } else {
+            format!("{writer} repairs the pull request of {owner} and has a live attempt")
+        }
     }
 
     /// The intent of the PR that the core has yet to open. A row that ended
@@ -726,6 +739,16 @@ impl Attempt {
             .is_some_and(|r| r.released.is_none());
         let dead = matches!(self.state, AttemptState::Dead { .. });
         self.kill_ordered.as_ref().filter(|_| charged && dead)
+    }
+
+    /// Whether the core ended the run without a word of its host. Such a run may
+    /// live on, and push (F6-J167).
+    pub(crate) fn is_lost(&self) -> bool {
+        let AttemptState::Dead { cause, .. } = self.state else {
+            return false;
+        };
+        let is_cut_off = matches!(cause, Cause::HostLost | Cause::CoreRestart) && self.was_sent();
+        is_cut_off || self.missed_start() || self.unanswered_kill().is_some()
     }
 
     /// The head that a `finish` naming no branch speaks for: the one the
@@ -1309,6 +1332,46 @@ impl State {
             .is_some_and(|(_, attempt)| attempt.state.is_live())
     }
 
+    /// The row whose live attempt can push to the branch of `owner`: `owner`
+    /// itself, or a fix row of its pull request (F6-J160). While there is one,
+    /// nothing on that branch is armed, reviewed or called stuck.
+    #[must_use]
+    pub fn writer_of<'a>(&'a self, owner: &'a Task) -> Option<&'a Task> {
+        Some(owner)
+            .filter(|owner| self.has_live_attempt(owner))
+            .or_else(|| self.live_fix_of(owner))
+    }
+
+    /// The fix row with a live attempt on a pull request of `owner`.
+    pub(crate) fn live_fix_of(&self, owner: &Task) -> Option<&Task> {
+        self.fixes_of(owner.task_id)
+            .find(|row| self.has_live_attempt(row))
+    }
+
+    /// The fix rows of the pull requests of `owner` that have not ended.
+    pub(crate) fn fixes_of(&self, owner: TaskId) -> impl DoubleEndedIterator<Item = &Task> {
+        self.all_fixes_of(owner)
+            .filter(|row| !row.state.is_terminal())
+    }
+
+    /// The fix rows of the pull requests of `owner`, also those that ended.
+    fn all_fixes_of(&self, owner: TaskId) -> impl DoubleEndedIterator<Item = &Task> {
+        self.tasks
+            .values()
+            .filter(move |row| row.fix_of.as_ref().is_some_and(|fix| fix.task_id == owner))
+    }
+
+    /// Every run of a fix row on the branch of `owner`, with its row.
+    pub(crate) fn fix_runs_of(
+        &self,
+        owner: TaskId,
+    ) -> impl Iterator<Item = (&Task, &Job, &Attempt)> {
+        self.all_fixes_of(owner).flat_map(|row| {
+            let jobs = row.jobs.iter().filter_map(|id| self.jobs.get(id));
+            jobs.flat_map(move |job| job.attempts.iter().map(move |run| (row, job, run)))
+        })
+    }
+
     /// The measured peaks of `class`, oldest first.
     #[must_use]
     pub fn peaks_of(&self, class: &TaskClass) -> &[Size] {
@@ -1527,8 +1590,8 @@ impl State {
     /// job is placed: a waiting unstick does not outlive it.
     pub fn unstick_applies(&self, task: &Task) -> Result<(), Refused> {
         let task_id = task.task_id;
-        if self.has_live_attempt(task) {
-            return Err(Refused(format!("{task_id} has a live attempt")));
+        if let Some(writer) = self.writer_of(task) {
+            return Err(Refused(writer.is_at_work_on(task_id)));
         }
         let stuck_pr = || {
             task.prs
