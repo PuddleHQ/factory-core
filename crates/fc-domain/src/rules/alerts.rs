@@ -180,20 +180,38 @@ fn starts<'s>(
 }
 
 /// J124: a refused input is recorded and raises one alert. A refusal with
-/// the same input and reason as one already alerted raises nothing more.
+/// the same input and reason as one already alerted raises nothing more, and
+/// neither does one of an input with `REFUSALS_ALERTED` alerts, the last of
+/// which says so.
 pub(crate) fn refused_input(state: &State) -> Batch {
-    state
-        .refused_input
-        .as_ref()
-        .map(|refused| Alert {
-            kind: AlertKind::InputRefused,
-            subject: Subject::Core,
-            detail: format!("{}: {}", refused.input, refused.reason),
-        })
-        .filter(|alert| !state.alerts.contains(alert))
-        .map(EventBody::AlertRaised)
-        .into_iter()
-        .collect()
+    let Some(refused) = &state.refused_input else {
+        return Batch::new();
+    };
+    let of_input = format!("{}: ", refused.input);
+    let detail = format!("{of_input}{}", refused.reason);
+    let alerted: Vec<&str> = state
+        .alerts
+        .iter()
+        .filter(|alert| alert.kind == AlertKind::InputRefused)
+        .map(|alert| alert.detail.as_str())
+        .filter(|alerted| alerted.starts_with(&of_input))
+        .collect();
+    let max = knobs::REFUSALS_ALERTED;
+    if alerted.len() >= max || alerted.contains(&detail.as_str()) {
+        return Batch::new();
+    }
+    let detail = if alerted.len() + 1 == max {
+        format!(
+            "{detail} (the last of {max} such alerts: what is refused after it is in the log only)"
+        )
+    } else {
+        detail
+    };
+    vec![EventBody::AlertRaised(Alert {
+        kind: AlertKind::InputRefused,
+        subject: Subject::Core,
+        detail,
+    })]
 }
 
 /// One PR a poll cannot read is that PR's alert alone, until it reads
@@ -523,6 +541,39 @@ fn unanswered_kills(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
+/// A host that registers again and again and sends no heartbeat, until it sends
+/// one or registers less often (F5-J91). Each `Register` is a sign of life, so
+/// the host stays `online`, and nothing else tells that no work gets through.
+fn reconnecting_hosts(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state.hosts.values().filter_map(|host| {
+        let sessions = &host.unproven;
+        let first = sessions.first()?;
+        let is_loop = sessions.len() >= knobs::RECONNECTS_ALERT
+            && state.now - first.at < knobs::RECONNECTS_SPAN;
+        let mut pairs = sessions.iter().zip(sessions.iter().skip(1));
+        let why = if pairs.all(|(one, next)| one.boot_id != next.boot_id) {
+            ", each time under another boot id, and no session lasted until a heartbeat. The \
+             likely cause is a daemon that ends soon after its start, or two daemons with the \
+             token of this host"
+        } else {
+            ", and no session lasted until a heartbeat. The likely cause is a message that one \
+             end cannot read: it ends each session, and nothing behind it arrives. The log of \
+             the core or of the daemon says which"
+        };
+        is_loop.then(|| Alert {
+            kind: AlertKind::HostReconnects,
+            subject: Subject::Host {
+                host_id: host.host_id.clone(),
+            },
+            detail: format!(
+                "its daemon registered {} times within {} min{why}",
+                knobs::RECONNECTS_ALERT,
+                knobs::RECONNECTS_SPAN.as_secs() / 60
+            ),
+        })
+    })
+}
+
 /// A repo whose rules in force no longer name a check that the core holds
 /// on to, until a poll shows it again (F6-J65).
 fn ruleset_mismatch(repo: &Repo) -> Option<Alert> {
@@ -588,6 +639,7 @@ fn wanted(state: &State) -> Vec<Alert> {
 
     out.extend(jobs_without_a_token(state));
     out.extend(unanswered_kills(state));
+    out.extend(reconnecting_hosts(state));
     out.extend(refused_prs(state));
     out.extend(unqueued_prs(state));
     out.extend(unreadable_prs(state));

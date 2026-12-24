@@ -48,8 +48,8 @@ impl State {
                 format!(
                     "{task_id} is running, with the open pull request {}: a running task is \
                      dropped only when a review of the current head of its pull request failed \
-                     and none has given a verdict on that head. A close on GitHub does not help, because {task_id} then \
-                     launches again as soon as a host has room",
+                     and none has given a verdict on that head. A close on GitHub does not help, \
+                     because {task_id} then launches again as soon as a host has room",
                     first.pr
                 )
             }

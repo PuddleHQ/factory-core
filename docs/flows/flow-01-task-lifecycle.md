@@ -547,6 +547,10 @@ glossary definition was **judgment** (reversible default) and is now confirmed
 
 An over-long brief is **not** a refusal: BRIEF_MAX_LINES (40) raises a warning
 ([§1.15](../05-glossary.md#115-brief); confirmed 2026-12-19, defaults review, J13 — the experiment never enforced a cap).
+One technical exception (**judgment**, F5-J92; the user may change it): an update that makes the brief longer than
+256,000 bytes is refused, and the run reads why. No daemon could read the prompt of a brief without
+a limit. A result is never refused for it, and what the next run goes on from is kept
+([flow 5 §6](flow-05-jobs-and-runtimes.md#6-the-brief-api)).
 
 ## Questions
 

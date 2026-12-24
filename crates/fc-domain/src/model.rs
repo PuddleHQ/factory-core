@@ -7,7 +7,7 @@
 
 use crate::ids::{
     AttemptRef, Bp, HostId, JobId, JudgmentId, ParseIdError, PoolId, PrRef, RepoName, RuntimeName,
-    Size, Tags, TaskId, Timestamp,
+    Size, Span, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use serde::{Deserialize, Serialize};
@@ -883,6 +883,14 @@ pub struct UsageWindow {
 }
 
 impl UsageWindow {
+    /// The window with a reset at most `span`, its length, after `now`. One
+    /// further away gives the share 0 (flow 4 §5), as this one does.
+    #[must_use]
+    pub(crate) fn within(self, span: Span, now: Timestamp) -> Self {
+        let resets_at = self.resets_at.map(|at| at.min(now + span));
+        Self { resets_at, ..self }
+    }
+
     /// Its reset has passed, so the use on record is that of an older window.
     #[must_use]
     pub fn has_reset(&self, now: Timestamp) -> bool {
@@ -1184,6 +1192,8 @@ pub enum AlertKind {
     /// A row waits for a task that ended with its work undone.
     DepDropped,
     HostRejected,
+    /// A host registers again and again, and no session of it lasts (F5-J91).
+    HostReconnects,
     UsageStale,
     RelaunchCap,
     PrRed,
@@ -1263,6 +1273,7 @@ impl AlertKind {
             | Self::CleanupKept
             | Self::GithubStale
             | Self::KillUnanswered
+            | Self::HostReconnects
             | Self::EffectFailing
             | Self::DisarmFailing => true,
             Self::InfraRequeues

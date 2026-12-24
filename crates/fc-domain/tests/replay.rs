@@ -2089,6 +2089,37 @@ fn opened_after_its_row(made: bool) -> Sim {
     sim
 }
 
+/// Issue 59: registrations without end, up to the deadline of the attempt, and
+/// a brief that would be too long.
+fn hostile_host() -> Sim {
+    let mut sim = Sim::ready();
+    let at = sim.start_row(without_area(1));
+    let kind = AlertKind::HostReconnects;
+    let raised = |sim: &Sim| sim.state.alerts.iter().any(|alert| alert.kind == kind);
+    let op = BriefOp {
+        op: BriefOpKind::Set,
+        field: "next_step".into(),
+        value: "x".repeat(knobs::BRIEF_MAX_BYTES).into(),
+    };
+    let refused = sim.input(EventBody::BriefUpdated(BriefUpdated {
+        host_id: "h1".into(),
+        at,
+        brief_key: "T-1".into(),
+        request_id: "req".into(),
+        ops: vec![op],
+        ts_host: sim.clock,
+    }));
+    assert!(matches!(refused[..], [EventBody::BriefUpdateRefused(_)]));
+    for _ in 0..12 {
+        sim.advance(Span::secs(1));
+        sim.input(register("h1", 16, &[]));
+    }
+    assert!(raised(&sim));
+    sim.input(heartbeat("h1"));
+    assert!(!raised(&sim));
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -2136,6 +2167,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(closed_with_its_row());
     runs.push(merged_before_its_close());
     runs.extend([true, false].map(opened_after_its_row));
+    runs.push(hostile_host());
     runs
 }
 

@@ -185,6 +185,7 @@ fn a_class_measured_beyond_every_host_raises_the_unfittable_alert() {
     for n in 1..=5 {
         run(&mut sim, n, &[(20_000, 1_024, 1_024)]);
     }
+    sim.input(register("h1", 3, &[]));
 
     let decisions = sim.input(add_task(6, Priority::P2));
 
@@ -208,4 +209,212 @@ fn a_class_measured_beyond_every_host_raises_the_unfittable_alert() {
             ),
         ]
     );
+}
+
+/// The measured size of the runs, on one host with `free_gb` of free disk that
+/// then registers again with `then_gb`.
+fn size_after(free_gb: u64, then_gb: u64, peak: (u32, u64, u64)) -> Size {
+    let mut sim = Sim::ready();
+    let with_free = |gb| {
+        let mut host = registration("h1", 16, &[]);
+        host.resources.disk_gb_free = gb;
+        host.properties.load_ceiling_pct = Some(80);
+        EventBody::HostRegistered(host)
+    };
+    sim.input(with_free(free_gb));
+    for n in 1..=5 {
+        run(&mut sim, n, &[peak]);
+    }
+    sim.input(with_free(then_gb));
+    let at = sim.start_task(6);
+    sim.assert_replays();
+    charged_size(&sim, at)
+}
+
+/// A class of runs that take more than the host has would fit it never again.
+/// The host is read as it is now: its free disk goes down as it works.
+#[test]
+fn a_measured_class_takes_at_most_the_whole_of_a_host_as_it_is_now() {
+    let size = |cores_milli, ram_mb, disk_mb| Size {
+        cores_milli,
+        ram_mb,
+        disk_mb,
+    };
+
+    let worktrees = (1_000, 1_024, 60 * 1_024);
+    assert_eq!(size_after(50, 49, worktrees), size(1_000, 1_024, 40_140));
+    assert_eq!(size_after(50, 100, worktrees), size(1_000, 1_024, 61_440));
+    let no_bound = (u32::MAX, u64::MAX, u64::MAX);
+    assert_eq!(
+        size_after(500, 499, no_bound),
+        size(12_800, 52_428, 408_780)
+    );
+}
+
+/// 20 GB of disk are what a worker gets before its class is measured. A run
+/// that got less would start on a full disk.
+#[test]
+fn a_measured_class_is_not_cut_to_a_host_without_room_for_a_worker() {
+    let worktrees = (1_000, 1_024, 60 * 1_024);
+    assert_eq!(size_after(50, 25, worktrees).disk_mb, 20_480);
+
+    let mut sim = Sim::ready();
+    for n in 1..=5 {
+        run(&mut sim, n, &[worktrees]);
+    }
+    let mut host = registration("h1", 16, &[]);
+    host.resources.disk_gb_free = 19;
+    sim.input(EventBody::HostRegistered(host));
+    sim.input(add_task(6, Priority::P2));
+
+    let row = Candidate::Row(&sim.state.tasks[&TaskId(6)]);
+    assert!(!Board::of(&sim.state).could_ever_fit(&row));
+}
+
+/// One size is charged on every host, so it is the size on the host that takes
+/// the most of it. A host without the tags of the class has no say.
+#[test]
+fn a_measured_class_keeps_its_size_while_a_host_that_serves_it_has_the_room() {
+    let mut sim = Sim::ready();
+    sim.input(register("h1", 32, &[]));
+    for n in 1..=5 {
+        run(&mut sim, n, &[(20_000, 1_024, 1_024)]);
+    }
+    let size = |cores_milli| {
+        Err(Binding::Reservation {
+            size: Size {
+                cores_milli,
+                ram_mb: 1_024,
+                disk_mb: 1_024,
+            },
+            tags: ["linux".to_owned()].into(),
+        })
+    };
+    let placed = |sim: &Sim| {
+        Board::of(&sim.state)
+            .place(&Candidate::Row(&sim.state.tasks[&TaskId(7)]))
+            .map(drop)
+    };
+    sim.start_task(6);
+    sim.input(add_task(7, Priority::P2));
+    assert_eq!(placed(&sim), size(20_000));
+
+    let mut other = registration("h2", 24, &[]);
+    other.tags = ["mac".to_owned()].into();
+    sim.input(enrol_host("h2"));
+    sim.input(EventBody::HostRegistered(other));
+    sim.input(register("h1", 16, &[]));
+
+    assert_eq!(placed(&sim), size(16_000));
+}
+
+/// h1 and h2, and five runs of the class with this peak on h1.
+fn measured_on_two_hosts(peak: (u32, u64, u64), h2: u32) -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(register("h1", 32, &[]));
+    for n in 1..=5 {
+        run(&mut sim, n, &[peak]);
+    }
+    sim.input(enrol_host("h2"));
+    sim.input(register("h2", h2, &[]));
+    sim
+}
+
+/// Time goes on for `span`, and only `host` sends heartbeats.
+fn only_beats(sim: &mut Sim, host: &str, span: Span) {
+    let end = sim.clock + span;
+    while sim.clock < end {
+        sim.advance(Span::secs(30));
+        sim.input(heartbeat(host));
+    }
+}
+
+const NO_BOUND: (u32, u64, u64) = (u32::MAX, u64::MAX, u64::MAX);
+
+fn is_unfittable(sim: &Sim) -> bool {
+    let mut alerts = sim.state.alerts.iter();
+    alerts.any(|alert| alert.kind == AlertKind::Unfittable)
+}
+
+/// A run with fewer cores is slow, and one with too little disk fails.
+#[test]
+fn a_class_over_every_host_is_cut_in_cores_before_it_is_cut_in_disk() {
+    let mut sim = measured_on_two_hosts((14_000, 1_024, 60 * 1_024), 12);
+    let mut little_disk = registration("h1", 16, &[]);
+    little_disk.resources.disk_gb_free = 30;
+    sim.input(EventBody::HostRegistered(little_disk));
+
+    let at = sim.start_task(6);
+
+    assert_eq!(sim.state.attempt(at).unwrap().host_id, "h2".into());
+    assert_eq!(
+        charged_size(&sim, at),
+        Size {
+            cores_milli: 12_000,
+            ram_mb: 1_024,
+            disk_mb: 61_440,
+        }
+    );
+    sim.assert_replays();
+}
+
+/// It may never come back, and the class would wait for it beside an empty
+/// host.
+#[test]
+fn a_lost_host_does_not_set_the_size_of_a_class() {
+    let mut sim = measured_on_two_hosts(NO_BOUND, 12);
+
+    only_beats(&mut sim, "h2", knobs::HOST_LOST + Span::mins(1));
+    assert_eq!(sim.state.hosts[&"h1".into()].state, HostState::Lost);
+    let at = sim.start_task(6);
+
+    assert_eq!(sim.state.attempt(at).unwrap().host_id, "h2".into());
+    assert_eq!(charged_size(&sim, at).cores_milli, 12_000);
+    sim.assert_replays();
+}
+
+#[test]
+fn a_host_that_offers_no_runtime_of_the_tier_does_not_set_the_size_of_a_class() {
+    for (available, slots) in [(false, 4), (true, 0)] {
+        let mut sim = measured_on_two_hosts(NO_BOUND, 12);
+        let mut without = registration("h1", 32, &[]);
+        without.runtimes = vec![runtime(available, slots)];
+        sim.input(EventBody::HostRegistered(without));
+
+        let at = sim.start_task(6);
+
+        assert_eq!(sim.state.attempt(at).unwrap().host_id, "h2".into());
+        assert_eq!(charged_size(&sim, at).cores_milli, 12_000);
+        sim.assert_replays();
+    }
+}
+
+/// h2 has less than a worker needs. While h1 is lost, no host in use can hold
+/// the class, and the answer stays that of h1, or the alert would come and go.
+#[test]
+fn a_short_loss_of_every_host_with_room_raises_no_alert() {
+    let mut sim = measured_on_two_hosts(NO_BOUND, 3);
+    let busy = sim.start_task(7);
+    sim.input(add_task(6, Priority::P2));
+    let row = Candidate::Row(&sim.state.tasks[&TaskId(6)]);
+    let waits = Board::of(&sim.state).place(&row).map(drop);
+
+    let end = sim.clock + knobs::HOST_LOST + Span::mins(2);
+    while sim.clock < end {
+        only_beats(&mut sim, "h2", Span::secs(30));
+        assert!(!is_unfittable(&sim));
+    }
+    assert_eq!(sim.state.hosts[&"h1".into()].state, HostState::Lost);
+    sim.input(register("h1", 32, &[]));
+
+    assert!(!is_unfittable(&sim));
+    assert!(matches!(waits, Err(Binding::Reservation { .. })));
+    assert_eq!(sim.state.attempt(busy).unwrap().host_id, "h1".into());
+    let (_, attempt) = sim.state.live_attempts().next().unwrap();
+    assert_eq!(attempt.host_id, "h1".into());
+    assert_eq!(
+        attempt.reservation.as_ref().unwrap().size.cores_milli,
+        32_000
+    );
+    sim.assert_replays();
 }

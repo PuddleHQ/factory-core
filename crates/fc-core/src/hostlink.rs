@@ -49,6 +49,9 @@ impl<G: GitHub> HostLinkService<G> {
     }
 }
 
+/// The most bytes of the reason of a refused message.
+const REASON_MAX: usize = 512;
+
 /// Ends the wait of a finished-attempt claim once the spool is acked past
 /// its terminal message without that message having arrived (J106).
 async fn settle_finished(
@@ -162,6 +165,15 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
             .usage_probe_pool
             .as_ref()
             .map_or_else(String::new, |pool| pool.0.clone());
+        // The spool of a daemon holds no `Register`, so there is none to cut
+        // or to keep: it is refused whole (F5-J90).
+        let bytes = link::size(&register);
+        if bytes > link::DAEMON_MSG_MAX {
+            return Err(Status::invalid_argument(format!(
+                "the Register is {bytes} bytes, and one of at most {} bytes is read",
+                link::DAEMON_MSG_MAX
+            )));
+        }
         let resend_cmds_from = register.last_cmd_seq_applied;
         let cursors: Vec<String> = register.spool.iter().map(|s| s.boot_id.clone()).collect();
         let event = convert::registered(&host_id, register).map_err(Status::invalid_argument)?;
@@ -325,6 +337,16 @@ impl<G: GitHub> Session<G> {
         self.out.send(Ok(msg)).await.is_ok()
     }
 
+    /// The record of a message that is not read. `reason` can quote the
+    /// message, and `core status` lists it.
+    fn refusal(&self, mut reason: String) -> EventBody {
+        link::cut(&mut reason, REASON_MAX);
+        EventBody::InputRefused(InputRefused {
+            input: format!("DaemonMsg of {}", self.host),
+            reason,
+        })
+    }
+
     /// Replies (acks, brief replies) are not commands: no `cmd_seq`.
     async fn reply(&self, body: Cmd) -> bool {
         let msg = pb::CoreMsg {
@@ -346,10 +368,9 @@ impl<G: GitHub> Session<G> {
     /// rule, so the record does not depend on the daemon's version.
     async fn receive(&mut self, mut msg: pb::DaemonMsg) -> bool {
         let (boot_id, seq) = (msg.boot_id.clone(), msg.seq);
-        // A boot id that cannot be a key segment makes no key: its refusal
-        // is recorded without one.
-        let key = convert::key_segment("boot_id", &boot_id)
-            .map(|()| format!("{}/{boot_id}/{seq}", self.host));
+        // A boot id or a seq that makes no key: the refusal is recorded
+        // without one.
+        let key = convert::message_key(&self.host, &boot_id, seq);
         let oversize = link::fit(&mut msg);
         if let Some(oversize) = oversize {
             // The key, or why there is none: never a boot id of any length.
@@ -382,11 +403,9 @@ impl<G: GitHub> Session<G> {
                 Some(body)
             }
             Ok(None) => None,
-            Err(reason) => Some(EventBody::InputRefused(InputRefused {
-                input: "DaemonMsg".to_owned(),
-                reason,
-            })),
+            Err(reason) => Some(self.refusal(reason)),
         };
+        let keyed = key.is_ok();
         let mut refused = Vec::new();
         if let Some(mut body) = event {
             let mut killed = None;
@@ -440,9 +459,11 @@ impl<G: GitHub> Session<G> {
                 return false; // the brief reply could not be sent
             }
         }
-        if settle_finished(&self.writer, &self.host, &boot_id, seq)
-            .await
-            .is_err()
+        // The seq of a message without a key is no place in the spool.
+        if keyed
+            && settle_finished(&self.writer, &self.host, &boot_id, seq)
+                .await
+                .is_err()
         {
             return false;
         }

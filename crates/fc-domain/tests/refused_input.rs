@@ -56,3 +56,39 @@ fn a_refusal_is_an_input_named_input_refused() {
     );
     assert_eq!(Sim::ready().state.admit(&body), Ok(()));
 }
+
+/// A reason that is alerted already is not the tenth.
+#[test]
+fn a_refusal_that_comes_again_takes_no_place_among_the_ten() {
+    let mut sim = Sim::ready();
+    for n in 0..9 {
+        sim.input(refused("DaemonMsg of h1", &format!("bad id {n}")));
+    }
+
+    assert_eq!(sim.input(refused("DaemonMsg of h1", "bad id 3")), []);
+    assert_eq!(sim.input(refused("DaemonMsg of h1", "bad id 9")).len(), 1);
+    assert_eq!(sim.input(refused("DaemonMsg of h1", "bad id 9")), []);
+}
+
+/// A reason can quote what a daemon sent, so a new one can come each time.
+#[test]
+fn one_input_has_at_most_ten_refusals_among_the_alerts() {
+    let mut sim = Sim::ready();
+    for n in 0..30 {
+        sim.input(refused("DaemonMsg of h1", &format!("bad id {n}")));
+    }
+
+    let of_another = sim.input(refused("DaemonMsg of h2", "bad id 0"));
+
+    assert_eq!(sim.state.alerts.len(), 11);
+    let details = sim.state.alerts.iter().map(|alert| alert.detail.as_str());
+    assert_eq!(
+        details.skip(8).take(2).collect::<Vec<_>>(),
+        [
+            "DaemonMsg of h1: bad id 8",
+            "DaemonMsg of h1: bad id 9 (the last of 10 such alerts: what is refused after it is \
+             in the log only)",
+        ]
+    );
+    assert_eq!(of_another, [alert("DaemonMsg of h2: bad id 0")]);
+}

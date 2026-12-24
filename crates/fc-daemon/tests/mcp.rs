@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use fc_daemon::mcp::{Answer, Call, Desk, handle, parse_ops};
+use fc_daemon::mcp::{Answer, Call, Desk, answer, handle, parse_ops};
 use fc_daemon::spool::{Outbox, Spool};
 use fc_proto::hostlink::v1::{BriefOp, BriefUpdateReply, brief_op, core_msg, daemon_msg::Body};
 use serde_json::{Value, json};
@@ -61,6 +61,57 @@ fn a_tool_call_carries_the_ops_and_returns_the_answer_as_text() {
     assert_eq!(pending["result"]["content"][0]["text"], "accepted, pending");
 }
 
+/// A line that got no reply held its run until the wall clock, up to 3 h.
+#[test]
+fn a_line_that_cannot_be_read_is_answered_with_an_error_and_its_id() {
+    let request = |value: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"tools/call","params":{{"name":"brief_update","arguments":{{"ops":[{{"op":"set","field":"next_step","value":{value}}}]}}}},"id":7}}"#
+        )
+    };
+    let nested = |levels| ["[".repeat(levels), "]".repeat(levels)].concat();
+    let ask = |line: &str| {
+        answer(line, |ops| match parse_ops(ops) {
+            Ok(_) => Answer::Pending,
+            Err(errors) => Answer::Refused { errors },
+        })
+    };
+    let error = |id: Value, message: &str| {
+        Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32700, "message": message}}))
+    };
+    let refused = |text: &str| {
+        Some(json!({"jsonrpc": "2.0", "id": 7, "result": {
+            "content": [{"type": "text", "text": text}], "isError": true}}))
+    };
+
+    assert_eq!(
+        ask(&request(&nested(122))),
+        refused(
+            "refused: ops[0].value is nested 122 levels deep, and JSON of at most 64 levels is carried"
+        )
+    );
+    for levels in [123, 100_000] {
+        assert_eq!(
+            ask(&request(&nested(levels))),
+            error(
+                json!(7),
+                &format!(
+                    "the request is nested {} levels deep, and JSON of at most 64 levels is carried",
+                    levels + 5
+                )
+            )
+        );
+    }
+    assert_eq!(
+        ask(&request("1e999")),
+        error(
+            json!(7),
+            "the request cannot be read: number out of range at line 1 column 136"
+        )
+    );
+    assert_eq!(ask(&request("1e999").replace(",\"id\":7", "")), None);
+}
+
 #[test]
 fn ops_are_checked_for_shape_before_they_are_spooled() {
     let ok = parse_ops(&json!([
@@ -94,6 +145,19 @@ fn ops_are_checked_for_shape_before_they_are_spooled() {
             r#"ops[0].op must be set, append or replace, not Some("delete")"#.to_owned(),
             "ops[1].field must be a non-empty string".to_owned(),
             "ops[2].value is missing".to_owned(),
+        ])
+    );
+    let nested = |levels: usize| -> Value {
+        serde_json::from_str(&(["[".repeat(levels), "]".repeat(levels)].concat())).unwrap()
+    };
+    let of_depth =
+        |levels| parse_ops(&json!([{"op": "set", "field": "f", "value": nested(levels)}]));
+    assert_eq!(of_depth(64).map(|ops| ops.len()), Ok(1));
+    assert_eq!(
+        of_depth(65),
+        Err(vec![
+            "ops[0].value is nested 65 levels deep, and JSON of at most 64 levels is carried"
+                .to_owned()
         ])
     );
     assert_eq!(

@@ -543,7 +543,9 @@ fn a_host_that_registers_again_and_again_does_not_move_the_deadline() {
     let mut sim = hung();
     let mut decisions = Vec::new();
     for _ in 0..14 {
-        sim.advance(Span::secs(20));
+        sim.advance(Span::secs(10));
+        assert_eq!(sim.input(heartbeat("h1")), []);
+        sim.advance(Span::secs(10));
         awaited(&mut sim);
     }
     assert_eq!(sim.clock, ORDERED + Span::secs(280));

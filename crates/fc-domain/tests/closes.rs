@@ -505,7 +505,9 @@ fn a_row_that_ended_before_its_pull_request_opened_is_owed_none() {
     sim.assert_replays();
 }
 
-/// The call that was under way found it. It can be a person's.
+/// The call that was under way found it. It can be a person's, or the core's
+/// own from a create whose answer was lost, so the row keeps its intent and
+/// `core status` still says that a pull request may be open.
 #[test]
 fn a_pull_request_that_the_core_found_for_a_row_that_ended_is_neither_linked_nor_closed() {
     let mut sim = ended_before_its_pr(&undecided());
@@ -518,8 +520,11 @@ fn a_pull_request_that_the_core_found_for_a_row_that_ended_is_neither_linked_nor
     }));
 
     assert_eq!(decisions, []);
-    assert_eq!(sim.state.tasks[&TaskId(1)].prs, []);
-    assert_eq!(closes_owed(&sim), []);
+    let row = &sim.state.tasks[&TaskId(1)];
+    assert_eq!(row.prs, []);
+    let intent = row.pr_intent.as_ref().unwrap();
+    assert_eq!((intent.branch.as_str(), intent.number), ("task/T-1", None));
+    assert_eq!((closes_owed(&sim), opens_owed(&sim)), (vec![], 0));
     sim.assert_replays();
 }
 

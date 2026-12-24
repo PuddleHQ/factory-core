@@ -437,7 +437,7 @@ async fn a_message_the_core_cannot_read_is_recorded_as_refused_and_acked() {
             key.map(str::to_owned),
             fc_domain::Actor::Daemon(HOST.into()),
             fc_domain::EventBody::InputRefused(fc_domain::payload::InputRefused {
-                input: "DaemonMsg".into(),
+                input: "DaemonMsg of work-1".into(),
                 reason: reason.into(),
             }),
         )
@@ -735,6 +735,425 @@ async fn a_call_without_an_enrolled_token_is_refused_before_its_body_is_read() {
         refusal(client.register(bearer(too_large(), &token)).await).0,
         Code::OutOfRange
     );
+}
+
+/// `levels` arrays, one in the other.
+fn nested(levels: usize) -> String {
+    ["[".repeat(levels), "]".repeat(levels)].concat()
+}
+
+fn set_next_step(value_json: String) -> Body {
+    Body::BriefUpdate(pb::BriefUpdate {
+        job_id: "J-5".into(),
+        attempt: 1,
+        request_id: "boot-1-1".into(),
+        ops: vec![pb::BriefOp {
+            op: pb::brief_op::Op::Set as i32,
+            field: "next_step".into(),
+            value_json,
+        }],
+    })
+}
+
+/// Issue 62. `serde_json` reads 127 levels, and the event that holds the value
+/// adds its own. The store could not read such an event back: the message sent
+/// again ended the core, and so did each start on that log.
+#[tokio::test(flavor = "multi_thread")]
+async fn json_nested_too_deep_is_refused_and_acked_and_the_core_starts_again() {
+    let (mut h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let result = |levels| {
+        Some(Body::Result(pb::Result {
+            job_id: "J-5".into(),
+            attempt: 1,
+            payload_json: nested(levels).into_bytes(),
+            ..pb::Result::default()
+        }))
+    };
+
+    for (seq, body) in [
+        (1, result(127)),
+        (2, Some(set_next_step(nested(127)))),
+        (3, result(64)),
+        (4, Some(set_next_step(nested(64)))),
+    ] {
+        session.send(seq, body.clone()).await;
+        session.send(seq, body).await;
+    }
+
+    let mut acked = Vec::new();
+    let mut replies = Vec::new();
+    while acked.len() < 8 {
+        match session.next().await.unwrap().unwrap().body {
+            Some(Cmd::Ack(ack)) => acked.push(ack.seq),
+            Some(Cmd::BriefReply(reply)) => replies.push((reply.ok, reply.errors)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(acked, [1, 1, 2, 2, 3, 3, 4, 4]);
+    let too_deep = "brief op next_step: the value is nested 127 levels deep, and JSON of at most \
+                    64 levels is carried";
+    let not_its_own = "J-5/1 may not write brief ";
+    assert_eq!(
+        replies,
+        [too_deep, too_deep, not_its_own, not_its_own].map(|error| (false, vec![error.to_owned()]))
+    );
+    let deaths: Vec<_> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let fc_domain::EventBody::DeathReported(death) = e.body else {
+                return None;
+            };
+            Some((e.idem_key, death.cause, death.schema_errors))
+        })
+        .collect();
+    assert_eq!(
+        deaths,
+        [(
+            Some("work-1/boot-1/1".to_owned()),
+            fc_domain::model::Cause::InvalidResult,
+            vec![
+                "the result is nested 127 levels deep, and JSON of at most 64 levels is carried"
+                    .to_owned()
+            ]
+        )]
+    );
+    h.stop().await;
+    h.start(None).await;
+    assert!(!h.exited(), "{}", h.log());
+}
+
+/// The errors quote the value, so the rules must see it as a replay does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_in_a_brief_update_of_a_live_run_replays() {
+    let (mut h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    h.cli(TASK_ADD).await.unwrap();
+    let assign = loop {
+        if let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body {
+            break assign;
+        }
+    };
+    let (job_id, attempt) = (assign.job_id, assign.attempt);
+    let Body::BriefUpdate(update) = set_next_step("1e16".into()) else {
+        unreachable!("it is a brief update")
+    };
+
+    for (seq, body) in [
+        (
+            1,
+            Body::Accept(pb::Accept {
+                job_id: job_id.clone(),
+                attempt,
+            }),
+        ),
+        (
+            2,
+            Body::Started(pb::Started {
+                job_id: job_id.clone(),
+                attempt,
+                ..pb::Started::default()
+            }),
+        ),
+        (
+            3,
+            Body::BriefUpdate(pb::BriefUpdate {
+                job_id,
+                attempt,
+                ..update
+            }),
+        ),
+    ] {
+        session.send(seq, Some(body)).await;
+    }
+    let errors = loop {
+        if let Some(Cmd::BriefReply(reply)) = session.next().await.unwrap().unwrap().body {
+            break reply.errors;
+        }
+    };
+
+    assert_eq!(
+        errors,
+        ["next_step: invalid type: integer `10000000000000000`, expected a string"]
+    );
+    h.stop().await;
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+}
+
+/// The store indexes the key of a command. The index refuses a long one that
+/// does not compress, which failed the store and ended the core.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operators_key_or_host_name_that_is_too_long_is_refused_and_the_core_lives() {
+    let (mut h, _) = enrolled(&[]).await;
+    let mut bits = 1_u64;
+    let key: String = std::iter::repeat_with(|| {
+        bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        char::from(b'a' + u8::try_from((bits >> 40) % 26).unwrap())
+    })
+    .take(4_000)
+    .collect();
+    let commands: [&[&str]; 9] = [
+        &TASK_ADD[..TASK_ADD.len() - 2],
+        &[
+            "repo",
+            "add",
+            "acme/gadgets",
+            "--integration-branch",
+            "main",
+        ],
+        &["host", "add", "work-2"],
+        &["task", "unstick", "T-1", "--reason", "go on"],
+        &["task", "drop", "T-1", "--reason", "no use"],
+        &["task", "remove-dep", "T-1", "T-2"],
+        &["effect", "retry", "--reason", "try again"],
+        &[
+            "stop", "set", "--scope", "hard", "--until", "2h", "--reason", "rest",
+        ],
+        &["stop", "clear", "--scope", "hard"],
+    ];
+
+    let invalid = |why: &str| {
+        Err(format!(
+            "code: 'Client specified an invalid argument', message: \"{why}\""
+        ))
+    };
+    for command in commands {
+        assert_eq!(
+            h.cli_with("user.token", &[command, &["--idem-key", &key]].concat())
+                .await,
+            invalid("an idempotency key has at most 128 bytes, and this one has 4000"),
+            "{command:?}"
+        );
+    }
+    assert_eq!(
+        h.cli(&["host", "add", &key[..129]]).await,
+        invalid("a host name has at most 128 bytes, and this one has 129")
+    );
+    h.cli(&["host", "add", &key[..128], "--idem-key", &key[..128]])
+        .await
+        .unwrap();
+    assert!(!h.exited(), "{}", h.log());
+}
+
+/// Issue 62. The key of the message was stored, and the next `Register` that
+/// named its boot id ended the core: `bigint out of range`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seq_over_the_signed_range_makes_no_key_and_the_host_registers_again() {
+    let (mut h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let highest = i64::MAX.unsigned_abs();
+
+    session.send(7, Some(heartbeat())).await;
+    session.send(u64::MAX, Some(heartbeat())).await;
+    session.send(highest + 1, Some(heartbeat())).await;
+
+    assert_eq!(
+        session.take(3).await,
+        sorted(vec![ack(7), ack(u64::MAX), ack(highest + 1)])
+    );
+    let again = pb::RegisterRequest {
+        spool: vec![pb::SpoolCursor {
+            boot_id: BOOT.into(),
+            last_seq: 7,
+        }],
+        ..register_request()
+    };
+    let (reply, mut session) = link(&mut client, &token, again).await;
+    assert_eq!(
+        reply.acked,
+        [pb::SpoolCursor {
+            boot_id: BOOT.into(),
+            last_seq: 7
+        }]
+    );
+    session.send(highest, Some(heartbeat())).await;
+    assert_eq!(session.take(1).await, [ack(highest)]);
+    assert!(!h.exited(), "{}", h.log());
+    let refused: Vec<_> = h
+        .events()
+        .await
+        .into_iter()
+        .filter_map(|e| {
+            let fc_domain::EventBody::InputRefused(refused) = e.body else {
+                return None;
+            };
+            Some((e.idem_key, refused.reason))
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [(); 2].map(|()| (
+            None,
+            "the seq is over 9223372036854775807, the highest that the core counts to".to_owned()
+        ))
+    );
+}
+
+/// The rules see a number of a run before the store does, and a replay sees it
+/// after. `jsonb` gives some of them back in another form.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_of_a_run_is_recorded_as_the_store_gives_it_back() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let numbers = "[0, 10000000000000001, 1.0, -0.0, 0.1, 5e-324, 9999999999999998.0, 1e16, -1e16, \
+                   9.223372036854775807e18, -9.3e18, 1.8446744073709551e19, 1.9e19, \
+                   1.7976931348623157e308, 18446744073709551615, {\"a\": -1e17}]";
+    let sent = pb::Result {
+        job_id: "J-5".into(),
+        attempt: 1,
+        payload_json: numbers.as_bytes().to_vec(),
+        ..pb::Result::default()
+    };
+
+    session.send(1, Some(Body::Result(sent.clone()))).await;
+    assert_eq!(session.next().await.unwrap(), Some(ack(1)));
+
+    let msg = pb::DaemonMsg {
+        body: Some(Body::Result(sent)),
+        ..pb::DaemonMsg::default()
+    };
+    let read = fc_core::convert::daemon_event(&HOST.into(), &fc_domain::State::default(), msg);
+    let recorded = h
+        .events()
+        .await
+        .into_iter()
+        .map(|e| e.body)
+        .find(|body| matches!(body, fc_domain::EventBody::ResultReceived(_)));
+    let Some(fc_domain::EventBody::ResultReceived(result)) = &recorded else {
+        panic!("{recorded:?}");
+    };
+    assert_eq!(
+        result.payload.to_string(),
+        "[0,10000000000000001,1.0,0.0,0.1,5e-324,9999999999999998.0,10000000000000000,-10000000000000000,\
+         9223372036854776000,-9.3e+18,1.8446744073709552e+19,1.9e+19,1.7976931348623157e+308,\
+         18446744073709551615,{\"a\":-100000000000000000}]"
+    );
+    assert_eq!(read, Ok(recorded));
+}
+
+/// The spool keeps a message whose `seq` makes no key, so its ack says nothing
+/// about a result that the daemon still holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seq_that_makes_no_key_does_not_end_the_wait_for_a_finished_run() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    h.cli(TASK_ADD).await.unwrap();
+    let assign = loop {
+        if let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body {
+            break assign;
+        }
+    };
+    let finished = pb::RegisterRequest {
+        finished: vec![pb::FinishedAttempt {
+            job_id: assign.job_id,
+            attempt: assign.attempt,
+            boot_id: BOOT.into(),
+            seq: 5,
+        }],
+        ..register_request()
+    };
+    let (_, mut session) = link(&mut client, &token, finished).await;
+
+    session.send(u64::MAX, Some(heartbeat())).await;
+
+    while session.next().await.unwrap().unwrap() != ack(u64::MAX) {}
+    assert!(!types(&h.events().await).contains(&"host.spool_acked"));
+}
+
+/// `core status` lists every alert, and gRPC carries at most 4 MiB of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn refusals_without_end_leave_a_short_status() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+
+    for seq in 1..=12_u8 {
+        let job_id = format!("{seq}{}", "x".repeat(900_000));
+        let accept = pb::Accept { job_id, attempt: 1 };
+        session.send(seq.into(), Some(Body::Accept(accept))).await;
+        assert_eq!(session.next().await.unwrap(), Some(ack(seq.into())));
+    }
+
+    let status = h.cli(&["status"]).await.unwrap();
+    let alerts: Vec<&str> = status
+        .lines()
+        .filter(|line| line.starts_with("alert input-refused "))
+        .collect();
+    assert_eq!(alerts.len(), 10, "{status}");
+    assert!(alerts.iter().all(|line| line.len() < 1_000), "{status}");
+}
+
+/// Postgres takes no array over 256 MiB, and an entry without a byte of its own
+/// in the message takes about 90 in the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_with_too_much_in_it_is_refused_and_the_core_lives() {
+    let (mut h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let registers = |count| pb::RegisterRequest {
+        runtimes: vec![pb::RuntimeInfo::default(); count],
+        ..register_request()
+    };
+
+    let too_large = client.register(bearer(registers(600_000), &token)).await;
+    // As large as a Register can be, so the next rule reads it.
+    let largest = client.register(bearer(registers(524_264), &token)).await;
+    let too_many = client.register(bearer(registers(1_001), &token)).await;
+    let beat = pb::Heartbeat {
+        load: None,
+        runtimes: vec![pb::RuntimeInfo::default(); 500_000],
+    };
+    session.send(1, Some(Body::Heartbeat(beat))).await;
+    let acked = session.next().await.unwrap();
+
+    assert_eq!(
+        refusal(too_large),
+        (
+            Code::InvalidArgument,
+            "the Register is 1200048 bytes, and one of at most 1048576 bytes is read".into()
+        )
+    );
+    assert_eq!(
+        refusal(largest).1,
+        "524264 runtimes are named, and one message names at most 1000"
+    );
+    assert_eq!(
+        refusal(too_many),
+        (
+            Code::InvalidArgument,
+            "1001 runtimes are named, and one message names at most 1000".into()
+        )
+    );
+    assert_eq!(acked, Some(ack(1)));
+    assert!(types(&h.events().await).contains(&"input.refused"));
+    assert!(!h.exited(), "{}", h.log());
+}
+
+/// Issue 62. The conversion overflowed, which ended the session of a debug
+/// build without an ack.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_with_an_extreme_host_time_is_acked() {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+
+    for (seq, seconds) in [(1, i64::MAX), (2, i64::MIN)] {
+        let msg = pb::DaemonMsg {
+            boot_id: BOOT.into(),
+            seq,
+            ts_host: Some(prost_types::Timestamp { seconds, nanos: 0 }),
+            body: Some(heartbeat()),
+        };
+        session.out.send(msg).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Some(ack(seq)));
+    }
 }
 
 /// F5-J53, an open end. The remote of a repo is the one text of an `Assign`
@@ -1637,4 +2056,398 @@ async fn a_kill_that_the_daemon_takes_and_never_answers_ends_the_run_at_the_dead
     assert_eq!(state.alerts, [alert]);
     assert_eq!(state.reserved_on(&host), reserved);
     assert!(!state.outbox().contains(&owed_kill));
+}
+
+/// Values that a faulty daemon could send, from a fixed seed (xorshift64).
+struct Hostile {
+    seed: u64,
+    /// The last job that the core assigned, so that messages reach its rules.
+    job: String,
+}
+
+impl Hostile {
+    fn number(&mut self) -> u64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed
+    }
+
+    fn pick<T: Clone>(&mut self, from: &[T]) -> T {
+        let len = u64::try_from(from.len()).unwrap();
+        let at = usize::try_from(self.number() % len).unwrap();
+        from.get(at).expect("a list with values").clone()
+    }
+
+    fn int(&mut self) -> u64 {
+        let highest = i64::MAX.unsigned_abs();
+        self.pick(&[0, 1, 2, 1 << 32, highest, highest + 1, u64::MAX])
+    }
+
+    fn small(&mut self) -> u32 {
+        self.pick(&[0, 1, 1, 1, 2, u32::MAX])
+    }
+
+    fn signed(&mut self) -> i32 {
+        self.pick(&[0, 1, 2, 3, 7, 99, -1, i32::MIN, i32::MAX])
+    }
+
+    fn float(&mut self) -> f32 {
+        self.pick(&[
+            0.0,
+            -0.0,
+            50.0,
+            -1.0,
+            1e16,
+            f32::MAX,
+            f32::NAN,
+            f32::INFINITY,
+        ])
+    }
+
+    fn time(&mut self) -> Option<prost_types::Timestamp> {
+        let seconds = self.pick(&[0, 1_797_000_000, 9_223_372_036_854_775, i64::MIN, i64::MAX]);
+        let nanos = self.pick(&[0, -1, i32::MIN, i32::MAX]);
+        self.pick(&[None, Some(prost_types::Timestamp { seconds, nanos })])
+    }
+
+    fn text(&mut self) -> String {
+        let long = "x".repeat(3_000);
+        let texts = [
+            "",
+            "a",
+            "nul \0 here",
+            "\u{E000}0",
+            "@/etc/passwd",
+            "../..",
+            &long,
+        ];
+        self.pick(&texts).to_owned()
+    }
+
+    fn job(&mut self) -> String {
+        let live = self.job.clone();
+        let (none, over) = (String::new(), "J-18446744073709551616".to_owned());
+        self.pick(&[live.clone(), live.clone(), live, "J-9".into(), over, none])
+    }
+
+    fn json(&mut self) -> String {
+        let flat = [
+            "",
+            "{",
+            "1e999",
+            "1.7976931348623157e308",
+            "[0.1, 5e-324, -1.5e17, 9.223372036854775807e18]",
+            "1e16",
+            "-0.0",
+            "18446744073709551616",
+            r#""\ud800""#,
+            r#""\u0000""#,
+            r#""next""#,
+            r#"["a"]"#,
+            r#"{"chose":"a","chose":"b","rejected":"","why":""}"#,
+            r#"{"outcome":"finish","branch":null}"#,
+        ];
+        let flat = self.pick(&flat).to_owned();
+        let long = format!("\"{}\"", "x".repeat(3_000));
+        let levels = self.pick(&[64, 65, 127, 128, 200_000]);
+        self.pick(&[flat.clone(), flat, long, nested(levels)])
+    }
+
+    fn exit(&mut self) -> Option<pb::Exit> {
+        let exit = pb::Exit {
+            code: Some(self.signed()),
+            signal: Some(self.signed()),
+            runtime_subtype: self.text(),
+        };
+        self.pick(&[None, Some(exit)])
+    }
+
+    fn attestation(&mut self) -> Option<pb::BranchAttestation> {
+        let branch = pb::BranchAttestation {
+            repo: self.text(),
+            branch: self.text(),
+            remote_head_sha: self.text(),
+            read_at: self.time(),
+            absent: self.pick(&[true, false]),
+        };
+        self.pick(&[None, Some(branch)])
+    }
+
+    fn runtimes(&mut self) -> Vec<pb::RuntimeInfo> {
+        vec![pb::RuntimeInfo {
+            runtime: self.pick(&["claude-cli", "claude-cli", "", "nul\0"]).into(),
+            version: self.text(),
+            available: self.pick(&[true, true, false]),
+            slots: self.small(),
+            probe_detail: self.text(),
+        }]
+    }
+
+    fn event_kind(&mut self) -> pb::runtime_event::Kind {
+        use pb::runtime_event::Kind;
+        match self.number() % 8 {
+            0 => Kind::Init(pb::SessionInit {
+                session_ref: self.text(),
+                model: self.text(),
+                tools: vec![self.text()],
+            }),
+            1 => Kind::Turn(pb::Turn {
+                turn_no: self.small(),
+                input_tokens: self.int(),
+                output_tokens: self.int(),
+                cache_read_tokens: self.int(),
+                cache_write_tokens: self.int(),
+                context_tokens: self.int(),
+            }),
+            2 => Kind::ToolUse(pb::ToolUse {
+                tool: self.text(),
+                tool_use_id: self.text(),
+            }),
+            3 => Kind::LimitError(pb::LimitError {
+                window: self.pick(&["five_hour", "seven_day", ""]).into(),
+                reset_at: self.time(),
+            }),
+            4 => Kind::ApiError(pb::ApiError {
+                r#type: self.text(),
+                status: self.small(),
+            }),
+            5 => Kind::DirectiveDelivered(pb::DirectiveDelivered {
+                channel: self.text(),
+            }),
+            6 => Kind::ResultResume(pb::ResultResume {
+                errors: vec![self.text()],
+                context_tokens: self.int(),
+            }),
+            _ => Kind::ToolResult(pb::ToolResult {
+                tool_use_id: self.text(),
+            }),
+        }
+    }
+
+    fn result(&mut self, job_id: String, attempt: u32) -> Body {
+        Body::Result(pb::Result {
+            job_id,
+            attempt,
+            payload_json: self.json().into_bytes(),
+            exit: self.exit(),
+            totals: Some(pb::Totals {
+                turns: self.small(),
+                input_tokens: self.int(),
+                output_tokens: self.int(),
+                cache_read_tokens: self.int(),
+                cache_write_tokens: self.int(),
+                cost_usd_estimate: f64::from(self.float()),
+            }),
+            branch: self.attestation(),
+            result_resumed: true,
+            raw_tail_ref: self.text(),
+        })
+    }
+
+    fn death(&mut self, job_id: String, attempt: u32) -> Body {
+        Body::Death(pb::Death {
+            job_id,
+            attempt,
+            cause: self.signed(),
+            exit: self.exit(),
+            limit_reset_at: self.time(),
+            schema_errors_json: self.json(),
+            wip_push: self.attestation(),
+            raw_tail_ref: self.text(),
+        })
+    }
+
+    fn body(&mut self) -> Option<Body> {
+        let (job_id, attempt) = (self.job(), self.small());
+        Some(match self.number() % 16 {
+            0 => return None,
+            1 => Body::Accept(pb::Accept { job_id, attempt }),
+            2 => Body::Reject(pb::Reject {
+                job_id,
+                attempt,
+                reason: self.signed(),
+                detail: self.text(),
+            }),
+            3 => Body::Started(pb::Started {
+                job_id,
+                attempt,
+                pgid: self.signed(),
+                pid: self.signed(),
+                worktree_path: self.text(),
+                branch: self.text(),
+                base_sha: self.text(),
+            }),
+            4 => Body::RuntimeEvent(pb::RuntimeEvent {
+                job_id,
+                attempt,
+                job_seq: self.int(),
+                kind: Some(self.event_kind()),
+            }),
+            5 => Body::ResourceSample(pb::ResourceSample {
+                job_id,
+                attempt,
+                cores: self.float(),
+                rss_gb: self.float(),
+                disk_gb: self.float(),
+            }),
+            6 => Body::BriefUpdate(pb::BriefUpdate {
+                job_id,
+                attempt,
+                request_id: self.text(),
+                ops: vec![pb::BriefOp {
+                    op: self.signed(),
+                    field: self
+                        .pick(&["next_step", "done", "decisions", "state.notes", ""])
+                        .into(),
+                    value_json: self.json(),
+                }],
+            }),
+            7 => self.result(job_id, attempt),
+            8 => self.death(job_id, attempt),
+            9 => Body::Heartbeat(pb::Heartbeat {
+                load: Some(pb::HostLoad {
+                    cores_used: self.float(),
+                    ram_used_mb: self.int(),
+                    disk_gb_free: self.int(),
+                }),
+                runtimes: self.runtimes(),
+            }),
+            10 => Body::UsageSample(pb::UsageSample {
+                pool: self.pick(&["pool-a", ""]).into(),
+                five_h_pct: self.float(),
+                seven_d_pct: self.float(),
+                five_h_resets_at: self.time(),
+                seven_d_resets_at: self.time(),
+                sampled_at: self.time(),
+                source: self.signed(),
+                job_id,
+                attempt,
+            }),
+            11 => Body::UsageProbe(pb::UsageProbe {
+                pool: self.pick(&["pool-a", ""]).into(),
+                state: self.signed(),
+                detail: self.text(),
+            }),
+            12 => Body::TokenRequest(pb::TokenRequest { job_id, attempt }),
+            13 => Body::Attachment(pb::Attachment {
+                id: self.text(),
+                job_id,
+                attempt,
+                kind: self.text(),
+                chunk: self.small(),
+                last: self.pick(&[true, false]),
+                data: self.text().into_bytes(),
+            }),
+            14 => Body::CleanupDone(pb::CleanupDone {
+                task_id: self.pick(&["T-1", "T-18446744073709551615", ""]).into(),
+                removed: vec![self.text()],
+                kept: vec![pb::KeptPath {
+                    path: self.text(),
+                    reason: self.text(),
+                }],
+            }),
+            _ => Body::CmdAck(pb::CmdAck {
+                cmd_seq: self.int(),
+            }),
+        })
+    }
+
+    fn registration(&mut self) -> pb::RegisterRequest {
+        let (job_id, attempt) = (self.job(), self.small());
+        let last_seq = self.int();
+        pb::RegisterRequest {
+            daemon_version: self.text(),
+            tags: vec!["linux".into(), self.text()],
+            resources: Some(pb::Resources {
+                cores: self.small(),
+                ram_mb: self.int(),
+                disk_gb_free: self.int(),
+                disk_gb_total: self.int(),
+            }),
+            properties: Some(pb::HostProperties {
+                load_ceiling_pct: Some(self.small()),
+                max_jobs: Some(self.small()),
+            }),
+            runtimes: self.runtimes(),
+            running: vec![pb::RunningAttempt {
+                job_id: job_id.clone(),
+                attempt,
+                pgid: self.signed(),
+                started_at: self.time(),
+            }],
+            spool: vec![pb::SpoolCursor {
+                boot_id: BOOT.into(),
+                last_seq,
+            }],
+            last_cmd_seq_applied: self.int(),
+            finished: vec![pb::FinishedAttempt {
+                job_id,
+                attempt,
+                boot_id: BOOT.into(),
+                seq: last_seq,
+            }],
+            ..register_request()
+        }
+    }
+}
+
+/// The principle of F5-J90: whatever an enrolled daemon sends, each message
+/// ends in an ack, each `Register` in an answer, and the core lives and
+/// starts again on the log that this leaves.
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_a_daemon_sends_is_acked_and_the_core_lives() {
+    let claude = "[[tiers.standard]]\nruntime = \"claude-cli\"\nmodel = \"sonnet\"\n";
+    let (mut h, token) = enrolled_with(claude, &["--usage-probe", "pool-a"]).await;
+    let mut client = client(&h).await;
+    let mut request = register_request();
+    request.runtimes[0].runtime = "claude-cli".into();
+    h.cli(TASK_ADD).await.unwrap();
+    let mut hostile = Hostile {
+        seed: 0x5EED,
+        job: String::new(),
+    };
+    let mut seq = 0;
+
+    for _ in 0..4 {
+        let answer = client
+            .register(bearer(hostile.registration(), &token))
+            .await;
+        if let Err(status) = answer {
+            assert_eq!(status.code(), Code::InvalidArgument, "{status}");
+        }
+        let (_, mut session) = link(&mut client, &token, request.clone()).await;
+        for _ in 0..50 {
+            seq += 1;
+            let sent = pb::DaemonMsg {
+                boot_id: BOOT.into(),
+                seq: hostile.pick(&[seq, seq, seq, seq, seq, seq, seq, u64::MAX - seq]),
+                ts_host: hostile.time(),
+                body: hostile.body(),
+            };
+            let shown: String = format!("{sent:?}").chars().take(600).collect();
+            let acked = ack(sent.seq);
+            session.out.send(sent).await.unwrap();
+            loop {
+                let answer = session.next().await;
+                let Ok(Some(msg)) = answer else {
+                    panic!("{answer:?} to {shown}\n{}", h.log());
+                };
+                if msg == acked {
+                    break;
+                }
+                if let Some(Cmd::Assign(assign)) = msg.body {
+                    hostile.job = assign.job_id;
+                }
+            }
+        }
+    }
+
+    assert!(!h.exited(), "{}", h.log());
+    h.stop().await;
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+    h.start(None).await;
+    let mut client = self::client(&h).await;
+    link(&mut client, &token, request).await;
+    assert!(!h.exited(), "{}", h.log());
 }

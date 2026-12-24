@@ -53,6 +53,17 @@ pub const KILL_GRACE: Span = Span::secs(30);
 /// or after its dispatch before that, ends uncounted (J111).
 pub const START_DEADLINE: Span = Span::mins(10);
 
+/// How many registrations of a host within `RECONNECTS_SPAN`, with no heartbeat
+/// from it in between, raise an alert (F5-J91). A daemon whose sessions end at
+/// once registers about every second, and it sends its first heartbeat
+/// `HEARTBEAT` after the session opened.
+pub const RECONNECTS_ALERT: usize = 10;
+pub const RECONNECTS_SPAN: Span = Span::mins(10);
+
+/// How many alerts the refusals of one input raise: each reason raises one, and
+/// a reason can quote what a host sent (F5-J90).
+pub const REFUSALS_ALERTED: usize = 10;
+
 /// How long an online host has to report the end of a run that the core told
 /// it to kill. The daemon needs about a minute: the grace, then its looks for
 /// what is left (§7.6). After this the core classifies the death itself
@@ -162,6 +173,14 @@ pub const WORKER_LIMITS: Limits = Limits {
     token_ceiling: 375_000,
     result_resume_max_tokens: 100_000,
 };
+
+/// The most bytes that a job may write in its brief, counted as its prompt
+/// shows them (F5-J92). It is the limit of the text of a task (F5-J65).
+pub const BRIEF_MAX_BYTES: usize = 256_000;
+
+/// The most bytes of each of `finished`, `next_step` and the open questions of
+/// a `brief_final` that is over `BRIEF_MAX_BYTES`.
+pub const BRIEF_FINAL_TEXT_MAX: usize = 32_000;
 
 /// The result schema id and version of a worker job (flow 5 §5).
 pub const WORKER_SCHEMA: &str = "worker/1";

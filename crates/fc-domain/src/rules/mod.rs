@@ -45,7 +45,13 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 26;
+pub const RULES_VERSION: u32 = 27;
+
+/// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
+/// stays in its brief. It stands here because a branch that moves to another
+/// `RULES_VERSION` before it lands must move this number too. After that it
+/// never changes: a later raise leaves it.
+pub(crate) const BRIEF_MAX_BYTES_SINCE: u32 = 27;
 
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.

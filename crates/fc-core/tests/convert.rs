@@ -10,8 +10,8 @@
 )]
 
 use fc_core::convert::{
-    Assigned, FAKE_RUNTIME, assign, daemon_event, disposition, key_segment, kill, proto_time,
-    registered, render_prompt, timestamp, token_grant, whole_secs, wire_name,
+    Assigned, FAKE_RUNTIME, assign, daemon_event, disposition, key_segment, kill, message_key,
+    proto_time, registered, render_prompt, timestamp, token_grant, whole_secs, wire_name,
 };
 use fc_domain::brief::{Brief, Claim, LastFailure};
 use fc_domain::knobs;
@@ -192,6 +192,17 @@ fn a_wire_time_is_whole_milliseconds_and_back() {
             nanos: 123_000_000
         }
     );
+    // Issue 62: no time of a daemon overflows.
+    for (seconds, nanos, millis) in [
+        (i64::MAX, i32::MAX, i64::MAX),
+        (i64::MIN, i32::MIN, i64::MIN),
+        (9_223_372_036_854_775, i32::MAX, i64::MAX),
+    ] {
+        assert_eq!(
+            timestamp(Some(wire_time(seconds, nanos)).as_ref()),
+            Some(Timestamp(millis))
+        );
+    }
     // Before the epoch the nanos stay positive, as protobuf requires.
     assert_eq!(
         proto_time(Timestamp(-1)),
@@ -394,6 +405,49 @@ fn a_registration_with_a_bad_boot_id_or_attempt_is_refused() {
     assert_eq!(
         registered(&host(), bad_finished_job),
         Err("expected an id like J-<n>, got \"T-4\"".into())
+    );
+}
+
+/// F5-J90: the next number of a higher one may not exist.
+#[test]
+fn a_number_that_the_core_counts_on_from_is_at_most_the_signed_maximum() {
+    let highest = i64::MAX.unsigned_abs();
+    let cmd_ack = |cmd_seq| {
+        let ack = msg(Body::CmdAck(pb::CmdAck { cmd_seq }));
+        daemon_event(&host(), &state(), ack).map(|event| event.is_some())
+    };
+    let registers = |last_cmd_seq_applied| {
+        let request = pb::RegisterRequest {
+            last_cmd_seq_applied,
+            ..registration()
+        };
+        registered(&host(), request).map(|_| true)
+    };
+    let over = |what: &str| {
+        Err(format!(
+            "the {what} is over 9223372036854775807, the highest that the core counts to"
+        ))
+    };
+
+    assert_eq!(
+        message_key(&host(), "boot-7", highest),
+        Ok("h1/boot-7/9223372036854775807".into())
+    );
+    assert_eq!(
+        message_key(&host(), "boot-7", highest + 1),
+        Err("the seq is over 9223372036854775807, the highest that the core counts to".into())
+    );
+    assert_eq!(
+        message_key(&host(), "boot/7", 1),
+        Err("boot_id \"boot/7\" must be letters, digits, '-', '_' or '.'".into())
+    );
+    assert_eq!(
+        [cmd_ack(highest), cmd_ack(highest + 1)],
+        [Ok(true), over("cmd_seq")]
+    );
+    assert_eq!(
+        [registers(highest), registers(highest + 1)],
+        [Ok(true), over("last_cmd_seq_applied")]
     );
 }
 
@@ -850,6 +904,120 @@ fn a_bare_result_keeps_non_json_bytes_as_text_and_records_no_attestation() {
             raw_tail_ref: None,
         })
     );
+}
+
+/// F5-J90. A list of one byte an entry takes far more in the store.
+#[test]
+fn a_message_names_at_most_a_thousand_of_what_the_core_acts_on() {
+    type Fill = fn(&mut pb::RegisterRequest, usize);
+    let over = |what: &str| {
+        Err(format!(
+            "1001 {what} are named, and one message names at most 1000"
+        ))
+    };
+    let registers = |change: Fill, count| {
+        let mut request = pb::RegisterRequest {
+            running: vec![],
+            finished: vec![],
+            ..registration()
+        };
+        change(&mut request, count);
+        registered(&host(), request).map(drop)
+    };
+    let changes: [(&str, Fill); 5] = [
+        ("tags", |r, n| r.tags = vec![String::new(); n]),
+        ("runtimes", |r, n| {
+            r.runtimes = vec![pb::RuntimeInfo::default(); n];
+        }),
+        ("running attempts", |r, n| {
+            r.running = vec![registration().running[0].clone(); n];
+        }),
+        ("finished attempts", |r, n| {
+            r.finished = vec![registration().finished[0].clone(); n];
+        }),
+        ("spools", |r, n| {
+            r.spool = vec![pb::SpoolCursor::default(); n];
+        }),
+    ];
+    for (what, change) in changes {
+        assert_eq!(registers(change, 1_000), Ok(()), "{what}");
+        assert_eq!(registers(change, 1_001), over(what));
+    }
+
+    let ops = |count| brief_update(vec![op(pb::brief_op::Op::Append, "done", "1"); count]);
+    let beat = |count| {
+        Body::Heartbeat(pb::Heartbeat {
+            load: None,
+            runtimes: vec![pb::RuntimeInfo::default(); count],
+        })
+    };
+    assert!(matches!(event(ops(1_000)), EventBody::BriefUpdated(_)));
+    assert_eq!(Err(refused(ops(1_001))), over("brief ops").map(|()| ""));
+    assert!(matches!(event(beat(1_000)), EventBody::HostHeartbeat(_)));
+    assert_eq!(Err(refused(beat(1_001))), over("runtimes").map(|()| ""));
+}
+
+/// A refusal would lose the end of a run or of a cleanup for a list that only
+/// tells somebody something.
+#[test]
+fn a_longer_list_of_errors_or_paths_is_cut() {
+    let texts = vec![String::new(); 1_001];
+    let resumed = event(runtime_event(Kind::ResultResume(pb::ResultResume {
+        errors: texts.clone(),
+        context_tokens: 0,
+    })));
+    let died = event(death(
+        pb::Cause::InvalidResult,
+        &serde_json::to_string(&texts).unwrap(),
+    ));
+    let cleaned = event(Body::CleanupDone(pb::CleanupDone {
+        task_id: "T-1".into(),
+        removed: texts,
+        kept: vec![pb::KeptPath::default(); 1_001],
+    }));
+
+    assert!(matches!(resumed, EventBody::AttemptResultResumed(e) if e.errors.len() == 1_000));
+    assert!(matches!(died, EventBody::DeathReported(e) if e.schema_errors.len() == 1_000));
+    assert!(
+        matches!(cleaned, EventBody::CleanupDone(e) if (e.removed.len(), e.kept.len()) == (1_000, 1_000))
+    );
+}
+
+/// F5-J90, for a daemon that does not refuse such a result to its run. The
+/// attempt ends, and the next one reads why.
+#[test]
+fn a_result_nested_too_deep_is_recorded_as_the_death_that_says_so() {
+    let nested = |levels| ["[".repeat(levels), "]".repeat(levels)].concat();
+
+    let carried = event(Body::Result(result(nested(64).as_bytes())));
+    let too_deep = event(Body::Result(result(nested(65).as_bytes())));
+    let no_tail = event(Body::Result(pb::Result {
+        raw_tail_ref: String::new(),
+        ..result(nested(65).as_bytes())
+    }));
+
+    assert!(matches!(carried, EventBody::ResultReceived(_)));
+    let death = |raw_tail_ref: Option<&str>| {
+        EventBody::DeathReported(DeathReported {
+            host_id: host(),
+            at: AT,
+            cause: Cause::InvalidResult,
+            exit: Exit {
+                code: Some(0),
+                signal: None,
+                runtime_subtype: "success".into(),
+            },
+            limit_reset_at: None,
+            schema_errors: vec![
+                "the result is nested 65 levels deep, and JSON of at most 64 levels is carried"
+                    .into(),
+            ],
+            wip_push: None,
+            raw_tail_ref: raw_tail_ref.map(str::to_owned),
+        })
+    };
+    assert_eq!(too_deep, death(Some("tail-1")));
+    assert_eq!(no_tail, death(None));
 }
 
 /// F5-J83: only a daemon that read the remote says that the branch is not
@@ -1316,6 +1484,32 @@ fn a_prompt_is_the_task_its_brief_and_an_unstick_reason() {
         render_prompt(&task, &brief),
         format!("{PROMPT_HEAD}{brief_json}\n\n## Unstick\n\nthe CI job is red on main\n")
     );
+}
+
+/// F5-J92. The brief of a job has a limit, and the texts of a daemon in it have
+/// only the one of a message, 1 MiB each. An `Assign` over 16 MiB would end
+/// every session of its host.
+#[test]
+fn the_longest_worker_prompt_is_far_below_what_a_daemon_reads() {
+    let mut task = task(&state());
+    let mebibyte = || "\n".repeat(1_048_576);
+    task.text = "x".repeat(256_000);
+    task.unstuck_for = Some("x".repeat(256_000));
+    let brief = Brief {
+        next_step: "x".repeat(250_000),
+        worktree: Some(mebibyte()),
+        branch: Some(mebibyte()),
+        last_failure: Some(LastFailure {
+            kind: "invalid-result".into(),
+            schema_errors: vec![mebibyte()],
+        }),
+        ..Brief::default()
+    };
+
+    let prompt = render_prompt(&task, &brief);
+
+    assert_eq!(prompt.len(), 1_560_955);
+    assert!(prompt.contains(" bytes cut]\n\n## Unstick\n\nxxx"));
 }
 
 #[test]

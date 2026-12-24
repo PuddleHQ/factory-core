@@ -4,7 +4,7 @@
 use super::{Board, Candidate, gates};
 use crate::binding::Binding;
 use crate::ids::{HostId, RuntimeName, Size};
-use crate::model::{HostState, StopScope, TaskClass};
+use crate::model::{HostState, RuntimeChoice, StopScope, TaskClass};
 use crate::state::{Host, Registration, State, Stop};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -72,7 +72,21 @@ impl HostRoom<'_> {
         self.registration.tags.is_superset(&class.tags) && self.registration.places(class.kind)
     }
 
+    /// It is not lost, and offers one of these runtimes with a slot when it
+    /// runs nothing.
+    fn can_run(&self, choices: &[RuntimeChoice]) -> bool {
+        let is_offered = |choice: &RuntimeChoice| self.has_slot_beside(&choice.runtime, 0, 0);
+        self.host.state != HostState::Lost && choices.iter().any(is_offered)
+    }
+
     fn has_free_slot(&self, runtime: &RuntimeName) -> bool {
+        let in_use = self.live.get(runtime).copied().unwrap_or_default();
+        self.has_slot_beside(runtime, in_use, self.live.values().sum())
+    }
+
+    /// Whether it offers the runtime with a slot under its job cap, beside
+    /// `in_use` runs of the runtime and `jobs` in all.
+    fn has_slot_beside(&self, runtime: &RuntimeName, in_use: usize, jobs: usize) -> bool {
         let Some(info) = self
             .registration
             .runtimes
@@ -81,8 +95,6 @@ impl HostRoom<'_> {
         else {
             return false;
         };
-        let in_use = self.live.get(runtime).copied().unwrap_or_default();
-        let jobs: usize = self.live.values().sum();
         in_use < info.slots as usize && self.host.max_jobs().is_none_or(|max| jobs < max as usize)
     }
 
@@ -149,13 +161,36 @@ pub(super) fn host<'a>(
 }
 
 impl Board<'_> {
+    /// The most of `size` that one registered host of the class holds when it
+    /// is empty: all of it, unless it is over every host. A host without room
+    /// for `least` of it does not count, or a run would start on a full disk.
+    ///
+    /// One that cannot run the candidate counts only when no other is left:
+    /// without it a short loss would raise `unfittable`.
+    pub(super) fn whole_host(
+        &self,
+        candidate: &Candidate<'_>,
+        size: Size,
+        least: Size,
+    ) -> Option<Size> {
+        let class = candidate.class();
+        let choices = self.choices(candidate);
+        self.hosts
+            .iter()
+            .filter(|room| room.serves(&class) && size.min(least).fits_within(room.capacity))
+            .map(|room| (room.can_run(choices), size.min(room.capacity)))
+            // Too little disk fails a run, and too few cores only slow it.
+            .max_by_key(|(can_run, held)| (*can_run, held.disk_mb, held.ram_mb, held.cores_milli))
+            .map(|(_, held)| held)
+    }
+
     /// Whether any registered host could hold the candidate at all: it serves
     /// the class and the reservation fits it when it is empty. One no host
     /// could ever fit raises an alert instead of waiting silently (J56).
     #[must_use]
     pub fn could_ever_fit(&self, candidate: &Candidate<'_>) -> bool {
         let class = candidate.class();
-        let size = self.class_size(&class);
+        let size = self.class_size(candidate);
         self.hosts
             .iter()
             .any(|room| room.serves(&class) && size.fits_within(room.capacity))

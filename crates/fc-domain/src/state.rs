@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 46;
+pub const STATE_VERSION: u32 = 47;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -210,6 +210,16 @@ pub struct Host {
     pub online_since: Option<Timestamp>,
     pub last_cmd_acked: u64,
     pub load: Option<HostLoad>,
+    /// Its last registrations in this core boot, oldest first, of which none
+    /// had a heartbeat after it: at most `RECONNECTS_ALERT` (F5-J91).
+    pub unproven: Vec<Registered>,
+}
+
+/// One `host.registered`: when it came, and from which daemon boot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registered {
+    pub at: Timestamp,
+    pub boot_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,7 +400,8 @@ pub struct Task {
     pub jobs: Vec<JobId>,
     /// The structured PR column (Q2). Only `task.pr_linked` adds to it.
     pub prs: Vec<PrRef>,
-    /// A `pr.open_requested` with no `task.pr_linked` or `pr.updated` yet.
+    /// A `pr.open_requested` with no `task.pr_linked` or `pr.updated` yet. A
+    /// row that ended keeps it when the core only found a PR (F6-J140).
     pub pr_intent: Option<PrIntent>,
     /// The reason of an `unstick` whose job is not placed yet (J98).
     pub unstick: Option<String>,
@@ -1357,6 +1368,10 @@ impl State {
     /// before that, counted from no earlier than the opening of its host's
     /// session of this core boot. `None` while that host has no such session
     /// or is not `online`.
+    ///
+    /// A host whose sessions keep ending opens a new one about every second.
+    /// So a session counts as opened no later than `HOST_LOST` after the
+    /// `Accept`, the dispatch or the boot, as in `kill_deadline` (F5-J91).
     #[must_use]
     pub fn start_deadline(&self, attempt: &Attempt) -> Option<Timestamp> {
         if !matches!(
@@ -1369,7 +1384,9 @@ impl State {
             host.state == HostState::Online && host.session_boot == self.boot_count
         })?;
         let since = attempt.accepted_at.unwrap_or(attempt.created_at);
-        Some(since.max(host.session_opened_at?) + knobs::START_DEADLINE)
+        let since = self.boot.as_ref().map_or(since, |boot| boot.at.max(since));
+        let opened = host.session_opened_at?;
+        Some(opened.clamp(since, since + knobs::HOST_LOST) + knobs::START_DEADLINE)
     }
 
     /// When the core stops waiting for the death of a `running` attempt that

@@ -11,7 +11,7 @@ use fc_proto::hostlink::v1::{
     ApiError, Cause, LimitError, SessionInit, ToolResult, ToolUse, Totals, Turn, UsageSample,
     runtime_event::Kind, usage_sample::Source,
 };
-use fc_proto::link::RESULT_PAYLOAD_MAX;
+use fc_proto::link::{self, RESULT_PAYLOAD_MAX};
 use serde_json::Value;
 
 /// One normalised output of a stream line.
@@ -289,7 +289,11 @@ pub fn verdict(
         }
     };
     if let Some(payload) = p.result.as_ref().and_then(|r| r.structured_output.as_ref()) {
-        let bytes = payload.to_string().len();
+        let json = payload.to_string();
+        if let Some(why) = link::too_deep("the result", json.as_bytes()) {
+            return invalid(vec![format!("{why}: submit a flatter one")]);
+        }
+        let bytes = json.len();
         if bytes <= RESULT_PAYLOAD_MAX {
             return Verdict::Valid {
                 payload: payload.clone(),

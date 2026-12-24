@@ -25,7 +25,7 @@ mod waited_for;
 
 use crate::binding::{Binding, UsageHold, Waiter};
 use crate::ids::{HostId, PoolId, RepoName, RuntimeName, Size, Tags, TaskId};
-use crate::model::{TaskClass, Taskless, Tier};
+use crate::model::{RuntimeChoice, TaskClass, Taskless, Tier};
 use crate::pace::PaceHold;
 use crate::state::{Job, State, Task};
 use host::HostRoom;
@@ -97,6 +97,15 @@ impl<'a> Board<'a> {
             .collect()
     }
 
+    /// The choices of the candidate's tier, in the user's order.
+    fn choices(&self, candidate: &Candidate<'_>) -> &'a [RuntimeChoice] {
+        let tiers = &self.state.config.tiers;
+        tiers
+            .get(&candidate.tier())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     /// Every gate of flow 4 §4 on the candidate, and the host for its next
     /// attempt (flow 5 §2.1). The tier's choices are tried in the user's
     /// order. When none passes, the binding is that of the first (F4-J30).
@@ -111,14 +120,8 @@ impl<'a> Board<'a> {
     ) -> Result<Placement, Binding> {
         let class = candidate.class();
         gates::stop(self, &class)?;
-        let size = self.class_size(&class);
-        let choices = self
-            .state
-            .config
-            .tiers
-            .get(&candidate.tier())
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let size = self.class_size(candidate);
+        let choices = self.choices(candidate);
         // An `unstick` is outside the queue, and neither gate holds it.
         let row = candidate.queued_row();
         let shared = || {

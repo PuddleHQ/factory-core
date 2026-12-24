@@ -14,6 +14,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use fc_proto::hostlink::v1::{BriefOp, BriefUpdate, BriefUpdateReply, brief_op, daemon_msg::Body};
+use fc_proto::link;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -47,7 +48,8 @@ pub enum Answer {
 
 /// Parses the tool's `ops` argument: a non-empty list of `{op, field,
 /// value}` with `op` one of `set`, `append`, `replace`. The field and the
-/// value's shape are the core's to check (§6).
+/// value's shape are the core's to check (§6), but for the depth of the value
+/// (F5-J90): the run then reads why also while the core is away.
 pub fn parse_ops(ops: &Value) -> Result<Vec<BriefOp>, Vec<String>> {
     let Some(list) = ops.as_array().filter(|l| !l.is_empty()) else {
         return Err(vec!["ops must be a non-empty array".to_owned()]);
@@ -74,10 +76,15 @@ pub fn parse_ops(ops: &Value) -> Result<Vec<BriefOp>, Vec<String>> {
             errors.push(format!("ops[{i}].value is missing"));
             continue;
         };
+        let value_json = value.to_string();
+        if let Some(why) = link::too_deep(&format!("ops[{i}].value"), value_json.as_bytes()) {
+            errors.push(why);
+            continue;
+        }
         out.push(BriefOp {
             op: kind as i32,
             field: field.to_owned(),
-            value_json: value.to_string(),
+            value_json,
         });
     }
     if errors.is_empty() {
@@ -295,15 +302,34 @@ pub fn handle(msg: &Value, call: impl FnOnce(&Value) -> Answer) -> Option<Value>
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
+/// The reply to one line of the runtime, if any. A request that cannot be read
+/// is answered with an error: its run waits for the reply, and it can wait up
+/// to its wall clock (F5-J90). Nobody waits for a line without an `id`.
+pub fn answer(line: &str, call: impl FnOnce(&Value) -> Answer) -> Option<Value> {
+    /// What names a request. The parser reads past the rest of the line at any
+    /// depth.
+    #[derive(Deserialize)]
+    struct Named {
+        id: Value,
+    }
+    match serde_json::from_str(line) {
+        Ok(msg) => handle(&msg, call),
+        Err(error) => {
+            let named: Named = serde_json::from_str(line).ok()?;
+            let why = link::too_deep("the request", line.as_bytes())
+                .unwrap_or_else(|| format!("the request cannot be read: {error}"));
+            Some(json!({"jsonrpc": "2.0", "id": named.id, "error": {
+                "code": -32700, "message": why}}))
+        }
+    }
+}
+
 /// `factory-daemon mcp`: the stdio loop the runtime starts.
 pub fn mcp_main(socket: &Path, job_id: &str, attempt: u32) -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
-        let Ok(msg) = serde_json::from_str::<Value>(&line?) else {
-            continue;
-        };
-        let reply = handle(&msg, |ops| {
+        let reply = answer(&line?, |ops| {
             ask_daemon(
                 socket,
                 &Call {

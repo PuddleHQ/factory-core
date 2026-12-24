@@ -3,7 +3,7 @@
 //! retried key returns the first result with `duplicate` set.
 
 use crate::config::{OperatorToken, token_hash};
-use crate::convert::wire_name;
+use crate::convert::{KEY_SEGMENT_MAX, wire_name};
 use crate::hostlink::{bearer, write_status};
 use crate::stops::{self, End, utc};
 use crate::writer::{Build, Writer, keyed, now};
@@ -90,6 +90,7 @@ impl OperatorService {
         if idem_key.is_empty() {
             return Err(Status::invalid_argument("an idempotency key is required"));
         }
+        check_key_text("an idempotency key", idem_key)?;
         let key = format!("op/{idem_key}");
         let appended = self
             .writer
@@ -205,8 +206,21 @@ pub(crate) fn task_kind(text: &str) -> Result<TaskKind, String> {
     }
 }
 
+/// Checks the length of a text that becomes a part of an event's key. The store
+/// indexes the key, and a longer entry can end the core (`key_segment`).
+fn check_key_text(what: &str, text: &str) -> Result<(), Status> {
+    let bytes = text.len();
+    if bytes > KEY_SEGMENT_MAX {
+        return Err(invalid(format!(
+            "{what} has at most {KEY_SEGMENT_MAX} bytes, and this one has {bytes}"
+        )));
+    }
+    Ok(())
+}
+
 /// A host name is also its id and a key segment.
 fn host_name(name: &str) -> Result<HostId, Status> {
+    check_key_text("a host name", name)?;
     let ok = !name.is_empty()
         && name
             .chars()

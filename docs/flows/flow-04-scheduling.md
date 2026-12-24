@@ -143,8 +143,8 @@ The first line that fits applies, and again if it fits the new task too:
   row, and its active jobs end as `cancelled`. The core closes each open PR of the row and
   deletes no branch ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). The answer names
   those PRs. The command is refused for a `running` or ended row, and without a reason. One
-  `running` row is taken: a row with no live attempt whose PR had a failed review of its current head and no verdict on it
-  ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). Who may use it is
+  `running` row is taken: a row with no live attempt whose PR had a failed review of its current
+  head and no verdict on it ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). Who may use it is
   [open question 2](#open-questions). Built.
 - **What a drop meets on its way** (**judgment**, F4-J44).
   - A row whose PR the core still opens is refused until `core status` shows that PR. Then the
@@ -664,7 +664,8 @@ rounded down to 0.01 %.
 **Edges.** The elapsed share comes from `resets_at` and `tick.clock`. With no
 `resets_at` the share is 0, the strictest line. A window whose reset has passed
 holds nothing: not in pacing, and not as `stop` or `judge` (for `judge` **judgment**,
-F4-J29). A reset that is further away than the window is long gives the share 0 too. The clock of
+F4-J29). A reset that is further away than the window is long gives the share 0 too: the core
+takes it as a whole window from the sample on (**judgment**, F5-J93). The clock of
 the core never goes back (J47), so neither does a line. A pool with no fresh sample is `stale`, and
 gate 2 holds the row before the pace does.
 
@@ -1132,7 +1133,7 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
 - **F4-J41** (2026-12-23, adds to F4-J19): when edges move, and which edges the search for a
   cycle follows.
 - **F4-J42** (2026-12-23, adds to F4-J19): a PR that the core still opens keeps an `ended` edge
-  waiting. Since F6-J140 (2026-12-24) the core opens none for a row that ended, so only an open PR does.
+  waiting. Since F6-J140 (2026-12-24) the core owes none to a row that ended, so only an open PR does.
 - **F4-J43** (2026-12-23): a row behind a row that waits is no alert. `core status` shows the
   line.
 - **F4-J44** (2026-12-23, adds to F4-J24): a drop is refused while the core still opens the

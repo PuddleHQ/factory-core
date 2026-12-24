@@ -22,6 +22,7 @@ use fc_domain::{
     Span, Timestamp, knobs,
 };
 use fc_proto::hostlink::v1 as pb;
+use fc_proto::link;
 use pb::daemon_msg::Body;
 use pb::runtime_event::Kind as RuntimeKind;
 use serde_json::{Value, json};
@@ -30,7 +31,10 @@ pub type Parsed<T> = Result<T, String>;
 
 #[must_use]
 pub fn timestamp(ts: Option<&prost_types::Timestamp>) -> Option<Timestamp> {
-    ts.map(|t| Timestamp(t.seconds * 1_000 + i64::from(t.nanos) / 1_000_000))
+    ts.map(|t| {
+        let millis = i64::from(t.nanos) / 1_000_000;
+        Timestamp(t.seconds.saturating_mul(1_000).saturating_add(millis))
+    })
 }
 
 #[must_use]
@@ -147,8 +151,90 @@ pub fn key_segment(what: &str, value: &str) -> Parsed<()> {
         .ok_or_else(|| format!("{what} {value:?} must be letters, digits, '-', '_' or '.'"))
 }
 
+/// The most entries of one list of a message (F5-J90). An entry can be empty in
+/// a message and take about 90 bytes in the store.
+pub const LIST_MAX: usize = 1_000;
+
+/// Refuses a list over [`LIST_MAX`] of what the core acts on.
+fn listed<T>(what: &str, list: &[T]) -> Parsed<()> {
+    let count = list.len();
+    if count > LIST_MAX {
+        return Err(format!(
+            "{count} {what} are named, and one message names at most {LIST_MAX}"
+        ));
+    }
+    Ok(())
+}
+
+/// The first [`LIST_MAX`] entries of a list that only tells somebody something.
+fn first<T>(mut list: Vec<T>) -> Vec<T> {
+    list.truncate(LIST_MAX);
+    list
+}
+
+/// Reads JSON that a run wrote, as the store gives it back.
+fn run_json(json: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(json).map(as_stored)
+}
+
+/// `value` with each number in the form in which `jsonb` returns it. The rules
+/// see the value before the store does, and a replay sees it after. `jsonb` has
+/// no -0.0, and it writes a double from 1e16 on as an integer (F5-J90).
+fn as_stored(value: Value) -> Value {
+    match value {
+        Value::Array(items) => items.into_iter().map(as_stored).collect(),
+        Value::Object(fields) => fields
+            .into_iter()
+            .map(|(name, value)| (name, as_stored(value)))
+            .collect(),
+        Value::Number(number) if number.is_f64() => {
+            let double = number.as_f64().unwrap_or_default();
+            if double == 0.0 {
+                return Value::from(0.0);
+            }
+            let digits = double.to_string();
+            if double.abs() < 1e16 {
+                Value::Number(number)
+            } else if let Ok(integer) = digits.parse::<u64>() {
+                Value::from(integer)
+            } else if let Ok(integer) = digits.parse::<i64>() {
+                Value::from(integer)
+            } else {
+                Value::Number(number)
+            }
+        }
+        Value::Number(_) | Value::Null | Value::Bool(_) | Value::String(_) => value,
+    }
+}
+
+/// Refuses a number of the protocol that the core counts on from: a `seq` or
+/// a command number (F5-J90). A `bigint` of the store ends at [`i64::MAX`],
+/// and there may be no number after a higher one.
+///
+/// The reason leaves the number out: each reason is an alert of its own, and
+/// the next message has the next number.
+fn countable(what: &str, number: u64) -> Parsed<()> {
+    let max = i64::MAX;
+    i64::try_from(number)
+        .map(drop)
+        .map_err(|_| format!("the {what} is over {max}, the highest that the core counts to"))
+}
+
+/// The idempotency key of a daemon message, or why it can have none.
+pub fn message_key(host: &HostId, boot_id: &str, seq: u64) -> Parsed<String> {
+    key_segment("boot_id", boot_id)?;
+    countable("seq", seq)?;
+    Ok(format!("{host}/{boot_id}/{seq}"))
+}
+
 pub fn registered(host_id: &HostId, r: pb::RegisterRequest) -> Parsed<HostRegistered> {
     key_segment("boot_id", &r.boot_id)?;
+    countable("last_cmd_seq_applied", r.last_cmd_seq_applied)?;
+    listed("tags", &r.tags)?;
+    listed("runtimes", &r.runtimes)?;
+    listed("running attempts", &r.running)?;
+    listed("finished attempts", &r.finished)?;
+    listed("spools", &r.spool)?;
     let running = r
         .running
         .into_iter()
@@ -300,7 +386,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                     EventBody::AttemptResultResumed(AttemptResultResumed {
                         host_id,
                         at,
-                        errors: k.errors,
+                        errors: first(k.errors),
                         context_tokens: k.context_tokens,
                     })
                 }
@@ -316,6 +402,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             },
         }),
         Body::BriefUpdate(m) => {
+            listed("brief ops", &m.ops)?;
             let at = attempt_ref(&m.job_id, m.attempt)?;
             let brief_key = state
                 .jobs
@@ -326,13 +413,16 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                 .ops
                 .into_iter()
                 .map(|op| {
+                    if let Some(why) = link::too_deep("the value", op.value_json.as_bytes()) {
+                        return Err(format!("brief op {}: {why}", op.field));
+                    }
                     Ok(BriefOp {
                         op: match op.op() {
                             pb::brief_op::Op::Set => BriefOpKind::Set,
                             pb::brief_op::Op::Append => BriefOpKind::Append,
                             pb::brief_op::Op::Replace => BriefOpKind::Replace,
                         },
-                        value: serde_json::from_str(&op.value_json)
+                        value: run_json(op.value_json.as_bytes())
                             .map_err(|e| format!("brief op {}: {e}", op.field))?,
                         field: op.field,
                     })
@@ -347,6 +437,20 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                 ts_host,
             })
         }
+        // As a result that is too large (F5-J53): the attempt has its end, and
+        // the next one reads why.
+        Body::Result(m) if let Some(why) = link::too_deep("the result", &m.payload_json) => {
+            EventBody::DeathReported(DeathReported {
+                host_id,
+                at: attempt_ref(&m.job_id, m.attempt)?,
+                cause: Cause::InvalidResult,
+                exit: exit(m.exit),
+                limit_reset_at: None,
+                schema_errors: vec![why],
+                wip_push: None,
+                raw_tail_ref: Some(m.raw_tail_ref).filter(|r| !r.is_empty()),
+            })
+        }
         Body::Result(m) => {
             let totals = m.totals.unwrap_or_default();
             let branch = m.branch.as_ref();
@@ -355,7 +459,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                 at: attempt_ref(&m.job_id, m.attempt)?,
                 // Bytes that are not JSON are kept as text: the core's own
                 // validation refuses them, on the record.
-                payload: serde_json::from_slice(&m.payload_json).unwrap_or_else(|_| {
+                payload: run_json(&m.payload_json).unwrap_or_else(|_| {
                     Value::String(String::from_utf8_lossy(&m.payload_json).into_owned())
                 }),
                 exit: exit(m.exit),
@@ -381,12 +485,13 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
             limit_reset_at: timestamp(m.limit_reset_at.as_ref()),
             schema_errors: match m.schema_errors_json.as_str() {
                 "" => Vec::new(),
-                json => serde_json::from_str(json).unwrap_or_else(|_| vec![json.to_owned()]),
+                json => first(serde_json::from_str(json).unwrap_or_else(|_| vec![json.to_owned()])),
             },
             wip_push: attestation(m.wip_push),
             raw_tail_ref: Some(m.raw_tail_ref).filter(|r| !r.is_empty()),
         }),
         Body::Heartbeat(m) => {
+            listed("runtimes", &m.runtimes)?;
             let load = m.load.unwrap_or_default();
             EventBody::HostHeartbeat(HostHeartbeat {
                 host_id,
@@ -451,9 +556,8 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
         Body::CleanupDone(m) => EventBody::CleanupDone(CleanupDone {
             of: m.task_id.parse().map_err(|e: ParseIdError| e.to_string())?,
             host_id,
-            removed: m.removed,
-            kept: m
-                .kept
+            removed: first(m.removed),
+            kept: first(m.kept)
                 .into_iter()
                 .map(|k| KeptPath {
                     path: k.path,
@@ -461,12 +565,15 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                 })
                 .collect(),
         }),
-        Body::CmdAck(m) => EventBody::HostCmdAcked(HostCmdAcked {
-            host_id,
-            cmd_seq: m.cmd_seq,
-            // The session that sent the command fills it in.
-            kill_of: None,
-        }),
+        Body::CmdAck(m) => {
+            countable("cmd_seq", m.cmd_seq)?;
+            EventBody::HostCmdAcked(HostCmdAcked {
+                host_id,
+                cmd_seq: m.cmd_seq,
+                // The session that sent the command fills it in.
+                kill_of: None,
+            })
+        }
         Body::UsageProbe(m) => {
             let reason = match m.state() {
                 pb::usage_probe::State::Restarted => None,
@@ -715,11 +822,17 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
     }
 }
 
+/// The most bytes of a brief in a prompt (F5-J92). What a job writes in it has
+/// at most `BRIEF_MAX_BYTES`. The rest are texts of a daemon that the core
+/// keeps in it, such as a path or the errors of the last attempt.
+const BRIEF_SHOWN_MAX: usize = link::DAEMON_MSG_MAX;
+
 /// The prompt of a worker attempt: the task, its brief so far and, for an
 /// unstick, the driver's reason.
 #[must_use]
 pub fn render_prompt(task: &Task, brief: &Brief) -> String {
-    let brief = serde_json::to_string_pretty(brief).unwrap_or_default();
+    let mut brief = serde_json::to_string_pretty(brief).unwrap_or_default();
+    link::cut(&mut brief, BRIEF_SHOWN_MAX);
     let branch = task.branch();
     let unstick = task
         .unstuck_for

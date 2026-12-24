@@ -56,7 +56,7 @@ impl PacedStart {
 }
 
 impl PaceWindow {
-    fn span(self) -> Span {
+    pub(crate) fn span(self) -> Span {
         match self {
             Self::FiveH => Span::hours(5),
             Self::SevenD => Span::hours(7 * 24),
