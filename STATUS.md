@@ -1176,8 +1176,9 @@ above and in that file's history.
 - **The live run is done** (2026-12-23, allowed by the user that day). The core reviewed and landed
   three tasks in the public scratch repo `PuddleHQ/factory-trial`. Two needed a hand, for the gaps
   of issue 96, and the third the `unstick` that a `block` asks for. The record is
-  `docs/trial-run-2026-12-23.md`. Its issues 96, 97, 99 and 100 are fixed on `master`, and no live run
-  has tried the fixes yet. The instance is stopped, and its data is in `.local/live` of the worktree
+  `docs/trial-run-2026-12-23.md`. Its issues 96, 97, 99 and 100 are fixed on `master` (the email
+  address of the login stays in the context of a run, flow 5 says why), and no live run has tried the
+  fixes yet. The instance is stopped, and its data is in `.local/live` of the worktree
   `live-trial`. The same answer of the user covers workers that
   run as the OS user of the core, on the user's own repositories only.
 - **Three questions on the review job wait for the user** (2026-12-23): which model reviews,
@@ -1257,11 +1258,11 @@ A unit is done when its pull requests have merged and none of its issues is open
 2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24), 5 (#31), 6 (#54), 21 (#39), 22 (#28,
 #65), 24 (#78), and parts of 7 (#37, #38, #46, #50, #52, #60, #87) and 8 (#44, #45, #53, #61, #63,
 #67, #73, #76, #81, #84, #95). After #84 came fixes in landing and reviewing: #90, #91
-and #94, which the live run waited for, and #93. What the live run and its reviews found is
-fixed since 2026-12-24: an armed head that GitHub does not queue (#102), a repaired pull request that
+and #94, which the live run waited for, and #93. Fixed since 2026-12-24, from the live run and from
+the reviews of the landing changes: an armed head that GitHub does not queue (#102), a repaired pull request that
 waited for its next read (#106), pull requests that waited in silence (#108), the user's memory
 notes in a run and a usage probe that outlived its daemon (#103), and the trust dialog of the
-probe (#107). Since #110 a landing STOP takes out the heads that the core armed. #68 is
+probe (#107). Since #110 a landing STOP takes out the heads that the core armed. Issues 105 and 109, from those reviews, are open. #68 is
 outside the units: no message of a daemon is too large to pass (issue 56). When two pull
 requests are to land together, build and test their merge first. On 2026-12-23 the queue threw
 one out, because a new test of the other called a helper with its old arguments.
@@ -1269,7 +1270,8 @@ one out, because a new test of the other called a helper with its old arguments.
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
 `changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
 `core task remove-dep` and `core task drop` (#87), the commands `core stop set` and `core stop clear`
-for a hard and a landing STOP, the scopes for a host, an area and a class, pacing, overlap and the area cap,
+for a hard and a landing STOP (#111), overlap and the area cap, the scopes of a STOP for a host, an
+area and a class, pacing,
 the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
 (F4-J33). From `fill.stopped` on, the parts are separate modules.
 
