@@ -10,8 +10,8 @@ use crate::knobs;
 use crate::landing;
 use crate::model::{
     Applied, AttemptReason, Cause, CleanupOf, DisarmReason, Edge, Effect, HostProperties,
-    HostState, JobOutcome, JobState, KillReason, LandingState, RejectReason, TaskClass, TaskState,
-    Until, Work, WorkerOutcome,
+    HostState, JobOutcome, JobState, KillReason, LandingState, LastRemoval, RejectReason,
+    TaskClass, TaskState, Until, Work, WorkerOutcome,
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
@@ -22,8 +22,8 @@ use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, LimitHit,
     LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration,
-    Release, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray,
-    Task, Token, Wait,
+    Release, Removals, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State,
+    Stop, Stray, Task, Token, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1421,6 +1421,10 @@ impl State {
             disarm_requested: None,
             arm_ended: None,
             was_queued: false,
+            removals: Removals {
+                latest: LastRemoval::Unknown,
+                settled: false,
+            },
             was_armed: false,
             unqueued: None,
             unqueued_arms: 0,

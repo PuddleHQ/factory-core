@@ -960,6 +960,41 @@ pub struct QueueEntry {
     pub commit_sha: Option<String>,
 }
 
+/// The last time that the merge queue let go of a PR, by GitHub's word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LastRemoval {
+    /// GitHub did not say, or the observation did not record it.
+    Unknown,
+    Never,
+    Removed {
+        /// As GitHub wrote it, such as `2026-12-24T01:19:03Z`. It is on GitHub's
+        /// clock, so the core compares it with nothing but another one.
+        at: String,
+        /// Such as `merged`, `failed_checks` or `manual`, and empty when GitHub
+        /// names none. Its documentation lists no words.
+        reason: String,
+    },
+}
+
+impl LastRemoval {
+    /// The time of the removal. GitHub writes each one in UTC and in the same
+    /// form, so the later one is the greater text. `Never` is before them all.
+    pub(crate) fn at(&self) -> Option<&str> {
+        match self {
+            Self::Unknown => None,
+            Self::Never => Some(""),
+            Self::Removed { at, .. } => Some(at),
+        }
+    }
+
+    /// Whether the PR left the queue because the queue merged it.
+    #[must_use]
+    pub fn is_merge(&self) -> bool {
+        matches!(self, Self::Removed { reason, .. } if reason == "merged")
+    }
+}
+
 /// The pre-check rules of flow 6 §4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrecheckRule {

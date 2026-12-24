@@ -203,13 +203,8 @@ fn changes(
         let Some(record) = state.landing(&seen.pr_ref()) else {
             continue;
         };
-        let same = record.observation.as_ref().is_some_and(|last| {
-            *last
-                == PrObserved {
-                    observed_at: last.observed_at,
-                    ..seen.clone()
-                }
-        });
+        let last = record.observation.as_ref();
+        let same = last.is_some_and(|last| seen.repeats(last));
         // The core's own read-backs move what it believes of auto-merge with
         // no observation: after `lander.disarmed` it holds auto-merge off,
         // whatever the last observation said. GitHub can leave that belief

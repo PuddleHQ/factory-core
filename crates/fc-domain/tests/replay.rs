@@ -1266,7 +1266,8 @@ fn stale_arm() -> Sim {
 /// A head that GitHub could merge and leaves out of its queue. Its third arm
 /// raises the alert and the fourth comes half an hour later, with a landing
 /// STOP between off and on that ends the alert for a while. Then a rule holds
-/// the head, and `unstick` starts a worker for a new one.
+/// the head, a check that starts leaves that alert as it is, and `unstick`
+/// starts a worker for a new head.
 fn left_out_heads() -> Sim {
     let mut sim = Sim::ready();
     open_pr(&mut sim, 1, 7, HEAD);
@@ -1312,6 +1313,19 @@ fn left_out_heads() -> Sim {
     assert_eq!(after_arms[0].kind, AlertKind::PrNotQueued);
     assert_eq!(sim.state.alerts[0].kind, AlertKind::PrNotQueued);
     assert_ne!(sim.state.alerts, after_arms);
+    let held = sim.state.alerts.clone();
+    let mut scanning = observation(HEAD, Some(Conclusion::Success));
+    scanning.auto_merge = true;
+    scanning.merge_state = MergeState::Blocked;
+    scanning.checks.push(Check {
+        name: "CodeQL".into(),
+        required: false,
+        conclusion: None,
+        run_id: None,
+    });
+    scanning.observed_at = sim.clock;
+    sim.input(observed(scanning));
+    assert_eq!(sim.state.alerts, held);
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "GitHub scans only a new head".into(),
@@ -1562,6 +1576,63 @@ fn stopped_landings() -> Sim {
     sim
 }
 
+/// No poll shows an entry here: GitHub names only its removal. A landing STOP
+/// of some seconds took the first one out, which is no failure. An answer that
+/// is older than the one before does not name it. The queue failed the second one, and `unstick` starts a worker for a new head. The
+/// queue merges that one, and GitHub names the merge before it shows it.
+fn removals_between_polls() -> Sim {
+    let mut sim = Sim::ready();
+    open_pr(&mut sim, 1, 7, HEAD);
+    let show = |sim: &mut Sim, head: &str, removal: Option<(&str, &str)>| {
+        sim.wait(Span::mins(1));
+        let mut seen = observation(head, Some(Conclusion::Success));
+        seen.auto_merge = sim.state.landings[0].is_armed();
+        seen.last_removal =
+            removal.map_or(LastRemoval::Never, |(at, reason)| LastRemoval::Removed {
+                at: at.into(),
+                reason: reason.into(),
+            });
+        seen.observed_at = sim.clock;
+        sim.input(observed(seen));
+    };
+    let own = Some(("10:00:00Z", "manual"));
+    let failed = Some(("10:05:00Z", "failed_checks"));
+    show(&mut sim, HEAD, None);
+    sim.input(armed(HEAD));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(9),
+        reason: "release freeze".into(),
+    }));
+    let disarm = sim.state.landings[0].disarm_requested.clone().unwrap();
+    sim.input(EventBody::LanderDisarmed(disarm));
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+    sim.input(armed(HEAD));
+    show(&mut sim, HEAD, own);
+    show(&mut sim, HEAD, own);
+    show(&mut sim, HEAD, None);
+    show(&mut sim, HEAD, own);
+    assert_eq!(sim.state.landings[0].state, LandingState::Armed);
+    show(&mut sim, HEAD, failed);
+    assert_eq!(sim.state.landings[0].state, LandingState::QueueFailed);
+    assert_eq!(sim.state.alerts[0].kind, AlertKind::PrQueueFailed);
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "a check failed in the queue".into(),
+    }));
+    let worker = sim.current(1);
+    sim.start_from(worker, HEAD);
+    sim.input(finish_with_branch(worker, HEAD2));
+    show(&mut sim, HEAD2, failed);
+    assert_eq!(sim.state.alerts, []);
+    sim.input(armed(HEAD2));
+    show(&mut sim, HEAD2, Some(("10:30:00Z", "merged")));
+    assert_eq!(sim.state.landings[0].state, LandingState::Queued);
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -1596,6 +1667,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(dropped_after_a_refusal());
     runs.push(named_waits());
     runs.push(stopped_landings());
+    runs.push(removals_between_polls());
     runs
 }
 

@@ -13,10 +13,10 @@ use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BriefOp, Cause, Check, CleanupOf,
     Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge, Effect, Exit,
     FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath, KillReason,
-    LimitSource, Limits, MergeState, Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason,
-    Protocol, QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject,
-    ReviewVerdict, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor,
-    StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals,
+    LastRemoval, LimitSource, Limits, MergeState, Mergeable, PrState, PrecheckRule, Priority,
+    ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal,
+    ReviewSubject, ReviewVerdict, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
+    SpoolCursor, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals,
     TransitionCause, UnlinkReason, UsageWindow, Work,
 };
 use serde::{Deserialize, Serialize};
@@ -734,6 +734,8 @@ pub struct PrObserved {
     /// enabled, it merges whichever head turns green (J125).
     pub auto_merge: bool,
     pub queue_entry: Option<QueueEntry>,
+    /// `Unknown` in an observation stored before v5.
+    pub last_removal: LastRemoval,
     pub merge_commit_sha: Option<String>,
     /// Every path that the PR touches, sorted, the old path of a renamed file
     /// included, or `None` when the list is not known to be complete (F6-J22).
@@ -759,6 +761,21 @@ impl PrObserved {
             }
             MergeState::Unknown => None,
         }
+    }
+
+    /// Whether the answer says nothing that `last` did not say. What it leaves
+    /// out is no news (F6-J121).
+    #[must_use]
+    pub fn repeats(&self, last: &Self) -> bool {
+        let mut seen = self.clone();
+        seen.observed_at = last.observed_at;
+        if seen.merge_state == MergeState::Unknown {
+            seen.merge_state = last.merge_state;
+        }
+        if seen.last_removal == LastRemoval::Unknown {
+            seen.last_removal.clone_from(&last.last_removal);
+        }
+        seen == *last
     }
 
     #[must_use]

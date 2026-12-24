@@ -154,6 +154,12 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 3,
         apply: |old| with_field(old, "merge_state", Value::String("unknown".into())),
     },
+    // F6-J120: v4 did not record the last removal from the merge queue.
+    Upcaster {
+        event_type: "gh.pr_observed",
+        from_version: 4,
+        apply: |old| with_field(old, "last_removal", Value::String("unknown".into())),
+    },
     // A v1 job always linked a task and was a worker; in v2 a job has a
     // task or a subject. Every v1 payload is a v2 payload.
     Upcaster {
@@ -362,7 +368,7 @@ catalogue! {
     Decision "pr.open_requested"       v 1 => PrOpenRequested(PrOpenRequested),
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
-    Input    "gh.pr_observed"          v 4 => GhPrObserved(PrObserved),
+    Input    "gh.pr_observed"          v 5 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
     Input    "gh.rules_observed"       v 1 => GhRulesObserved(RulesObserved),
@@ -473,7 +479,7 @@ impl<'de> Deserialize<'de> for EventBody {
 mod tests {
     use super::*;
     use crate::ids::TaskId;
-    use crate::model::{MergeState, Mergeable, PrState, QueueEntry};
+    use crate::model::{LastRemoval, MergeState, Mergeable, PrState, QueueEntry};
     use serde_json::json;
 
     /// `task.unstuck` v1 has no older version, so the hook is driven with a
@@ -515,7 +521,7 @@ mod tests {
 
         assert_eq!(
             (&was_on["type"], &was_on["version"]),
-            (&json!("gh.pr_observed"), &json!(4))
+            (&json!("gh.pr_observed"), &json!(5))
         );
         assert_eq!(was_on["payload"]["auto_merge"], json!(true));
         assert_eq!(was_off["payload"]["auto_merge"], json!(false));
@@ -546,6 +552,7 @@ mod tests {
                     state: "QUEUED".into(),
                     commit_sha: None,
                 }),
+                last_removal: LastRemoval::Unknown,
                 merge_commit_sha: None,
                 changed_files: None,
                 observed_at: Timestamp(0),
