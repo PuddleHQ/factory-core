@@ -1,12 +1,13 @@
 //! Alerts for conditions that hold over time. Each is raised once per
 //! instance of its condition: the alert's `detail` names the instance, and
 //! an alert already in the state is not raised again. It is cleared once
-//! its instance no longer holds. A report of one occurrence stays, with two
-//! exceptions (F6-J58). One on a job ends with a later job of its subject. One
-//! on a host ends when that host shows that it is over.
+//! its instance no longer holds. A report of one occurrence stays, but for those
+//! on a job, a host (F6-J58) or a decision (F2-J42). One on a job ends with a later job of its subject. One
+//! on a host ends when that host shows that it is over. One on a decision ends
+//! once the decision does not wait for the draft that failed.
 
 use super::reviews::{self, NoReview};
-use super::{Batch, edges, fill, name};
+use super::{Batch, drafts, edges, fill, name};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -79,8 +80,9 @@ impl<'s> Later<'s> {
     /// Whether the report of one occurrence is over.
     fn ends(&self, alert: &Alert) -> bool {
         match &alert.subject {
-            Subject::Job { job_id } => self.replaces(*job_id) || self.reviews_no_row(*job_id),
+            Subject::Job { job_id } => self.replaces(*job_id) || self.is_for_nobody(*job_id),
             Subject::Host { host_id } => self.clears_host(host_id, alert).unwrap_or(false),
+            Subject::Decision { decision_id } => !drafts::has_failed(self.state, decision_id),
             Subject::Task { .. }
             | Subject::Pool { .. }
             | Subject::Pr { .. }
@@ -100,10 +102,13 @@ impl<'s> Later<'s> {
         before.is_some_and(|before| self.jobs_of(before).any(|job| job.job_id > job_id))
     }
 
-    /// Whether the job is a review whose row ended: nobody waits for it.
-    fn reviews_no_row(&self, job_id: JobId) -> bool {
+    /// Whether nobody waits for the job: a review whose row ended, or a drafter
+    /// whose draft its decision does not wait for.
+    fn is_for_nobody(&self, job_id: JobId) -> bool {
         let job = self.state.jobs.get(&job_id);
-        job.is_some_and(|job| reviews::has_no_row(self.state, job))
+        job.is_some_and(|job| {
+            reviews::has_no_row(self.state, job) || drafts::is_over(self.state, job)
+        })
     }
 
     /// Whether what `host_id` did to an attempt says nothing about the host any
@@ -161,7 +166,9 @@ impl<'s> Later<'s> {
                 let task = self.state.tasks.get(task_id);
                 task.is_some_and(|task| task.state.is_terminal())
             }
-            Owner::Own { .. } => reviews::has_left_its_head(self.state, job),
+            Owner::Own { .. } => {
+                reviews::has_left_its_head(self.state, job) || drafts::is_over(self.state, job)
+            }
         }
     }
 }

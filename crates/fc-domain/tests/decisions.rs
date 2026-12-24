@@ -637,9 +637,9 @@ fn a_flag_stays_beside_its_judgment_and_the_first_one_stands() {
     assert_ignored(&judged, flagged(1, "another reason"));
 }
 
-/// No rule reads a decision yet.
+/// A rule reads only the draft that a decision waits for (`drafter.rs`).
 #[test]
-fn the_rules_decide_nothing_about_a_decision() {
+fn the_rules_decide_nothing_about_a_decision_whose_draft_is_in() {
     let sim = Sim::ready();
     let easy = [option("A", "easy"), option("B", "easy")];
     let events = [raised("D-1"), drafted("D-1", 1, &easy)];

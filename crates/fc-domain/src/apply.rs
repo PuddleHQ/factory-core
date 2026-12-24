@@ -1483,9 +1483,9 @@ impl State {
             return;
         };
         let Some(outcome) = outcome else {
-            // A review ends its job and leaves no brief behind.
+            // It ends its job and leaves no brief behind.
             attempt.state = AttemptState::Ended;
-            // The judgment holds what the core keeps of it.
+            // The judgment holds what the core keeps of a review.
             attempt.result = None;
             return;
         };

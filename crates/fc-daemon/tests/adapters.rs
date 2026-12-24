@@ -87,7 +87,8 @@ fn the_claude_argv_of_a_judged_head_loads_nothing_from_the_checkout() {
          \"/w/.claude/rules/**\",\"/w/AGENTS.md\",\"/w/.claude/AGENTS.md\",\
          \"/w/a1/**/CLAUDE.md\",\"/w/a1/**/CLAUDE.local.md\",\"/w/a1/**/.claude/CLAUDE.md\",\
          \"/w/a1/**/.claude/rules/**\",\"/w/a1/**/AGENTS.md\",\"/w/a1/**/.claude/AGENTS.md\"],\
-         \"env\":{\"CLAUDE_CODE_DISABLE_AUTO_MEMORY\":\"1\"}} \
+         \"env\":{\"CLAUDE_CODE_DISABLE_AUTO_MEMORY\":\"1\"},\
+         \"permissions\":{\"blockReadsOutsideWorkingDirectories\":true}} \
          --mcp-config /s/runs/J-1.a1/mcp.json --strict-mcp-config --permission-mode dontAsk \
          --tools Read,Glob,Grep"
     );

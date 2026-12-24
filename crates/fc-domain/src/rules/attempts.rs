@@ -3,7 +3,7 @@
 
 use super::dispatch::token_scope;
 use super::{
-    Batch, at, death, finished, fixer, landing, name, release, reviews, subject_job_failed,
+    Batch, at, death, drafts, finished, fixer, landing, name, release, reviews, subject_job_failed,
 };
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
@@ -142,7 +142,7 @@ pub(crate) fn rejects(state: &State) -> Batch {
                     wait.rejects,
                     name(reason)
                 );
-                out.extend(subject_job_failed(job, why));
+                out.extend(subject_job_failed(state, job, why));
             }
             Some(out)
         })
@@ -187,6 +187,9 @@ pub(crate) fn results(state: &State) -> Batch {
                             Ok(review) => apply_review(state, subject, job, attempt, review),
                             Err(reason) => refuse_schema(reason),
                         }
+                    }
+                    TasklessWork::DecisionDrafter { .. } => {
+                        drafts::result(state, job, attempt, payload)
                     }
                 },
             };

@@ -720,7 +720,7 @@ pub fn active_review(sim: &Sim, pr: u64) -> Option<(u64, ReviewSubject)> {
         let state::Owner::Own { job: taskless, .. } = &job.owner else {
             return None;
         };
-        let TasklessWork::Review { subject } = &taskless.work;
+        let subject = taskless.work.review()?;
         (subject.repo.0 == REPO && subject.pr == pr).then(|| (job.job_id.0, subject.clone()))
     })
 }
@@ -736,7 +736,7 @@ pub fn reviews_created(decisions: &[EventBody]) -> Vec<(u64, ReviewSubject)> {
             let Work::Taskless(taskless) = &created.work else {
                 return None;
             };
-            let TasklessWork::Review { subject } = &taskless.work;
+            let subject = taskless.work.review()?;
             Some((created.job_id.0, subject.clone()))
         })
         .collect()

@@ -15,6 +15,7 @@ use fc_core::convert::{proto_time, render_prompt};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::binding::Waiter;
+use fc_domain::decision::{Bounded, DecisionSource};
 use fc_domain::model::{
     AttemptReason, AttestedBy, BlockedReason, BranchAttestation, Cause, Check, CloseReason,
     Conclusion, CoreConfig, DepCause, Edge, Effect, Exit, Footprint, HostLoad, HostProperties,
@@ -25,11 +26,11 @@ use fc_domain::model::{
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptCreated, AttemptRejected, AttemptStarted, CoreBooted, DeathClassified,
-    DeathReported, EffectFailed, EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered,
-    JobCreated, JobFinished, PrClose, PrClosed, PrObserved, PrReadBack, RepoEnrolled,
-    RepoSettingsApplied, ResultReceived, StopCleared, StopSet, TaskCreated, TaskDepChanged,
-    TaskDropRequested, TaskPriorityChanged, TaskStateChanged, TaskUnstuck, TickClock, TickTrigger,
-    TokenMinted, UsageSampled,
+    DeathReported, DecisionRaised, EffectFailed, EffectRetried, HostEnrolled, HostHeartbeat,
+    HostRegistered, JobCreated, JobFinished, PrClose, PrClosed, PrObserved, PrReadBack,
+    RepoEnrolled, RepoSettingsApplied, ResultReceived, StopCleared, StopSet, TaskCreated,
+    TaskDepChanged, TaskDropRequested, TaskPriorityChanged, TaskStateChanged, TaskUnstuck,
+    TickClock, TickTrigger, TokenMinted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -703,8 +704,8 @@ impl Core {
             let Owner::Own { job: taskless, .. } = &job.owner else {
                 return false;
             };
-            let TasklessWork::Review { subject } = &taskless.work;
-            job.state == JobState::Active && subject.pr == pr
+            let subject = taskless.work.review();
+            job.state == JobState::Active && subject.is_some_and(|subject| subject.pr == pr)
         });
         active.unwrap().job_id
     }
@@ -2100,6 +2101,41 @@ async fn the_status_shows_an_active_job_without_a_task_and_what_holds_it() {
             job(second, "acme/widgets#8 at aaa", "P0"),
         ]
     );
+}
+
+/// Flow 2 §4: a core whose log holds a question makes one drafter for it.
+#[tokio::test]
+async fn the_status_and_the_queue_name_the_draft_that_a_drafter_writes() {
+    let words = |text: &str| Bounded::new(text.to_owned()).unwrap();
+    let raised = EventBody::DecisionRaised(DecisionRaised {
+        decision_id: "D-1".into(),
+        source: DecisionSource::Result,
+        subject: None,
+        repo: "acme/widgets".into(),
+        question: words("which store?"),
+        context: words(""),
+        options_seen: Bounded::new(vec![]).unwrap(),
+        raised_by: None,
+        held_until: None,
+    });
+    let core = core_with(true, &[Tier::Standard], &[raised]).await;
+    core.ready().await;
+
+    let jobs = core.status().await.jobs;
+    let [job] = jobs.as_slice() else {
+        panic!("one job: {jobs:?}");
+    };
+    assert_eq!(
+        (
+            job.kind.as_str(),
+            job.subject.as_str(),
+            job.priority.as_str()
+        ),
+        ("decision-drafter", "D-1 draft 1", "P2")
+    );
+    let queue = core.queue_as(USER).await.unwrap();
+    let titles: Vec<&str> = queue.queue.iter().map(|line| line.title.as_str()).collect();
+    assert_eq!(titles, ["decision-drafter D-1 draft 1"]);
 }
 
 /// F5-J44: a daemon of minor 1 would write neither the last verdict nor the

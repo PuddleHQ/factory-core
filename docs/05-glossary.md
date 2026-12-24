@@ -845,6 +845,9 @@ rows, never a launch of their own ([§1.5](#15-priority)).
   on this list**: the factory may create repos alone (confirmed 2026-12-19,
   round 3; [§1.6](#16-knobs) allow-list). The decision waits for the user; the scheduler
   routes around it (principle 5 — the loop never stalls on it).
+  **What counts as paid** (clarification of 2026-12-24; the user has been told of it and has not
+  confirmed it; **judgment**, F2-J44): the runs and builds that carry an option out do not. A dearer
+  model, a larger machine, a higher limit on spending or a new paid service for the factory does.
   **Filing upstream** stays irreversible, but it is not posted as a decision:
   each filing (an issue or PR on a project we do not own) is drafted, linked to
   the fork patch it concerns, and waits for the user's approval in a separate

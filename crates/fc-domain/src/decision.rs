@@ -8,7 +8,7 @@ use crate::model::{Footprint, Priority, TaskKind};
 use crate::payload::DecisionRaised;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Deref;
 
@@ -347,11 +347,8 @@ impl Decision {
         if self.is_closed() {
             return Whose::Driver;
         }
-        let newest = self.drafts.keys().next_back();
-        if newest.is_none_or(|newest| *newest < self.drafts_ordered) {
-            return Whose::Unrated(RatingJob::Drafter {
-                draft_no: self.drafts_ordered,
-            });
+        if let Some(draft_no) = self.awaited_draft() {
+            return Whose::Unrated(RatingJob::Drafter { draft_no });
         }
         let mut drafts = self.drafts.iter();
         let unjudged = drafts
@@ -359,6 +356,27 @@ impl Decision {
         unjudged.map_or(Whose::Driver, |(&draft_no, _)| {
             Whose::Unrated(RatingJob::Judge { draft_no })
         })
+    }
+
+    /// The number of the newest draft that was ordered, until it is in. A closed
+    /// decision waits for none.
+    #[must_use]
+    pub fn awaited_draft(&self) -> Option<u32> {
+        let newest = self.drafts_ordered;
+        (!self.is_closed() && !self.drafts.contains_key(&newest)).then_some(newest)
+    }
+
+    /// The options that every later draft has to offer, under the same id: the
+    /// one in force, and each that a draft graded `fundamental` (§4, F2-J19).
+    #[must_use]
+    pub fn options_to_keep(&self) -> BTreeSet<&OptionId> {
+        let options = self.drafts.values().flat_map(|draft| &draft.entry.options);
+        let fundamental = options.filter(|option| option.reversibility == Grade::Fundamental);
+        let in_force = self.in_force().map(|ruling| &ruling.option_id);
+        fundamental
+            .map(|option| &option.id)
+            .chain(in_force)
+            .collect()
     }
 
     /// The decision that replaced this one, if it closed as a duplicate.

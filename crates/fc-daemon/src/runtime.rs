@@ -146,7 +146,14 @@ pub fn claude_args(
     } else {
         "project,local"
     };
-    let settings = serde_json::json!({"claudeMdExcludes": excludes, "env": settings_env()});
+    let env = settings_env();
+    let settings = if only_reads {
+        // A second wall: `dontAsk` denies a read outside the directory too (F5-J131).
+        let permissions = serde_json::json!({"blockReadsOutsideWorkingDirectories": true});
+        serde_json::json!({"claudeMdExcludes": excludes, "env": env, "permissions": permissions})
+    } else {
+        serde_json::json!({"claudeMdExcludes": excludes, "env": env})
+    };
     let limits = assign.limits.unwrap_or_default();
     let tools = assign.tools.clone().unwrap_or_default();
     let max_turns = match resume_session {

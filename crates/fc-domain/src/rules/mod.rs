@@ -19,6 +19,7 @@ pub(crate) mod ahead;
 pub(crate) mod alerts;
 pub(crate) mod attempts;
 pub(crate) mod dispatch;
+pub(crate) mod drafts;
 pub(crate) mod drops;
 pub(crate) mod edges;
 pub(crate) mod effects;
@@ -95,6 +96,8 @@ pub(crate) const RULES: &[Rule] = &[
     attempts::token_revokes,
     // After every rule that ends a review, so the next one starts in that pass.
     reviews::create,
+    // After every rule that raises a decision, ends one or orders a draft.
+    drafts::create,
     // After everything that ends a row, and before anything that launches one.
     edges::moves,
     dispatch::unstick,
@@ -194,16 +197,17 @@ fn stopped(state: &State, job: &Job, attempt: &Attempt) -> Option<Batch> {
 }
 
 /// A job without a task has no row to block: it fails (F5-J1).
-fn subject_job_failed(job: &Job, why: String) -> [EventBody; 2] {
-    let alert = Alert {
-        kind: AlertKind::SubjectJobFailed,
-        subject: Subject::Job { job_id: job.job_id },
-        detail: why,
-    };
-    [
-        finished(job, JobOutcome::Failed),
-        EventBody::AlertRaised(alert),
-    ]
+fn subject_job_failed(state: &State, job: &Job, why: String) -> Batch {
+    let alerts = drafts::failure(state, job, &why).unwrap_or_else(|| {
+        vec![Alert {
+            kind: AlertKind::SubjectJobFailed,
+            subject: Subject::Job { job_id: job.job_id },
+            detail: why,
+        }]
+    });
+    let mut out = vec![finished(job, JobOutcome::Failed)];
+    out.extend(alerts.into_iter().map(EventBody::AlertRaised));
+    out
 }
 
 fn infra_requeues(subject: Subject) -> EventBody {
@@ -258,7 +262,7 @@ fn death(
     if let Some(why) = capped {
         let mut out = vec![classified(None)];
         out.extend(released);
-        out.extend(subject_job_failed(job, why));
+        out.extend(subject_job_failed(state, job, why));
         return out;
     }
     let next_attempt_at = if attempt.is_missed_by(cause) {

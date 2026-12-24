@@ -749,6 +749,7 @@ fn review_shown(
 pub(crate) fn subject_name(work: &TasklessWork) -> String {
     match work {
         TasklessWork::Review { subject } => head_name(subject),
+        TasklessWork::DecisionDrafter { subject, .. } => draft_name(subject),
     }
 }
 
