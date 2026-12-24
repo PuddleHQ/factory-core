@@ -518,6 +518,21 @@ pub fn result(structured: &Value) -> Value {
         "total_cost_usd": 0.01}})
 }
 
+/// Starts `J-88` of `T-88`, which hangs, and returns its worktree.
+pub async fn hung_run(host: &Host, link: &mut Link) -> String {
+    let script = json!({"steps": [init("sess-88"), {"hang": true}]});
+    link.send(1, host.assign("J-88", "T-88", &script)).await;
+    let msgs = link.until(|b| matches!(b, Body::RuntimeEvent(_))).await;
+    let started = msgs.into_iter().find_map(|m| {
+        if let Some(Body::Started(started)) = m.body {
+            Some(started.worktree_path)
+        } else {
+            None
+        }
+    });
+    started.expect("a Started")
+}
+
 pub fn is_terminal(b: &Body) -> bool {
     matches!(b, Body::Result(_) | Body::Death(_))
 }

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use common::*;
 use fc_proto::hostlink::v1::{
-    Ack, Cause, Cleanup, Disposition, FinishedAttempt, KeptPath, Kill, RunningAttempt, core_msg,
-    daemon_msg::Body, disposition::Action, runtime_event::Kind,
+    Ack, Cause, Cleanup, CleanupDone, Disposition, FinishedAttempt, KeptPath, Kill, RunningAttempt,
+    core_msg, daemon_msg::Body, disposition::Action, runtime_event::Kind,
 };
 use serde_json::{Value, json};
 
@@ -337,6 +337,122 @@ async fn a_kill_ends_a_hung_run_with_the_ordered_cause() {
             }]
         )
     );
+}
+
+fn cleanup_of(task: &str, worktree: &str) -> core_msg::Body {
+    core_msg::Body::Cleanup(Cleanup {
+        task_id: task.into(),
+        paths: vec![worktree.into()],
+    })
+}
+
+fn removed(task: &str, worktree: &str) -> Body {
+    Body::CleanupDone(CleanupDone {
+        task_id: task.into(),
+        removed: vec![worktree.into()],
+        kept: vec![],
+    })
+}
+
+/// Issue 88: a host that was lost comes back with its run alive. It gets the
+/// cleanup and the kill together, and the core asks a task's cleanup once.
+/// It asks on each stream, so here it asked twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cleanup_of_a_task_waits_for_its_run_and_then_removes_the_worktree() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let worktree = hung_run(&host, &mut link).await;
+
+    link.send(2, cleanup_of("T-88", &worktree)).await;
+    link.send(3, cleanup_of("T-88", &worktree)).await;
+    let while_it_runs = link.quiet_for(Duration::from_secs(1)).await;
+    let was_there = Path::new(&worktree).join("README").exists();
+    let kill = Kill {
+        job_id: "J-88".into(),
+        attempt: 1,
+        reason: "superseded".into(),
+        grace_s: 2,
+    };
+    link.send(4, core_msg::Body::Kill(kill)).await;
+    let mut end = Vec::new();
+    for _ in 0..3 {
+        end.push(link.next().await.unwrap());
+    }
+
+    assert_eq!((shapes(&while_it_runs), was_there), (vec![], true));
+    assert_eq!(shapes(&end[..1]), ["death J-88 Cancelled"]);
+    let answers: Vec<_> = end[1..].iter().map(|m| m.body.clone()).collect();
+    assert_eq!(answers, vec![Some(removed("T-88", &worktree)); 2]);
+    assert!(!Path::new(&worktree).exists());
+}
+
+/// The daemon dies while the cleanup waits for the run. The core has no
+/// answer, so it asks the next daemon, which has the kill from its `Register`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleanup_that_waited_when_the_daemon_died_is_done_by_the_next_one() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let mut first = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let worktree = hung_run(&host, &mut link).await;
+    link.send(2, cleanup_of("T-88", &worktree)).await;
+    link.ack(2).await;
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    drop(link);
+
+    let _second = Daemon(host.spawn_daemon(2));
+    let (register, _) = core.register().await;
+    assert_eq!(register.running.len(), 1);
+    let mut reply = register_reply(2);
+    reply.dispositions = vec![Disposition {
+        job_id: "J-88".into(),
+        attempt: 1,
+        action: Action::Kill as i32,
+    }];
+    let mut link = core.reply(reply).await;
+    link.send(3, cleanup_of("T-88", &worktree)).await;
+    let end = link.until(|b| matches!(b, Body::CleanupDone(_))).await;
+
+    assert_eq!(
+        shapes(&end[end.len() - 2..end.len() - 1]),
+        ["death J-88 CoreRestart"]
+    );
+    assert_eq!(end.last().unwrap().body, Some(removed("T-88", &worktree)));
+    assert!(!Path::new(&worktree).exists());
+}
+
+/// A killed process holds its working directory until the kernel has ended
+/// it, and nothing asks for a task's cleanup again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cleanup_of_a_task_waits_for_a_process_that_is_about_to_end() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let script = json!({"steps": [init("sess-88"), {"exit": 3}]});
+    link.send(1, host.assign("J-88", "T-88", &script)).await;
+    let msgs = link.until(is_terminal).await;
+    let Some(Body::Started(started)) = msgs[1].body.clone() else {
+        panic!("a Started")
+    };
+    let worktree = started.worktree_path;
+    let mut sleep = Command::new("sleep");
+    let mut holder = sleep.arg("600").current_dir(&worktree).spawn().unwrap();
+
+    link.send(2, cleanup_of("T-88", &worktree)).await;
+    let while_it_lives = link.quiet_for(Duration::from_secs(1)).await;
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    let answer = link.next().await.unwrap().body;
+
+    assert_eq!(shapes(&while_it_lives), Vec::<String>::new());
+    assert_eq!(answer, Some(removed("T-88", &worktree)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

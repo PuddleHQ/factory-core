@@ -100,6 +100,11 @@ impl Rig {
 
     /// `new` with a daemon that reads the host's processes through `procs`.
     fn with_procs(extra: Vec<(&str, Arc<dyn Runtime>)>, procs: Procs) -> Self {
+        Self::with_config(extra, procs, "")
+    }
+
+    /// `with_procs` with `top` among the config's top-level keys.
+    fn with_config(extra: Vec<(&str, Arc<dyn Runtime>)>, procs: Procs, top: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let remote = d.join("remote.git");
@@ -141,6 +146,7 @@ state_dir = "{d}/state"
 work_root = "{d}/work"
 mirror_root = "{d}/mirrors"
 resource_sample_ms = 3600000
+{top}
 [runtimes.fake]
 bin = "{FAKE}"
 "#,
@@ -1547,6 +1553,116 @@ async fn a_branch_whose_remote_cannot_be_read_is_attested_with_no_head() {
         (b.branch.as_str(), b.remote_head_sha.as_str()),
         ("task/A17-1", "")
     );
+}
+
+/// `sh`: puts `script` in the place of the remote of `rig`, behind a line in
+/// `tries` for each time that git asks it.
+fn sh_remote(rig: &Rig, script: &str) -> String {
+    let d = rig.dir.path().display();
+    let path = rig.dir.path().join("remote.sh");
+    std::fs::write(&path, format!("echo try >> {d}/tries\n{script}\n")).unwrap();
+    format!(
+        "git config protocol.ext.allow always; git config remote.origin.url 'ext::sh {d}/remote.sh'"
+    )
+}
+
+fn tries(rig: &Rig) -> usize {
+    let tries = std::fs::read_to_string(rig.dir.path().join("tries")).unwrap_or_default();
+    tries.lines().count()
+}
+
+/// Every process whose command line names the remote of `sh_remote`.
+fn asking(rig: &Rig) -> Vec<String> {
+    let remote = rig.dir.path().join("remote.sh").display().to_string();
+    let processes = std::fs::read_dir("/proc").unwrap().flatten();
+    processes
+        .filter_map(|p| std::fs::read(p.path().join("cmdline")).ok())
+        .map(|line| String::from_utf8_lossy(&line).replace('\0', " "))
+        .filter(|line| line.contains(&remote))
+        .collect()
+}
+
+/// The payload and the attested head of the `Result` that ends `bodies`.
+fn attested(bodies: &[Body]) -> (String, String) {
+    let result = |body: &Body| {
+        if let Body::Result(r) = body {
+            Some(r.clone())
+        } else {
+            None
+        }
+    };
+    let r = bodies.last().and_then(result).expect("a Result at the end");
+    (
+        String::from_utf8(r.payload_json.clone()).unwrap(),
+        r.branch.unwrap().remote_head_sha,
+    )
+}
+
+const FINISHED: &str = r#"{"outcome":"finish"}"#;
+
+/// A rig whose runtime `sh` gives its result at once, and the run of `job`
+/// with a remote that runs `script`. `try_s` limits each try to read it.
+fn rig_with_remote(job: &str, script: &str, try_s: u32) -> (Rig, Assign) {
+    let run = format!("sh ../../../run.sh; echo {}", finish_line());
+    let rig = Rig::with_config(
+        vec![("sh", sh(&run))],
+        Procs::default(),
+        &format!("remote_head_try_s = {try_s}"),
+    );
+    let setup = format!("git push -q origin HEAD\n{}\n", sh_remote(&rig, script));
+    std::fs::write(rig.dir.path().join("run.sh"), setup).unwrap();
+    let assign = rig.assign(job, "sh", &json!({}));
+    (rig, assign)
+}
+
+/// Issue 75: the result of a run does not wait for a remote that hangs.
+#[tokio::test]
+async fn a_remote_that_never_answers_costs_a_result_its_head_and_nothing_else() {
+    let (rig, assign) = rig_with_remote("A75-1", "exec sleep 600", 1);
+    let run = tokio::time::timeout(common::WAIT, rig.run(assign));
+    let bodies = run.await.expect("the run ends");
+    assert_eq!(attested(&bodies), (FINISHED.into(), String::new()));
+    assert_eq!(tries(&rig), 3);
+    assert_eq!(asking(&rig), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_remote_that_answers_at_the_third_try_attests_its_head() {
+    let (rig, assign) = rig_with_remote("A75-2", "", 30);
+    let script = format!(
+        "[ $(wc -l < {}) -ge 3 ] && exec git upload-pack {}",
+        rig.dir.path().join("tries").display(),
+        rig.remote.display()
+    );
+    sh_remote(&rig, &script);
+    let bodies = rig.run(assign).await;
+    assert_eq!(attested(&bodies), (FINISHED.into(), rig.base_sha.clone()));
+    assert_eq!(tries(&rig), 3);
+}
+
+/// A kill gives the read its grace. The run is over, so its result stands.
+#[tokio::test]
+async fn a_kill_ends_the_wait_for_a_remote_and_the_result_is_reported() {
+    let (rig, assign) = rig_with_remote("A75-3", "exec sleep 600", 60);
+    let (run, control) = rig.start(assign);
+    appears(&rig.dir.path().join("tries")).await;
+    control.send(Control::Directive("more".into())).unwrap();
+    let grace = Duration::from_millis(500);
+    let cause = Cause::Cancelled;
+    let killed = Instant::now();
+    control.send(Control::Kill { cause, grace }).unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the kill ends the attempt")
+        .unwrap();
+    assert!(killed.elapsed() >= grace, "took {:?}", killed.elapsed());
+    assert_eq!(attested(&rig.bodies()), (FINISHED.into(), String::new()));
+    assert_eq!(tries(&rig), 1);
+    let deadline = Instant::now() + common::WAIT;
+    while !asking(&rig).is_empty() {
+        assert!(Instant::now() < deadline, "left behind: {:?}", asking(&rig));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// A run that judges a head starts beside the checkout and the diff, in a

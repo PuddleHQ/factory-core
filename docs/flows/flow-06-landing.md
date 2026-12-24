@@ -1685,6 +1685,12 @@ progress.)
   kept[{path, reason}]}` (the experiment's `task-cleanup-merged.sh` keep rules,
   verified: unpushed commits, dirty tree, live process, running row). A kept
   path raises an alert, never a forced delete (**judgment**, F6-J11).
+- **The daemon answers for a task once its runs there have ended** (**judgment**, F6-J130; issue
+  88). A lost host can come back with a run of the task alive. It then gets the `Kill` and the
+  `Cleanup` together. The daemon waits for the end of the run, however long that takes, and then
+  up to 5 s for each worktree that a process still uses. After that the keep rules decide. Until
+  the answer the core owes the request, so each new session of the host gets it again, also after
+  a restart of the daemon or the core. The daemon's log says which cleanup waits.
 - A host whose run died at the kill deadline and may still live is asked only once it
   says that the run is over ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers),
   F5-J61). This holds for a task and for a job without one.
@@ -2449,6 +2455,19 @@ it.
   still merges from the queue. Before, the text named only the first step and the error, and not what
   is at stake. Rejected: to name the STOP in it, because the alert would end and come again when the
   STOP ends.
+- **F6-J130** (2026-12-24, issue 88): the daemon gives no answer to a task's cleanup while a run of
+  the task lives on the host. Before, it answered at once that it kept the worktree for a running
+  attempt. Nothing asks a second time for a task (F6-J38), so the worktree and the alert
+  `cleanup-kept` stayed for good. A task's cleanup is requested only when the row has ended, so
+  the core has given up every run of it that still lives. The kill of such a run comes with the
+  answer to the host's `Register`, or for a late `Started` behind it. The daemon and not the core
+  waits, because the daemon also has to wait for the last process, and it knows when both are
+  over. The rules and the state of the core stay as they are. Rejected: the 40 s of F6-J38, after
+  which nothing would ask again. Rejected: the core holds the request back until the `Death`, as
+  F5-J61 does. The process that was just killed could then still keep the worktree. Open: a run
+  that no signal ends, because it is stuck in the kernel, leaves the request owed with no alert.
+  Open: the core requests nothing from a host that it lost before the `Started` of the task's only
+  attempt there arrived, so that worktree stays.
 - **F6-J113**: for a minute after an arm ended, the repo is read every 10 s and not every 60 s, while
   no new arm of the core follows. GitHub can begin to queue the head just as auto-merge goes off, and
   the entry then shows after the last read of the disarm. A fast queue merged it before the next

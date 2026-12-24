@@ -390,7 +390,7 @@ async fn drive(
     }
     let (cause, errors) = match v {
         Verdict::Valid { payload } => {
-            let attested = attest(assign, &placed, &key).await;
+            let attested = attest(ctx, assign, &placed, &key, ctl).await;
             return End::Terminal(Box::new(Body::Result(RunResultMsg {
                 job_id: key.job_id.clone(),
                 attempt: key.attempt,
@@ -416,16 +416,28 @@ async fn drive(
 
 /// §3.7: the remote head of the attempt's branch. A run that judges a head
 /// has no branch, so nothing is attested for it.
-async fn attest(assign: &Assign, placed: &Placed, key: &AttemptKey) -> Option<BranchAttestation> {
+///
+/// The run is over and its result is valid, so a kill that comes now changes
+/// neither. It gives the read its grace, and the result then goes to the core
+/// with the head that was read, or with none (F5-J80).
+async fn attest(
+    ctx: &Ctx,
+    assign: &Assign,
+    placed: &Placed,
+    key: &AttemptKey,
+    ctl: &mut mpsc::UnboundedReceiver<Control>,
+) -> Option<BranchAttestation> {
     if placed.branch.is_empty() {
         return None;
     }
-    let remote_head_sha = git::remote_head(&placed.worktree, &placed.branch)
-        .await
-        .unwrap_or_else(|e| {
-            crate::log(&format!("ls-remote for {key:?}: {e:#}"));
-            String::new()
-        });
+    let read = tokio::select! {
+        read = git::remote_head(&ctx.cfg, key, placed) => read,
+        () = end_of_grace(ctl) => Err(anyhow::anyhow!("stopped at the end of a kill's grace")),
+    };
+    let remote_head_sha = read.unwrap_or_else(|e| {
+        crate::log(&format!("{key:?} is reported without a remote head: {e:#}"));
+        String::new()
+    });
     Some(BranchAttestation {
         repo: assign
             .worktree
@@ -436,6 +448,17 @@ async fn attest(assign: &Assign, placed: &Placed, key: &AttemptKey) -> Option<Br
         remote_head_sha,
         read_at: Some(SystemTime::now().into()),
     })
+}
+
+/// Returns when the grace of the first kill that `ctl` brings is over, and
+/// never when it brings none.
+async fn end_of_grace(ctl: &mut mpsc::UnboundedReceiver<Control>) {
+    while let Some(control) = ctl.recv().await {
+        if let Control::Kill { grace, .. } = control {
+            return tokio::time::sleep(grace).await;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 struct RunEnd {
