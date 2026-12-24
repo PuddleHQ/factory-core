@@ -6,11 +6,13 @@ use crate::event::EventBody;
 use crate::ids::{AttemptRef, Timestamp};
 use crate::knobs;
 use crate::model::{
-    Alert, AlertKind, AttestedBy, BlockedReason, Cause, JobOutcome, ReleaseCause, Subject,
-    TaskState, TransitionCause,
+    Alert, AlertKind, AttestedBy, BlockedReason, Cause, JobOutcome, JobState, KillReason,
+    ReleaseCause, Subject, TaskState, TransitionCause,
 };
-use crate::payload::{DeathClassified, JobFinished, ReservationReleased, TaskStateChanged};
-use crate::state::{Attempt, Job, Owner, State};
+use crate::payload::{
+    AttemptKillOrdered, DeathClassified, JobFinished, ReservationReleased, TaskStateChanged,
+};
+use crate::state::{Attempt, AttemptState, Job, Owner, State, Task};
 use serde::Serialize;
 
 pub(crate) mod ahead;
@@ -21,6 +23,7 @@ pub(crate) mod drops;
 pub(crate) mod edges;
 pub(crate) mod effects;
 pub(crate) mod fill;
+pub(crate) mod fixes;
 pub(crate) mod hosts;
 pub(crate) mod landing;
 pub(crate) mod reviews;
@@ -74,6 +77,9 @@ pub(crate) const RULES: &[Rule] = &[
     drops::drops,
     landing::duplicates,
     landing::pr_links,
+    // Before the owner of a closed pull request goes back to the queue, and
+    // before anything that launches a row.
+    fixes::ends,
     landing::closed_prs,
     landing::disarm,
     landing::lander,
@@ -154,6 +160,34 @@ fn finished(job: &Job, outcome: JobOutcome) -> EventBody {
     EventBody::JobFinished(JobFinished {
         job_id: job.job_id,
         outcome,
+    })
+}
+
+/// The end of each job that the row still has, when the row ends first.
+fn cancelled_jobs(state: &State, task: &Task) -> impl Iterator<Item = EventBody> {
+    task.jobs
+        .iter()
+        .filter_map(|id| state.jobs.get(id))
+        .filter(|job| job.state == JobState::Active)
+        .map(|job| finished(job, JobOutcome::Cancelled))
+}
+
+/// What ends a live attempt that nobody needs any more. `None` when its end is
+/// under way.
+fn stopped(state: &State, job: &Job, attempt: &Attempt) -> Option<Batch> {
+    // No `Assign` goes out before the token, so no host knows the attempt, and
+    // a `Kill` would overtake the `Assign` (F6-J52).
+    if attempt.state == AttemptState::Assigned && attempt.tokens.is_empty() {
+        let by = AttestedBy::Core;
+        return Some(death(state, job, attempt, Cause::Cancelled, by, None));
+    }
+    let is_ending = attempt.kill_ordered.is_some() || attempt.end_received();
+    (!is_ending).then(|| {
+        vec![EventBody::AttemptKillOrdered(AttemptKillOrdered {
+            at: at(job, attempt),
+            host_id: attempt.host_id.clone(),
+            reason: KillReason::Cancelled,
+        })]
     })
 }
 

@@ -119,7 +119,8 @@ pub(crate) fn pr_links(state: &State) -> Batch {
 
 /// J80: a PR closed unmerged by another actor is unlinked, and the task
 /// requeues fresh from its brief. Not counted, no backoff. A row that has ended
-/// keeps the PR that it had, whoever closed it (F6-J14).
+/// keeps the PR that it had, whoever closed it (F6-J14). The run of a
+/// fix row ends first: the fresh job writes the same branch (F6-J162).
 pub(crate) fn closed_prs(state: &State) -> Batch {
     for record in state
         .landings
@@ -130,6 +131,7 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
             .tasks
             .get(&record.task_id)
             .filter(|t| !t.state.is_terminal() && t.prs.contains(&record.pr))
+            .filter(|t| state.live_fix_of(t).is_none())
         else {
             continue;
         };
@@ -169,6 +171,9 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 ///
 /// An arm that GitHub does not act on is made again: the lander arms the head
 /// afresh once this disarm is read back (F6-J90).
+///
+/// A fix row that starts takes out the head that the core armed, also once the
+/// queue holds it (F6-J160).
 pub(crate) fn disarm(state: &State) -> Batch {
     for record in state
         .landings
@@ -177,7 +182,8 @@ pub(crate) fn disarm(state: &State) -> Batch {
         .filter(|l| l.disarm_requested.is_none())
     {
         let task = state.tasks.get(&record.task_id);
-        let live = task.is_some_and(|task| state.has_live_attempt(task));
+        let live = task.is_some_and(|task| state.writer_of(task).is_some());
+        let being_fixed = task.is_some_and(|task| state.live_fix_of(task).is_some());
         let owned = task.is_some_and(|task| owns(task, &record.pr));
         let by_the_core = record.is_armed() || record.was_armed;
         let armed_unreviewed =
@@ -185,6 +191,7 @@ pub(crate) fn disarm(state: &State) -> Batch {
         let reason = match &record.auto_merge {
             AutoMerge::Armed { head } if *head != record.head_sha => DisarmReason::HeadMoved,
             AutoMerge::Unarmed | AutoMerge::Armed { .. } if live => DisarmReason::LiveAttempt,
+            _ if by_the_core && being_fixed => DisarmReason::LiveAttempt,
             _ if armed_unreviewed => DisarmReason::Unreviewed,
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
@@ -260,7 +267,7 @@ pub(crate) fn done(state: &State) -> Batch {
                 && task.prs.iter().all(merged)
                 && task.pr_intent.is_none()
                 && task.unstick.is_none()
-                && !state.has_live_attempt(task)
+                && state.writer_of(task).is_none()
         })
         .map(|task| {
             transition(

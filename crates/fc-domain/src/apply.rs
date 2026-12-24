@@ -1484,7 +1484,9 @@ impl State {
         let named = parsed
             .as_ref()
             .is_some_and(|result| matches!(result.outcome, Outcome::Finish { branch: Some(_) }));
-        if outcome == WorkerOutcome::Finish && (named || attempt.unmoved_head().is_some()) {
+        let speaks =
+            outcome == WorkerOutcome::Finish && (named || attempt.unmoved_head().is_some());
+        if speaks {
             attempt.reported_head_sha.clone_from(&head);
         }
         let last = parsed.map(|result| result.brief_final);
@@ -1499,6 +1501,15 @@ impl State {
             task.brief.last_failure = None;
             task.backoff_step = 0;
             task.infra_streak = 0;
+            // Its own head is newer than that of every fix row before it
+            // (F6-J160).
+            if speaks {
+                let owner = task.task_id;
+                let records = self.landings.iter_mut();
+                for record in records.filter(|record| record.task_id == owner) {
+                    record.attested = None;
+                }
+            }
         }
     }
 

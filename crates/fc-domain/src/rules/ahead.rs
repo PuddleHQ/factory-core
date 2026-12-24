@@ -91,7 +91,8 @@ struct OpenRows<'a> {
 impl<'a> OpenRows<'a> {
     fn of(state: &'a State, open: &[&'a Task]) -> Self {
         let mut places: BTreeMap<_, Vec<TaskId>> = BTreeMap::new();
-        for row in open.iter().filter(|row| row.state == TaskState::Running) {
+        let has_place = |row: &&&Task| row.state == TaskState::Running && row.fix_of.is_none();
+        for row in open.iter().filter(has_place) {
             let area = (&row.repo, row.footprint.area.as_str());
             places.entry(area).or_default().push(row.task_id);
         }
@@ -126,7 +127,10 @@ impl<'a> OpenRows<'a> {
             TaskState::Queued { .. } => {
                 row.needs.is_empty() && self.ends(row.held.as_ref(), Some(&row.repo))
             }
-            TaskState::Running => self.lands_by_itself(row),
+            TaskState::Running => match &row.fix_of {
+                Some(fix) => self.going.contains(&fix.task_id),
+                None => self.lands_by_itself(row) || self.is_fixed_by_itself(row),
+            },
             TaskState::Paused { .. }
             | TaskState::Blocked { .. }
             | TaskState::Done { .. }
@@ -148,6 +152,12 @@ impl<'a> OpenRows<'a> {
             })
     }
 
+    /// Whether a fix row of the row's pull request has an end ahead (F6-J166).
+    fn is_fixed_by_itself(&self, row: &Task) -> bool {
+        let mut fixes = self.state.fixes_of(row.task_id);
+        fixes.any(|fix| self.going.contains(&fix.task_id))
+    }
+
     /// `repo` is that of the row. A job of no row waits for no place.
     fn ends(&self, hold: Option<&Hold>, repo: Option<&RepoName>) -> bool {
         let goes_on = |row: &TaskId| self.going.contains(row);
@@ -167,7 +177,7 @@ mod tests {
     use super::*;
     use crate::event::EventBody;
     use crate::ids::Timestamp;
-    use crate::model::{Footprint, Priority, TaskKind, TaskSource};
+    use crate::model::{FixOf, FixReason, Footprint, Priority, TaskKind, TaskSource};
     use crate::payload::TaskCreated;
 
     /// T-1 to T-3, each held as given.
@@ -245,7 +255,18 @@ mod tests {
         assert!(goes_on_by_itself(&state));
 
         // T-2 is of the area too, and has no place.
-        let state = with_places(rows(another_holder), &[1]);
+        let state = with_places(rows(another_holder.clone()), &[1]);
+        assert!(!goes_on_by_itself(&state));
+
+        // A fix row has none either, though it runs (F6-J163).
+        let mut state = with_places(rows(another_holder), &[1, 2]);
+        state.tasks.get_mut(&TaskId(2)).unwrap().fix_of = Some(FixOf {
+            task_id: TaskId(9),
+            repo: "acme/widgets".into(),
+            pr: 7,
+            head_sha: String::new(),
+            reason: FixReason::Conflict,
+        });
         assert!(!goes_on_by_itself(&state));
     }
 

@@ -817,7 +817,8 @@ epoch are refused (refusal 4).
 ### 3.7 The head-sha fence
 
 The lander lands only a head sha the **current** attempt attested (J57; [flow
-6 §4](flow-06-landing.md#4-lander-pre-check)). The attestation is the daemon's
+6 §4](flow-06-landing.md#4-lander-pre-check)). [MWE] After a fix round that is the head that
+the fixer's attempt attested (F6-J160). The attestation is the daemon's
 `git ls-remote` read of the branch after the run, in `Result.branch` — never the
 agent's own claim (**judgment**, F5-J13). **The fence is the guarantee**: a
 returning zombie's push, if it gets one in, is never the attested head of a

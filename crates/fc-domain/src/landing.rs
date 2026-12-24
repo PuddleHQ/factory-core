@@ -2,15 +2,16 @@
 //! observation, the core's own arm and pre-check events, and on a repo that
 //! requires `review` the core's own verdict (flow 6 §1, §10).
 
-use crate::ids::{PrRef, RepoName, Timestamp};
+use crate::ids::{JobId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
     Check, Conclusion, DisarmReason, LandingState, LastRemoval, Mergeable, PrState, PrecheckRule,
     ReviewSubject, ReviewVerdict, StopScope, TaskState,
 };
-use crate::payload::{JudgmentRecorded, PrClosed, PrObserved};
+use crate::payload::{JudgmentRecorded, PrClosed, PrHeadAttested, PrObserved};
 use crate::state::{
-    AutoMerge, Close, LandingRecord, Refusal, Repo, RepoSettings, State, Stop, Task, Unqueued,
+    Attempt, AttemptState, AutoMerge, Close, LandingRecord, Refusal, Repo, RepoSettings, State,
+    Stop, Task, Unqueued,
 };
 
 /// The required check that no workflow reports: it is the core's verdict.
@@ -422,10 +423,74 @@ fn checked(state: &State, record: &LandingRecord) -> Option<Result<(), (Precheck
     let task = state.tasks.get(&record.task_id)?;
     let repo = state.repos.get(&record.pr.repo)?;
     let looks_again_until = first_look_until(state, record);
-    if state.has_live_attempt(task) || looks_again_until.is_some_and(|at| state.now < at) {
+    if state.writer_of(task).is_some() || looks_again_until.is_some_and(|at| state.now < at) {
         return None;
     }
     Some(precheck(state, record, task, repo))
+}
+
+/// The attempt that speaks for the head of a pull request.
+pub(crate) struct LastPush<'a> {
+    job_id: JobId,
+    pub attempt: &'a Attempt,
+    /// The head that it attested.
+    pub head: Option<&'a str>,
+    /// The fix row, when the attempt is one of it.
+    fix_row: Option<TaskId>,
+}
+
+/// The attempt of a fix row that attested the last head of the pull request, or
+/// else the current attempt of `owner` (F6-J160). The fold takes `attested` off
+/// the record once `owner` attests a head after it.
+pub(crate) fn last_attested<'a>(
+    state: &'a State,
+    record: &'a LandingRecord,
+    owner: &'a Task,
+) -> Option<LastPush<'a>> {
+    let of_a_fix_row = || {
+        let PrHeadAttested { head_sha, at, .. } = record.attested.as_ref()?;
+        let row = state.task_of(state.jobs.get(&at.job_id)?)?;
+        let is_of_the_pr = row.fix_of.as_ref()?.pr_ref() == record.pr;
+        is_of_the_pr.then_some(LastPush {
+            job_id: at.job_id,
+            attempt: state.attempt(*at)?,
+            head: Some(head_sha),
+            fix_row: Some(row.task_id),
+        })
+    };
+    of_a_fix_row().or_else(|| {
+        let (job, attempt) = state.current_attempt(owner)?;
+        Some(LastPush {
+            job_id: job.job_id,
+            attempt,
+            head: attempt.reported_head_sha.as_deref(),
+            fix_row: None,
+        })
+    })
+}
+
+/// `last_attested`, or a later run of a fix row that attested no head and can
+/// have pushed one (F6-J167): its host never reported its end, or its result is
+/// applied and its head is not on record.
+pub(crate) fn last_push<'a>(
+    state: &'a State,
+    record: &'a LandingRecord,
+    owner: &'a Task,
+) -> Option<LastPush<'a>> {
+    let silent = state
+        .fix_runs_of(owner.task_id)
+        .filter(|(.., attempt)| attempt.is_lost() || attempt.state == AttemptState::Ended)
+        .map(|(row, job, attempt)| LastPush {
+            job_id: job.job_id,
+            attempt,
+            head: None,
+            fix_row: Some(row.task_id),
+        });
+    // Of two that are equal, the maximum is the last: the run that attested the
+    // head is one of the silent ones as well.
+    silent
+        .chain(last_attested(state, record, owner))
+        .max_by_key(|push| (push.attempt.created_at, push.job_id, push.attempt.no))
 }
 
 impl State {
@@ -508,14 +573,14 @@ pub(crate) fn precheck_before_review(
     if !owns(task, &record.pr) {
         return Err((PrecheckRule::P4, format!("{} is not running", task.task_id)));
     }
-    let attested = state
-        .current_attempt(task)
-        .and_then(|(_, attempt)| attempt.reported_head_sha.as_deref());
+    let last = last_push(state, record, task);
+    let attested = last.as_ref().and_then(|last| last.head);
     if attested != Some(record.head_sha.as_str()) {
-        let fact = format!(
-            "the current attempt attested {}",
-            attested.unwrap_or("no head")
-        );
+        let who = match last.and_then(|last| last.fix_row) {
+            Some(row) => format!("the last fix row, {row},"),
+            None => "the current attempt".to_owned(),
+        };
+        let fact = format!("{who} attested {}", attested.unwrap_or("no head"));
         return Err((PrecheckRule::P1, fact));
     }
     let seen = record.observation.as_ref();

@@ -1606,6 +1606,46 @@ fn dropped_after_a_refusal() -> Sim {
     sim
 }
 
+/// A fix row starts on an armed pull request, which a person then merges or
+/// closes while the row runs. The next fix row waits, and the owner goes on. A
+/// source of the command line makes the row an input.
+fn ended_fix_rows(state: PrState) -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+    let fix = |n: u64| {
+        EventBody::TaskCreated(TaskCreated {
+            fix_of: Some(FixOf {
+                task_id: TaskId(1),
+                repo: REPO.into(),
+                pr: 7,
+                head_sha: HEAD.into(),
+                reason: FixReason::Conflict,
+            }),
+            ..without_area(n)
+        })
+    };
+    sim.input(fix(2));
+    let at = sim.current(2);
+    sim.start(at);
+    sim.input(fix(3));
+    sim.input(observed(PrObserved {
+        state,
+        ..observation(HEAD, Some(Conclusion::Success))
+    }));
+    sim.input(death(at, Cause::Cancelled));
+    sim.input(EventBody::GhBranchRunObserved(BranchRunObserved {
+        repo: REPO.into(),
+        branch: "main".into(),
+        head_sha: HEAD2.into(),
+        workflow: "ci".into(),
+        conclusion: Conclusion::Success,
+        run_id: 5,
+    }));
+    assert!([2, 3].iter().all(|n| sim.task_state(*n).is_terminal()));
+    sim
+}
+
 /// The ways in which an open pull request waited in silence: a head that has no
 /// verdict and cannot land, one that GitHub shows after its run, and a green
 /// one of a blocked row. A landing STOP then takes its arm back before the
@@ -2168,6 +2208,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(merged_before_its_close());
     runs.extend([true, false].map(opened_after_its_row));
     runs.push(hostile_host());
+    runs.extend([PrState::Merged, PrState::Closed].map(ended_fix_rows));
     runs
 }
 
