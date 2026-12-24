@@ -144,7 +144,8 @@ The first line that fits applies, and again if it fits the new task too:
   deletes no branch ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J14). The answer names
   those PRs. The command is refused for a `running` or ended row, and without a reason. One
   `running` row is taken: a row with no live attempt whose PR had a failed review of its current
-  head and no verdict on it ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). Who may use it is
+  head and no verdict on it ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). A
+  `running` fixer row with no live attempt is taken too (F6-J164). Who may use it is
   [open question 2](#open-questions). Built.
 - **What a drop meets on its way** (**judgment**, F4-J44).
   - A row whose PR the core still opens is refused until `core status` shows that PR. Then the

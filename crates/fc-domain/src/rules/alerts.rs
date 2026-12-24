@@ -280,7 +280,7 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         let is_stuck = record.state == LandingState::Refused
             && task.prs.contains(&record.pr)
             && record.close_requested().is_none()
-            && !state.has_live_attempt(task);
+            && state.writer_of(task).is_none();
         // Nobody posts `review` on the queue commit of an ended row.
         let or_merge = if requires_review(state, &record.pr.repo) {
             ""
@@ -625,7 +625,7 @@ fn wanted(state: &State) -> Vec<Alert> {
             | LandingState::Merged
             | LandingState::Closed => continue,
         };
-        if reviews::row(state, record).is_some_and(|task| !state.has_live_attempt(task)) {
+        if reviews::row(state, record).is_some_and(|task| state.writer_of(task).is_none()) {
             out.push(Alert {
                 kind,
                 subject: Subject::Pr {
