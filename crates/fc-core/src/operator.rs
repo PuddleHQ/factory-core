@@ -2,8 +2,9 @@
 //! at this boundary, then recorded by the writer under `op/<client key>`: a
 //! retried key returns the first result with `duplicate` set.
 
-use crate::config::{OperatorToken, token_hash};
+use crate::config::{OperatorActor, OperatorToken, token_hash};
 use crate::convert::{KEY_SEGMENT_MAX, wire_name};
+use crate::decisions;
 use crate::hostlink::{bearer, write_status};
 use crate::queue;
 use crate::stops::{self, End, utc};
@@ -30,6 +31,7 @@ use fc_proto::operator::v1::operator_server::Operator;
 use fc_store::Appended;
 use std::collections::BTreeMap;
 use std::io::Read as _;
+use std::sync::Arc;
 use tonic::{Request, Response, Status};
 
 pub struct OperatorService {
@@ -48,14 +50,23 @@ impl OperatorService {
         }
     }
 
-    /// The token decides the recorded actor: the user's or the driver's.
-    fn actor<T>(&self, request: &Request<T>) -> Result<Actor, Status> {
+    /// Whose token the request has.
+    pub(crate) fn holder<T>(&self, request: &Request<T>) -> Result<OperatorActor, Status> {
         let hash = token_hash(bearer(request.metadata())?);
         self.tokens
             .iter()
             .find(|t| t.hash == hash)
-            .map(|t| t.actor.actor())
+            .map(|t| t.actor)
             .ok_or_else(|| Status::unauthenticated("unknown operator token"))
+    }
+
+    /// The token decides the recorded actor: the user's or the driver's.
+    fn actor<T>(&self, request: &Request<T>) -> Result<Actor, Status> {
+        self.holder(request).map(OperatorActor::actor)
+    }
+
+    pub(crate) fn state(&self) -> Arc<State> {
+        self.writer.state()
     }
 
     /// The actor of a command about a STOP, which the driver may not give
@@ -82,6 +93,21 @@ impl OperatorService {
         Ok((input, matches!(appended, Appended::Duplicate(_))))
     }
 
+    /// As `record`, for a command that needs nothing of the state. A key that
+    /// was first used for another event is refused.
+    pub(crate) async fn record_as_is(
+        &self,
+        idem_key: &str,
+        actor: Actor,
+        command: EventBody,
+    ) -> Result<(Event, bool), Status> {
+        let build = command.clone();
+        let build: Build = Box::new(move |_| Ok(build));
+        let recorded = self.record(idem_key, actor, build).await?;
+        same_command(&recorded.0, &command)?;
+        Ok(recorded)
+    }
+
     /// As `record`, with everything that the core decided on the command.
     async fn append(
         &self,
@@ -106,7 +132,7 @@ impl OperatorService {
     }
 }
 
-fn invalid(why: impl Into<String>) -> Status {
+pub(crate) fn invalid(why: impl Into<String>) -> Status {
     Status::invalid_argument(why.into())
 }
 
@@ -175,7 +201,9 @@ fn key_is_taken(recorded: &Event) -> Status {
 }
 
 /// Whether the core dropped the task, from what it appended for the request
-/// `seq`. The tick before the request can have launched the task.
+/// `seq`. An older core also recorded a request whose tick had launched the
+/// task, and its key still answers for it. This core refuses such a request
+/// and records nothing (F2-J52).
 fn dropped(events: &[Event], seq: u64, task_id: TaskId) -> Result<(), Status> {
     let ends = |event: &Event| {
         matches!(&event.body, EventBody::TaskStateChanged(change)
@@ -484,11 +512,9 @@ impl Operator for OperatorService {
             to: Vec::new(),
             cause: DepCause::Removed,
         });
-        let command = removed.clone();
         let (input, duplicate) = self
-            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(command)))
+            .record_as_is(&r.idempotency_key, actor, removed)
             .await?;
-        same_command(&input, &removed)?;
         Ok(Response::new(pb::TaskRemoveDepReply {
             event_seq: input.seq,
             duplicate,
@@ -612,16 +638,28 @@ impl Operator for OperatorService {
         let cleared = EventBody::StopCleared(StopCleared {
             scope: scope.clone(),
         });
-        let command = cleared.clone();
         let (input, duplicate) = self
-            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(command)))
+            .record_as_is(&r.idempotency_key, actor, cleared)
             .await?;
-        same_command(&input, &cleared)?;
         Ok(Response::new(pb::StopClearReply {
             event_seq: input.seq,
             duplicate,
             newer: stops::newer(&self.writer.state(), &scope),
         }))
+    }
+
+    async fn decision_answer(
+        &self,
+        request: Request<pb::DecisionAnswerRequest>,
+    ) -> Result<Response<pb::DecisionAnswerReply>, Status> {
+        decisions::answer(self, request).await.map(Response::new)
+    }
+
+    async fn decision_withdraw(
+        &self,
+        request: Request<pb::DecisionWithdrawRequest>,
+    ) -> Result<Response<pb::DecisionWithdrawReply>, Status> {
+        decisions::withdraw(self, request).await.map(Response::new)
     }
 
     async fn status(
@@ -1432,7 +1470,8 @@ mod tests {
         );
     }
 
-    /// The backoff of T-2 ended with the tick of its own drop.
+    /// From the log of an older core: the backoff of T-2 ended with the tick of
+    /// its own drop.
     #[test]
     fn a_drop_whose_tick_launched_the_task_says_what_to_do_next() {
         let launch = changed(TASK, TaskState::Running, TransitionCause::Dispatch);

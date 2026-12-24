@@ -35,11 +35,11 @@ use fc_domain::payload::{
 use fc_domain::state::Owner;
 use fc_domain::{
     Actor, AttemptRef, Bp, Event, EventBody, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName,
-    Span, TaskId, Timestamp, knobs,
+    Span, State, TaskId, Timestamp, Unsettled, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
-use fc_store::NewEvent;
+use fc_store::{NewEvent, Step};
 use fc_testkit::TestDb;
 use std::collections::BTreeSet;
 use tonic::{Code, Request};
@@ -132,9 +132,19 @@ async fn core_with_pool(
     log: &[EventBody],
     pool: Option<&str>,
 ) -> Core {
+    core_with_step(dev_mode, tiers, log, pool, fc_domain::step).await
+}
+
+async fn core_with_step(
+    dev_mode: bool,
+    tiers: &[Tier],
+    log: &[EventBody],
+    pool: Option<&str>,
+    step: Step,
+) -> Core {
     let db = fc_testkit::test_db().await;
     db.append(log).await;
-    let mut store = db.store().await;
+    let mut store = db.store().await.with_step(step);
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
         core_version: "0.1.0".into(),
@@ -1593,8 +1603,74 @@ async fn a_drop_needs_a_task_id_and_a_reason_of_at_most_1000_characters() {
     assert_eq!(core.status().await.tasks[1].drop_reason, longest);
 }
 
-/// The log holds a request that dropped nothing, as after a launch in its own
-/// tick. The command that is tried again under its key gets the same answer.
+/// A rule that creates a row on a tick, as a repair of a pull request does.
+fn creates_the_first_row_on_a_tick(
+    state: &mut State,
+    input: &EventBody,
+) -> Result<Vec<EventBody>, Unsettled> {
+    let mut decided = fc_domain::step(state, input)?;
+    let is_tick = matches!(input, EventBody::TickClock(_));
+    if is_tick && !state.repos.is_empty() && state.tasks.is_empty() {
+        let row = EventBody::TaskCreated(TaskCreated {
+            task_id: state.next_task_id(),
+            repo: RepoName("acme/widgets".into()),
+            title: "of the core".into(),
+            text: String::new(),
+            kind: TaskKind::Worker,
+            goal: None,
+            priority: Priority::P0,
+            footprint: Footprint {
+                files: Vec::new(),
+                area: "api".into(),
+            },
+            required_tags: BTreeSet::new(),
+            deps: Vec::new(),
+            needs: Vec::new(),
+            source: TaskSource::Cli,
+            fix_of: None,
+            rulings: Vec::new(),
+        });
+        state.apply(&Event {
+            seq: state.last_seq + 1,
+            recorded_at: state.now,
+            actor: Actor::Core,
+            idem_key: None,
+            body: row.clone(),
+        });
+        decided.push(row);
+    }
+    Ok(decided)
+}
+
+/// The id of a task is chosen after the tick of its command.
+#[tokio::test]
+async fn a_task_that_is_added_as_the_core_creates_one_gets_the_next_id() {
+    let step = creates_the_first_row_on_a_tick;
+    let core = core_with_step(true, &[], &[], None, step).await;
+    core.repo_add("repo", "acme/widgets").await.unwrap();
+    assert_eq!(core.writer.state().tasks.len(), 0);
+
+    let added = core.task_add(task("t1", "of a person")).await.unwrap();
+    let again = core.task_add(task("t1", "of a person")).await.unwrap();
+
+    assert_eq!((added.task_id.as_str(), added.duplicate), ("T-2", false));
+    assert_eq!((again.task_id.as_str(), again.duplicate), ("T-2", true));
+    let titles: Vec<_> = core
+        .writer
+        .state()
+        .tasks
+        .iter()
+        .map(|(id, row)| (id.0, row.title.clone()))
+        .collect();
+    assert_eq!(
+        titles,
+        [(1, "of the core".into()), (2, "of a person".into())]
+    );
+}
+
+/// The log of an older core can hold a request that dropped nothing, after a
+/// launch in its own tick. The command that is tried again under its key gets the
+/// answer of that core.
 #[tokio::test]
 async fn a_retried_drop_that_dropped_nothing_is_answered_as_refused() {
     let core = core().await;

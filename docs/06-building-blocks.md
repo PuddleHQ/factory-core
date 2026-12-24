@@ -212,7 +212,8 @@ key. The skeleton's commands — `core repo add`, `core host add`, `core task
 add`, and the driver's `core task unstick` — are specified in
 [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
 (**judgment**, J86). The same table has `core task drop`,
-`core task remove-dep` and `core task set-priority` of the MWE.
+`core task remove-dep`, `core task set-priority`, `core decision answer` and
+`core decision withdraw` of the MWE.
 
 ## Lander
 

@@ -28,8 +28,8 @@ pub enum WriteError {
     Stopped,
 }
 
-/// Builds an operator command from the state it will be recorded on, so a
-/// task id is the state's next one.
+/// Builds an operator command from the state as it comes in. `Store::command`
+/// asks `State::admit` again after its tick, and gives a task its id then.
 pub type Build = Box<dyn FnOnce(&State) -> Result<EventBody, String> + Send>;
 
 enum Request {
@@ -229,10 +229,10 @@ async fn command(
         .admit(&body)
         .map_err(|refused| WriteError::Refused(refused.0))?;
     let input = NewEvent::new(actor, body).with_key(key);
-    Ok(store
-        .submit(state, now(), input)
-        .await
-        .unwrap_or_else(|e| fatal(&e)))
+    match store.command(state, now(), input).await {
+        Err(StoreError::Refused(why)) => Err(WriteError::Refused(why)),
+        done => Ok(done.unwrap_or_else(|e| fatal(&e))),
+    }
 }
 
 /// A command the store recorded as refused is answered as refused, on its

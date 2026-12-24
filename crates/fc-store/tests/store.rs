@@ -600,6 +600,45 @@ fn settling_only_ticks(state: &mut State, input: &EventBody) -> Result<Vec<Event
     })
 }
 
+/// The tick of a command moves the time, and with it what `State::admit` says.
+/// A refused command records nothing, and its key stays free.
+#[tokio::test]
+async fn a_command_is_checked_on_the_state_after_its_tick() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    let later = T0 + Span::hours(1);
+    let set = |until| {
+        EventBody::StopSet(StopSet {
+            scope: StopScope::Hard,
+            until,
+            reason: "release".into(),
+        })
+    };
+    let command = |body| NewEvent::new(Actor::User, body).with_key("cmd-2");
+    let ended = set(T0 + Span::secs(1));
+    assert_eq!(state.admit(&ended), Ok(()));
+    let before = state.clone();
+
+    let refused = store.command(&mut state, later, command(ended)).await;
+
+    let Err(StoreError::Refused(why)) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(why, "a STOP needs an end after now");
+    assert_eq!(state, before);
+    assert_eq!(store.load_events().await.unwrap().len(), 3);
+    assert_eq!(store.load_state().await.unwrap(), before);
+
+    let stop = command(set(later + Span::secs(1)));
+    let first = store
+        .command(&mut state, later, stop.clone())
+        .await
+        .unwrap();
+    let again = store.command(&mut state, later, stop).await.unwrap();
+    assert!(matches!(first, Appended::New(_)));
+    assert_eq!(again, Appended::Duplicate(first.events()[1..].to_vec()));
+}
+
 const UNSETTLED: &str = "the pass did not settle in 10000 decisions: alert.raised keeps firing";
 
 fn refused(input: &str, reason: &str) -> InputRefused {

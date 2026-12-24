@@ -1333,3 +1333,26 @@ async fn the_queue_says_in_its_order_why_each_task_waits() {
         )
     );
 }
+
+/// Flow 2 §8, through the CLI. Nothing raises a decision yet, so a real core
+/// has none to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_core_knows_no_decision_yet() {
+    let mut h = Harness::new().await;
+    h.start(None).await;
+    let before = h.events().await.len();
+    let answer = ["decision", "answer", "D-1", "--draft", "1", "--option", "A"];
+    let withdraw = ["decision", "withdraw", "D-1", "--reason", "not needed"];
+
+    for line in [&answer[..], &withdraw] {
+        for token in ["user.token", "operator.token"] {
+            let refused = h.cli_with(token, line).await.unwrap_err();
+            let why = "unknown decision D-1: the core has no decision with this id";
+            assert!(refused.contains(why), "{refused}");
+        }
+    }
+
+    let events = h.events().await;
+    let mut types = events[before..].iter().map(|event| event.body.type_name());
+    assert!(!types.any(|name| name.starts_with("decision.")));
+}

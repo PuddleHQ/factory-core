@@ -1,0 +1,345 @@
+//! What the core checks before it records a command on a decision (flow 2 §8.1
+//! and §11). The writer asks before the tick of the command, and again after it
+//! in the transaction that records it, so nothing comes between. A refusal says
+//! whose the decision is, and names only commands that this core has.
+
+use super::{
+    ClosedAs, Decision, DecisionState, Entry, Grade, NoOption, Person, RatingJob, Ruling, Whose,
+};
+use crate::ids::{DecisionId, OptionId, TaskId};
+use crate::payload::{DecisionAnswered, DecisionWithdrawn};
+use crate::rules::drafts;
+use crate::state::{Refused, State};
+use std::fmt::Display;
+
+/// The most ids that a refusal lists.
+const LISTED: usize = 10;
+
+impl State {
+    pub(crate) fn can_answer(&self, e: &DecisionAnswered) -> Result<(), Refused> {
+        let decision = self.undecided(&e.decision_id)?;
+        let id = &e.decision_id;
+        let whose = self.whose_in_words(decision);
+        let has_failed = drafts::has_failed(self, id);
+        let Some((newest, entry)) = decision.newest_draft() else {
+            let wait = if has_failed {
+                "No command can order a new draft yet."
+            } else {
+                "Wait for the draft."
+            };
+            let withdraw = if self.rows_that_need(id).next().is_none() {
+                format!(" To end the question, {}.", decision.to_withdraw(e.by))
+            } else {
+                String::new()
+            };
+            return refuse(format!(
+                "{id} has no draft yet, so there is no option to choose. {whose}. {wait}{withdraw}"
+            ));
+        };
+        if e.draft_no != newest {
+            return refuse(format!(
+                "the answer names draft {} of {id}, and the newest is draft {newest}: an answer \
+                 counts only for the newest. {whose}. Read draft {newest}. Then {}",
+                e.draft_no,
+                decision.to_answer(e.by, None)
+            ));
+        }
+        if entry.option(&e.option_id).is_none() {
+            let options = entry.options.iter().map(|option| quoted(&option.id));
+            return refuse(format!(
+                "draft {newest} of {id} has no option {}: it has {}. {whose}. To answer it, {}",
+                quoted(&e.option_id),
+                listed(options),
+                decision.to_answer(e.by, None)
+            ));
+        }
+        if let Some(ruling) = &decision.ruling
+            && ruling.option_id != e.option_id
+        {
+            return refuse(format!(
+                "replacing a ruling is not built yet: {}. {whose}. To keep it, {}. To choose \
+                 another option later, leave {id} open",
+                ruling.in_words(id),
+                decision.to_answer(e.by, None)
+            ));
+        }
+        if decision.takes_answer(e.by, Some(&e.option_id)) {
+            return Ok(());
+        }
+        let ask = decision.to_answer(e.by, Some(&e.option_id));
+        let only_the_user = format!(
+            "a draft of {id} graded option {} fundamental, so only the user can choose it, \
+             whatever a later draft says. {whose}",
+            quoted(&e.option_id)
+        );
+        refuse(match decision.whose() {
+            Whose::User => format!("{whose}, so the driver cannot answer it. To go on, {ask}"),
+            Whose::Driver => {
+                format!("{only_the_user} for every other option. Choose another one, or {ask}")
+            }
+            Whose::Unrated(_) if decision.is_fundamental(&e.option_id) => {
+                format!("{only_the_user}. To choose it, {ask}")
+            }
+            Whose::Unrated(_) => format!(
+                "{whose}. Until then only the user can answer it. {} {ask}",
+                or_wait(has_failed)
+            ),
+        })
+    }
+
+    pub(crate) fn can_withdraw(&self, e: &DecisionWithdrawn) -> Result<(), Refused> {
+        let decision = self.undecided(&e.decision_id)?;
+        let id = &e.decision_id;
+        let whose = self.whose_in_words(decision);
+        let has_failed = drafts::has_failed(self, id);
+        if let Some(ruling) = &decision.ruling {
+            return refuse(format!(
+                "{id} cannot be withdrawn: {}. {whose}. To keep that option, {}",
+                ruling.in_words(id),
+                decision.to_answer(e.by, None)
+            ));
+        }
+        let rows: Vec<TaskId> = self.rows_that_need(id).map(|row| row.task_id).collect();
+        if let Some(first) = rows.first() {
+            let answer = if !decision.drafts.is_empty() {
+                format!("To answer it, {}", decision.to_answer(e.by, None))
+            } else if has_failed {
+                "No command can order a new draft yet".to_owned()
+            } else {
+                "Wait for its draft".to_owned()
+            };
+            let withdraw = if decision.is_settled_by(e.by) {
+                format!(
+                    "To withdraw it, end each of those tasks first, as with `core task drop \
+                     {first} --reason <why>`"
+                )
+            } else {
+                "Only the user can withdraw it, after those tasks have ended".to_owned()
+            };
+            return refuse(format!(
+                "{id} cannot be withdrawn while a task that has not ended needs its answer: {}. \
+                 {whose}. {answer}. {withdraw}",
+                listed(rows.iter())
+            ));
+        }
+        if decision.is_settled_by(e.by) {
+            return Ok(());
+        }
+        let ask = decision.to_withdraw(e.by);
+        refuse(if decision.whose() == Whose::User {
+            format!("{whose}, so the driver cannot withdraw it. To go on, {ask}")
+        } else {
+            format!(
+                "{whose}. Until then only the user can withdraw it. {} {ask}",
+                or_wait(has_failed)
+            )
+        })
+    }
+
+    /// The decision that a command names, unless it is closed.
+    fn undecided(&self, id: &DecisionId) -> Result<&Decision, Refused> {
+        let Some(named) = self.decisions.get(id) else {
+            return Err(Refused(format!(
+                "unknown decision {id}: the core has no decision with this id"
+            )));
+        };
+        if !named.is_closed() {
+            return Ok(named);
+        }
+        let last = self.needed_decision(id).unwrap_or(named);
+        let by = &last.asked.decision_id;
+        if !last.is_closed() {
+            return Err(Refused(format!(
+                "{id} is closed: {by} asks the same and replaced it. Give the command for {by}"
+            )));
+        }
+        let replaced = if by == id {
+            String::new()
+        } else {
+            format!("{by} asks the same and replaced it, and is closed too: ")
+        };
+        Err(Refused(format!(
+            "{id} is closed: {replaced}{}. {}. A closed decision never changes. If the work must \
+             go another way, add a task for it with `core task add`",
+            last.how_it_closed(),
+            self.whose_in_words(last)
+        )))
+    }
+
+    fn whose_in_words(&self, decision: &Decision) -> String {
+        let id = &decision.asked.decision_id;
+        let unrated = |why: String| {
+            format!(
+                "{id} is not rated yet: {why}, and what it finds can still make this the user's \
+                 decision"
+            )
+        };
+        match decision.whose() {
+            Whose::User if decision.fundamental.is_some() => {
+                format!("{id} is the user's decision, because it sets the direction (fundamental)")
+            }
+            Whose::User => format!(
+                "{id} is the user's decision, because it can lead to something that cannot be \
+                 undone (irreversible)"
+            ),
+            Whose::Driver => format!("{id} is the driver's decision"),
+            Whose::Unrated(RatingJob::Drafter { draft_no }) if drafts::has_failed(self, id) => {
+                format!(
+                    "{id} is not rated yet: the drafter of draft {draft_no} failed, and only a new \
+                     draft can rate it"
+                )
+            }
+            Whose::Unrated(RatingJob::Drafter { draft_no }) => {
+                unrated(format!("the drafter of draft {draft_no} has not finished"))
+            }
+            Whose::Unrated(RatingJob::Judge { draft_no }) => {
+                unrated(format!("the judge of draft {draft_no} has not finished"))
+            }
+        }
+    }
+}
+
+impl Decision {
+    /// The posted draft with the highest number, which an answer must name
+    /// (F2-J29).
+    #[must_use]
+    pub fn newest_draft(&self) -> Option<(u32, &Entry)> {
+        let (&draft_no, draft) = self.drafts.last_key_value()?;
+        Some((draft_no, &draft.entry))
+    }
+
+    /// Whether the person may close it now (refusals 4 and 10).
+    fn is_settled_by(&self, by: Person) -> bool {
+        by == Person::User || self.whose() == Whose::Driver
+    }
+
+    /// Whether any draft graded the option `fundamental`. The option is one of
+    /// the newest draft.
+    fn is_fundamental(&self, option_id: &OptionId) -> bool {
+        let newest = self.newest_draft();
+        let grade = newest.and_then(|(draft_no, _)| self.grade(draft_no, option_id));
+        grade == Some(Grade::Fundamental)
+    }
+
+    /// Whether the person may answer it now, with `option_id` if one is named
+    /// (refusal 4).
+    fn takes_answer(&self, by: Person, option_id: Option<&OptionId>) -> bool {
+        let is_fundamental = option_id.is_some_and(|option_id| self.is_fundamental(option_id));
+        self.is_settled_by(by) && (by == Person::User || !is_fundamental)
+    }
+
+    /// The answer that the user or the driver can give now, as a command. Only
+    /// the option of the ruling can be chosen when there is one.
+    fn to_answer(&self, by: Person, option_id: Option<&OptionId>) -> String {
+        let id = &self.asked.decision_id;
+        let ruling = self.ruling.as_ref().map(|ruling| &ruling.option_id);
+        let option_id = ruling.or(option_id);
+        let draft = self.newest_draft().map_or(1, |(draft_no, _)| draft_no);
+        let option = option_id.and_then(word).unwrap_or("<option>");
+        let command = format!("core decision answer {id} --draft {draft} --option {option}");
+        run_or_ask(self.takes_answer(by, option_id), &command)
+    }
+
+    fn to_withdraw(&self, by: Person) -> String {
+        let id = &self.asked.decision_id;
+        let command = format!("core decision withdraw {id} --reason <why>");
+        run_or_ask(self.is_settled_by(by), &command)
+    }
+
+    /// How a closed decision closed.
+    fn how_it_closed(&self) -> String {
+        let DecisionState::Answered {
+            no_option: Some(how),
+        } = &self.state
+        else {
+            let answer = self.ruling.as_ref().map(|ruling| quoted(&ruling.option_id));
+            return format!("option {} is its answer", answer.unwrap_or_default());
+        };
+        match how {
+            NoOption::Withdrawn { by, .. } => {
+                format!("the {} withdrew it, and no task waits for it", by.name())
+            }
+            NoOption::Closed(ClosedAs::Superseded { by }) => format!("{by} replaced it"),
+            NoOption::Closed(ClosedAs::OriginalDropped) => {
+                "the task that it was about was dropped".to_owned()
+            }
+            NoOption::Closed(ClosedAs::RulingReplaced) => {
+                "the work that it was about was replaced".to_owned()
+            }
+        }
+    }
+}
+
+impl Ruling {
+    fn in_words(&self, id: &DecisionId) -> String {
+        let option = quoted(&self.option_id);
+        if self.suspended {
+            format!("option {option} was the default of {id}, and it waits for the user's answer")
+        } else {
+            format!("option {option} is the default of {id} and applies now")
+        }
+    }
+}
+
+impl Person {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Driver => "driver",
+        }
+    }
+}
+
+fn refuse(why: String) -> Result<(), Refused> {
+    Err(Refused(why))
+}
+
+/// A drafter that failed at its cap ends nothing, so nobody waits for it.
+fn or_wait(has_failed: bool) -> &'static str {
+    if has_failed {
+        "To go on,"
+    } else {
+        "Wait for that job, or"
+    }
+}
+
+fn run_or_ask(may: bool, command: &str) -> String {
+    if may {
+        format!("run `{command}`")
+    } else {
+        format!("ask the user to run `{command}` with the user's own token")
+    }
+}
+
+/// The id as a word of a command that a person can paste into a shell. A run
+/// wrote it, so one that a shell could read as more than a word gives `None`.
+fn word(id: &OptionId) -> Option<&str> {
+    let is_word = id.0.len() <= 40
+        && id.0.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .0
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    is_word.then_some(id.0.as_str())
+}
+
+/// The id between quotes, without the rest of a long one. A refusal has its
+/// commands between backticks, so an id shows none.
+fn quoted(id: &OptionId) -> String {
+    let start: String = id.0.chars().take(40).collect();
+    let rest = if start == id.0 { "" } else { "..." };
+    let start = format!("{start:?}").replace('`', "\\u{60}");
+    format!("{start}{rest}")
+}
+
+fn listed<T: Display>(ids: impl ExactSizeIterator<Item = T>) -> String {
+    let more = ids.len().saturating_sub(LISTED);
+    let shown: Vec<String> = ids.take(LISTED).map(|id| id.to_string()).collect();
+    let shown = shown.join(", ");
+    if more == 0 {
+        shown
+    } else {
+        format!("{shown} and {more} more")
+    }
+}

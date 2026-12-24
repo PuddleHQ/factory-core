@@ -158,11 +158,14 @@ The first line that fits applies, and again if it fits the new task too:
     close took it from the row, so `core status` does not show it, and the refusal names it.
     One that is opened again after the drop stays open. The core does not review or arm it.
   - A row with a live attempt is refused in every state.
-  - The tick of the command itself can launch the row, when its backoff has just ended. The
-    launch wins. The recorded request then does nothing, also later when the row is `queued`
-    again. The command answers that it dropped nothing, and that the driver waits for the end of
-    the run and drops the row again under a new key. Nothing else can come between the check and
-    the drop, because the core has one writer.
+  - The tick of the command itself can launch the row, when its backoff has just ended. The core
+    checks the drop again after that tick, and refuses it because the row has a live attempt. It
+    records nothing, and the next tick launches the row. The driver waits for the end of the run
+    and gives the command again, also under the same key. Nothing else can come between the check
+    and the drop, because the core has one writer.
+  - Before 2026-12-25 the core recorded such a request, which then did nothing, also later when the
+    row was `queued` again. Its key still answers that it dropped nothing, and that the driver
+    drops the row again under a new key.
   - A key that was first used with another command or other arguments is refused, for a drop and
     for `core task remove-dep`. The other commands answer with the first record of the key.
     After that answer the row would still wait, or still run, and the driver would not know it.
@@ -1220,8 +1223,9 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   line.
 - **F4-J44** (2026-12-23, adds to F4-J24): a drop is refused while the core still opens the
   row's PR, and for a row with a live attempt. A launch in the tick of the command wins over the
-  drop. A key that was first used for something else is refused. The reason has a limit, and only
-  `core status` shows it.
+  drop. Since 2026-12-25 the core refuses such a drop and does not record it (F2-J52). A key that
+  was first used for something else is refused. The reason has a limit, and only `core status`
+  shows it.
 - **F4-J45** (2026-12-23, adds to F4-J24): a drop is refused while a PR that the row lost at a
   close is open again. The core knows the PR by its landing record, which keeps the row's id.
   Before, the drop left an open PR that belonged to nobody, and nothing told the driver.

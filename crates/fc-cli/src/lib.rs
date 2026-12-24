@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
+mod decision;
+pub use decision::DecisionCommand;
+
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Parser)]
@@ -51,6 +54,8 @@ pub enum Command {
     Effect(EffectCommand),
     #[command(subcommand)]
     Judgment(JudgmentCommand),
+    #[command(subcommand)]
+    Decision(DecisionCommand),
     #[command(subcommand)]
     Stop(StopCommand),
     /// STOPs, tasks, hosts, pools and alerts as the core sees them.
@@ -335,6 +340,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 duplicate_note(reply.duplicate)
             )]
         }
+        Command::Decision(command) => decision::run(&mut client, key, command).await?,
         Command::Stop(command) => stop(&mut client, key, command).await?,
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
         Command::Queue => queue(&client.queue(pb::QueueRequest {}).await?.into_inner()),

@@ -163,6 +163,29 @@ impl Operator for Scripted {
         }))
     }
 
+    async fn decision_answer(
+        &self,
+        request: Request<pb::DecisionAnswerRequest>,
+    ) -> Result<Response<pb::DecisionAnswerReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::DecisionAnswerReply {
+            event_seq: 17,
+            duplicate: self.duplicate,
+            option: "\"keep the files\"".into(),
+        }))
+    }
+
+    async fn decision_withdraw(
+        &self,
+        request: Request<pb::DecisionWithdrawRequest>,
+    ) -> Result<Response<pb::DecisionWithdrawReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::DecisionWithdrawReply {
+            event_seq: 18,
+            duplicate: self.duplicate,
+        }))
+    }
+
     async fn stop_set(
         &self,
         request: Request<pb::StopSetRequest>,
@@ -674,6 +697,60 @@ async fn stop_clear_names_the_scope_and_prints_its_event() {
     assert_eq!(core.requests(), [format!("{request:?}")]);
 }
 
+#[tokio::test]
+async fn decision_answer_sends_what_was_typed_and_prints_the_option() {
+    let core = serve().await;
+    let line = ["--idem-key", "k7", "decision", "answer", "D-3"];
+    let all = ["--draft", "2", "--option", "B"];
+    let whole = [&line[..], &all].concat();
+
+    let out = core.cli(&whole).await;
+    let with_note = core.cli(&[&whole[..], &["--note=-x"]].concat()).await;
+
+    let answered = "answered D-3 as event 17: option B applies, \"keep the files\". The decision is \
+                    closed\n";
+    assert_eq!([out.unwrap(), with_note.unwrap()], [answered; 2]);
+    for (missing, rest) in [
+        ("--draft <DRAFT>", &all[2..]),
+        ("--option <OPTION>", &all[..2]),
+    ] {
+        let refused = core.cli(&[&line[..], rest].concat()).await.unwrap_err();
+        assert!(refused.contains(missing), "{refused}");
+    }
+    let request = |note: &str| pb::DecisionAnswerRequest {
+        idempotency_key: "k7".into(),
+        decision_id: "D-3".into(),
+        draft_no: 2,
+        option_id: "B".into(),
+        note: note.into(),
+    };
+    assert_eq!(
+        core.requests(),
+        ["", "-x"].map(|note| format!("{:?}", request(note)))
+    );
+}
+
+#[tokio::test]
+async fn decision_withdraw_sends_the_reason_and_prints_its_event() {
+    let core = serve().await;
+    let line = ["--idem-key", "k8", "decision", "withdraw", "D-3"];
+
+    let out = core
+        .cli(&[&line[..], &["--reason", "asked twice"]].concat())
+        .await;
+
+    assert_eq!(
+        out.unwrap(),
+        "withdrew D-3 as event 18: it is closed with no answer\n"
+    );
+    let request = pb::DecisionWithdrawRequest {
+        idempotency_key: "k8".into(),
+        decision_id: "D-3".into(),
+        reason: "asked twice".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
 /// A flag after `--reason`, as after an empty shell variable, is no reason.
 #[tokio::test]
 async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
@@ -683,6 +760,7 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
         &["task", "unstick", "T-3"],
         &["effect", "retry"],
         &["stop", "set", "--scope", "hard", "--until", "2h"],
+        &["decision", "withdraw", "D-3"],
     ];
     for command in commands {
         for flag in ["--help", "--idem-key=k9", "-x"] {
@@ -705,7 +783,7 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
     }
     let sent = core.requests();
     let with_it = |request: &&String| request.contains(r#"reason: "-x""#);
-    assert_eq!(sent.iter().filter(with_it).count(), 4, "{sent:?}");
+    assert_eq!(sent.iter().filter(with_it).count(), 5, "{sent:?}");
 }
 
 #[tokio::test]
@@ -786,6 +864,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
             ])
             .await,
             retried(&["stop", "clear", "--scope", "hard"]).await,
+            retried(&["decision", "answer", "D-3", "--draft", "2", "--option", "B"]).await,
+            retried(&["decision", "withdraw", "D-3", "--reason", "r"]).await,
         ],
         [
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
@@ -801,6 +881,9 @@ async fn a_retried_command_says_it_was_recorded_before() {
             "hard STOP until 2026-12-24T17:00:00Z as event 14 (already recorded under this key): \
              nothing new starts\n",
             "cleared the hard STOP as event 15 (already recorded under this key): a newer hard STOP is on\n",
+            "answered D-3 as event 17 (already recorded under this key): option B applies, \"keep the \
+             files\". The decision is closed\n",
+            "withdrew D-3 as event 18 (already recorded under this key): it is closed with no answer\n",
         ]
     );
 }

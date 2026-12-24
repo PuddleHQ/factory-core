@@ -2246,6 +2246,17 @@ fn handed_over() -> Sim {
     sim
 }
 
+/// An answer and a withdrawal as a person gives them. Nothing raises a decision
+/// yet, so they change nothing, and `State::admit` refuses them.
+fn commands_on_no_decision() -> Sim {
+    let mut sim = Sim::ready();
+    for command in [answered("D-1", 1, "B", Person::Driver), withdrawn("D-1")] {
+        assert!(sim.state.admit(&command).is_err());
+        assert_eq!(sim.input(command), []);
+    }
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -2298,6 +2309,7 @@ fn every_run() -> Vec<Sim> {
     runs.extend([PrState::Merged, PrState::Closed].map(ended_fix_rows));
     runs.push(repaired_under_a_stop());
     runs.push(fix_round());
+    runs.push(commands_on_no_decision());
     runs
 }
 
@@ -2433,11 +2445,9 @@ fn not_recorded_yet() -> Vec<EventBody> {
         redraft("D-1"),
         drafted("D-1", 1, &options),
         defaulted("D-1", 1, "A"),
-        answered("D-1", 1, "B", Person::Driver),
         carried("D-1", 1, "A", CarriedBy::WorkOnly),
         EventBody::DecisionMarkedFundamental(marked("D-1", "x", Person::Driver)),
         EventBody::DecisionMarkedIrreversible(marked("D-1", "x", Person::Driver)),
-        withdrawn("D-1"),
         superseded("D-1", "D-2"),
     ]
 }

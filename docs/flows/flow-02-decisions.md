@@ -860,6 +860,16 @@ core CLI command or a button on the decision page, and one recorded event with
   into the carried rows' prompts and no rule reads it. If the note would change what
   gets built, use a steer. Answering a `held` decision does not stop its trigger
   row. The driver drops that row if it is no longer useful.
+- **Until [§7](#7-replacing-a-ruling) is built, an answer replaces no default.** The core refuses
+  an answer that picks another option than the ruling, also a suspended one, and names the
+  answer that keeps it (**judgment**, F2-J50).
+- **Every refusal says whose the decision is and what the person can do now** (**judgment**,
+  F2-J51). When only the user may do it, it names the command that the user runs. It names no
+  command that the core does not have, or that the core would refuse on the state as it is.
+- **The token decides who gives a command, and no request names it** (**judgment**, F2-J52).
+  The check runs twice: when the command comes in, and again after the tick that precedes it, in
+  the transaction that records it. So a default or a mark that the tick makes counts. A key gives
+  its first answer to the same person for the same command, and is refused for anything else.
 - **Fundamental and irreversible decisions take only the user's answer** (confirmed
   2026-12-22 for irreversible ones and for `fundamental` design decisions; all other
   `fundamental` ones **judgment**, F2-J18). The core refuses an answer whose actor is
@@ -1044,6 +1054,14 @@ decision would have the number 1 again. So §7 also needs a counter of the rulin
 `superseded`, `original-dropped` and `ruling-replaced` of a close, and `tasks` and `work-only`
 in `carried_by`. Goals, ingest items and a `doc` come with the change that uses them, and need no
 new version of an event.
+
+`core decision answer` and `core decision withdraw` are built, with the refusals 4, 5 and 10 of
+[§11](#11-refusals). Nothing raises a decision yet, so both answer "unknown decision". Not built:
+
+- The tasks of the chosen option ([§6](#6-carrying-a-ruling-out)).
+- The cancel of a judge or a drafter that still runs when its decision closes. It comes with the
+  judge (unit D5) or with `core decision redraft` (unit D8). Until then the job runs on. What it
+  brings changes nothing about the closed decision.
 
 **Limits** (**judgment**, F2-J28). An entry has at most DECISION_ENTRY_MAX (128,000) bytes as
 JSON. Each other text or list of a decision, and the reason of a flag and of each judgment
@@ -1331,6 +1349,34 @@ The next seven are of 2026-12-24, for the shapes of decisions, and came after th
   uses itself. An option such as "run every worker on a dearer model" would then have no class, and could
   apply with nobody asked. Rejected: to leave it to the drafter, because two runs would class the same
   option differently.
+
+The next four are of 2026-12-24, for `core decision answer` and `core decision withdraw`, and came
+after the signoff.
+
+- **F2-J50**: until [§7](#7-replacing-a-ruling) is built, an answer with another option than the
+  ruling is refused, for the user too. Rejected: to record it and leave the old tasks as they are,
+  because the board would then hold the work of two options.
+- **F2-J51**: each command in a refusal works on the state as it is, with the token that the
+  refusal names. A test runs each `core decision` and `core task drop` that a refusal names. The id
+  of an option comes from a run, and the user pastes the command with the user's own token. So an id
+  that a shell could read as more than one word is written as `<option>`. Rejected: to quote the id
+  for the shell, because shells differ. Rejected: to send the driver to
+  `core decision mark-fundamental` for an option that is graded `fundamental`, because the user can
+  answer without the mark. The texts are not recorded, so they can change.
+- **F2-J52**: who gives a command comes from its token, and the request has no field for it. The
+  user and the driver need tokens of their own: the core does not start when both have the same
+  one, because it would take the driver for the user. The user then gets a new token and the driver
+  keeps the old one. With a new one for the driver, the old one would be the user's alone, and the
+  driver still knows it. The check is `State::admit`. The writer asks
+  it when the command comes in, and `Store::command` asks it again after the tick, on the state that
+  the command is folded on. This holds for every command of a person. A command that the second
+  check refuses records nothing, not even its tick, and the next tick decides the same again. A
+  task that a person adds gets its id after the tick, which can create a task itself.
+  Rejected: one check before the tick, because a default that the tick applies would then be
+  replaced. Rejected: a check in the fold, which would ignore an answer that the core has confirmed.
+- **F2-J53**: a decision is needed by a row that names it, and by one that names a duplicate that it
+  replaced (F2-J30). Both stop a withdrawal. Rejected: to look only for the id itself in `needs`,
+  because a row that is created after the duplicate closed would then wait for ever.
 
 ## 14. Open questions
 
