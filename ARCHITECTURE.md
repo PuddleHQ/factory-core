@@ -121,7 +121,8 @@ the first difference and exits 0.
 - Spool: an append-only JSONL file per `boot_id`, fsynced per flow 5 §3.2;
   acked entries are dropped by rewriting on ack.
 - `(job_id, attempt)` is written and fsynced before the runtime spawns; a
-  repeated `Assign` answers with the current status (flow 5 §2.3).
+  repeated `Assign` answers with the current status (flow 5 §2.3). An attempt is
+  placed once the earlier ones of its job have ended here (F6-J151).
 - `claude-cli` adapter: per flow 5 §4.1 **as corrected by the 2026-12-20
   checks** (STATUS): stdin message carries `parent_tool_use_id: null`; stdin
   is closed after the `result`; `--tools` sets the built-in tool set;
@@ -145,7 +146,9 @@ the first difference and exits 0.
    and recomputing decisions; both must equal what was recorded.
 3. Fault injection (flow 5 §2.3 kill points): `kill -9` of the core and of the
    daemon at each point → one running process per (job, attempt), one PR, one
-   merge.
+   merge. For a review also one verdict, one status per commit, and nothing left
+   on the host (flow 6 §3.5, group 13). `FC_KILL_AT` arms a point, in the core
+   and in the daemon (`kill.rs` of each).
 4. Live: one task on `PuddleHQ/factory-core`, real `claude -p`, PR, green CI,
    merge queue, merged, task `done`.
 

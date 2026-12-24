@@ -16,6 +16,7 @@ pub mod tls;
 pub mod writer;
 
 use config::{Config, GitHubBackend};
+use fc_domain::EventBody;
 use fc_domain::payload::CoreBooted;
 use fc_github::{FileFake, GitHub, HttpGitHub};
 use fc_proto::hostlink::v1::host_link_server::HostLinkServer;
@@ -80,18 +81,16 @@ pub async fn run(config: Config) -> Result<(), Error> {
 
     let mut store = Store::connect(&config.database_url).await?;
     store.migrate().await?;
-    for (point, event_type) in [
-        ("dispatch-before-commit", "job.assign_pending"),
-        ("result-before-commit", "result.received"),
-    ] {
-        if kill::armed(point) {
-            store.on_before_commit(Box::new(move |events| {
-                if events.iter().any(|e| e.body.type_name() == event_type) {
-                    kill::at(point);
-                }
-            }));
+    store.on_before_commit(Box::new(|events, state| {
+        for event in events {
+            if let EventBody::JobAssignPending(pending) = &event.body {
+                kill::in_job("dispatch-before-commit", state, pending.at.job_id);
+            }
+            if let EventBody::ResultReceived(result) = &event.body {
+                kill::in_job("result-before-commit", state, result.at.job_id);
+            }
         }
-    }
+    }));
     store.on_wait(Box::new(|| {
         diag(format_args!(
             "the boot waits until another core's open pass ends"

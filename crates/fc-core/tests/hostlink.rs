@@ -1577,12 +1577,17 @@ fn stray_accept() -> Body {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kill_of_a_stray_outlives_the_core_and_ends_with_the_ack_of_the_daemon() {
     let (mut h, token) = enrolled(&[]).await;
-    h.stop().await;
-    h.start(Some("accept-after-commit")).await;
     let mut before = client(&h).await;
     let (_, session) = link(&mut before, &token, register_request()).await;
     session.send(1, Some(stray_accept())).await;
-    h.wait_exit().await;
+    let since = std::time::Instant::now();
+    let accepted =
+        |body: &fc_domain::EventBody| matches!(body, fc_domain::EventBody::AttemptAccepted(_));
+    while count(&h.events().await, accepted) == 0 {
+        assert!(since.elapsed() < HANG, "no accept:\n{}", h.log());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    h.stop().await;
     h.start(None).await;
 
     let mut client = client(&h).await;

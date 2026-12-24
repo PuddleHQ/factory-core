@@ -11,6 +11,7 @@
 #![allow(dead_code, reason = "each test binary uses part of this shared module")]
 
 pub mod daemon;
+pub mod rig;
 
 use fc_domain::{Event, EventBody, RepoName};
 use fc_github::FileFake;
@@ -28,12 +29,17 @@ pub const USER_TOKEN: &str = "fco_test_user_token";
 /// How long the core may take to start or to die. Only one that hangs reaches
 /// it, also on a loaded machine. It is under the 120 s after which nextest ends
 /// a test, so that the failure still shows the core's log.
-const HANG: Duration = Duration::from_secs(60);
+pub const HANG: Duration = Duration::from_secs(60);
 
 pub const CI: &str = r#"["ci"]"#;
 pub const CI_AND_REVIEW: &str = r#"["ci", "review"]"#;
 /// The tier of a review, on the scripted runtime.
 pub const COMPLEX: &str = "[[tiers.complex]]\nruntime = \"fake\"\nmodel = \"scripted\"\n";
+
+/// What a core and a daemon log as they die at `point`.
+pub fn died_at(point: &str) -> String {
+    format!("kill point {point}\n")
+}
 
 pub struct Harness {
     pub db: TestDb,
@@ -158,6 +164,10 @@ model = "scripted"
                 return;
             }
             if self.exited() {
+                let died_there = |point| self.log()[logged..].contains(&died_at(point));
+                if kill_at.is_some_and(died_there) {
+                    return; // before it answered: what it owed was due at once
+                }
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

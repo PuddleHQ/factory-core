@@ -106,26 +106,38 @@ fn write_config(dir: &Path, database_url: &str) -> std::path::PathBuf {
     config
 }
 
+/// A point in the life of a job without the kind of the job is unknown too.
 #[test]
 fn an_unknown_kill_point_fails_the_start() {
     let dir = tempfile::tempdir().unwrap();
     let config = write_config(dir.path(), "postgres://unused");
-    let out = factory_core()
-        .args(["run", "--config"])
-        .arg(&config)
-        .env(fc_core::kill::ENV, "nowhere")
-        .output()
-        .unwrap();
-    assert_eq!(
-        (out.status.code(), stderr(&out)),
-        (
-            Some(1),
-            format!(
-                "factory-core: FC_KILL_AT=nowhere is not a kill point; known: {}\n",
-                fc_core::kill::POINTS.join(", ")
+    let points = "dispatch-before-commit assign-before-send assign-after-send accept-after-commit \
+                  turn-after-commit result-before-commit result-before-ack kill-before-send";
+    let of = |kind: &str| {
+        let points: Vec<String> = points.split(' ').map(|p| format!("{kind}:{p}")).collect();
+        points.join(", ")
+    };
+    let [worker, review] = ["worker", "review"].map(of);
+    for unknown in ["nowhere", "assign-before-send"] {
+        let out = factory_core()
+            .args(["run", "--config"])
+            .arg(&config)
+            .env(fc_core::kill::ENV, unknown)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (out.status.code(), stderr(&out)),
+            (
+                Some(1),
+                format!(
+                    "factory-core: FC_KILL_AT={unknown} is not a kill point; known: \
+                     {worker}, {review}, pr-before-create, pr-after-create, arm-after-enable, \
+                     status-before-post, status-after-post, queue-status-before-post, \
+                     queue-status-after-post, close-before, close-after\n"
+                )
             )
-        )
-    );
+        );
+    }
 }
 
 /// An empty `FC_KILL_AT` arms nothing.

@@ -27,13 +27,13 @@ use tokio::sync::mpsc;
 
 use crate::config::Config;
 use crate::cred::Creds;
-use crate::git;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
 use crate::mcp::{self, Desk};
 use crate::runtime::Runtime;
 use crate::sample::Sampler;
 use crate::spool::Outbox;
 use crate::stream::{Out, StreamParser, Verdict, verdict};
+use crate::{git, kill, link};
 
 /// `RESULT_RESUME_MAX_TOKENS` when `Assign.limits` leaves it 0 (J58).
 const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
@@ -131,12 +131,16 @@ impl Ctx {
     /// running, and the core ends it (§3.5).
     fn end(&self, rec: &mut AttemptRecord, terminal: Body) {
         let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+        let ended_with_result = matches!(terminal, Body::Result(_));
         if let Err(e) = self.outbox.send(terminal) {
             crate::log(&format!(
                 "the end of {:?} could not be spooled, so it stays live: {e}",
                 rec.key
             ));
             return;
+        }
+        if ended_with_result && rec.is_judged() {
+            kill::at(kill::REVIEW, "result-after-spool");
         }
         rec.phase = Phase::Ended {
             placed: rec.phase.placed().cloned(),
@@ -255,6 +259,7 @@ async fn drive(
             format!("runtime `{}` is not available", assign.runtime),
         );
     };
+    link::earlier_attempts_end(ctx, rec).await;
     let helper = git::helper_command(&ctx.exe, &ctx.cfg.cred_socket(), &key);
     let wt = assign.worktree.clone().unwrap_or_default();
     let placed = match git::prepare(&ctx.cfg, &helper, &key, &wt).await {
@@ -269,6 +274,7 @@ async fn drive(
         job_id: key.job_id.clone(),
         attempt: key.attempt,
     }));
+    kill::at(&assign.kind, "accept-before-spawn");
 
     let death =
         |cause: Cause, exit: Option<Exit>, p: Option<&StreamParser>, errors: Vec<String>| {
@@ -702,6 +708,13 @@ impl Run<'_> {
     }
 
     fn emit(&self, out: Out) {
+        let is_turn = matches!(
+            out,
+            Out::Event {
+                kind: Kind::Turn(_),
+                ..
+            }
+        );
         let body = match out {
             Out::Event { job_seq, kind } => Body::RuntimeEvent(RuntimeEvent {
                 job_id: self.key.job_id.clone(),
@@ -716,6 +729,9 @@ impl Run<'_> {
             }
         };
         self.ctx.send(body);
+        if is_turn {
+            kill::at(&self.assign.kind, "turn-after-spool");
+        }
     }
 }
 

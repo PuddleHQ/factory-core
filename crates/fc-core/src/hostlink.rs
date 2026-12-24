@@ -381,15 +381,6 @@ impl<G: GitHub> Session<G> {
                 self.host
             ));
         }
-        let kill_point = match &msg.body {
-            Some(pb::daemon_msg::Body::Accept(_)) => Some("accept-after-commit"),
-            Some(pb::daemon_msg::Body::RuntimeEvent(pb::RuntimeEvent {
-                kind: Some(pb::runtime_event::Kind::Turn(_)),
-                ..
-            })) => Some("turn-after-commit"),
-            Some(pb::daemon_msg::Body::Result(_)) => Some("result-before-ack"),
-            _ => None,
-        };
         let brief_request = match &msg.body {
             Some(pb::daemon_msg::Body::BriefUpdate(update)) => Some(update.request_id.clone()),
             _ => None,
@@ -405,6 +396,12 @@ impl<G: GitHub> Session<G> {
             }
             Ok(None) => None,
             Err(reason) => Some(self.refusal(reason)),
+        };
+        let kill_point = match &event {
+            Some(EventBody::AttemptAccepted(e)) => Some(("accept-after-commit", e.at)),
+            Some(EventBody::RuntimeTurn(e)) => Some(("turn-after-commit", e.at)),
+            Some(EventBody::ResultReceived(e)) => Some(("result-before-ack", e.at)),
+            _ => None,
         };
         let keyed = key.is_ok();
         let mut refused = Vec::new();
@@ -450,8 +447,8 @@ impl<G: GitHub> Session<G> {
                 .flatten()
                 .collect();
         }
-        if let Some(point) = kill_point {
-            kill::at(point);
+        if let Some((point, at)) = kill_point {
+            kill::in_job(point, &self.writer.state(), at.job_id);
         }
         if let Some(request_id) = brief_request {
             let reply = pb::BriefUpdateReply {
@@ -513,7 +510,7 @@ impl<G: GitHub> Session<G> {
                     if !self.sent.insert(Sent::Kill(at, reason)) {
                         continue;
                     }
-                    kill::at("kill-before-send");
+                    kill::in_job("kill-before-send", state, at.job_id);
                     if reason == KillReason::Superseded {
                         self.stray_kills.insert(self.next_cmd, at);
                     }
@@ -637,13 +634,13 @@ impl<G: GitHub> Session<G> {
                 self.host
             ));
         }
-        kill::at("assign-before-send");
+        kill::in_job("assign-before-send", state, at.job_id);
         let sent = self.out.send(Ok(msg)).await.is_ok();
-        if kill::armed("assign-after-send") {
+        if kill::armed_in_job("assign-after-send", state, at.job_id) {
             // Let the frame reach the daemon, and read nothing from it, so
             // the core dies with the Assign out and no Accept recorded.
             tokio::time::sleep(Duration::from_millis(300)).await;
-            kill::at("assign-after-send");
+            kill::in_job("assign-after-send", state, at.job_id);
         }
         sent
     }

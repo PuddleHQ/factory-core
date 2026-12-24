@@ -252,8 +252,9 @@ pub async fn append(
     Ok(Appended::New(events))
 }
 
-/// Called with a pass's events inside its transaction, before the commit.
-pub type BeforeCommit = Box<dyn Fn(&[Event]) + Send + Sync>;
+/// Called with a pass's events and the state after it, inside its transaction
+/// and before the commit.
+pub type BeforeCommit = Box<dyn Fn(&[Event], &State) + Send + Sync>;
 
 /// Called when [`Store::load_state`] has to wait for a pass, before it waits.
 pub type OnWait = Box<dyn Fn() + Send + Sync>;
@@ -501,7 +502,7 @@ impl Store {
         }
         events.extend(pass(&tx, now, &mut next, input, step).await?);
         if let Some(hook) = &self.before_commit {
-            hook(&events);
+            hook(&events, &next);
         }
         tx.commit().await?;
         *state = next;
