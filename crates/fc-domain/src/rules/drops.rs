@@ -71,7 +71,7 @@ impl State {
             .map(|record| &record.pr)
     }
 
-    fn gave_up_opening(&self, task_id: TaskId) -> bool {
+    pub(crate) fn gave_up_opening(&self, task_id: TaskId) -> bool {
         self.failing_effects.iter().any(|failing| {
             failing.is_given_up()
                 && matches!(failing.effect, Effect::OpenPr { task_id: of, .. } if of == task_id)

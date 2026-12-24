@@ -476,6 +476,48 @@ fn each_follow_up_of_a_result_becomes_a_row_with_the_parents_priority() {
     assert_eq!(sim.task_state(2), TaskState::Running);
 }
 
+/// The worker is gone, so nobody could answer a refusal.
+#[test]
+fn a_follow_up_gets_its_paths_as_git_writes_them() {
+    let cases = [
+        ("src/a.rs", Some("src/a.rs")),
+        (" ./src//a.rs ", Some("src/a.rs")),
+        ("/src/a.rs", Some("src/a.rs")),
+        ("src\\a.rs", Some("src/a.rs")),
+        ("docs/../src/./a.rs", Some("src/a.rs")),
+        ("src/", Some("src/**")),
+        ("src/**", Some("src/**")),
+        ("Src/A b.rs", Some("Src/A b.rs")),
+        ("app/[id]/page.tsx", Some("app/[id]/page.tsx")),
+        ("", None),
+        (" / ", None),
+        (".", None),
+        ("src/../../a.rs", None),
+        ("C:\\repo\\a.rs", None),
+        ("src\\{a,b}.rs", None),
+        ("app/[id\\]/page.tsx", None),
+        ("src/{a\\}.rs", None),
+        ("app/\\[id]/page.tsx", None),
+    ];
+    let (mut sim, at) = Sim::running();
+    let payload = worker_payload(&json!({
+        "outcome": "finish",
+        "follow_ups": [{
+            "name": "x",
+            "text": "",
+            "footprint": {"files": cases.map(|(file, _)| file), "area": " docs "},
+            "required_tags": []
+        }]
+    }));
+
+    sim.input(result(at, payload, None));
+
+    let footprint = &sim.state.tasks[&TaskId(2)].footprint;
+    let files: Vec<&str> = cases.into_iter().filter_map(|(_, path)| path).collect();
+    assert_eq!(footprint.files, files);
+    assert_eq!(footprint.area, "docs");
+}
+
 fn follow_ups(n: usize) -> serde_json::Value {
     let entry = json!({
         "name": "x",

@@ -1107,6 +1107,48 @@ async fn a_task_is_created_with_the_next_id_once_per_key() {
     );
 }
 
+/// The overlap gate compares paths as text, so a path that git writes in
+/// another way would hold nobody and wait for nobody.
+#[tokio::test]
+async fn a_path_that_git_writes_in_another_way_is_refused_with_the_right_one() {
+    let core = core().await;
+    core.repo_add("repo", "acme/widgets").await.unwrap();
+    let add = async |key: &str, files: &[&str], area: &str| {
+        let request = pb::TaskAddRequest {
+            footprint_files: files.iter().map(ToString::to_string).collect(),
+            footprint_area: area.into(),
+            ..task(key, "t")
+        };
+        core.task_add(request).await
+    };
+    let refused = add("bad", &["src/b.rs", "./src/a.rs"], "api").await;
+    assert_eq!(
+        refusal(refused),
+        (
+            Code::InvalidArgument,
+            "the footprint file `./src/a.rs` has the part . or .., and git writes a path without \
+             them. Write `src/a.rs`"
+                .to_owned()
+        )
+    );
+    let good = ["src/a.rs", "Src/A b.rs", ".github/x..y", "src/**"];
+    add("good", &good, " api ").await.unwrap();
+
+    let EventBody::TaskCreated(created) = core.recorded("good").await.body else {
+        panic!("a task is recorded");
+    };
+    assert_eq!(
+        (created.task_id, created.footprint),
+        (
+            TaskId(1),
+            Footprint {
+                files: good.map(String::from).to_vec(),
+                area: "api".into(),
+            }
+        )
+    );
+}
+
 #[tokio::test]
 async fn a_task_takes_its_priority_and_deps() {
     let core = core().await;
@@ -1772,9 +1814,10 @@ async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
     let core = core_with(true, &[Tier::Standard, Tier::Complex], &log).await;
     core.ready_with(Some(8)).await;
     for n in 1..=4 {
-        core.task_add(task(&format!("t{n}"), "a change"))
-            .await
-            .unwrap();
+        let mut row = task(&format!("t{n}"), "a change");
+        // Four rows of one area would be over its cap.
+        row.footprint_area = format!("area-{n}");
+        core.task_add(row).await.unwrap();
         core.finish_with_pr(n, n, "aaa").await;
     }
 
@@ -2315,6 +2358,33 @@ async fn a_hard_stop_holds_a_launch_until_it_is_cleared() {
     assert_eq!(
         [&launched.tasks[0].state, &launched.tasks[0].wait],
         ["running", ""]
+    );
+}
+
+#[tokio::test]
+async fn the_status_names_the_file_and_the_area_that_a_row_waits_for() {
+    let core = core().await;
+    core.ready_with(Some(8)).await;
+    let row = |n: u64, file: &str| pb::TaskAddRequest {
+        footprint_files: vec![file.into()],
+        ..task(&format!("t{n}"), "a change")
+    };
+    for (n, file) in [(1, "src/a.rs"), (2, "src/b.rs"), (3, "src/a.rs")] {
+        core.task_add(row(n, file)).await.unwrap();
+    }
+    core.task_add(row(4, "src/c.rs")).await.unwrap();
+
+    let status = core.status().await;
+
+    let waits: Vec<&str> = status.tasks.iter().map(|task| task.wait.as_str()).collect();
+    assert_eq!(
+        waits,
+        [
+            "",
+            "",
+            "waits for T-1, which may change src/a.rs",
+            "waits for a place in the area api: T-1, T-2 are running, and the cap is 2"
+        ]
     );
 }
 

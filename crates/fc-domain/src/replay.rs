@@ -371,6 +371,8 @@ mod tests {
         let mut body = stored(12);
         if let EventBody::TaskCreated(task) = &mut body {
             task.task_id = TaskId(id);
+            // So that no cap holds one of four such rows.
+            task.footprint.area.clear();
         }
         record(log, body);
     }

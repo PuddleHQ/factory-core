@@ -68,7 +68,13 @@ impl Sim {
 
     /// Adds task `n` and drives its first attempt to `running`.
     pub fn start_task(&mut self, n: u64) -> AttemptRef {
-        self.input(add_task(n, Priority::P2));
+        self.start_row(task(n, Priority::P2))
+    }
+
+    /// Adds the row and drives its first attempt to `running`.
+    pub fn start_row(&mut self, row: TaskCreated) -> AttemptRef {
+        let n = row.task_id.0;
+        self.input(EventBody::TaskCreated(row));
         let at = self.current(n);
         self.start(at);
         at
@@ -337,6 +343,14 @@ pub fn task(n: u64, priority: Priority) -> TaskCreated {
         needs: vec![],
         source: TaskSource::Cli,
     }
+}
+
+/// `task`, for a test with more than two running rows: no area has a cap
+/// that could hold it.
+pub fn without_area(n: u64) -> TaskCreated {
+    let mut row = task(n, Priority::P2);
+    row.footprint.area.clear();
+    row
 }
 
 pub fn add_task(n: u64, priority: Priority) -> EventBody {
@@ -1076,5 +1090,21 @@ pub fn replay_error(log: &[Event]) -> Option<ReplayError> {
         Some(error)
     } else {
         None
+    }
+}
+
+// ---------- random runs ----------
+
+/// Numbers from a seed, the same in every run.
+pub struct Dice(pub u64);
+
+impl Dice {
+    pub fn below(&mut self, n: u64) -> u64 {
+        // SplitMix64.
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % n
     }
 }

@@ -404,6 +404,13 @@ impl State {
                 .filter_map(|record| first_look_until(self, record)),
         );
         due.extend(
+            self.landings
+                .iter()
+                .filter(|record| record.is_open())
+                .filter_map(|record| record.files_unknown_since)
+                .map(|since| since + knobs::FILES_UNKNOWN_ALERT),
+        );
+        due.extend(
             self.waits()
                 .filter_map(|(_, hold)| hold.filter(|hold| hold.lacks_room())?.no_room_since)
                 .map(|since| since + knobs::RESERVATION_WAIT_ALERT),

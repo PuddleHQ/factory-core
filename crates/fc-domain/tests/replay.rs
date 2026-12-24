@@ -9,6 +9,7 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::Waiter;
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::replay::{Outcome, ReplayError, fold, replay};
@@ -1058,15 +1059,67 @@ fn holds() -> Sim {
     sim
 }
 
+/// Rows that wait for a file and for a place in their area. The pull request of
+/// T-1 may change any file for so long that a person hears of it, then shows
+/// that it changes the one of T-4, and merges.
+fn shared_files() -> Sim {
+    let mut sim = Sim::ready();
+    let row = |n, file: &str| {
+        let mut row = task(n, Priority::P2);
+        row.footprint.files = vec![file.into()];
+        row
+    };
+    let first = sim.start_row(row(1, "src/**"));
+    sim.start_row(row(2, "src/a.rs"));
+    sim.input(EventBody::TaskCreated(row(3, "docs/x.md")));
+    sim.input(finish_with_branch(first, HEAD));
+    sim.input(EventBody::TaskCreated(row(4, "src/b.rs")));
+    sim.input(pr_opened(7, HEAD));
+    up_to(&mut sim, Span::mins(15));
+    let late = [AlertKind::PrFilesUnknown];
+    assert!(sim.state.alerts.iter().map(|alert| alert.kind).eq(late));
+    let mut seen = observation(HEAD, Some(Conclusion::Success));
+    seen.changed_files = Some(vec!["src/b.rs".into()]);
+    sim.input(observed(seen.clone()));
+    assert_eq!(sim.state.alerts, []);
+    seen.state = PrState::Merged;
+    sim.input(observed(seen));
+    let of_row = |n| {
+        let of = Waiter::Task { task_id: TaskId(n) };
+        let bodies = sim.log.iter().map(|event| &event.body);
+        let bindings = bodies.filter_map(|body| {
+            let EventBody::QueueHeld(held) = body else {
+                return None;
+            };
+            (held.subject == of).then(|| held.binding.to_string())
+        });
+        bindings.collect::<Vec<_>>()
+    };
+    let unknown = "waits until GitHub shows which files the pull request of T-1 changes";
+    let full = "waits for a place in the area core: T-1, T-2 are running, and the cap is 2";
+    assert_eq!(of_row(3), [full, unknown, full]);
+    // T-3 takes the place of T-1.
+    assert_eq!(
+        of_row(4),
+        [
+            unknown,
+            "waits for T-1, which may change src/b.rs",
+            "waits for a place in the area core: T-2, T-3 are running, and the cap is 2"
+        ]
+    );
+    assert_eq!(sim.task_state(3), TaskState::Running);
+    sim
+}
+
 /// Edges that move to a follow-up and to the original of a duplicate, one that
 /// is removed, and one into a circle of duplicates.
 fn edges() -> Sim {
     let mut sim = Sim::ready();
     for n in 1..=4 {
-        sim.start_task(n);
+        sim.start_row(without_area(n));
     }
     for (n, dep) in [(5, 1), (6, 2), (7, 3)] {
-        let mut row = task(n, Priority::P2);
+        let mut row = without_area(n);
         row.deps = vec![Edge::done(TaskId(dep))];
         sim.input(EventBody::TaskCreated(row));
     }
@@ -1668,6 +1721,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(named_waits());
     runs.push(stopped_landings());
     runs.push(removals_between_polls());
+    runs.push(shared_files());
     runs
 }
 

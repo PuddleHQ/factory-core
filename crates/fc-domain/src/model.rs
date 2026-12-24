@@ -166,6 +166,90 @@ pub struct Footprint {
     pub area: String,
 }
 
+impl Footprint {
+    /// The footprint with every path as git writes it, which is how the
+    /// overlap gate compares them (F4-J53). A path of which the core cannot
+    /// tell that is left out.
+    #[must_use]
+    pub fn normalised(&self) -> Self {
+        Self {
+            files: self
+                .files
+                .iter()
+                .filter_map(|file| git_path(file))
+                .collect(),
+            area: self.area.trim().to_owned(),
+        }
+    }
+
+    /// Says what is wrong with the first path that git would write in another
+    /// way: the overlap gate would find nobody that shares it.
+    pub fn check(&self) -> Result<(), String> {
+        self.files.iter().try_for_each(|file| check_path(file))
+    }
+}
+
+/// The path or glob as git writes it: from the root of the repo, with single
+/// slashes. `None` when it names nothing in the repo, or when that is not
+/// clear: a `\` before a bracket can be an escape as well as a separator.
+fn git_path(file: &str) -> Option<String> {
+    let file = file.trim();
+    let mut after = file.split('\\').skip(1);
+    if after.any(|rest| rest.starts_with(['[', ']', '{', '}'])) {
+        return None;
+    }
+    let file = file.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in file.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    if file.ends_with('/') {
+        parts.push("**");
+    }
+    Some(parts.join("/")).filter(|path| !has_drive(path))
+}
+
+/// Whether it starts with a drive letter of Windows, as in `C:/`.
+fn has_drive(file: &str) -> bool {
+    matches!(file.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
+fn check_path(file: &str) -> Result<(), String> {
+    let why = if file.trim().is_empty() {
+        return Err("a footprint file is empty: write a path of the repo, such as src/a.rs".into());
+    } else if file.trim() != file {
+        "has spaces around it"
+    } else if has_drive(file) {
+        "starts with a drive letter"
+    } else if file.contains('\\') {
+        "has a \\, and a path of git has only /"
+    } else if file.starts_with('/') {
+        "starts with /, and a path begins at the root of the repo"
+    } else if file.ends_with('/') {
+        "ends with /, which names no file"
+    } else if file.split('/').any(str::is_empty) {
+        "has an empty part between two /"
+    } else if file.split('/').any(|part| matches!(part, "." | "..")) {
+        "has the part . or .., and git writes a path without them"
+    } else {
+        return Ok(());
+    };
+    let instead = git_path(file).map_or_else(
+        || "Write the path from the root of the repo".to_owned(),
+        |path| format!("Write `{path}`"),
+    );
+    Err(format!("the footprint file `{file}` {why}. {instead}"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TaskSource {
@@ -1048,6 +1132,9 @@ pub enum AlertKind {
     /// The lander's pre-check refuses the head (F6-J71).
     PrRefused,
     PrUnreadable,
+    /// Rows wait because GitHub does not show which files the PR changes
+    /// (F4-J52).
+    PrFilesUnknown,
     /// No review can judge the head (F6-J34).
     PrUnjudged,
     /// GitHub shows the opposite of the core's verdict on a PR, or the PR
@@ -1105,6 +1192,7 @@ impl AlertKind {
             | Self::PrNotQueued
             | Self::PrRefused
             | Self::PrUnreadable
+            | Self::PrFilesUnknown
             | Self::PrUnjudged
             | Self::ReviewMismatch
             | Self::RulesetMismatch

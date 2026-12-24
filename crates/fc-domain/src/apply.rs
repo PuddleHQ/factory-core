@@ -297,7 +297,9 @@ impl State {
                     let known = held.as_ref().and_then(|hold| hold.no_room_since);
                     let no_room_since = match e.binding.kind() {
                         BindingKind::Reservation => known.or(Some(now)),
-                        BindingKind::Runtime => known,
+                        // These come and go with each run and each pull
+                        // request of the repo.
+                        BindingKind::Overlap | BindingKind::AreaCap | BindingKind::Runtime => known,
                         BindingKind::Backoff
                         | BindingKind::Deps
                         | BindingKind::Needs
@@ -1416,6 +1418,7 @@ impl State {
             state: LandingState::Open,
             observation: None,
             unreadable: None,
+            files_unknown_since: Some(self.now),
             arm_requested: false,
             auto_merge: AutoMerge::Off,
             disarm_requested: None,

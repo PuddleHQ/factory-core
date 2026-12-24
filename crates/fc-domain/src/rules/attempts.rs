@@ -483,7 +483,7 @@ fn follow_up_rows(state: &State, parent: &Task, entries: &[FollowUp]) -> Batch {
                 kind: TaskKind::Worker,
                 goal: parent.goal.clone(),
                 priority: parent.priority,
-                footprint: entry.footprint.clone(),
+                footprint: entry.footprint.normalised(),
                 required_tags: entry.required_tags.clone(),
                 deps: entry.deps.iter().copied().map(Edge::done).collect(),
                 needs: Vec::new(),

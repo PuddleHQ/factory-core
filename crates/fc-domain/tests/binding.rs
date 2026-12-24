@@ -44,6 +44,29 @@ fn until(reset_at: Option<i64>) -> UsageHold {
     }
 }
 
+fn overlap(file: &str, holder: u64) -> Binding {
+    Binding::Overlap {
+        file: file.into(),
+        task_id: TaskId(holder),
+        files_unknown: false,
+    }
+}
+
+fn unknown(file: &str, holder: u64) -> Binding {
+    Binding::Overlap {
+        file: file.into(),
+        task_id: TaskId(holder),
+        files_unknown: true,
+    }
+}
+
+fn area_cap(area: &str, running: &[u64]) -> Binding {
+    Binding::AreaCap {
+        area: area.into(),
+        running: running.iter().copied().map(TaskId).collect(),
+    }
+}
+
 fn runtime(name: Option<&str>, required: &[&str]) -> Binding {
     Binding::Runtime {
         runtime: name.map(RuntimeName::from),
@@ -76,6 +99,12 @@ fn reasons() -> Vec<Binding> {
         held_pool("a", UsageHold::Stale),
         held_pool("b", until(Some(1))),
         held_pool("b", UsageHold::Stale),
+        overlap("src/a.rs", 1),
+        overlap("src/a.rs", 2),
+        overlap("src/b.rs", 1),
+        unknown("src/a.rs", 1),
+        area_cap("core", &[1, 2]),
+        area_cap("ui", &[1, 2]),
         runtime(Some("claude-cli"), &["linux"]),
         runtime(Some("codex-cli"), &["linux"]),
         runtime(Some("claude-cli"), &["windows"]),
@@ -104,6 +133,7 @@ fn another_number_is_the_same_reason() {
             held_pool("a", until(Some(2))),
         ),
         (held_pool("a", until(Some(1))), held_pool("a", until(None))),
+        (area_cap("ui", &[1, 2]), area_cap("ui", &[1, 3])),
         (
             reservation(4_000, &["linux"]),
             reservation(7_000, &["linux"]),
@@ -147,6 +177,16 @@ fn each_binding_has_one_stored_form() {
         (
             held_pool("sub", UsageHold::Stale),
             json!({"kind": "usage", "pool": "sub", "state": "stale"}),
+        ),
+        (
+            overlap("src/a.rs", 3),
+            json!({
+                "kind": "overlap", "file": "src/a.rs", "task_id": "T-3", "files_unknown": false
+            }),
+        ),
+        (
+            area_cap("ui", &[12, 3]),
+            json!({"kind": "area-cap", "area": "ui", "running": ["T-3", "T-12"]}),
         ),
         (
             runtime(Some("claude-cli"), &["linux"]),
@@ -211,6 +251,18 @@ fn a_binding_says_its_reason_in_words() {
         (
             held_pool("sub", UsageHold::Stale),
             "no fresh usage sample of sub",
+        ),
+        (
+            overlap("src/a.rs", 3),
+            "waits for T-3, which may change src/a.rs",
+        ),
+        (
+            unknown("src/a.rs", 3),
+            "waits until GitHub shows which files the pull request of T-3 changes",
+        ),
+        (
+            area_cap("ui", &[1, 4]),
+            "waits for a place in the area ui: T-1, T-4 are running, and the cap is 2",
         ),
         (
             runtime(Some("claude-cli"), &["gpu", "linux"]),

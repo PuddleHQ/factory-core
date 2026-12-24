@@ -7,7 +7,6 @@
 
 mod common;
 use common::*;
-use fc_domain::model::*;
 use fc_domain::placement::{Board, Candidate};
 use fc_domain::*;
 
@@ -25,7 +24,7 @@ fn placement_compares_the_cores_left_free_not_their_share() {
     sim.input(register("h2", 32, &[]));
 
     for n in 1..=3 {
-        sim.input(add_task(n, Priority::P2));
+        sim.input(EventBody::TaskCreated(without_area(n)));
     }
 
     let hosts: Vec<HostId> = (1..=3).map(|n| host_of(&sim, n)).collect();
@@ -40,7 +39,7 @@ fn max_jobs_admits_live_attempts_up_to_the_cap() {
     sim.input(EventBody::HostRegistered(capped));
 
     for n in 1..=3 {
-        sim.input(add_task(n, Priority::P2));
+        sim.input(EventBody::TaskCreated(without_area(n)));
     }
 
     assert_eq!(host_of(&sim, 1), HostId::from("h1"));
