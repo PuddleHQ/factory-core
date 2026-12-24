@@ -489,13 +489,14 @@ fn stored_row(row: TaskCreated) -> Value {
     envelope.payload
 }
 
-fn fix_of(reason: FixReason) -> FixOf {
+fn fix_of(reason: FixReason, checks: Vec<FailedCheck>) -> FixOf {
     FixOf {
         task_id: TaskId(1),
         repo: REPO.into(),
         pr: 7,
         head_sha: HEAD.into(),
         reason,
+        checks,
     }
 }
 
@@ -504,7 +505,7 @@ fn fix_of(reason: FixReason) -> FixOf {
 fn a_fix_row_is_stored_with_the_pull_request_and_the_head_that_it_repairs() {
     let payload = stored_row(TaskCreated {
         source: TaskSource::Fix,
-        fix_of: Some(fix_of(FixReason::Conflict)),
+        fix_of: Some(fix_of(FixReason::Conflict, Vec::new())),
         ..task(2, Priority::P0)
     });
 
@@ -517,9 +518,10 @@ fn a_fix_row_is_stored_with_the_pull_request_and_the_head_that_it_repairs() {
             "pr": 7,
             "head_sha": HEAD,
             "reason": {"kind": "conflict"},
+            "checks": [],
         })
     );
-    assert_eq!(fix_of(FixReason::Conflict).pr_ref(), pr(7));
+    assert_eq!(fix_of(FixReason::Conflict, Vec::new()).pr_ref(), pr(7));
 }
 
 /// Flow 1 §4.
@@ -531,30 +533,27 @@ fn a_fix_row_is_stored_with_why_its_round_started() {
         conclusion: Some(Conclusion::Failure),
         run_id,
     };
+    let checks = FailedCheck::list(&[failed("test", Some(9)), failed("lint", None)]);
+    let named = json!([{"name": "test", "run_id": 9}, {"name": "lint", "run_id": null}]);
     let stored = |reason| {
         let row = stored_row(TaskCreated {
             source: TaskSource::Fix,
-            fix_of: Some(fix_of(reason)),
+            fix_of: Some(fix_of(reason, checks.clone())),
             ..task(2, Priority::P0)
         });
+        // Whatever the reason: a head can be in conflict and red at once.
+        assert_eq!(row["fix_of"]["checks"], named);
         row["fix_of"]["reason"].clone()
     };
-    let checks = FailedCheck::list(&[failed("test", Some(9)), failed("lint", None)]);
 
     assert_eq!(
         stored(FixReason::Block {
             judgment_id: JudgmentId(3),
-            checks: Vec::new(),
         }),
-        json!({"kind": "block", "judgment_id": "V-3", "checks": []})
+        json!({"kind": "block", "judgment_id": "V-3"})
     );
-    assert_eq!(
-        stored(FixReason::Checks { checks }),
-        json!({"kind": "checks", "checks": [
-            {"name": "test", "run_id": 9},
-            {"name": "lint", "run_id": null},
-        ]})
-    );
+    assert_eq!(stored(FixReason::Checks), json!({"kind": "checks"}));
+    assert_eq!(stored(FixReason::Conflict), json!({"kind": "conflict"}));
     assert_eq!(
         stored(FixReason::QueueRemoval {
             reason: GithubText::new("failed_checks"),

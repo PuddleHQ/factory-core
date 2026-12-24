@@ -21,6 +21,7 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 use crate::attempt::{MARKER_VAR, marker};
+use crate::beside;
 use crate::config::Config;
 use crate::kill;
 use crate::ledger::{AttemptKey, Placed};
@@ -953,6 +954,7 @@ pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyh
     let mirror = mirror_path(cfg, repo);
     let _removing = locked(&WORKTREE_LOCKS, &mirror).await;
     git(&mirror, &["worktree", "remove", &path.to_string_lossy()]).await?;
+    beside::remove(path);
     // Fails while another worktree holds the branch, which then stays.
     git(&mirror, &["branch", "-D", branch]).await.ok();
     git(&mirror, &["worktree", "prune"]).await?;

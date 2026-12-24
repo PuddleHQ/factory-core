@@ -190,23 +190,46 @@ fn a_checkout_to_read_is_not_placed_in_the_directory_of_a_task() {
 }
 
 #[test]
-fn the_files_of_a_checkout_to_read_are_checked_and_no_other_run_has_any() {
+fn the_files_of_a_checkout_to_read_and_of_a_worktree_are_held_to_one_rule() {
     let out = |wt: &mut Worktree| wt.files[0].name = "../question.txt".into();
-    let no_branch = |wt: &mut Worktree| {
+    let on_a_branch = |wt: &mut Worktree| {
         wt.read_branch = String::new();
         wt.branch = "task/T-1".into();
     };
+    let refused = Err(
+        "the name of file 1 must be letters, digits, '-' or '_' and then '.txt', \
+         starting with a letter or a digit, and at most 100 bytes"
+            .to_owned(),
+    );
+
+    assert_eq!(read_checkout(out), refused);
+    assert_eq!(read_checkout(on_a_branch), Ok(()));
+    assert_eq!(
+        read_checkout(|wt| {
+            on_a_branch(wt);
+            out(wt);
+        }),
+        refused
+    );
+}
+
+#[test]
+fn a_judged_head_with_a_list_of_files_is_refused() {
+    let judged = |wt: &mut Worktree| {
+        wt.read_branch = String::new();
+        wt.judged_head = true;
+        wt.start_from_sha = "a".repeat(40);
+    };
 
     assert_eq!(
-        read_checkout(out),
-        Err(
-            "the name of file 1 must be letters, digits, '-' or '_' and then '.txt', \
-             starting with a letter or a digit, and at most 100 bytes"
-                .into()
-        )
+        read_checkout(judged),
+        Err("a judged head has no list of files".into())
     );
     assert_eq!(
-        read_checkout(no_branch),
-        Err("only a checkout to read has files beside it".into())
+        read_checkout(|wt| {
+            judged(wt);
+            wt.files.clear();
+        }),
+        Ok(())
     );
 }

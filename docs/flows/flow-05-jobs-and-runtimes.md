@@ -109,7 +109,7 @@ recorded, never applied (refusal 5).
 | kind | tier | writes a branch | result payload | scope |
 |---|---|---|---|---|
 | `worker` | standard | yes, the task's PR branch | `worker` (§5.2) | **[S]** |
-| `fixer` | standard | yes, the PR's branch (the branch of the task in `fix_of`) | `worker` + required `head_sha` (§5.2) | [MWE] |
+| `fixer` | standard | yes, the PR's branch (the branch of the task in `fix_of`) | `fixer` (§5.2) | [MWE] |
 | `investigator` | complex | `deaths` mode: no; `red` mode: the PR's branch, pushed only when its plan hands the fix to itself (J79) | `investigator` (§5.3) | [MWE] |
 | `exit-check` (agent) | complex (confirmed, G25) | no | `exit_check` (§5.4) | [MWE] (flow 11) |
 | `decision-drafter` | complex | no | [flow 2 §4](flow-02-decisions.md#4-drafting) | [MWE] |
@@ -567,7 +567,8 @@ message Assign {
                                        // judged_head and last_failure for a kind
                                        // that judges a head (§3.10, F5-J33);
                                        // previous_verdict, task_text (F5-J44, J45);
-                                       // read_branch, files (§3.10, F5-J111)
+                                       // read_branch (§3.10, F5-J111);
+                                       // files (§3.10, F5-J111, F5-J122)
   ToolProfile tools = 10;              // per kind, in code (§4.1)
   TokenGrant token = 11;               // never written to the spool
 }
@@ -1107,9 +1108,10 @@ job needs, or a later one:
 | 1 | fetches them from GitHub (F5-J39) |
 | 2 | also writes `previous-verdict.txt` and `task.txt`. Minor 1 ignores the two fields, and its run cannot answer (§5.6) |
 | 3 | also places the head of a branch to read, with files (F5-J111, below) |
+| 4 | also writes files beside a worktree (F5-J122, below). Minor 3 rejects them, and an older one ignores them |
 
-The core asks for minor 2 for a judged head. A job with no such host waits with the binding `runtime` and
-raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
+The core asks for minor 2 for a judged head and for minor 4 for a fixer. A job with no such
+host waits with the binding `runtime` and raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
 the waiting job. In the other direction nothing waits: a daemon of minor 2 under an older core
 gets two empty fields and writes no file.
 
@@ -1152,10 +1154,37 @@ in at most 100 bytes. So it is one path segment, and never `head`, `CLAUDE.md` o
 name is used once, and `last-failure.txt` is the daemon's own. There are at most 16 files, and their
 names and texts have at most 4 MiB together, a quarter of MESSAGE_MAX (§3.2). The daemon refuses the
 `Assign` otherwise, with `OTHER`, and the text gives the number of the file and not its name. The
-rule is one function in `fc-proto`, so that the core can hold its files to it before it sends them.
+rule is one function in `fc-proto`, so that a test in the core can hold its files to it.
+It holds for the files beside a worktree too. Today only the daemon checks an `Assign`, and the core
+keeps each text small enough: the largest set of a fixer is just below the limit (tested).
 
 The core offers such a job only to a daemon of `protocol_minor` 3 or later. An older one sees an
 `Assign` that names no branch, and rejects it.
+
+**The files beside a worktree** [MWE] (**judgment**, F5-J122). A fixer works in a worktree, and
+its prompt names texts that others chose. An `Assign` carries them as `Worktree.files` too, under the
+rule of F5-J112. The daemon writes them in the directory `<root>/<task_id>/a<attempt>-files`, next to
+the worktree `a<attempt>`, before the run starts. The prompt names them from the worktree, as
+`../a<attempt>-files/<name>`. They are not in the worktree, so no commit can hold one, and the keep
+rules of cleanup do not take them for work. If a file cannot be written, the daemon removes the
+worktree and answers with a `Reject` with `WORKTREE_FAILED`. The directory goes when the worktree is
+removed, and also when cleanup finds the worktree gone already. The worktree itself can take the
+branch from the owner's on the same host (F5-J110, above).
+
+| file | holds | when |
+|---|---|---|
+| `findings.txt` | the review that blocks the head, as in `previous-verdict.txt` | the reason is `block` |
+| `queue-removal.txt` | GitHub's word for the removal | the reason is `queue-removal` and GitHub gave one |
+| `checks.txt` | the name and the run id of each required check that failed | a check failed, whatever the reason |
+| `task.txt` | the title and the text of the row in `fix_of` | always |
+| `task-brief.txt` | the brief of that row | always |
+| `own-brief.txt` | the brief of the fix row, with its `last_failure` | an attempt before this one left one |
+
+A brief is cut to 384 KiB in its file, so that all files stay under the limit of F5-J112. Jobs keep it to
+256,000 bytes, but the `brief_final` of a result can take it past that (F5-J92). So `next_step`,
+`finished` and `last_failure` stand first in the file, and a cut takes the end of the rest.
+
+Each line of somebody else's text has the mark of F5-J66.
 
 ### 3.11 The daemon-local MCP server
 
@@ -1319,9 +1348,10 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   whatever the daemon's user can read; the boundary is the host account and
   the absence of secrets in the worktree and the agent's environment (F5-J11).
   A kind that must run no shell at all leaves `Bash` out of `--tools`. There
-  is no `gh` in any profile: the core is the only GitHub client (flow 6). The
-  fixer's failing run log is fetched by the core and put in the rendered
-  prompt.
+  is no `gh` in any profile: the core is the only GitHub client (flow 6). A
+  fixer therefore has the names and the run ids of the failed checks, and no log of them.
+  The log is text of others, so it comes as a file beside the worktree (§3.10) and never
+  in the prompt. The core does not fetch it yet.
 - **The typed result comes from the stream's final `result` event,
   `structured_output`** (verified, round 10). With `--json-schema`, `claude -p`
   retries schema mismatches inside the run on its own (confirmed, G7).
@@ -1512,15 +1542,27 @@ reads.
        {"properties": {"reason": {"const": "duplicate"},
                        "of_task": {"type": "string"}}}]},
     "needs_decision": {"type": "string",
-                       "description": "a decision id, or a key of questions[] [MWE]"},
-    "fixed_run_id": {"type": "string", "description": "fixer: the failing run it fixed"}
+                       "description": "a decision id, or a key of questions[] [MWE]"}
   },
   "allOf": [
     {"if": {"properties": {"outcome": {"const": "hold"}}}, "then": {"required": ["hold"]}},
     {"if": {"properties": {"outcome": {"const": "finish-needs-decision"}}},
-     "then": {"required": ["needs_decision"]}},
-    {"if": {"properties": {"kind": {"const": "fixer"}}}, "then": {"required": ["branch"]}}
+     "then": {"required": ["needs_decision"]}}
   ]
+}
+```
+
+The payload of a `fixer` (schema `fixer/1`) has fewer fields (**judgment**, F5-J120). `branch` and
+`follow_ups` are the ones of a worker:
+
+```json
+{
+  "required": ["outcome", "branch"],
+  "properties": {
+    "outcome":    {"enum": ["finish", "checkpoint"]},
+    "branch":     {"required": ["name", "head_sha"]},
+    "follow_ups": {"type": "array", "maxItems": 20}
+  }
 }
 ```
 
@@ -1534,7 +1576,29 @@ typed field):
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
 | `finish-needs-decision` | follow-up carrying the context with `needs` on the decision, and where the pushed work is; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
 | `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone, and its `needs` and `rulings[]`, with the rulings that the parent ran with added [MWE] ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). If the parent's goal is no longer `open`, the row goes to the maintenance lane instead of being refused ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; `needs` and `rulings[]` **judgment** (F2-J16, F2-J17); the maintenance lane **judgment** (F11-J28); the cap **judgment** (J123) |
-| fixer | additionally: the attested head must differ from the head the round started on, and equal `branch.head_sha` (T-2072); the core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
+| fixer | `finish` and `checkpoint` only. The attested branch must be the one of the task in `fix_of`, at `branch.head_sha`, or the result is refused as `unattested-head`. The head must differ from `fix_of.head_sha`, the head the round started on (T-2072), or it is refused as `unmoved-head` (F5-J121). Both refusals count. The row stays `running`, and no PR is opened. The core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
+
+**What a fixer is told** [MWE]. The prompt says what is wrong for each reason in `fix_of`, which files
+hold the words of others (§3.10), what the run may change and how it ends. It holds the ids of the
+blocking findings, the run ids of the failed checks, the PR, the branch and the head, and no word
+that somebody else chose (F5-J33). An `unstick` reason is the driver's and stands in it. A conflict
+is solved with a merge of the integration branch, because the push after a rebase needs force. The run
+changes only what the repair needs, on that branch, weakens no test or check, and opens no PR. The
+reason for a corrected test stands at the test, where the next review reads it. The branch can have
+commits after the head of the round. When they repair all of it, the run finishes with the head as it
+is. When there are none and it finds nothing to change, it writes what it tried with `brief_update` and finishes. That
+result is refused and counts, so a round that nobody can repair reaches the driver
+(**judgment**, F5-J125).
+
+**A finding that the fixer disputes** [MWE] (**judgment**, F5-J123). The fixer has no field for it,
+and `previous` stays the reviewer's (§5.6). The fixer shows in the head why the finding is wrong, with
+a test or, when no test can show it, with a comment at the place, which states a fact about the code
+and does not mention the review. The next review reads that head,
+its diff, the task and the old findings, and sets `fixed` when the finding does not block any more, also
+when it was wrong (F5-J46). It never sees the result or the brief of the fixer.
+
+**The follow-ups of a fixer** take the priority and the goal of the row in `fix_of`, not the `P0`
+of the repair (**judgment**, F5-J124).
 
 The PR title and body are display text only; no rule reads them (confirmed, Q2).
 
@@ -1793,8 +1857,9 @@ writes it ([§1.15](../05-glossary.md#115-brief); **judgment**, J82).
   runner gets its own brief keyed by `job_id`, seeded from the task's brief at
   dispatch; when the judge picks a runner, `brief.adopted {task_id, job_id}`
   makes the winner's brief the task's brief, and the loser's brief stays with
-  its job for the record. A `fix_of` row has its own task brief, seeded with
-  the handoff section of the brief of the task in `fix_of` (J79).
+  its job for the record. A `fix_of` row has its own task brief, which
+  starts empty. Its run reads the brief of the task in `fix_of` as `task-brief.txt`
+  (§3.10, F5-J122).
 - **Tool.** `brief_update(ops[])`, where an op is `set` (scalar fields),
   `append` (list fields) or `replace` (whole field). Only the current attempt
   may write (refusal 6) (**judgment**, F5-J22).
@@ -2294,6 +2359,10 @@ first of them, and what a person can do: set a STOP on the class of the task and
 run ends. No scope names one task, so that STOP holds the other tasks of the class too. Then the
 person pushes help to the branch of the task, because the next run starts from its remote head, or
 drops the task, which is final. The last step is to clear the STOP.
+
+A fixer hands over in the same way. No STOP on launches holds its row ([flow 4 §4](flow-04-scheduling.md#4-the-gates)),
+and a row is not dropped while it runs. So its alert names two other ways: push help to the branch, or
+close the pull request, which ends the repair (**judgment**, F5-J126).
 
 **Who gets it** (**judgment**, F5-J100, F5-J101):
 
@@ -3249,6 +3318,37 @@ The next eight are of 2026-12-23, for the `review` job.
   `refs/worktree/`, because git's maintenance does not see those of another worktree. Rejected: a push to
   origin, because nobody asked for that branch there. Rejected: no end, because every repair would add
   refs for ever.
+- **F5-J120** (2026-12-24, [MWE]): the result of a fixer has the outcomes `finish` and `checkpoint`,
+  and a `finish` names its branch (§5.2). Its row works on the PR of another row, so it has nothing to
+  hold and no decision to wait for. A run that cannot repair the PR leaves that to the ladder
+  ([flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder)). `pr` is gone because the PR is
+  open, and `fixed_run_id` because `fix_of.checks` has the run ids. Rejected: the payload of a worker
+  with rules for a fixer. The run would then read of outcomes that the core refuses.
+- **F5-J121** (2026-12-24, [MWE]; narrows J79): a fix has to move the head in `fix_of.head_sha`, and not
+  the head that its attempt started from. An attempt can push the repair and die, and the next one
+  finds nothing left to do. A person can push it too, before the first attempt starts. The refusal is
+  `unmoved-head`, an `invalid-result` death that counts.
+  Rejected: to compare with the attempt's own start, which would refuse that finished repair. Rejected:
+  to call it `unattested-head`, because the daemon did attest that head.
+- **F5-J122** (2026-12-24, [MWE]; extends F5-J33, F5-J66 and F5-J112): the words of others reach a fixer as files
+  beside its worktree, from `protocol_minor` 4 (§3.10). They are the list of F5-J112 and obey its rule.
+  Rejected: files in the worktree, which `git add` would commit and cleanup would keep. Rejected:
+  the texts in the prompt, as for a worker, whose text the driver chose or accepted. A finding and the name of a check are chosen by whoever wrote the head.
+- **F5-J123** (2026-12-24, [MWE]): a fixer answers a finding that it disputes in the head (§5.2). The
+  head then moves, so the round ends in a new review. Rejected: a list `disputed[]` in the result, which
+  the next review would read. It gives the author of the change a way to talk to the reviewer
+  that the diff does not show.
+- **F5-J124** (2026-12-24, [MWE]; narrows J10): a follow-up of a fixer inherits from the row in
+  `fix_of` (§5.2). Its `source` still names the fix row. Rejected: the fix row as for every other
+  parent, because each fault that a fixer sees beside its repair would then be `P0`.
+- **F5-J125** (2026-12-24, [MWE]): a fixer that finds nothing to change finishes with an unmoved head
+  and is refused (§5.2). Rejected: an outcome for it. A red check that passes again is for the core
+  to see, and the word of the run would end a round that repaired nothing. Rejected: an
+  empty commit, which passes the check of the head and says nothing.
+- **F5-J126** (2026-12-24, extends F5-J105): a fixer gets the directive at its budget and raises
+  `handovers` at its fifth handover, as a worker does (§8.2). Its alert names a push to the branch and
+  the close of the pull request, because no STOP holds a repair (F4-J7). Rejected: the text of a
+  worker, whose first step would hold nothing back.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

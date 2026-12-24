@@ -3,6 +3,7 @@
 //! a wire type.
 
 mod assign;
+mod fixer;
 mod prompt;
 mod review;
 mod schema;

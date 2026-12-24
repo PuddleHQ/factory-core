@@ -30,7 +30,7 @@ use fc_daemon::stream::epoch_ts;
 use fc_proto::hostlink::v1::{
     Accept, Assign, BranchAttestation, Cause, Death, DirectiveDelivered, Exit, LimitError, Limits,
     Reject, Result as RunResult, ResultResume, RuntimeEvent, RuntimeInfo, SessionInit, Started,
-    Totals, Turn, Worktree, daemon_msg::Body, reject::Reason, runtime_event::Kind,
+    TextFile, Totals, Turn, Worktree, daemon_msg::Body, reject::Reason, runtime_event::Kind,
 };
 use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, kill};
@@ -64,8 +64,12 @@ impl Runtime for Sh {
         c.args(["-c", &self.0]);
         c
     }
+    /// As for the fake runtime: a coverage build leaves no counters in the
+    /// worktree, which cleanup would keep as a dirty tree.
     fn env(&self) -> Vec<(&'static str, OsString)> {
-        Vec::new()
+        let name = "LLVM_PROFILE_FILE";
+        let path = std::env::var_os(name);
+        path.map(|path| (name, path)).into_iter().collect()
     }
 }
 
@@ -609,6 +613,58 @@ async fn a_run_on_the_branch_of_another_is_rejected_until_that_one_has_ended() {
         ["A5-1", "A5-3"].map(|job| git(&rig.worktree(job), &["branch", "--show-current"])),
         ["", "task/A5-1"]
     );
+}
+
+/// Nothing cleans up the owner's worktree while its pull request is open, so a
+/// repair on the same host finds it there, on the branch (F5-J110, F5-J122).
+#[tokio::test]
+async fn a_repair_takes_the_branch_from_the_owners_ended_worktree_with_its_files_beside_it() {
+    let script = format!(
+        "cat ../a1-files/task.txt >> README; \
+         git -c user.name=t -c user.email=t@example.invalid commit -qam change --allow-empty; \
+         git push -q; echo {init}; echo {done}; cat >/dev/null",
+        init = init_line(),
+        done = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let branch = |job| git(&rig.worktree(job), &["branch", "--show-current"]);
+    let head = |job| git(&rig.worktree(job), &["rev-parse", "HEAD"]);
+    rig.run(rig.assign("A9-1", "sh", &json!({}))).await;
+    let owners_head = head("A9-1");
+    assert_eq!(branch("A9-1"), "task/A9-1");
+    let mut assign = on_the_branch_of(&rig, "A9-1", "A9-2", &json!({}));
+    assign.runtime = "sh".into();
+    let worktree = assign.worktree.as_mut().unwrap();
+    worktree.files = vec![text_file("task.txt", "the owner's task\n")];
+    let repo = worktree.repo.clone();
+
+    let bodies = rig.run(assign).await;
+
+    assert_eq!(["A9-1", "A9-2"].map(branch), ["", "task/A9-1"]);
+    assert_eq!(head("A9-1"), owners_head);
+    let repair = rig.worktree("A9-2");
+    let log = git(&repair, &["log", "--format=%H", "-2"]);
+    let repaired = head("A9-2");
+    assert_eq!(log, format!("{repaired}\n{owners_head}"));
+    assert_eq!(
+        git(&repair, &["show", "HEAD:README"]),
+        "seed\nthe owner's task"
+    );
+    let Some(Body::Result(result)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    let read = result.branch.as_ref().unwrap();
+    assert_eq!(
+        (&*read.branch, &*read.remote_head_sha),
+        ("task/A9-1", &*repaired)
+    );
+    let files = repair.with_file_name("a1-files");
+    assert!(files.join("task.txt").exists());
+    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &repair, "task/A9-1")
+        .await
+        .unwrap();
+    assert!(!repair.exists() && !files.exists());
+    assert!(rig.worktree("A9-1").exists());
 }
 
 /// Such an attempt has no runtime yet, and is about to start one.
@@ -3250,4 +3306,84 @@ fn an_attempts_marker_and_mcp_config_name_it() {
                      "--job", "J-1", "--attempt", "1"],
         }}})
     );
+}
+
+fn text_file(name: &str, text: &str) -> TextFile {
+    TextFile {
+        name: name.into(),
+        text: text.into(),
+    }
+}
+
+/// F5-J122: the run reads them from its worktree, no commit can hold them, and
+/// they go with the worktree.
+#[tokio::test]
+async fn the_files_of_an_assignment_stand_beside_its_worktree_until_that_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    let beside = fc_proto::beside::from_worktree(1);
+    let script = format!(
+        "{{ ls {beside}; cat {beside}/findings.txt; git status --porcelain; }} > {seen}; \
+         echo {init}; echo {done}; cat >/dev/null",
+        seen = seen.display(),
+        init = init_line(),
+        done = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let mut assign = rig.assign("J-9", "sh", &json!({}));
+    let repo = {
+        let worktree = assign.worktree.as_mut().unwrap();
+        worktree.files = vec![
+            text_file("findings.txt", "V-3.1\n"),
+            text_file("task.txt", "T-1\n"),
+        ];
+        worktree.repo.clone()
+    };
+    let worktree = rig.worktree("J-9");
+    let files = worktree.with_file_name("a1-files");
+    // What a placement of the same attempt left before the daemon died.
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("old.txt"), "old").unwrap();
+
+    rig.run(assign).await;
+
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "findings.txt\ntask.txt\nV-3.1\n"
+    );
+    assert!(files.exists());
+    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &worktree, "task/J-9")
+        .await
+        .unwrap();
+    assert!(!worktree.exists() && !files.exists());
+}
+
+#[tokio::test]
+async fn an_assignment_without_files_has_no_directory_beside_its_worktree() {
+    let rig = Rig::new(vec![("sh", sh("exit 1"))]);
+
+    rig.run(rig.assign("J-9", "sh", &json!({}))).await;
+
+    assert!(rig.worktree("J-9").exists());
+    assert!(!rig.worktree("J-9").with_file_name("a1-files").exists());
+}
+
+/// The prompt names the files, so a run without them is not started, and its
+/// worktree does not stay behind.
+#[tokio::test]
+async fn an_assignment_whose_files_cannot_be_written_is_rejected() {
+    let rig = Rig::new(vec![("sh", sh("exit 1"))]);
+    let mut assign = rig.assign("J-9", "sh", &json!({}));
+    assign.worktree.as_mut().unwrap().files = vec![text_file("no/such/dir", "x")];
+
+    let bodies = rig.run(assign).await;
+
+    let [Body::Reject(reject)] = bodies.as_slice() else {
+        panic!("no reject: {bodies:#?}");
+    };
+    assert_eq!(reject.reason, Reason::WorktreeFailed as i32);
+    let path = rig.worktree("J-9").with_file_name("a1-files/no/such/dir");
+    let failed = format!("writing {}: ", path.display());
+    assert!(reject.detail.starts_with(&failed), "{}", reject.detail);
+    assert!(!rig.worktree("J-9").exists());
 }

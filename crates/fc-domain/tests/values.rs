@@ -306,9 +306,22 @@ fn a_limit_hit_stops_the_pool_until_its_reset() {
 }
 
 #[test]
-fn a_review_judges_a_head_and_a_worker_does_not() {
+fn a_review_judges_a_head_and_the_kinds_of_a_task_do_not() {
     assert!(JobKind::Review.judges_a_head());
     assert!(!JobKind::Worker.judges_a_head());
+    assert!(!JobKind::Fixer.judges_a_head());
+}
+
+#[test]
+fn a_kind_of_job_has_the_name_that_its_schema_starts_with() {
+    for (kind, name) in [
+        (JobKind::Worker, "worker"),
+        (JobKind::Fixer, "fixer"),
+        (JobKind::Review, "review"),
+    ] {
+        assert_eq!(kind.to_string(), name);
+        assert_eq!(kind.schema(), format!("{name}/1"));
+    }
 }
 
 /// Flow 5 §3.10: a host is offered a job only when its daemon can place what
@@ -334,12 +347,14 @@ fn an_older_daemon_places_no_judged_head_and_no_branch_to_read() {
             JobKind::Worker.checkout(),
             JobKind::Review.checkout(),
             Checkout::ReadBranch,
+            JobKind::Fixer.checkout(),
         ]
         .map(|checkout| daemon(minor).places(checkout))
     };
 
-    assert_eq!(places(0), [true, false, false]);
-    assert_eq!(places(1), [true, false, false]);
-    assert_eq!(places(2), [true, true, false]);
-    assert_eq!(places(3), [true, true, true]);
+    assert_eq!(places(0), [true, false, false, false]);
+    assert_eq!(places(1), [true, false, false, false]);
+    assert_eq!(places(2), [true, true, false, false]);
+    assert_eq!(places(3), [true, true, true, false]);
+    assert_eq!(places(4), [true, true, true, true]);
 }

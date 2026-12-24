@@ -25,6 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
+use crate::beside;
 use crate::config::Config;
 use crate::cred::Creds;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
@@ -365,6 +366,17 @@ async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Co
         Ok(p) => p,
         Err(e) => return End::Rejected(Reason::WorktreeFailed, format!("{e:#}")),
     };
+    // `prepare` wrote the files of a run that only reads beside its checkout.
+    if !wt.only_reads()
+        && let Err(e) = beside::write(&placed.worktree, &wt.files)
+    {
+        // The core learns a path from `Started` only, so nothing else would
+        // ever remove this worktree.
+        git::remove(&ctx.cfg, &wt.repo, &placed.worktree, &placed.branch)
+            .await
+            .ok();
+        return End::Rejected(Reason::WorktreeFailed, format!("{e:#}"));
+    }
     rec.phase = Phase::Accepted {
         placed: placed.clone(),
     };

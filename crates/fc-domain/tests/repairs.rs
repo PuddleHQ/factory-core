@@ -25,6 +25,13 @@ fn area(area: &str) -> StopScope {
     StopScope::Area(area.into())
 }
 
+fn fixer_class() -> TaskClass {
+    TaskClass {
+        kind: JobKind::Fixer,
+        ..worker_class()
+    }
+}
+
 fn host_tag(tag: &str) -> StopScope {
     StopScope::HostTag(tag.into())
 }
@@ -91,15 +98,10 @@ fn two_red_prs(pool: Option<&str>) -> Sim {
 /// T-`n`, which repairs the pull request of T-1 or T-2, in the area and with the
 /// file of that row.
 fn fix_row(n: u64, owner: u64) -> TaskCreated {
-    let mut row = task(n, Priority::P0);
+    let mut row = common::fix_row(n);
     row.footprint.files = vec![FILE.into()];
-    row.fix_of = Some(FixOf {
-        task_id: TaskId(owner),
-        repo: REPO.into(),
-        pr: owner + 6,
-        head_sha: HEAD.into(),
-        reason: FixReason::Conflict,
-    });
+    let fix = row.fix_of.as_mut().unwrap();
+    (fix.task_id, fix.pr) = (TaskId(owner), owner + 6);
     row
 }
 
@@ -173,22 +175,8 @@ fn pushes(sim: &mut Sim, n: u64, owner: u64) {
 }
 
 fn push_from(sim: &mut Sim, at: AttemptRef, owner: u64, sha: &str) {
-    let batch = [
-        finish_with_branch(at, sha),
-        EventBody::ResultApplied(ResultApplied {
-            at,
-            outcome: Applied::Worker {
-                outcome: WorkerOutcome::Finish,
-            },
-        }),
-        released(at, ReleaseCause::Ended),
-        job_finished(at.job_id.0, JobOutcome::Succeeded),
-        head_attested(owner + 6, sha, at),
-    ];
-    for body in batch {
-        fold(sim, body);
-    }
-    sim.tick();
+    let decisions = sim.input(fixer_pushed(at, &format!("task/T-{owner}"), sha));
+    assert!(decisions.contains(&head_attested(owner + 6, sha, at)));
     show(sim, owner + 6, sha, Conclusion::Success);
 }
 
@@ -215,6 +203,7 @@ fn no_stop_on_launches_holds_a_fix_row_and_each_holds_a_plain_p0_row() {
     for scope in [StopScope::Hard, area("core"), class, host_tag("linux")] {
         let mut sim = two_red_prs(None);
         stop(&mut sim, scope.clone());
+        stop(&mut sim, StopScope::TaskClass(fixer_class()));
         let mut other = task(3, Priority::P0);
         other.footprint.files = vec![];
 
@@ -483,16 +472,16 @@ fn a_fix_row_waits_for_its_room_and_passes_a_large_p0_row_that_waits_for_more() 
         cores_milli: 12_000,
         ..WORKER_SIZE
     };
-    let large_class = TaskClass {
-        area: "large".into(),
-        ..worker_class()
-    };
-    let stats = state::ClassStats {
-        class: large_class,
+    let of_a_large_row = |class| state::ClassStats {
+        class: TaskClass {
+            area: "large".into(),
+            ..class
+        },
         peaks: vec![peak; 5],
         runs: vec![],
     };
-    sim.state.class_stats.push(stats);
+    let stats = [worker_class(), fixer_class()].map(of_a_large_row);
+    sim.state.class_stats.extend(stats);
     host(&mut sim, "h1", 16, 9, &["linux"]);
     add(&mut sim, plain(3, Priority::P2));
     add(&mut sim, plain(4, Priority::P2));
@@ -847,8 +836,9 @@ impl Walk {
                 add(&mut self.sim, row);
             }
             4 | 5 => {
-                let class = StopScope::TaskClass(worker_class());
-                let scopes = [StopScope::Hard, area("core"), host_tag("linux"), class];
+                let [worker, fixer] = [worker_class(), fixer_class()].map(StopScope::TaskClass);
+                let (area, tag) = (area("core"), host_tag("linux"));
+                let scopes = [StopScope::Hard, area, tag, worker, fixer];
                 let scope = self.one_of(&scopes);
                 let until = self.sim.clock + self.one_of(&[Span::mins(10), HOUR]);
                 self.sim.input(EventBody::StopSet(StopSet {

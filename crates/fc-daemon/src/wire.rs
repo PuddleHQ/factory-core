@@ -69,10 +69,12 @@ pub fn check(body: &Body) -> Result<(), String> {
             if !wt.read_branch.is_empty() {
                 return read_checkout(&a.job_id, &wt);
             }
-            if !wt.files.is_empty() {
-                return Err("only a checkout to read has files beside it".to_owned());
-            }
+            check_files(&wt.files)?;
             if wt.judged_head {
+                // Nothing writes them, and its prompt could name them.
+                if !wt.files.is_empty() {
+                    return Err("a judged head has no list of files".to_owned());
+                }
                 // Checked out at its commit, on no branch.
                 if !wt.branch.is_empty() || wt.start_from_sha.is_empty() {
                     return Err("a judged head names its commit and no branch".to_owned());

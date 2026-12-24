@@ -18,7 +18,7 @@ use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
     JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
-use crate::result::{Outcome, parse_worker_result};
+use crate::result::{Outcome, parse_fixer_result, parse_worker_result};
 use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup, Close,
@@ -1459,23 +1459,19 @@ impl State {
     }
 
     fn result_applied(&mut self, e: &ResultApplied) {
-        if let Applied::Worker { outcome } = e.outcome
-            && outcome != WorkerOutcome::Checkpoint
-        {
+        let outcome = e.outcome.of_a_row();
+        if outcome.is_some_and(|outcome| outcome != WorkerOutcome::Checkpoint) {
             self.run_measured(e.at);
         }
         let Some(attempt) = self.attempt_mut(e.at) else {
             return;
         };
-        let outcome = match e.outcome {
-            Applied::Worker { outcome } => outcome,
+        let Some(outcome) = outcome else {
             // A review ends its job and leaves no brief behind.
-            Applied::Review { .. } => {
-                attempt.state = AttemptState::Ended;
-                // The judgment holds what the core keeps of it.
-                attempt.result = None;
-                return;
-            }
+            attempt.state = AttemptState::Ended;
+            // The judgment holds what the core keeps of it.
+            attempt.result = None;
+            return;
         };
         // A checkpoint is a planned death: its `death.classified` follows.
         if outcome != WorkerOutcome::Checkpoint {
@@ -1488,19 +1484,28 @@ impl State {
             .attestation
             .as_ref()
             .map(|a| a.remote_head_sha.clone());
-        let parsed = parse_worker_result(&received.payload).ok();
+        let payload = &received.payload;
+        let parsed = if let Applied::Fixer { .. } = e.outcome {
+            // One that finishes always names its branch.
+            let result = parse_fixer_result(payload).ok();
+            result.map(|result| (true, result.brief_final))
+        } else {
+            let result = parse_worker_result(payload).ok();
+            result.map(|result| {
+                let named = matches!(result.outcome, Outcome::Finish { branch: Some(_) });
+                (named, result.brief_final)
+            })
+        };
         // The fence of §3.7 lands the head that the attempt speaks for: the
         // one it named, or the one it started from and left in place. Any
         // other head on the branch is somebody else's push (F5-J60).
-        let named = parsed
-            .as_ref()
-            .is_some_and(|result| matches!(result.outcome, Outcome::Finish { branch: Some(_) }));
+        let named = parsed.as_ref().is_some_and(|(named, _)| *named);
         let speaks =
             outcome == WorkerOutcome::Finish && (named || attempt.unmoved_head().is_some());
         if speaks {
             attempt.reported_head_sha.clone_from(&head);
         }
-        let last = parsed.map(|result| result.brief_final);
+        let last = parsed.map(|(_, last)| last);
         let max = self.brief_max();
         if let Some(task) = self.task_of_mut(e.at.job_id) {
             if let Some(last) = last {

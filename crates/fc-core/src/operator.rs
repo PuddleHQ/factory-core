@@ -1226,6 +1226,7 @@ mod tests {
                         pr: pr.number,
                         head_sha: "abc".into(),
                         reason: FixReason::Conflict,
+                        checks: Vec::new(),
                     }),
                 ),
                 changed(TaskId(3), TaskState::Running, TransitionCause::Dispatch),

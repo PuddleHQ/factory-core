@@ -2,8 +2,8 @@
 
 use super::prompt::render_prompt;
 use super::schema::result_schema;
-use super::{review, wire_name};
-use fc_domain::model::{JobKind, ReviewSubject, TasklessWork};
+use super::{fixer, review, wire_name};
+use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
 use fc_domain::state::{Attempt, Job, Owner, State, Task, Wait};
 use fc_domain::{AttemptRef, RepoName};
@@ -17,6 +17,7 @@ pub const FAKE_RUNTIME: &str = "fake";
 #[derive(Debug, Clone, Copy)]
 pub enum Assigned<'a> {
     Task(&'a Task),
+    Fix(fixer::Round<'a>),
     Review {
         subject: &'a ReviewSubject,
         wait: &'a Wait,
@@ -31,7 +32,24 @@ impl<'a> Assigned<'a> {
     #[must_use]
     pub fn of(state: &'a State, job: &'a Job) -> Option<Self> {
         match &job.owner {
-            Owner::Task { task_id, .. } => state.tasks.get(task_id).map(Self::Task),
+            Owner::Task { task_id, .. } => {
+                let row = state.tasks.get(task_id)?;
+                let fix = row.fix_of.as_ref().filter(|_| row.kind == TaskKind::Fixer);
+                Some(fix.map_or(Self::Task(row), |fix| {
+                    let judgment = match &fix.reason {
+                        FixReason::Block { judgment_id } => state.judgments.get(judgment_id),
+                        FixReason::Checks
+                        | FixReason::Conflict
+                        | FixReason::QueueRemoval { .. } => None,
+                    };
+                    Self::Fix(fixer::Round {
+                        row,
+                        fix,
+                        owner: state.tasks.get(&fix.task_id),
+                        judgment,
+                    })
+                }))
+            }
             Owner::Own { job, wait, .. } => Some(match &job.work {
                 TasklessWork::Review { subject } => Self::Review {
                     subject,
@@ -49,6 +67,7 @@ impl<'a> Assigned<'a> {
     pub fn repo(&self) -> Option<&'a RepoName> {
         match self {
             Self::Task(task) => Some(&task.repo),
+            Self::Fix(round) => Some(&round.fix.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
         }
     }
@@ -83,6 +102,18 @@ pub fn assign(
                 ..pb::Worktree::default()
             },
         ),
+        Assigned::Fix(round) => {
+            let (prompt, files) = fixer::run(round, at.attempt, &base_branch);
+            let prompt = if fake { round.row.text.clone() } else { prompt };
+            let worktree = pb::Worktree {
+                branch: round.row.branch(),
+                start_from_sha: round.fix.head_sha.clone(),
+                task_id: round.row.task_id.to_string(),
+                files,
+                ..pb::Worktree::default()
+            };
+            (JobKind::Fixer, prompt, worktree)
+        }
         Assigned::Review {
             subject,
             wait,

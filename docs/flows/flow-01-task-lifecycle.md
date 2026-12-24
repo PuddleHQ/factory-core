@@ -120,13 +120,14 @@ the row otherwise:
 - `prs` ([§1.1](../05-glossary.md#11-taskstate)): the structured PR column, empty at creation; the core fills it
   when a PR is linked, through the one event `task.pr_linked` (confirmed
   2026-12-13, Q2; the event **judgment**, J93).
-- `fix_of` — on a fixer row only: `{task_id, repo, pr, head_sha, reason}`, the task whose PR it
-  fixes (confirmed 2026-12-20, decision A), the head that the round started on, and why it started. A
+- `fix_of` — on a fixer row only: `{task_id, repo, pr, head_sha, reason, checks}`, the task whose PR it
+  fixes (confirmed 2026-12-20, decision A), the head that the round started on, why it started, and
+  the required checks that failed on that head. A
   round can take several attempts, and the head that a later one starts from can be the
   push of an earlier one, so only the row can say which head the fix has to move
-  (**judgment**, J79). The `reason` is `block` with the id of the judgment and the
-  required checks that failed as well, `checks` with the failed required checks,
-  `conflict`, or `queue-removal` with GitHub's word for it. A check has its name and its
+  (**judgment**, J79). The `reason` is `block` with the id of the judgment, `checks`,
+  `conflict`, or `queue-removal` with GitHub's word for it. The `checks` stand beside it and not in
+  it, because a head can be in conflict and red at once. A check has its name and its
   run id. The row keeps the reason because the PR can move on before a later attempt
   starts. It names at most FIX_CHECKS_MAX (50) checks, and each text of GitHub is cut to
   FIX_TEXT_MAX (500) characters (**judgment**, J79). The run gets those texts in a file
@@ -267,6 +268,8 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    queue-failed/merge-failed PR — fresh per round, the old worker stopped first
    (traps `fresh-fixer`: resumed agents drop directives). The fixer's prompt names
    the brief's handoff section, the PR, the failing run and every later directive.
+   What the run reads, what it may change and how it ends is in
+   [flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload).
    A new round closes the earlier fixer row `done` with `finished_by` the new one, and
    one row at a time writes the branch ([flow 6 §7](flow-06-landing.md#7-done-semantics),
    **judgment**, F6-J161).

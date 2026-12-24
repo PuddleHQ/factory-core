@@ -28,14 +28,15 @@ use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase};
 use crate::runtime::{ClaudeCli, Fake, Runtime};
 use crate::spool::{Outbox, Spool};
 use crate::stream::cause_of_kill_reason;
-use crate::{git, host, kill, probe, wire};
+use crate::{beside, git, host, kill, probe, wire};
 
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// 1: a judged head and its base come from the remote and not from the
 /// mirror (F5-J39).
 /// 2: the last verdict and the task are written beside the head (F5-J44).
 /// 3: the head of a branch is placed for a run that reads it (F5-J111).
-pub const PROTOCOL_MINOR: u32 = 3;
+/// 4: files are written beside a worktree too (F5-J122).
+pub const PROTOCOL_MINOR: u32 = 4;
 /// `Kill.grace_s` when the core leaves it 0, and the grace of a disposition
 /// KILL, which carries none (F5-J14).
 const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -700,6 +701,9 @@ async fn try_cleanup(ctx: Arc<Ctx>, task_id: &str, paths: Vec<String>) -> std::i
         {
             kept.push(keep("outside the work root"));
         } else if !path.exists() {
+            // The files beside it stay when something else removed it, or when
+            // the daemon died between the two removals.
+            beside::remove(&path);
             removed.push(path.display().to_string());
         } else if let Some(reason) = keep_reason(&path).await {
             kept.push(keep(&reason));

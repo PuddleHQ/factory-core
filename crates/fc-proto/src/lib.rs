@@ -1,8 +1,8 @@
 //! The wire contracts of the core: `factory.hostlink.v1` between the core and
 //! a host daemon (flow 5 §3.1) and `factory.operator.v1` behind the `core` CLI.
 //! [`branch`] is the one rule both ends of the host link hold a branch name to,
-//! [`checkout`] the one rule for the files beside a checkout, and [`link`] the
-//! one rule for the size of a message.
+//! [`checkout`] the one rule for the files beside a checkout or a worktree, and
+//! [`link`] the one rule for the size of a message.
 
 pub mod branch;
 pub mod checkout;
@@ -27,6 +27,21 @@ pub mod judged {
     pub const PREVIOUS_VERDICT: &str = "previous-verdict.txt";
     /// The task the pull request is for: the core's `Worktree.task_text`.
     pub const TASK: &str = "task.txt";
+}
+
+/// Where a run that works in a worktree finds its `Worktree.files`. The core
+/// names them in the prompt and the daemon writes them. For a run that only
+/// reads they stand in its working directory.
+pub mod beside {
+    /// The directory of the files has the name of the worktree with this
+    /// behind it, and stands next to it.
+    pub const SUFFIX: &str = "-files";
+
+    /// The directory for attempt `attempt`, as a path from its worktree.
+    #[must_use]
+    pub fn from_worktree(attempt: u32) -> String {
+        format!("../a{attempt}{SUFFIX}")
+    }
 }
 
 /// `factory.hostlink.v1`: `Register` and the bidirectional `Link` stream.

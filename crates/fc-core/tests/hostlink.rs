@@ -78,7 +78,7 @@ fn register_request() -> pb::RegisterRequest {
         host_id: HOST.into(),
         daemon_version: "test".into(),
         protocol_major: 1,
-        protocol_minor: 2,
+        protocol_minor: 4,
         boot_id: BOOT.into(),
         tags: vec!["linux".into()],
         resources: Some(pb::Resources {

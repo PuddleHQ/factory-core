@@ -1,13 +1,16 @@
-//! What a run that only reads gets, and the text files beside it (flow 5
-//! §3.10). The core checks the files with [`check_files`] when it makes them,
-//! and the daemon before it writes them, so no `Assign` is sent that every
-//! daemon refuses.
+//! What a run that only reads gets, and the text files beside a checkout to
+//! read or a worktree (flow 5 §3.10). The daemon holds the files to
+//! [`check_files`] before it writes them, and refuses the `Assign` of others.
+//! The core does not check them: it keeps each text small enough. The largest
+//! set today, that of a fixer, has 4,059,450 of the 4,194,304 bytes
+//! ([`FILES_BYTES_MAX`]). So a kind of job that gets one more text, such as the
+//! log of a check, has to cut its files in the core.
 #![warn(clippy::pedantic)]
 
 use crate::hostlink::v1::{TextFile, Worktree};
 use crate::judged;
 
-/// The most files beside a checkout.
+/// The most files beside a checkout or a worktree.
 pub const FILES_MAX: usize = 16;
 
 /// The most bytes of the names and the texts of all files together: a quarter
@@ -27,9 +30,10 @@ impl Worktree {
     }
 }
 
-/// Passes files that can be written beside a checkout. A name is one path
-/// segment that ends with `.txt`, so it leads out of no directory, and it is no
-/// file that the runtime takes instructions or settings from.
+/// Passes files that can be written beside a checkout to read or a worktree:
+/// one rule for both, so a kind of job can move from one to the other. A name
+/// is one path segment that ends with `.txt`, so it leads out of no directory,
+/// and it is no file that the runtime takes instructions or settings from.
 ///
 /// # Errors
 ///

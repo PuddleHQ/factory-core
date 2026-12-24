@@ -129,6 +129,9 @@ pub const JUDGED_HEAD_MINOR: u32 = 2;
 /// The `protocol_minor` from which a daemon places the head of a branch for a
 /// run that reads it, with files beside it (flow 5 §3.10, F5-J111).
 pub const READ_BRANCH_MINOR: u32 = 3;
+/// The `protocol_minor` from which a daemon writes files beside a worktree
+/// (flow 5 §3.10, F5-J122).
+pub const BESIDE_FILES_MINOR: u32 = 4;
 
 /// `IDLE_REASON_STALE_H`: nothing has run, and one idle reason has stood, for
 /// this long (flow 4 §6).
@@ -190,6 +193,7 @@ pub const BRIEF_FINAL_TEXT_MAX: usize = 32_000;
 
 /// The result schema id and version of a worker job (flow 5 §5).
 pub const WORKER_SCHEMA: &str = "worker/1";
+pub const FIXER_SCHEMA: &str = "fixer/1";
 
 /// The default reservation of a `review` job. It reads a checkout of the repo
 /// and runs nothing, since it has no shell. It takes the worker's until its
