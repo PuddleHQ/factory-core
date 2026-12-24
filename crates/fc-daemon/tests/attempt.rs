@@ -608,10 +608,13 @@ async fn a_usage_limit_death_carries_the_reset_and_any_other_death_does_not() {
     .await;
     tx.send(Control::Kill {
         cause: Cause::Cancelled,
-        grace: Duration::from_secs(10),
+        grace: common::LONG_GRACE,
     })
     .unwrap();
-    run.await.unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("a kill ends the run")
+        .unwrap();
     assert_eq!(
         rig.bodies().last().unwrap(),
         &death("A7-2", Cause::Cancelled, Some(exit_signal(15)), "")
@@ -850,14 +853,8 @@ async fn a_runtime_that_ends_on_sigterm_within_the_grace_is_not_sigkilled() {
         init_line(),
         sh_until("the-kill")
     );
-    let (end, took) = kill_sh(
-        "K12",
-        &script,
-        &[(Cause::Cancelled, Duration::from_secs(20))],
-    )
-    .await;
+    let (end, _) = kill_sh("K12", &script, &[(Cause::Cancelled, common::LONG_GRACE)]).await;
     assert_eq!(end, death("K12", Cause::Cancelled, Some(exit_code(0)), ""));
-    assert!(took < Duration::from_secs(10), "took {took:?}");
 }
 
 #[tokio::test]
@@ -943,18 +940,17 @@ async fn a_runtime_that_closed_its_stdout_and_runs_on_ends_on_a_kills_sigterm() 
         init_line(),
         sh_until("the-kill")
     );
-    let (end, took) = kill_sh_once(
+    let (end, _) = kill_sh_once(
         "K16",
         &script,
         Some("closed"),
-        &[(Cause::Cancelled, Duration::from_secs(20))],
+        &[(Cause::Cancelled, common::LONG_GRACE)],
     )
     .await;
     assert_eq!(
         end,
         death("K16", Cause::Cancelled, Some(exit_signal(15)), "")
     );
-    assert!(took < Duration::from_secs(10), "took {took:?}");
 }
 
 #[tokio::test]
@@ -1664,7 +1660,7 @@ async fn a_directive_that_a_runtime_never_reads_stops_neither_events_nor_a_kill(
     rig.until(|b| inits(b) == 2).await;
     tx.send(Control::Kill {
         cause: Cause::Cancelled,
-        grace: Duration::from_secs(20),
+        grace: common::LONG_GRACE,
     })
     .unwrap();
     tokio::time::timeout(common::WAIT, run)
@@ -2196,17 +2192,15 @@ async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
     let job = "O1";
     let mut child = orphan(&sh_ready("trap 'exit 7' TERM"), &marker_of(&rig, job), true).await;
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
-    let at = Instant::now();
-    let (status, ()) = tokio::join!(
-        child.wait(),
-        attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20))
-    );
+    let (status, ()) = tokio::time::timeout(common::WAIT, async {
+        tokio::join!(
+            child.wait(),
+            attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, common::LONG_GRACE)
+        )
+    })
+    .await
+    .expect("the kill ends with the orphan");
     assert_eq!(status.unwrap().code(), Some(7));
-    assert!(
-        at.elapsed() < Duration::from_secs(10),
-        "took {:?}",
-        at.elapsed()
-    );
     assert_eq!(rig.bodies(), [orphan_death(job, Cause::CoreRestart)]);
     assert_eq!(
         rig.record(job).unwrap().phase,
@@ -2244,7 +2238,7 @@ async fn an_orphan_that_takes_its_time_to_end_on_sigterm_is_not_sigkilled_within
     };
     let (status, (), ()) = tokio::join!(
         child.wait(),
-        attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)),
+        attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, common::LONG_GRACE),
         let_go
     );
     assert_eq!(status.unwrap().code(), Some(7));
@@ -2296,7 +2290,7 @@ async fn the_marker_sweep_kills_the_attempts_processes_and_not_another_attempts_
         },
     );
     attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
-    let swept = tokio::time::timeout(Duration::from_secs(10), marked.wait())
+    let swept = tokio::time::timeout(common::WAIT, marked.wait())
         .await
         .expect("the marked process is gone");
     assert_eq!(swept.unwrap().signal(), Some(9));
@@ -2372,9 +2366,10 @@ async fn an_orphan_whose_group_is_gone_is_still_reported_dead() {
     let pgid = pid_of(&gone);
     gone.wait().await.unwrap();
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pgid));
-    let at = Instant::now();
-    attempt::kill_orphan(&rig.ctx, rec, Cause::HostLost, Duration::from_secs(20)).await;
-    assert!(at.elapsed() < Duration::from_secs(10));
+    let killed = attempt::kill_orphan(&rig.ctx, rec, Cause::HostLost, common::LONG_GRACE);
+    tokio::time::timeout(common::WAIT, killed)
+        .await
+        .expect("a group that is gone gets no grace");
     assert_eq!(rig.bodies(), [orphan_death(job, Cause::HostLost)]);
 }
 

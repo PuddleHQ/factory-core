@@ -121,6 +121,8 @@ fn fake_claude(dir: &tempfile::TempDir, script: &str) -> PathBuf {
 
 /// A probe of `script` gets past the first screen and samples, and no key
 /// but the two arrows and the Enter at "Yes" came before the prompt.
+/// The start takes 8 s, and the probe waits 20: a dialog that it does not
+/// pass fails the test before 30 s, which is no time limit of the tests.
 async fn trusts_and_samples(script: &str) {
     let mut core = Core::start().await;
     let scripts = tempfile::tempdir().unwrap();
@@ -128,7 +130,7 @@ async fn trusts_and_samples(script: &str) {
     let host = Host::with_config(
         &core,
         &format!(
-            "[runtimes.claude-cli]\nbin = \"{}\"\n[probe]\ninterval_s = 1\nrefresh_wait_s = 30\ntmux_session = \"probe\"\n",
+            "[runtimes.claude-cli]\nbin = \"{}\"\n[probe]\ninterval_s = 1\nstart_wait_s = 20\nrefresh_wait_s = 30\ntmux_session = \"probe\"\n",
             fake_claude(&scripts, script).display()
         ),
     );
@@ -173,8 +175,11 @@ async fn a_numbered_trust_dialog_gets_enter_only_at_yes() {
     trusts_and_samples(&numbered).await;
 }
 
-/// The one report of a probe whose `claude` shows `pane` and takes no key,
-/// and the keys that reached it.
+/// The report of a failed start of a `claude` that shows `pane` and takes no
+/// key, and the keys that reached it. The probe waits 5 s here, not 30: a
+/// test this short proves a caught mutant at once (docs/08-quality-gates.md).
+/// A stand-in that a busy machine did not start in that time has no `keys`
+/// yet, and the probe's next start counts.
 async fn failed_start(pane: &str) -> (String, String) {
     let mut core = Core::start().await;
     let scripts = tempfile::tempdir().unwrap();
@@ -185,7 +190,7 @@ async fn failed_start(pane: &str) -> (String, String) {
     let host = Host::with_config(
         &core,
         &format!(
-            "[probe]\ninterval_s = 1\ncommand = \"{}\"\n",
+            "[probe]\nstart_wait_s = 5\nrestart_unit_s = 2\nrestart_max_s = 2\ncommand = \"{}\"\n",
             fake_claude(&scripts, &script).display()
         ),
     );
@@ -198,21 +203,17 @@ async fn failed_start(pane: &str) -> (String, String) {
     };
     let mut link = core.reply(reply).await;
 
-    // The harness waits 30 s for one message, which is as long as the start.
-    let started = std::time::Instant::now();
-    let report = loop {
-        if let Some(m) = link.next().await {
-            break m;
+    for _ in 0..3 {
+        let report = link.next().await.unwrap();
+        let Some(Body::UsageProbe(p)) = report.body else {
+            panic!("not a report: {report:?}")
+        };
+        assert_eq!(p.state(), State::Down);
+        if let Ok(keys) = std::fs::read_to_string(host.dir.path().join("state/probe/keys")) {
+            return (p.detail, keys);
         }
-        assert!(started.elapsed() < 3 * WAIT, "no report came");
-    };
-
-    let Some(Body::UsageProbe(p)) = report.body else {
-        panic!("not a report: {report:?}")
-    };
-    assert_eq!(p.state(), State::Down);
-    let keys = std::fs::read_to_string(host.dir.path().join("state/probe/keys")).unwrap();
-    (p.detail, keys)
+    }
+    panic!("the stand-in for claude never started in time");
 }
 
 /// A prompt that is typed at the dialog would answer it with "No, exit".
@@ -221,11 +222,11 @@ async fn a_dialog_that_takes_no_key_is_a_failed_start() {
     let (detail, keys) =
         failed_start(" Trust this folder?\n\n /srv/x\n\n > No, exit\n   Yes, I trust this folder")
             .await;
-    assert_eq!(detail, "claude did not get past its first screen in 30s");
+    assert_eq!(detail, "claude did not get past its first screen in 5s");
     let arrows = keys.matches("\u{1b}[B").count();
     assert_eq!(keys, "\u{1b}[B".repeat(arrows), "no Enter at \"No, exit\"");
     // One at the start, and one more after each 3 s at the earliest.
-    assert!((1..=10).contains(&arrows), "{arrows} arrows");
+    assert!((1..=2).contains(&arrows), "{arrows} arrows");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -237,7 +238,7 @@ async fn a_dialog_that_does_not_say_which_answer_is_selected_gets_no_key() {
         " Trust this folder?\n\n /srv/x\n\n * 1. No, exit\n   2. Yes, I trust this folder",
     );
     let failed = (
-        "claude did not get past its first screen in 30s".to_owned(),
+        "claude did not get past its first screen in 5s".to_owned(),
         String::new(),
     );
     assert_eq!(tokio::join!(both, neither), (failed.clone(), failed));
@@ -254,7 +255,7 @@ async fn a_screen_the_probe_does_not_know_is_down_and_gets_no_key() {
         (detail.as_str(), keys.as_str()),
         (
             "claude shows a screen the probe does not know, without the probe's status line \
-             after 30s: `tmux -S tmux.sock attach` in state_dir shows it",
+             after 5s: `tmux -S tmux.sock attach` in state_dir shows it",
             ""
         )
     );

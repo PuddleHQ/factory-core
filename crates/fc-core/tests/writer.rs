@@ -207,30 +207,34 @@ async fn next_tick(db: &TestDb, writer: &Writer) -> (Duration, TickClock) {
     (waited, tick.unwrap())
 }
 
-/// The writer's clock is paused once it waits, so the wait it chose is
-/// measured exactly.
+/// The writer began its wait a little before the test paused the clock, so the
+/// wait it chose is what the paused clock measures plus some of the test's real
+/// time.
 #[tokio::test]
 async fn with_nothing_due_the_periodic_tick_comes_after_tick_s() {
     let db = fc_testkit::test_db().await;
+    let (since, started_at) = (std::time::Instant::now(), now());
     let writer = start(&db).await;
     let ticks = writer.state().tick_no;
     let (waited, tick) = next_tick(&db, &writer).await;
     assert!(
-        (Duration::from_secs(14)..=Duration::from_millis(15_010)).contains(&waited),
+        waited + since.elapsed() >= Duration::from_secs(15)
+            && waited <= Duration::from_millis(15_010),
         "{waited:?}"
     );
     assert_eq!(
         (tick.tick_no, tick.trigger),
         (ticks + 1, TickTrigger::Periodic)
     );
-    assert!((now().0 - tick.now.0).abs() < 10_000, "{tick:?}");
+    assert!((started_at..=now()).contains(&tick.now), "{tick:?}");
 }
 
 #[tokio::test]
 async fn the_periodic_tick_comes_at_the_earliest_due_time() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
-    let resets_at = Timestamp(now().0 + 3_000);
+    let since = std::time::Instant::now();
+    let resets_at = Timestamp(now().0 + 10_000);
     writer
         .submit(NewEvent::new(
             Actor::Core,
@@ -254,7 +258,8 @@ async fn the_periodic_tick_comes_at_the_earliest_due_time() {
     let (waited, tick) = next_tick(&db, &writer).await;
     assert_eq!(tick.trigger, TickTrigger::Periodic);
     assert!(
-        (Duration::from_secs(2)..=Duration::from_millis(3_010)).contains(&waited),
+        waited + since.elapsed() >= Duration::from_secs(10)
+            && waited <= Duration::from_millis(10_010),
         "{waited:?}"
     );
 }

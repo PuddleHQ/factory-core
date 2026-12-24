@@ -290,9 +290,10 @@ subscription pool runs the probe:
   not show which one answer is selected gets no key. The daemon goes on once
   the pane shows the probe's own status line, which `claude` has only below
   its prompt. A screen with neither that line nor the dialog gets no key. A
-  `claude` that shows no prompt within 30 s is a failed start: `DOWN`, and a
-  restart with the backoff above. If the daemon does not know the screen, the
-  report says so (**judgment**, F5-J78 and F5-J79).
+  `claude` that shows no prompt within 30 s, or within the time that the
+  daemon's setting `probe.start_wait_s` names (1 s to 10 min), is a failed
+  start: `DOWN`, and a restart with the backoff above. If the daemon does not
+  know the screen, the report says so (**judgment**, F5-J78, F5-J79 and F5-J82).
 - **Stop.** A daemon that gets SIGTERM or SIGINT ends its probe's session and
   exits with 0. It waits 5 s for tmux, and a tmux that is stuck leaves a line
   in the log and not a daemon that runs on. A daemon that crashes leaves the
@@ -2836,6 +2837,11 @@ The next eight are of 2026-12-23, for the `review` job.
   the session or the process group, because `setsid` changes both. Rejected: every unmarked
   process that started during the run, because the user starts processes too. Rejected: the daemon
   itself as the subreaper. With two runs at a time it could not tell whose process it was given.
+- **F5-J82** (2026-12-24; extends F5-J78): the wait for the prompt of the probe's `claude` is a
+  setting, `probe.start_wait_s`. The default stays 30 s. The tests of a failed start use 5 s. A test
+  that sits out 30 s fails as late as a test that ran out of time, and the mutants gate cannot tell
+  the two apart. The limit of 10 min is half the time after which the core takes the usage numbers
+  for too old.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

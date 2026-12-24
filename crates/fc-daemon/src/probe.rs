@@ -78,10 +78,6 @@ impl Tmux {
     }
 }
 
-/// How long `claude` may take to show its prompt, the trust dialog included.
-/// It painted within a second of its start on 2.1.355.
-const START_WAIT: Duration = Duration::from_secs(30);
-
 /// What the probe's status line shows. `claude` paints it only below its
 /// prompt, and not below the trust dialog (2.1.355).
 const STATUS_LINE: &str = "usage-probe";
@@ -357,15 +353,16 @@ impl Probe {
         ];
         args.extend(self.command.iter().map(String::as_str));
         self.tmux.call(&args).await;
+        let wait = Duration::from_secs(self.cfg.start_wait_s);
         let mut last = Screen::Blank;
-        match tokio::time::timeout(START_WAIT, self.pass_first_screen(&mut last)).await {
+        match tokio::time::timeout(wait, self.pass_first_screen(&mut last)).await {
             Ok(passed) => passed,
             Err(_) if last == Screen::Unknown => Err(format!(
                 "claude shows a screen the probe does not know, without the probe's status \
-                 line after {START_WAIT:?}: `tmux -S tmux.sock attach` in state_dir shows it"
+                 line after {wait:?}: `tmux -S tmux.sock attach` in state_dir shows it"
             )),
             Err(_) => Err(format!(
-                "claude did not get past its first screen in {START_WAIT:?}"
+                "claude did not get past its first screen in {wait:?}"
             )),
         }
     }

@@ -95,6 +95,11 @@ pub struct ProbeConfig {
     /// How long one prompt may take to refresh the status line, in seconds.
     /// Without it: half the interval, and 120 s at most. From 1 to 3600.
     pub refresh_wait_s: Option<u64>,
+    /// How long `claude` may take to show its prompt, the trust dialog
+    /// included, in seconds (default 30, F5-J82). It painted within a second
+    /// of its start on 2.1.355. From 1 to 600.
+    #[serde(default = "default_probe_start_wait")]
+    pub start_wait_s: u64,
 }
 
 impl Default for ProbeConfig {
@@ -129,6 +134,10 @@ const SOCKET_PATH_MAX: usize = 107;
 /// intervals. A wait without a limit can lie past the end of the clock.
 const REFRESH_WAIT_MAX_S: u64 = 3600;
 
+/// The highest `probe.start_wait_s`: half the 20 min after which the core
+/// takes the usage numbers for too old.
+const START_WAIT_MAX_S: u64 = 600;
+
 fn default_repo_url() -> String {
     "https://github.com/{repo}.git".to_owned()
 }
@@ -157,6 +166,9 @@ fn default_probe_restart_max() -> u64 {
 }
 fn default_probe_restart_unit() -> u64 {
     60
+}
+fn default_probe_start_wait() -> u64 {
+    30
 }
 fn default_tmux_session() -> String {
     "fc-usage-probe".to_owned()
@@ -194,6 +206,13 @@ impl Config {
             bail!(
                 "probe.refresh_wait_s is {wait}, and must be from 1 to {REFRESH_WAIT_MAX_S}: \
                  with 0 no answer is in time, and the probe restarts for ever"
+            );
+        }
+        if !(1..=START_WAIT_MAX_S).contains(&cfg.probe.start_wait_s) {
+            bail!(
+                "probe.start_wait_s is {}, and must be from 1 to {START_WAIT_MAX_S}: with 0 no \
+                 claude starts in time, and with more a failed start is reported too late",
+                cfg.probe.start_wait_s
             );
         }
         for socket in [cfg.cred_socket(), cfg.mcp_socket(), cfg.tmux_socket()] {

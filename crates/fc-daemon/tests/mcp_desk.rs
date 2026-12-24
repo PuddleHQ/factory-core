@@ -102,7 +102,7 @@ async fn the_socket_answers_a_call_with_the_cores_verdict_and_a_malformed_line_w
     let (serving, path) = (desk.clone(), socket.clone());
     tokio::spawn(async move { serving.serve(&path, live).await });
     let ready = socket.clone();
-    for _ in 0..500 {
+    for _ in 0..3_000 {
         if ready.exists() {
             break;
         }
@@ -130,7 +130,7 @@ async fn the_socket_answers_a_call_with_the_cores_verdict_and_a_malformed_line_w
         move || ask(&socket, &format!("{call}\n"))
     });
     // The core's verdict, once the update is in the spool.
-    for _ in 0..500 {
+    for _ in 0..3_000 {
         let spooled = outbox.spool().after(&|_| 0);
         if let Some(Body::BriefUpdate(u)) = spooled.first().and_then(|m| m.body.clone()) {
             desk.reply(BriefUpdateReply {

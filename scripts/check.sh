@@ -21,6 +21,7 @@
 # mutants, secrets, advisories on a lock-file change) use it.
 # MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them);
 # MUTANTS_FULL=1 tests every mutant, not only the changed lines (nightly).
+# MUTANTS_OUT names the folder for its results, target/mutants without it.
 set -euo pipefail
 # bash drops errexit inside $(...) unless told to keep it; without this a
 # failing command in a function called as $(fn) is ignored.
@@ -141,6 +142,7 @@ gate_selftest() {
     python3 -I scripts/reasons.py --self-test
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
+    python3 -I scripts/mutants-verdict.py --self-test
     python3 -I scripts/coverage-totals.py --self-test
     python3 -I scripts/ci-workflow.py --self-test
     bash scripts/post-review-status.sh --self-test
@@ -316,7 +318,7 @@ gate_mutants() {
     require_tool cargo-mutants cargo-mutants
     require_tool cargo-nextest cargo-nextest
     local out scope
-    out=$root/target/mutants
+    out=${MUTANTS_OUT:-$root/target/mutants}
     mkdir -p "$out"
     scope=$(mutants_scope "$out/change.diff")
     if [ "$scope" = none ]; then
@@ -326,23 +328,34 @@ gate_mutants() {
         # Round-robin spreads each crate over every shard: an fc-core mutant runs
         # the core's end-to-end tests (about 75 s on a CI runner), an fc-domain
         # one about 10 s, and a slice of fc-core alone outran the job's hour.
-        local -a args=(--workspace --no-shuffle --output "$out" --shard "${MUTANTS_SHARD:-0/1}" --sharding round-robin)
+        local -a args=(--output "$out" --shard "${MUTANTS_SHARD:-0/1}" --sharding round-robin)
+        local -a common=(--workspace --no-shuffle)
         # CI checks out a throwaway tree, so it mutates in place and reuses the
         # cached build; a local run builds copies, MUTANTS_JOBS at a time.
         if [ "${MUTANTS_IN_PLACE:-}" = 1 ]; then
-            args+=(--in-place)
+            common+=(--in-place)
         else
             args+=(--jobs "${MUTANTS_JOBS:-4}")
         fi
+        # Without a mutant in scope cargo-mutants writes nothing, and the verdict
+        # below must not read the run before this one.
+        rm -f "$out/mutants.out/outcomes.json"
         # shellcheck disable=SC2086 # scope is two words on purpose
-        cargo mutants "${args[@]}" $scope
+        cargo mutants "${common[@]}" "${args[@]}" $scope
+        # A test that ran out of time on a busy machine counts as a catch above.
+        # shellcheck disable=SC2086 # scope is two words on purpose
+        python3 -I scripts/mutants-verdict.py "$out/mutants.out" -- "${common[@]}" $scope
     fi
     end_of_gate
 }
 
 # Prints the JSON list of shard indexes for CI's mutants matrix: one shard per
 # MUTANTS_PER_SHARD mutants in scope, at least one, at most MUTANTS_MAX_SHARDS.
-# At 30 a shard takes about 20 minutes on a CI runner (2026-12-20).
+# At 15 the mutants of a shard that hang can run again within the 20 minutes of
+# scripts/mutants-verdict.py: 7 of 19 did in hostlink.rs, and one takes about 3
+# minutes on a CI runner (an estimate, 2026-12-24). The nightly sweep has more
+# in a shard, and it deals them round-robin: 148 in 80 shards ran so late on
+# 2026-12-23. More shards would keep the runners from the pull requests.
 mutants_plan() {
     local scope count n
     mkdir -p "$root/target/mutants"
@@ -352,7 +365,7 @@ mutants_plan() {
         # shellcheck disable=SC2086 # scope is two words on purpose
         count=$(cargo mutants --list --workspace $scope | wc -l)
     fi
-    n=$(((count + ${MUTANTS_PER_SHARD:-30} - 1) / ${MUTANTS_PER_SHARD:-30}))
+    n=$(((count + ${MUTANTS_PER_SHARD:-15} - 1) / ${MUTANTS_PER_SHARD:-15}))
     [ "$n" -ge 1 ] || n=1
     [ "$n" -le "${MUTANTS_MAX_SHARDS:-80}" ] || n=${MUTANTS_MAX_SHARDS:-80}
     echo "mutants: $count in scope, $n shard(s)" >&2
@@ -694,6 +707,22 @@ SHIM
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -q 'the scope is unknown' <<<"$out" && grep -q '^  mutants  *FAIL' <<<"$out"; } ||
         fail "the mutants gate passed a git diff that failed (exit $rc): $out"
+    # The mutants gate hands its run to the verdict. This cargo tests no mutant,
+    # though many are in scope, and only the verdict can tell.
+    shim=$(mktemp -d)
+    cat >"$shim/cargo" <<SHIM
+#!/usr/bin/env bash
+case " \$* " in
+" mutants "*" --output "*) exit 0 ;;
+esac
+exec $(command -v cargo) "\$@"
+SHIM
+    chmod +x "$shim/cargo"
+    rc=0
+    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_OUT=$shim/out PATH=$shim:$PATH bash "$self" mutants 2>&1) || rc=$?
+    rm -rf "$shim"
+    { [ "$rc" -eq 1 ] && grep -q 'mutants-verdict: cargo-mutants tested nothing' <<<"$out"; } ||
+        fail "the mutants gate passed a run that its verdict refuses (exit $rc): $out"
     out=$(bash "$self" fixture-committed 2>&1) || fail "the committed tree fixture failed: $out"
     # The coverage gate itself asks it, before it looks for a test run.
     shim=$(mktemp -d)
