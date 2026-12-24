@@ -2293,6 +2293,12 @@ fn a_gap_in_the_sequence_fails_the_replay() {
     );
 }
 
+/// One event of each type that no rule and no command records yet. The change
+/// that brings the first one adds a run with it, and takes it out here.
+fn not_recorded_yet() -> Vec<EventBody> {
+    vec![head_attested(7, HEAD2, at(20, 1))]
+}
+
 #[test]
 fn every_event_type_of_the_catalogue_survives_json() {
     let runs = every_run();
@@ -2302,8 +2308,14 @@ fn every_event_type_of_the_catalogue_survives_json() {
         let json = serde_json::to_string(event).unwrap();
         assert_eq!(&&serde_json::from_str::<Event>(&json).unwrap(), event);
     }
-    // The runs above reach every type, so none is serialised untested.
-    let reached: BTreeSet<&str> = events.iter().map(|e| e.body.type_name()).collect();
+    let mut reached: BTreeSet<&str> = events.iter().map(|e| e.body.type_name()).collect();
+    for body in not_recorded_yet() {
+        let json = serde_json::to_string(&body).unwrap();
+        assert_eq!(serde_json::from_str::<EventBody>(&json).unwrap(), body);
+        let name = body.type_name();
+        assert!(reached.insert(name), "a run records {name} by now");
+    }
+    // Together they are every type, so none is serialised untested.
     let catalogue: BTreeSet<&str> = EventBody::CATALOGUE
         .iter()
         .map(|(name, _, _)| *name)

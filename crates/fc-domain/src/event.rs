@@ -14,14 +14,14 @@ use crate::payload::{
     GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
     HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
     JobFinished, JudgmentRecorded, LanderArm, LanderDisarm, LanderPrecheckRefused, PrClose,
-    PrClosed, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled,
-    RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied,
-    ResultReceived, ResultRefused, ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError,
-    RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet,
-    TaskCreated, TaskDepChanged, TaskDropRequested, TaskPrLinked, TaskPrUnlinked,
-    TaskPriorityChanged, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
-    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
-    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    PrClosed, PrHeadAttested, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable, QueueHeld,
+    RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled,
+    ResultApplied, ResultReceived, ResultRefused, ReviewStatus, RulesObserved, RuntimeApiError,
+    RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
+    StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskPrLinked,
+    TaskPrUnlinked, TaskPriorityChanged, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck,
+    TickClock, TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked,
+    UsageLimitHit, UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -254,6 +254,16 @@ const UPCASTERS: &[Upcaster] = &[
             old
         },
     },
+    // J79, F2-J16: no v2 row repaired the pull request of another one, and none
+    // came from a ruling.
+    Upcaster {
+        event_type: "task.created",
+        from_version: 2,
+        apply: |old| {
+            let old = with_field(old, "fix_of", Value::Null);
+            with_field(old, "rulings", Value::Array(Vec::new()))
+        },
+    },
     // F4-J8: v1 had the scopes `hard` and `landing`, which v2 stores in the
     // same way. The version tells older code that it cannot read the others.
     Upcaster {
@@ -318,6 +328,8 @@ macro_rules! catalogue {
     };
 }
 
+// A new `TaskKind` needs no raise of `task.created`: every stored row still
+// reads as it did.
 catalogue! {
     Input    "core.booted"             v 2 => CoreBooted(CoreBooted),
     Input    "tick.clock"              v 1 => TickClock(TickClock),
@@ -325,7 +337,7 @@ catalogue! {
 
     Input    "repo.enrolled"           v 1 => RepoEnrolled(RepoEnrolled),
     Input    "host.enrolled"           v 1 => HostEnrolled(HostEnrolled),
-    Input    "task.created"            v 2 => TaskCreated(TaskCreated),
+    Input    "task.created"            v 3 => TaskCreated(TaskCreated),
     Decision "task.dep_changed"        v 1 => TaskDepChanged(TaskDepChanged),
     Input    "task.drop_requested"     v 1 => TaskDropRequested(TaskDropRequested),
     Input    "task.priority_changed"   v 1 => TaskPriorityChanged(TaskPriorityChanged),
@@ -397,6 +409,7 @@ catalogue! {
     Decision "pr.open_requested"       v 1 => PrOpenRequested(PrOpenRequested),
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
+    Decision "pr.head_attested"        v 1 => PrHeadAttested(PrHeadAttested),
     Input    "gh.pr_observed"          v 5 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),

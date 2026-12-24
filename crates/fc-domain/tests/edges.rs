@@ -613,7 +613,7 @@ impl Model {
             } => Some(to.0),
             TaskState::Done { finished_by: None }
             | TaskState::Dropped {
-                reason: DropReason::User,
+                reason: DropReason::User | DropReason::PrClosed,
             }
             | TaskState::Queued { .. }
             | TaskState::Running

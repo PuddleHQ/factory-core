@@ -1856,7 +1856,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.opened` / `pr.updated` | input (read-back) | GitHub via core | `task_id`, `repo`, `number`, `head_sha` |
 | `task.pr_linked` | decision | core | `task_id`, `repo`, `number` — the one event that adds a PR to `prs` (J93) |
 | `task.pr_unlinked` | decision | core | `task_id`, `repo`, `number`, `reason` (`closed-unmerged`) (J80) |
-| `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
+| `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93). The landing record keeps the last one |
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14). `pr.closed` has the head that GitHub closed or merged, and `merge_commit_sha`, which is set when GitHub merged first (F6-J143) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (where it is posted: the head or the queue commit), `head_sha` (the head that was judged), `state`: `success` or `failure`, `judgment_id` (§3.3; F6-J28) [MWE] |
 | `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit. v4 added `merge_state`, and an older one reads as `unknown` (F6-J90). v5 added `last_removal`, and an older one reads as `unknown` (F6-J120) |

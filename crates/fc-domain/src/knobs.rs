@@ -212,6 +212,11 @@ pub const REVIEW_FINDINGS_MAX: usize = 50;
 pub const REVIEW_NAME_MAX: usize = 500;
 pub const REVIEW_TEXT_MAX: usize = 2_000;
 
+/// The most failed checks that the reason of a fix round names, and the most
+/// characters of each text of GitHub in it (J79). They are stored with the row.
+pub const FIX_CHECKS_MAX: usize = 50;
+pub const FIX_TEXT_MAX: usize = 500;
+
 /// What a job that writes no branch may do with its GitHub token (§3.9).
 pub const READ_PERMISSION: &str = "contents:read";
 

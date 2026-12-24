@@ -12,12 +12,13 @@ use crate::ids::{
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
     CleanupOf, CloseReason, Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge,
-    Effect, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath,
-    KillReason, LastRemoval, LimitSource, Limits, MergeState, Mergeable, PrState, PrecheckRule,
-    Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources,
-    ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RunningAttempt, RuntimeInfo,
-    SampleSource, SpoolCursor, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState,
-    Tier, Totals, TransitionCause, UnlinkReason, UsageWindow, Work,
+    Effect, Exit, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties, JobOutcome,
+    KeptPath, KillReason, LastRemoval, LimitSource, Limits, MergeState, Mergeable, PrState,
+    PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
+    Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RulingRef,
+    RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope, TaskClass,
+    TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow,
+    Work,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,6 +93,10 @@ pub struct TaskCreated {
     pub deps: Vec<Edge>,
     pub needs: Vec<DecisionId>,
     pub source: TaskSource,
+    /// On a fix row only: what it repairs.
+    pub fix_of: Option<FixOf>,
+    /// The rulings that the row exists for (F2-J16).
+    pub rulings: Vec<RulingRef>,
 }
 
 /// The edge to `dep` moves to each task of `to`, since `dep` ended without
@@ -614,10 +619,38 @@ pub enum Judged {
     },
 }
 
+/// What the rules read of a [`Judged::Review`].
+#[derive(Debug, Clone, Copy)]
+pub struct JudgedReview<'a> {
+    pub subject: &'a ReviewSubject,
+    pub verdict: ReviewVerdict,
+    pub evidence: &'a [Evidence],
+}
+
+impl Judged {
+    /// `None` for a judgment of another kind.
+    #[must_use]
+    pub fn review(&self) -> Option<JudgedReview<'_>> {
+        match self {
+            Self::Review {
+                subject,
+                verdict,
+                evidence,
+                ..
+            } => Some(JudgedReview {
+                subject,
+                verdict: *verdict,
+                evidence,
+            }),
+        }
+    }
+}
+
 impl JudgmentRecorded {
-    /// The findings with their ids.
+    /// The findings with their ids. Only a review has any.
     pub fn findings(&self) -> impl Iterator<Item = (FindingId, &Evidence)> {
-        let Judged::Review { evidence, .. } = &self.judged;
+        let review = self.judged.review();
+        let evidence = review.map_or(&[][..], |review| review.evidence);
         evidence.iter().zip(1..).map(|(finding, place)| {
             let judgment_id = self.judgment_id;
             (FindingId { judgment_id, place }, finding)
@@ -751,6 +784,17 @@ pub struct PrReadBack {
     pub repo: RepoName,
     pub number: u64,
     pub head_sha: String,
+}
+
+/// The head that a run of a fix row left on the pull request of another row,
+/// as its daemon read it on the remote (flow 6 §2, J93).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrHeadAttested {
+    #[serde(flatten)]
+    pub pr: PrRef,
+    pub head_sha: String,
+    #[serde(flatten)]
+    pub at: AttemptRef,
 }
 
 /// The GitHub observation of flow 6 §1.

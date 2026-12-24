@@ -1160,6 +1160,8 @@ async fn a_task_is_created_with_the_next_id_once_per_key() {
                 deps: Vec::new(),
                 needs: Vec::new(),
                 source: TaskSource::Cli,
+                fix_of: None,
+                rulings: Vec::new(),
             })
         )
     );
@@ -2823,7 +2825,9 @@ async fn the_queue_names_the_mode_of_a_pool_and_a_start_that_can_come_now() {
     let shown = |mode: &str, next: &str| (mode.to_owned(), next.to_owned());
     assert_eq!(seen[..2], [shown("free", "now"), shown("slow", "now")]);
     // A reset after a whole window is taken as the end of that window (F5-J93).
-    let end = core.writer.state().now + Span::hours(5);
+    let state = core.writer.state();
+    let sample = state.pools[&PoolId("sub".into())].last_sample.as_ref();
+    let end = sample.unwrap().five_h.resets_at.unwrap();
     assert_eq!(seen[2], shown("stop", &utc(end)));
 }
 
@@ -2848,6 +2852,8 @@ async fn a_long_queue_is_cut_so_that_a_client_takes_the_answer() {
             deps: Vec::new(),
             needs: Vec::new(),
             source: TaskSource::Cli,
+            fix_of: None,
+            rulings: Vec::new(),
         })
     };
     let mut log: Vec<EventBody> = (1..=504).map(created).collect();

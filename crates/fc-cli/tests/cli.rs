@@ -1203,7 +1203,7 @@ async fn queue_prints_the_pools_the_unsticks_and_each_line_with_its_number() {
 
     assert_eq!(
         core.cli(&["queue"]).await.unwrap(),
-        "2 running, 503 ready but held, 1 not ready yet; held most often by limit: \"no slot\"\n\
+        "2 running, 503 ready but held, 1 not ready yet, 1 unstick held; held most often by limit: \"no slot\"\n\
          pool sub slow | 5 h: 49 % used, line 56 % | 7 d: 12 % used, and it has reset since | the pool lets work that is not P0 start: now\n\
          pool api stale | 5 h: no sample | 7 d: no sample | the pool lets work that is not P0 start: not known\n\
          unstick T-9 [P2] | since since: \"wait\" | \"title\"\n\
@@ -1228,7 +1228,38 @@ async fn an_empty_queue_is_one_line() {
 
     assert_eq!(
         core.cli(&["queue"]).await.unwrap(),
-        "0 running, 0 ready but held, 0 not ready yet; nothing that is ready is held\n"
+        "0 running, 0 ready but held, 0 not ready yet\n"
+    );
+}
+
+#[tokio::test]
+async fn queue_counts_the_held_unsticks_when_nothing_else_waits() {
+    let unstick = |id: &str| pb::QueueLine {
+        id: id.into(),
+        priority: "P2".into(),
+        wait: "hard STOP".into(),
+        since: "now".into(),
+        title: "title".into(),
+        ..pb::QueueLine::default()
+    };
+    let scripted = Scripted {
+        received: Received::default(),
+        duplicate: false,
+        fail: false,
+        status: pb::StatusReply::default(),
+        queue: pb::QueueReply {
+            unsticks: vec![unstick("T-1"), unstick("T-2")],
+            ..pb::QueueReply::default()
+        },
+        judgment: judgment(),
+    };
+    let core = serve_scripted(scripted, "localhost").await;
+
+    assert_eq!(
+        core.cli(&["queue"]).await.unwrap(),
+        "0 running, 0 ready but held, 0 not ready yet, 2 unsticks held\n\
+         unstick T-1 [P2] | since now: \"hard STOP\" | \"title\"\n\
+         unstick T-2 [P2] | since now: \"hard STOP\" | \"title\"\n"
     );
 }
 
@@ -1245,7 +1276,7 @@ async fn queue_escapes_the_control_characters_of_every_text() {
     let core = serve_scripted(scripted, "localhost").await;
 
     // `~` stands for `FORGED` as it is shown.
-    let expected = "2 running, 503 ready but held, 1 not ready yet; held most often by limit~\": \"no slot~\\\"\"\n\
+    let expected = "2 running, 503 ready but held, 1 not ready yet, 1 unstick held; held most often by limit~\": \"no slot~\\\"\"\n\
          pool sub~\" slow~\" | 5 h: 49 %~\" used, line 56 %~\" | 7 d: 12 %~\" used, and it has reset since | the pool lets work that is not P0 start: now~\"\n\
          pool api~\" stale~\" | 5 h: no sample | 7 d: no sample | the pool lets work that is not P0 start: not known~\"\n\
          unstick T-9~\" [P2~\"] | since since~\": \"wait~\\\"\" | \"title~\\\"\"\n\

@@ -134,6 +134,11 @@ named_id!(
     DecisionId
 );
 named_id!(
+    /// An option of a decision, such as `A` (flow 2 §4). An option that is
+    /// still the same in a new draft keeps its id.
+    OptionId
+);
+named_id!(
     /// A goal a task links (§1.19). No goal exists in the skeleton.
     GoalId
 );

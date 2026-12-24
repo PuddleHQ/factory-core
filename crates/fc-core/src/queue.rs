@@ -2,10 +2,9 @@
 //! [`State::queue_view`] in words.
 
 use crate::convert::wire_name;
-use crate::operator::head_name;
+use crate::operator::subject_name;
 use crate::stops::utc;
 use fc_domain::binding::{IdleReason, UsageHold};
-use fc_domain::model::TasklessWork;
 use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::placement::{Band, Candidate};
 use fc_domain::queue_view::{PoolView, Waits};
@@ -69,14 +68,11 @@ fn line(state: &State, waits: &Waits<'_>) -> pb::QueueLine {
             row.priority,
             cut(&row.title, MAX_NAME),
         ),
-        Candidate::Job(job, taskless) => {
-            let TasklessWork::Review { subject } = &taskless.work;
-            (
-                job.job_id.to_string(),
-                state.priority_of(taskless),
-                format!("review {}", head_name(subject)),
-            )
-        }
+        Candidate::Job(job, taskless) => (
+            job.job_id.to_string(),
+            state.priority_of(taskless),
+            format!("{} {}", taskless.work.kind(), subject_name(&taskless.work)),
+        ),
     };
     let band = held.place.map(|place| band_words(place.band()));
     pb::QueueLine {

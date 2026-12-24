@@ -1001,7 +1001,8 @@ New values of existing types:
   a decision;
 - task fields `rulings[]` and `ran_with[]` ([§6](#6-carrying-a-ruling-out)), `copy_of`
   ([§7.1](#71-what-happens-to-each-row)) and `kind`, `worker` or `research`. The fold sets
-  `ran_with[]` from the launch, so it needs no event.
+  `ran_with[]` from the launch, so it needs no event. `task.created` v3 has `rulings[]` and
+  flow 1's `fix_of`. A stored v2 reads with no ruling and no `fix_of`.
 
 The drafter's and the judge's ways of making a decision fundamental or irreversible
 need no event of their own. The fold reads them from `decision.posted` and `judgment.recorded`, and

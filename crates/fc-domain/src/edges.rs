@@ -31,7 +31,7 @@ fn successor(task: &Task) -> Option<(TaskId, DepCause)> {
             reason: DropReason::DuplicateOf { task_id },
         } => Some((task_id, DepCause::Duplicate)),
         TaskState::Dropped {
-            reason: DropReason::User,
+            reason: DropReason::User | DropReason::PrClosed,
         }
         | TaskState::Queued { .. }
         | TaskState::Running

@@ -872,6 +872,8 @@ async fn add_task(writer: &Writer, n: u64) -> AttemptRef {
                     deps: Vec::new(),
                     needs: Vec::new(),
                     source: TaskSource::Cli,
+                    fix_of: None,
+                    rulings: Vec::new(),
                 }))
             }),
         )
