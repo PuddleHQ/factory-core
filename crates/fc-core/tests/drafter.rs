@@ -555,8 +555,8 @@ fn a_list_takes_the_entry_that_just_fits_and_leaves_out_one_a_byte_longer() {
     let entry =
         |n: u64, text: &str| format!("\nT-{n}, waits\ntitle:\n| add a store\ntext:\n| {text}\n");
     let text = "x".repeat(7_000);
-    let whole: String = (10..84).map(|n| entry(n, &text)).collect();
-    let last = "x".repeat(room - whole.len() - entry(84, "").len());
+    let others: String = (10..84).map(|n| entry(n, &text)).collect();
+    let last = "x".repeat(room - others.len() - entry(84, "").len());
     let mut core = Core::plain();
     for n in 10..84 {
         core.wait_for("D-1", n, &text);
@@ -572,11 +572,11 @@ fn a_list_takes_the_entry_that_just_fits_and_leaves_out_one_a_byte_longer() {
     // Not `assert_eq`, which would print half a megabyte twice.
     let file = |sent: &Sent| sent.files["waiting-tasks.txt"].clone();
     let all = format!(
-        "The tasks that need D-1. {whose}\n{whole}{}",
+        "The tasks that need D-1. {whose}\n{others}{}",
         entry(84, &last)
     );
     assert!(file(&fits) == all, "the entry that just fits");
-    let without = format!("The tasks that need D-1. 1 more are left out. {whose}\n{whole}");
+    let without = format!("The tasks that need D-1. 1 more are left out. {whose}\n{others}");
     assert!(file(&too_long) == without, "the entry a byte longer");
 }
 
@@ -908,13 +908,17 @@ fn fields(schema: &Value) -> (BTreeSet<&str>, BTreeSet<&str>) {
     )
 }
 
-/// The shape that a run is held to is the shape that the core stores.
-#[test]
-fn the_schema_asks_for_each_field_of_an_entry() {
+fn result_schema() -> Value {
     let mut core = Core::plain();
     core.taskless(DRAFTER, drafter(1));
     let schema = core.assign(DRAFTER).result_schema_json;
-    let schema: Value = serde_json::from_str(&schema).expect("a schema");
+    serde_json::from_str(&schema).expect("a schema")
+}
+
+/// The shape that a run is held to is the shape that the core stores.
+#[test]
+fn the_schema_asks_for_each_field_of_an_entry() {
+    let schema = result_schema();
     let names = |value: &Value| -> BTreeSet<String> {
         value
             .as_object()
@@ -969,25 +973,6 @@ fn the_schema_asks_for_each_field_of_an_entry() {
         );
     }
 
-    // Each text says what belongs in it.
-    assert_eq!(
-        entry["properties"]["question"],
-        json!({"type": "string", "description": "What has to be decided, in plain words."})
-    );
-    for (object, texts) in [
-        (payload, &["duplicate_of"][..]),
-        (entry, &["recommended", "recommendation_why", "detail_md"]),
-        (option, &["id", "title", "summary", "why"]),
-        (row, &["key", "name", "text", "goal"]),
-    ] {
-        for text in texts {
-            let field = &object["properties"][text];
-            assert_eq!(field["type"], json!("string"), "{text}");
-            let told = field["description"].as_str();
-            assert!(told.is_some_and(|told| !told.is_empty()), "{text}");
-        }
-    }
-
     assert_eq!(entry["properties"]["options"]["minItems"], json!(2));
     assert_eq!(
         entry["description"],
@@ -1019,6 +1004,33 @@ fn the_schema_asks_for_each_field_of_an_entry() {
         ])
     );
     assert_eq!(row["properties"]["kind"]["enum"], json!(["worker"]));
+}
+
+#[test]
+fn the_schema_says_what_belongs_in_each_text() {
+    let schema = result_schema();
+    let payload = &schema["properties"]["payload"];
+    let entry = &payload["properties"]["entry"];
+    let option = &entry["properties"]["options"]["items"];
+    let row = &option["properties"]["rows"]["items"];
+
+    assert_eq!(
+        entry["properties"]["question"],
+        json!({"type": "string", "description": "What has to be decided, in plain words."})
+    );
+    for (object, texts) in [
+        (payload, &["duplicate_of"][..]),
+        (entry, &["recommended", "recommendation_why", "detail_md"]),
+        (option, &["id", "title", "summary", "why"]),
+        (row, &["key", "name", "text", "goal"]),
+    ] {
+        for text in texts {
+            let field = &object["properties"][text];
+            assert_eq!(field["type"], json!("string"), "{text}");
+            let told = field["description"].as_str();
+            assert!(told.is_some_and(|told| !told.is_empty()), "{text}");
+        }
+    }
 }
 
 #[test]
