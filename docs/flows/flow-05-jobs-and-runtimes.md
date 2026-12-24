@@ -760,7 +760,8 @@ epoch are refused (refusal 4).
   records `death.classified {cause: core-restart, counted: false}`, releases the
   reservation, and the task relaunches fresh from the brief as a new attempt. A
   `core-restart` death does **not** count (§7.3; **judgment**, J78, F5-J12) and
-  has no backoff.
+  has no backoff. The daemon places the new attempt when the old run has ended, or
+  after 40 s (**judgment**, F6-J151).
 - **An attempt that ended while the stream was down is not relaunched**
   (**judgment**, J106). At a `Register` the skeleton also ends every
   `accepted` or `running` attempt of the host that the daemon does not

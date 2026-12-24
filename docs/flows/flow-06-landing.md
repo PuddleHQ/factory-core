@@ -995,20 +995,39 @@ against a local bare repository:
     another base too, and the row gets no second one.
 
 **13. The proof.** A whole task with one review, with `kill -9` at each point. After each: one
-judgment on the head, one merge, `done`, and a log that replays.
+judgment on the head, one status per commit, one merge, `done`, no process and no directory of a
+run, and a log that replays.
 
 | killed | at | attempts of the review |
 |---|---|---|
-| the core | before the dispatch commits, before the `Assign` is sent, before the result is acked, and before and after each status | 1 |
+| the core | before the dispatch commits, before the `Assign` is sent, before the result commits, before it is acked, and before and after each status | 1 |
 | the core | after the `Assign` is sent, after the accept commits, after a turn commits | 2, and the first run is dead before the second starts |
 | the core | before the `Kill` of a review whose head moved | the old job ends `cancelled`, and the new head gets one verdict |
+| the core | before and after the close of a PR whose task was dropped | one closed PR |
 | the daemon | in the placement, after the `Accept`, mid-run | 2, the first not counted, and no process of it is left |
 | the daemon | with the result in its spool | 1 |
 | the daemon | half way through a cleanup | 1, and the directory is gone |
+| both | the core is stopped, the review ends, the daemon is killed, and both start | 1 |
 
-The kill points of today count their first match. A point must name the job kind, or it hits
-the worker's attempt and proves nothing about the review. The attempt numbers are those of a
-worker, and inferred for a review.
+And without a kill:
+
+| fault | what holds |
+|---|---|
+| the head moves while its review runs | the old job ends `cancelled`. No run attested the new head, so it lands after an `unstick`, on its own verdict |
+| GitHub answers 502 for ten minutes during the post | the core tries after 1, 2, 4 s and so on, up to 5 min apart. One status, and no alert |
+| the host is silent for ten minutes and comes back with the run | the attempt ends `host-lost`, not counted. The run is killed, and what it says late is no verdict |
+| two PRs wait for a review on one slot | one review after the other, one verdict each |
+
+Where they are: `review_faults.rs` of `fc-core` holds the whole tasks, with a real core and a real
+daemon. One task there takes several deaths, one after the other. `e2e.rs` has the
+statuses and the close, and `daemon_e2e.rs` the two points of the result. `kill.rs` of `fc-daemon`
+has what each death of a daemon leaves on the disk. The 502 is in `github.rs` of `fc-core`, and
+the silent host and the one slot in `review_faults.rs` of `fc-domain`, all three on a clock that
+the test moves.
+
+`FC_KILL_AT` names the point. A point in the life of a job names the kind of the job too, as in
+`review:turn-after-commit`, or it would hit the worker's run (**judgment**, F6-J150). An unknown
+point fails the start of the core and of the daemon.
 
 ## 4. Lander pre-check
 
@@ -2596,6 +2615,18 @@ it.
   row links already is taken over whatever its base, and P2 then refuses it. Rejected: a second PR into
   the integration branch, because the row would have two and launch once more. With another open PR of the
   branch into another base, the core creates one of its own.
+- **F6-J150** (2026-12-24): a kill point in the life of a job names the kind of the job, `worker:` or
+  `review:`. The points of a PR name none. The daemon has five points of its own, for a review only,
+  because each of them is about a judged head or has a test for a worker already. Like those of the
+  core they are compiled in and do nothing until `FC_KILL_AT` names one. Rejected: a point that counts its hits, as
+  `turn-after-commit:2`, because the number changes with the script of the worker.
+- **F6-J151** (2026-12-24): the daemon places no attempt while an earlier attempt of the same job still
+  runs on it. At a `Register` the core gives up the run that the daemon reports and sends the next
+  attempt at once ([flow 5 §3.5](flow-05-jobs-and-runtimes.md#35-re-attach-protocol-vs-kill-and-relaunch-mwe-policy)).
+  The old run has the grace of its kill, up to 30 s, so the two ran side by side when a runtime was
+  slow to end on its SIGTERM. The fault suite found it. The wait ends after 40 s at most, as that of a cleanup
+  does, and the log of the daemon says so. Rejected: that the core waits for the `Death`, because a
+  daemon that lost its state never sends one.
 - **F6-J113**: for a minute after an arm ended, the repo is read every 10 s and not every 60 s, while
   no new arm of the core follows. GitHub can begin to queue the head just as auto-merge goes off, and
   the entry then shows after the last read of the disarm. A fast queue merged it before the next

@@ -22,6 +22,7 @@ use tokio::time::Instant;
 
 use crate::attempt::{MARKER_VAR, marker};
 use crate::config::Config;
+use crate::kill;
 use crate::ledger::{AttemptKey, Placed};
 
 /// The `credential.helper` value for one attempt: the daemon binary in its
@@ -522,6 +523,7 @@ async fn place_judged(
         &base,
     ]);
     git_judged(&checkout, &placement, &fetch).await?;
+    kill::at(kill::REVIEW, "placement-after-fetch");
     git_judged(
         &checkout,
         &placement,
@@ -682,6 +684,7 @@ pub fn remove_judged(cfg: &Config, key: &AttemptKey) -> anyhow::Result<Option<&'
         return Ok(Some("live process"));
     }
     dir.delete()?;
+    kill::at(kill::REVIEW, "cleanup-half-done");
     // Fails while another attempt of the job has its directory there.
     std::fs::remove_dir(cfg.work_root.join(&key.job_id)).ok();
     Ok(None)

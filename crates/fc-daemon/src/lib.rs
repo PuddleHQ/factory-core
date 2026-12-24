@@ -9,6 +9,7 @@ pub mod config;
 pub mod cred;
 pub mod git;
 pub mod host;
+pub mod kill;
 pub mod ledger;
 pub mod link;
 pub mod mcp;

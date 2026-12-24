@@ -548,15 +548,16 @@ async fn the_last_number_of_a_key_series_is_its_highest_recorded_seq() {
 }
 
 #[tokio::test]
-async fn the_before_commit_hook_sees_the_events_of_the_pass() {
+async fn the_before_commit_hook_sees_the_events_of_the_pass_and_the_state_after_it() {
     let db = test_db().await;
     let (mut store, mut state) = started(&db).await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
-    store.on_before_commit(Box::new(move |events| {
+    store.on_before_commit(Box::new(move |events, after| {
+        let names = events.iter().map(|e| e.body.type_name());
         log.lock()
             .unwrap()
-            .extend(events.iter().map(|e| e.body.type_name()));
+            .push((names.collect(), after.repos.len()));
     }));
 
     store
@@ -564,7 +565,10 @@ async fn the_before_commit_hook_sees_the_events_of_the_pass() {
         .await
         .unwrap();
 
-    assert_eq!(*seen.lock().unwrap(), ["tick.clock", "repo.enrolled"]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(vec!["tick.clock", "repo.enrolled"], 2)]
+    );
 }
 
 fn refusing_repos(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {

@@ -70,6 +70,8 @@ struct Scripted {
     remaining: Mutex<u32>,
     /// Whether `observe` leaves out what GitHub can fail to say of a PR.
     terse: Mutex<bool>,
+    /// Until when every call answers 502.
+    down_until: Mutex<Option<Instant>>,
     /// Calls whose next answer is lost after GitHub did the write.
     lost: Mutex<Vec<&'static str>>,
     calls: Mutex<Vec<(&'static str, Instant)>>,
@@ -101,6 +103,7 @@ impl Scripted {
             stale: Mutex::new(None),
             remaining: Mutex::new(5_000),
             terse: Mutex::new(false),
+            down_until: Mutex::new(None),
             lost: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             observed: Mutex::new(Vec::new()),
@@ -154,6 +157,11 @@ impl Scripted {
             what(self);
         }
         self.calls.lock().unwrap().push((call, Instant::now()));
+        let down_until = *self.down_until.lock().unwrap();
+        if down_until.is_some_and(|until| Instant::now() < until) {
+            self.hold_clock();
+            return Err(api_error());
+        }
         let mut failures = self.failures.lock().unwrap();
         match failures.front() {
             Some((next, _)) if *next == call => {
@@ -3880,6 +3888,42 @@ async fn a_post_that_fails_three_times_is_tried_after_1_2_and_4_seconds_and_post
     assert_eq!(gh.gap_secs("post_status"), [1, 2, 4]);
     assert_eq!(statuses_on(&gh, TASK_HEAD), [status_of(at)]);
     assert_eq!(posted_on(&db).await, [TASK_HEAD]);
+}
+
+/// The waits double up to five minutes, and the alert of a failing effect comes
+/// after fifteen, so nobody is asked for anything.
+#[tokio::test]
+async fn ten_minutes_of_502_during_the_post_delay_the_one_status_and_the_merge() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    observe_and_record(&gh, &writer).await;
+    observe_and_record(&gh, &writer).await;
+    let at = start_review(&writer, 1).await;
+    until(&writer, |state| state.outbox().is_empty()).await;
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    gh.before("review_status", |gh| {
+        *gh.down_until.lock().unwrap() = Some(Instant::now() + Duration::from_mins(10));
+    });
+
+    give_notes(&writer, at).await;
+    until_posted(&writer).await;
+    let reads = gh.gap_secs("review_status");
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    observe_and_record(&gh, &writer).await;
+    let queue_commit = the_pr(&gh).queue_commit.unwrap();
+    until_posted(&writer).await;
+    observe_and_record(&gh, &writer).await;
+
+    // The last read is the first after the ten minutes, and the post follows it.
+    assert_eq!(reads, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]);
+    assert_eq!(statuses_on(&gh, TASK_HEAD), [status_of(at)]);
+    assert_eq!(statuses_on(&gh, &queue_commit), [status_of(at)]);
+    assert_eq!(posted_on(&db).await, [TASK_HEAD.to_owned(), queue_commit]);
+    assert_eq!(the_pr(&gh).state, PrState::Merged);
+    let raised = recorded(&db, |b| matches!(b, EventBody::AlertRaised(_))).await;
+    assert_eq!(raised, []);
 }
 
 #[tokio::test]
