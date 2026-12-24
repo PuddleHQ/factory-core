@@ -31,8 +31,34 @@ use std::time::Duration;
 use fc_proto::judged::CHECKOUT;
 use serde_json::Value;
 
+/// `--hide <pid file> <end file>`: hides the environment of this process, as
+/// `ssh-agent` does, writes its pid, and runs until the end file is there or
+/// its directory is gone, for 3 minutes at most.
+fn hide(pid_file: &Path, end: &Path) {
+    nix::sys::prctl::set_dumpable(false).expect("prctl");
+    let part = pid_file.with_extension("part");
+    std::fs::write(&part, std::process::id().to_string()).expect("pid file");
+    std::fs::rename(&part, pid_file).expect("pid file");
+    for _ in 0..3600 {
+        if end.exists() || !pid_file.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Appends `line` to the file `log`.
+fn append(log: &str, line: &str) {
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.create(true).append(true).open(log);
+    writeln!(file.expect("log"), "{line}").expect("log");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args[1] == "--hide" {
+        return hide(Path::new(&args[2]), Path::new(&args[3]));
+    }
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     let state_dir = PathBuf::from(arg("--state-dir").expect("--state-dir"));
     let saved = state_dir.join("fake-script.json");
@@ -58,12 +84,7 @@ fn main() {
         (script, "steps")
     };
     if let Some(log) = script["spawn_log"].as_str() {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .expect("spawn log");
-        writeln!(f, "{} {}", std::process::id(), steps_key).expect("spawn log");
+        append(log, &format!("{} {steps_key}", std::process::id()));
     }
     let mut out = std::io::stdout().lock();
     let mut emitted_result = false;
@@ -110,12 +131,7 @@ fn main() {
             }
         } else if let Some(c) = step.get("mcp_call") {
             let text = mcp_call(&state_dir.join("mcp.json"), c);
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(c["log"].as_str().expect("log"))
-                .expect("mcp log");
-            writeln!(f, "{text}").expect("mcp log");
+            append(c["log"].as_str().expect("log"), &text);
         } else if let Some(ms) = step["sleep_ms"].as_u64() {
             std::thread::sleep(Duration::from_millis(ms));
         } else if step["hang"].as_bool() == Some(true) {

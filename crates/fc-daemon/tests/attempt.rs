@@ -33,6 +33,8 @@ use fc_proto::hostlink::v1::{
     Totals, Turn, Worktree, daemon_msg::Body, reject::Reason, runtime_event::Kind,
 };
 use nix::fcntl::{FcntlArg, fcntl};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::{Pid, getpgid};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -85,6 +87,9 @@ impl Runtime for NoResume {
     }
 }
 
+/// The first sample of a run comes after an hour.
+const NO_SAMPLES: &str = "resource_sample_ms = 3600000";
+
 struct Rig {
     dir: tempfile::TempDir,
     remote: PathBuf,
@@ -100,7 +105,7 @@ impl Rig {
 
     /// `new` with a daemon that reads the host's processes through `procs`.
     fn with_procs(extra: Vec<(&str, Arc<dyn Runtime>)>, procs: Procs) -> Self {
-        Self::with_config(extra, procs, "")
+        Self::with_config(extra, procs, NO_SAMPLES)
     }
 
     /// `with_procs` with `top` among the config's top-level keys.
@@ -145,7 +150,6 @@ host_token_file = "{d}/host.token"
 state_dir = "{d}/state"
 work_root = "{d}/work"
 mirror_root = "{d}/mirrors"
-resource_sample_ms = 3600000
 {top}
 [runtimes.fake]
 bin = "{FAKE}"
@@ -842,8 +846,9 @@ async fn kill_run(
 #[tokio::test]
 async fn a_runtime_that_ends_on_sigterm_within_the_grace_is_not_sigkilled() {
     let script = format!(
-        "trap 'exit 0' TERM; echo {}; while :; do sleep 0.05; done",
-        init_line()
+        "trap 'exit 0' TERM; echo {}; {}",
+        init_line(),
+        sh_until("the-kill")
     );
     let (end, took) = kill_sh(
         "K12",
@@ -858,8 +863,9 @@ async fn a_runtime_that_ends_on_sigterm_within_the_grace_is_not_sigkilled() {
 #[tokio::test]
 async fn a_runtime_that_ignores_sigterm_is_sigkilled_after_the_grace() {
     let script = format!(
-        "trap '' TERM; echo {}; while :; do sleep 0.05; done",
-        init_line()
+        "trap '' TERM; echo {}; {}",
+        init_line(),
+        sh_until("the-kill")
     );
     let (end, took) = kill_sh(
         "K13",
@@ -877,8 +883,9 @@ async fn a_runtime_that_ignores_sigterm_is_sigkilled_after_the_grace() {
 #[tokio::test]
 async fn a_second_kill_changes_neither_the_cause_nor_the_grace() {
     let script = format!(
-        "trap '' TERM; echo {}; while :; do sleep 0.05; done",
-        init_line()
+        "trap '' TERM; echo {}; {}",
+        init_line(),
+        sh_until("the-kill")
     );
     let (end, took) = kill_sh(
         "K14",
@@ -899,8 +906,9 @@ async fn a_second_kill_changes_neither_the_cause_nor_the_grace() {
 #[tokio::test]
 async fn a_runtime_that_closes_its_stdout_on_sigterm_is_still_sigkilled_after_the_grace() {
     let script = format!(
-        "trap 'exec >&-' TERM; echo {}; while :; do sleep 0.05; done",
-        init_line()
+        "trap 'exec >&-' TERM; echo {}; {}",
+        init_line(),
+        sh_until("the-kill")
     );
     let (end, took) = kill_sh(
         "K15",
@@ -981,10 +989,26 @@ fn sh_background(launch: &str) -> String {
     )
 }
 
-/// `sh_background` outside the runtime's group (`setsid`) and without the
-/// attempt's marker: no kill of the daemon's reaches this process.
-fn sh_outsider() -> String {
-    sh_background("setsid env -u FC_ATTEMPT")
+/// `sh`: wait until `hold_stdout` has the stdout of this process.
+fn sh_held() -> String {
+    format!(
+        "echo $$ > runtime.tmp; mv runtime.tmp runtime.pid; {}",
+        sh_until("held")
+    )
+}
+
+/// Opens the stdout of the runtime of `job`, which runs `sh_held`. The test is
+/// then a process that is not below the runtime and holds its stdout.
+async fn hold_stdout(rig: &Rig, job: &str) -> std::fs::File {
+    let pid_file = rig.worktree(job).join("runtime.pid");
+    appears(&pid_file).await;
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    let stdout = std::fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{}/fd/1", pid.trim()))
+        .unwrap();
+    std::fs::write(rig.worktree(job).join("held"), "").unwrap();
+    stdout
 }
 
 /// The pid of the process that `sh_background` started in the run of `job`.
@@ -994,16 +1018,6 @@ fn background_pid(rig: &Rig, job: &str) -> i32 {
         .trim()
         .parse()
         .unwrap()
-}
-
-/// The outsider of `sh_outsider` still runs, and so still holds the stdout
-/// of the run that ended. Lets it go and waits until it has gone; within
-/// 30 s.
-async fn release_outsider(rig: &Rig, job: &str) {
-    let pid = background_pid(rig, job);
-    assert!(common::alive(pid), "the outsider ended before the run");
-    std::fs::write(rig.worktree(job).join("released"), "").unwrap();
-    gone(pid).await;
 }
 
 /// Runs `script` as runtime `sh` to the attempt's end, then waits until the
@@ -1051,16 +1065,16 @@ fn tool_use_seqs(bodies: &[Body]) -> Vec<u64> {
         .collect()
 }
 
-/// Runs `script` as runtime `sh` to the attempt's end, which comes while
-/// the outsider of `sh_outsider` still holds the runtime's stdout.
+/// Runs `script`, which begins with `sh_held`, as runtime `sh` to the
+/// attempt's end, while the test holds the runtime's stdout.
 async fn run_with_outsider(job: &str, script: &str) -> (Rig, Vec<Body>) {
     let rig = Rig::new(vec![("sh", sh(script))]);
     let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
+    let _held = hold_stdout(&rig, job).await;
     tokio::time::timeout(common::WAIT, run)
         .await
         .expect("the runtime's exit ends the run")
         .unwrap();
-    release_outsider(&rig, job).await;
     let bodies = rig.bodies();
     (rig, bodies)
 }
@@ -1072,10 +1086,10 @@ fn finish_line() -> String {
 /// Issue 25: the runtime's exit ends the run, whoever still holds its
 /// stdout (§7.6).
 #[tokio::test]
-async fn a_run_ends_with_its_result_while_a_process_outside_the_group_holds_stdout() {
+async fn a_run_ends_with_its_result_while_another_process_holds_stdout() {
     let script = format!(
         "{}; echo {}; echo {}",
-        sh_outsider(),
+        sh_held(),
         init_line(),
         finish_line()
     );
@@ -1102,9 +1116,8 @@ async fn a_run_ends_with_its_result_while_a_process_outside_the_group_holds_stdo
 }
 
 #[tokio::test]
-async fn a_run_without_a_result_dies_with_its_exit_while_a_process_outside_the_group_holds_stdout()
-{
-    let script = format!("{}; echo {}; exit 3", sh_outsider(), init_line());
+async fn a_run_without_a_result_dies_with_its_exit_while_another_process_holds_stdout() {
+    let script = format!("{}; echo {}; exit 3", sh_held(), init_line());
     let (rig, bodies) = run_with_outsider("A25-2", &script).await;
     let (_, started) = started_of(&rig, "A25-2", &bodies);
     assert_eq!(
@@ -1128,7 +1141,7 @@ async fn a_run_loses_none_of_the_output_that_is_in_the_pipe_when_the_runtime_exi
     let stream = tempfile::NamedTempFile::new().unwrap();
     let script = format!(
         "{}; {}; exec cat {}",
-        sh_outsider(),
+        sh_held(),
         sh_until("go"),
         stream.path().display()
     );
@@ -1138,17 +1151,13 @@ async fn a_run_loses_none_of_the_output_that_is_in_the_pipe_when_the_runtime_exi
         .until(|b| b.iter().any(|b| matches!(b, Body::Started(_))))
         .await;
     let (pid, _) = started_of(&rig, "A25-3", &bodies);
-    let pipe = std::fs::OpenOptions::new()
-        .write(true)
-        .open(format!("/proc/{pid}/fd/1"))
-        .unwrap();
+    let pipe = hold_stdout(&rig, "A25-3").await;
     // Four times the size a pipe starts with: what the daemon takes at the
     // exit follows the pipe's size, whatever that is.
     let default = fcntl(&pipe, FcntlArg::F_GETPIPE_SZ).unwrap();
     fcntl(&pipe, FcntlArg::F_SETPIPE_SZ(default * 4)).unwrap();
     let capacity = usize::try_from(fcntl(&pipe, FcntlArg::F_GETPIPE_SZ).unwrap()).unwrap();
     assert_eq!(capacity, usize::try_from(default).unwrap() * 4);
-    drop(pipe);
 
     let line = |step: Value| format!("{}\n", step.get("emit").unwrap());
     let finish = line(result(&json!({"outcome": "finish"})));
@@ -1172,7 +1181,6 @@ async fn a_run_loses_none_of_the_output_that_is_in_the_pipe_when_the_runtime_exi
         .await
         .expect("the runtime's exit ends the run")
         .unwrap();
-    release_outsider(&rig, "A25-3").await;
     let bodies = rig.bodies();
     let tool_uses: Vec<String> = bodies
         .iter()
@@ -1194,22 +1202,17 @@ async fn a_run_loses_none_of_the_output_that_is_in_the_pipe_when_the_runtime_exi
 }
 
 #[tokio::test]
-async fn a_kill_ends_a_run_while_a_process_outside_the_group_holds_stdout() {
+async fn a_kill_ends_a_run_while_another_process_holds_stdout() {
     let script = format!(
         "trap '' TERM; {}; echo {}; {}",
-        sh_outsider(),
+        sh_held(),
         init_line(),
         sh_until("the-kill")
     );
     let rig = Rig::new(vec![("sh", sh(&script))]);
-    let (end, took) = kill_run(
-        &rig,
-        "K25",
-        None,
-        &[(Cause::Cancelled, Duration::from_millis(300))],
-    )
-    .await;
-    release_outsider(&rig, "K25").await;
+    let kill = [(Cause::Cancelled, Duration::from_millis(300))];
+    let ((end, took), _held) =
+        tokio::join!(kill_run(&rig, "K25", None, &kill), hold_stdout(&rig, "K25"));
     assert_eq!(
         end,
         death("K25", Cause::Cancelled, Some(exit_signal(9)), "")
@@ -1247,6 +1250,313 @@ async fn a_marked_process_outside_the_group_is_gone_after_the_runtimes_exit() {
         matches!(bodies.last(), Some(Body::Result(_))),
         "{bodies:#?}"
     );
+}
+
+/// `sh`: start `launch` as a daemon does, in a session of its own and with its
+/// parent gone, and wait until its pid is in `<name>.pid`. It ends when
+/// `released` is in the worktree.
+fn sh_daemon(name: &str, launch: &str) -> String {
+    format!("(setsid {launch} &); {}", sh_until(&format!("{name}.pid")))
+}
+
+/// `sh_daemon` that hides its environment, as `ssh-agent` does.
+fn sh_hidden() -> String {
+    sh_daemon(
+        "hidden",
+        &format!("{FAKE} --hide \"$PWD/hidden.pid\" \"$PWD/released\""),
+    )
+}
+
+/// `sh_daemon` with an empty environment.
+fn sh_cleaned() -> String {
+    let script = format!(
+        "echo $$ > cleaned.tmp; mv cleaned.tmp cleaned.pid; {}",
+        sh_until("released")
+    );
+    sh_daemon("cleaned", &format!("env -i /bin/sh -c '{script}'"))
+}
+
+/// The pid in `<name>.pid` in the worktree of `job`.
+fn daemon_pid(rig: &Rig, job: &str, name: &str) -> i32 {
+    let file = rig.worktree(job).join(format!("{name}.pid"));
+    std::fs::read_to_string(file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// A process that is not below a runtime. It runs for as long as this lives,
+/// and says whether something ended it.
+struct Stranger(std::process::Child);
+
+impl Stranger {
+    fn new() -> Self {
+        let mut sleep = std::process::Command::new("sleep");
+        Self(sleep.arg("600").env_clear().spawn().unwrap())
+    }
+
+    /// One that carries `marker`, as the git processes of a judged head do.
+    fn marked(marker: &str) -> Self {
+        let mut sleep = std::process::Command::new("sleep");
+        Self(sleep.arg("600").env("FC_ATTEMPT", marker).spawn().unwrap())
+    }
+
+    fn pid(&self) -> i32 {
+        i32::try_from(self.0.id()).unwrap()
+    }
+
+    fn lives(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for Stranger {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+/// Issue 66. The run ends as one of `claude -p` does: with its stdin.
+#[tokio::test]
+async fn processes_that_hide_or_cleaned_their_environment_are_gone_after_a_result() {
+    let mut stranger = Stranger::new();
+    let script = format!(
+        "{}; {}; echo {}; echo {}; exec cat",
+        sh_hidden(),
+        sh_cleaned(),
+        init_line(),
+        finish_line()
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let bodies = rig.run(rig.assign("F66-1", "sh", &json!({}))).await;
+    assert!(
+        matches!(bodies.last(), Some(Body::Result(_))),
+        "{bodies:#?}"
+    );
+    gone(daemon_pid(&rig, "F66-1", "hidden")).await;
+    gone(daemon_pid(&rig, "F66-1", "cleaned")).await;
+    assert!(rig.worktree("F66-1").exists());
+    assert!(stranger.lives());
+}
+
+#[tokio::test]
+async fn a_process_that_hides_its_environment_is_gone_after_a_kill() {
+    let mut stranger = Stranger::new();
+    let script = format!(
+        "{}; echo {}; {}",
+        sh_hidden(),
+        init_line(),
+        sh_until("the-kill")
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let kill = [(Cause::Cancelled, Duration::from_secs(20))];
+    let (end, _) = kill_run(&rig, "F66-2", None, &kill).await;
+    assert_eq!(
+        end,
+        death("F66-2", Cause::Cancelled, Some(exit_signal(15)), "")
+    );
+    gone(daemon_pid(&rig, "F66-2", "hidden")).await;
+    assert!(rig.worktree("F66-2").exists());
+    assert!(stranger.lives());
+}
+
+/// The runtime starts the process in the grace of its kill, and is killed
+/// after it.
+#[tokio::test]
+async fn a_hidden_process_that_was_started_in_the_grace_of_a_kill_is_gone() {
+    let script = format!(
+        "trap '' TERM; echo {}; {}; {}; {}",
+        init_line(),
+        sh_until("go"),
+        sh_hidden(),
+        sh_until("the-kill")
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, control) = rig.start(rig.assign("F66-3", "sh", &json!({})));
+    rig.until(has_init).await;
+    let kill = Control::Kill {
+        cause: Cause::Cancelled,
+        grace: Duration::from_secs(5),
+    };
+    control.send(kill).unwrap();
+    // The daemon has taken the kill once it takes what comes after it.
+    control.send(Control::Directive("x".into())).unwrap();
+    rig.until(|b| b.iter().any(is_delivered)).await;
+    std::fs::write(rig.worktree("F66-3").join("go"), "").unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the kill ends the run")
+        .unwrap();
+    gone(daemon_pid(&rig, "F66-3", "hidden")).await;
+    assert!(rig.worktree("F66-3").exists());
+}
+
+fn is_delivered(body: &Body) -> bool {
+    let Body::RuntimeEvent(event) = body else {
+        return false;
+    };
+    matches!(event.kind, Some(Kind::DirectiveDelivered(_)))
+}
+
+#[tokio::test]
+async fn a_process_that_hides_its_environment_is_gone_after_a_crash() {
+    let script = format!("{}; echo {}; exit 3", sh_hidden(), init_line());
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let bodies = rig.run(rig.assign("F66-4", "sh", &json!({}))).await;
+    assert_eq!(
+        bodies.last().unwrap(),
+        &death("F66-4", Cause::Unknown, Some(exit_code(3)), "")
+    );
+    gone(daemon_pid(&rig, "F66-4", "hidden")).await;
+    assert!(rig.worktree("F66-4").exists());
+}
+
+/// A run that tests a daemon starts one, with runtimes that carry the other
+/// daemon's marker. The run started them, so they end with it.
+#[tokio::test]
+async fn what_a_daemon_in_a_run_started_is_gone_after_the_run() {
+    let inner = format!("{}; {}", sh_hidden(), sh_until("released"));
+    let script = format!(
+        "setsid {} exec /some/other/work:X-1/a1 sh -c '{inner}' & {}; echo {}; echo {}",
+        env!("CARGO_BIN_EXE_factory-daemon"),
+        sh_until("hidden.pid"),
+        init_line(),
+        finish_line()
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let bodies = rig.run(rig.assign("F66-5", "sh", &json!({}))).await;
+    assert!(
+        matches!(bodies.last(), Some(Body::Result(_))),
+        "{bodies:#?}"
+    );
+    gone(daemon_pid(&rig, "F66-5", "hidden")).await;
+    assert!(rig.worktree("F66-5").exists());
+}
+
+/// `claude` does not wait for a process that it did not start, and neither
+/// does `sleep`. A shell in the run asks with `kill -0` whether such a process
+/// has ended, and a zombie would answer that it has not.
+#[tokio::test]
+async fn a_process_that_lost_its_parent_leaves_no_zombie_while_the_run_goes_on() {
+    let orphan = "sh -c 'echo $$ > o.tmp; mv o.tmp orphan.pid; exec true'";
+    let script = format!("({orphan} &); echo {}; exec sleep 180", init_line());
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, control) = rig.start(rig.assign("F66-7", "sh", &json!({})));
+    appears(&rig.worktree("F66-7").join("orphan.pid")).await;
+    let proc = format!("/proc/{}", daemon_pid(&rig, "F66-7", "orphan"));
+    let reaped = common::eventually(|| !Path::new(&proc).exists()).await;
+    let runs_on = !run.is_finished();
+    let kill = Control::Kill {
+        cause: Cause::Cancelled,
+        grace: Duration::from_secs(20),
+    };
+    control.send(kill).unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the kill ends the run")
+        .unwrap();
+    assert_eq!((reaped, runs_on), (true, true));
+}
+
+/// The looks for the marker at the end of the first process hang, and are
+/// stopped for the result resume.
+#[tokio::test]
+async fn a_hidden_process_of_the_first_run_is_gone_when_its_result_is_resumed() {
+    let StuckRead { procs, .. } = stuck_read();
+    let script = format!(
+        "if [ ! -e first ]; then : > first; {hidden}; echo {init}; echo {no_result}; \
+         else {until_go}; echo {init}; echo {finish}; fi",
+        hidden = sh_hidden(),
+        init = init_line(),
+        no_result = sh_line(result(&Value::Null).get("emit").unwrap()),
+        until_go = sh_until("go"),
+        finish = finish_line(),
+    );
+    let rig = Rig::with_procs(vec![("sh", sh(&script))], procs);
+    let (run, _tx) = rig.start(rig.assign("F66-8", "sh", &json!({})));
+    appears(&rig.worktree("F66-8").join("hidden.pid")).await;
+    gone(daemon_pid(&rig, "F66-8", "hidden")).await;
+    std::fs::write(rig.worktree("F66-8").join("go"), "").unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the resume ends the attempt")
+        .unwrap();
+    let bodies = rig.bodies();
+    let Some(Body::Result(result)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert!(result.result_resumed);
+}
+
+/// Something ends the process between the daemon and the runtime. The group
+/// and the marker still find what the run left.
+#[tokio::test]
+async fn a_run_whose_reaper_is_killed_ends_with_its_processes() {
+    let script = format!(
+        "{}; {}; echo {}; {}",
+        "echo $$ > r.tmp; mv r.tmp runtime.pid",
+        sh_background("setsid"),
+        init_line(),
+        sh_until("the-kill")
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, _tx) = rig.start(rig.assign("F66-9", "sh", &json!({})));
+    let bodies = rig.until(has_init).await;
+    let (reaper, _) = started_of(&rig, "F66-9", &bodies);
+    kill(Pid::from_raw(reaper), Signal::SIGKILL).unwrap();
+    tokio::time::timeout(common::WAIT, run)
+        .await
+        .expect("the end of the reaper ends the run")
+        .unwrap();
+    assert_eq!(
+        rig.bodies().last().unwrap(),
+        &death("F66-9", Cause::Unknown, Some(exit_signal(9)), "")
+    );
+    gone(daemon_pid(&rig, "F66-9", "runtime")).await;
+    gone(background_pid(&rig, "F66-9")).await;
+    assert!(rig.worktree("F66-9").exists());
+}
+
+/// The daemon that started the run is gone. What it left ends by itself once
+/// the next daemon has ended the runtime, and also when no daemon does.
+#[tokio::test]
+async fn a_hidden_process_of_an_orphan_is_gone_with_it() {
+    let rig = Rig::new(vec![]);
+    let job = "F66-6";
+    std::fs::create_dir_all(rig.worktree(job)).unwrap();
+    // The second process starts in the grace.
+    let late = sh_daemon(
+        "late",
+        &format!("{FAKE} --hide \"$PWD/late.pid\" \"$PWD/released\""),
+    );
+    let script = format!(
+        "cd {}; trap '{late}' TERM; {}; echo ready; {}; {}",
+        rig.worktree(job).display(),
+        sh_hidden(),
+        sh_until("the-kill"),
+        sh_until("the-kill")
+    );
+    let mut exec = Command::new(env!("CARGO_BIN_EXE_factory-daemon"));
+    exec.args(["exec", &marker_of(&rig, job), "sh", "-c", &script]);
+    let mut reaper = ready(exec, true).await;
+    let pid = Pid::from_raw(pid_of(&reaper));
+    // A terminal signals the group of the daemon, which the reaper is in.
+    while getpgid(Some(pid)) != getpgid(None) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for signal in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP] {
+        kill(pid, signal).unwrap();
+    }
+    let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&reaper)));
+    attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(3)).await;
+    assert_eq!(reaper.wait().await.unwrap().signal(), Some(9));
+    // It ends after all that was below it.
+    for name in ["hidden", "late"] {
+        assert!(!common::alive(daemon_pid(&rig, job, name)), "{name}");
+    }
+    assert!(rig.worktree(job).exists());
 }
 
 fn turn_line() -> String {
@@ -1607,7 +1917,7 @@ fn rig_with_remote(job: &str, script: &str, try_s: u32) -> (Rig, Assign) {
     let rig = Rig::with_config(
         vec![("sh", sh(&run))],
         Procs::default(),
-        &format!("remote_head_try_s = {try_s}"),
+        &format!("{NO_SAMPLES}\nremote_head_try_s = {try_s}"),
     );
     let setup = format!("git push -q origin HEAD\n{}\n", sh_remote(&rig, script));
     std::fs::write(rig.dir.path().join("run.sh"), setup).unwrap();
@@ -1809,13 +2119,17 @@ async fn an_attempt_whose_record_cannot_be_written_still_reports() {
 
 /// `sh -c script` carrying the marker `marker`, in a process group of its
 /// own when `own_group`, once it has printed its first line: a script sets
-/// its traps before that.
+/// its traps before that. A daemon from before the reaper started such a one.
 async fn orphan(script: &str, marker: &str, own_group: bool) -> tokio::process::Child {
-    let mut c = Command::new("sh");
-    c.args(["-c", script])
-        .env("FC_ATTEMPT", marker)
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true);
+    let mut sh = Command::new("sh");
+    sh.args(["-c", script]).env("FC_ATTEMPT", marker);
+    ready(sh, own_group).await
+}
+
+/// `c` once it has printed its first line, in a process group of its own when
+/// `own_group`.
+async fn ready(mut c: Command, own_group: bool) -> tokio::process::Child {
+    c.stdout(std::process::Stdio::piped()).kill_on_drop(true);
     if own_group {
         c.process_group(0);
     }
@@ -1829,6 +2143,12 @@ async fn orphan(script: &str, marker: &str, own_group: bool) -> tokio::process::
     .unwrap();
     assert_eq!(ready, "ready\n");
     child
+}
+
+/// The script of an `orphan` that runs `first`, says that it is ready, and
+/// waits for its kill.
+fn sh_ready(first: &str) -> String {
+    format!("{first}; echo ready; {}", sh_until("the-kill"))
 }
 
 /// The record of orphan `job`, written to the ledger.
@@ -1874,12 +2194,7 @@ fn marker_of(rig: &Rig, job: &str) -> String {
 async fn an_orphan_that_ends_on_sigterm_gets_its_grace() {
     let rig = Rig::new(vec![]);
     let job = "O1";
-    let mut child = orphan(
-        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
-        &marker_of(&rig, job),
-        true,
-    )
-    .await;
+    let mut child = orphan(&sh_ready("trap 'exit 7' TERM"), &marker_of(&rig, job), true).await;
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
     let at = Instant::now();
     let (status, ()) = tokio::join!(
@@ -1915,11 +2230,8 @@ async fn an_orphan_that_takes_its_time_to_end_on_sigterm_is_not_sigkilled_within
     let rig = Rig::with_procs(vec![], procs);
     let job = "O8";
     let go = rig.dir.path().join("go");
-    let script = format!(
-        "trap 'until [ -e {go} ]; do sleep 0.05; done; exit 7' TERM; echo ready; \
-         while :; do sleep 0.05; done",
-        go = go.display()
-    );
+    let until_go = sh_until(&go.display().to_string());
+    let script = sh_ready(&format!("trap '{until_go}; exit 7' TERM"));
     let mut child = orphan(&script, &marker_of(&rig, job), true).await;
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
     let let_go = async {
@@ -1943,12 +2255,7 @@ async fn an_orphan_that_takes_its_time_to_end_on_sigterm_is_not_sigkilled_within
 async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
     let rig = Rig::new(vec![]);
     let job = "O2";
-    let mut child = orphan(
-        "trap '' TERM; echo ready; while :; do sleep 0.05; done",
-        &marker_of(&rig, job),
-        true,
-    )
-    .await;
+    let mut child = orphan(&sh_ready("trap '' TERM"), &marker_of(&rig, job), true).await;
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
     let at = Instant::now();
     let (status, ()) = tokio::join!(
@@ -1964,16 +2271,11 @@ async fn an_orphan_that_ignores_sigterm_is_sigkilled_after_the_grace() {
 async fn the_marker_sweep_kills_the_attempts_processes_and_not_another_attempts_or_daemons() {
     let rig = Rig::new(vec![]);
     let job = "O3";
-    let mut marked = orphan(
-        "echo ready; while :; do sleep 0.05; done",
-        &marker_of(&rig, job),
-        true,
-    )
-    .await;
+    let mut marked = orphan(&sh_ready(":"), &marker_of(&rig, job), true).await;
     // Attempt 11 of the same job, and attempt 1 of the same job under a
     // second daemon.
     let mut other_attempt = orphan(
-        "echo ready; while :; do sleep 0.05; done",
+        &sh_ready(":"),
         &attempt::marker(
             &rig.ctx.cfg,
             &AttemptKey {
@@ -1985,12 +2287,7 @@ async fn the_marker_sweep_kills_the_attempts_processes_and_not_another_attempts_
     )
     .await;
     let other_rig = Rig::new(vec![]);
-    let mut other_daemon = orphan(
-        "echo ready; while :; do sleep 0.05; done",
-        &marker_of(&other_rig, job),
-        false,
-    )
-    .await;
+    let mut other_daemon = orphan(&sh_ready(":"), &marker_of(&other_rig, job), false).await;
     let rec = orphan_record(
         &rig,
         job,
@@ -2022,7 +2319,7 @@ async fn a_ledger_pgid_that_now_names_an_unrelated_group_is_not_signalled() {
     let rig = Rig::new(vec![]);
     let job = "O5";
     let mut unrelated = orphan(
-        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+        &sh_ready("trap 'exit 7' TERM"),
         "/some/other/work:X-1/a1",
         true,
     )
@@ -2051,18 +2348,8 @@ async fn a_ledger_pgid_that_now_names_an_unrelated_group_is_not_signalled() {
 async fn a_marked_process_outside_the_ledger_group_is_swept_and_the_group_is_left_alone() {
     let rig = Rig::new(vec![]);
     let job = "O6";
-    let mut unrelated = orphan(
-        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
-        "",
-        true,
-    )
-    .await;
-    let mut escaped = orphan(
-        "echo ready; while :; do sleep 0.05; done",
-        &marker_of(&rig, job),
-        true,
-    )
-    .await;
+    let mut unrelated = orphan(&sh_ready("trap 'exit 7' TERM"), "", true).await;
+    let mut escaped = orphan(&sh_ready(":"), &marker_of(&rig, job), true).await;
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&unrelated)));
 
     attempt::kill_orphan(
@@ -2300,14 +2587,10 @@ async fn a_walk_that_was_held_up_does_not_kill_the_result_resume() {
 #[tokio::test]
 async fn a_walk_that_was_held_up_at_the_last_run_kills_once_its_read_comes_free() {
     let StuckRead { procs, hold, .. } = stuck_read();
-    let script = format!(
-        "{}; echo {}; echo {}",
-        sh_background("setsid"),
-        init_line(),
-        finish_line()
-    );
+    let script = format!("echo {}; echo {}", init_line(), finish_line());
     let rig = Rig::with_procs(vec![("sh", sh(&script))], procs);
     let job = "W4";
+    let stray = Stranger::marked(&marker_of(&rig, job));
     let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
     tokio::time::timeout(common::WAIT, run)
         .await
@@ -2318,7 +2601,7 @@ async fn a_walk_that_was_held_up_at_the_last_run_kills_once_its_read_comes_free(
         matches!(bodies.last(), Some(Body::Result(_))),
         "{bodies:#?}"
     );
-    let pid = background_pid(&rig, job);
+    let pid = stray.pid();
     assert!(common::alive(pid), "the walk is held up");
     hold.set(false);
     gone(pid).await;
@@ -2333,13 +2616,13 @@ async fn a_walk_that_was_held_up_at_the_last_run_kills_once_its_read_comes_free(
 async fn a_resume_that_cannot_be_spawned_leaves_no_marked_process_of_the_first_run() {
     let StuckRead { procs, hold, .. } = stuck_read();
     let script = format!(
-        "{}; echo {}; echo {}",
-        sh_background("setsid"),
+        "echo {}; echo {}",
         init_line(),
         sh_line(result(&Value::Null).get("emit").unwrap()),
     );
     let rig = Rig::with_procs(vec![("sh", Arc::new(NoResume(sh(&script))))], procs);
     let job = "W5";
+    let stray = Stranger::marked(&marker_of(&rig, job));
     let (run, _tx) = rig.start(rig.assign(job, "sh", &json!({})));
     tokio::time::timeout(common::WAIT, run)
         .await
@@ -2358,7 +2641,7 @@ async fn a_resume_that_cannot_be_spawned_leaves_no_marked_process_of_the_first_r
             r#"["resume spawn: No such file or directory (os error 2)"]"#
         )
     );
-    let pid = background_pid(&rig, job);
+    let pid = stray.pid();
     assert!(common::alive(pid), "the walks are held up");
     hold.set(false);
     gone(pid).await;
@@ -2380,11 +2663,8 @@ async fn an_orphan_keeps_its_grace_while_the_looks_at_its_group_are_held_up() {
     let rig = Rig::with_procs(vec![], procs);
     let job = "W6";
     let go = rig.dir.path().join("go");
-    let script = format!(
-        "trap 'until [ -e {go} ]; do sleep 0.05; done; exit 7' TERM; echo ready; \
-         while :; do sleep 0.05; done",
-        go = go.display()
-    );
+    let until_go = sh_until(&go.display().to_string());
+    let script = sh_ready(&format!("trap '{until_go}; exit 7' TERM"));
     let mut child = orphan(&script, &marker_of(&rig, job), true).await;
     only.store(pid_of(&child), Ordering::SeqCst);
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
@@ -2425,10 +2705,7 @@ async fn an_orphan_gets_no_sigkill_on_a_look_at_its_group_that_is_held_up() {
     let rig = Rig::with_procs(vec![], procs);
     let job = "W7";
     let got_term = rig.dir.path().join("got-term");
-    let script = format!(
-        "trap ': > {}' TERM; echo ready; while :; do sleep 0.05; done",
-        got_term.display()
-    );
+    let script = sh_ready(&format!("trap ': > {}' TERM", got_term.display()));
     let mut child = orphan(&script, &marker_of(&rig, job), true).await;
     only.store(pid_of(&child), Ordering::SeqCst);
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&child)));
@@ -2456,12 +2733,7 @@ async fn an_orphan_whose_group_cannot_be_looked_up_gets_no_signal_and_is_reporte
     let StuckRead { procs, hold, .. } = stuck_read();
     let rig = Rig::with_procs(vec![], procs);
     let job = "W3";
-    let mut marked = orphan(
-        "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
-        &marker_of(&rig, job),
-        true,
-    )
-    .await;
+    let mut marked = orphan(&sh_ready("trap 'exit 7' TERM"), &marker_of(&rig, job), true).await;
     let rec = orphan_record(&rig, job, started_phase(&rig, job, pid_of(&marked)));
     attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
     assert_eq!(marked.try_wait().unwrap(), None, "the walk is held up");
@@ -2483,12 +2755,7 @@ async fn an_orphans_walk_that_was_held_up_kills_once_its_read_comes_free() {
     let StuckRead { procs, hold, .. } = stuck_read();
     let rig = Rig::with_procs(vec![], procs);
     let job = "W2";
-    let mut marked = orphan(
-        "echo ready; while :; do sleep 0.05; done",
-        &marker_of(&rig, job),
-        false,
-    )
-    .await;
+    let mut marked = orphan(&sh_ready(":"), &marker_of(&rig, job), false).await;
     let rec = orphan_record(&rig, job, Phase::Assigned);
     attempt::kill_orphan(&rig.ctx, rec, Cause::CoreRestart, Duration::from_secs(20)).await;
     assert_eq!(marked.try_wait().unwrap(), None, "the walk is held up");

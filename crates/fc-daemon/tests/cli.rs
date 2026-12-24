@@ -4,6 +4,7 @@
 mod common;
 
 use std::io::Write;
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,8 +37,8 @@ fn outcome(o: &Output) -> (Option<i32>, String, String) {
     )
 }
 
-const USAGE: &str = "Error: usage: factory-daemon run --config <file> | git-credential --socket <s> \
-                     --job <id> --attempt <n> <op> | mcp --socket <s> --job <id> --attempt <n>\n";
+const USAGE: &str = "Error: usage: factory-daemon run --config <file> | exec <marker> <program> <arg>... | \
+                     git-credential --socket <s> --job <id> --attempt <n> <op> | mcp --socket <s> --job <id> --attempt <n>\n";
 
 #[test]
 fn a_mode_with_missing_or_bad_arguments_exits_1_with_the_reason() {
@@ -50,6 +51,8 @@ fn a_mode_with_missing_or_bad_arguments_exits_1_with_the_reason() {
             outcome(&daemon(&["run", "--config"], b"")),
             outcome(&daemon(&["git-credential", "--attempt", "x", "get"], b"")),
             outcome(&daemon(&["mcp", "--socket", "/s"], b"")),
+            outcome(&daemon(&["exec", "m"], b"")),
+            outcome(&daemon(&["exec", "m", "/nonexistent/x", "y"], b"")),
         ],
         [
             (none, String::new(), USAGE.to_owned()),
@@ -62,8 +65,66 @@ fn a_mode_with_missing_or_bad_arguments_exits_1_with_the_reason() {
                 "Error: --attempt\n\nCaused by:\n    invalid digit found in string\n".to_owned()
             ),
             (none, String::new(), "Error: missing --attempt\n".to_owned()),
+            (none, String::new(), USAGE.to_owned()),
+            (
+                none,
+                String::new(),
+                "Error: starting /nonexistent/x\n\nCaused by:\n    \
+                 No such file or directory (os error 2)\n"
+                    .to_owned()
+            ),
         ]
     );
+}
+
+/// The daemon reads how a runtime ended from how its `exec` ended.
+#[test]
+fn exec_gives_the_program_its_marker_and_ends_as_it_did() {
+    let exec = |script: &str| {
+        let ended = daemon(&["exec", "/w:J-1/a1", "sh", "-c", script], b"from stdin");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let (code, signal) = (ended.status.code(), ended.status.signal());
+        (code, signal, text(&ended.stdout), text(&ended.stderr))
+    };
+    let silent = |code, signal| (code, signal, String::new(), String::new());
+    assert_eq!(
+        [
+            exec("echo $FC_ATTEMPT; cat; exit 7"),
+            exec("kill -TERM $$"),
+            exec("ulimit -c 0; kill -SEGV $$"),
+            // The Rust runtime ignores SIGPIPE, and a real-time signal has no
+            // status that names it.
+            exec("kill -PIPE $$"),
+            exec("kill -40 $$"),
+        ],
+        [
+            (
+                Some(7),
+                None,
+                "/w:J-1/a1\nfrom stdin".to_owned(),
+                String::new()
+            ),
+            silent(None, Some(15)),
+            silent(None, Some(11)),
+            silent(Some(141), None),
+            silent(Some(1), None),
+        ]
+    );
+}
+
+/// The run's `stderr.log` is on a disk that is full.
+#[test]
+fn exec_ends_what_the_program_left_when_its_stderr_cannot_be_written() {
+    let full = std::fs::File::options().write(true).open("/dev/full");
+    let ended = Command::new(DAEMON)
+        .args(["exec", "/w:J-1/a1", "sh", "-c"])
+        .arg("sleep 180 > /dev/null & echo $!; exit 7")
+        .stderr(full.unwrap())
+        .output()
+        .unwrap();
+    let left = String::from_utf8(ended.stdout).unwrap();
+    assert_eq!(ended.status.code(), Some(7));
+    assert!(!alive(left.trim().parse().unwrap()), "{left} runs on");
 }
 
 #[test]

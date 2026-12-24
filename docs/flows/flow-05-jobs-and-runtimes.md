@@ -1079,7 +1079,8 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   --tools "$PROFILE_TOOLS" \            # the built-in tools that exist at all
   --allowedTools "$PROFILE_ALLOW" \     # pre-approval only
   --disallowedTools "$PROFILE_DENY"     # deny patterns, MCP tools included
-# cwd = the attempt's worktree; the process is a new process group (setsid)
+# cwd = the attempt's worktree; the process runs below `factory-daemon exec`, in a
+# process group whose id is the pid of that `exec` (§7.6)
 ```
 
 - **The binary.** `$CLAUDE_BIN` is the resolved path of the `claude` binary,
@@ -1876,7 +1877,8 @@ judgment):
 ### 7.6 The end of a run's stream
 
 A run ends when the runtime's own process exits, by itself or by a signal.
-At that exit the daemon kills the process group, takes what the stdout pipe
+At that exit every process below the runtime is killed (`factory-daemon exec`, below).
+The daemon then kills the process group, takes what the stdout pipe
 holds at that moment, and reads nothing after it. It then kills every process
 that it finds with the attempt's marker in its environment. The marker is the
 variable `FC_ATTEMPT`, which the daemon gives the runtime (and the git processes
@@ -1911,24 +1913,48 @@ issue 25).
   compares the whole entry, so `a1` does not find `a10`, and it gives each process 1 s, so
   the process whose read hangs does not stop it.
   `for p in /proc/[0-9]*; do timeout -s KILL 1 grep -qzxF 'FC_ATTEMPT=<marker>' $p/environ && echo $p; done`
-- A process whose environment cannot be read counts as unmarked. That is right for one that is
-  ending. A living one outside the group is missed when it hides its environment, or when each
-  look finds it in the middle of an `exec`. Nothing logs it.
+- **A process that hides or changed its environment** is found by its place below the runtime
+  (**judgment**, F5-J81; issue 66). `ssh-agent` hides it, and `env -i` empties it. The daemon
+  starts each runtime through its own `factory-daemon exec <marker> <program> <arg>...`. That
+  process stays between the daemon and the runtime for as long as the run lasts:
+  - It is a child subreaper: a process below it stays below it, also after `setsid` and after the
+    end of its parent. It waits for each process that it is given, so none stays a zombie.
+    `claude` does not do that, and a zombie still answers `kill -0`.
+  - At the runtime's exit it kills its children, and those that they leave to it, until it has
+    none. The kernel gives the pid of a child to no other process before its parent has waited
+    for it, so each kill lands on a process of the run. The attempt's `stderr.log` names each pid,
+    with the result of the kill.
+  - It stops trying after 10 s, and the run then ends. That happens with a process that is stuck in
+    the kernel, and with one of another user, such as a command that the run started through
+    `sudo`: the kill fails with `EPERM`. Such a process lives on.
+  - It then ends as the runtime did, with the same exit code or by the same signal. That is the
+    exit that the daemon sees. Two ends read otherwise: SIGPIPE as exit code 141, and a real-time
+    signal as exit code 1.
+  - The daemon starts it as the leader of a new process group. It leaves that group to the runtime
+    and moves to the daemon's. So the pid and the group in the attempt's record are its pid, and a
+    signal to the group reaches the runtime and not it. It takes no signal itself, so Ctrl-C in the
+    daemon's terminal does not end it.
+  - It does not carry the marker, so the looks for the marker do not end it.
+  - It goes on when the daemon ends. The next daemon signals the group in the record as before,
+    and what is left ends with the runtime, also when no daemon runs at that moment. A cleanup
+    does not remove the worktree under it, because it runs in there.
+  - A runtime that a daemon from before this rule started has no such process. It leads the group
+    in its record, and it ends as before: by its group and its marker.
+  - **What is still missed**: a process that hides, and that a program outside the run started for
+    it, such as `systemd-run` or a container service. Also one of a run whose `exec` got a SIGKILL.
+    The run then ends at once, and only its group and its marker find what it left.
 - For an attempt from before a restart the daemon first asks whether the group in its
   record still holds a marked process, and signals the group only then. Each such look has
   the same 10 s. A look that is held up is no answer, and the group gets no signal on it:
   no SIGTERM before the grace, and no SIGKILL after it. During the grace the group counts
   as still there, so the grace runs to its end. The looks for the marker follow in every
-  case. A member of the group that dropped the marker then lives on: only the signal to the
-  group reaches it. With the kill's grace of 30 s such a kill takes about a minute.
+  case. They end the runtime, and what is below it then ends too. With the kill's grace of 30 s such a kill takes about a minute.
 - A shared server that an attempt starts, such as a build cache for the whole
   user, carries that attempt's marker and dies with it, also when another attempt
   uses it by then.
-- A daemon that runs inside an attempt gives its own runtimes its own marker. The
-  end of the outer attempt kills the inner daemon and not those runtimes.
-- A process that left the group and also dropped the marker (it was started
-  with a cleaned environment) lives on. It can hold stdout open after the
-  exit, and no kill of the daemon's reaches it. The daemon does not wait for
+- A daemon that runs inside an attempt gives its own runtimes its own marker. They are below
+  the outer runtime, so the end of the outer attempt ends the inner daemon and them.
+- A process that is missed can hold stdout open after the exit. The daemon does not wait for
   it, and does not read what it writes after the exit. Without this rule a
   process outside the group kept the attempt `running`, with its reservation,
   for as long as it lived: the core orders one kill per attempt (§7.5), and
@@ -2793,6 +2819,23 @@ The next eight are of 2026-12-23, for the `review` job.
   the lock of the mirror, so no other worker of that repo is placed until the daemon restarts.
   The git calls of a task's cleanup have none either, and one that hangs holds up every later
   cleanup of the daemon.
+- **F5-J81** (2026-12-24, issue 66): a leftover process without a readable marker is found by its
+  place below the runtime (§7.6), which a process cannot hide or change. A process between the
+  daemon and the runtime is the child subreaper. It waits for what it is given, and at the end of
+  the run it kills its children until it has none. It kills no other process, so never one that the
+  user or another daemon started elsewhere. The price is one more process per run. The behaviour
+  that changes: a process that a run started with a cleaned environment, and a runtime of a daemon
+  that a run started, used to live on, and now end with the run. Checked with `claude mcp serve`
+  2.1.355 below `exec`: the self-test of `scripts/check.sh` passed 6 times of 6, and orphans were
+  waited for. Not checked with a full run of `claude`.
+  Rejected: the runtime itself as the subreaper. `claude` 2.1.355 never waits for a process that it was
+  given (seen with `claude mcp serve`), so each stayed a zombie, and a shell in the run that asked with `kill -0` was told that it
+  lived (the self-test of `scripts/check.sh` failed on that).
+  Rejected: a cgroup per run. It would miss nothing, but the daemon may make one only where its
+  unit has `Delegate=`, and a daemon that was started by hand may not (checked in WSL). Rejected:
+  the session or the process group, because `setsid` changes both. Rejected: every unmarked
+  process that started during the run, because the user starts processes too. Rejected: the daemon
+  itself as the subreaper. With two runs at a time it could not tell whose process it was given.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

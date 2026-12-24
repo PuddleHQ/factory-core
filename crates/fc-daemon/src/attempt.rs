@@ -20,7 +20,7 @@ use fc_proto::hostlink::v1::{
 use fc_proto::judged;
 use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, killpg};
-use nix::unistd::{Pid, getpgid};
+use nix::unistd::{AccessFlags, Pid, access, getpgid};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
@@ -593,9 +593,8 @@ impl Run<'_> {
                 }
             }
         };
-        // Neither the runtime's group nor a process that carries the
-        // attempt's marker outlives the runtime process. A process that left
-        // the group and dropped the marker does.
+        // What the runtime started ended before this exit (`reaper`), unless
+        // that was killed. Then its group and its marker still find the most.
         signal_group(group, Signal::SIGKILL);
         stdout.get_mut().end();
         let late = kill_marked(&self.ctx.procs, marker(&self.ctx.cfg, self.key)).await;
@@ -620,15 +619,27 @@ impl Run<'_> {
     }
 
     /// Spawns the runtime in the worktree, in its own process group, with
-    /// only the allowed environment and the attempt's marker.
+    /// only the allowed environment and the attempt's marker. The child is this
+    /// daemon's `exec` (`reaper`), which ends as the runtime does. Its pid is
+    /// the id of the runtime's group.
     fn spawn(&self, resume: Option<&str>) -> std::io::Result<tokio::process::Child> {
         let stderr = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.dir.join("stderr.log"))?;
-        let mut cmd = self
+        let runtime = self
             .rt
             .command(self.assign, self.dir, &self.placed.worktree, resume);
+        let program = runtime.as_std().get_program();
+        // A program that is not there fails the spawn, and not the `exec`.
+        if Path::new(program).is_absolute() {
+            access(program, AccessFlags::X_OK)?;
+        }
+        let mut cmd = tokio::process::Command::new(&self.ctx.exe);
+        cmd.arg("exec")
+            .arg(marker(&self.ctx.cfg, self.key))
+            .arg(program)
+            .args(runtime.as_std().get_args());
         cmd.current_dir(&self.placed.worktree)
             .process_group(0)
             .env_clear()
@@ -638,7 +649,6 @@ impl Run<'_> {
                     .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
             )
             .envs(self.rt.env())
-            .env(MARKER_VAR, marker(&self.ctx.cfg, self.key))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr);
@@ -721,10 +731,9 @@ fn resume_prompt(judged_dir: Option<&Path>, errors: &[String]) -> String {
 
 /// The runtime's stdout, which ends with the runtime's exit (F5-J37).
 ///
-/// A process that left the runtime's group and dropped the attempt's marker
-/// can hold the pipe open for as long as it lives, and no kill of the
-/// daemon's reaches it. So the end of the file is not waited for once the
-/// runtime has exited.
+/// A process that is not below the runtime can hold the pipe open for as long
+/// as it lives, and no kill of the daemon's reaches it. So the end of the file
+/// is not waited for once the runtime has exited.
 struct Stdout {
     pipe: ChildStdout,
     /// After the runtime's exit: what the pipe held then.

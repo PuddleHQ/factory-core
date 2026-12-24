@@ -1,8 +1,10 @@
 //! `factory-daemon run --config <file>`, the git credential helper mode
 //! `factory-daemon git-credential --socket <s> --job <id> --attempt <n> <op>`,
-//! and the daemon-local MCP server `factory-daemon mcp --socket <s> --job <id>
+//! `factory-daemon exec <marker> <program> <arg>...`, which runs a runtime (flow
+//! 5 §7.6), and the daemon-local MCP server `factory-daemon mcp --socket <s> --job <id>
 //! --attempt <n>` (flow 5 §3.11).
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
@@ -17,6 +19,17 @@ fn flag(args: &[String], name: &str) -> anyhow::Result<String> {
 }
 
 fn main() -> anyhow::Result<()> {
+    let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match raw.as_slice() {
+        [mode, marker, program, args @ ..] if mode == "exec" => {
+            std::process::exit(fc_daemon::reaper::exec(marker, program, args)?);
+        }
+        [mode, program, args @ ..] if mode == "exec-unblocked" => {
+            let failed = fc_daemon::reaper::unblocked(program, args);
+            return Err(failed).with_context(|| format!("starting {}", program.display()));
+        }
+        _ => {}
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("run") => {
@@ -51,7 +64,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: factory-daemon run --config <file> | git-credential --socket <s> --job <id> --attempt <n> <op> | mcp --socket <s> --job <id> --attempt <n>"
+            "usage: factory-daemon run --config <file> | exec <marker> <program> <arg>... | git-credential --socket <s> --job <id> --attempt <n> <op> | mcp --socket <s> --job <id> --attempt <n>"
         ),
     }
 }
