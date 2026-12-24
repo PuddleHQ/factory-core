@@ -856,6 +856,9 @@ that never saw it.
   `budget-exceeded`, `unknown` for a hung run, §7.5). `claude -p` exits 143 on SIGTERM (verified, round 10
   research). The exit of the runtime's process ends the run, whoever still
   holds its stdout (§7.6), so a `Kill` always ends it.
+- A `Kill` that comes after a `result` with an output ends the run and not that result: the
+  daemon reports the `Result`, whatever the kill is for (**judgment**, F5-J103). The work is done
+  and paid for.
 - A `Kill` that comes while the daemon places the attempt (§3.10) waits until the
   placement is over. Then the daemon sends the `Accept` and the `Death`, and starts no
   runtime. A placement that fails ends in its `Reject`. For a judged head the wait is at
@@ -1196,7 +1199,8 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   `fx3b`, and docs, 2026-12-20).
   When the close cuts a directive in half, `claude` exits 1 after its valid `result`
   (verified, 2.1.355 against a mock API, 2026-12-22). The daemon judges the `result`,
-  not the exit code, so the attempt still ends as a `Result`.
+  not the exit code, so the attempt still ends as a `Result`. The same holds for a run
+  that the daemon ends after its `result`, because it had a directive (§8.2).
 
 - **`--max-budget-usd` is not set.** Its cost is a client estimate and the
   subscription is not billed per dollar; the core budgets on turns and tokens
@@ -2193,10 +2197,30 @@ and 165; engine-side counting **judgment**,
 
 At TURN_BUDGET turns or TOKEN_BUDGET context tokens, whichever comes first, the
 core appends `directive.issued` and sends `Directive{CHECKPOINT}`: finish the
-step in hand, update the brief, end with `outcome: checkpoint`
-([§1.11](../05-glossary.md#111-turn_budget); the resume-readiness check is a
-`mechanical` job on the brief). A runtime that cannot count turns uniformly gets
-the directive on the token budget alone (confirmed fallback).
+step in hand, commit and push it, update the brief, end with
+`outcome: checkpoint` ([§1.11](../05-glossary.md#111-turn_budget)). A runtime that
+cannot count turns uniformly gets the directive on the token budget alone
+(confirmed fallback). The resume-readiness check, a `mechanical` job on the brief,
+is not built: the MWE has no jobs of that kind.
+
+A run gets one directive. The turns between the budget and the ceiling are its room
+to hand over. The checkpoint result is a planned death: a new run starts at once from
+the brief and the pushed branch, and nothing is counted (flow 1 §3).
+
+**Handovers have no cap** (**judgment**, F5-J105). A task that is too large for its runs hands
+over again and again, and none of those runs fails. So the fifth handover of a job raises the
+alert `handovers` on its task, once for the job. It says whether the branch has moved since the
+first of them, and what a person can do: look at the branch, hold the task back with a STOP, and
+drop it while it waits. The next run starts all the same.
+
+**Who gets it** (**judgment**, F5-J100, F5-J101):
+
+- A job whose result has `outcome: checkpoint`. A `review` has no such outcome and no
+  brief, so it is told nothing. Its ceilings hold.
+- Not a run that is ending: its kill is ordered, or its end is recorded.
+- Not a run of an earlier boot of the core, or on a host that is not online. The first
+  one ends when its daemon registers (§3.5). The second one is told once the host is
+  back, if it still runs then.
 
 Delivery has two channels, both used (**judgment**, F5-J27):
 
@@ -2204,20 +2228,58 @@ Delivery has two channels, both used (**judgment**, F5-J27):
    (`--input-format stream-json`, the line shape of §4.1); the run reads it
    once the running tool calls finish (verified, fixture `fx3`, 2026-12-20).
    For OpenCode [v1], `Interrupt` then a session prompt. The daemon reports
-   `directive_delivered`.
-2. **Piggyback:** every `BriefUpdateReply` carries the pending directives, so
-   the next `brief_update` call delivers it even if channel 1 does not.
+   `directive_delivered` when the whole line is written.
+2. **Piggyback:** every `BriefUpdateReply` carries the directive until
+   `directive.delivered` is recorded.
 
-Backstops: `--max-turns` / the steps cap end the run at TURN_CEILING; the core
-kills at TOKEN_CEILING. A run that ends past budget without `outcome:
-checkpoint` dies `budget-exceeded` and counts (flow 1 §3). Past TURN_CEILING or
-the token budget, the lander finishes the landing; no job is resumed (flow 1
-§5).
+Channel 2 helps only while the line is not written: the runtime does not empty its stdin, or
+the report of the daemon is still under way. `directive.delivered` says that the line is in the
+pipe, and not that the run has read it. From then on no reply carries the directive, also when
+the run never reads its stdin. Its ceilings end such a run.
+
+**It can come late or twice** (**judgment**, F5-J102, F5-J103):
+
+- The core owes the directive until `directive.delivered`, and sends it once in each
+  session of the host. The daemon writes the first one to stdin and passes over any
+  other. A run can still read it once on each channel. The text says that both are one
+  request.
+- A directive that comes after the `result` is not written, and one that comes during
+  the result resume (§7.4) is passed over.
+- A directive can cross the `result`: it is written, and the run ends its turn before it
+  reads it. `claude -p` then starts a new turn for the message, and counts the turns of
+  that one from zero, also when the turn before it ended at `--max-turns` (docs, "Turns and
+  budget" of the agent loop, read 2026-12-24). So the daemon ends a run that was told
+  with SIGTERM once its `result` is in, and with SIGKILL 30 s later. No output after that
+  `result` replaces one that it has.
+- A run that was not told goes on after its `result` while a command works in its background, and
+  returns another one (docs, "Read answers when background work starts another turn", read
+  2026-12-24). There the last `result` with an output counts. A run that was told loses that
+  turn, so the directive asks it to wait for its push.
+
+Backstops: `--max-turns` / the steps cap end the run at TURN_CEILING, and the core
+kills at TOKEN_CEILING (`attempt.kill_ordered{budget-exceeded}`), a review too. Both are
+the death `budget-exceeded`, which counts (flow 1 §3). A run past its budget that
+returns another valid outcome, such as `finish`, is taken at its word (**judgment**,
+F5-J104). No job is resumed (flow 1 §5).
+
+A daemon that does not know the rules above goes on as before. `Directive` is as old as
+the protocol, so each daemon writes it to stdin. An older one can write it twice, and
+does not end a run that it crosses.
 
 **Skeleton verification item, done** (verified 2026-12-20, setup checklist
 item 8): `claude -p` with `--input-format stream-json` accepts a user message
 mid-run and applies it at the next tool-result boundary of the same run.
-Channel 2 stays as the second channel.
+Channel 2 stays as the second channel, with the limit above.
+
+**Not checked against the real `claude`**, and built on its documentation (read
+2026-12-24):
+
+- A message that is unread when the turn ends starts a new turn, also after stdin is
+  closed ("Send messages to a running agent" and "Turns and budget" of the Agent SDK; for
+  a message written after the `result`, fixture `fx3b`).
+- SIGTERM ends `claude -p` with code 143, and it starts no tool call and no model request
+  after the signal ("Stop a run with SIGTERM" of the page on programmatic use).
+- That a worker told at turn 75 hands over well within the 75 turns that are left.
 
 ## 9. Event catalogue
 
@@ -2299,8 +2361,8 @@ after which a recorded input gives other decisions raises the version.
 | `resource.sampled` | input | daemon | `job_id`, `attempt`, `cores`, `rss_gb`, `disk_gb` | peaks |
 | `brief.updated` | input | daemon (MCP) | `brief_key`, `job_id`, `attempt`, `ops`, `ts_host` | brief |
 | `brief.update_refused` | decision | core | same + `errors` | — |
-| `directive.issued` | decision | core | `job_id`, `attempt`, `kind`, `at_turn`, `at_context_tokens` | — |
-| `directive.delivered` | input | daemon | `job_id`, `attempt`, `channel` | — |
+| `directive.issued` | decision | core | `job_id`, `attempt`, `kind`, `at_turn`, `at_context_tokens` | the directive is owed: `Directive` sent, and the text on each `BriefUpdateReply` (§8.2) |
+| `directive.delivered` | input | daemon | `job_id`, `attempt`, `channel` | the directive is no longer owed |
 | `attempt.result_resumed` | input | daemon | `job_id`, `attempt`, `errors`, `context_tokens` | — |
 | `attachment.stored` | input | daemon | `id`, `job_id`, `attempt`, `kind`, `size`, `sha256` | raw tail (J58) |
 | `result.received` | input | daemon | `job_id`, `attempt`, `payload`, `exit`, `totals`, `branch_attestation`, `branch_absent`, `raw_tail_ref`. v2 added `branch_absent`, and a stored v1 reads as `false` (F5-J83) | — |
@@ -2314,8 +2376,8 @@ after which a recorded input gives other decisions raises the version.
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples. It follows the end of its attempt at once, except after a death at the kill deadline: then it waits for the daemon's word that the run is over (§7.7, F5-J55) |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
-| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, `host-reconnects`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
-| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, `host-reconnects`, the PR and repo alerts of flow 6); `infra-requeues`, `host-rejected`, `start-deadline` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over | UI alert removed |
+| `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, `host-reconnects`, `handovers`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, `host-reconnects`, the PR and repo alerts of flow 6); `infra-requeues`, `handovers`, `host-rejected`, `start-deadline` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -2410,7 +2472,11 @@ layout is **judgment** (F5-J29).
 
 ## 12. Open questions
 
-None for the skeleton and the MWE. The **skeleton verifications** — the
+1. **Should a task stop by itself after many handovers?** (2026-12-24) Until the answer it goes on
+   without end, and the alert `handovers` comes once, at the fifth (F5-J105). A cap would
+   block the row, as the third counted death does, and would narrow J13, which the user confirmed.
+
+Nothing else is open for the skeleton and the MWE. The **skeleton verifications** — the
 usage-stop shape (G33, closed as a skeleton measure), mid-run stdin delivery
 for `claude -p` (§8.2), the 1 h token expiry, the TLS route and the usage
 probe (the status line refreshes `rate_limits` after the probe's prompt; the
@@ -3016,6 +3082,41 @@ The next eight are of 2026-12-23, for the `review` job.
   before: the row waits for the end of the STOP, which it names.
   Rejected: to take such a reset as not known. The pool would then open only after
   a new sample. Rejected: to refuse the message, because the rest of it is good.
+- **F5-J100** (2026-12-24): only a job whose result has `outcome: checkpoint` is told to hand
+  over (§8.2). In the MWE that is the worker. A `review` keeps its turn ceiling, and is killed at
+  its token ceiling. Rejected: to tell a review to give its verdict now, because that asks for a
+  verdict on a head that it has not read. Rejected: a checkpoint in `review/1`, because a review
+  has no brief, and the next one would start from nothing.
+- **F5-J101** (2026-12-24): the core tells only a run that it can reach in this boot and that is
+  not ending (§8.2). A restart of the core ends its runs anyway (§3.5). Rejected: to decide it for
+  every live attempt, because a directive to a run that ends would stand in the log for nothing.
+- **F5-J102** (2026-12-24): the core owes the directive until `directive.delivered`, and the daemon
+  writes one per run (§8.2). Rejected: to send it once and forget it, because it can be lost with the
+  stream. Rejected: a delivery report for channel 2, because the daemon does not know whether the
+  run read the reply. One text that names both is enough.
+- **F5-J103** (2026-12-24): the daemon ends a run that had a directive once a `result` is in, and
+  no output after that one counts (§8.2). A new turn could push a commit after the `finish`, and
+  it could have 150 more turns. For a run that was not told, the last `result` with an output
+  counts, as before: its background command can end after the first one, and it then
+  pushes and returns the new head. A kill that comes after a `result` with an output does not
+  undo it (§3.8). Rejected: to trust the text alone, which says that nothing changes then.
+  Rejected: to end every run at its first `result`, and to keep the first one of every run,
+  because both lose the work of that background turn: the branch then has another head than the
+  `result`, and the core refuses it. Rejected: a kill that wins over a `result`, because the
+  next run would do the work again.
+- **F5-J104** (2026-12-24): a run past its budget that returns a valid `finish` has finished (§8.2).
+  §8.2 said that a run which ends past budget without `outcome: checkpoint` dies. It means a run
+  that a ceiling ends. Rejected: to count that `finish` as a death, because the work is done and
+  the next run would do it again.
+- **F5-J105** (2026-12-24): the fifth handover of a job raises the alert `handovers`, and nothing
+  stops the job (§8.2). The number is that of `infra-requeues` (§7.1). It counts the handovers of the
+  job, in a row or not. The alert reports one occurrence and stays, as `infra-requeues` does. It
+  names a STOP and `core task drop`, and not `core task unstick`, which refuses a row that is
+  queued or runs without a stuck pull request (J98). Rejected: a cap that blocks the row,
+  because a handover does not count (flow 1 refusal 10, confirmed as J13). Whether there should be
+  one is a [question for the user](#12-open-questions). Rejected: an alert at each handover from
+  the fifth on, because they all say the same. Rejected: an alert only when the branch
+  does not move, because a task can push without end and never finish.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

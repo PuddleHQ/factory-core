@@ -22,10 +22,10 @@ use crate::result::{Outcome, parse_worker_result};
 use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup, Close,
-    DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, Leftover,
-    LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registered,
-    Registration, Release, Removals, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run,
-    Sample, State, Stop, Stray, Task, Token, Wait,
+    DeathReport, FailingEffect, Fill, GivenUp, Handover, Hold, Host, Job, KillOrder, LandingRecord,
+    Leftover, LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal,
+    Registered, Registration, Release, Removals, Repo, RepoSettings, Reservation, ReviewPost,
+    Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -516,11 +516,21 @@ impl State {
                     });
                 }
             }
+            EventBody::DirectiveIssued(e) => {
+                if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.handover = Handover::Owed;
+                }
+            }
             EventBody::DirectiveDelivered(e) => {
-                self.activity(&e.host_id, e.at);
+                if let Some(attempt) = self.activity(&e.host_id, e.at)
+                    && attempt.handover == Handover::Owed
+                {
+                    attempt.handover = Handover::Closed;
+                }
             }
             EventBody::AttemptResultResumed(e) => {
                 if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    attempt.handover = Handover::Closed;
                     attempt.context_tokens = e.context_tokens;
                 }
             }
@@ -1310,6 +1320,7 @@ impl State {
             peaks: Size::default(),
             limit: None,
             kill_ordered: None,
+            handover: Handover::NotAsked,
             result: None,
             death_report: None,
             reported_head_sha: None,

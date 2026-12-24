@@ -15,7 +15,7 @@ use crate::payload::{
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews::{self, NoReview};
 use crate::state::{
-    Attempt, AttemptState, FailingEffect, LandingRecord, Leftover, Owner, Refused, State,
+    Attempt, AttemptState, FailingEffect, Handover, LandingRecord, Leftover, Owner, Refused, State,
 };
 use std::collections::BTreeMap;
 
@@ -43,6 +43,10 @@ pub enum Intent {
         host_id: HostId,
         reason: KillReason,
     },
+    /// Send the checkpoint directive (flow 5 §8.2). Closed by
+    /// `directive.delivered`, and by whatever ends the run or its room to
+    /// hand over: its result, its death or a kill.
+    Checkpoint { at: AttemptRef, host_id: HostId },
     /// Closed by `token.revoked`.
     RevokeToken { at: AttemptRef, fingerprint: String },
     /// Closed by `branch.read`.
@@ -118,7 +122,10 @@ impl Intent {
                 sha: status.sha.clone(),
                 judgment_id: status.judgment_id,
             },
-            Self::Assign { .. } | Self::Kill { .. } | Self::Cleanup { .. } => return None,
+            Self::Assign { .. }
+            | Self::Kill { .. }
+            | Self::Checkpoint { .. }
+            | Self::Cleanup { .. } => return None,
         })
     }
 }
@@ -196,6 +203,12 @@ impl State {
                         at,
                         host_id: attempt.host_id.clone(),
                         reason: order.reason,
+                    });
+                }
+                if live && attempt.handover == Handover::Owed && !attempt.is_ending() {
+                    out.push(Intent::Checkpoint {
+                        at,
+                        host_id: attempt.host_id.clone(),
                     });
                 }
                 for token in &attempt.tokens {
@@ -596,6 +609,7 @@ impl State {
             | EventBody::ResourceSampled(_)
             | EventBody::BriefUpdated(_)
             | EventBody::BriefUpdateRefused(_)
+            | EventBody::DirectiveIssued(_)
             | EventBody::DirectiveDelivered(_)
             | EventBody::AttemptResultResumed(_)
             | EventBody::AttachmentStored(_)

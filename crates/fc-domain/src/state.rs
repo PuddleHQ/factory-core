@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 49;
+pub const STATE_VERSION: u32 = 50;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -635,6 +635,7 @@ pub struct Attempt {
     /// The first typed limit signal of the attempt (J103).
     pub limit: Option<LimitSignal>,
     pub kill_ordered: Option<KillOrder>,
+    pub handover: Handover,
     /// A `Result` the core has not applied or refused yet.
     pub result: Option<ReceivedResult>,
     /// A `Death` the core has not classified yet.
@@ -647,11 +648,31 @@ pub struct Attempt {
     pub token_requested: bool,
 }
 
+/// Where the checkpoint directive of a run stands (flow 5 §8.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Handover {
+    NotAsked,
+    /// `directive.issued` is recorded, and no daemon said yet that the run
+    /// has it.
+    Owed,
+    /// The run has the directive, or it ended and its daemon asks it for the
+    /// result alone (§7.4). It gets no other one.
+    Closed,
+}
+
 impl Attempt {
     /// Whether the daemon's `Result` or `Death` for the attempt is recorded.
     #[must_use]
     pub fn end_received(&self) -> bool {
         self.result.is_some() || self.death_report.is_some()
+    }
+
+    /// Whether the run is over or told to stop: its end is recorded, or the
+    /// core ordered its kill.
+    #[must_use]
+    pub fn is_ending(&self) -> bool {
+        self.kill_ordered.is_some() || self.end_received()
     }
 
     /// Whether the host was asked to start the attempt and never did: it ended

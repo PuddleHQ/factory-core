@@ -11,11 +11,11 @@ use crate::ids::{
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
-    CleanupOf, CloseReason, Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge,
-    Effect, Exit, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties, JobOutcome,
-    KeptPath, KillReason, LastRemoval, LimitSource, Limits, MergeState, Mergeable, PrState,
-    PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause,
-    Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RulingRef,
+    CleanupOf, CloseReason, Conclusion, CoreConfig, DepCause, DirectiveKind, DisarmReason,
+    Disposition, Edge, Effect, Exit, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties,
+    JobOutcome, KeptPath, KillReason, LastRemoval, LimitSource, Limits, MergeState, Mergeable,
+    PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason,
+    ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RulingRef,
     RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope, TaskClass,
     TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow,
     Work,
@@ -505,6 +505,16 @@ pub struct BriefUpdateRefused {
     pub brief_key: String,
     pub request_id: String,
     pub errors: Vec<String>,
+}
+
+/// The run is past a budget and is told to hand over (§8.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectiveIssued {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub kind: DirectiveKind,
+    pub at_turn: u32,
+    pub at_context_tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

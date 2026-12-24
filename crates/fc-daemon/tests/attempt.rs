@@ -1760,33 +1760,30 @@ async fn a_directive_to_a_runtime_that_closed_its_stdin_is_not_delivered_and_the
     assert!(matches!(bodies.last(), Some(Body::Result(_))));
 }
 
+/// How many directives the daemon reported as delivered.
+fn delivered(bodies: &[Body]) -> usize {
+    let is_one = |b: &&Body| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::DirectiveDelivered(_))));
+    bodies.iter().filter(is_one).count()
+}
+
+/// A line of `sh` that ends a run with this `outcome`.
+fn echo_outcome(outcome: &str) -> String {
+    let emit = result(&json!({ "outcome": outcome }));
+    format!("echo {}", sh_line(emit.get("emit").unwrap()))
+}
+
 #[tokio::test]
-async fn a_directive_goes_to_stdin_until_the_result_closes_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let (got, go) = (dir.path().join("directive"), dir.path().join("go"));
+async fn a_directive_is_written_to_stdin_as_a_user_message() {
     let script = format!(
-        "read -r prompt; echo {init}; read -r d; printf '%s\\n' \"$d\" > {got}; echo {result}; \
-         echo {init}; while [ ! -e {go} ]; do sleep 0.05; done",
+        "read -r prompt; echo {init}; read -r d; printf '%s\\n' \"$d\" > got; {finish}",
         init = init_line(),
-        result = sh_line(result(&json!({"outcome": "finish"})).get("emit").unwrap()),
-        got = got.display(),
-        go = go.display(),
+        finish = echo_outcome("finish"),
     );
     let rig = Rig::new(vec![("sh", sh(&script))]);
     let (run, tx) = rig.start(rig.assign("A15-1", "sh", &json!({})));
     rig.until(has_init).await;
     tx.send(Control::Directive("look at the tests".into()))
         .unwrap();
-    rig.until(|b| {
-        b.iter()
-            .filter(|b| matches!(b, Body::RuntimeEvent(e) if matches!(e.kind, Some(Kind::Init(_)))))
-            .count()
-            == 2
-    })
-    .await;
-    // The result closed stdin: this one is not delivered.
-    tx.send(Control::Directive("too late".into())).unwrap();
-    std::fs::write(&go, "").unwrap();
     run.await.unwrap();
     let bodies = rig.bodies();
     let (_, started) = started_of(&rig, "A15-1", &bodies);
@@ -1803,14 +1800,249 @@ async fn a_directive_goes_to_stdin_until_the_result_closes_it() {
                     channel: "stdin".into()
                 })
             ),
-            init_event("A15-1", 2, "sess-1"),
         ]
     );
     assert!(matches!(bodies.last(), Some(Body::Result(_))));
     assert_eq!(
-        std::fs::read_to_string(&got).unwrap(),
+        std::fs::read_to_string(rig.worktree("A15-1").join("got")).unwrap(),
         attempt::user_line("look at the tests")
     );
+}
+
+#[tokio::test]
+async fn a_directive_after_the_result_is_not_delivered() {
+    let script = format!(
+        "read -r prompt; echo {init}; {finish}; echo {init}; {go}",
+        init = init_line(),
+        finish = echo_outcome("finish"),
+        go = sh_until("go"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A22-1", "sh", &json!({})));
+    rig.until(|b| inits(b) == 2).await;
+    tx.send(Control::Directive("too late".into())).unwrap();
+    std::fs::write(rig.worktree("A22-1").join("go"), "").unwrap();
+    run.await.unwrap();
+    let bodies = rig.bodies();
+    assert_eq!(delivered(&bodies), 0);
+    let Some(Body::Result(r)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert_eq!(r.exit.clone().unwrap().code, Some(0));
+}
+
+/// Flow 5 §8.2: a directive that `claude -p` takes from its stdin and did not
+/// read before its result starts a new turn. That turn changes nothing: the
+/// result is the one before it, and the run ends.
+#[tokio::test]
+async fn a_directive_that_crosses_the_result_changes_neither_the_result_nor_the_end() {
+    let script = format!(
+        "again() {{ {checkpoint}; sleep 0.3; exit 7; }}; trap again TERM; \
+         read -r prompt; echo {init}; read -r d; {finish}; {wait}",
+        init = init_line(),
+        finish = echo_outcome("finish"),
+        checkpoint = echo_outcome("checkpoint"),
+        wait = sh_until("never"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A23-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive("hand over".into())).unwrap();
+    run.await.unwrap();
+    assert_eq!(
+        payload_and_exit(&rig),
+        (r#"{"outcome":"finish"}"#.to_owned(), exit_code(7))
+    );
+}
+
+/// The run was not told anything: its background command ended after its
+/// first result.
+#[tokio::test]
+async fn a_run_that_works_on_after_its_result_is_judged_by_its_last_one() {
+    let script = format!(
+        "read -r prompt; echo {init}; {first}; sleep 0.2; {second}",
+        init = init_line(),
+        first = echo_outcome("finish"),
+        second = echo_outcome("checkpoint"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, _tx) = rig.start(rig.assign("A27-1", "sh", &json!({})));
+    run.await.unwrap();
+    assert_eq!(
+        payload_and_exit(&rig),
+        (r#"{"outcome":"checkpoint"}"#.to_owned(), exit_code(0))
+    );
+}
+
+/// The payload of the result that the attempt ended with, and its exit.
+fn payload_and_exit(rig: &Rig) -> (String, Exit) {
+    let bodies = rig.bodies();
+    let result = bodies.last().and_then(|body| {
+        if let Body::Result(r) = body {
+            Some(r)
+        } else {
+            None
+        }
+    });
+    let result = result.expect("the attempt ends with a result");
+    let mut exit = result.exit.clone().expect("the exit of the run");
+    exit.runtime_subtype.clear();
+    let payload = String::from_utf8_lossy(&result.payload_json).into_owned();
+    (payload, exit)
+}
+
+/// The work is done and paid for, whatever the kill is for.
+#[tokio::test]
+async fn a_kill_after_the_result_ends_the_run_and_keeps_its_result() {
+    for (n, cause) in [Cause::BudgetExceeded, Cause::Unknown, Cause::Cancelled]
+        .into_iter()
+        .enumerate()
+    {
+        let script = format!(
+            "read -r prompt; echo {init}; {finish}; cat; touch closed; {wait}",
+            init = init_line(),
+            finish = echo_outcome("finish"),
+            wait = sh_until("never"),
+        );
+        let rig = Rig::new(vec![("sh", sh(&script))]);
+        let job = format!("A28-{n}");
+        kill_run(&rig, &job, Some("closed"), &[(cause, common::LONG_GRACE)]).await;
+        assert_eq!(
+            payload_and_exit(&rig),
+            (r#"{"outcome":"finish"}"#.to_owned(), exit_signal(15))
+        );
+    }
+}
+
+/// The clock of the daemon stands still but for its timers, so the 30 s take
+/// no time here.
+#[tokio::test]
+async fn a_told_run_that_ignores_the_sigterm_after_its_result_is_sigkilled_after_30_s() {
+    let script = format!(
+        "trap 'touch asked' TERM; read -r prompt; echo {init}; read -r d; {finish}; {wait}",
+        init = init_line(),
+        finish = echo_outcome("finish"),
+        wait = sh_until("never"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A29-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive("hand over".into())).unwrap();
+    appears(&rig.worktree("A29-1").join("asked")).await;
+    tokio::time::pause();
+    let asked = tokio::time::Instant::now();
+    run.await.unwrap();
+    assert!(asked.elapsed() >= Duration::from_secs(25));
+    assert_eq!(
+        payload_and_exit(&rig),
+        (r#"{"outcome":"finish"}"#.to_owned(), exit_signal(9))
+    );
+}
+
+/// The kill has asked it already, and its grace runs.
+#[tokio::test]
+async fn a_told_run_that_is_being_killed_gets_no_second_sigterm_for_its_result() {
+    let script = format!(
+        "trap 'echo asked >> asked' TERM; read -r prompt; echo {init}; read -r d; touch told; \
+         {asked}; {finish}; sleep 0.5; wc -l < asked > times",
+        init = init_line(),
+        asked = sh_until("asked"),
+        finish = echo_outcome("finish"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A30-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive("hand over".into())).unwrap();
+    let worktree = rig.worktree("A30-1");
+    appears(&worktree.join("told")).await;
+    let kill = Control::Kill {
+        cause: Cause::BudgetExceeded,
+        grace: common::LONG_GRACE,
+    };
+    tx.send(kill).unwrap();
+    run.await.unwrap();
+    let times = std::fs::read_to_string(worktree.join("times")).unwrap();
+    assert_eq!(times.trim(), "1");
+    let bodies = rig.bodies();
+    let Some(Body::Death(died)) = bodies.last() else {
+        panic!("no death: {bodies:#?}");
+    };
+    assert_eq!(died.cause(), Cause::BudgetExceeded);
+}
+
+/// A directive that is still unread at the turn ceiling would start a new
+/// turn, and the runtime counts the turns of that one from zero.
+#[tokio::test]
+async fn a_directive_that_crosses_the_turn_ceiling_gives_the_run_no_more_turns() {
+    let out_of_turns = json!({"type": "result", "subtype": "error_max_turns",
+        "session_id": "sess-1", "structured_output": null});
+    let script = format!(
+        "read -r prompt; echo {init}; read -r d; echo {out_of_turns}; \
+         n=0; while [ $n -lt 40 ]; do n=$((n + 1)); sleep 0.05; done; {checkpoint}",
+        init = init_line(),
+        out_of_turns = sh_line(&out_of_turns),
+        checkpoint = echo_outcome("checkpoint"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A26-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive("hand over".into())).unwrap();
+    run.await.unwrap();
+    let bodies = rig.bodies();
+    let Some(Body::Death(death)) = bodies.last() else {
+        panic!("no death: {bodies:#?}");
+    };
+    assert_eq!(death.cause(), Cause::BudgetExceeded);
+}
+
+/// A session that was opened again sends the directive again.
+#[tokio::test]
+async fn a_second_directive_of_a_run_is_not_delivered() {
+    let script = format!(
+        "read -r prompt; echo {init}; read -r d; echo {init}; {go}; {finish}",
+        init = init_line(),
+        go = sh_until("go"),
+        finish = echo_outcome("finish"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A24-1", "sh", &json!({})));
+    rig.until(has_init).await;
+    tx.send(Control::Directive("hand over".into())).unwrap();
+    rig.until(|b| inits(b) == 2).await;
+    tx.send(Control::Directive("hand over".into())).unwrap();
+    std::fs::write(rig.worktree("A24-1").join("go"), "").unwrap();
+    run.await.unwrap();
+    let bodies = rig.bodies();
+    assert_eq!(delivered(&bodies), 1);
+    assert!(matches!(bodies.last(), Some(Body::Result(_))));
+}
+
+/// §7.4: the resume is asked for the result alone.
+#[tokio::test]
+async fn a_directive_does_not_reach_the_result_resume() {
+    let script = format!(
+        "read -r prompt; echo {init}; if [ ! -e once ]; then touch once; {none}; exit 0; fi; \
+         {go}; {finish}",
+        init = init_line(),
+        none = format_args!(
+            "echo {}",
+            sh_line(result(&Value::Null).get("emit").unwrap())
+        ),
+        go = sh_until("go"),
+        finish = echo_outcome("finish"),
+    );
+    let rig = Rig::new(vec![("sh", sh(&script))]);
+    let (run, tx) = rig.start(rig.assign("A25-1", "sh", &json!({})));
+    rig.until(|b| inits(b) == 2).await;
+    tx.send(Control::Directive("hand over".into())).unwrap();
+    std::fs::write(rig.worktree("A25-1").join("go"), "").unwrap();
+    run.await.unwrap();
+    let bodies = rig.bodies();
+    assert_eq!(delivered(&bodies), 0);
+    let Some(Body::Result(r)) = bodies.last() else {
+        panic!("no result: {bodies:#?}");
+    };
+    assert!(r.result_resumed);
 }
 
 #[tokio::test]

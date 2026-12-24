@@ -60,6 +60,9 @@ const ENV_ALLOW: &[&str] = &[
 /// daemon finds a runtime it spawned but never recorded.
 pub const MARKER_VAR: &str = "FC_ATTEMPT";
 
+/// How long a runtime whose result is in has to end on a SIGTERM.
+const END_GRACE: Duration = Duration::from_secs(30);
+
 pub enum Control {
     Kill { cause: Cause, grace: Duration },
     Directive(String),
@@ -533,10 +536,7 @@ impl Run<'_> {
             .stdin
             .take()
             .ok_or_else(|| std::io::Error::other("the runtime's stdin is not piped"))?;
-        let mut stdin = Some(Stdin {
-            pipe,
-            lines: VecDeque::from([Line::new(prompt, false)]),
-        });
+        let mut stdin = Some(Stdin::new(pipe, prompt));
         let stdout = child
             .stdout
             .take()
@@ -547,6 +547,7 @@ impl Run<'_> {
         });
         let mut partial = Vec::new();
         let mut stdout_open = true;
+        let mut killed = false;
         let mut ordered: Option<Cause> = None;
         let mut sigkill_at: Option<tokio::time::Instant> = None;
         let mut ctl_open = true;
@@ -557,8 +558,14 @@ impl Run<'_> {
                         self.feed(&mut parser, &l);
                         // With stdin open, `claude -p` never exits after its
                         // result (fixtures fx3, fx3b).
-                        if parser.result.is_some() {
-                            stdin = None;
+                        let closed = stdin.take_if(|_| parser.result.is_some());
+                        // The runtime may hold the directive unread, and the
+                        // close does not take it back: it would start a new
+                        // turn, with a turn count of its own.
+                        if closed.is_some_and(|stdin| stdin.told) && !killed {
+                            parser.closed = true;
+                            signal_group(group, Signal::SIGTERM);
+                            sigkill_at = Some(tokio::time::Instant::now() + END_GRACE);
                         }
                     }
                     // The stream is over. The process may run on, and a kill
@@ -567,17 +574,20 @@ impl Run<'_> {
                 },
                 status = child.wait() => break status?,
                 c = ctl.recv(), if ctl_open => match c {
-                    Some(Control::Kill { cause, grace }) if ordered.is_none() => {
-                        ordered = Some(cause);
+                    Some(Control::Kill { cause, grace }) if !killed => {
+                        killed = true;
+                        // A kill ends the run and not a result that is in.
+                        ordered = (!parser.has_output()).then_some(cause);
                         signal_group(group, Signal::SIGTERM);
                         sigkill_at = Some(tokio::time::Instant::now() + grace);
                     }
-                    Some(Control::Directive(text)) => {
+                    // The resume is asked for the result alone (§8.2).
+                    Some(Control::Directive(text)) if resume.is_none() => {
                         if let Some(stdin) = stdin.as_mut() {
-                            stdin.lines.push_back(Line::new(&text, true));
+                            stdin.tell(&text);
                         }
                     }
-                    Some(Control::Kill { .. }) => {}
+                    Some(Control::Kill { .. } | Control::Directive(_)) => {}
                     None => ctl_open = false,
                 },
                 line = write_line(&mut stdin) => if line.directive {
@@ -786,10 +796,29 @@ async fn next_line(stdout: &mut BufReader<Stdout>, partial: &mut Vec<u8>) -> Opt
 }
 
 /// The runtime's stdin and the lines that wait for it: the prompt, then the
-/// directives.
+/// directive.
 struct Stdin {
     pipe: ChildStdin,
     lines: VecDeque<Line>,
+    told: bool,
+}
+
+impl Stdin {
+    fn new(pipe: ChildStdin, prompt: &str) -> Self {
+        Self {
+            pipe,
+            lines: VecDeque::from([Line::new(prompt, false)]),
+            told: false,
+        }
+    }
+
+    /// A run gets one directive, also when the core sends it again (§8.2).
+    fn tell(&mut self, directive: &str) {
+        if !self.told {
+            self.told = true;
+            self.lines.push_back(Line::new(directive, true));
+        }
+    }
 }
 
 struct Line {
@@ -815,7 +844,7 @@ impl Line {
 /// part-way, the next call goes on where the line's cursor stands
 /// (`write_all_buf` advances it by what the pipe took).
 async fn write_line(stdin: &mut Option<Stdin>) -> Line {
-    if let Some(Stdin { pipe, lines }) = stdin
+    if let Some(Stdin { pipe, lines, .. }) = stdin
         && let Some(line) = lines.front_mut()
     {
         if pipe.write_all_buf(&mut line.rest).await.is_ok()

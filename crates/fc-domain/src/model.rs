@@ -447,6 +447,17 @@ impl JobKind {
         }
     }
 
+    /// Whether a run of this kind can stop half way and leave its brief to
+    /// the next one: its result has an `outcome: checkpoint` (§8.2,
+    /// F5-J100). A review has no brief and no such outcome.
+    #[must_use]
+    pub fn hands_over(self) -> bool {
+        match self {
+            Self::Worker => true,
+            Self::Review => false,
+        }
+    }
+
     /// §8.1: the budgets of a run of this kind.
     #[must_use]
     pub fn limits(self) -> Limits {
@@ -749,6 +760,13 @@ pub enum AttestedBy {
     Result,
     /// The usage-feed check of §7.2.
     FeedCheck,
+}
+
+/// What the core asks a run to do while it runs (flow 5 §8.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DirectiveKind {
+    Checkpoint,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1294,6 +1312,8 @@ pub struct KeptPath {
 #[serde(rename_all = "kebab-case")]
 pub enum AlertKind {
     InfraRequeues,
+    /// Run after run of a job hands over, and none finishes (F5-J105).
+    Handovers,
     Unfittable,
     /// A row or job waits with no binding on record: a fault of the core
     /// (flow 4 §6).
@@ -1390,6 +1410,7 @@ impl AlertKind {
             | Self::EffectFailing
             | Self::DisarmFailing => true,
             Self::InfraRequeues
+            | Self::Handovers
             | Self::HostRejected
             | Self::RelaunchCap
             | Self::StartDeadline

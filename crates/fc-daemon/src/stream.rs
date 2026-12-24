@@ -44,6 +44,8 @@ pub struct StreamParser {
     /// The latest turn's input + cache-read + cache-write tokens (F5-J26).
     pub context_tokens: u64,
     pub result: Option<RunResult>,
+    /// The daemon ended the run at its result: no output after it counts.
+    pub closed: bool,
     /// The first usage limit the stream attested (J102, G33).
     pub limit: Option<LimitError>,
 }
@@ -65,6 +67,12 @@ impl StreamParser {
     #[must_use]
     pub fn next_line(&self) -> u64 {
         self.line_no
+    }
+
+    /// Whether the run returned a structured output.
+    #[must_use]
+    pub fn has_output(&self) -> bool {
+        (self.result.as_ref()).is_some_and(|r| r.structured_output.is_some())
     }
 
     pub fn feed(&mut self, line: &str, now: SystemTime) -> Vec<Out> {
@@ -106,6 +114,14 @@ impl StreamParser {
                 })
                 .collect(),
             ("rate_limit_event", _) => self.rate_limit(&v, now, job_seq),
+            // The last output is the result of the run, up to the one at which
+            // the daemon ended it (§8.2).
+            ("result", _)
+                if self.has_output()
+                    && (self.closed || v.get("structured_output").is_none_or(Value::is_null)) =>
+            {
+                Vec::new()
+            }
             ("result", subtype) => {
                 let usage = v.get("usage").unwrap_or(&Value::Null);
                 self.result = Some(RunResult {

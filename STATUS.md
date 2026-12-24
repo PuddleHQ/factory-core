@@ -1185,6 +1185,9 @@ above and in that file's history.
   whether anybody may overrule a wrong `block`, and how the user tells the core that a repo no longer
   requires `review`. They are questions 3 to 5 of
   [flow 6](docs/flows/flow-06-landing.md#open-questions), and their defaults hold until then.
+- **One question on handovers waits for the user** (2026-12-24): whether a task stops by itself
+  after many of them. Until then an alert comes at the fifth. It is in
+  [flow 5](docs/flows/flow-05-jobs-and-runtimes.md#12-open-questions).
 - **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
   this machine for now, and the full fixer ladder stays.
 - **Reversible judgments still unconfirmed** (applied as defaults; for the
@@ -1320,7 +1323,7 @@ of that list removes the row.
 | 22 | `run-end` | issues 25 and 35: a run ends when its runtime exits, also when another process holds its stdout | 3 |
 | 23 | `gate-leftovers` | issue 33 | 1 |
 | 24 | `kill-deadline` | issue 64: a kill that an online host never answers ends at KILL_DEADLINE, with the reservation kept and the alert `kill-unanswered` until the daemon says that the run is over (flow 5 §7.7). Open for the user: whether the core gives the room up without that word | 3, 6 |
-| 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying | 3 |
+| 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying. Built (F5-J100 to J105), but for the resume-readiness check, which needs `mechanical` jobs. No live run has tried it | 3 |
 
 #### Unit 8, in order
 

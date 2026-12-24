@@ -102,6 +102,13 @@ the first difference and exits 0.
   the daemon says that the run is over
   ([flow 5 §7.7](docs/flows/flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers),
   F5-J55). Whether the core gives the room up without that word is open.
+- The rule `budgets` (`rules/attempts.rs`) tells a worker past its turn or token
+  budget once to hand over, and kills any run at its token ceiling. The directive
+  stays in the outbox until the daemon reports it delivered. Each session sends it
+  once, and each `BriefUpdateReply` of that run carries it
+  ([flow 5 §8.2](docs/flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe),
+  F5-J100 to J104). The fifth handover of a job raises the alert `handovers`
+  (F5-J105).
 - `Assign` sending is not an event (flow 5 §2.2): the link handler sends every
   `assigned`, not `accepted` attempt of its host when the stream opens and
   when one appears.
@@ -124,8 +131,12 @@ the first difference and exits 0.
   whatever the subtype;
   `rate_limit_event` windows become a `UsageSample` (source `job-stream`);
   `system/api_retry` `usage_limit` becomes a `LimitError`.
-- `fake` adapter: a scripted runtime for tests (emit turns, write a commit,
-  push, return a result, die, hang).
+- A run gets at most one directive on stdin. A run that got one is ended with SIGTERM
+  once its `result` is in, because a directive that it has not read would start a new
+  turn, and no output after that `result` counts. For any other run the last `result` with
+  an output counts. A kill that comes after one keeps it (F5-J103).
+- `fake` adapter: a scripted runtime for tests (emit turns, read a directive, write a
+  commit, push, return a result, die, hang).
 
 ## Tests that are the definition of done
 

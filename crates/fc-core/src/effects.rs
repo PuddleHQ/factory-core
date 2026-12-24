@@ -246,7 +246,10 @@ async fn execute<G: GitHub>(
             post_status(gh, &status, &description).await?;
             Ok(EventBody::ReviewStatusPosted(status))
         }
-        Intent::Assign { .. } | Intent::Kill { .. } | Intent::Cleanup { .. } => {
+        Intent::Assign { .. }
+        | Intent::Kill { .. }
+        | Intent::Checkpoint { .. }
+        | Intent::Cleanup { .. } => {
             unreachable!("an intent with no effect on GitHub")
         }
     }
