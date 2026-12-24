@@ -130,7 +130,8 @@ named_id!(
     RuntimeName
 );
 named_id!(
-    /// A decision a task waits on (flow 2). No decision exists in the skeleton.
+    /// A decision (flow 2), written `D-<n>`. A row can need an id that no
+    /// decision has.
     DecisionId
 );
 named_id!(

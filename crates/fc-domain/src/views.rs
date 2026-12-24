@@ -555,6 +555,10 @@ impl State {
     /// Flow 1's creation checks for an operator command (J86). The writer
     /// calls it before it records the command; a refused command is answered
     /// with the refusal and records nothing.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match that names every event type, so a new command cannot be left out"
+    )]
     pub fn admit(&self, command: &EventBody) -> Result<(), Refused> {
         match command {
             EventBody::RepoEnrolled(e) => self.admit_repo(e),
@@ -621,6 +625,17 @@ impl State {
             | EventBody::ResultApplied(_)
             | EventBody::ResultRefused(_)
             | EventBody::JudgmentRecorded(_)
+            | EventBody::JudgmentFlagged(_)
+            | EventBody::DecisionRaised(_)
+            | EventBody::DecisionRedraftRequested(_)
+            | EventBody::DecisionPosted(_)
+            | EventBody::DecisionDefaulted(_)
+            | EventBody::DecisionAnswered(_)
+            | EventBody::DecisionCarried(_)
+            | EventBody::DecisionMarkedFundamental(_)
+            | EventBody::DecisionMarkedIrreversible(_)
+            | EventBody::DecisionWithdrawn(_)
+            | EventBody::DecisionClosed(_)
             | EventBody::DeathReported(_)
             | EventBody::AttemptKillOrdered(_)
             | EventBody::DeathClassified(_)

@@ -82,9 +82,9 @@ fn judgments(sim: &Sim) -> Vec<(JudgmentId, JobId)> {
 }
 
 fn verdict_on(sim: &Sim, subject: &ReviewSubject) -> Option<(JudgmentId, ReviewVerdict)> {
-    sim.state.verdict_on(subject).map(|judgment| {
-        let Judged::Review { verdict, .. } = &judgment.judged;
-        (judgment.judgment_id, *verdict)
+    sim.state.verdict_on(subject).and_then(|judgment| {
+        let review = judgment.judged.review()?;
+        Some((judgment.judgment_id, review.verdict))
     })
 }
 

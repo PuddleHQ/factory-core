@@ -3,6 +3,7 @@
 
 use crate::binding::{Binding, BindingKind, UsageHold, Waiter};
 use crate::brief::{Brief, LastFailure};
+use crate::decision::{Decision, Flag};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
     RuntimeName, Size, Span, Tags, TaskId, Timestamp,
@@ -31,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 50;
+pub const STATE_VERSION: u32 = 51;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -52,6 +53,11 @@ pub struct State {
     pub jobs: BTreeMap<JobId, Job>,
     /// Every judgment of the factory, for ever (flow 2 §1.4).
     pub judgments: BTreeMap<JudgmentId, JudgmentRecorded>,
+    /// The first flag of each judgment that a person called wrong (F2-J33).
+    pub judgment_flags: BTreeMap<JudgmentId, Flag>,
+    /// Every decision, for ever. The ids are in string order: `D-10` comes
+    /// before `D-2`.
+    pub decisions: BTreeMap<DecisionId, Decision>,
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
     pub alerts: Vec<Alert>,
@@ -1198,6 +1204,23 @@ impl State {
     pub(crate) fn next_judgment_id(&self) -> JudgmentId {
         let highest = self.judgments.keys().next_back();
         JudgmentId(highest.map_or(1, |id| id.0 + 1))
+    }
+
+    /// The decision that a need on `id` waits for: `id` itself, or the one that
+    /// replaced it, as far as that goes (F2-J10). `None` for an id that no
+    /// decision has. The caller must still refuse a decision that closed with no
+    /// option.
+    #[must_use]
+    pub fn needed_decision(&self, id: &DecisionId) -> Option<&Decision> {
+        let mut decision = self.decisions.get(id)?;
+        // No event makes a ring, and the bound ends the walk on one.
+        for _ in &self.decisions {
+            let Some(by) = decision.superseded_by() else {
+                return Some(decision);
+            };
+            decision = self.decisions.get(by)?;
+        }
+        None
     }
 
     /// The core's verdict on exactly this head of this PR, if it has one. A

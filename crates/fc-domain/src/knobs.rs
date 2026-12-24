@@ -227,6 +227,11 @@ pub const REVIEW_TEXT_MAX: usize = 2_000;
 pub const FIX_CHECKS_MAX: usize = 50;
 pub const FIX_TEXT_MAX: usize = 500;
 
+/// The most bytes, as JSON, of a draft's entry and of each other text and list
+/// of a decision (F2-J28). They are checked where the text comes in.
+pub const DECISION_ENTRY_MAX: usize = 128_000;
+pub const DECISION_TEXT_MAX: usize = 8_000;
+
 /// What a job that writes no branch may do with its GitHub token (§3.9).
 pub const READ_PERMISSION: &str = "contents:read";
 

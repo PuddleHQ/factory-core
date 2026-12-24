@@ -1,0 +1,219 @@
+//! The fold of the decision events (flow 2 §10). An event that does not fit
+//! the state changes nothing: a second close, an option that no draft has, an
+//! id that no decision has.
+
+use crate::decision::{
+    ClosedAs, Decision, DecisionState, Draft, Flag, Mark, MarkedBy, NoOption, Person, Rating,
+    RulingSource, Whose,
+};
+use crate::ids::DecisionId;
+use crate::payload::{
+    DecisionAnswered, DecisionCarried, DecisionClosed, DecisionDefaulted, DecisionMarked,
+    DecisionPosted, DecisionRaised, DecisionRedraft, DecisionWithdrawn, Judged, JudgmentFlagged,
+    JudgmentRecorded,
+};
+use crate::state::State;
+
+impl State {
+    /// The decision, unless it is closed: nothing reopens one (§2).
+    fn unclosed(&mut self, id: &DecisionId) -> Option<&mut Decision> {
+        self.decisions.get_mut(id).filter(|d| !d.is_closed())
+    }
+
+    pub(super) fn decision_raised(&mut self, seq: u64, e: &DecisionRaised) {
+        let raised = || Decision {
+            asked: e.clone(),
+            raised_seq: seq,
+            state: DecisionState::Raised,
+            drafts_ordered: 1,
+            drafts: [].into(),
+            fundamental: None,
+            irreversible: None,
+            ruling: None,
+        };
+        self.decisions
+            .entry(e.decision_id.clone())
+            .or_insert_with(raised);
+    }
+
+    pub(super) fn decision_redraft(&mut self, e: &DecisionRedraft) {
+        if let Some(decision) = self.unclosed(&e.decision_id)
+            && matches!(decision.state, DecisionState::Raised | DecisionState::Open)
+        {
+            decision.drafts_ordered += 1;
+        }
+    }
+
+    pub(super) fn decision_posted(&mut self, e: &DecisionPosted) {
+        let Some(decision) = self.unclosed(&e.decision_id) else {
+            return;
+        };
+        if !(1..=decision.drafts_ordered).contains(&e.draft_no) {
+            return;
+        }
+        decision.drafts.entry(e.draft_no).or_insert_with(|| Draft {
+            job_id: e.job_id,
+            entry: e.entry.clone(),
+            verdict: None,
+        });
+        if decision.state == DecisionState::Raised {
+            decision.state = DecisionState::Open;
+        }
+        decision.mark_as_drafted();
+    }
+
+    pub(super) fn decision_defaulted(&mut self, e: &DecisionDefaulted) {
+        if let Some(decision) = self.unclosed(&e.decision_id)
+            && decision.state == DecisionState::Open
+            && decision.whose() == Whose::Driver
+            && decision.offers(e.draft_no, &e.option_id)
+        {
+            let judgment_id = e.judgment_id;
+            let source = RulingSource::Default { judgment_id };
+            decision.rule(e.draft_no, &e.option_id, source);
+            decision.state = DecisionState::Defaulted;
+        }
+    }
+
+    pub(super) fn decision_answered(&mut self, e: &DecisionAnswered) {
+        if let Some(decision) = self.unclosed(&e.decision_id)
+            && decision.offers(e.draft_no, &e.option_id)
+        {
+            let source = RulingSource::Answer {
+                by: e.by,
+                note: e.note.clone(),
+            };
+            decision.rule(e.draft_no, &e.option_id, source);
+            decision.state = DecisionState::Answered { no_option: None };
+        }
+    }
+
+    /// An answer closes the decision before it is carried out, so a closed one
+    /// takes this event.
+    pub(super) fn decision_carried(&mut self, e: &DecisionCarried) {
+        let decision = self.decisions.get_mut(&e.decision_id);
+        if let Some(ruling) = decision.and_then(|decision| decision.ruling.as_mut())
+            && (ruling.ruling_no, &ruling.option_id) == (e.ruling_no, &e.option_id)
+        {
+            ruling.carried_by = Some(e.carried_by.clone());
+        }
+    }
+
+    pub(super) fn marked_fundamental(&mut self, e: &DecisionMarked) {
+        if let Some(decision) = self.unclosed(&e.decision_id) {
+            decision.mark(Some(e.into()), None);
+        }
+    }
+
+    pub(super) fn marked_irreversible(&mut self, e: &DecisionMarked) {
+        if let Some(decision) = self.unclosed(&e.decision_id) {
+            decision.mark(None, Some(e.into()));
+        }
+    }
+
+    pub(super) fn decision_withdrawn(&mut self, e: &DecisionWithdrawn) {
+        let decision = self.decisions.get(&e.decision_id);
+        if decision.is_some_and(|decision| decision.ruling.is_none()) {
+            let how = NoOption::Withdrawn {
+                by: e.by,
+                reason: e.reason.clone(),
+            };
+            self.close(&e.decision_id, how, None);
+        }
+    }
+
+    pub(super) fn decision_closed(&mut self, e: &DecisionClosed) {
+        let by = match &e.closed_as {
+            // The needs would wait for a ruling that can never come.
+            ClosedAs::Superseded { by } if *by == e.decision_id || !self.can_rule(by) => return,
+            ClosedAs::Superseded { by } => Some(by),
+            ClosedAs::OriginalDropped | ClosedAs::RulingReplaced => None,
+        };
+        self.close(&e.decision_id, NoOption::Closed(e.closed_as.clone()), by);
+    }
+
+    /// Whether the decision has a ruling or can still get one.
+    fn can_rule(&self, id: &DecisionId) -> bool {
+        let decision = self.decisions.get(id);
+        decision.is_some_and(|decision| !decision.is_closed() || decision.ruling.is_some())
+    }
+
+    /// Closes a decision with no option. What needed it needs `by` from now on,
+    /// or nothing (F2-J10).
+    fn close(&mut self, id: &DecisionId, how: NoOption, by: Option<&DecisionId>) {
+        let Some(decision) = self.unclosed(id) else {
+            return;
+        };
+        decision.state = DecisionState::Answered {
+            no_option: Some(how),
+        };
+        decision.ruling = None;
+        let marks = (decision.fundamental.clone(), decision.irreversible.clone());
+        if let Some(by) = by.and_then(|by| self.decisions.get_mut(by)) {
+            by.mark(marks.0, marks.1);
+        }
+        for task in self.tasks.values_mut() {
+            let before = task.needs.len();
+            task.needs.retain(|need| need != id);
+            let moves = task.needs.len() < before;
+            let to = by.filter(|by| moves && !task.needs.contains(by));
+            task.needs.extend(to.cloned());
+        }
+    }
+
+    /// What the judging pass of a draft says of the decision. Its rating
+    /// counts also when a newer draft was posted (§5).
+    pub(super) fn draft_judged(&mut self, e: &JudgmentRecorded) {
+        let Judged::DecisionDefault {
+            subject,
+            rated,
+            reason,
+            ..
+        } = &e.judged
+        else {
+            return;
+        };
+        let Some(decision) = self.unclosed(&subject.decision_id) else {
+            return;
+        };
+        let Some(draft) = decision.drafts.get_mut(&subject.draft_no) else {
+            return;
+        };
+        draft.verdict.get_or_insert(e.judgment_id);
+        let mark = Some(Mark {
+            by: MarkedBy::Judge {
+                draft_no: subject.draft_no,
+                judgment_id: e.judgment_id,
+            },
+            reason: reason.to_string(),
+        });
+        match rated {
+            Some(Rating::Fundamental) => decision.mark(mark, None),
+            Some(Rating::Irreversible) => decision.mark(None, mark),
+            Some(Rating::Easy | Rating::Moderate) | None => {}
+        }
+    }
+
+    pub(super) fn judgment_flagged(&mut self, e: &JudgmentFlagged) {
+        if self.judgments.contains_key(&e.judgment_id) {
+            self.judgment_flags
+                .entry(e.judgment_id)
+                .or_insert_with(|| Flag {
+                    by: e.by,
+                    reason: e.reason.clone(),
+                });
+        }
+    }
+}
+
+impl From<&DecisionMarked> for Mark {
+    fn from(e: &DecisionMarked) -> Self {
+        Self {
+            by: match e.by {
+                Person::User => MarkedBy::User,
+                Person::Driver => MarkedBy::Driver,
+            },
+            reason: e.reason.to_string(),
+        }
+    }
+}

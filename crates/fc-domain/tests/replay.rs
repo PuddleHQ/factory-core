@@ -8,8 +8,10 @@
 )]
 
 mod common;
+use common::decisions::*;
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, Waiter};
+use fc_domain::decision::{CarriedBy, Person};
 use fc_domain::model::*;
 use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::payload::*;
@@ -2418,7 +2420,20 @@ fn a_gap_in_the_sequence_fails_the_replay() {
 /// One event of each type that no rule and no command records yet. The change
 /// that brings the first one adds a run with it, and takes it out here.
 fn not_recorded_yet() -> Vec<EventBody> {
-    Vec::new()
+    let options = [option("A", "moderate"), option("B", "easy")];
+    vec![
+        flagged(1, "wrong"),
+        raised("D-1"),
+        redraft("D-1"),
+        drafted("D-1", 1, &options),
+        defaulted("D-1", 1, "A"),
+        answered("D-1", 1, "B", Person::Driver),
+        carried("D-1", 1, "A", CarriedBy::WorkOnly),
+        EventBody::DecisionMarkedFundamental(marked("D-1", "x", Person::Driver)),
+        EventBody::DecisionMarkedIrreversible(marked("D-1", "x", Person::Driver)),
+        withdrawn("D-1"),
+        superseded("D-1", "D-2"),
+    ]
 }
 
 #[test]

@@ -278,8 +278,8 @@ fn apply_review(
                 verdict: review.verdict,
                 evidence: review.evidence,
                 previous: review.previous,
+                reason: review.summary,
             },
-            reason: review.summary,
         }));
     }
     out.extend(release(job, attempt, ReleaseCause::Ended));

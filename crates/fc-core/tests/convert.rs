@@ -1942,8 +1942,8 @@ fn assign_after_verdict(title: &str, text: &str, last: Option<Vec<Evidence>>) ->
                     verdict: ReviewVerdict::Block,
                     evidence,
                     previous: vec![],
+                    reason: "@/etc/passwd".into(),
                 },
-                reason: "@/etc/passwd".into(),
             }),
         );
     }
@@ -2155,8 +2155,8 @@ fn fixer_assign(
                     evidence(["@src/c.rs", "@what", "@why", "@way"], None, false),
                 ],
                 previous: vec![],
+                reason: "@reason".into(),
             },
-            reason: "@reason".into(),
         }),
     );
     let work = Work::Task {
@@ -2497,7 +2497,9 @@ fn the_largest_files_of_a_fixer_are_ones_that_a_daemon_takes() {
 
     let sent = fixer_assign(block, &checks, 2, |state| {
         let judgment = state.judgments.get_mut(&JudgmentId(3)).unwrap();
-        let Judged::Review { evidence: all, .. } = &mut judgment.judged;
+        let Judged::Review { evidence: all, .. } = &mut judgment.judged else {
+            panic!("a review");
+        };
         *all = vec![evidence([&name, &text, &text, &text], Some(1), true); 50];
         for row in state.tasks.values_mut() {
             row.text.clone_from(&task);

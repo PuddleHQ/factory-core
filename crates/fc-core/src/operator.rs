@@ -9,14 +9,15 @@ use crate::queue;
 use crate::stops::{self, End, utc};
 use crate::writer::{Build, Writer, keyed, now};
 use fc_domain::binding::Waiter;
+use fc_domain::decision::DraftSubject;
 use fc_domain::model::{
     Alert, AlertKind, DepCause, Edge, Footprint, JobState, Priority, ReviewSubject, ReviewVerdict,
     TaskKind, TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    Answer, EffectRetried, HostEnrolled, Judged, JudgmentRecorded, PrClose, Repeats, RepoEnrolled,
-    StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskPriorityChanged,
-    TaskUnstuck,
+    Answer, EffectRetried, HostEnrolled, Investigated, Judged, JudgmentRecorded, PrClose, Repeats,
+    RepoEnrolled, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
+    TaskPriorityChanged, TaskUnstuck,
 };
 use fc_domain::placement::{Board, Candidate};
 use fc_domain::state::{Close, FailingEffect, Job, LandingRecord, Owner, State, Task};
@@ -662,13 +663,47 @@ fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
             previous,
             ..
         } => review_shown(judgment, subject, *verdict, previous),
+        Judged::DecisionDraft {
+            subject, verdict, ..
+        } => plain_shown(draft_name(subject), *verdict),
+        Judged::DecisionDefault {
+            subject, verdict, ..
+        } => plain_shown(draft_name(subject), *verdict),
+        Judged::Investigation {
+            subject, verdict, ..
+        } => plain_shown(investigated_name(subject), *verdict),
     };
     pb::JudgmentShowReply {
         judgment_id: judgment.judgment_id.to_string(),
         kind: wire_tag(&judgment.judged),
         job_id: judgment.job_id.to_string(),
-        reason: judgment.reason.clone(),
+        reason: judgment.judged.reason().to_owned(),
         ..shown
+    }
+}
+
+/// A judgment that has no findings.
+fn plain_shown(subject: String, verdict: impl serde::Serialize) -> pb::JudgmentShowReply {
+    pb::JudgmentShowReply {
+        subject,
+        verdict: wire_name(verdict),
+        ..pb::JudgmentShowReply::default()
+    }
+}
+
+fn draft_name(draft: &DraftSubject) -> String {
+    format!("{} draft {}", draft.decision_id, draft.draft_no)
+}
+
+fn investigated_name(subject: &Investigated) -> String {
+    match subject {
+        Investigated::Deaths { task_id, job_id } => format!("the deaths of {task_id} in {job_id}"),
+        Investigated::Red {
+            task_id,
+            repo,
+            pr,
+            head_sha,
+        } => format!("{repo}#{pr} of {task_id} at {head_sha}"),
     }
 }
 
@@ -1095,15 +1130,97 @@ fn wire_tag<T: serde::Serialize>(value: &T) -> String {
 mod tests {
     use super::*;
     use fc_domain::Timestamp;
+    use fc_domain::decision::{Rating, WordList, Words};
     use fc_domain::ids::AttemptRef;
     use fc_domain::model::{AttemptReason, DropReason, FixOf, FixReason, Taskless, Tier, Work};
     use fc_domain::payload::{
-        AttemptCreated, JobCreated, PrHeadAttested, PrReadBack, TaskPrLinked, TaskStateChanged,
-        TickClock, TickTrigger,
+        Agreement, AttemptCreated, InvestigationVerdict, JobCreated, PrHeadAttested, PrReadBack,
+        TaskPrLinked, TaskStateChanged, TickClock, TickTrigger,
     };
     use tonic::Code;
 
     const TASK: TaskId = TaskId(2);
+
+    /// The subject and the verdict of a judgment that is no review, as `core
+    /// judgment show` prints them.
+    fn shown(judged: Judged) -> (String, String, String) {
+        let reply = judgment_shown(&JudgmentRecorded {
+            judgment_id: JudgmentId(3),
+            job_id: JobId(9),
+            judged,
+        });
+        assert_eq!(
+            (reply.judgment_id.as_str(), reply.reason.as_str()),
+            ("V-3", "why")
+        );
+        (reply.kind, reply.subject, reply.verdict)
+    }
+
+    #[test]
+    fn a_judgment_that_is_no_review_is_shown_with_its_subject_and_verdict() {
+        let subject = DraftSubject {
+            decision_id: "D-1".into(),
+            draft_no: 2,
+        };
+        let evidence = || WordList::new(vec!["src/a.rs".into()]).expect("short");
+        let reason = || Words::new("why".into()).expect("short");
+        let found = |subject, verdict| Judged::Investigation {
+            subject,
+            verdict,
+            evidence: evidence(),
+            reason: reason(),
+        };
+
+        let drafted = shown(Judged::DecisionDraft {
+            subject: subject.clone(),
+            verdict: Rating::Irreversible,
+            reason: reason(),
+        });
+        let judged = shown(Judged::DecisionDefault {
+            subject,
+            verdict: Agreement::Disagree,
+            rated: None,
+            evidence: evidence(),
+            reason: reason(),
+        });
+        let deaths = shown(found(
+            Investigated::Deaths {
+                task_id: TASK,
+                job_id: JobId(8),
+            },
+            InvestigationVerdict::Task,
+        ));
+        let red = shown(found(
+            Investigated::Red {
+                task_id: TASK,
+                repo: "acme/widgets".into(),
+                pr: 7,
+                head_sha: "abc".into(),
+            },
+            InvestigationVerdict::NeedsRedesign,
+        ));
+
+        let line = |kind: &str, subject: &str, verdict: &str| {
+            (kind.to_owned(), subject.to_owned(), verdict.to_owned())
+        };
+        assert_eq!(
+            drafted,
+            line("decision-draft", "D-1 draft 2", "irreversible")
+        );
+        assert_eq!(judged, line("decision-default", "D-1 draft 2", "disagree"));
+        assert_eq!(
+            deaths,
+            line("investigation", "the deaths of T-2 in J-8", "task")
+        );
+        assert_eq!(
+            red,
+            line(
+                "investigation",
+                "acme/widgets#7 of T-2 at abc",
+                "needs-redesign"
+            )
+        );
+    }
 
     fn changed(task_id: TaskId, to: TaskState, cause: TransitionCause) -> EventBody {
         EventBody::TaskStateChanged(TaskStateChanged {

@@ -48,11 +48,12 @@ can redirect, override or flag at any time, through recorded commands.
 | `source` | who raised it ([§3](#3-raising-a-question)) | judgment (F2-J2) |
 | `subject` | the task (`T-n`), goal (`GL-n`) or ingest item (`I-n.k`) it is about, if any. A redesign decision always has one | J67, J43; the ingest item F2-J2 |
 | `question`, `context` | the raiser's text. Display and prompt input only; no rule reads it (Q2) | confirmed (F2-Q1 B) |
-| `drafts[]` | the entries the drafter wrote, numbered by `draft_no`. The newest is current | judgment (F2-J3) |
+| `repo` | the repo of the row that raised it, or of the goal. The drafter and the judge read it | judgment (F2-J27) |
+| `drafts[]` | the entries the drafter wrote, numbered by `draft_no`: the number of the order. The highest number is current | judgment (F2-J3, F2-J29) |
 | `held_until` | the one trigger task, only in `held` | confirmed (J17, F2-Q7 A) |
-| `fundamental` | `{by: drafter, judge or driver, reason, draft_no?, judgment_id?}`, set by the first of the three ways in [§1.2](#12-entry), never cleared | the driver's mark confirmed 2026-12-22; the field judgment (F2-J18) |
-| `irreversible` | `{by: drafter, judge or driver, reason, draft_no?, judgment_id?}`, set by the first of the three ways in [§1.2](#12-entry), never cleared | judgment (F2-J15) |
-| `ruling` | the option that applies: `{ruling_no, option_id, draft_no, source: default or answer, carried_by, suspended}`. `ruling_no` goes up when another option replaces it ([§7](#7-replacing-a-ruling)) | judgment (F2-J1, F2-J16) |
+| `fundamental` | `{by: drafter, judge, driver or user, reason, draft_no?, judgment_id?}`, set by the first of the three ways in [§1.2](#12-entry), never cleared | the driver's mark confirmed 2026-12-22; the field judgment (F2-J18) |
+| `irreversible` | `{by: drafter, judge, driver or user, reason, draft_no?, judgment_id?}`, set by the first of the three ways in [§1.2](#12-entry), never cleared | judgment (F2-J15) |
+| `ruling` | the option that applies: `{ruling_no, option_id, draft_no, source: default or answer, carried_by, suspended}`. `ruling_no` goes up when another option replaces it ([§7](#7-replacing-a-ruling)). An answer also has who gave it and the note | judgment (F2-J1, F2-J16, F2-J27, F2-J31) |
 
 **One rule says whether a need is met** (**judgment**, F2-J1). A decision is *in
 force* when it has a ruling that is not suspended. A row's `needs` entry is met
@@ -152,6 +153,12 @@ in one shape for all flows (**judgment**, F2-J7):
 `{judgment_id: V-<n>, kind, job_id, subject, verdict, rated?, reason, evidence[], flag?}`
 
 `rated` is the judging pass's own rating of the decision ([§5](#the-judging-pass)).
+
+The `subject` of `decision-draft` and `decision-default` is `{kind: decision, decision_id,
+draft_no}`. That of `investigation` is `{kind: deaths, task_id, job_id}` or `{kind: red,
+task_id, repo, pr, head_sha}`, by the investigator's mode (**judgment**, F2-J32). Their
+`evidence[]` is a list of short texts, and a `decision-draft` has none. The core keeps the
+flag beside the record, and the first one stands (**judgment**, F2-J33).
 
 | `kind` | verdicts | owner |
 |---|---|---|
@@ -973,23 +980,45 @@ events, appended in the same transaction.
 
 | event | type | producer | fields |
 |---|---|---|---|
-| `decision.raised` | decision | core | `decision_id`, `source`, `subject?`, `question`, `context`, `options_seen[]`, `raised_by {job_id, attempt}?`, `held_until?` |
-| `decision.redraft_requested` | input | driver / user | `decision_id` |
+| `decision.raised` | decision | core | `decision_id`, `source`, `subject?`, `repo`, `question`, `context`, `options_seen[]`, `raised_by {job_id, attempt}?`, `held_until?` |
+| `decision.redraft_requested` | input | driver / user | `decision_id`, `by`: `user` or `driver` |
 | `decision.posted` | decision | core | `decision_id`, `draft_no`, `job_id`, `entry` |
 | `decision.defaulted` | decision | core | `decision_id`, `draft_no`, `option_id`, `judgment_id?` (the pass that agreed) |
-| `decision.answered` | input | driver / user | `decision_id`, `draft_no`, `option_id`, `note?` |
+| `decision.answered` | input | driver / user | `decision_id`, `draft_no`, `option_id`, `note?`, `by`: `user` or `driver` |
 | `decision.carried` | decision | core | `decision_id`, `ruling_no`, `option_id`, `carried_by`, `revert_tasks[]`, `dropped_tasks[]`, `copies[]` of `{task_id, copy_of, state}`, `ended[]` of `{decision_id, ruling_no}`: the defaults that ended with the replaced ruling ([§7.1](#71-what-happens-to-each-row)) |
 | `decision.steered` | input | driver / user | `decision_id`, `proposal` |
 | `decision.deferred` | input | driver / user | `decision_id`, `until` |
 | `decision.held` | decision | core | `decision_id`, `until`, `cause`: `posted`, `steered`, `deferred` or `trigger-moved` |
 | `decision.released` | decision | core | `decision_id`, `trigger`, `outcome`: `done`, `dropped`, `ruling-replaced` or `cycle`. Only `done` orders a new draft ([§2](#2-states-and-transitions)) |
-| `decision.marked_fundamental` | input | driver / user | `decision_id`, `reason` |
-| `decision.marked_irreversible` | input | driver / user | `decision_id`, `reason` |
-| `decision.withdrawn` | input | driver / user | `decision_id`, `reason` |
+| `decision.marked_fundamental` | input | driver / user | `decision_id`, `reason`, `by`: `user` or `driver` |
+| `decision.marked_irreversible` | input | driver / user | `decision_id`, `reason`, `by`: `user` or `driver` |
+| `decision.withdrawn` | input | driver / user | `decision_id`, `reason`, `by`: `user` or `driver` |
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
-| `judgment.flagged` | input | driver / user | `judgment_id`, `reason` |
+| `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted` or by a close. `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision; cleared when none is, or by the answer. `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+
+`decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
+`copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
+of a ruling fills them. A ruling that ends leaves the state, and the next one of the same
+decision would have the number 1 again. So §7 also needs a counter of the rulings in the state.
+
+**Built so far**: the sources `result` and `redesign`, a task as the subject, the reasons
+`superseded`, `original-dropped` and `ruling-replaced` of a close, and `tasks` and `work-only`
+in `carried_by`. Goals, ingest items and a `doc` come with the change that uses them, and need no
+new version of an event.
+
+**Limits** (**judgment**, F2-J28). An entry has at most DECISION_ENTRY_MAX (128,000) bytes as
+JSON. Each other text or list of a decision, and the reason of a flag and of each judgment
+that is no `review`, has at most DECISION_TEXT_MAX (8,000). A longer one is refused where it
+comes in, and never cut. The log is read without a check.
+
+**An event that does not fit the decision changes nothing** (**judgment**, F2-J30): a second
+answer, a mark on a closed decision, a default while the decision is not the driver's, a draft
+that nobody ordered, an option that the named draft does not have, or an id that no decision
+has. Two events change a closed decision: `decision.carried` of its answer, and the close of a
+duplicate, which hands its fields over also to an answered decision and leaves the answer in
+force.
 
 New values of existing types:
 
@@ -1194,6 +1223,49 @@ The next five are of 2026-12-23, for the `review` job, and came after the signof
 - **F2-J26** (hard to reverse: it is stored): the `subject` of the record has the shape of the
   subject in `job.created`, so it repeats `kind: review`. Rejected: a second type without that
   field, because the two would have to be kept equal by hand.
+
+The next seven are of 2026-12-24, for the shapes of decisions, and came after the signoff.
+
+- **F2-J27** (hard to reverse: it is stored): `decision.raised` names the `repo` of the raising
+  row, or of the goal, and each input of a person names `by`: the order of a redraft, the answer,
+  both marks, the withdrawal and the flag. Rejected: to take the repo from the subject, because a
+  question can have none. Rejected: to read who answered from the actor of the event, because the
+  fold reads no envelope, and [refusal 11](#11-refusals) depends on it. Rejected: `by: driver` for
+  every mark, because the user can mark too.
+- **F2-J28**: what a run or a person writes is measured once, when the result or the command
+  comes in, and refused when it is too long. Rejected: to measure it again when the log is read.
+  A new field with a default makes an old entry longer, and a log with one at the limit could
+  then not be read. Rejected: to cut it, as the core does with a text of GitHub. A cut question
+  or a cut task text would have another meaning, and here somebody can write it shorter.
+  Rejected: a limit for each field and each list. One limit on the whole entry also covers its
+  paths, tags and ids.
+- **F2-J29** (hard to reverse: job subjects and answers name the number): `draft_no` counts the
+  orders. Raising the question orders draft 1, and each redraft and each release with `done`
+  orders the next. A draft that never came leaves a gap. The highest number is current,
+  whichever came last. Rejected: to number the drafts as they are posted. Two drafter jobs can
+  run at once, and then a job would not know its own number. That happens when a redraft is
+  ordered while the older drafter still writes. The core then cancels the older drafter (built
+  with `core decision redraft`). A draft of it that was already on its way still counts for the
+  two fields.
+- **F2-J30**: a decision that closed with no option has no ruling, its state says how it closed,
+  and the fold of that event moves or removes the `needs` on it. A row that is created later asks
+  `State::needed_decision` which decision replaced it. The fold itself guards only against a
+  default of a decision that is not the driver's. Refusals 4, 10 and 17 of [§11](#11-refusals)
+  are up to the check of the command and to the rules that close a decision. If neither field is
+  set it is the driver's, also when its first draft never came. Rejected: an event for each row
+  whose needs change, because the close already says it. Rejected: a `carried_by` of `withdrawn`
+  on a ruling that does not exist.
+- **F2-J31**: a default or an answer that picks the option of the ruling keeps its number, its
+  draft and what carries it. Only its source changes, and it is no longer suspended. Rejected: to
+  move the ruling to the newest draft. Its rows came from the old one, and the undo plan of that
+  draft names them.
+- **F2-J32** (hard to reverse: it is stored): the subjects of the three new kinds of record. That
+  of a draft is the subject of its job (F2-J26). An investigator's job links a task and has no
+  subject, so the record names what it looked into. Rejected: the task alone, because a task can
+  reach its cap twice, and a pull request has many heads.
+- **F2-J33**: the first flag of a judgment stays, as the first mark of a decision does, and the
+  record itself is never changed. Rejected: a field in `judgment.recorded`, which would be empty
+  in every event.
 
 ## 14. Open questions
 
