@@ -204,6 +204,45 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
+/// A PR whose files GitHub does not show, while a row that names a file waits
+/// for them (F4-J52). GitHub never lists more than 3,000. The poll that finds
+/// the PR closed needs no list, so a close ends the wait, until the row opens
+/// another PR like it.
+fn unlisted_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let late = |record: &&LandingRecord| {
+        let since = record.files_unknown_since;
+        since.is_some_and(|since| state.now - since >= knobs::FILES_UNKNOWN_ALERT)
+            && record.is_open()
+            && reviews::row(state, record).is_some()
+    };
+    let mut late = state.landings.iter().filter(late).peekable();
+    let waiting = if late.peek().is_some() {
+        Board::of(state).repos_that_wait_for_a_list()
+    } else {
+        BTreeSet::new()
+    };
+    late.filter(move |record| waiting.contains(&record.pr.repo))
+        .filter_map(|record| {
+            let task_id = record.task_id;
+            Some(Alert {
+                kind: AlertKind::PrFilesUnknown,
+                subject: Subject::Pr {
+                    pr: record.pr.clone(),
+                },
+                detail: format!(
+                    "GitHub has not shown since {} which files it changes, so every task of the \
+                     repo that names a file waits until it merges. If it changes more than 3,000 \
+                     files, GitHub never shows them. Close the pull request on GitHub to let the \
+                     others go on. {task_id} then runs again, unless it is blocked or paused. It \
+                     can run before the others, and a new pull request of the same size holds \
+                     the repo again. If the reads failed, the core tries again by itself. A \
+                     restart reads them at once, but not while GitHub's rate limit is on",
+                    record.files_unknown_since?.0
+                ),
+            })
+        })
+}
+
 /// A head that the lander does not arm, though its row links the PR and no
 /// attempt works on it. `unstick` takes a running row (F6-J71). One that rests
 /// says what to do about its PR, because nothing else would name it (F6-J103).
@@ -540,6 +579,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(refused_prs(state));
     out.extend(unqueued_prs(state));
     out.extend(unreadable_prs(state));
+    out.extend(unlisted_prs(state));
     out.extend(unjudged_prs(state));
     out.extend(repos_without_a_reviewer(state));
     out.extend(review_mismatches(state));

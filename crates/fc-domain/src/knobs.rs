@@ -110,6 +110,14 @@ pub const IDLE_REASON_STALE: Span = Span::hours(2);
 /// that was live when it began (flow 4 §6).
 pub const RESERVATION_WAIT_ALERT: Span = WALL_CAP_WORKER;
 
+/// `FILL_AREA_CAP`: how many `running` rows of one area a repo may have
+/// (flow 4 §4).
+pub const FILL_AREA_CAP: usize = 2;
+
+/// How long the files of a pull request may stay unknown while a row waits for
+/// them (flow 4 §6). A few polls that fail are no reason to call a person.
+pub const FILES_UNKNOWN_ALERT: Span = Span::secs(15 * 60);
+
 /// Infrastructure requeues in a row that raise an alert (G12).
 pub const INFRA_REQUEUE_ALERT: u32 = 5;
 

@@ -96,7 +96,11 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
         let alert = Alert {
             kind: AlertKind::ReservationWait,
             subject: waiter.into(),
-            detail: format!("since {}", since.0),
+            detail: format!(
+                "waits since {}. That counts the time in which a file or the area of the task was \
+                 taken, or no host had a free slot",
+                since.0
+            ),
         };
         // It comes only while room is what lacks, and stands from then on.
         (hold.lacks_room() || standing.contains(&alert)).then_some(alert)
@@ -122,6 +126,8 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
         Binding::Needs { decisions } => decisions.is_empty(),
         Binding::Stop { .. }
         | Binding::Usage { .. }
+        | Binding::Overlap { .. }
+        | Binding::AreaCap { .. }
         | Binding::Runtime { .. }
         | Binding::Reservation { .. } => false,
     }
@@ -166,6 +172,8 @@ fn ends_by_itself(state: &State, binding: &Binding) -> bool {
         }
         Binding::Deps { .. }
         | Binding::Needs { .. }
+        | Binding::Overlap { .. }
+        | Binding::AreaCap { .. }
         | Binding::Runtime { .. }
         | Binding::Reservation { .. } => false,
     }

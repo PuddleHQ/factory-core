@@ -7,6 +7,7 @@
 //! A filter or gate brings its variant with it.
 
 use crate::ids::{DecisionId, JobId, PoolId, RuntimeName, Size, Tags, TaskId, Timestamp};
+use crate::knobs;
 use crate::model::{StopScope, Subject};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -51,6 +52,19 @@ pub enum Binding {
         #[serde(flatten)]
         hold: UsageHold,
     },
+    /// Another row may change a file that this one is to change.
+    Overlap {
+        file: String,
+        task_id: TaskId,
+        /// GitHub has not shown which files the other row's pull request
+        /// changes, and that row does not name the file.
+        files_unknown: bool,
+    },
+    /// The area has as many `running` rows in the repo as it may have.
+    AreaCap {
+        area: String,
+        running: BTreeSet<TaskId>,
+    },
     /// No online host with the tags offers the runtime with a free slot.
     Runtime {
         /// `None` when the config names no runtime for the tier.
@@ -73,6 +87,8 @@ pub enum BindingKind {
     Needs,
     Stop,
     Usage,
+    Overlap,
+    AreaCap,
     Runtime,
     Reservation,
 }
@@ -96,7 +112,12 @@ impl IdleReason {
         match binding.map(Binding::kind) {
             Some(BindingKind::Stop) => Self::Stop,
             Some(BindingKind::Usage) => Self::Usage,
-            Some(BindingKind::Runtime | BindingKind::Reservation) => Self::Limit,
+            Some(
+                BindingKind::Overlap
+                | BindingKind::AreaCap
+                | BindingKind::Runtime
+                | BindingKind::Reservation,
+            ) => Self::Limit,
             Some(BindingKind::Backoff | BindingKind::Deps | BindingKind::Needs) | None => {
                 Self::Shortage
             }
@@ -124,6 +145,8 @@ impl Binding {
             Self::Needs { .. } => BindingKind::Needs,
             Self::Stop { .. } => BindingKind::Stop,
             Self::Usage { .. } => BindingKind::Usage,
+            Self::Overlap { .. } => BindingKind::Overlap,
+            Self::AreaCap { .. } => BindingKind::AreaCap,
             Self::Runtime { .. } => BindingKind::Runtime,
             Self::Reservation { .. } => BindingKind::Reservation,
         }
@@ -145,6 +168,10 @@ impl Binding {
             }
             Self::Usage { pool, hold } => {
                 matches!(other, Self::Usage { pool: p, hold: h } if p == pool && h.same_state(*hold))
+            }
+            Self::Overlap { .. } => self == other,
+            Self::AreaCap { area, running: _ } => {
+                matches!(other, Self::AreaCap { area: a, .. } if a == area)
             }
             Self::Runtime { runtime, tags } => {
                 matches!(other, Self::Runtime { runtime: r, tags: t } if r == runtime && t == tags)
@@ -207,6 +234,23 @@ impl fmt::Display for Binding {
                 }
                 UsageHold::Stale => write!(f, "no fresh usage sample of {pool}"),
             },
+            Self::Overlap {
+                task_id,
+                files_unknown: true,
+                ..
+            } => write!(
+                f,
+                "waits until GitHub shows which files the pull request of {task_id} changes"
+            ),
+            Self::Overlap { file, task_id, .. } => {
+                write!(f, "waits for {task_id}, which may change {file}")
+            }
+            Self::AreaCap { area, running } => write!(
+                f,
+                "waits for a place in the area {area}: {} are running, and the cap is {}",
+                list(running),
+                knobs::FILL_AREA_CAP
+            ),
             Self::Runtime {
                 runtime: Some(runtime),
                 tags,

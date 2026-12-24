@@ -160,14 +160,14 @@ fn a_measured_size_binds_admission_on_the_host() {
         run(&mut sim, n, &[(7_000, 1_024, 1_024)]);
     }
 
-    // h1 has 16 cores and 4 slots. Measured at 7 cores a row, two fit.
+    // h1 has 12 cores and 4 slots. Measured at 7 cores a row, one fits.
+    sim.input(register("h1", 12, &[]));
     sim.start_task(6);
-    sim.start_task(7);
-    sim.input(add_task(8, Priority::P2));
+    sim.input(add_task(7, Priority::P2));
 
-    assert_eq!(sim.task_state(8), queued(None));
+    assert_eq!(sim.task_state(7), queued(None));
     assert_eq!(
-        Board::of(&sim.state).place(&Candidate::Row(&sim.state.tasks[&TaskId(8)])),
+        Board::of(&sim.state).place(&Candidate::Row(&sim.state.tasks[&TaskId(7)])),
         Err(Binding::Reservation {
             size: Size {
                 cores_milli: 7_000,

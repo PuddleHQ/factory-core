@@ -15,7 +15,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn row_with(n: u64, edges: Vec<Edge>) -> EventBody {
-    let mut row = task(n, Priority::P2);
+    let mut row = without_area(n);
     row.deps = edges;
     EventBody::TaskCreated(row)
 }
@@ -238,7 +238,7 @@ fn an_edge_that_moved_to_a_follow_up_is_not_met_by_the_merge_of_the_reviewed_pul
 fn an_edge_moves_along_a_chain_to_its_last_task() {
     let mut sim = one_waits();
     sim.start_task(3);
-    sim.start_task(4);
+    sim.start_row(without_area(4));
     put(&mut sim, 3, finished_by(4));
 
     let decisions = hold_duplicate(&mut sim, 1, 3);
@@ -323,7 +323,7 @@ fn a_move_to_a_task_with_an_edge_leaves_one_edge_and_done_wins() {
     ];
     for (to_the_duplicate, to_the_original, left) in cases {
         let (mut sim, _) = Sim::running();
-        sim.input(add_task(2, Priority::P2));
+        sim.input(EventBody::TaskCreated(without_area(2)));
         sim.start_task(3);
         sim.input(row_with(4, vec![to_the_duplicate, to_the_original]));
 
@@ -554,20 +554,6 @@ fn a_changed_edge_is_stored_as_flow_4_names_it() {
 }
 
 // ---------- many small graphs against a model ----------
-
-/// Numbers from a seed, the same in every run.
-struct Dice(u64);
-
-impl Dice {
-    fn below(&mut self, n: u64) -> u64 {
-        // SplitMix64.
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        (z ^ (z >> 31)) % n
-    }
-}
 
 type Edges = BTreeMap<(u64, u64), Until>;
 

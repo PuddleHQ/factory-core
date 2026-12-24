@@ -580,12 +580,14 @@ fn object(required: &[&str], properties: Value) -> Value {
 
 /// §5.2.
 fn worker_payload_schema() -> Value {
+    let files = list(json!({"type": "string",
+        "description": "paths from the root of the repo, as git writes them"}));
     let follow_up = object(
         &["name", "text", "footprint", "required_tags"],
         json!({
             "name": text(),
             "text": text(),
-            "footprint": object(&["files", "area"], json!({"files": list(text()), "area": text()})),
+            "footprint": object(&["files", "area"], json!({"files": files, "area": text()})),
             "required_tags": list(text()),
             "deps": list(json!({"type": "string", "description": "A task id, T-<n>."})),
         }),

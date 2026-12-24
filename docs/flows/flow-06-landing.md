@@ -18,8 +18,8 @@ verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in t
 (§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
 (§9). Of this, the review job (§3.1), the core's own verdict as the only one that counts (§3.2,
 P8 in §4) and the posted status (§3.3) are built, with the commit of the queue entry (§1) that
-it needs. `changed_files` (§1) and the client's call for a close (§7) are built too, and no rule
-uses them yet.*
+it needs. `changed_files` (§1) is built, and the overlap gate of flow 4 reads it. The client's
+call for a close (§7) is built too, and no rule uses it yet.*
 
 *Extended 2026-12-23, before the `review` job was built, and not reviewed by the user: §3.1 to
 §3.5, the landing state on a repo that requires `review` (§1), the cleanup of a job without a
@@ -175,7 +175,8 @@ A new commit is news, also when nothing else about the PR changed.
   so the core sees a push, and the disarm follows (J125).
 - **For a rule that reads it:** unknown means that the PR may change any file of its repo. It
   never means that the PR changes no file. The overlap gate of
-  [flow 4 §4](flow-04-scheduling.md#4-the-gates) is to read it so (F4-J13, F4-J28).
+  [flow 4 §4](flow-04-scheduling.md#4-the-gates) reads it so (F4-J13, F4-J28). After
+  15 min in which a row waits for the list, the alert `pr-files-unknown` names the PR (F4-J52).
 - The next poll asks for an unknown list again. A list that stays unknown is asked for ever less
   often (§6, F6-J23). GitHub lists at most 3,000 files of a PR, so for a PR that changes more the
   reader does not ask.
@@ -1827,7 +1828,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm`, `disarm` or `post-status`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
 | `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
 | `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-unreadable`, `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that

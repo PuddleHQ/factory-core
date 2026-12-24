@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 40;
+pub const STATE_VERSION: u32 = 41;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -77,7 +77,8 @@ pub struct State {
 pub struct Hold {
     pub binding: Binding,
     /// When the wait first lacked room on a host. It goes on while no host has
-    /// a free slot, and ends when another gate or a filter binds (F4-J38).
+    /// a free slot (F4-J38) and while a file or the area is taken (F4-J51),
+    /// and ends when another gate or a filter binds.
     pub no_room_since: Option<Timestamp>,
 }
 
@@ -807,6 +808,9 @@ pub struct LandingRecord {
     /// Why the last poll could not read the PR, until one reads it again.
     /// `observation` is then the last one that did read.
     pub unreadable: Option<String>,
+    /// Since when no poll has shown which files the PR changes. `None` while
+    /// the last observation shows them.
+    pub files_unknown_since: Option<Timestamp>,
     /// `lander.arm_requested` named this head, and the lander would still ask
     /// for it (F6-J70).
     pub arm_requested: bool,

@@ -1,0 +1,126 @@
+//! Flow 4 §4, gates 5 and 6: what the rows in flight hold against the other
+//! rows of their repo.
+
+use crate::ids::{RepoName, TaskId};
+use crate::model::TaskState;
+use crate::rules::reviews;
+use crate::state::{State, Task};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The files and the areas that are taken, by repo: one path in two repos is
+/// two files. A row holds files while it is `running` or has an open pull
+/// request. One that is still being opened counts, and so does every file of
+/// the repo while nobody knows which ones a pull request changes.
+#[derive(Debug, Default)]
+pub(super) struct Taken<'a> {
+    /// The lowest holder of each path.
+    files: BTreeMap<(&'a RepoName, &'a str), TaskId>,
+    /// The lowest holder of every file of the repo.
+    repos: BTreeMap<&'a RepoName, TaskId>,
+    /// The rows with an open pull request. They hold files and wait for none,
+    /// so no two rows wait for each other.
+    open_prs: BTreeSet<TaskId>,
+    /// The `running` rows of the area, those that wait on their pull request
+    /// included.
+    areas: BTreeMap<(&'a RepoName, &'a str), BTreeSet<TaskId>>,
+}
+
+/// A path that a row names and another row holds.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Shared<'a> {
+    pub file: &'a str,
+    pub holder: TaskId,
+    /// The holder has it only because nobody knows the files of its pull
+    /// request.
+    pub files_unknown: bool,
+}
+
+impl<'a> Taken<'a> {
+    pub(super) fn of(state: &'a State) -> Self {
+        let mut taken = Self::default();
+        for record in state.landings.iter().filter(|record| record.is_open()) {
+            let Some(task) = reviews::row(state, record) else {
+                continue;
+            };
+            let seen = record.observation.as_ref();
+            taken.pull_request(task, seen.and_then(|seen| seen.changed_files.as_deref()));
+        }
+        for task in state.tasks.values().filter(|t| !t.state.is_terminal()) {
+            // A push to an open pull request keeps the files that it showed last.
+            let is_opening = task.pr_intent.is_some() && !taken.open_prs.contains(&task.task_id);
+            if is_opening && !state.gave_up_opening(task.task_id) {
+                taken.pull_request(task, None);
+            }
+            let is_running = task.state == TaskState::Running;
+            if is_running && !task.footprint.area.is_empty() {
+                let area = (&task.repo, task.footprint.area.as_str());
+                taken.areas.entry(area).or_default().insert(task.task_id);
+            }
+            if is_running || taken.open_prs.contains(&task.task_id) {
+                taken.hold(task, literal_files(task));
+            }
+        }
+        taken
+    }
+
+    /// `files` is `None` when they are not known.
+    fn pull_request(&mut self, task: &'a Task, files: Option<&'a [String]>) {
+        self.open_prs.insert(task.task_id);
+        match files {
+            Some(files) => self.hold(task, files.iter().map(String::as_str)),
+            None => hold(&mut self.repos, &task.repo, task.task_id),
+        }
+    }
+
+    fn hold(&mut self, task: &'a Task, files: impl Iterator<Item = &'a str>) {
+        for file in files {
+            hold(&mut self.files, (&task.repo, file), task.task_id);
+        }
+    }
+
+    /// The first path of the row, in sort order, that another row holds, with
+    /// the lowest holder.
+    pub(super) fn file_of(&self, task: &'a Task) -> Option<Shared<'a>> {
+        if self.open_prs.contains(&task.task_id) {
+            return None;
+        }
+        let of_the_repo = self.repos.get(&task.repo);
+        literal_files(task)
+            .filter_map(|file| {
+                let of_the_file = self.files.get(&(&task.repo, file));
+                let holder = of_the_file.into_iter().chain(of_the_repo).min()?;
+                Some(Shared {
+                    file,
+                    holder: *holder,
+                    files_unknown: of_the_file != Some(holder),
+                })
+            })
+            .min()
+    }
+
+    /// The `running` rows of the row's area in its repo. None for a row without
+    /// an area.
+    pub(super) fn running_in_area_of(&self, task: &Task) -> BTreeSet<TaskId> {
+        let area = (&task.repo, task.footprint.area.as_str());
+        self.areas.get(&area).cloned().unwrap_or_default()
+    }
+
+    /// Whether a pull request whose files nobody knows holds the row back.
+    pub(super) fn waits_for_a_list(&self, task: &Task) -> bool {
+        self.repos.contains_key(&task.repo)
+            && !self.open_prs.contains(&task.task_id)
+            && literal_files(task).next().is_some()
+    }
+}
+
+fn hold<K: Ord>(taken: &mut BTreeMap<K, TaskId>, key: K, by: TaskId) {
+    let holder = taken.entry(key).or_insert(by);
+    *holder = by.min(*holder);
+}
+
+/// The files that the row names. A glob names none: it would hold back half
+/// the repo (F4-J13).
+fn literal_files(task: &Task) -> impl Iterator<Item = &str> {
+    let files = task.footprint.files.iter().map(String::as_str);
+    files.filter(|file| !file.contains(['*', '?', '[', '{']))
+}

@@ -66,7 +66,11 @@ fn no_room_since(n: u64, since: Timestamp) -> Alert {
     Alert {
         kind: AlertKind::ReservationWait,
         subject: Subject::Task { task_id: TaskId(n) },
-        detail: format!("since {}", since.0),
+        detail: format!(
+            "waits since {}. That counts the time in which a file or the area of the task was \
+             taken, or no host had a free slot",
+            since.0
+        ),
     }
 }
 
@@ -794,6 +798,44 @@ fn a_wait_for_room_goes_on_through_a_time_without_a_slot() {
             no_room_since: Some(T0),
         })
     );
+}
+
+/// Another row takes T-2's file for a while, and another two its area. In a
+/// busy repo that happens all the time, and it would keep the alert away.
+#[test]
+fn a_wait_for_room_goes_on_while_a_file_or_the_area_is_taken() {
+    let (mut sim, first) = no_room_for_the_second();
+    work_on(&mut sim, first, Span::hours(1));
+    let held = |sim: &Sim| sim.state.tasks.get(&TaskId(2)).and_then(|t| t.held.clone());
+    let bindings = [
+        Binding::Overlap {
+            file: "src/a.rs".into(),
+            task_id: TaskId(1),
+            files_unknown: false,
+        },
+        Binding::AreaCap {
+            area: "core".into(),
+            running: [TaskId(3), TaskId(4)].into(),
+        },
+    ];
+    for binding in bindings {
+        let body = row_held(2, binding.clone());
+        sim.state.apply(&Event {
+            seq: sim.state.last_seq + 1,
+            recorded_at: sim.clock,
+            actor: Actor::Core,
+            idem_key: None,
+            body,
+        });
+        let no_room_since = Some(T0);
+        assert_eq!(
+            held(&sim),
+            Some(state::Hold {
+                binding,
+                no_room_since,
+            })
+        );
+    }
 }
 
 /// No slot at the end of the 3 h: the alert waits until room is what lacks.

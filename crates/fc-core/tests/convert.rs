@@ -1308,9 +1308,14 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
             &json!({"enum": [knobs::WORKER_SCHEMA]})
         )
     );
+    let follow_ups = &schema["properties"]["payload"]["properties"]["follow_ups"];
+    assert_eq!(follow_ups["maxItems"], json!(20));
     assert_eq!(
-        schema["properties"]["payload"]["properties"]["follow_ups"]["maxItems"],
-        json!(20)
+        follow_ups["items"]["properties"]["footprint"]["properties"]["files"],
+        json!({"type": "array", "items": {
+            "type": "string",
+            "description": "paths from the root of the repo, as git writes them"
+        }})
     );
     assert_eq!(
         sent,

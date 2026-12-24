@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J48 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J53 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -48,8 +48,8 @@ the queue is dry and flow 11 consults the generators.
 
 **Binding**: the one constraint that holds a row or job, the first that fails
 in the order of §2 and then §4. The code has the bindings of the filters and gates that
-it has: `backoff`, `deps`, `needs`, `stop` for a hard STOP, `usage`, `runtime` and
-`reservation` (`crates/fc-domain/src/binding.rs`). Each other one comes with its gate.
+it has: `backoff`, `deps`, `needs`, `stop` for a hard STOP, `usage`, `overlap`, `area-cap`,
+`runtime` and `reservation` (`crates/fc-domain/src/binding.rs`). Each other one comes with its gate.
 
 | binding | set by | carries |
 |---|---|---|
@@ -420,8 +420,31 @@ and its binding are built with it (**judgment**, F4-J29).
   would bring back the coarse groups that the user rejected on 2026-12-01, when
   one big row held 85 rows behind 3 launches (verified). A glob row is covered
   once its PR shows its real files.
+- **A PR that the core still opens counts as open** (**judgment**, F4-J49), as for an `ended`
+  edge (F4-J42), and nobody knows its files yet. So it holds every file of the repo, and so does
+  one that no poll has shown.
+  - The pass that takes the result of a run also frees its slot. Without this rule the next row
+    launches in that pass, and the files of the PR come too late for it.
+  - The hold ends with the first poll that lists the files. Until then each row of the repo that
+    names a file waits, and records one `queue.held` for the hold and one for its end.
+  - A push to a PR that is open keeps the files that the PR showed last, until the next poll.
+  - When the core gives up opening the PR, the row holds only the files that it names. The PR
+    cannot appear before somebody retries, and one PR would stop its repo until then.
+- **A PR whose files stay unknown** holds its repo until it merges or is closed. GitHub never
+  lists the files of a PR that changes more than 3,000, and reads can keep failing. After 15 min
+  the alert `pr-files-unknown` says so, while a row waits for it (§6, F4-J52).
+- **A PR that somebody closed and opened again holds nothing.** The row lost it at the close, and
+  no rule links it again (F4-J45).
 - A row that has an open PR of its own is never held by overlap. Two such rows
   could otherwise wait on each other for ever.
+- **No circle** (**judgment**, F4-J50). A row that waits for a file holds none: it is not
+  `running` and has no open PR. So its holder never waits for a file, and the area cap counts only
+  `running` rows. While no row is `running`, a row waits at these two gates only for a file of a
+  row that is in backoff, that another gate or filter holds, or that is `blocked` or `paused`
+  with an open PR.
+  - The end of a backoff needs nobody. A blocked row needs the driver. The row behind it
+    has no alert of its own, as behind a row that waits (F4-J43): `core status` names the
+    holder. If nothing else runs, `idle` comes after 2 h (§6).
 - Jobs that write no branch neither hold nor are held (verified: read-only rows
   are exempt).
 - Files are compared within one repo, since one path in two repos is two files
@@ -429,12 +452,27 @@ and its binding are built with it (**judgment**, F4-J29).
   several shared files the binding names the first path in sort order, and of its holders
   the lowest task id. A holder with unknown files shares every literal path of the waiting
   row, so the same rule names the path. A row with globs only is held by nothing, and by such
-  a holder neither.
+  a holder neither. Paths are compared as text, and
+  upper and lower case differ, as in git.
+- **A path is written as git writes it** (**judgment**, F4-J53), because another spelling would
+  hold nobody and wait for nobody. `core task add` refuses a path that is empty, has spaces around
+  it, a drive letter, a `\`, a `/` at its start or end, or a part that is empty, `.` or `..`. The
+  refusal gives the right path, and `src/**` for `src/`. It gives none for a path outside the repo,
+  and none for one with a drive letter or with a `\` before a bracket, which can be an escape. In a
+  follow-up of a result the core writes the path right itself, because the worker is gone. It leaves
+  out one for which a refusal would give no path.
+- **Known gap:** a real file name with brackets, such as `app/[id]/page.tsx`, counts as a glob. It
+  holds nothing before the PR shows it, and a row that names it waits for nobody.
+- `core status` says `waits for T-1, which may change src/a.rs` when T-1 names the file or its PR
+  changes it. When only the unknown files of the PR hold the row, it says `waits until GitHub
+  shows which files the pull request of T-1 changes`. The binding stores which of the two it is
+  (`files_unknown`), and one is another reason than the other.
 
 **Area cap** (**judgment** for the count, F4-J14). The count takes every
 `running` row of the area, including one that waits on its PR, because the cap
 was made for concurrent landings (T-3628). A fixer row is not counted: the row
-it fixes already is. The count is per repo, because each repo lands on its own, and a row
+it fixes already is. The binding names the rows that run, and `core status` shows them. Which
+ones they are is a number in the sense of F4-J34. The count is per repo, because each repo lands on its own, and a row
 without an area is exempt (**judgment**, F4-J28). A STOP on an area holds that area in every
 repo.
 
@@ -603,9 +641,9 @@ The counts are numbers.
 - **A restart of the core repeats nothing**, because the reason is in the state. Where the
   restart changes the binding of a row (F4-J36), it can change the reason too.
 
-**Five alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16,
+**Six alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16,
 F4-J17 and F4-J32; `dep-dropped` **judgment**, F4-J19; `dep-later-milestone` **judgment**,
-F4-J22). Each clears when its condition ends
+F4-J22; `pr-files-unknown` **judgment**, F4-J52). Each clears when its condition ends
 (J109).
 
 | alert | condition | meaning |
@@ -615,6 +653,7 @@ F4-J22). Each clears when its condition ends
 | `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
 | `dep-dropped` | an unstarted row waits on a `done` edge to a dropped task or to a row of a replaced ruling with no successor, or to a task whose successors go round (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
+| `pr-files-unknown` | nobody has known the files of an open PR for 15 min, and a candidate of the repo names a file (F4-J52) | the overlap gate holds the repo. The driver closes the PR, or waits until it merges |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
 wait began has ended by then, so a longer wait shows that later launches took
@@ -645,11 +684,36 @@ has the events.
 - **They start when the row first is bound by `reservation`.** A time at `runtime` before that does
   not count. A row that waits long for a slot in a busy factory gives no alert.
 - **They go on while the row is bound by `runtime`**, for example while its host is `suspect`, or
-  after a restart of the core until a host registers. They end when the row launches, or when a
-  filter or another gate binds it.
+  after a restart of the core until a host registers.
+- **They go on while it is bound by `overlap` or `area-cap`** (**judgment**, F4-J51). Every PR that
+  opens holds the files of its repo for a moment (F4-J49), and a place in an area comes and goes
+  with each run. In a busy repo that would keep the alert away for ever. The alert can then
+  come early for a row that waited long for a file.
+  The detail of the alert says that this time counts.
+- They end when the row launches, or when a filter or another gate binds it.
 - **The alert is raised only while the row is bound by `reservation`.** Once raised, it stands
-  through a time at `runtime`.
+  through a time at those three gates.
 - A row that no host could ever fit can have both `unfittable` and `reservation-wait`.
+
+*The 15 min of `pr-files-unknown`* (**judgment**, F4-J52):
+
+- **They start when the row gets the PR, or with the first poll that loses a known list.** A new
+  head and a poll that shows no files again do not start them again.
+- **The alert is on the PR and names the time**, so it is raised once. Which rows wait is no part of
+  it. It ends when a poll shows the files, when the PR merges or is closed, or when no candidate of
+  the repo names a file.
+- **A candidate counts whichever gate binds it.** A STOP or a full pool that comes and goes would
+  otherwise clear and raise the alert each time. A row that a filter holds does not count, and
+  neither does one with an open PR of its own.
+- **What it says to do.** A close on GitHub ends the hold, because the poll that finds the PR closed
+  needs no list. A `running` task then runs again, and a `blocked` or `paused` one stays so. The
+  task is often older than the rows that waited, so it can launch before them, and a new PR of the
+  same size holds the repo again. After failed reads the core tries again by itself. A restart
+  reads the list at once, but not while GitHub's rate limit is on: the new core then reads nothing
+  before the reset
+  ([flow 6 §6](flow-06-landing.md#6-reading-github-the-truth-the-cadence-the-rate-limit-s)). When the PR itself cannot be read, `pr-unreadable`
+  stands beside it and says why.
+- A PR that the core still opens has no such alert. `effect-failing` tells of that one.
 
 **Known gap.** A row that is bound by `runtime` all the time, because other rows take every free
 slot, gets no alert while something runs.
@@ -693,7 +757,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
 | `task.drop_requested` | input | user, driver ([open question 2](#open-questions)) | `task_id`, `reason`. The core answers with `task.state_changed` to `dropped`, and `job.finished` with `cancelled` for each active job of the row |
 | `stop.set` / `stop.cleared` | input | user | `scope`, `until`, `reason` / `scope`. The commands record v1, with `scope` as `"hard"` or `"landing"`. v2 gains the scopes `host-tag`, `area` and `task-class`, each with its value, as `{"host-tag": "gpu"}`, and leaves the two old ones as they are |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone` |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone`, `pr-files-unknown` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
 `done` edge. The code has the causes `finished-by`, `duplicate`, `cycle` and `removed` of
@@ -708,8 +772,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
   ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). Built: `Work` in
   `fc-domain`.
 - Flow 6: `changed_files` in `gh.pr_observed`, every path the PR touches or unknown, for the
-  overlap gate ([flow 6 §1](flow-06-landing.md#1-objects)). Built: the core records it. No rule
-  reads it yet.
+  overlap gate ([flow 6 §1](flow-06-landing.md#1-objects)). Built.
 - Flow 11: the milestone states
   ([§8.1](flow-11-generators-goals.md#81-states)), a row's source
   ([§11](flow-11-generators-goals.md#11-event-catalogue)), and the time at which
@@ -886,6 +949,17 @@ without it (**judgment**, F4-J48). With no STOP on, the output has nothing about
 - **F4-J48** (2026-12-24): what `core status` shows of a STOP. A head that is red, a draft or still
   without its review waits for that and does not name the STOP. A STOP that replaces one keeps its
   start, because the question is how long the scope has been stopped.
+- **F4-J49** (2026-12-24, adds to F4-J13): a PR that the core still opens, or that no poll has
+  shown, holds every file of its repo, until the core gives up opening it. Rejected: only the
+  files that the row names, because a slot frees up in the very pass that ends the run.
+- **F4-J50** (2026-12-24, adds to F4-J13 and F4-J14): a row that holds a file never waits for one,
+  so no two rows wait for each other. A row behind a blocked holder has no alert of its own.
+- **F4-J51** (2026-12-24, changes F4-J38): the 3 h of `reservation-wait` go on through a time at
+  `overlap` or `area-cap`. The alert says so. Rejected: to stop the clock there, because the
+  alert names its start, and a start that moves would raise it again.
+- **F4-J52** (2026-12-24, adds to F4-J13): the alert `pr-files-unknown`, after 15 min.
+- **F4-J53** (2026-12-24, adds to F4-J13): `core task add` refuses a path that git writes in another
+  way, and the core corrects it in a follow-up. A trailing `/` becomes `/**`.
 
 All are reversible defaults.
 

@@ -145,6 +145,10 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
     }
     record.observation = Some(seen.clone());
     record.unreadable = None;
+    record.files_unknown_since = match seen.changed_files {
+        Some(_) => None,
+        None => record.files_unknown_since.or(Some(state.now)),
+    };
 
     let known_merged = record.state == LandingState::Merged;
     settle(state, record);

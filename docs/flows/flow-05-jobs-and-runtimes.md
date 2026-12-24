@@ -1352,7 +1352,9 @@ reads.
        "required": ["name", "text", "footprint", "required_tags"],
        "properties": {
          "name": {"type": "string"}, "text": {"type": "string"},
-         "footprint": {"required": ["files", "area"]},
+         "footprint": {"required": ["files", "area"], "properties": {
+           "files": {"type": "array", "items": {"type": "string",
+             "description": "paths from the root of the repo, as git writes them"}}}},
          "required_tags": {"type": "array"},
          "deps": {"type": "array", "items": {"type": "string"}},
          "needs": {"type": "array", "items": {"type": "string"},

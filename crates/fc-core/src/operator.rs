@@ -345,8 +345,9 @@ impl Operator for OperatorService {
         let repo = RepoName(r.repo);
         let footprint = Footprint {
             files: r.footprint_files,
-            area: r.footprint_area,
+            area: r.footprint_area.trim().to_owned(),
         };
+        footprint.check().map_err(invalid)?;
         let (title, text, tags) = (r.title, r.text, r.tags);
         let build: Build = Box::new(move |state: &State| {
             Ok(EventBody::TaskCreated(TaskCreated {

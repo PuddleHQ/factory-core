@@ -9,6 +9,7 @@
 //! - `filters`: the waiting filters (flow 4 §2).
 //! - `order`: the total order (flow 4 §3).
 //! - `gates`: the gates on the candidate and its runtime (flow 4 §4).
+//! - `taken`: what the rows in flight hold, for the gates 5 and 6.
 //! - `host`: the last gate, which also picks the host (flow 5 §2.1).
 //! - `size`: what a candidate's reservation is charged (§1.3).
 
@@ -17,13 +18,16 @@ mod gates;
 mod host;
 mod order;
 mod size;
+mod taken;
 
 use crate::binding::{Binding, UsageHold, Waiter};
-use crate::ids::{HostId, PoolId, RuntimeName, Size, Tags};
+use crate::ids::{HostId, PoolId, RepoName, RuntimeName, Size, Tags};
 use crate::model::{TaskClass, Taskless, Tier};
 use crate::state::{Job, State, Task};
 use host::HostRoom;
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use taken::Taken;
 
 /// The state as one walk of the launch queue reads it. A launch changes the
 /// state, so the next walk needs a new board.
@@ -34,6 +38,9 @@ pub struct Board<'a> {
     hosts: Vec<HostRoom<'a>>,
     /// Every pool, with why it admits no job. `None` admits.
     pools: BTreeMap<&'a PoolId, Option<UsageHold>>,
+    /// The files and the areas that other rows hold, once a candidate gets as
+    /// far as their gates.
+    taken: OnceCell<Taken<'a>>,
     /// The classes with enough measured peaks to be sized by them.
     sizes: Vec<(&'a TaskClass, Size)>,
 }
@@ -49,8 +56,26 @@ impl<'a> Board<'a> {
                 .iter()
                 .map(|(id, pool)| (id, pool.hold(state.now)))
                 .collect(),
+            taken: OnceCell::new(),
             sizes: size::measured(state),
         }
+    }
+
+    fn taken(&self) -> &Taken<'a> {
+        self.taken.get_or_init(|| Taken::of(self.state))
+    }
+
+    /// The repos in which a candidate names a file and a pull request may
+    /// change any. The gates before that one do not count, because each of them
+    /// can come and go while the row still needs the file.
+    pub(crate) fn repos_that_wait_for_a_list(&self) -> BTreeSet<&'a RepoName> {
+        let taken = self.taken();
+        self.candidates()
+            .filter_map(|candidate| match candidate {
+                Candidate::Row(row) if taken.waits_for_a_list(row) => Some(&row.repo),
+                Candidate::Row(_) | Candidate::Job(..) => None,
+            })
+            .collect()
     }
 
     /// Every gate of flow 4 §4 on the candidate, and the host for its next
@@ -67,9 +92,18 @@ impl<'a> Board<'a> {
             .get(&candidate.tier())
             .map(Vec::as_slice)
             .unwrap_or_default();
+        // An `unstick` is outside the queue, and neither gate holds it.
+        let row = candidate.queued_row();
+        let shared = || {
+            row.map_or(Ok(()), |row| {
+                gates::overlap(self, row)?;
+                gates::area_cap(self, row)
+            })
+        };
         let mut binding = None;
         for choice in choices {
             let host = gates::usage(self, choice)
+                .and_then(|()| shared())
                 .and_then(|()| host::host(self, &choice.runtime, &class, size));
             match host {
                 Ok(host) => {
@@ -85,6 +119,9 @@ impl<'a> Board<'a> {
                     binding.get_or_insert(refused);
                 }
             }
+        }
+        if binding.is_none() {
+            shared()?;
         }
         Err(binding.unwrap_or(Binding::Runtime {
             runtime: None,
@@ -163,6 +200,14 @@ impl Candidate<'_> {
         match self {
             Self::Row(task) => task.unstick.is_some(),
             Self::Job(..) => false,
+        }
+    }
+
+    /// The row, when it waits in the launch queue.
+    fn queued_row(&self) -> Option<&Task> {
+        match self {
+            Self::Row(task) => (!self.is_unstick()).then_some(task),
+            Self::Job(..) => None,
         }
     }
 
