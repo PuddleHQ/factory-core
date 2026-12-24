@@ -740,7 +740,7 @@ async fn a_row_waits_for_the_task_that_does_the_work_of_the_one_it_named() {
     let status = h.cli(&["status"]).await.unwrap();
     for line in [
         "task T-5 [P2] queued held: \"waits for T-6\" \"after the undecided\"\n",
-        "task T-6 [P2] queued held: \"waits for decision D-1\" \"undecided\"\n",
+        "task T-6 [P2] queued held: \"waits for decision D-1 (no decision has this id)\" \"undecided\"\n",
     ] {
         assert!(status.contains(line), "{status}");
     }

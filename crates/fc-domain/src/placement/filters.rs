@@ -37,19 +37,14 @@ impl<'a> Board<'a> {
     }
 }
 
-/// A `queued` row. No decision can be answered yet, so a row with `needs`
-/// waits for all of them.
+/// A `queued` row.
 fn waiting_row<'a>(state: &State, task: &'a Task) -> Option<Waiting<'a>> {
     let TaskState::Queued { not_before } = task.state else {
         return None;
     };
     let filter = backoff(state, not_before)
         .or_else(|| unmet_deps(state, task))
-        .or_else(|| {
-            (!task.needs.is_empty()).then(|| Binding::Needs {
-                decisions: task.needs.iter().cloned().collect(),
-            })
-        });
+        .or_else(|| unmet_needs(state, task));
     Some(Waiting {
         candidate: Candidate::Row(task),
         filter,
@@ -84,4 +79,9 @@ fn backoff(state: &State, not_before: Option<Timestamp>) -> Option<Binding> {
 fn unmet_deps(state: &State, task: &Task) -> Option<Binding> {
     let tasks = state.unmet_deps(task);
     (!tasks.is_empty()).then_some(Binding::Deps { tasks })
+}
+
+fn unmet_needs(state: &State, task: &Task) -> Option<Binding> {
+    let decisions = state.unmet_needs(task);
+    (!decisions.is_empty()).then_some(Binding::Needs { decisions })
 }

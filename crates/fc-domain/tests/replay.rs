@@ -1139,7 +1139,10 @@ fn shared_files() -> Sim {
             let EventBody::QueueHeld(held) = body else {
                 return None;
             };
-            (held.subject == of).then(|| held.binding.words(|time| format!("{} ms", time.0)))
+            (held.subject == of).then(|| {
+                held.binding
+                    .words(&sim.state, |time| format!("{} ms", time.0))
+            })
         });
         bindings.collect::<Vec<_>>()
     };
@@ -1226,7 +1229,10 @@ fn scoped_stops() -> Sim {
     let holds = |sim: &Sim| {
         [1, 3, 4, 5].map(|n| {
             let hold = sim.state.tasks[&TaskId(n)].held.as_ref();
-            hold.map(|hold| hold.binding.words(|time| format!("{} ms", time.0)))
+            hold.map(|hold| {
+                hold.binding
+                    .words(&sim.state, |time| format!("{} ms", time.0))
+            })
         })
     };
     let until = |scope: &str| Some(format!("{scope} STOP until {} ms", end.0));

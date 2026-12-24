@@ -79,7 +79,7 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 | state | the row is `queued`, or the job is one of §1's rowless jobs, `active` with no live attempt | confirmed ([§1.2](../05-glossary.md#12-launch_queue)) |
 | backoff | now is at or past `next_attempt_at` of the row or the job | confirmed (G12); for jobs **judgment** (F4-J1) |
 | `deps` | every edge is met: its task is `done` and is not a row of a replaced ruling, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
-| `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1) |
+| `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1). A need on an id that no decision has is never met. A need on a duplicate waits for the decision that replaced it (**judgment**, F4-J90). Built |
 | milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
 
 **When the task behind a dep does not finish the work** (**judgment**, F4-J19). An
@@ -106,8 +106,8 @@ The first line that fits applies, and again if it fits the new task too:
   `core task remove-dep <task> <dep>` when the work is not needed, or dropping the
   waiting row. The core does not guess, because only the one who dropped the task
   knows whether it is still needed. Both commands are built.
-  A row behind a follow-up that has `needs` has the same way out, because no decision can be
-  answered yet. That row gets no alert while other work runs (F4-J43).
+  A row behind a follow-up that has `needs` has the same way out until the commands that answer a
+  decision are built. That row gets no alert while other work runs (F4-J43).
 - **Successors that go round** (**judgment**, F4-J40). A result that names a duplicate is refused when
   the successors of that task lead back to the row (**judgment**, F4-J70). A log from before that rule
   can hold two tasks that were each dropped as a duplicate of the other, or a follow-up that was
@@ -130,7 +130,7 @@ The first line that fits applies, and again if it fits the new task too:
   that the core had yet to open does not: the core owes a row that ended none (F6-J140).
 - **A row behind a row that waits** has no alert of its own (**judgment**, F4-J43). `core status`
   shows for each row what holds it, so the reader follows the names: T-2 waits for T-3, and T-3
-  waits for decision D-1. What needs a person is at the end of that line: a decision, a blocked
+  waits for decision D-1 (the user's). What needs a person is at the end of that line: a decision, a blocked
   row, or an edge with `dep-dropped`. If nothing else runs, `idle` comes after 2 h (§6).
 - **One edge per task** (**judgment**, F4-J23). A moved edge keeps its `until`. If the row
   already has an edge to the new task, one edge stays. `done` wins over `ended`, because
@@ -222,7 +222,25 @@ while the default stays in force (confirmed, F2-Q3 A). Such a decision still cou
 settled here, or the steer would stop work that the answer says keeps moving. If the
 decision turns out `fundamental` or irreversible, the default is suspended and the row
 waits again, for the user's answer. This flow reads flow 2's rule and adds none (**judgment**,
-F4-J4).
+F4-J4). An attempt that is live when the default is suspended finishes. A handover or a relaunch of
+its row waits for the answer. `core task unstick` passes, because no filter holds it (F4-J33).
+
+**Whose turn it is** (**judgment**, F4-J91). `core queue`, `core status` and the answer to
+`core task set-priority` name each decision that the row waits for, and after it who or what that
+decision waits for:
+
+| in brackets | the decision |
+|---|---|
+| `the user's`, `the driver's` | waits for the answer of that person |
+| `the user's, once draft 1 is written` | is marked fundamental or irreversible, and has no draft to answer yet |
+| `draft 2 is not written yet` | waits for its drafter |
+| `draft 1 is not judged yet` | waits for the judging pass |
+| `…, held until T-9 ends` | is `held`. The words before it say whose it is |
+| `closed with no option` | can never come into force. Refusing such a need is part of raising questions |
+| `no decision has this id` | does not exist. Nothing checks yet which decision a result names |
+
+A row that also waits for a dep names the dep first, and one that is also under a STOP names the
+decision first. That is the order of §2 and §4.
 
 **Milestone.** The milestones for this work end with a gate on the release run,
 "so moving on is going to be impossible by design" (user, 2026-12-22). So a row
@@ -842,8 +860,8 @@ has the events.
       is `running` in the area at that moment. The binding on record can name rows that left it;
     - `deps` ends when each open task that it names has an end ahead. A task that ended without the work
       gives none;
-    - `needs`, `runtime` and `reservation` have none. A row with `needs` has none under any binding,
-      because `deps` and a backoff come first and hide it.
+    - `needs`, `runtime` and `reservation` have none. A row that needs a decision which is not in force
+      has none under any binding, because `deps` and a backoff come first and hide it (F4-J93).
   - **A row at its pull request** has one when a landing STOP alone keeps the green head from its merge.
     A head that the STOP still takes out of the queue has none until GitHub shows that it is out.
     It also has one when a review is all that the pull request still needs, and what holds the review
@@ -866,6 +884,13 @@ has the events.
   a factory that never ran one. A time that the core was down counts, since nothing ran then
   either. It does not count when an end was ahead as the core went down: a STOP, a reset or a pace
   that ended meanwhile gives 2 h from the boot.
+
+*The decisions in `idle`* (**judgment**, F4-J92). When tasks that have not started wait for decisions, the
+alert names them with whose turn it is, after the `idle_reason`. It names the 10 oldest and counts the rest:
+`nothing runs since 1797000000000: shortage; tasks wait for decision D-1 (the user's)`. It names also a
+decision that a dep or a backoff still hides, and one that a blocked row needs. It leaves out an id that no
+decision has, and what a `running` row needs. While other work
+runs, no alert names a decision (F4-J43), and the row is no `fill-violation`, because it has its binding.
 
 *The 3 h of `reservation-wait`*:
 
@@ -1331,6 +1356,28 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   none of its exemptions. A fixer row that a person lowers takes the review of its head with it. Rejected:
   a lowered one waits for the pace again, because the table of §4 and
   the refusals go by `fix_of`.
+- **F4-J90** (2026-12-24, adds to F4-J4): the filter follows a need to the decision that replaced a
+  duplicate, and the binding names that one. The close already moves the needs of the rows that exist
+  (F2-J30), so this is for a row that comes later. Rejected: the id as the row has it, because the row would
+  wait for a closed decision for ever. A relaunch asks the filter too, so after a mark a handover waits for the
+  user. Rejected: to let the row go on until it ends, because each new run would build further on an option
+  that the user may refuse. Rejected: to let a need on an unknown id pass, because rows in old
+  logs have such needs, and each would launch with its question open.
+- **F4-J91** (2026-12-24, adds to F4-J15 and F4-J71): the words of a wait say whose turn each decision is.
+  They come from the state of now. Rejected: to keep it in the binding, because each draft and each
+  verdict would then record a new `queue.held` for each row. Rejected: the id alone, because the reader
+  would have to look up each decision to learn whether the user, the driver or a job is next.
+- **F4-J92** (2026-12-24, adds to F4-J32 and F4-J43): `idle` names the decisions that tasks wait for. A
+  change of whose turn it is clears the alert and raises it anew, and the time in it stays. An `idle` with no
+  such decision has the text that it had. Of more than 10 it names the oldest 10, because the text of an
+  alert is stored each time and 1,000 decisions would make 36 KB. Rejected: an alert of its own for a decision of the user, because
+  the decision list of [flow 2 §9](flow-02-decisions.md#9-blocked-on-you-two-views) is the place for those, and
+  other work goes on. Rejected: a new `idle_reason`, because it is `shortage` by
+  [§6](#6-the-pass-the-fill-mandate-and-dry-queues) and can also be `stop` for the rest of the queue.
+- **F4-J93** (2026-12-24, adds to F4-J57): a decision that is not in force has no end ahead, whoever is
+  next. Known gap: while its drafter or its judge only waits for a backoff or the pace, `idle` can come
+  too early. It hides nothing. The job has no kind yet, so the unit that creates it can add the end.
+  Rejected: an end ahead for a decision that is not rated yet, because a drafter that failed never ends it.
 
 All are reversible defaults.
 

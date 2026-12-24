@@ -807,7 +807,7 @@ impl Waits {
     fn of(state: &State) -> Self {
         let mut waits = Self::default();
         for held in Board::of(state).held() {
-            let reason = held.binding.words(utc);
+            let reason = held.binding.words(state, utc);
             match held.waiter() {
                 Waiter::Task { task_id } => waits.tasks.insert(task_id, reason),
                 Waiter::Job { job_id } => waits.jobs.insert(job_id, reason),
@@ -1130,12 +1130,13 @@ fn wire_tag<T: serde::Serialize>(value: &T) -> String {
 mod tests {
     use super::*;
     use fc_domain::Timestamp;
-    use fc_domain::decision::{Rating, WordList, Words};
+    use fc_domain::decision::{DecisionSource, Person, Rating, WordList, Words};
     use fc_domain::ids::AttemptRef;
     use fc_domain::model::{AttemptReason, DropReason, FixOf, FixReason, Taskless, Tier, Work};
     use fc_domain::payload::{
-        Agreement, AttemptCreated, InvestigationVerdict, JobCreated, PrHeadAttested, PrReadBack,
-        TaskPrLinked, TaskStateChanged, TickClock, TickTrigger,
+        Agreement, AttemptCreated, DecisionMarked, DecisionRaised, InvestigationVerdict,
+        JobCreated, PrHeadAttested, PrReadBack, TaskPrLinked, TaskStateChanged, TickClock,
+        TickTrigger,
     };
     use tonic::Code;
 
@@ -1286,6 +1287,57 @@ mod tests {
         })
     }
 
+    fn folded(log: impl IntoIterator<Item = EventBody>) -> State {
+        let mut state = State::default();
+        for body in log {
+            state.apply(&Event {
+                seq: state.last_seq + 1,
+                recorded_at: Timestamp(1_000),
+                actor: Actor::Core,
+                idem_key: None,
+                body,
+            });
+        }
+        state
+    }
+
+    /// `core status`, `core queue` and the answer to a `set-priority`.
+    #[test]
+    fn each_view_of_a_waiting_row_names_its_decision_and_whose_it_is() {
+        let words = |text: &str| Words::new(text.into()).expect("short");
+        let mut waits = row(1, None);
+        if let EventBody::TaskCreated(row) = &mut waits {
+            row.needs = vec!["D-1".into()];
+        }
+        let state = folded([
+            waits,
+            EventBody::DecisionRaised(DecisionRaised {
+                decision_id: "D-1".into(),
+                source: DecisionSource::Result,
+                subject: None,
+                repo: "acme/widgets".into(),
+                question: words("which store?"),
+                context: words(""),
+                options_seen: WordList::new(vec![]).expect("short"),
+                raised_by: None,
+                held_until: None,
+            }),
+            EventBody::DecisionMarkedFundamental(DecisionMarked {
+                decision_id: "D-1".into(),
+                reason: words("it sets the store"),
+                by: Person::Driver,
+            }),
+        ]);
+
+        let wait = "waits for decision D-1 (the user's, once draft 1 is written)";
+        assert_eq!(status(&state).tasks[0].wait, wait);
+        assert_eq!(queue::reply(&state).queue[0].wait, wait);
+        assert_eq!(
+            standing(&state, &state.tasks[&TaskId(1)], Priority::P0),
+            format!("it is no candidate yet: {wait}")
+        );
+    }
+
     /// T-3 repaired the pull request of T-1, and J-6 reviews the head that it
     /// pushed, or the head after it.
     #[test]
@@ -1363,16 +1415,7 @@ mod tests {
                 }),
                 job(JobId(6), review),
             ];
-            let mut state = State::default();
-            for body in log {
-                state.apply(&Event {
-                    seq: state.last_seq + 1,
-                    recorded_at: Timestamp(1_000),
-                    actor: Actor::Core,
-                    idem_key: None,
-                    body,
-                });
-            }
+            let state = folded(log);
             standing(&state, &state.tasks[&TaskId(1)], Priority::P0)
         };
 

@@ -34,9 +34,9 @@ pub(crate) fn reply(state: &State) -> pb::QueueReply {
         candidates: count(candidates),
         waiting: count(view.queue.len() - candidates),
         stopped_by: wire_name(IdleReason::of(view.stopped_by.as_ref())),
-        stopped_wait: view
-            .stopped_by
-            .map_or_else(String::new, |binding| cut(&binding.words(utc), MAX_WAIT)),
+        stopped_wait: view.stopped_by.map_or_else(String::new, |binding| {
+            cut(&binding.words(state, utc), MAX_WAIT)
+        }),
         pools: view.pools.iter().map(|seen| pool(state, seen)).collect(),
         left_out: count(lines - unsticks.len() - queue.len()),
         unsticks,
@@ -80,7 +80,7 @@ fn line(state: &State, waits: &Waits<'_>) -> pb::QueueLine {
         id,
         priority: format!("{priority:?}"),
         band: band.unwrap_or_default().to_owned(),
-        wait: cut(&held.binding.words(utc), MAX_WAIT),
+        wait: cut(&held.binding.words(state, utc), MAX_WAIT),
         since: utc(waits.since),
         title,
     }

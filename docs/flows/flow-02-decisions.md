@@ -64,7 +64,9 @@ default stays in force while the decision is `held` (F2-Q3 A), and the state wor
 alone would stop the work. A need on a superseded decision follows the decision
 that replaced it. When a decision closes with no option in any other way, the core
 removes the needs on it, and no later row gets one (**judgment**, F2-J10). Otherwise
-such a row would wait for a ruling that can never come.
+such a row would wait for a ruling that can never come. Built: the filter `needs` of
+[flow 4 §2](flow-04-scheduling.md#2-waiting-filters) asks this rule and has none of its own, and
+what says why a row waits also says whose turn the decision is (F4-J91).
 
 ### 1.2 Entry
 
@@ -129,7 +131,10 @@ it is in the user's list (F2-J19). A steered default is the usual case: it stays
 force while a new draft is written, and that draft or its judge can find the decision
 fundamental or irreversible. The rule applies also when the class or the grade is on
 another option than the one in force. Rows that have not started wait for the user's
-answer. Rows that are running finish. For an irreversible decision the alert
+answer. A row that is running finishes the attempt that is live. If that attempt hands over
+(`checkpoint`) or dies, the next one waits for the answer like any row that has not started.
+Otherwise it would build further on an option that the user may refuse. `core task unstick`
+passes this wait ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33). For an irreversible decision the alert
 `irreversible-in-force` names them, so that the driver can stop one
 ([§8](#8-what-the-driver-can-do)).
 
@@ -847,7 +852,7 @@ core CLI command or a button on the decision page, and one recorded event with
   for `fundamental`; `irreversible` **judgment**, F2-J15). Either one hands the decision
   to the user. On a decision whose default
   is in force, a mark suspends the default (**judgment**, F2-J8), as the other two ways
-  of [§1.2](#12-entry) do. Running rows finish, and queued ones wait for the answer. The
+  of [§1.2](#12-entry) do. Live attempts finish, and queued rows and relaunches wait for the answer. The
   answer then continues or replaces the ruling by [§7](#7-replacing-a-ruling). If a
   running row is about to do something that cannot be undone, the driver ends its run
   with `core attempt kill` in a surgery

@@ -136,6 +136,8 @@ pub const BESIDE_FILES_MINOR: u32 = 4;
 /// `IDLE_REASON_STALE_H`: nothing has run, and one idle reason has stood, for
 /// this long (flow 4 §6).
 pub const IDLE_REASON_STALE: Span = Span::hours(2);
+/// How many decisions the alert `idle` names. It counts the others (F4-J92).
+pub const IDLE_DECISIONS_NAMED: usize = 10;
 /// `RESERVATION_WAIT_ALERT_H`: a wait for room this long outlasts every run
 /// that was live when it began (flow 4 §6).
 pub const RESERVATION_WAIT_ALERT: Span = WALL_CAP_WORKER;
