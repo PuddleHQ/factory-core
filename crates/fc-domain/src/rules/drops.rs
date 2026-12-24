@@ -27,8 +27,9 @@ impl State {
             (TaskState::Done { .. }, _) => format!("{task_id} is done already"),
             (TaskState::Dropped { .. }, _) => format!("{task_id} is dropped already"),
             _ if task.pr_intent.is_some() && self.gave_up_opening(task_id) => format!(
-                "the core gave up opening the pull request of {task_id}: `core effect retry` \
-                 tries it again. {task_id} cannot be dropped before that pull request is closed"
+                "the core gave up opening the pull request of {task_id}: `core effect retry \
+                 --reason <text>` tries it again. {task_id} cannot be dropped before that pull \
+                 request is closed"
             ),
             _ if task.pr_intent.is_some() => format!(
                 "the core still opens the pull request of {task_id}, which cannot be dropped \

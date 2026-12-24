@@ -729,6 +729,13 @@ fn a_pull_request_that_merged_or_closed_gets_no_status_until_it_is_open_again() 
 
 // ---------- a review that is cancelled (§3.1) ----------
 
+/// What a push that nobody attested does to a head under review.
+const CANCELLED_AND_REFUSED: [&str; 3] = [
+    "lander.precheck_refused",
+    "attempt.kill_ordered",
+    "alert.raised",
+];
+
 fn job_state(sim: &Sim, review: AttemptRef) -> Option<JobState> {
     sim.state.jobs.get(&review.job_id).map(|job| job.state)
 }
@@ -742,7 +749,7 @@ fn a_verdict_that_overtakes_the_kill_is_posted_once_its_head_is_back() {
     let on_verdict = sim.input(passes(review));
     let back = sim.input(observed(seen(7, HEAD)));
 
-    assert_eq!(names(&moved), ["attempt.kill_ordered"]);
+    assert_eq!(names(&moved), CANCELLED_AND_REFUSED);
     assert_eq!(sim.state.judgments.len(), 1);
     assert_eq!(requested(&on_verdict), []);
     assert_eq!(requested(&back), [success(1, HEAD)]);
@@ -782,7 +789,7 @@ fn a_cancel_neither_drops_nor_repeats_the_status_of_an_earlier_verdict() {
     let back = sim.input(observed(seen(7, HEAD)));
     let on_death = sim.input(death(second, Cause::Cancelled));
 
-    assert_eq!(names(&moved), ["attempt.kill_ordered"]);
+    assert_eq!(names(&moved), CANCELLED_AND_REFUSED);
     assert_eq!(while_away, []);
     assert_eq!(requested(&back), []);
     assert_eq!(owed(&sim), [success(1, HEAD)]);
@@ -904,7 +911,7 @@ fn a_status_given_up_is_tried_again_after_a_retry_or_a_restart() {
                 }),
                 EventBody::AlertRaised(effect_failing(format!(
                     "post the review status of V-1 on {HEAD} (given up at {}; \
-                     `core effect retry` tries it again): {FORBIDDEN}",
+                     `core effect retry --reason <text>` tries it again): {FORBIDDEN}",
                     T0.0
                 ))),
             ]

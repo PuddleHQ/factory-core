@@ -43,7 +43,7 @@ fn alert(kind: AlertKind, subject: Subject, detail: &str) -> Alert {
 /// `what`, given up at the time of the test's clock.
 fn given_up_text(what: &str) -> String {
     format!(
-        "{what} (given up at {}; `core effect retry` tries it again)",
+        "{what} (given up at {}; `core effect retry --reason <text>` tries it again)",
         T0.0
     )
 }
@@ -149,7 +149,7 @@ fn a_restarted_core_tries_a_given_up_effect_again_and_its_alert_stands() {
         AlertKind::EffectFailing,
         Subject::Repo { repo: REPO.into() },
         &format!(
-            "apply the repo settings (given up at {}; `core effect retry` tries it again)",
+            "apply the repo settings (given up at {}; `core effect retry --reason <text>` tries it again)",
             T0.0 + 3_600_000
         ),
     );
@@ -310,7 +310,7 @@ fn an_unstick_takes_a_task_whose_pull_request_cannot_be_opened() {
         at,
     };
     let refused = Err(state::Refused(
-        "T-1 is Running: unstick needs blocked relaunch-cap, or running with a red, \
+        "T-1 is Running: unstick needs blocked relaunch-cap, or running or blocked with a red, \
          conflicting, queue-failed, refused or unqueued PR"
             .into(),
     ));

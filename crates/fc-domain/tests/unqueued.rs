@@ -141,18 +141,18 @@ fn not_queued(detail: &str) -> Alert {
 
 const AFTER_ARMS: &str = "1111111111111111111111111111111111111111: GitHub could merge it and did \
      not queue it after 3 arms. The core arms it again each time GitHub could merge it for 30 \
-     min. Add it to the merge queue on GitHub, or get a new head with `core task unstick T-1`";
+     min. Add it to the merge queue on GitHub, or get a new head with `core task unstick T-1 --reason <text>`";
 
 const HELD: &str = "1111111111111111111111111111111111111111: it is armed, its required checks \
      pass, and after 15 min GitHub said `blocked`. Look on GitHub for the rule that holds it, \
-     such as a missing code scanning result, or get a new head with `core task unstick T-1`";
+     such as a missing code scanning result, or get a new head with `core task unstick T-1 --reason <text>`";
 
 const SCANNING: &str = "1111111111111111111111111111111111111111: it is armed, its required \
      checks pass, and after 15 min GitHub said `unstable`, while these checks still ran: Analyze, \
      CodeQL. Look on GitHub for the rule that holds it, such as a missing code scanning result, \
-     or get a new head with `core task unstick T-1`";
+     or get a new head with `core task unstick T-1 --reason <text>`";
 
-const NOT_STUCK: &str = "T-1 is Running: unstick needs blocked relaunch-cap, or running with a \
+const NOT_STUCK: &str = "T-1 is Running: unstick needs blocked relaunch-cap, or running or blocked with a \
      red, conflicting, queue-failed, refused or unqueued PR";
 
 fn landing_stop() -> EventBody {
@@ -723,13 +723,18 @@ fn an_entry_that_the_disarm_took_out_is_no_failure_of_the_queue() {
     assert_eq!(record(&sim).state, LandingState::Green);
 }
 
+/// Nobody can say which of the two came first, so the next answer decides.
 #[test]
-fn an_entry_from_the_moment_of_the_disarm_counts() {
+fn an_entry_from_the_moment_of_the_disarm_does_not_count_yet() {
     let (mut sim, _) = given_up_after(1);
     sim.input(disarmed(DisarmReason::NotQueued));
 
     poll(&mut sim, queued());
+    let at_the_moment = record(&sim).was_queued;
+    sim.wait(Span(1));
+    poll(&mut sim, queued());
 
+    assert!(!at_the_moment);
     assert!(record(&sim).was_queued);
 }
 

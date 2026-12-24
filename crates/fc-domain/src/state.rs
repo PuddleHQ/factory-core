@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 36;
+pub const STATE_VERSION: u32 = 37;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -782,7 +782,7 @@ pub enum AutoMerge {
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
 /// newest observed head. `arm_requested`, `was_queued`, `was_armed`,
 /// `unqueued`, `unqueued_arms` and `refusal` hold for that head only and
-/// reset when it changes; `auto_merge`, `disarm_requested` and `disarmed_at`
+/// reset when it changes; `auto_merge`, `disarm_requested` and `arm_ended`
 /// are about the PR and outlive a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
@@ -803,8 +803,11 @@ pub struct LandingRecord {
     pub auto_merge: AutoMerge,
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
     pub disarm_requested: Option<LanderDisarm>,
-    /// When the last `lander.disarmed` was recorded.
-    pub disarmed_at: Option<Timestamp>,
+    /// When the last arm of the PR ended: its `lander.disarmed`, or the end of
+    /// a request that GitHub can have carried out already. An entry in the
+    /// merge queue can still be the one of that arm. `None` once an answer to
+    /// a question from `QUEUE_WAIT` after it shows no entry (F6-J102).
+    pub arm_ended: Option<Timestamp>,
     pub was_queued: bool,
     /// `lander.armed` named this head, and since then no disarm ended, the
     /// queue did not take it out and the PR did not close. The queue turns
@@ -915,13 +918,37 @@ impl LandingRecord {
     }
 
     /// Whether what GitHub answers to a question of `asked_at` is news even
-    /// if it is the last recorded answer again: it is then the first from
-    /// after the wait for the merge queue (F6-J91).
+    /// if it is the last recorded answer again. It is then the first from
+    /// after the wait for the merge queue (F6-J91), or it says whether an entry
+    /// outlived the arm that ended (F6-J102).
     #[must_use]
     pub fn awaits_answer(&self, asked_at: Timestamp) -> bool {
-        self.queue_deadline()
+        self.observation.as_ref().is_some_and(|last| {
+            let entry_from_before = self.arm_ended.filter(|_| last.queue_entry.is_some());
+            let after_the_end = entry_from_before.map(|at| at + Span(1));
+            let settled = self.arm_ended.map(|at| at + knobs::QUEUE_WAIT);
+            [self.queue_deadline(), after_the_end, settled]
+                .into_iter()
+                .flatten()
+                .any(|since| last.observed_at < since && since <= asked_at)
+        })
+    }
+
+    /// Whether GitHub shows an entry in the merge queue that the arm which
+    /// ended can have made, in an answer from after that end.
+    pub(crate) fn has_left_over_entry(&self) -> bool {
+        self.arm_ended
             .zip(self.observation.as_ref())
-            .is_some_and(|(deadline, last)| last.observed_at < deadline && deadline <= asked_at)
+            .is_some_and(|(at, last)| last.queue_entry.is_some() && at < last.observed_at)
+    }
+
+    /// Takes the request back. GitHub can have carried it out by now, with no
+    /// read-back yet.
+    pub(crate) fn withdraw_arm(&mut self, now: Timestamp) {
+        if self.arm_requested {
+            self.arm_requested = false;
+            self.arm_ended = Some(now);
+        }
     }
 
     /// The request for `status` that still stands.
@@ -1356,8 +1383,9 @@ impl State {
     }
 
     /// J98: `unstick` clears a `blocked: relaunch-cap` row, or a `running`
-    /// row whose PR is red, conflicting, queue-failed or refused (F6-J71),
-    /// whose armed PR does not get into the merge queue (F6-J95),
+    /// row whose PR is red, conflicting, queue-failed or refused (F6-J71). It
+    /// clears a `blocked: not-reproducible` row with such a PR too (F6-J103), and
+    /// a `running` one whose armed PR does not get into the merge queue (F6-J95),
     /// whose PR GitHub does not let the core open (F6-J36), whose head does not
     /// get its `review` status (F6-J44), or whose head's last review failed
     /// (F6-J34). It needs a task with no live attempt, since the new job writes
@@ -1411,14 +1439,17 @@ impl State {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
             TaskState::Running if stuck_pr() || no_pr_or_status() || unreviewed_pr() => Ok(()),
+            TaskState::Blocked {
+                reason: BlockedReason::NotReproducible { .. },
+            } if stuck_pr() => Ok(()),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }
             | TaskState::Blocked { .. }
             | TaskState::Done { .. }
             | TaskState::Dropped { .. }) => Err(Refused(format!(
-                "{task_id} is {other:?}: unstick needs blocked relaunch-cap, or running with a \
-                 red, conflicting, queue-failed, refused or unqueued PR"
+                "{task_id} is {other:?}: unstick needs blocked relaunch-cap, or running or \
+                 blocked with a red, conflicting, queue-failed, refused or unqueued PR"
             ))),
         }
     }

@@ -12,7 +12,8 @@ use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing::{may_arm, owns, requires_review};
 use crate::model::{
-    Alert, AlertKind, JobState, LandingState, PoolState, RejectReason, Subject, TasklessWork, Tier,
+    Alert, AlertKind, BlockedReason, JobState, LandingState, PoolState, RejectReason, Subject,
+    TaskState, TasklessWork, Tier,
 };
 use crate::payload::Judged;
 use crate::placement::{Board, Candidate};
@@ -203,24 +204,50 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     })
 }
 
-/// A head that the lander does not arm, though a running task links the PR and
-/// no attempt works on it. `unstick` takes that task (F6-J71). For a row that
-/// is not running, its own state says what it waits for.
+/// A head that the lander does not arm, though its row links the PR and no
+/// attempt works on it. `unstick` takes a running row (F6-J71). One that rests
+/// says what to do about its PR, because nothing else would name it (F6-J103).
+/// A queued row launches again, a paused one waits for the user, and the other
+/// two blocked ones wait for a decision or are dropped.
 fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
-    let stuck = |record: &&LandingRecord| {
-        let task = state.tasks.get(&record.task_id);
-        record.state == LandingState::Refused
-            && task.is_some_and(|task| owns(task, &record.pr) && !state.has_live_attempt(task))
-    };
-    state.landings.iter().filter(stuck).filter_map(|record| {
+    state.landings.iter().filter_map(|record| {
         let refusal = record.refusal.as_ref()?;
-        Some(Alert {
+        let task = state.tasks.get(&record.task_id)?;
+        let is_stuck = record.state == LandingState::Refused
+            && task.prs.contains(&record.pr)
+            && !state.has_live_attempt(task);
+        // Nobody posts `review` on the queue commit of an ended row.
+        let or_merge = if requires_review(state, &record.pr.repo) {
+            ""
+        } else {
+            ", or merge it there when no STOP holds landings. If the core takes it out of the \
+             merge queue, wait 10 min before you add it again"
+        };
+        let ended = |how| {
+            format!(". It is {how}, and no command takes it. Close the PR on GitHub{or_merge}")
+        };
+        let way_out = match &task.state {
+            TaskState::Running => String::new(),
+            TaskState::Blocked {
+                reason: BlockedReason::RelaunchCap | BlockedReason::NotReproducible { .. },
+            } => format!(
+                ". It is blocked. Start a new run with `core task unstick {} --reason <text>`, or \
+                 close the PR on GitHub and then drop the task",
+                task.task_id
+            ),
+            TaskState::Done { .. } => ended("done"),
+            TaskState::Dropped { .. } => ended("dropped"),
+            TaskState::Queued { .. } | TaskState::Paused { .. } | TaskState::Blocked { .. } => {
+                return None;
+            }
+        };
+        is_stuck.then(|| Alert {
             kind: AlertKind::PrRefused,
             subject: Subject::Pr {
                 pr: record.pr.clone(),
             },
             detail: format!(
-                "{} refuses {}: {}",
+                "{} refuses {}: {}{way_out}",
                 name(refusal.rule),
                 record.head_sha,
                 refusal.binding_fact
@@ -264,7 +291,7 @@ fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 pr: record.pr.clone(),
             },
             detail: format!(
-                "{}: {why}, or get a new head with `core task unstick {}`",
+                "{}: {why}, or get a new head with `core task unstick {} --reason <text>`",
                 record.head_sha, record.task_id
             ),
         })
@@ -327,7 +354,7 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
             subject: failing.effect.subject(),
             detail: match failing.given_up {
                 Some(GivenUp { at, .. }) => format!(
-                    "{} (given up at {}; `core effect retry` tries it again): {}",
+                    "{} (given up at {}; `core effect retry --reason <text>` tries it again): {}",
                     failing.effect, at.0, failing.reason
                 ),
                 None => format!("{}: {}", failing.effect, failing.reason),

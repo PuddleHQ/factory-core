@@ -3,10 +3,10 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef};
-use crate::landing::{may_arm, own_verdict, owns};
+use crate::landing::{lacks_only_the_verdict, may_arm, own_verdict, owns};
 use crate::model::{
-    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, StopScope,
-    TaskState, TransitionCause, UnlinkReason,
+    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, PrecheckRule,
+    StopScope, TaskState, TransitionCause, UnlinkReason,
 };
 use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
@@ -140,6 +140,11 @@ pub(crate) fn disarm(state: &State) -> Batch {
             _ if record.is_passed_over() && !state.stop_is_on(StopScope::Landing) => {
                 DisarmReason::NotQueued
             }
+            // A new request keeps the entry: its read-back makes it the
+            // core's again (F6-J93).
+            _ if record.has_left_over_entry() && !by_the_core && !record.arm_requested => {
+                DisarmReason::NotArmed
+            }
             AutoMerge::Off | AutoMerge::Unarmed | AutoMerge::Armed { .. } => continue,
         };
         return vec![EventBody::LanderDisarmRequested(LanderDisarm {
@@ -151,29 +156,36 @@ pub(crate) fn disarm(state: &State) -> Batch {
     Vec::new()
 }
 
-/// Pre-checks a green head and requests the arm (flow 6 §4, §5). It waits
-/// as `may_arm` says, and while auto-merge is still on from before or its
-/// disarm has no read-back yet (J125): the rest of that disarm would undo
+/// Pre-checks a head and requests the arm of a green one (flow 6 §4, §5). It
+/// waits as `may_arm` says, and while auto-merge is still on from before or
+/// its disarm has no read-back yet (J125): the rest of that disarm would undo
 /// the arm.
+///
+/// A head that lacks only the core's verdict is pre-checked too, and never
+/// armed. One that P1 to P7 refuse gets no review, so it would never be green,
+/// and nothing would name it (F6-J100).
 pub(crate) fn lander(state: &State) -> Batch {
     for record in state
         .landings
         .iter()
-        .filter(|l| l.state == LandingState::Green && l.auto_merge == AutoMerge::Off)
+        .filter(|l| l.state == LandingState::Green || lacks_only_the_verdict(state, l))
+        .filter(|l| l.auto_merge == AutoMerge::Off)
         .filter(|l| l.disarm_requested.is_none() && !l.arm_requested)
     {
-        let Some(checked) = may_arm(state, record) else {
-            continue;
-        };
         let (pr, head_sha) = (record.pr.clone(), record.head_sha.clone());
-        return vec![match checked {
-            Ok(()) => EventBody::LanderArmRequested(LanderArm { pr, head_sha }),
-            Err((rule, binding_fact)) => EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
-                pr,
-                head_sha,
-                rule,
-                binding_fact,
-            }),
+        return vec![match may_arm(state, record) {
+            None => continue,
+            // The head waits for its review.
+            Some(Err((PrecheckRule::P8, _))) if record.state == LandingState::Open => continue,
+            Some(Ok(())) => EventBody::LanderArmRequested(LanderArm { pr, head_sha }),
+            Some(Err((rule, binding_fact))) => {
+                EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
+                    pr,
+                    head_sha,
+                    rule,
+                    binding_fact,
+                })
+            }
         }];
     }
     Vec::new()

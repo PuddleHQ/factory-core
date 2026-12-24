@@ -1416,6 +1416,76 @@ fn dropped_after_a_refusal() -> Sim {
     sim
 }
 
+/// The ways in which an open pull request waited in silence: a head that has no
+/// verdict and cannot land, one that GitHub shows after its run, and a green
+/// one of a blocked row. A landing STOP then takes its arm back before the
+/// read-back, and the queue shows an entry of it twice.
+fn named_waits() -> Sim {
+    let mut sim = landing_on(&["ci", "review"]);
+    let show = |sim: &mut Sim, sha: &str, change: fn(&mut PrObserved)| {
+        let mut seen = observation(sha, Some(Conclusion::Success));
+        seen.observed_at = sim.clock;
+        change(&mut seen);
+        sim.input(observed(seen));
+    };
+    let kinds = |sim: &Sim| -> Vec<AlertKind> { sim.state.alerts.iter().map(|a| a.kind).collect() };
+    let unstick = |sim: &mut Sim| {
+        sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+            task_id: TaskId(1),
+            reason: "the head waits".into(),
+        }));
+        let at = sim.current(1);
+        sim.start_from(at, HEAD);
+        sim.wait(Span::mins(1));
+        at
+    };
+    show(&mut sim, HEAD, |seen| seen.draft = true);
+    assert_eq!(kinds(&sim), [AlertKind::PrRefused]);
+    let pushes = unstick(&mut sim);
+    sim.input(finish_with_branch(pushes, HEAD2));
+    assert_eq!(kinds(&sim), []);
+    sim.wait(Span::mins(10));
+    assert_eq!(kinds(&sim), [AlertKind::PrRefused]);
+    let holds = unstick(&mut sim);
+    let hold = json!({
+        "outcome": "hold",
+        "hold": {"reason": "not-reproducible", "check": {"kind": "ci_job", "name": "ci"}}
+    });
+    sim.input(result(holds, worker_payload(&hold), None));
+    show(&mut sim, HEAD, |_| {});
+    assert_eq!(kinds(&sim), [AlertKind::PrRefused]);
+    let speaks = unstick(&mut sim);
+    sim.input(finish_with_branch(speaks, HEAD));
+    pass(&mut sim, head(7, HEAD));
+    assert!(sim.state.landings[0].arm_requested);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Landing,
+        until: T0 + Span::hours(9),
+        reason: "release freeze".into(),
+    }));
+    for _ in 0..2 {
+        sim.wait(Span::secs(30));
+        show(&mut sim, HEAD, |seen| {
+            seen.queue_entry = Some(QueueEntry {
+                state: "QUEUED".into(),
+                commit_sha: None,
+            });
+        });
+        let disarm = sim.state.landings[0].disarm_requested.clone().unwrap();
+        assert_eq!(disarm.reason, DisarmReason::NotArmed);
+        sim.input(EventBody::LanderDisarmed(disarm));
+    }
+    sim.wait(Span::mins(2));
+    show(&mut sim, HEAD, |_| {});
+    assert_eq!(sim.state.landings[0].arm_ended, None);
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+    assert!(sim.state.landings[0].arm_requested);
+    assert_eq!(kinds(&sim), []);
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -1448,6 +1518,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(left_out_heads());
     runs.push(ended_refusals());
     runs.push(dropped_after_a_refusal());
+    runs.push(named_waits());
     runs
 }
 

@@ -2,7 +2,8 @@
 //! observation, the core's own arm and pre-check events, and on a repo that
 //! requires `review` the core's own verdict (flow 6 §1, §10).
 
-use crate::ids::{PrRef, RepoName};
+use crate::ids::{PrRef, RepoName, Timestamp};
+use crate::knobs;
 use crate::model::{
     Check, Conclusion, LandingState, Mergeable, PrState, PrecheckRule, ReviewSubject,
     ReviewVerdict, StopScope, TaskState,
@@ -111,7 +112,7 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
         // core armed stays on the record: auto-merge may still be on, and
         // `rules::landing::disarm` turns it off before the new head is armed.
         record.head_sha.clone_from(&seen.head_sha);
-        record.arm_requested = false;
+        record.withdraw_arm(state.now);
         record.was_queued = false;
         record.was_armed = false;
         record.unqueued_arms = 0;
@@ -130,8 +131,12 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
     }
     // An answer to a question from before the last disarm can show the entry
     // that the disarm took out. The queue did not fail that one (F6-J93).
-    let is_newer = record.disarmed_at.is_none_or(|at| at <= seen.observed_at);
+    let is_newer = record.arm_ended.is_none_or(|at| at < seen.observed_at);
     record.was_queued |= seen.queue_entry.is_some() && is_newer;
+    let is_settled = |at| at + knobs::QUEUE_WAIT <= seen.observed_at;
+    if seen.queue_entry.is_none() && record.arm_ended.is_some_and(is_settled) {
+        record.arm_ended = None;
+    }
     record.observation = Some(seen.clone());
     record.unreadable = None;
 
@@ -270,11 +275,14 @@ fn is_green(seen: &PrObserved, required: Option<&[String]>, own: OwnVerdict<'_>)
             .is_some_and(|required| all_pass(seen, required, own))
 }
 
-/// Whether every required check passes on GitHub but `review`, so that a pass
-/// of the core makes the head green. It holds at once when `review` is the
-/// only one.
-pub(crate) fn others_pass(seen: &PrObserved, required: &[String]) -> bool {
-    all_pass(seen, required, OwnVerdict::Missing)
+/// Whether a pass of the core would make the open head green: the repo requires
+/// `review`, and every other required check passes on GitHub. It holds at once
+/// when `review` is the only one.
+pub(crate) fn lacks_only_the_verdict(state: &State, record: &LandingRecord) -> bool {
+    record.state == LandingState::Open
+        && required_with_review(state, &record.pr.repo)
+            .zip(record.observation.as_ref())
+            .is_some_and(|(required, seen)| all_pass(seen, required, OwnVerdict::Missing))
 }
 
 /// Whether each required check that counts beside `own` has a passing
@@ -304,8 +312,9 @@ pub(crate) fn owns(task: &Task, pr: &PrRef) -> bool {
 
 /// Whether the lander may ask for the arm of the record's head: the answer
 /// of the pre-check, or `None` while the lander waits. It waits while a
-/// landing STOP is on (P5), and while a live attempt holds the PR, since that
-/// attempt will attest a new head.
+/// landing STOP is on (P5), while a live attempt holds the PR, since that
+/// attempt will attest a new head, and for the first look at the head that an
+/// attempt attested (F6-J101).
 ///
 /// A request stands only while this passes (F6-J70). `State::apply` asks
 /// after every event, so no rule and no effect reads a request whose facts
@@ -319,10 +328,22 @@ pub(crate) fn may_arm(
     }
     let task = state.tasks.get(&record.task_id)?;
     let repo = state.repos.get(&record.pr.repo)?;
-    if state.has_live_attempt(task) {
+    let looks_again_until = first_look_until(state, record);
+    if state.has_live_attempt(task) || looks_again_until.is_some_and(|at| state.now < at) {
         return None;
     }
     Some(precheck(state, record, task, repo))
+}
+
+/// Until when the core waits for GitHub to show the head that the current
+/// attempt attested. `None` once an answer from after that run showed the head
+/// of the record as news: it is then somebody else's push (F6-J101).
+pub(crate) fn first_look_until(state: &State, record: &LandingRecord) -> Option<Timestamp> {
+    let (attempt, until) = state.awaited_head(record)?;
+    let ended_at = attempt.reservation.as_ref()?.released.as_ref()?.at;
+    let seen = record.observation.as_ref();
+    seen.is_none_or(|seen| seen.observed_at < ended_at)
+        .then_some(until)
 }
 
 /// Whether the pre-check would refuse the head again with the rule and the
@@ -339,8 +360,9 @@ pub(crate) fn refusal_stands(state: &State, record: &LandingRecord) -> bool {
     checked() == record.refusal
 }
 
-/// The lander pre-check of flow 6 §4, run on a green head before arming.
-/// Returns the first rule that refuses, with its binding fact.
+/// The lander pre-check of flow 6 §4, run on a green head before arming, and
+/// on one that lacks only its verdict. Returns the first rule that refuses,
+/// with its binding fact.
 ///
 /// P3 (spec-id deletion) passes: the skeleton has no goals. P5 (the landing
 /// hold) is not a refusal here: nothing is wrong with a held head, so the
