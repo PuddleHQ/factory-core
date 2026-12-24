@@ -1,6 +1,7 @@
 //! The core's config file, parsed and checked at startup (the boundary):
 //! everything after this reads typed values.
 
+use fc_domain::decision::Person;
 use fc_domain::model::{CoreConfig, RuntimeChoice, Tier};
 use fc_domain::{Actor, PoolId, RepoName, RuntimeName};
 use fc_github::{Credentials, Secret};
@@ -121,6 +122,15 @@ impl OperatorActor {
             Self::Driver => Actor::Driver,
         }
     }
+
+    /// As the events of a decision name who gave the command.
+    #[must_use]
+    pub fn person(self) -> Person {
+        match self {
+            Self::User => Person::User,
+            Self::Driver => Person::Driver,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,6 +184,23 @@ impl Config {
             return Err(ConfigError::Invalid(format!(
                 "operator token hash {:?} is not sha256:<hex>",
                 bad.hash
+            )));
+        }
+        // The first of the two would win, so the driver could act as the user.
+        // The driver knows the shared token, so only a new one is the user's own.
+        let tokens = &file.operator_tokens;
+        let is_shared = |t: &&OperatorToken| {
+            tokens
+                .iter()
+                .any(|other| other.hash == t.hash && other.actor != t.actor)
+        };
+        if let Some(shared) = tokens.iter().find(is_shared) {
+            return Err(ConfigError::Invalid(format!(
+                "the user and the driver have the same operator token, {:?}, so the core cannot \
+                 tell them apart. Make a new token for the user, and do not give it to the driver. \
+                 Put its hash from `factory-core token-hash` in the entry of the user in \
+                 operator_tokens. The driver keeps the old token",
+                shared.hash
             )));
         }
         for (name, ms) in [
@@ -453,6 +480,43 @@ mod tests {
             bad.to_string(),
             "operator token hash \"md5:00\" is not sha256:<hex>"
         );
+    }
+
+    /// The core knows a person by the hash alone, and the first match wins.
+    #[test]
+    fn the_user_and_the_driver_need_tokens_of_their_own() {
+        let with = |tokens: &[(&str, &str)]| {
+            let token = |(actor, hash): &(&str, &str)| {
+                format!("[[operator_tokens]]\nactor = \"{actor}\"\nhash = \"sha256:{hash}\"\n")
+            };
+            let tokens = tokens.iter().map(token).collect::<Vec<_>>().concat();
+            try_load(&format!("{BASE}{FAKE}{tokens}"))
+        };
+
+        for tokens in [
+            [("user", "00"), ("driver", "11"), ("driver", "00")],
+            [("driver", "00"), ("user", "11"), ("user", "00")],
+        ] {
+            assert_eq!(
+                with(&tokens).unwrap_err().to_string(),
+                "the user and the driver have the same operator token, \"sha256:00\", so the core \
+                 cannot tell them apart. Make a new token for the user, and do not give it to the \
+                 driver. Put its hash from `factory-core token-hash` in the entry of the user in \
+                 operator_tokens. The driver keeps the old token"
+            );
+        }
+
+        // Done as the text says. The old token, which the driver has, is then the
+        // driver's alone. A new one for the driver would leave it as the user's.
+        let apart = with(&[("user", "11"), ("driver", "00")]).unwrap();
+        let holders_of_the_old = apart.operator_tokens.iter();
+        let holders_of_the_old = holders_of_the_old.filter(|t| t.hash == "sha256:00");
+        assert_eq!(
+            holders_of_the_old.map(|t| t.actor).collect::<Vec<_>>(),
+            [OperatorActor::Driver]
+        );
+        let two_of_one = [("user", "00"), ("user", "00"), ("driver", "22")];
+        assert_eq!(with(&two_of_one).unwrap().operator_tokens.len(), 3);
     }
 
     #[test]

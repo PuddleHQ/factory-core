@@ -185,10 +185,11 @@ impl State {
                     task.held = None;
                 }
             }
-            // The tick before the command can have launched the row, and nothing
-            // else that `can_drop` reads refuses after a tick. So one that takes
-            // more rows folds an old log as before, while it refuses a row with
-            // a live attempt: an old core recorded no request that it refused.
+            // An older core also recorded a command whose tick had launched the
+            // row, and nothing else that `can_drop` reads refused after a tick. So
+            // one that takes more rows folds an old log as before, while it
+            // refuses a row with a live attempt: an old core recorded no request
+            // that it refused.
             EventBody::TaskDropRequested(e) => {
                 if self.can_drop(e.task_id).is_ok()
                     && let Some(task) = self.tasks.get_mut(&e.task_id)

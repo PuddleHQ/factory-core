@@ -59,7 +59,7 @@ pub(super) fn is_over(state: &State, job: &Job) -> bool {
 
 /// Whether the drafter of the draft that the decision waits for has failed. Then
 /// nothing goes on until somebody orders a new draft.
-pub(super) fn has_failed(state: &State, decision_id: &DecisionId) -> bool {
+pub(crate) fn has_failed(state: &State, decision_id: &DecisionId) -> bool {
     let draft = state.decisions.get(decision_id).and_then(awaited);
     let mut failed = state
         .jobs

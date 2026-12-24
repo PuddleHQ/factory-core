@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod convert;
+mod decisions;
 pub mod effects;
 pub mod hostlink;
 pub mod kill;

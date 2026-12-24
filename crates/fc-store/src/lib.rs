@@ -11,10 +11,11 @@ mod schema;
 
 use deep::Deep;
 use fc_domain::payload::{InputRefused, TickClock, TickTrigger};
-use fc_domain::state::STATE_VERSION;
+use fc_domain::state::{Refused, STATE_VERSION};
 use fc_domain::{
     Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, Unsettled,
 };
+use std::borrow::Cow;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, NoTls, Row, Transaction};
 
@@ -45,6 +46,9 @@ pub enum StoreError {
     /// settle at this time, whatever the input. The input is not recorded.
     #[error("the tick before the input did not settle, so the input is not recorded: {0}")]
     TickUnsettled(Unsettled),
+    /// Only from [`Store::command`].
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// An event to record: everything but its sequence number and time, which
@@ -262,6 +266,21 @@ pub type OnWait = Box<dyn Fn() + Send + Sync>;
 /// One pass of the rules: `fc_domain::step`.
 pub type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
 
+/// What an input has to pass on the state after its tick, and what is recorded
+/// of it.
+type Check = for<'a> fn(&State, &'a NewEvent) -> Result<Cow<'a, NewEvent>, Refused>;
+
+/// Asks `State::admit`. A task gets the next id here, because the tick can have
+/// created one with the id that the caller chose.
+fn admitted<'a>(state: &State, command: &'a NewEvent) -> Result<Cow<'a, NewEvent>, Refused> {
+    let mut command = command.clone();
+    if let EventBody::TaskCreated(task) = &mut command.body {
+        task.task_id = state.next_task_id();
+    }
+    state.admit(&command.body)?;
+    Ok(Cow::Owned(command))
+}
+
 /// The log and the projection as they stood when [`Store::snapshot`] made
 /// this, whatever is committed since.
 pub struct Snapshot<'a> {
@@ -446,7 +465,32 @@ impl Store {
         now: Timestamp,
         input: NewEvent,
     ) -> Result<Appended, StoreError> {
-        match self.transact(state, now, &input).await {
+        self.record(state, now, input, |_, input| Ok(Cow::Borrowed(input)))
+            .await
+    }
+
+    /// As `submit`, for a command of a person: `State::admit` is asked on the
+    /// state after the tick, which is the one that the command is folded on. The
+    /// tick can change what the caller had checked. A task gets its id there too.
+    /// A refused command records nothing, not even the tick, and the key stays
+    /// free.
+    pub async fn command(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+        command: NewEvent,
+    ) -> Result<Appended, StoreError> {
+        self.record(state, now, command, admitted).await
+    }
+
+    async fn record(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+        input: NewEvent,
+        check: Check,
+    ) -> Result<Appended, StoreError> {
+        match self.transact(state, now, &input, check).await {
             Err(StoreError::Unsettled(unsettled)) => {
                 let refused = EventBody::InputRefused(InputRefused {
                     input: input.body.type_name().to_owned(),
@@ -456,7 +500,7 @@ impl Store {
                     body: refused,
                     ..input
                 };
-                self.transact(state, now, &refusal).await
+                self.transact(state, now, &refusal, check).await
             }
             done => done,
         }
@@ -467,6 +511,7 @@ impl Store {
         state: &mut State,
         now: Timestamp,
         input: &NewEvent,
+        check: Check,
     ) -> Result<Appended, StoreError> {
         let step = self.step;
         let tx = self.client.transaction().await?;
@@ -500,7 +545,8 @@ impl Store {
                 ticked => events.extend(ticked?),
             }
         }
-        events.extend(pass(&tx, now, &mut next, input, step).await?);
+        let input = check(&next, input).map_err(|refused| StoreError::Refused(refused.0))?;
+        events.extend(pass(&tx, now, &mut next, &input, step).await?);
         if let Some(hook) = &self.before_commit {
             hook(&events, &next);
         }

@@ -66,9 +66,14 @@ impl FromStr for End {
     }
 }
 
-/// What the user typed, between quotes, without the rest of a long text.
-fn echoed(text: &str) -> String {
-    let start: String = text.chars().take(40).collect();
+/// A text from outside, between quotes, without the rest of a long one.
+pub(crate) fn echoed(text: &str) -> String {
+    echoed_to(40, text)
+}
+
+/// As `echoed`, with the first `most` characters.
+pub(crate) fn echoed_to(most: usize, text: &str) -> String {
+    let start: String = text.chars().take(most).collect();
     let rest = if start == text { "" } else { "..." };
     format!("{start:?}{rest}")
 }

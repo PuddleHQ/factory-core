@@ -573,6 +573,8 @@ impl State {
             }
             EventBody::StopCleared(e) => self.can_clear_stop(&e.scope),
             EventBody::EffectRetried(_) => self.can_retry_effects(),
+            EventBody::DecisionAnswered(e) => self.can_answer(e),
+            EventBody::DecisionWithdrawn(e) => self.can_withdraw(e),
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
@@ -630,11 +632,9 @@ impl State {
             | EventBody::DecisionRedraftRequested(_)
             | EventBody::DecisionPosted(_)
             | EventBody::DecisionDefaulted(_)
-            | EventBody::DecisionAnswered(_)
             | EventBody::DecisionCarried(_)
             | EventBody::DecisionMarkedFundamental(_)
             | EventBody::DecisionMarkedIrreversible(_)
-            | EventBody::DecisionWithdrawn(_)
             | EventBody::DecisionClosed(_)
             | EventBody::DeathReported(_)
             | EventBody::AttemptKillOrdered(_)

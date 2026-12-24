@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Deref;
 
+mod commands;
+
 /// What a run or a person wrote, of at most `MAX` bytes as JSON (F2-J28).
 /// [`Bounded::new`] is the check, for a result or a command that comes in.
 /// Reading does not measure: a log stays readable when a limit or a type

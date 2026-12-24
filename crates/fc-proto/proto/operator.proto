@@ -15,7 +15,7 @@ service Operator {
   rpc TaskAdd(TaskAddRequest) returns (TaskAddReply);
   rpc TaskUnstick(TaskUnstickRequest) returns (TaskUnstickReply);
   // These two refuse a key first used for something else. A drop is also refused when
-  // the row launched before the core applied it (F4-J44).
+  // its own tick launched the row (F4-J44).
   rpc TaskDrop(TaskDropRequest) returns (TaskDropReply);
   rpc TaskRemoveDep(TaskRemoveDepRequest) returns (TaskRemoveDepReply);
   // Both tokens (F4-J6). It refuses a key first used for something else, a row that
@@ -27,6 +27,10 @@ service Operator {
   // else. A clear is also refused when no STOP of the scope is on.
   rpc StopSet(StopSetRequest) returns (StopSetReply);
   rpc StopClear(StopClearRequest) returns (StopClearReply);
+  // Both tokens, on a decision that is the driver's. The user's alone on every
+  // other one (F2-J19). Both refuse a key first used for something else.
+  rpc DecisionAnswer(DecisionAnswerRequest) returns (DecisionAnswerReply);
+  rpc DecisionWithdraw(DecisionWithdrawRequest) returns (DecisionWithdrawReply);
   // The three reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
   rpc Queue(QueueRequest) returns (QueueReply);
@@ -136,6 +140,28 @@ message StopClearReply {
   uint64 event_seq = 1; bool duplicate = 2;
   string newer = 3;                    // a STOP set after this clear, in words
 }
+
+// The commands on a decision. Each request has its key as 1 and the decision as
+// 2, and each reply event_seq as 1 and duplicate as 2. No request says who gives
+// the command: the token does.
+message DecisionAnswerRequest {
+  string idempotency_key = 1;
+  string decision_id = 2;              // D-1
+  uint32 draft_no = 3;                 // the draft that the person read
+  string option_id = 4;
+  string note = 5;                     // for the tasks that carry it out; empty without one
+}
+message DecisionAnswerReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string option = 3;                   // the title of the option
+}
+
+message DecisionWithdrawRequest {
+  string idempotency_key = 1;
+  string decision_id = 2;
+  string reason = 3;
+}
+message DecisionWithdrawReply { uint64 event_seq = 1; bool duplicate = 2; }
 
 message StatusRequest {}
 message StatusReply {
