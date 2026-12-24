@@ -1175,8 +1175,10 @@ above and in that file's history.
   the build.
 - **The live run is done** (2026-12-23, allowed by the user that day). The core reviewed and landed
   three tasks in the public scratch repo `PuddleHQ/factory-trial`. Two needed a hand, for the gaps
-  of issue 96, and the third the `unstick` that a `block` asks for. The record is `docs/trial-run-2026-12-23.md`. The instance is stopped, and its data is
-  in `.local/live` of the worktree `live-trial`. The same answer of the user covers workers that
+  of issue 96, and the third the `unstick` that a `block` asks for. The record is
+  `docs/trial-run-2026-12-23.md`. Its issues 96, 97, 99 and 100 are fixed on `master`, and no live run
+  has tried the fixes yet. The instance is stopped, and its data is in `.local/live` of the worktree
+  `live-trial`. The same answer of the user covers workers that
   run as the OS user of the core, on the user's own repositories only.
 - **Three questions on the review job wait for the user** (2026-12-23): which model reviews,
   whether anybody may overrule a wrong `block`, and how the user tells the core that a repo no longer
@@ -1255,14 +1257,19 @@ A unit is done when its pull requests have merged and none of its issues is open
 2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24), 5 (#31), 6 (#54), 21 (#39), 22 (#28,
 #65), 24 (#78), and parts of 7 (#37, #38, #46, #50, #52, #60, #87) and 8 (#44, #45, #53, #61, #63,
 #67, #73, #76, #81, #84, #95). After #84 came fixes in landing and reviewing: #90, #91
-and #94, which the live run waited for, and #93. #68 is
+and #94, which the live run waited for, and #93. What the live run and its reviews found is
+fixed since 2026-12-24: an armed head that GitHub does not queue (#102), a repaired pull request that
+waited for its next read (#106), pull requests that waited in silence (#108), the user's memory
+notes in a run and a usage probe that outlived its daemon (#103), and the trust dialog of the
+probe (#107). Since #110 a landing STOP takes out the heads that the core armed. #68 is
 outside the units: no message of a daemon is too large to pass (issue 56). When two pull
 requests are to land together, build and test their merge first. On 2026-12-23 the queue threw
 one out, because a new test of the other called a helper with its old arguments.
 
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
 `changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
-`core task remove-dep` and `core task drop` (#87), scoped STOPs, pacing, overlap and the area cap,
+`core task remove-dep` and `core task drop` (#87), the commands `core stop set` and `core stop clear`
+for a hard and a landing STOP, the scopes for a host, an area and a class, pacing, overlap and the area cap,
 the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
 (F4-J33). From `fill.stopped` on, the parts are separate modules.
 
@@ -1331,7 +1338,7 @@ the other.
 | 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head. The subject comes from the observation, 40 lower-case hex digits. Merged as #84 | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F6-J54 to J58, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
 | 11 | the last verdict and the task as files, the checks of `previous`, `maxItems` on `previous`, a limit on the task text that the `Assign` carries, and `protocol_minor` 2. Merged as #95 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46, F5-J65 to J67 | 9 |
 | 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14 | 7, 9; `core task drop` of unit 7, for test 12.7 |
-| 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11 for the fault suite. The live run is done ([record](docs/trial-run-2026-12-23.md)); issues 96, 97, 99 and 100 came out of it |
+| 13 | the proof: the fault suite and one live run | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13 | 9, 11 for the fault suite. The live run is done ([record](docs/trial-run-2026-12-23.md)); issues 96, 97, 99 and 100 came out of it, and are fixed |
 
 A pull request that adds an event, changes the stored state or changes a rule raises the
 version that belongs to it, and takes the next free number when it is rebased. The findings of a
