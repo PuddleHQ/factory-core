@@ -138,6 +138,36 @@ impl Operator for Scripted {
         }))
     }
 
+    async fn stop_set(
+        &self,
+        request: Request<pb::StopSetRequest>,
+    ) -> Result<Response<pb::StopSetReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::StopSetReply {
+            event_seq: 14,
+            duplicate: self.duplicate,
+            scope: "hard".into(),
+            until: "2026-12-24T17:00:00Z".into(),
+            effect: "nothing new starts".into(),
+        }))
+    }
+
+    async fn stop_clear(
+        &self,
+        request: Request<pb::StopClearRequest>,
+    ) -> Result<Response<pb::StopClearReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::StopClearReply {
+            event_seq: 15,
+            duplicate: self.duplicate,
+            newer: if self.duplicate {
+                "a newer hard STOP is on".into()
+            } else {
+                String::new()
+            },
+        }))
+    }
+
     async fn status(
         &self,
         request: Request<pb::StatusRequest>,
@@ -563,6 +593,53 @@ async fn task_drop_sends_the_reason_and_prints_its_event() {
     assert_eq!(core.requests(), [format!("{request:?}")]);
 }
 
+#[tokio::test]
+async fn stop_set_sends_its_end_as_typed_and_prints_what_happens_now() {
+    let core = serve().await;
+    let line = ["--idem-key", "k5", "stop", "set"];
+    let all = ["--scope", "hard", "--until", "2h", "--reason", "wind down"];
+
+    let out = core.cli(&[&line[..], &all].concat()).await;
+
+    assert_eq!(
+        out.unwrap(),
+        "hard STOP until 2026-12-24T17:00:00Z as event 14: nothing new starts\n"
+    );
+    for missing in ["--scope <SCOPE>", "--until <UNTIL>", "--reason <REASON>"] {
+        let flag = missing.split(' ').next();
+        let rest = all.chunks(2).filter(|pair| pair.first().copied() != flag);
+        let without: Vec<&str> = line.into_iter().chain(rest.flatten().copied()).collect();
+        let refused = core.cli(&without).await.unwrap_err();
+        assert!(refused.contains(missing), "{refused}");
+    }
+    let request = pb::StopSetRequest {
+        idempotency_key: "k5".into(),
+        scope: "hard".into(),
+        until: "2h".into(),
+        reason: "wind down".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
+#[tokio::test]
+async fn stop_clear_names_the_scope_and_prints_its_event() {
+    let core = serve().await;
+    let line = ["--idem-key", "k6", "stop", "clear"];
+
+    let out = core
+        .cli(&[&line[..], &["--scope", "landing"]].concat())
+        .await;
+
+    assert_eq!(out.unwrap(), "cleared the landing STOP as event 15\n");
+    let no_scope = core.cli(&line).await.unwrap_err();
+    assert!(no_scope.contains("--scope <SCOPE>"), "{no_scope}");
+    let request = pb::StopClearRequest {
+        idempotency_key: "k6".into(),
+        scope: "landing".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
 /// A flag after `--reason`, as after an empty shell variable, is no reason.
 #[tokio::test]
 async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
@@ -571,6 +648,7 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
         &["task", "drop", "T-3"][..],
         &["task", "unstick", "T-3"],
         &["effect", "retry"],
+        &["stop", "set", "--scope", "hard", "--until", "2h"],
     ];
     for command in commands {
         for flag in ["--help", "--idem-key=k9", "-x"] {
@@ -593,7 +671,7 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
     }
     let sent = core.requests();
     let with_it = |request: &&String| request.contains(r#"reason: "-x""#);
-    assert_eq!(sent.iter().filter(with_it).count(), 3, "{sent:?}");
+    assert_eq!(sent.iter().filter(with_it).count(), 4, "{sent:?}");
 }
 
 #[tokio::test]
@@ -650,6 +728,11 @@ async fn a_retried_command_says_it_was_recorded_before() {
             retried(&["task", "unstick", "T-3", "--reason", "r"]).await,
             retried(&["task", "drop", "T-3", "--reason", "r"]).await,
             retried(&["task", "remove-dep", "T-3", "T-2"]).await,
+            retried(&[
+                "stop", "set", "--scope", "hard", "--until", "2h", "--reason", "r"
+            ])
+            .await,
+            retried(&["stop", "clear", "--scope", "hard"]).await,
         ],
         [
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
@@ -658,6 +741,9 @@ async fn a_retried_command_says_it_was_recorded_before() {
             "unstuck T-3 as event 10 (already recorded under this key)\n",
             "dropped T-3 as event 12 (already recorded under this key)\n",
             "removed the dep of T-3 on T-2 as event 13 (already recorded under this key)\n",
+            "hard STOP until 2026-12-24T17:00:00Z as event 14 (already recorded under this key): \
+             nothing new starts\n",
+            "cleared the hard STOP as event 15 (already recorded under this key): a newer hard STOP is on\n",
         ]
     );
 }
@@ -686,14 +772,12 @@ fn status_reply() -> pb::StatusReply {
                 priority: "P2".into(),
                 state: "blocked".into(),
                 blocked_reason: "relaunch-cap".into(),
-                wait: String::new(),
                 current_job: "J-14".into(),
                 attempt: 3,
                 attempt_state: "dead".into(),
                 host_id: "work-1".into(),
                 counted_deaths: 3,
-                prs: Vec::new(),
-                drop_reason: String::new(),
+                ..pb::TaskStatus::default()
             },
             pb::TaskStatus {
                 task_id: "T-2".into(),
@@ -707,7 +791,7 @@ fn status_reply() -> pb::StatusReply {
                         landing_state: "armed".into(),
                         head_sha: "abc".into(),
                         review: "running J-20".into(),
-                        review_held_by: String::new(),
+                        ..pb::PrStatus::default()
                     },
                     pb::PrStatus {
                         repo: "acme/gadgets".into(),
@@ -717,6 +801,7 @@ fn status_reply() -> pb::StatusReply {
                         // A core from before the field.
                         review: String::new(),
                         review_held_by: "acme/gadgets#4 (V-2 block)".into(),
+                        ..pb::PrStatus::default()
                     },
                 ],
                 ..pb::TaskStatus::default()
@@ -777,6 +862,7 @@ fn status_reply() -> pb::StatusReply {
             subject: r#"{"kind":"task","task_id":"T-1"}"#.into(),
             detail: "J-14: 3 counted deaths".into(),
         }],
+        stops: Vec::new(),
     }
 }
 
@@ -798,6 +884,47 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
          alert relaunch-cap {\"kind\":\"task\",\"task_id\":\"T-1\"} J-14: 3 counted deaths\n"
     );
     assert_eq!(core.requests(), ["StatusRequest".to_owned()]);
+}
+
+#[tokio::test]
+async fn status_prints_each_stop_first_and_names_it_beside_the_head_that_it_holds() {
+    let stop = |scope: &str, reason: &str| pb::StopStatus {
+        scope: scope.into(),
+        until: "2026-12-24T17:00:00Z".into(),
+        reason: reason.into(),
+        since: "2026-12-24T09:30:00Z".into(),
+    };
+    let held = pb::PrStatus {
+        repo: "acme/widgets".into(),
+        number: 12,
+        landing_state: "green".into(),
+        head_sha: "abc".into(),
+        review: "V-1 pass".into(),
+        landing_held_by: "landing STOP until 2026-12-24T17:00:00Z".into(),
+        ..pb::PrStatus::default()
+    };
+    let status = pb::StatusReply {
+        last_event_seq: 9,
+        stops: vec![stop("hard", "I need \"it\""), stop("landing", "freeze\nx")],
+        tasks: vec![pb::TaskStatus {
+            task_id: "T-1".into(),
+            title: "landing".into(),
+            priority: "P2".into(),
+            state: "running".into(),
+            prs: vec![held],
+            ..pb::TaskStatus::default()
+        }],
+        ..pb::StatusReply::default()
+    };
+    let core = serve_with(false, false, status, "localhost").await;
+
+    assert_eq!(
+        core.cli(&["status"]).await.unwrap(),
+        "last event 9\n\
+         stop hard since 2026-12-24T09:30:00Z until 2026-12-24T17:00:00Z reason: \"I need \\\"it\\\"\"\n\
+         stop landing since 2026-12-24T09:30:00Z until 2026-12-24T17:00:00Z reason: \"freeze\\nx\"\n\
+         task T-1 [P2] running | acme/widgets#12 green at abc, review: V-1 pass, held by landing STOP until 2026-12-24T17:00:00Z \"landing\"\n"
+    );
 }
 
 #[tokio::test]
@@ -824,6 +951,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
                 head_sha: x("sha"),
                 review: x("review"),
                 review_held_by: x("held"),
+                landing_held_by: x("stop"),
             }],
             drop_reason: x("drop"),
         }],
@@ -863,12 +991,19 @@ async fn status_escapes_the_control_characters_of_every_text() {
             subject: x("subject"),
             detail: x("detail"),
         }],
+        stops: vec![pb::StopStatus {
+            scope: x("scope"),
+            until: x("until"),
+            reason: x("reason"),
+            since: x("since"),
+        }],
     };
     let core = serve_with(false, false, reply, "localhost").await;
 
     // `~` stands for `FORGED` as it is shown.
     let expected = "last event 1\n\
-         task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~ \"title~\"\n\
+         stop scope~ since since~ until until~ reason: \"reason~\"\n\
+         task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~, held by stop~ \"title~\"\n\
          job id~ [prio~] kind~ subject~ held: \"wait~\" | id~/1 dead~ on host~ (0 counted deaths)\n\
          job id~ [prio~] kind~ subject~ failed\n\
          host id~ state~ (0 live attempts)\n\

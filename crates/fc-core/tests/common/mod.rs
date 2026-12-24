@@ -23,6 +23,7 @@ use tokio::process::{Child, Command};
 pub const REPO: &str = "PuddleHQ/factory-core";
 pub const BASE: &str = "0000000000000000000000000000000000000000";
 pub const OPERATOR_TOKEN: &str = "fco_test_operator_token";
+pub const USER_TOKEN: &str = "fco_test_user_token";
 
 /// How long the core may take to start or to die. Only one that hangs reaches
 /// it, also on a loaded machine. It is under the 120 s after which nextest ends
@@ -72,6 +73,7 @@ impl Harness {
         let fake = FileFake::open(dir.path().join("github.json"));
         fake.push(&RepoName::from(REPO), "master", BASE).unwrap();
         std::fs::write(dir.path().join("operator.token"), OPERATOR_TOKEN).unwrap();
+        std::fs::write(dir.path().join("user.token"), USER_TOKEN).unwrap();
         // The first core binds a port of the OS's choosing; restarts reuse it.
         let port = 0;
         let config = format!(
@@ -90,6 +92,10 @@ path = "{fake}"
 actor = "driver"
 hash = "{hash}"
 
+[[operator_tokens]]
+actor = "user"
+hash = "{user_hash}"
+
 [[tiers.standard]]
 runtime = "fake"
 model = "scripted"
@@ -100,6 +106,7 @@ model = "scripted"
             dir = dir.path().display(),
             fake = fake.path().display(),
             hash = fc_core::config::token_hash(OPERATOR_TOKEN),
+            user_hash = fc_core::config::token_hash(USER_TOKEN),
         );
         std::fs::write(dir.path().join("core.toml"), config).unwrap();
         Self {
@@ -214,9 +221,14 @@ model = "scripted"
         std::fs::read_to_string(self.dir.path().join("core.log")).unwrap_or_default()
     }
 
-    /// Runs the `core` CLI against this core.
+    /// Runs the `core` CLI against this core with the driver's token.
     pub async fn cli(&self, args: &[&str]) -> Result<String, String> {
-        let token_file = self.dir.path().join("operator.token");
+        self.cli_with("operator.token", args).await
+    }
+
+    /// As `cli`, with the token in this file.
+    pub async fn cli_with(&self, token: &str, args: &[&str]) -> Result<String, String> {
+        let token_file = self.dir.path().join(token);
         let ca = self.ca();
         let endpoint = self.endpoint();
         let mut command_line = vec![

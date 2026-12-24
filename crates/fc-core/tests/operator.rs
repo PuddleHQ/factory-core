@@ -25,8 +25,8 @@ use fc_domain::payload::{
     AttemptAccepted, AttemptCreated, AttemptRejected, AttemptStarted, CoreBooted, DeathClassified,
     DeathReported, EffectFailed, EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered,
     JobCreated, JobFinished, PrObserved, PrReadBack, RepoEnrolled, RepoSettingsApplied,
-    ResultReceived, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskUnstuck,
-    TickClock, TickTrigger, TokenMinted, UsageSampled,
+    ResultReceived, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
+    TaskUnstuck, TickClock, TickTrigger, TokenMinted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -581,6 +581,44 @@ impl Core {
             ))
             .await
             .map(tonic::Response::into_inner)
+    }
+
+    async fn stop_as(
+        &self,
+        token: &str,
+        key: &str,
+        [scope, until, reason]: [&str; 3],
+    ) -> Result<pb::StopSetReply, tonic::Status> {
+        let message = pb::StopSetRequest {
+            idempotency_key: key.into(),
+            scope: scope.into(),
+            until: until.into(),
+            reason: reason.into(),
+        };
+        let answer = self.service.stop_set(request(token, message)).await;
+        answer.map(tonic::Response::into_inner)
+    }
+
+    async fn stop(&self, key: &str, stop: [&str; 3]) -> Result<pb::StopSetReply, tonic::Status> {
+        self.stop_as(USER, key, stop).await
+    }
+
+    async fn clear_as(
+        &self,
+        token: &str,
+        key: &str,
+        scope: &str,
+    ) -> Result<pb::StopClearReply, tonic::Status> {
+        let message = pb::StopClearRequest {
+            idempotency_key: key.into(),
+            scope: scope.into(),
+        };
+        let answer = self.service.stop_clear(request(token, message)).await;
+        answer.map(tonic::Response::into_inner)
+    }
+
+    async fn clear(&self, key: &str, scope: &str) -> Result<pb::StopClearReply, tonic::Status> {
+        self.clear_as(USER, key, scope).await
     }
 
     /// GitHub shows the PR `pr` at `sha` with this outcome of `ci`.
@@ -1651,6 +1689,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
             }],
             jobs: Vec::new(),
             failed_jobs: Vec::new(),
+            stops: Vec::new(),
         }
     );
 }
@@ -1888,6 +1927,7 @@ async fn the_status_of_a_pr_shows_the_review_of_its_head() {
             head_sha: "abc".into(),
             review: format!("running {job}"),
             review_held_by: String::new(),
+            landing_held_by: String::new(),
         }]
     );
     assert_eq!(not_required, format!("running {job}"));
@@ -2191,4 +2231,427 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
         "core task unstick T-1 --reason <text>",
     ];
     assert_eq!(printed, commands.map(str::to_owned).into());
+}
+
+const FREEZE: [&str; 3] = ["landing", "2099-12-24T18:00:00+01:00", "release freeze"];
+/// The end of `FREEZE`.
+const END: Timestamp = Timestamp(4_101_814_800_000);
+const HARD_EFFECT: &str =
+    "nothing new is launched, jobs that are assigned or running go on, merging goes on";
+const LANDING_EFFECT: &str = "the core arms nothing and takes out the heads that it armed, jobs \
+    go on. On a repo that does not require `review`, a head that GitHub is just queueing can still \
+    merge: look at its merged pull requests in a few minutes";
+
+#[tokio::test]
+async fn a_stop_is_set_and_cleared_once_per_key_as_the_user() {
+    let core = core().await;
+
+    let first = core.stop("s1", FREEZE).await.unwrap();
+    let again = core.stop("s1", FREEZE).await.unwrap();
+    let cleared = core.clear("c1", "landing").await.unwrap();
+    let cleared_again = core.clear("c1", "landing").await.unwrap();
+    let after_the_clear = core.stop("s1", FREEZE).await.unwrap();
+
+    let [set, clear] = [core.recorded("s1").await, core.recorded("c1").await];
+    let reply = |duplicate, effect: &str| pb::StopSetReply {
+        event_seq: set.seq,
+        duplicate,
+        scope: "landing".into(),
+        until: "2099-12-24T17:00:00Z".into(),
+        effect: effect.into(),
+    };
+    assert_eq!(first, reply(false, LANDING_EFFECT));
+    assert_eq!(again, reply(true, LANDING_EFFECT));
+    assert_eq!(
+        after_the_clear,
+        reply(true, "it is not on any more, see `core status`")
+    );
+    assert_eq!(
+        [cleared, cleared_again],
+        [false, true].map(|duplicate| pb::StopClearReply {
+            event_seq: clear.seq,
+            duplicate,
+            newer: String::new(),
+        })
+    );
+    assert_eq!([&set.actor, &clear.actor], [&Actor::User; 2]);
+    let scope = StopScope::Landing;
+    assert_eq!(
+        [set.body, clear.body],
+        [
+            EventBody::StopSet(StopSet {
+                scope,
+                until: END,
+                reason: "release freeze".into(),
+            }),
+            EventBody::StopCleared(StopCleared { scope }),
+        ]
+    );
+    assert_eq!(core.status().await.stops, []);
+    assert_eq!(core.writer.state().last_seq, clear.seq);
+}
+
+#[tokio::test]
+async fn a_hard_stop_holds_a_launch_until_it_is_cleared() {
+    let core = core().await;
+    core.ready().await;
+
+    let set = core
+        .stop("s1", ["hard", "2099-12-24T17:00:00Z", "I need the machine"])
+        .await
+        .unwrap();
+    core.task_add(task("t1", "held")).await.unwrap();
+    let held = core.status().await;
+    core.clear("c1", "hard").await.unwrap();
+    let launched = core.status().await;
+
+    assert_eq!(set.effect, HARD_EFFECT);
+    assert_eq!(
+        [&held.tasks[0].state, &held.tasks[0].wait],
+        ["queued", "hard STOP until 2099-12-24T17:00:00Z"]
+    );
+    assert_eq!(
+        [&launched.tasks[0].state, &launched.tasks[0].wait],
+        ["running", ""]
+    );
+}
+
+#[tokio::test]
+async fn the_status_names_the_landing_stop_beside_a_green_head_that_it_holds() {
+    let core = core().await;
+    core.ready().await;
+    core.stop("s1", FREEZE).await.unwrap();
+    core.open_pr("abc").await;
+    let shown = async || {
+        let pr = core.status().await.tasks[0].prs[0].clone();
+        [pr.landing_state, pr.landing_held_by]
+    };
+
+    let unchecked = shown().await;
+    core.observe(12, "abc", PASSED, false).await;
+    let green = shown().await;
+    core.clear("c1", "landing").await.unwrap();
+    let on_clear = shown().await;
+
+    assert_eq!(unchecked, ["open", ""]);
+    assert_eq!(green, ["green", "landing STOP until 2099-12-24T17:00:00Z"]);
+    assert_eq!(on_clear, ["green", ""]);
+    let record = core.writer.state().landings[0].clone();
+    assert!(record.arm_requested);
+}
+
+/// The second STOP of a scope has another end and another reason. The scope
+/// was stopped all the time.
+#[tokio::test]
+async fn a_second_stop_replaces_the_first_of_its_scope_and_keeps_its_start() {
+    let core = core().await;
+    core.stop("s1", FREEZE).await.unwrap();
+    let since = core.writer.state().stops[0].since;
+    core.clock(since + Span::hours(2)).await;
+    core.stop("s2", ["hard", "2099-01-01T00:00:00Z", "quiet"])
+        .await
+        .unwrap();
+    let hard_since = core.writer.state().stops[1].since;
+
+    core.stop("s3", ["landing", "2098-01-01T00:00:00Z", "another reason"])
+        .await
+        .unwrap();
+    let replaced = core.stop("s1", FREEZE).await.unwrap();
+
+    let utc = |at: Timestamp| {
+        let whole = fc_core::convert::proto_time(Timestamp(at.0 / 1_000 * 1_000));
+        whole.to_string()
+    };
+    let shown = |scope: &str, since, until: &str, reason: &str| pb::StopStatus {
+        scope: scope.into(),
+        since: utc(since),
+        until: until.into(),
+        reason: reason.into(),
+    };
+    assert_eq!(hard_since, since + Span::hours(2));
+    assert_eq!(
+        core.status().await.stops,
+        [
+            shown("hard", hard_since, "2099-01-01T00:00:00Z", "quiet"),
+            shown("landing", since, "2098-01-01T00:00:00Z", "another reason"),
+        ]
+    );
+    assert_eq!(replaced.effect, "it is not on any more, see `core status`");
+}
+
+/// A STOP with another end is another STOP, and so is one with another reason.
+#[tokio::test]
+async fn a_retried_set_does_not_take_a_stop_that_differs_in_one_field_for_its_own() {
+    let core = core().await;
+    let [scope, end, reason] = FREEZE;
+    core.stop("s1", FREEZE).await.unwrap();
+
+    core.stop("s2", [scope, "2098-01-01T00:00:00Z", reason])
+        .await
+        .unwrap();
+    let other_end = core.stop("s1", FREEZE).await.unwrap();
+    core.stop("s3", [scope, end, "another reason"])
+        .await
+        .unwrap();
+    let other_reason = core.stop("s1", FREEZE).await.unwrap();
+
+    assert_eq!(
+        [other_end.effect, other_reason.effect],
+        ["it is not on any more, see `core status`"; 2]
+    );
+}
+
+/// The answer to the first clear was lost, and the user has set a STOP again.
+#[tokio::test]
+async fn a_clear_that_is_retried_under_a_newer_stop_names_that_stop() {
+    let core = core().await;
+    core.stop("s1", FREEZE).await.unwrap();
+    let first = core.clear("c1", "landing").await.unwrap();
+    // A time without seconds is the same time.
+    let set = core
+        .stop("s2", ["landing", "2099-12-24T18:00+01:00", "again"])
+        .await
+        .unwrap();
+
+    let again = core.clear("c1", "landing").await.unwrap();
+
+    assert_eq!(set.until, "2099-12-24T17:00:00Z");
+    assert_eq!(first.newer, "");
+    assert_eq!(
+        again,
+        pb::StopClearReply {
+            event_seq: first.event_seq,
+            duplicate: true,
+            newer: "a newer landing STOP until 2099-12-24T17:00:00Z is on, see `core status`"
+                .into(),
+        }
+    );
+}
+
+/// The end counts from the first call, so a retry of `2h` an hour later does
+/// not move it.
+#[tokio::test]
+async fn a_time_from_now_counts_from_the_first_call_of_the_key() {
+    let core = core().await;
+    for (key, until, span) in [
+        ("m", "45m", Span::mins(45)),
+        ("h", "2h", Span::hours(2)),
+        ("d", "3d", Span::hours(72)),
+        ("longest", "90d", Span::hours(2_160)),
+    ] {
+        let first = core.stop(key, ["hard", until, "wind down"]).await.unwrap();
+        let recorded = core.recorded(key).await;
+        let EventBody::StopSet(set) = &recorded.body else {
+            panic!("{recorded:?}");
+        };
+        let from = set.until - recorded.recorded_at;
+        assert!(from <= span && span < from + Span::secs(30), "{from:?}");
+
+        let again = core.stop(key, ["hard", until, "wind down"]).await.unwrap();
+        assert_eq!(
+            again,
+            pb::StopSetReply {
+                duplicate: true,
+                ..first
+            }
+        );
+    }
+
+    let other = core.stop("h", ["hard", "119m", "wind down"]).await;
+    assert_eq!(refusal(other), key_of_another(&core.recorded("h").await));
+}
+
+/// The first answer was lost, and the STOP has ended since.
+#[tokio::test]
+async fn a_stop_that_is_retried_after_its_end_gets_its_answer() {
+    let core = core().await;
+    let set = EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: Timestamp(1_000),
+        reason: "wind down".into(),
+    });
+    let input = NewEvent::new(Actor::User, set).with_key("op/s1");
+    let seq = core.writer.submit(input).await.unwrap().events()[1].seq;
+
+    let answer = core
+        .stop("s1", ["hard", "1970-01-01T00:00:01Z", "wind down"])
+        .await;
+
+    assert_eq!(
+        answer.unwrap(),
+        pb::StopSetReply {
+            event_seq: seq,
+            duplicate: true,
+            scope: "hard".into(),
+            until: "1970-01-01T00:00:01Z".into(),
+            effect: "it is not on any more, see `core status`".into(),
+        }
+    );
+}
+
+fn no_end(text: &str) -> String {
+    format!(
+        "{text} is no end of a STOP: write a time from now as 45m, 2h or 3d, of at most 90 days, \
+         or a time with its offset as 2026-12-24T18:00+01:00"
+    )
+}
+
+#[tokio::test]
+async fn the_end_of_a_stop_is_a_short_time_from_now_or_a_time_with_its_offset() {
+    let core = core().await;
+    let refused = async |end: &str| {
+        let refused = refusal(core.stop("new", ["hard", end, "r"]).await);
+        assert_eq!(refused.0, Code::InvalidArgument);
+        refused.1
+    };
+    for end in [
+        "",
+        "soon",
+        "2",
+        "h",
+        "-2h",
+        "1.5h",
+        "2099-12-24",
+        "2099-12-24 18:00:00Z",
+        "2099-13-24T18:00:00Z",
+        "2099-12-24T18+01:00",
+        "91d",
+        "2161h",
+        "4294967295d",
+        "10000-01-01T00:00:00Z",
+        "292277026596-12-04T15:30:07Z",
+    ] {
+        assert_eq!(refused(end).await, no_end(&format!("{end:?}")));
+    }
+    let cut = format!("\"{}\"...", "9".repeat(40));
+    assert_eq!(refused(&"9".repeat(5_000)).await, no_end(&cut));
+    for end in ["2099-12-24T18:00", "2099-12-24T18:00:00"] {
+        let why = "has no offset from UTC: write that of your zone behind it, as +01:00, or Z for \
+                   UTC";
+        assert_eq!(refused(end).await, format!("{end:?} {why}"));
+    }
+}
+
+#[tokio::test]
+async fn an_end_that_has_passed_is_refused_with_the_clock_of_the_core() {
+    let core = core().await;
+    let before = core.writer.state().last_seq;
+
+    for (end, passed) in [
+        ("2026-12-01T00:00+01:00", "2026-11-30T23:00:00Z"),
+        ("0m", "20"),
+    ] {
+        let refused = refusal(core.stop("new", ["hard", end, "r"]).await);
+        let start = format!("a STOP needs an end after now, and {passed}");
+        assert_eq!(refused.0, Code::FailedPrecondition);
+        assert!(
+            refused.1.starts_with(&start)
+                && refused
+                    .1
+                    .contains("Z has passed: the clock of the core says 20"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(core.writer.state().last_seq, before);
+}
+
+/// The clock of the host went back by an hour, and the clock of the rules
+/// does not.
+#[tokio::test]
+async fn an_end_behind_the_clock_of_the_rules_is_refused_with_that_clock() {
+    let core = core().await;
+    let ahead = Timestamp(now().0 / 1_000 * 1_000) + Span::hours(1);
+    core.clock(ahead).await;
+    let before = core.writer.state().last_seq;
+
+    let refused = refusal(core.stop("new", ["hard", "45m", "r"]).await);
+
+    assert_eq!(core.writer.state().last_seq, before);
+    let clock = fc_core::convert::proto_time(ahead);
+    let end = format!("Z has passed: the clock of the core says {clock}");
+    assert_eq!(refused.0, Code::FailedPrecondition);
+    assert!(refused.1.ends_with(&end), "{refused:?}");
+    core.stop("new", ["hard", "2h", "r"]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_that_is_refused_records_nothing() {
+    let core = core().await;
+    core.stop("s1", FREEZE).await.unwrap();
+    let recorded = core.recorded("s1").await;
+    let long = "é".repeat(1_001);
+    let long_scope = "é".repeat(41);
+    let cut = format!("scope \"{}\"... is not hard or landing", "é".repeat(40));
+
+    for (stop, why) in [
+        (
+            ["host-tag=gpu", "2h", "r"],
+            "scope \"host-tag=gpu\" is not hard or landing",
+        ),
+        (["Hard", "2h", "r"], "scope \"Hard\" is not hard or landing"),
+        ([&long_scope, "2h", "r"], &cut),
+        (["hard", "2h", " \n"], "a STOP needs --reason"),
+        (
+            ["hard", "2h", &long],
+            "a reason has at most 1000 characters, and this one has 1001",
+        ),
+    ] {
+        let refused = refusal(core.stop("new", stop).await);
+        assert_eq!(refused, (Code::InvalidArgument, why.into()));
+    }
+
+    let [scope, until, reason] = FREEZE;
+    for other in [
+        ["hard", until, reason],
+        [scope, "2099-12-24T18:00:01+01:00", reason],
+        [scope, until, "another reason"],
+    ] {
+        let refused = refusal(core.stop("s1", other).await);
+        assert_eq!(refused, key_of_another(&recorded), "{other:?}");
+    }
+    assert_eq!(
+        [
+            refusal(core.clear("s1", "landing").await),
+            refusal(core.clear("new", "hard").await),
+            refusal(core.clear("new", "all").await),
+        ],
+        [
+            key_of_another(&recorded),
+            (
+                Code::FailedPrecondition,
+                "no hard STOP is on, so there is nothing to clear".into()
+            ),
+            (
+                Code::InvalidArgument,
+                "scope \"all\" is not hard or landing".into()
+            ),
+        ]
+    );
+    assert_eq!(core.writer.state().last_seq, recorded.seq);
+}
+
+/// Flow 4 refusal 13. A key of the user does not help the driver either.
+#[tokio::test]
+async fn the_driver_sets_and_clears_no_stop() {
+    let core = core().await;
+    core.stop("s1", FREEZE).await.unwrap();
+    let recorded = core.recorded("s1").await.seq;
+
+    let refused = [
+        refusal(core.stop_as(DRIVER, "d1", FREEZE).await),
+        refusal(core.stop_as(DRIVER, "s1", FREEZE).await),
+        refusal(core.clear_as(DRIVER, "d2", "landing").await),
+    ];
+
+    let why = "only the user sets or clears a STOP: ask the user";
+    assert_eq!(
+        refused,
+        [(); 3].map(|()| (Code::PermissionDenied, why.into()))
+    );
+    assert_eq!(
+        refusal(core.stop_as("fco_other", "d3", FREEZE).await),
+        (Code::Unauthenticated, "unknown operator token".into())
+    );
+    assert_eq!(core.writer.state().last_seq, recorded);
+    assert_eq!(core.status().await.stops.len(), 1);
 }

@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J45 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J48 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -350,6 +350,28 @@ the driver's token (confirmed, G36). Asked whether the driver may, the user said
 would go against the core objective". This flow reads that as "keep the refusal"
 (**judgment**, F4-J21). A driver that wants a STOP asks the user.
 
+**The commands** (**judgment**, F4-J46 and F4-J47). `core stop set` and `core stop clear`
+([§10](#10-ui-view)) take the scopes `hard` and `landing`. The scopes with a value come with
+their gate.
+
+- **Who may** is decided by the token. The config of the core gives each operator token an
+  actor, `user` or `driver`, and the event records it. On a local instance both tokens are
+  files that the same OS user can read, so the refusal stops a driver that follows its rules
+  and is no wall (as in [flow 6 §3.2](flow-06-landing.md#32-who-can-post-the-review-status-mwe)).
+  A core with no token of the user takes no STOP from anybody.
+- **The end** is a time from now (`45m`, `2h`, `3d`) of at most 90 days, or a time with its offset
+  (`2026-12-24T18:00+01:00`, also with seconds). The limit keeps a typing error from making a STOP
+  with no real end. A date that the user writes out has none. A time without an offset is refused, because it would be read
+  as UTC. A time from now counts from the first call of the key, by the core's clock, so a retry
+  does not move it. The event holds the end as a time.
+- **A second `set`** on a scope that is on replaces its end and its reason. The scope counts as
+  stopped since the first of them.
+- **A `clear`** of a scope with no STOP on is refused, and records nothing. A STOP whose end has
+  passed is not on.
+- **A retry** under the same key records nothing and returns the first answer, also after the
+  end of the STOP. It then says that the STOP is not on any more. A retried `clear` names a newer
+  STOP of the scope that is on.
+
 **A STOP on a host tag at the host gate** (**judgment**, F4-J27). If a host would qualify
 but for such a STOP, and no other host qualifies, the binding is `stop` with that tag and
 not `runtime`. `runtime` would send the reader to the wrong cause.
@@ -670,7 +692,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
 | `task.drop_requested` | input | user, driver ([open question 2](#open-questions)) | `task_id`, `reason`. The core answers with `task.state_changed` to `dropped`, and `job.finished` with `cancelled` for each active job of the row |
-| `stop.set` / `stop.cleared` | input | user | v2 of the [S] events; `scope` gains `host-tag`, `area` and `task-class`, each with its value |
+| `stop.set` / `stop.cleared` | input | user | `scope`, `until`, `reason` / `scope`. The commands record v1, with `scope` as `"hard"` or `"landing"`. v2 gains the scopes `host-tag`, `area` and `task-class`, each with its value, as `{"host-tag": "gpu"}`, and leaves the two old ones as they are |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
@@ -729,6 +751,9 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
     row with an open PR, or with one that the core still opens, is refused until the core can
     close that PR (F4-J24, F4-J44). The one exception is a `running` row with no live attempt whose PR no review can judge
     ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34).
+17. **A STOP whose end has passed, or with a time from now of more than 90 days, or with no
+    reason, or with a reason of more than 1000 characters, and the clear of a scope that is not
+    stopped**: refused, and nothing is recorded (F4-J47).
 
 ## 10. UI view
 
@@ -741,9 +766,20 @@ Rendered from state (confirmed 2026-12-13). The layout is **judgment** (F4-J18).
 | Pool | used % against the line for both windows, and the mode: free, slow or hold | — |
 | Alerts | the five alerts of §6 | acknowledge |
 
-`core stop set --scope … --until … --reason …` and `core stop clear --scope …`
-are new commands. The skeleton has the events but no command for them. `--until` takes a
-time ([open question 3](#open-questions)).
+`core stop set --scope hard|landing --until <end> --reason <text>` and
+`core stop clear --scope hard|landing` are the commands of a STOP (§4). `--until` takes a time
+and no condition ([open question 3](#open-questions)). The answer to `set` names the end and what
+happens now:
+
+| scope | the answer after `<scope> STOP until <time> as event <n>:` |
+|---|---|
+| `hard` | nothing new is launched, jobs that are assigned or running go on, merging goes on |
+| `landing` | the core arms nothing and takes out the heads that it armed, jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still merge: look at its merged pull requests in a few minutes |
+
+`core status` prints one line for each STOP that is on, before the tasks: its scope, since when,
+until when and its reason. A row that a hard STOP holds names it as its wait. A PR names the
+landing STOP while that takes its head out, or holds the arm of a head that would be armed
+without it (**judgment**, F4-J48). With no STOP on, the output has nothing about one.
 
 ## 11. Judgments introduced by this flow
 
@@ -837,6 +873,19 @@ time ([open question 3](#open-questions)).
 - **F4-J45** (2026-12-23, adds to F4-J24): a drop is refused while a PR that the row lost at a
   close is open again. The core knows the PR by its landing record, which keeps the row's id.
   Before, the drop left an open PR that belonged to nobody, and nothing told the driver.
+- **F4-J46** (2026-12-24, adds to F4-J21): the token decides who sets a STOP, and it is no wall on
+  a local instance, where the driver can read the token of the user. No other system of roles is
+  built. The scope is text in the API and has one spelling in the event, so a new scope breaks no
+  client and no log.
+- **F4-J47** (2026-12-24): what `core stop` takes and refuses (§4). The core reads the end, and
+  not the CLI, so the clocks of two machines do not matter. A time from now is at most 90 days, and
+  a date that the user writes out has no limit. The 90 days are chosen, not measured. Rejected: a time without an offset as
+  local time, because the core does not know the zone of the user. Rejected: an answer without an
+  error to the clear of a scope that is not stopped, because `core effect retry` refuses what has
+  nothing to do as well.
+- **F4-J48** (2026-12-24): what `core status` shows of a STOP. A head that is red, a draft or still
+  without its review waits for that and does not name the STOP. A STOP that replaces one keeps its
+  start, because the question is how long the scope has been stopped.
 
 All are reversible defaults.
 

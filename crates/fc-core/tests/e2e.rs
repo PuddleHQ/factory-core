@@ -20,7 +20,7 @@ use fc_domain::brief::Claim;
 use fc_domain::model::{Check, CleanupOf, Conclusion, TaskState};
 use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
 use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
-use fc_github::{FakeQueue, FakeStatus};
+use fc_github::{FakeQueue, FakeStatus, KeptOut};
 use fc_proto::hostlink::v1::ToolProfile;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -549,10 +549,6 @@ async fn a_forged_review_lands_nothing_until_the_core_itself_has_passed_the_head
     })
     .await;
     let unreviewed = h.events().await;
-    let merged = |h: &Harness| {
-        let world = h.fake.world().unwrap();
-        world.repos[&RepoName::from(REPO)].merged.clone()
-    };
     let merged_unreviewed = merged(&h);
     daemon.stay_offline(false);
     wait_for("the merge", &mut h, async |h| merged(h) == [1]).await;
@@ -797,4 +793,145 @@ async fn a_core_without_a_complex_tier_starts_and_names_the_repo_that_requires_r
     assert_eq!(raised, [alert]);
     assert_eq!(alerts(&h).await, raised);
     assert_eq!(h.deaths, 0);
+}
+
+/// Whether the log shows ten more polls after its first `from` events.
+async fn polled_ten_times(h: &Harness, from: usize) -> bool {
+    let events = h.events().await;
+    let polls = types(&events[from..]);
+    polls.iter().filter(|name| **name == "gh.poll").count() >= 10
+}
+
+fn keep_out(h: &Harness, why: KeptOut) {
+    let change = |world: &mut fc_github::World| {
+        world.repos.get_mut(&RepoName::from(REPO)).unwrap().prs[0].kept_out = why;
+    };
+    h.fake.with_world(change).unwrap();
+}
+
+fn merged(h: &Harness) -> Vec<u64> {
+    let world = h.fake.world().unwrap();
+    world.repos[&RepoName::from(REPO)].merged.clone()
+}
+
+async fn shows(h: &Harness, text: &str) -> bool {
+    h.cli(&["status"]).await.unwrap().contains(text)
+}
+
+/// Runs one task up to the arm of its head, which GitHub keeps out of the
+/// queue.
+async fn armed_and_kept_out(h: &mut Harness) -> StubDaemon {
+    h.ci_after(u32::MAX);
+    h.start(None).await;
+    let daemon = enrol(h).await;
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for("the PR", h, async |h| {
+        types(&h.events().await).contains(&"task.pr_linked")
+    })
+    .await;
+    keep_out(h, KeptOut::Held);
+    h.ci_after(0);
+    wait_for("the arm", h, async |h| shows(h, "#1 armed at ").await).await;
+    daemon
+}
+
+/// Flow 4 §10 and flow 6 §5: the user stops the landing and lets it go on, all
+/// through the CLI.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_user_takes_an_armed_head_out_with_a_landing_stop_and_lands_it_with_the_clear() {
+    let mut h = Harness::new().await;
+    let _daemon = armed_and_kept_out(&mut h).await;
+
+    let set = [
+        "stop",
+        "set",
+        "--scope",
+        "landing",
+        "--until",
+        "2099-12-24T18:00:00+01:00",
+        "--reason",
+        "release freeze",
+    ];
+    let by_the_driver = h.cli(&set).await.unwrap_err();
+    let answer = h.cli_with("user.token", &set).await.unwrap();
+    wait_for("the head to go out", &mut h, async |h| {
+        shows(h, "#1 green at ").await
+    })
+    .await;
+    let status = h.cli(&["status"]).await.unwrap();
+    // GitHub could merge the head from here on, if it were still armed.
+    keep_out(&h, KeptOut::No);
+    let from = h.events().await.len();
+    wait_for("ten more polls", &mut h, async |h| {
+        polled_ten_times(h, from).await
+    })
+    .await;
+    let under_the_stop = merged(&h);
+    let clear = ["stop", "clear", "--scope", "landing"];
+    let cleared = h.cli_with("user.token", &clear).await.unwrap();
+    wait_for("the merge", &mut h, async |h| merged(h) == [1]).await;
+    let after = h.cli(&["status"]).await.unwrap();
+    h.stop().await;
+
+    assert!(
+        by_the_driver.contains("only the user sets or clears a STOP: ask the user"),
+        "{by_the_driver}"
+    );
+    let events = h.events().await;
+    let seq_of = |name: &str| {
+        let event = events.iter().find(|e| e.body.type_name() == name);
+        event.unwrap().seq
+    };
+    assert_eq!(
+        answer,
+        format!(
+            "landing STOP until 2099-12-24T17:00:00Z as event {}: the core arms nothing and \
+             takes out the heads that it armed, jobs go on. On a repo that does not require \
+             `review`, a head that GitHub is just queueing can still merge: look at its merged \
+             pull requests in a few minutes\n",
+            seq_of("stop.set")
+        )
+    );
+    assert_eq!(
+        cleared,
+        format!(
+            "cleared the landing STOP as event {}\n",
+            seq_of("stop.cleared")
+        )
+    );
+    let lines: Vec<&str> = status.lines().collect();
+    assert!(
+        lines[1].starts_with("stop landing since 20")
+            && lines[1].ends_with(r#"Z until 2099-12-24T17:00:00Z reason: "release freeze""#),
+        "{status}"
+    );
+    assert!(
+        lines[2].ends_with(
+            r#", held by landing STOP until 2099-12-24T17:00:00Z "add a health endpoint""#
+        ),
+        "{status}"
+    );
+    assert_eq!(under_the_stop, Vec::<u64>::new());
+    assert!(
+        !after.contains("STOP") && !after.contains("stop "),
+        "{after}"
+    );
+    let lander: Vec<&str> = types(&events)
+        .into_iter()
+        .filter(|name| name.starts_with("lander.") || name.starts_with("stop."))
+        .collect();
+    assert_eq!(
+        lander,
+        [
+            "lander.arm_requested",
+            "lander.armed",
+            "stop.set",
+            "lander.disarm_requested",
+            "lander.disarmed",
+            "stop.cleared",
+            "lander.arm_requested",
+            "lander.armed",
+        ]
+    );
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
 }

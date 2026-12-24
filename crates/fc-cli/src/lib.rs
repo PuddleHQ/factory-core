@@ -51,7 +51,9 @@ pub enum Command {
     Effect(EffectCommand),
     #[command(subcommand)]
     Judgment(JudgmentCommand),
-    /// Tasks, hosts, pools and alerts as the core sees them.
+    #[command(subcommand)]
+    Stop(StopCommand),
+    /// STOPs, tasks, hosts, pools and alerts as the core sees them.
     Status,
 }
 
@@ -105,6 +107,31 @@ pub enum JudgmentCommand {
     Show {
         /// Its id, such as V-3.
         judgment: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StopCommand {
+    /// Stop launching or landing until a time. It replaces the STOP of its
+    /// scope that is on. Only the user may.
+    Set {
+        /// `hard`: nothing new is launched. `landing`: the core arms nothing
+        /// and takes out what it armed.
+        #[arg(long)]
+        scope: String,
+        /// From now, as `45m`, `2h` or `3d`, at most 90 days, or a time with
+        /// its offset, as `2026-12-24T18:00+01:00`.
+        #[arg(long)]
+        until: String,
+        /// Write a text that starts with a hyphen as `--reason=-x`.
+        #[arg(long)]
+        reason: String,
+    },
+    /// End a STOP before its time. Only the user may.
+    Clear {
+        /// `hard` or `landing`.
+        #[arg(long)]
+        scope: String,
     },
 }
 
@@ -286,6 +313,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 duplicate_note(reply.duplicate)
             )]
         }
+        Command::Stop(command) => stop(&mut client, key, command).await?,
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
         Command::Judgment(JudgmentCommand::Show { judgment }) => {
             let request = pb::JudgmentShowRequest {
@@ -345,6 +373,57 @@ async fn task(
                 .into_inner();
             vec![format!(
                 "removed the dep of {task} on {dep} as event {}{}",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
+            )]
+        }
+    })
+}
+
+async fn stop(
+    client: &mut Client,
+    key: String,
+    command: StopCommand,
+) -> Result<Vec<String>, Error> {
+    Ok(match command {
+        StopCommand::Set {
+            scope,
+            until,
+            reason,
+        } => {
+            let reply = client
+                .stop_set(pb::StopSetRequest {
+                    idempotency_key: key,
+                    scope,
+                    until,
+                    reason,
+                })
+                .await?
+                .into_inner();
+            vec![format!(
+                "{} STOP until {} as event {}{}: {}",
+                reply.scope,
+                reply.until,
+                reply.event_seq,
+                duplicate_note(reply.duplicate),
+                reply.effect
+            )]
+        }
+        StopCommand::Clear { scope } => {
+            let reply = client
+                .stop_clear(pb::StopClearRequest {
+                    idempotency_key: key,
+                    scope: scope.clone(),
+                })
+                .await?
+                .into_inner();
+            let newer = if reply.newer.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", reply.newer)
+            };
+            vec![format!(
+                "cleared the {scope} STOP as event {}{}{newer}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
             )]
@@ -418,6 +497,13 @@ fn quoted(text: &str) -> String {
 
 fn status(reply: &pb::StatusReply) -> Vec<String> {
     let mut lines = vec![format!("last event {}", reply.last_event_seq)];
+    lines.extend(reply.stops.iter().map(|s| {
+        let reason = quoted(&s.reason);
+        format!(
+            "stop {} since {} until {} reason: {reason}",
+            s.scope, s.since, s.until
+        )
+    }));
     for t in &reply.tasks {
         let blocked = if t.blocked_reason.is_empty() {
             String::new()
@@ -452,8 +538,13 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
                 } else {
                     format!(", review held by {}", pr.review_held_by)
                 };
+                let stopped = if pr.landing_held_by.is_empty() {
+                    String::new()
+                } else {
+                    format!(", held by {}", pr.landing_held_by)
+                };
                 format!(
-                    " | {}#{} {} at {}{review}{held}",
+                    " | {}#{} {} at {}{review}{held}{stopped}",
                     pr.repo, pr.number, pr.landing_state, pr.head_sha
                 )
             })

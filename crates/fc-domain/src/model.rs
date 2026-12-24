@@ -837,6 +837,15 @@ pub enum StopScope {
     Landing,
 }
 
+impl fmt::Display for StopScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Hard => "hard",
+            Self::Landing => "landing",
+        })
+    }
+}
+
 // ---------- landing (flow 6) ----------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

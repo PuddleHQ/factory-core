@@ -177,9 +177,11 @@ impl State {
                 }
             }
             EventBody::StopSet(e) => {
+                let since = self.stop(e.scope).map_or(self.now, |on| on.since);
                 self.stops.retain(|stop| stop.scope != e.scope);
                 self.stops.push(Stop {
                     scope: e.scope,
+                    since,
                     until: e.until,
                     reason: e.reason.clone(),
                 });

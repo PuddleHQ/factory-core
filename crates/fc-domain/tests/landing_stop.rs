@@ -488,3 +488,82 @@ fn a_failure_of_the_queue_after_a_stop_is_still_one() {
         )]
     );
 }
+
+/// What `core status` names beside a head: the STOP that took it out or holds
+/// its arm, and none for a head that waits for something else.
+#[test]
+fn a_head_names_the_landing_stop_only_while_that_is_what_keeps_it_from_its_merge() {
+    let named = |sim: &Sim| {
+        let stop = sim.state.landing_stop_of(record(sim));
+        stop.map(|stop| (stop.scope, stop.until))
+    };
+    let landing = Some((StopScope::Landing, T0 + Span::hours(9)));
+    let mut sim = armed_and(waiting());
+    let before = named(&sim);
+    sim.input(stop_until(StopScope::Hard, T0 + Span::hours(1)));
+    let under_a_hard_stop = named(&sim);
+    sim.input(stop());
+    let on_its_way_out = named(&sim);
+    sim.input(disarmed());
+    poll(&mut sim, free());
+    let taken_out = named(&sim);
+    let mut red = free();
+    red.checks = vec![check(Some(Conclusion::Failure))];
+    poll(&mut sim, red);
+    let while_red = named(&sim);
+    poll(
+        &mut sim,
+        PrObserved {
+            draft: true,
+            ..free()
+        },
+    );
+    let while_a_draft = (record(&sim).state, named(&sim));
+    poll(&mut sim, free());
+    let green_again = named(&sim);
+    sim.input(stop_ends());
+
+    assert_eq!([before, under_a_hard_stop], [None, None]);
+    assert_eq!([on_its_way_out, taken_out, green_again], [landing; 3]);
+    assert_eq!(while_red, None);
+    assert_eq!(while_a_draft, (LandingState::Green, None));
+    assert_eq!(named(&sim), None);
+}
+
+/// GitHub merged or closed the PR before the disarm was read back.
+#[test]
+fn a_merged_or_closed_pr_does_not_name_the_stop() {
+    let closed = PrObserved {
+        state: PrState::Closed,
+        ..free()
+    };
+    for (ended, state) in [
+        (merged(), LandingState::Merged),
+        (closed, LandingState::Closed),
+    ] {
+        let mut sim = armed_and(waiting());
+        assert_eq!(sim.input(stop()), taken_out());
+
+        poll(&mut sim, ended);
+
+        let record = record(&sim);
+        assert_eq!(record.state, state);
+        assert!(record.disarm_requested.is_some());
+        assert_eq!(sim.state.landing_stop_of(record), None);
+    }
+}
+
+/// Another disarm is under way when the STOP starts.
+#[test]
+fn a_head_that_goes_out_for_another_reason_does_not_name_the_stop() {
+    let mut sim = armed_and(waiting());
+    let mut pushed = waiting();
+    pushed.head_sha = HEAD2.into();
+    let on_push = poll(&mut sim, pushed);
+
+    sim.input(stop());
+
+    assert!(on_push.iter().any(|event| matches!(event,
+        EventBody::LanderDisarmRequested(disarm) if disarm.reason == DisarmReason::HeadMoved)));
+    assert_eq!(sim.state.landing_stop_of(record(&sim)), None);
+}

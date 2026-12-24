@@ -196,10 +196,6 @@ impl fmt::Display for Binding {
             Self::Deps { tasks } => write!(f, "waits for {}", list(tasks)),
             Self::Needs { decisions } => write!(f, "waits for decision {}", list(decisions)),
             Self::Stop { scope, until } => {
-                let scope = match scope {
-                    StopScope::Hard => "hard",
-                    StopScope::Landing => "landing",
-                };
                 write!(f, "{scope} STOP until {} ms", until.0)
             }
             Self::Usage { pool, hold } => match hold {

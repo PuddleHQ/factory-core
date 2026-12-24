@@ -150,3 +150,25 @@ fn a_refusal_displays_as_its_reason() {
 
     assert_eq!(refused.to_string(), "host h1 is already enrolled");
 }
+
+#[test]
+fn only_a_stop_that_is_on_can_be_cleared() {
+    let clear = |scope| EventBody::StopCleared(StopCleared { scope });
+    let mut sim = Sim::ready();
+    sim.input(stop_until(T0 + Span::mins(1)));
+
+    let while_it_is_on = [StopScope::Hard, StopScope::Landing].map(|s| verdict(&sim, &clear(s)));
+    sim.wait(Span::mins(1));
+
+    assert_eq!(
+        while_it_is_on,
+        [
+            "admitted",
+            "no landing STOP is on, so there is nothing to clear"
+        ]
+    );
+    assert_eq!(
+        verdict(&sim, &clear(StopScope::Hard)),
+        "no hard STOP is on, so there is nothing to clear"
+    );
+}
