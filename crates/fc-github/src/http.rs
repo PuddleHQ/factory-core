@@ -16,7 +16,9 @@ use crate::{
     RepoName, RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Span, StatusState,
     Timestamp, WRONG_SHAPE, check_commit, check_status, is_factory_branch, is_review,
 };
-use fc_domain::model::{Check, Conclusion, MergeState, Mergeable, PrState, QueueEntry};
+use fc_domain::model::{
+    Check, Conclusion, LastRemoval, MergeState, Mergeable, PrState, QueueEntry,
+};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -201,6 +203,30 @@ fn graphql_failed(errors: &[Value]) -> GitHubError {
             message,
         }
     }
+}
+
+fn names_a_limit(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("rate limit")
+}
+
+/// Whether a GraphQL answer with a success status is a rate limit: GitHub
+/// documents that form for a used-up budget and for a secondary limit. Only its
+/// own words count, because the data holds names that people chose.
+fn is_a_limit(answer: &str) -> bool {
+    let answer: Value = serde_json::from_str(answer).unwrap_or_default();
+    let errors = answer.get("errors").and_then(Value::as_array);
+    let says_so = |said: &Value| {
+        str_at(said, "/type") == Some("RATE_LIMITED")
+            || str_at(said, "/message").is_some_and(names_a_limit)
+    };
+    says_so(&answer) || errors.is_some_and(|errors| errors.iter().any(says_so))
+}
+
+/// Whether GitHub failed at the query, and did not refuse or limit the caller.
+/// It reports a query that takes too long with status 200 too, and that error
+/// has no type and no path.
+fn failed_the_query(error: &GitHubError) -> bool {
+    matches!(error, GitHubError::Api { status, .. } if *status >= 500 || *status == 200)
 }
 
 /// The tracked PR a GraphQL error is about. GitHub names the failed field
@@ -403,8 +429,8 @@ impl HttpGitHub {
         Ok(value)
     }
 
-    /// Flow 6 §6: a 429, or a 403 that says it is a rate limit, starts a
-    /// backoff. `Retry-After` wins, then the reset header, then 120 s
+    /// Flow 6 §6: a 429, or a 403 or a GraphQL answer that says it is a rate
+    /// limit, starts a backoff. `Retry-After` wins, then the reset header, then 120 s
     /// doubling to 15 min. It holds back every call, unless the answer says
     /// that `resource`, the budget that paid for this one, is used up.
     fn rate_limited(
@@ -416,11 +442,11 @@ impl HttpGitHub {
     ) -> Option<GitHubError> {
         let retry_after_s: Option<u32> = header(headers, "retry-after");
         let exhausted = header::<u32>(headers, "x-ratelimit-remaining") == Some(0);
-        let body = body.to_ascii_lowercase();
-        let says_so = body.contains("rate limit");
-        let limited = status == StatusCode::TOO_MANY_REQUESTS
-            || (status == StatusCode::FORBIDDEN
-                && (exhausted || says_so || retry_after_s.is_some()));
+        let limited = match status {
+            StatusCode::TOO_MANY_REQUESTS => true,
+            StatusCode::FORBIDDEN => exhausted || retry_after_s.is_some() || names_a_limit(body),
+            _ => resource == GRAPHQL && status.is_success() && is_a_limit(body),
+        };
         if !limited {
             return None;
         }
@@ -439,7 +465,7 @@ impl HttpGitHub {
         let used_up = exhausted
             && retry_after_s.is_none()
             && header::<String>(headers, "x-ratelimit-resource").as_deref() == Some(resource)
-            && !body.contains("secondary rate limit");
+            && !body.to_ascii_lowercase().contains("secondary rate limit");
         if used_up {
             budget.used_up.insert(resource, until);
         } else {
@@ -501,8 +527,8 @@ impl HttpGitHub {
     /// One query of a repo's PRs: the answer's `repository`, and the reason for
     /// each PR of `tracked` that GitHub could not resolve. GitHub answers such
     /// a PR with the data of the others and an error for its alias: one such
-    /// PR is not the repo's failure. A merge state that failed is left out: the
-    /// answer then does not say it.
+    /// PR is not the repo's failure. A merge state or a last removal that failed
+    /// is left out: the answer then does not say it.
     async fn query_prs(
         &self,
         query: &str,
@@ -511,9 +537,10 @@ impl HttpGitHub {
     ) -> Result<(Value, BTreeMap<u64, String>)> {
         let (data, errors) = self.graphql_parts(query, variables).await?;
         let mut failed: BTreeMap<u64, String> = BTreeMap::new();
-        let of_a_merge_state =
-            |error: &&Value| str_at(error, "/path/1").is_some_and(|alias| alias.starts_with('m'));
-        for error in errors.iter().filter(|error| !of_a_merge_state(error)) {
+        let of_an_extra = |error: &&Value| {
+            str_at(error, "/path/1").is_some_and(|alias| alias.starts_with(['m', 'q']))
+        };
+        for error in errors.iter().filter(|error| !of_an_extra(error)) {
             let Some(number) = alias_of(error, tracked) else {
                 return Err(graphql_failed(&errors));
             };
@@ -538,20 +565,21 @@ impl HttpGitHub {
     ) -> Result<(Value, BTreeMap<u64, String>)> {
         let (owner, name) = owner_name(repo)?;
         // Writing to a String cannot fail.
-        let (mut aliases, mut merge_states) = (String::new(), String::new());
+        let (mut aliases, mut extras) = (String::new(), String::new());
         for n in tracked {
             write!(aliases, "t{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }} ").ok();
             write!(
-                merge_states,
-                "m{n}: pullRequest(number: {n}) {{ mergeStateStatus }} "
+                extras,
+                "m{n}: pullRequest(number: {n}) {{ mergeStateStatus }} \
+                 q{n}: pullRequest(number: {n}) {{ {LAST_REMOVAL} }} "
             )
             .ok();
         }
-        let query = |merge_states: &str| {
+        let query = |extras: &str| {
             format!(
                 "query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,name:$name){{ \
                    open: pullRequests(states: OPEN, first: 100) {{ nodes {{ {PR_FIELDS} }} }} \
-                   {aliases} {merge_states} \
+                   {aliases} {extras} \
                    ref(qualifiedName: $branch) {{ target {{ ... on Commit {{ oid \
                      checkSuites(first: 50) {{ nodes {{ status conclusion \
                        workflowRun {{ databaseId workflow {{ name }} }} }} }} }} }} }} }} }}"
@@ -559,10 +587,11 @@ impl HttpGitHub {
         };
         let variables = json!({"owner": owner, "name": name, "branch": format!("refs/heads/{integration_branch}")});
         let mut answer = self
-            .query_prs(&query(&merge_states), variables.clone(), tracked)
+            .query_prs(&query(&extras), variables.clone(), tracked)
             .await;
-        // The merge states take GitHub long, and can fail the whole query.
-        if !tracked.is_empty() && matches!(answer, Err(GitHubError::Api { .. })) {
+        // The merge states take GitHub long, and can fail the whole query. The
+        // poll is worth more than either of the extras, so both stay out.
+        if !tracked.is_empty() && answer.as_ref().is_err_and(failed_the_query) {
             answer = self.query_prs(&query(""), variables, tracked).await;
         }
         answer
@@ -937,7 +966,7 @@ const ARM_FIELDS: &str =
 /// and so would a list that takes GitHub too long.
 ///
 /// `mergeStateStatus` is asked of the tracked PRs only: for a list of 100 open
-/// PRs it takes GitHub too long (F6-J90).
+/// PRs it takes GitHub too long (F6-J90). So is [`LAST_REMOVAL`].
 const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable changedFiles \
     autoMergeRequest { enabledAt } mergeQueueEntry { state headCommit { oid } } mergeCommit { oid } \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
@@ -958,6 +987,28 @@ pub(crate) fn conclusion(name: &str) -> Option<Conclusion> {
         "STARTUP_FAILURE" => Conclusion::StartupFailure,
         _ => return None,
     })
+}
+
+/// The last time the merge queue let go of a PR, as [`last_removal`] reads it.
+const LAST_REMOVAL: &str = "timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { \
+    nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }";
+
+/// The last removal that the PR `node` shows. A node without the list, or with
+/// an event that has no time, says nothing, and the PR stays readable.
+fn last_removal(node: &Value) -> LastRemoval {
+    let events = node
+        .pointer("/timelineItems/nodes")
+        .and_then(Value::as_array);
+    match events.map(|events| events.last()) {
+        None => LastRemoval::Unknown,
+        Some(None) => LastRemoval::Never,
+        Some(Some(event)) => {
+            str_at(event, "/createdAt").map_or(LastRemoval::Unknown, |at| LastRemoval::Removed {
+                at: at.to_owned(),
+                reason: str_at(event, "/reason").unwrap_or_default().to_owned(),
+            })
+        }
+    }
 }
 
 /// What GitHub says of a merge of the PR `node`. No word, or one that the core
@@ -1096,7 +1147,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
             Some("CONFLICTING") => Mergeable::Conflicting,
             _ => Mergeable::Unknown,
         },
-        // `observe` reads it under an alias of its own.
+        // `observe` reads this and the last removal under aliases of their own.
         merge_state: MergeState::Unknown,
         checks,
         // An enabled request names no head: GitHub keeps it when someone
@@ -1115,6 +1166,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
                 },
             })
         },
+        last_removal: LastRemoval::Unknown,
         merge_commit_sha: if merge_commit.is_null() {
             None
         } else {
@@ -1198,8 +1250,9 @@ impl GitHub for HttpGitHub {
             }
         }
         for (seen, _) in &mut read {
-            let node = repository.get(format!("m{}", seen.pr));
-            seen.merge_state = node.map_or(MergeState::Unknown, merge_state);
+            let extra = |alias: &str| repository.get(format!("{alias}{}", seen.pr));
+            seen.merge_state = extra("m").map_or(MergeState::Unknown, merge_state);
+            seen.last_removal = extra("q").map_or(LastRemoval::Unknown, last_removal);
         }
         let (prs, unlisted) = self.with_changed_files(read).await;
         let head = str_at(&repository, "/ref/target/oid").map(str::to_owned);

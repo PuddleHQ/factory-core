@@ -12,11 +12,11 @@ use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, CleanupOf, Conclusion,
     CoreConfig, Effect, FinishedAttempt, Footprint, HostLoad, HostProperties, HostState, JobKind,
-    JobState, KeptPath, KillReason, LandingState, LimitSource, Limits, MergeState, PoolState,
-    PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason, ReleaseCause, Resources,
-    ReviewSubject, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource, StatusState,
-    StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, Until,
-    UsageWindow,
+    JobState, KeptPath, KillReason, LandingState, LastRemoval, LimitSource, Limits, MergeState,
+    PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason, ReleaseCause,
+    Resources, ReviewSubject, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
+    StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals,
+    Until, UsageWindow,
 };
 use crate::payload::{
     InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 39;
+pub const STATE_VERSION: u32 = 40;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -779,11 +779,21 @@ pub enum AutoMerge {
     Armed { head: String },
 }
 
+/// What the core knows of the PR's removals from the merge queue (F6-J120).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removals {
+    pub latest: LastRemoval,
+    /// GitHub named `latest`, or named it again, since the head came and since
+    /// the last arm ended. So a later removal is about the head, and is not the
+    /// core's own.
+    pub settled: bool,
+}
+
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
 /// newest observed head. `arm_requested`, `was_queued`, `was_armed`,
-/// `unqueued`, `unqueued_arms` and `refusal` hold for that head only and
-/// reset when it changes; `auto_merge`, `disarm_requested` and `arm_ended`
-/// are about the PR and outlive a head.
+/// `unqueued`, `unqueued_arms`, `removals.settled` and `refusal` hold for that
+/// head only and reset when it changes; `auto_merge`, `disarm_requested`,
+/// `arm_ended` and `removals.latest` are about the PR and outlive a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
     pub pr: PrRef,
@@ -809,6 +819,7 @@ pub struct LandingRecord {
     /// a question from `QUEUE_WAIT` after it shows no entry (F6-J102).
     pub arm_ended: Option<Timestamp>,
     pub was_queued: bool,
+    pub removals: Removals,
     /// `lander.armed` named this head, and since then no disarm ended, the
     /// queue did not take it out and the PR did not close. The queue turns
     /// auto-merge off, so `auto_merge` does not say it.

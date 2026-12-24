@@ -16,7 +16,7 @@ use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     Alert, AlertKind, BranchAttestation, Check, Conclusion, CoreConfig, DisarmReason, Exit,
-    Footprint, HostProperties, JobState, LandingState, MergeState, Mergeable, PrState,
+    Footprint, HostProperties, JobState, LandingState, LastRemoval, MergeState, Mergeable, PrState,
     PrecheckRule, Priority, Protocol, QueueEntry, RejectReason, Resources, ReviewSubject,
     RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, StopScope, Subject, TaskKind,
     TaskSource, TasklessWork, Tier, Totals, Work,
@@ -67,6 +67,8 @@ struct Scripted {
     stale: Mutex<Option<ArmState>>,
     /// What is left of the hourly budget, as each `observe` says.
     remaining: Mutex<u32>,
+    /// Whether `observe` leaves out what GitHub can fail to say of a PR.
+    terse: Mutex<bool>,
     /// Calls whose next answer is lost after GitHub did the write.
     lost: Mutex<Vec<&'static str>>,
     calls: Mutex<Vec<(&'static str, Instant)>>,
@@ -97,6 +99,7 @@ impl Scripted {
             between: Mutex::new(Vec::new()),
             stale: Mutex::new(None),
             remaining: Mutex::new(5_000),
+            terse: Mutex::new(false),
             lost: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             observed: Mutex::new(Vec::new()),
@@ -307,11 +310,15 @@ impl GitHub for Scripted {
             .push((Instant::now(), tracked.to_vec()));
         let seen = self.fake.observe(repo, integration_branch, tracked).await;
         drop(self.answers.lock().await);
-        let rate_remaining = *self.remaining.lock().unwrap();
-        seen.map(|snapshot| RepoSnapshot {
-            rate_remaining,
-            ..snapshot
-        })
+        let mut snapshot = seen?;
+        snapshot.rate_remaining = *self.remaining.lock().unwrap();
+        if *self.terse.lock().unwrap() {
+            for pr in &mut snapshot.prs {
+                pr.merge_state = MergeState::Unknown;
+                pr.last_removal = LastRemoval::Unknown;
+            }
+        }
+        Ok(snapshot)
     }
 
     async fn arm_state(&self, pr: &PrRef) -> fc_github::Result<ArmState> {
@@ -3551,6 +3558,7 @@ async fn start_review_of(writer: &Writer, number: u64, head: &str) -> AttemptRef
             }],
             auto_merge: false,
             queue_entry: None,
+            last_removal: LastRemoval::Never,
             merge_commit_sha: None,
             changed_files: None,
             observed_at: now(),
@@ -4677,6 +4685,58 @@ async fn a_head_that_github_does_not_queue_after_a_late_scan_is_armed_again_and_
         (2, 1, 0)
     );
     assert_eq!(writer.state().alerts, []);
+}
+
+/// Issue 109: the queue fails the head in seconds, so no poll shows its entry.
+/// The core armed it again at every poll, with no end and no alert.
+#[tokio::test]
+async fn a_head_that_the_queue_fails_between_two_polls_is_armed_once_and_alerted() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    set_queue(&gh, FakeQueue::FailsAtOnce);
+    let cadence = Some((LANDING_FAST, LANDING_FAST));
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), cadence).await;
+
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    until(&writer, |_| !the_pr(&gh).removals.is_empty()).await;
+    let failed_at = gh.count("observe");
+    until(&writer, |_| gh.count("observe") >= failed_at + 8).await;
+
+    assert_eq!(the_pr(&gh).removals, ["failed_checks"]);
+    assert_eq!(gh.count("enable_auto_merge"), 1);
+    assert_eq!(landing_of(&writer).state, LandingState::QueueFailed);
+    assert_eq!(
+        writer.state().alerts,
+        [Alert {
+            kind: AlertKind::PrQueueFailed,
+            subject: Subject::Pr { pr: pr() },
+            detail: TASK_HEAD.into(),
+        }]
+    );
+}
+
+/// A poll that GitHub answers in part says less than the one before. That is
+/// no news, and nothing changes back when GitHub says it again (issue 105).
+#[tokio::test]
+async fn an_answer_that_leaves_out_what_github_said_before_is_no_news() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    set_queue(&gh, FakeQueue::FailsAtOnce);
+    let cadence = Some((LANDING_FAST, LANDING_FAST));
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), cadence).await;
+    until(&writer, |state| {
+        alert_kinds(state) == [AlertKind::PrQueueFailed]
+    })
+    .await;
+    let before = observations_of(&db, 1).await;
+
+    for terse in [true, false, true, false] {
+        *gh.terse.lock().unwrap() = terse;
+        let polled = gh.count("observe");
+        until(&writer, |_| gh.count("observe") >= polled + 3).await;
+    }
+
+    assert_eq!(observations_of(&db, 1).await, before);
 }
 
 /// The core stops after auto-merge went off and before it is on again. Its

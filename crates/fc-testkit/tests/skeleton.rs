@@ -83,6 +83,7 @@ fn observation(ci: Option<Conclusion>) -> PrObserved {
         }],
         auto_merge: false,
         queue_entry: None,
+        last_removal: LastRemoval::Never,
         merge_commit_sha: None,
         changed_files: Some(vec![]),
         observed_at: T0,

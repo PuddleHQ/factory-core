@@ -559,6 +559,7 @@ pub fn observation(sha: &str, ci: Option<Conclusion>) -> PrObserved {
         checks: vec![check(ci)],
         auto_merge: false,
         queue_entry: None,
+        last_removal: LastRemoval::Never,
         merge_commit_sha: None,
         changed_files: Some(vec![]),
         observed_at: T0,

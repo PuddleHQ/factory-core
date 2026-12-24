@@ -28,7 +28,9 @@ use crate::{
     RepoSnapshot, Result, RevokeOutcome, Secret, SeenStatus, Sha256, StatusState, Timestamp,
     check_commit, check_status, fmt, is_factory_branch, is_review,
 };
-use fc_domain::model::{Check, Conclusion, MergeState, Mergeable, PrState, QueueEntry};
+use fc_domain::model::{
+    Check, Conclusion, LastRemoval, MergeState, Mergeable, PrState, QueueEntry,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -96,6 +98,8 @@ pub enum FakeQueue {
     /// It names no commit for a new entry, as GitHub does before it has built
     /// one. Such an entry waits.
     NamesNoCommit,
+    /// It fails each entry in the step that makes it, so no read shows one.
+    FailsAtOnce,
 }
 
 /// A commit status as GitHub's REST API names its parts.
@@ -161,6 +165,9 @@ pub struct FakePr {
     pub queue_commit: Option<String>,
     #[serde(default)]
     pub kept_out: KeptOut,
+    /// Why the merge queue let go of the PR, each time, in GitHub's words.
+    #[serde(default)]
+    pub removals: Vec<String>,
 }
 
 /// What keeps a PR with green required checks out of the queue.
@@ -291,9 +298,22 @@ fn derived_sha(seed: &str) -> String {
 }
 
 impl FakePr {
-    fn leave_queue(&mut self) {
+    fn leave_queue(&mut self, reason: &str) {
+        if self.queued {
+            self.removals.push(reason.to_owned());
+        }
         self.queued = false;
         self.queue_commit = None;
+    }
+
+    /// The fake has no clock, so each removal is a year after the one before.
+    fn last_removal(&self) -> LastRemoval {
+        self.removals
+            .last()
+            .map_or(LastRemoval::Never, |reason| LastRemoval::Removed {
+                at: format!("{}-01-01T00:00:00Z", 2000 + self.removals.len()),
+                reason: reason.clone(),
+            })
     }
 }
 
@@ -310,7 +330,9 @@ impl FakeRepo {
             pr.polls_on_head = 0;
             pr.kept_out = KeptOut::No;
             pr.auto_merge &= keep_auto_merge;
-            pr.leave_queue();
+            // Nobody saw yet what GitHub calls this removal.
+            pr.queued = false;
+            pr.queue_commit = None;
         }
     }
 
@@ -478,7 +500,7 @@ impl FakeRepo {
                 // off with the entry. If it stayed on here, the PR would be
                 // queued again at once.
                 let pr = self.prs.get_mut(index)?;
-                pr.leave_queue();
+                pr.leave_queue("failed_checks");
                 pr.auto_merge = false;
             }
             return Some(());
@@ -493,6 +515,11 @@ impl FakeRepo {
         }
         if looks && pr.kept_out == KeptOut::No {
             pr.queued = true;
+            if self.queue == FakeQueue::FailsAtOnce {
+                pr.leave_queue("failed_checks");
+                pr.auto_merge = false;
+                return Some(());
+            }
             self.queue_commit(index);
         }
         Some(())
@@ -508,7 +535,7 @@ impl FakeRepo {
         if pr.queued {
             pr.auto_merge = false;
         }
-        pr.leave_queue();
+        pr.leave_queue("merged");
         pr.merge_commit = Some(merge.clone());
         let (base, head, number) = (pr.base.clone(), pr.head.clone(), pr.number);
         self.branches.insert(base.clone(), merge.clone());
@@ -564,6 +591,7 @@ impl FakeRepo {
                 state: "QUEUED".into(),
                 commit_sha: pr.queue_commit.clone(),
             }),
+            last_removal: pr.last_removal(),
             merge_commit_sha: pr.merge_commit.clone(),
             changed_files,
             observed_at: Timestamp(0),
@@ -626,6 +654,7 @@ impl GitHub for FileFake {
                 changed_files: Some(Vec::new()),
                 queue_commit: None,
                 kept_out: KeptOut::No,
+                removals: Vec::new(),
             });
             Ok(PrHandle { number, head_sha })
         })
@@ -781,7 +810,8 @@ impl GitHub for FileFake {
                     message: format!("PR #{} is not in the merge queue", pr.number),
                 });
             }
-            fake.leave_queue();
+            // A person's removal is `manual`. Nobody saw the word for an App's.
+            fake.leave_queue("manual");
             Ok(())
         })
     }

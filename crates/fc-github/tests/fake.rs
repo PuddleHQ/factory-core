@@ -1063,6 +1063,60 @@ async fn a_required_name_that_fails_on_the_queue_commit_ends_the_entry() {
     assert_ne!(queue_commit(&fake).unwrap(), failed);
 }
 
+/// What GitHub says of the last removal, and whether the PR is queued, after
+/// each of `steps`.
+async fn removals(fake: &FileFake, steps: usize) -> Vec<(LastRemoval, bool)> {
+    let mut out = Vec::new();
+    for _ in 0..steps {
+        let seen = fake.observe(&repo(), "master", &[1]).await.unwrap();
+        let pr = &seen.prs[0];
+        out.push((pr.last_removal.clone(), pr.queue_entry.is_some()));
+    }
+    out
+}
+
+/// 1024 merges, 78 failures and 18 removals by hand of public repositories
+/// each named it so (2026-12-24).
+#[tokio::test]
+async fn github_names_the_last_removal_from_the_queue_and_its_reason() {
+    let removed = |year: &str, reason: &str| LastRemoval::Removed {
+        at: format!("{year}-01-01T00:00:00Z"),
+        reason: reason.into(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let fake = armed_at_head(&dir).await;
+    let arm = || async { fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap() };
+
+    set_queue(&fake, FakeQueue::FailsAtOnce);
+    let failed = removals(&fake, 2).await;
+    set_queue(&fake, FakeQueue::Holds);
+    arm().await;
+    let queued = removals(&fake, 1).await;
+    fake.dequeue(&pr_ref(1)).await.unwrap();
+    fake.disable_auto_merge(&pr_ref(1)).await.unwrap();
+    let dequeued = removals(&fake, 1).await;
+    set_queue(&fake, FakeQueue::Runs);
+    arm().await;
+    let merged = removals(&fake, 2).await;
+
+    assert_eq!(
+        failed,
+        [
+            (LastRemoval::Never, false),
+            (removed("2001", "failed_checks"), false)
+        ]
+    );
+    assert_eq!(queued, [(removed("2001", "failed_checks"), true)]);
+    assert_eq!(dequeued, [(removed("2002", "manual"), false)]);
+    assert_eq!(
+        merged,
+        [
+            (removed("2002", "manual"), true),
+            (removed("2003", "merged"), false)
+        ]
+    );
+}
+
 /// The PR's merge state and whether it is queued, at each of `steps`.
 async fn merge_states(fake: &FileFake, steps: usize) -> Vec<(MergeState, bool)> {
     let mut out = Vec::new();

@@ -363,14 +363,9 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         .unwrap();
 
     let open = |number: u64| fc_domain::payload::PrObserved {
-        repo: repo(),
-        pr: number,
         head_sha: "h1".into(),
-        base: "master".into(),
         state: PrState::Open,
-        draft: false,
         mergeable: Mergeable::Mergeable,
-        merge_state: MergeState::Unknown,
         checks: vec![
             Check {
                 name: "ci".into(),
@@ -390,9 +385,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
             state: "QUEUED".into(),
             commit_sha: None,
         }),
-        merge_commit_sha: None,
-        changed_files: Some(vec![]),
-        observed_at: Timestamp(0),
+        ..closed_pr(number).1
     };
     let merged = fc_domain::payload::PrObserved {
         head_sha: "h0".into(),
@@ -1201,6 +1194,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     checks,
                     auto_merge: false,
                     queue_entry: None,
+                    last_removal: LastRemoval::Unknown,
                     merge_commit_sha: None,
                     changed_files: Some(vec![]),
                     observed_at: Timestamp(0),
@@ -1217,6 +1211,7 @@ async fn a_poll_reads_every_conclusion_dedupes_tracked_prs_and_keeps_the_newest_
                     checks: vec![],
                     auto_merge: false,
                     queue_entry: None,
+                    last_removal: LastRemoval::Unknown,
                     merge_commit_sha: None,
                     changed_files: Some(vec![]),
                     observed_at: Timestamp(0),
@@ -1362,6 +1357,7 @@ fn closed_pr(number: u64) -> (serde_json::Value, fc_domain::payload::PrObserved)
         checks: vec![],
         auto_merge: false,
         queue_entry: None,
+        last_removal: LastRemoval::Unknown,
         merge_commit_sha: None,
         changed_files: Some(vec![]),
         observed_at: Timestamp(0),
@@ -1424,14 +1420,78 @@ async fn the_merge_state_is_read_for_each_tracked_pr_and_not_for_the_list() {
     assert!(query.contains("m20: pullRequest(number: 20) { mergeStateStatus }"));
 }
 
-/// GitHub's schema has the field as never null, so an error on it takes the
+/// The answers are GitHub's own, but for the two that name no reason and no
+/// time (2026-12-24, PR 107 of this repository and one that no queue ever held).
+#[tokio::test]
+async fn the_last_removal_from_the_merge_queue_is_read_for_each_tracked_pr() {
+    let removed = |at: &str, reason: &str| LastRemoval::Removed {
+        at: at.into(),
+        reason: reason.into(),
+    };
+    let list = |events: serde_json::Value| json!({"timelineItems": {"nodes": events}});
+    let at = "2026-12-24T01:19:03Z";
+    let answers = [
+        (
+            list(json!([{"createdAt": at, "reason": "checks_timed_out"}])),
+            removed(at, "checks_timed_out"),
+        ),
+        (list(json!([])), LastRemoval::Never),
+        (
+            list(json!([{"createdAt": at, "reason": null}])),
+            removed(at, ""),
+        ),
+        (
+            list(json!([{"reason": "failed_checks"}])),
+            LastRemoval::Unknown,
+        ),
+        (json!({"timelineItems": null}), LastRemoval::Unknown),
+        (json!(null), LastRemoval::Unknown),
+    ];
+    let mut repository = json!({"ref": null, "open": {"nodes": [closed_pr(1).0]}});
+    let mut expected = Vec::new();
+    for (number, (answer, last_removal)) in (1..).zip(answers) {
+        let (node, mut seen) = closed_pr(number);
+        seen.last_removal = last_removal;
+        repository[format!("t{number}")] = node;
+        repository[format!("q{number}")] = answer;
+        expected.push(seen);
+    }
+    let (base, seen) = serve(vec![
+        ok(&json!([])),
+        ok(&json!({"data": {"repository": repository}})),
+    ])
+    .await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[1, 2, 3, 4, 5, 6])
+        .await
+        .unwrap();
+
+    assert_eq!((snapshot.prs, snapshot.unreadable), (expected, vec![]));
+    let query = seen.lock().unwrap()[1].clone();
+    assert!(
+        query.contains(
+            "q6: pullRequest(number: 6) { timelineItems(last: 1, itemTypes: \
+             [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent \
+             { createdAt reason } } } }"
+        ),
+        "{query}"
+    );
+}
+
+/// GitHub's schema has both fields as never null, so an error on one takes its
 /// whole alias. The PR has another one, and reads.
 #[tokio::test]
-async fn a_merge_state_that_fails_alone_takes_no_pr_away() {
+async fn a_merge_state_or_a_last_removal_that_fails_alone_takes_no_pr_away() {
     let (seven, observed) = closed_pr(7);
     let graphql = json!({
-        "data": {"repository": {"open": {"nodes": []}, "t7": seven, "m7": null, "ref": null}},
-        "errors": [{"path": ["repository", "m7", "mergeStateStatus"], "message": "a timeout"}]
+        "data": {"repository": {
+            "open": {"nodes": []}, "t7": seven, "m7": null, "q7": null, "ref": null
+        }},
+        "errors": [
+            {"path": ["repository", "m7", "mergeStateStatus"], "message": "a timeout"},
+            {"path": ["repository", "q7", "timelineItems"], "message": "a timeout"}
+        ]
     });
     let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
 
@@ -1447,11 +1507,22 @@ async fn a_merge_state_that_fails_alone_takes_no_pr_away() {
 }
 
 /// GitHub answers a query that takes it too long with a 502, or with an error
-/// that names no field. The poll then reads everything but the merge states.
+/// that names no field. The poll then reads everything but the merge states and
+/// the last removals.
 #[tokio::test]
-async fn a_poll_that_fails_is_asked_once_more_without_the_merge_states() {
+async fn a_poll_that_fails_is_asked_once_more_without_the_extras() {
     let limits = json!({"errors": [{"type": "RESOURCE_LIMITS_EXCEEDED", "message": "exceeded"}]});
-    for failure in [(502, vec![], "Bad Gateway".to_owned()), ok(&limits)] {
+    let timeout = json!({"data": null, "errors": [{"message": "Something went wrong while \
+        executing your query. This may be the result of a timeout, or it could be a GitHub bug."}]});
+    let failures = [
+        (500, vec![], String::new()),
+        (502, vec![], "Bad Gateway".to_owned()),
+        ok(&limits),
+        ok(&timeout),
+        ok(&json!({"errors": [{"type": "OTHER", "message": "x"}]})),
+        ok(&json!({"data": null})),
+    ];
+    for failure in failures {
         let (seven, observed) = closed_pr(7);
         let graphql =
             json!({"data": {"repository": {"open": {"nodes": []}, "t7": seven, "ref": null}}});
@@ -1466,10 +1537,78 @@ async fn a_poll_that_fails_is_asked_once_more_without_the_merge_states() {
             (snapshot.prs, snapshot.unreadable),
             (vec![observed], vec![])
         );
-        let asks = |request: &String| request.contains("mergeStateStatus");
-        let asked: Vec<bool> = requests.lock().unwrap().iter().map(asks).collect();
-        assert_eq!(asked, [false, true, false]);
+        let asks = |request: &String| {
+            ["mergeStateStatus", "timelineItems"].map(|extra| request.contains(extra))
+        };
+        let asked: Vec<[bool; 2]> = requests.lock().unwrap().iter().map(asks).collect();
+        assert_eq!(asked, [[false; 2], [true; 2], [false; 2]]);
     }
+}
+
+/// None of these is about the extras, so the same answer would come again. The
+/// limits with status 200 are built from GitHub's documentation: no real one
+/// was seen.
+#[tokio::test]
+async fn a_poll_that_github_refuses_or_limits_is_asked_once() {
+    let said = |answer: serde_json::Value| answer.to_string();
+    let limit = "You have exceeded a secondary rate limit. Please wait a few minutes.";
+    let cases = [
+        (401, said(json!({"message": "Bad credentials"})), false),
+        (
+            403,
+            said(json!({"message": "Resource not accessible"})),
+            false,
+        ),
+        (
+            200,
+            said(json!({"errors": [{"type": "RATE_LIMITED", "message": "x"}]})),
+            true,
+        ),
+        (
+            200,
+            said(json!({"data": null, "errors": [{"message": limit}]})),
+            true,
+        ),
+        (200, said(json!({"message": limit})), true),
+    ];
+    for (status, body, is_limit) in cases {
+        // A second try would get an answer too.
+        let answer = || (status, vec![], body.clone());
+        let (base, requests) = serve(vec![ok(&json!([])), answer(), answer()]).await;
+        let gh = client(&base);
+
+        let before = wall_clock();
+        let error = gh.observe(&repo(), "master", &[7]).await.unwrap_err();
+        let after = wall_clock();
+
+        assert_eq!(requests.lock().unwrap().len(), 2, "{body}");
+        if let GitHubError::RateLimited { status, until, .. } = error {
+            assert!(is_limit, "{body}");
+            assert_eq!(status, 200);
+            let wait = Span::secs(120);
+            assert!(before + wait <= until && until <= after + wait, "{body}");
+        } else {
+            assert!(!is_limit, "{body}: {error:?}");
+        }
+    }
+}
+
+/// People choose the names in a pull request.
+#[tokio::test]
+async fn a_name_with_the_words_of_a_limit_is_none() {
+    let (mut seven, mut observed) = closed_pr(7);
+    seven["baseRefName"] = json!("RATE_LIMITED rate limit");
+    observed.base = "RATE_LIMITED rate limit".into();
+    let graphql =
+        json!({"data": {"repository": {"open": {"nodes": []}, "t7": seven, "ref": null}}});
+    let (base, _) = serve(vec![ok(&json!([])), ok(&graphql)]).await;
+
+    let snapshot = client(&base)
+        .observe(&repo(), "master", &[7])
+        .await
+        .unwrap();
+
+    assert_eq!(snapshot.prs, [observed]);
 }
 
 /// Nothing was asked for that could have failed the poll.
@@ -2838,29 +2977,29 @@ async fn a_used_up_graphql_budget_holds_back_no_rest_call() {
 async fn a_used_up_budget_is_no_refusal() {
     let limited =
         json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]});
-    let (base, seen) = serve(vec![
-        (200, used_up("graphql"), limited.to_string()),
-        (403, used_up("graphql"), USED_UP.into()),
-        (403, used_up("core"), USED_UP.into()),
-    ])
-    .await;
-    let gh = client(&base);
+    for (status, body) in [(200, limited.to_string()), (403, USED_UP.to_owned())] {
+        let (base, seen) = serve(vec![
+            (status, used_up("graphql"), body),
+            (403, used_up("core"), USED_UP.into()),
+        ])
+        .await;
+        let gh = client(&base);
 
-    let errors = [
-        gh.arm_state(&pr_ref(7)).await.unwrap_err(),
-        gh.arm_state(&pr_ref(7)).await.unwrap_err(),
-        gh.arm_state(&pr_ref(7)).await.unwrap_err(),
-        read(&gh).await.unwrap_err(),
-        read(&gh).await.unwrap_err(),
-    ];
+        let errors = [
+            gh.arm_state(&pr_ref(7)).await.unwrap_err(),
+            gh.arm_state(&pr_ref(7)).await.unwrap_err(),
+            read(&gh).await.unwrap_err(),
+            read(&gh).await.unwrap_err(),
+        ];
 
-    let limits: Vec<bool> = errors
-        .iter()
-        .map(|e| matches!(e, GitHubError::RateLimited { .. }))
-        .collect();
-    assert_eq!(limits, [false, true, true, true, true], "{errors:?}");
-    assert!(!errors.iter().any(GitHubError::is_refusal), "{errors:?}");
-    assert_eq!(seen.lock().unwrap().len(), 3);
+        let limits: Vec<bool> = errors
+            .iter()
+            .map(|e| matches!(e, GitHubError::RateLimited { .. }))
+            .collect();
+        assert_eq!(limits, [true; 4], "{errors:?}");
+        assert!(!errors.iter().any(GitHubError::is_refusal), "{errors:?}");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
 }
 
 /// Every other limit is on the token: `Retry-After`, a secondary limit, and

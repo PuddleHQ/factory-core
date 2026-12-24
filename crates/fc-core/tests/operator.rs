@@ -16,10 +16,10 @@ use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     AttemptReason, AttestedBy, BranchAttestation, Cause, Check, Conclusion, CoreConfig, DepCause,
-    Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobOutcome, JobState, MergeState,
-    Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice,
-    RuntimeInfo, SampleSource, StopScope, TaskKind, TaskSource, Taskless, TasklessWork, Tier,
-    Totals, UsageWindow, Work,
+    Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobOutcome, JobState, LastRemoval,
+    MergeState, Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject,
+    RuntimeChoice, RuntimeInfo, SampleSource, StopScope, TaskKind, TaskSource, Taskless,
+    TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptCreated, AttemptRejected, AttemptStarted, CoreBooted, DeathClassified,
@@ -640,6 +640,7 @@ impl Core {
             }],
             auto_merge: false,
             queue_entry: None,
+            last_removal: LastRemoval::Never,
             merge_commit_sha: None,
             changed_files: None,
             observed_at: now(),
@@ -1967,6 +1968,7 @@ async fn the_state_of_a_pr_in_the_status_agrees_with_the_review_beside_it() {
             checks: vec![passed("ci"), passed("review")],
             auto_merge: false,
             queue_entry: None,
+            last_removal: LastRemoval::Never,
             state: PrState::Open,
             observed_at: now(),
             changed_files: None,

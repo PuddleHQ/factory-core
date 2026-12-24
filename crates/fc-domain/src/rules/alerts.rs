@@ -266,33 +266,50 @@ fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         task.is_some_and(|task| owns(task, &record.pr))
     };
     state.landings.iter().filter(owned).filter_map(|record| {
+        let subject = Subject::Pr {
+            pr: record.pr.clone(),
+        };
+        let head = &record.head_sha;
         let why = match record.stall()? {
             Stall::PassedOver => {
                 may_arm(state, record)?.ok()?;
                 format!(
-                    "GitHub could merge it and did not queue it after {} arms. The core arms it \
+                    "{head}: GitHub could merge it and did not queue it after {} arms. The core arms it \
                      again each time GitHub could merge it for {} min. Add it to the merge queue \
                      on GitHub",
                     knobs::UNQUEUED_ARMS_ALERT,
                     knobs::QUEUE_WAIT_SLOW.as_secs() / 60
                 )
             }
-            Stall::Held(says) => format!(
-                "it is armed, its required checks pass, and after {} min GitHub said `{}`{}. \
-                 Look on GitHub for the rule that holds it, such as a missing code scanning result",
-                knobs::BLOCKED_WAIT.as_secs() / 60,
-                name(says),
-                still_running(record)
-            ),
+            Stall::Held(says) => {
+                let said = format!(
+                    "{head}: it is armed, its required checks pass, and after {} min GitHub said `{}`",
+                    knobs::BLOCKED_WAIT.as_secs() / 60,
+                    name(says)
+                );
+                // It names the checks of its raise. With those of now, each one
+                // that ends would end the alert and raise it again.
+                let stands = |alert: &&Alert| {
+                    alert.kind == AlertKind::PrNotQueued
+                        && alert.subject == subject
+                        && alert.detail.starts_with(&said)
+                };
+                if let Some(alert) = state.alerts.iter().find(stands) {
+                    return Some(alert.clone());
+                }
+                format!(
+                    "{said}{}. Look on GitHub for the rule that holds it, such as a missing code \
+                     scanning result",
+                    still_running(record)
+                )
+            }
         };
         Some(Alert {
             kind: AlertKind::PrNotQueued,
-            subject: Subject::Pr {
-                pr: record.pr.clone(),
-            },
+            subject,
             detail: format!(
-                "{}: {why}, or get a new head with `core task unstick {} --reason <text>`",
-                record.head_sha, record.task_id
+                "{why}, or get a new head with `core task unstick {} --reason <text>`",
+                record.task_id
             ),
         })
     })

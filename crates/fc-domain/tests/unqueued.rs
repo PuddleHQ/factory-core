@@ -625,6 +625,32 @@ fn the_alert_names_the_checks_that_still_run() {
     assert_eq!(after, [EventBody::AlertRaised(not_queued(SCANNING))]);
 }
 
+/// The text says which checks ran when the alert came. It ended and came back
+/// for each check that ended (issue 105).
+#[test]
+fn a_check_that_ends_does_not_raise_the_alert_again() {
+    let mut sim = armed_pr();
+    poll(&mut sim, scanning());
+    let raised = poll_after(&mut sim, Span::mins(15), scanning());
+
+    let mut seen = scanning();
+    let ended = seen.checks.iter().position(|check| check.name == "CodeQL");
+    seen.checks[ended.expect("CodeQL runs")].conclusion = Some(Conclusion::Success);
+    let one_ends = poll(&mut sim, seen);
+    let blocked = poll(&mut sim, held());
+
+    assert_eq!(raised, [EventBody::AlertRaised(not_queued(SCANNING))]);
+    assert_eq!(one_ends, []);
+    assert_eq!(
+        blocked,
+        [
+            EventBody::AlertCleared(not_queued(SCANNING)),
+            EventBody::AlertRaised(not_queued(HELD)),
+        ],
+        "another word of GitHub is another alert"
+    );
+}
+
 /// `UNSTABLE` with a scan that still runs is what the live trial showed. The
 /// scan is no reason to arm again, and none for an alert within the wait.
 #[test]
