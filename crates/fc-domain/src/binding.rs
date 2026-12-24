@@ -9,6 +9,7 @@
 use crate::ids::{DecisionId, JobId, PoolId, RuntimeName, Size, Tags, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{StopScope, Subject};
+use crate::pace::{PaceHold, PaceMode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -52,6 +53,12 @@ pub enum Binding {
         #[serde(flatten)]
         hold: UsageHold,
     },
+    /// The pool is close to its pacing line or over it, and the work is not P0.
+    Pace {
+        pool: PoolId,
+        #[serde(flatten)]
+        hold: PaceHold,
+    },
     /// Another row may change a file that this one is to change.
     Overlap {
         file: String,
@@ -87,6 +94,7 @@ pub enum BindingKind {
     Needs,
     Stop,
     Usage,
+    Pace,
     Overlap,
     AreaCap,
     Runtime,
@@ -113,7 +121,8 @@ impl IdleReason {
             Some(BindingKind::Stop) => Self::Stop,
             Some(BindingKind::Usage) => Self::Usage,
             Some(
-                BindingKind::Overlap
+                BindingKind::Pace
+                | BindingKind::Overlap
                 | BindingKind::AreaCap
                 | BindingKind::Runtime
                 | BindingKind::Reservation,
@@ -145,11 +154,17 @@ impl Binding {
             Self::Needs { .. } => BindingKind::Needs,
             Self::Stop { .. } => BindingKind::Stop,
             Self::Usage { .. } => BindingKind::Usage,
+            Self::Pace { .. } => BindingKind::Pace,
             Self::Overlap { .. } => BindingKind::Overlap,
             Self::AreaCap { .. } => BindingKind::AreaCap,
             Self::Runtime { .. } => BindingKind::Runtime,
             Self::Reservation { .. } => BindingKind::Reservation,
         }
+    }
+
+    /// Whether the pace of slow mode holds.
+    pub(crate) fn is_slow(&self) -> bool {
+        matches!(self, Self::Pace { hold, .. } if hold.mode == PaceMode::Slow)
     }
 
     /// Whether both name one reason. Another end, reset time or size is the
@@ -168,6 +183,9 @@ impl Binding {
             }
             Self::Usage { pool, hold } => {
                 matches!(other, Self::Usage { pool: p, hold: h } if p == pool && h.same_state(*hold))
+            }
+            Self::Pace { pool, hold } => {
+                matches!(other, Self::Pace { pool: p, hold: h } if p == pool && h.same_state(*hold))
             }
             Self::Overlap { .. } => self == other,
             Self::AreaCap { area, running: _ } => {
@@ -234,6 +252,9 @@ impl fmt::Display for Binding {
                 }
                 UsageHold::Stale => write!(f, "no fresh usage sample of {pool}"),
             },
+            Self::Pace { pool, hold } => {
+                f.write_str(&hold.words(pool, |time| format!("{} ms", time.0)))
+            }
             Self::Overlap {
                 task_id,
                 files_unknown: true,

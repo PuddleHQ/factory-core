@@ -49,6 +49,20 @@ pub(super) fn usage(board: &Board<'_>, choice: &RuntimeChoice) -> Result<(), Bin
         })
 }
 
+/// Gate 4: the choice's pool is at its pacing line, or close to it with no
+/// start left. Whether the pace may hold the candidate is for the caller.
+pub(super) fn pace(board: &Board<'_>, choice: &RuntimeChoice) -> Result<(), Binding> {
+    let pool = choice.pool.as_ref();
+    pool.and_then(|pool| {
+        let hold = board.paces.get(pool).copied()?;
+        Some(Binding::Pace {
+            pool: pool.clone(),
+            hold,
+        })
+    })
+    .map_or(Ok(()), Err)
+}
+
 /// Gate 5: another row may change a file that this one names.
 pub(super) fn overlap(board: &Board<'_>, row: &Task) -> Result<(), Binding> {
     board.taken().file_of(row).map_or(Ok(()), |shared| {

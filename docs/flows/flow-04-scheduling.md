@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J58 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J64 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -48,7 +48,7 @@ the queue is dry and flow 11 consults the generators.
 
 **Binding**: the one constraint that holds a row or job, the first that fails
 in the order of §2 and then §4. The code has the bindings of the filters and gates that
-it has: `backoff`, `deps`, `needs`, `stop`, `usage`, `overlap`, `area-cap`,
+it has: `backoff`, `deps`, `needs`, `stop`, `usage`, `pace`, `overlap`, `area-cap`,
 `runtime` and `reservation` (`crates/fc-domain/src/binding.rs`). Each other one comes with its gate.
 
 | binding | set by | carries |
@@ -59,7 +59,7 @@ it has: `backoff`, `deps`, `needs`, `stop`, `usage`, `overlap`, `area-cap`,
 | `stop` | §4 | the scope and the end |
 | `usage` | §4 | the pool, `stop` (with its reset time, if one is known) or `stale` |
 | `judge` | §4 | the pool |
-| `pace` | §4, §5 | the pool, the window, used %, the line %, `hold` or `slow` |
+| `pace` | §4, §5 | the pool, the window, used %, the line %, `hold` or `slow`, and when the next start can come, if that is known |
 | `overlap` | §4 | the file and the task that holds it |
 | `area-cap` | §4 | the area and its running count |
 | `runtime` | §4 | the runtime and tags that no online host offers with a free slot. No runtime when the config names none for the tier |
@@ -411,10 +411,43 @@ reviews off the host as it keeps workers off it, because its purpose is to free 
 with the binding `stop`. A head whose row has an `unstick` that a STOP holds gets no review meanwhile,
 as under a hard STOP ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)).
 
+**The pace holds a review as it holds its row** (**judgment**, F4-J59). A review is a candidate
+(§1), and over the line nothing launches that is not P0 (§5, confirmed). So the review of a P0 row
+passes, by the exemptions of its row (§3), and any other one waits, unless a P0 row waits for it
+(F4-J64, below). It is also one of the 2 starts of slow mode. A finished head can therefore wait for
+its review until the line has risen.
+
+**The pace lets pass what a P0 row waits for** (**judgment**, F4-J64). P0 runs up to the stop at 90 %
+(§5, confirmed). A finished P2 row keeps its files and its place while the pace holds its review, and in
+the week that can last for days. So the pace treats a review, a relaunch and an `unstick` of a row as
+P0 work when both hold:
+
+- a P0 row in the queue has the binding `overlap`, `area-cap` or `deps`, and that binding names the row;
+- the row has begun: a run of it has started, now or before. So a row with an open PR has begun, and so
+  has a row that lost its run and is back in the queue. A rejected attempt ran nothing.
+
+- **A row that has not begun stays paced**, also when a P0 row has a dep on it. It would be new work
+  that is not P0 over the line, which is what the user ruled out.
+- **The binding decides.** A P0 row that waits for a STOP, a backoff or a decision first lets nothing
+  pass, because the end of the other row would not start it.
+- **It goes on through rows that have begun.** When the named row waits itself for a file or a place,
+  the rows with those pass too.
+- **It ends with the wait.** The core reads it from the board in each pass. A run that has started goes
+  on, and its next attempt is paced again.
+- **It can start more than the P0 row needs.** In a full area every holder that has begun passes, and
+  one of them would free a place. The reviews of finished work pass also when no host fits the P0 row:
+  its binding is still the wait for the row before it, and `unfittable` stands beside it.
+- **It can be missing with two pools for a tier** (known gap). When the stop of the first pool holds the
+  P0 row, its binding names that pool and no row, also when a file or a place is all that keeps it from
+  the second pool. Then the pace holds that other row until its line has risen.
+- **It changes the pace alone.** Such a start takes no start of slow mode, and `attempt.created` records
+  that. The stop of the pool, a STOP and the host hold it as before, and its place in the order stays.
+
 **What a held row keeps.** A STOP blocks launches only. A row that it holds after a death keeps the
 files of its open PR and, while it is `running`, its place in the area. So a row that the STOP does not
 name can wait behind it (gates 5 and 6), and `core status` names the holder, whose own line names the
-STOP.
+STOP. A row that the pace holds keeps the same, but it holds no P0 row back for long: the pace then lets
+it finish (F4-J64).
 
 **`core task unstick` passes the gates of a launch** (**judgment**, F4-J33). It is outside
 the queue (J98), so no filter, no order, no overlap and no area cap applies to it, and the
@@ -551,7 +584,9 @@ the effects and changes the line (**judgment**, F4-J9):
 - `used ≥ 85 % of the line` in either window: mode `slow`.
 - Otherwise there is no limit from pacing.
 - If both windows are over, the stricter mode applies and its window is named. With equal
-  modes that is the 5 h window (**judgment**, F4-J31).
+  modes that is the window that leaves the mode last, because its end is the one that counts, as for
+  two STOPs (F4-J55). A window with no known reset comes last of all, and at the same end the 5 h window
+  is named (**judgment**, F4-J31).
 
 The factory may spend a large part of a fresh window at once, and it cannot
 spend the whole window early. The 80 % ceiling needs no rule of its own, since it
@@ -570,10 +605,29 @@ about every 30 min (verified). The core passes on every input, so "2 a pass"
 would limit nothing. The start of a non-P0 `unstick` is one of the 2. An attempt that the
 daemon rejected does not count, because it ran nothing (**judgment**, F4-J31).
 
+- **Which starts count** (**judgment**, F4-J63). Every start on the pool in the last 30 min, also
+  one from before the mode was `slow`. A start counts from its dispatch, and `attempt.created` says in
+  `paced` whether it does: not for P0 work, and not for work that a P0 row waited for at that moment
+  (F4-J64). The fold keeps them from that event and from `attempt.rejected`, so a
+  restart of the core and a replay count the same ones.
+
+**When the next start can come** (**judgment**, F4-J60). The line rises with time, so a wait ends
+without a new sample. The binding names that time, `core status` shows it, and the core wakes up at
+it. It is the first moment at which the pool admits a start if nothing more is used:
+
+- at the line, when the line is over the use, in both windows, or when the window resets;
+- in slow mode, when the older of the last 2 starts is 30 min ago, or when 85 % of the line is over
+  the use, whichever is first.
+
+Another sample moves it. It has no time when a window at its line has no known reset. The line is
+rounded down to 0.01 %.
+
 **Edges.** The elapsed share comes from `resets_at` and `tick.clock`. With no
 `resets_at` the share is 0, the strictest line. A window whose reset has passed
 holds nothing: not in pacing, and not as `stop` or `judge` (for `judge` **judgment**,
-F4-J29).
+F4-J29). A reset that is further away than the window is long gives the share 0 too. The clock of
+the core never goes back (J47), so neither does a line. A pool with no fresh sample is `stale`, and
+gate 2 holds the row before the pace does.
 
 **What pacing cannot see.** A sample is up to 20 min old, and a launch costs
 usage only later. Many launches on one sample can overshoot the line. The host
@@ -622,6 +676,11 @@ usage sample, a reset or 20 min without a sample, and a host changes when an att
 or ends, with a heartbeat, or after 30 s of silence. A slot that frees up and is filled in the
 same pass changes nothing, because the core records after the walk.
 
+- **A row that waits on the pace for hours** records one event when the wait starts, and one when the
+  mode or the window that is named changes. A sample that only changes the percentages records
+  nothing, and neither does the line as it rises within one mode. Between two samples the mode can
+  only fall from `hold` to `slow`. So the pace gives a waiting row at most two events for each sample,
+  one with the sample and one when the line passes the use.
 - **A restart of the core repeats nothing.** The binding is in the state, and the state comes
   back with it. No host is registered until its daemon connects again. A row that waited for
   room (`reservation`) is therefore bound by `runtime` in between, and both changes are
@@ -710,9 +769,9 @@ has the events.
 *The 2 h of `idle`*:
 
 - **They start when the factory last went on by itself** (**judgment**, F4-J57), or when the last run
-  ended. Each `tick.clock` that finds nothing live and an end ahead moves the start to its time. So the
-  end of a STOP, the reset of a pool and the end of a backoff each give 2 h: after a reset the probe
-  has that time to bring a sample.
+  ended. Each `tick.clock` and each `core.booted` that finds nothing live and an end ahead moves the
+  start to its time. So the end of a STOP, the reset of a pool, the end of a backoff and the next start
+  that the pace allows (F4-J62) each give 2 h: after a reset the probe has that time to bring a sample.
 - **Another `idle_reason` or binding does not start them again.** Otherwise a host that misses its lease
   every 100 min could keep the alert away for ever, because the reason goes from `stop` to `limit` and
   back. The alert names the reason, so while it stands another reason clears it and raises it anew. The
@@ -726,7 +785,8 @@ has the events.
   does not show it, and a row that is blocked or at its pull request is in no queue. So `idle` stays
   away only when each open row, and each job of no row, has an end ahead:
   - **A `queued` row, or one whose `unstick` waits**, has the end of what holds it:
-    - a STOP, a backoff, a hold of the pace, or a usage hold with a known reset ends by itself;
+    - a STOP, a backoff, or a usage hold with a known reset ends by itself. So does a hold of the pace
+      when the next start that it allows is known (F4-J62);
     - `overlap` ends with the wait of the row that holds the file, and `area-cap` with that of one row that
       is `running` in the area at that moment. The binding on record can name rows that left it;
     - `deps` ends when each open task that it names has an end ahead. A task that ended without the work
@@ -749,7 +809,8 @@ has the events.
   each row.
 - The time without a live attempt counts from the end of the last one, and from the first boot of
   a factory that never ran one. A time that the core was down counts, since nothing ran then
-  either.
+  either. It does not count when an end was ahead as the core went down: a STOP, a reset or a pace
+  that ended meanwhile gives 2 h from the boot.
 
 *The 3 h of `reservation-wait`*:
 
@@ -762,10 +823,13 @@ has the events.
   with each run. In a busy repo that would keep the alert away for ever. The alert can then
   come early for a row that waited long for a file.
   The detail of the alert says that this time counts.
+- **They go on while it is bound by `pace` in slow mode** (**judgment**, F4-J61). Two smaller rows
+  start in every 30 min then and can take the room each time. Over the line nothing starts that
+  could take it, except P0 work, so a `hold` ends them.
 - They end when the row launches, or when a filter or another gate binds it. So the time under a
   STOP never counts as time in which smaller rows took the room.
 - **The alert is raised only while the row is bound by `reservation`.** Once raised, it stands
-  through a time at those three gates.
+  through a time at those gates.
 - A row that no host could ever fit can have both `unfittable` and `reservation-wait`.
 
 *The 15 min of `pr-files-unknown`* (**judgment**, F4-J52):
@@ -927,6 +991,13 @@ for example `area=ui STOP until 2026-12-24T17:00:00Z`. A PR names the
 landing STOP while that takes its head out, or holds the arm of a head that would be armed
 without it (**judgment**, F4-J48). With no STOP on, the output has nothing about one.
 
+A row, an `unstick` or a review that the pace holds shows what is used, the line and the next start
+(F4-J60). At 17:00Z, with 40 % of the 5 h window gone, or with no reset time:
+
+- `the use of the 5 h window of sub is 70 % and has reached the pacing line of 56 %; the next start can come at 2026-12-24T18:45:04Z if no more is used`
+- `the use of the 5 h window of sub is 50 % and is close to the pacing line of 56 %, so only 2 jobs start in 30 min; the next start can come at 2026-12-24T17:21:13Z if no more is used`
+- `the use of the 5 h window of sub is 45 % and has reached the pacing line of 40 %; no reset time is known, so the next start is not known either`
+
 ## 11. Judgments introduced by this flow
 
 - **F4-J1**: candidates include jobs without a row, for their first attempt and every
@@ -983,7 +1054,8 @@ without it (**judgment**, F4-J48). With no STOP on, the output has nothing about
 - **F4-J30** (2026-12-22): when every choice of a tier is refused, the first choice's binding
   is shown.
 - **F4-J31** (2026-12-22): slow mode counts an `unstick` and no rejected attempt; the stricter
-  window is named.
+  window is named. Corrected 2026-12-24: of two windows in one mode it is the last to end. It was the
+  5 h one, and the time beside it could be that of the week.
 - **F4-J32** (2026-12-22): `idle` needs 2 h without a live attempt and 2 h of one reason, and
   waits for the end of a backoff too. Since F4-J57 that is the end of its own row only.
 - **F4-J33** (2026-12-22): the STOP, usage, `judge`, pacing and host gates hold
@@ -1065,6 +1137,27 @@ without it (**judgment**, F4-J48). With no STOP on, the output has nothing about
   `idle_reason`, because a host that comes and goes under a STOP on its tag then kept `idle` away for ever.
 - **F4-J58** (2026-12-24, adds to F4-J8): a STOP on an area or a class holds no review, and one on a
   host tag keeps reviews off that host.
+- **F4-J59** (2026-12-24, adds to F4-J9): the pace holds a review unless its row is P0 or a P0 row
+  waits for it (F4-J64). Rejected: to let every review pass so that finished work lands, because the
+  user confirmed that over the line nothing launches that is not P0 (G1). F4-J58 is no precedent, since
+  no confirmed rule names a review under a STOP on an area.
+- **F4-J60** (2026-12-24, adds to F4-J9 and F4-J34): the binding `pace` names the next start that is
+  possible, counted with the use of the last sample. It is a number and no part of the subject.
+- **F4-J61** (2026-12-24, adds to F4-J38 and F4-J51): the 3 h of `reservation-wait` go on in slow
+  mode and end at the line. The alert says that this time counts.
+- **F4-J62** (2026-12-24, adds to F4-J32 and F4-J38): no `idle` while the next start that the pace
+  allows is known, for the rows that the pace holds, those behind them, and those at their pull request
+  whose review it holds. By F4-J57 any other open row needs its own end, and the 2 h start when such a
+  wait ends.
+- **F4-J63** (2026-12-24, adds to F4-J10 and F4-J31): slow mode counts the starts of the last 30 min
+  from their dispatch, also those from before it began.
+- **F4-J64** (2026-12-24, corrects F4-J59): the pace lets pass the work of a row that has begun and
+  that a waiting P0 row waits for. A row has begun when a run of it has started. Without this rule, two
+  finished P2 rows of an area kept a P0 row waiting for 60 h, until the week's line had risen. It can
+  start more than needed: every holder of a full area, and work before a P0 row that no host fits. Known
+  gap: with two pools for a tier it can be missing, because the P0 row then names the stop of the first
+  pool. Rejected: to let a row pass that has not begun, because that is new work that is not P0 over the
+  line. Rejected: to let every review pass (F4-J59).
 
 All are reversible defaults.
 

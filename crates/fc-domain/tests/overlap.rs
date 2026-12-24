@@ -10,6 +10,8 @@ mod common;
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, IdleReason, UsageHold, Waiter};
 use fc_domain::model::*;
+use fc_domain::pace::PaceMode;
+use fc_domain::pace::PaceWindow::{self, FiveH, SevenD};
 use fc_domain::payload::*;
 use fc_domain::placement::Board;
 use fc_domain::*;
@@ -872,24 +874,143 @@ fn stopped(state: &State, row: &state::Task) -> Option<Binding> {
     })
 }
 
-/// The gates 1, 5 and 6 as flow 4 §4 words them, one row against every other.
-/// `None` lets the row launch. Of these an `unstick` passes only the first.
-fn by_the_flow(state: &State, row: &state::Task, is_unstick: bool) -> Option<Binding> {
+/// The pace of flow 4 §5: the mode and the window that hold a row that it may
+/// hold. `starts` are those that slow mode counts.
+fn paced(state: &State, starts: &[Timestamp]) -> Option<(PaceMode, PaceWindow)> {
+    let sample = state.pools[&POOL.into()].last_sample.as_ref().unwrap();
+    let mode = |window: UsageWindow, burst: i64, hours: i64, now: Timestamp| {
+        let span = Span::hours(hours).0;
+        let left = window.resets_at.map_or(span, |at| (at - now).0);
+        let line = burst + (8_000 - burst) * (span - left.min(span)) / span;
+        let used = i64::from(window.used.0);
+        match () {
+            () if left <= 0 || used * 100 < line * 85 => None,
+            () if used < line => Some(PaceMode::Slow),
+            () => Some(PaceMode::Hold),
+        }
+    };
+    // The mode, and the first time at which the window has left it.
+    let wait = |window: UsageWindow, burst: i64, hours: i64| {
+        let now = mode(window, burst, hours, state.now);
+        let (mut from, mut to) = (state.now.0, window.resets_at.map_or(i64::MAX, |at| at.0));
+        while window.resets_at.is_some() && from + 1 < to {
+            let middle = i64::midpoint(from, to);
+            if mode(window, burst, hours, Timestamp(middle)) < now {
+                to = middle;
+            } else {
+                from = middle;
+            }
+        }
+        (now, to)
+    };
+    let five = wait(sample.five_h, 4_000, 5);
+    let seven = wait(sample.seven_d, 2_000, 168);
+    let window = if five >= seven { FiveH } else { SevenD };
+    let mode = five.max(seven).0?;
+    let recent = starts
+        .iter()
+        .filter(|start| state.now - **start < Span::mins(30));
+    (mode == PaceMode::Hold || recent.count() >= 2).then_some((mode, window))
+}
+
+/// Gate 2: the pool is at its stop of 90 % with a reset ahead, or its sample is
+/// 20 min old. In these walks no reset of a stop is unknown.
+fn usage_hold(state: &State) -> Option<Binding> {
+    let sample = state.pools[&POOL.into()].last_sample.as_ref().unwrap();
+    let window = sample.five_h;
+    let reset_at = window.resets_at.filter(|at| state.now < *at);
+    let hold = if window.used >= Bp::pct(90) && reset_at.is_some() {
+        UsageHold::Stop { reset_at }
+    } else if state.now - sample.sampled_at >= Span::mins(20) {
+        UsageHold::Stale
+    } else {
+        return None;
+    };
+    Some(usage(hold))
+}
+
+/// Whether the pace may hold the row: not when it is P0, and not when it has
+/// begun and a P0 row that waits cannot start before its end.
+fn may_be_paced(state: &State, row: &state::Task) -> bool {
+    let first = state.tasks.values().filter(|t| t.priority == Priority::P0);
+    let mut next: Vec<&state::Task> = first.collect();
+    let mut seen = BTreeSet::new();
+    while let Some(waits) = next.pop() {
+        for task_id in waits_for(state, waits) {
+            let holder = &state.tasks[&task_id];
+            let mut runs = holder.jobs.iter().flat_map(|job| &state.jobs[job].attempts);
+            let has_begun = runs.any(|attempt| attempt.run.is_some());
+            if has_begun && seen.insert(task_id) {
+                next.push(holder);
+            }
+        }
+    }
+    row.priority != Priority::P0 && !seen.contains(&row.task_id)
+}
+
+/// The rows that a queued row waits for, by its first filter or gate.
+fn waits_for(state: &State, row: &state::Task) -> Vec<TaskId> {
+    let TaskState::Queued { not_before } = row.state else {
+        return vec![];
+    };
+    if not_before.is_some_and(|end| state.now < end) {
+        return vec![];
+    }
+    let is_open = |dep: &&TaskId| !state.tasks[*dep].state.is_terminal();
+    let deps: Vec<TaskId> = row.deps.keys().filter(is_open).copied().collect();
+    if !deps.is_empty() || stopped(state, row).is_some() || usage_hold(state).is_some() {
+        return deps;
+    }
+    match shared(state, row) {
+        Some(Binding::Overlap { task_id, .. }) => vec![task_id],
+        Some(Binding::AreaCap { running, .. }) => running.into_iter().collect(),
+        _ => vec![],
+    }
+}
+
+/// The gates 1, 2, 4, 5 and 6 as flow 4 §4 words them, one row against every
+/// other. `None` lets the row launch. An `unstick` passes the last two. The
+/// numbers of a pace are those of `found`.
+fn by_the_flow(
+    state: &State,
+    starts: &[Timestamp],
+    row: &state::Task,
+    is_unstick: bool,
+    found: Option<&Binding>,
+) -> Option<Binding> {
     let stop = stopped(state, row);
-    if stop.is_some() || is_unstick {
+    if stop.is_some() {
         return stop;
     }
-    let open: fn(&State, &state::Task) -> Vec<Option<Vec<String>>> = |state, task| {
-        let records = task.prs.iter().filter_map(|pr| state.landing(pr));
-        let shown = records
-            .filter(|record| record.is_open())
-            .map(|record| record.observation.clone().and_then(|o| o.changed_files));
-        let mut files: Vec<_> = shown.collect();
-        if files.is_empty() && task.pr_intent.is_some() {
-            files.push(None);
-        }
-        files
-    };
+    let hold = usage_hold(state);
+    if hold.is_some() {
+        return hold;
+    }
+    let pace = paced(state, starts).filter(|_| may_be_paced(state, row));
+    if let Some((mode, window)) = pace {
+        let is_it = |found: &&Binding| matches!(found, Binding::Pace { hold, .. } if (hold.mode, hold.window) == (mode, window));
+        let binding = found.filter(is_it).cloned();
+        assert!(binding.is_some(), "{mode:?} of {window:?}, not {found:?}");
+        return binding;
+    }
+    if is_unstick { None } else { shared(state, row) }
+}
+
+/// What the open pull requests of the row change. `None` is unknown.
+fn open_prs(state: &State, task: &state::Task) -> Vec<Option<Vec<String>>> {
+    let records = task.prs.iter().filter_map(|pr| state.landing(pr));
+    let shown = records
+        .filter(|record| record.is_open())
+        .map(|record| record.observation.clone().and_then(|o| o.changed_files));
+    let mut files: Vec<_> = shown.collect();
+    if files.is_empty() && task.pr_intent.is_some() {
+        files.push(None);
+    }
+    files
+}
+
+/// The gates 5 and 6.
+fn shared(state: &State, row: &state::Task) -> Option<Binding> {
     let mut files = row.footprint.files.clone();
     files.retain(|file| !file.contains('*'));
     files.sort();
@@ -897,10 +1018,10 @@ fn by_the_flow(state: &State, row: &state::Task, is_unstick: bool) -> Option<Bin
         let tasks = state.tasks.values();
         tasks.filter(|t| t.task_id != row.task_id && t.repo == row.repo && !t.state.is_terminal())
     };
-    if open(state, row).is_empty() {
+    if open_prs(state, row).is_empty() {
         for file in files {
             let holder = others().find_map(|other| {
-                let prs = open(state, other);
+                let prs = open_prs(state, other);
                 let in_flight = other.state == TaskState::Running || !prs.is_empty();
                 let shown = prs.iter().flatten().flatten().any(|c| *c == file);
                 let named = in_flight && other.footprint.files.contains(&file);
@@ -938,21 +1059,70 @@ struct Walk {
     dice: Dice,
     state: State,
     clock: Timestamp,
+    five_h: UsageWindow,
+    seven_d: UsageWindow,
+    sampled_at: Timestamp,
+    has_probe: bool,
+    /// The starts that slow mode counts.
+    starts: Vec<Timestamp>,
     reached: BTreeSet<&'static str>,
 }
 
 impl Walk {
     fn new(seed: u64) -> Self {
-        let mut sim = Sim::ready();
+        let mut sim = Sim::ready_on_subscription();
         sim.input(EventBody::HostRegistered(roomy("h1")));
         sim.input(enrol_host("h2"));
         sim.input(EventBody::HostRegistered(roomy("h2")));
-        Self {
+        let unused = UsageWindow {
+            used: Bp(0),
+            resets_at: None,
+        };
+        let mut walk = Self {
             dice: Dice(seed),
             state: sim.state,
             clock: T0,
+            five_h: unused,
+            seven_d: unused,
+            sampled_at: T0,
+            has_probe: true,
+            starts: vec![],
             reached: [].into(),
+        };
+        walk.sample();
+        walk
+    }
+
+    fn sample(&mut self) {
+        let body = self.usage_now();
+        self.input(&body);
+    }
+
+    fn usage_now(&mut self) -> EventBody {
+        self.sampled_at = self.clock;
+        let mut body = sample(0, 0, self.clock);
+        if let EventBody::UsageSampled(sampled) = &mut body {
+            sampled.five_h = self.five_h;
+            sampled.seven_d = self.seven_d;
         }
+        body
+    }
+
+    /// More or less of a window is used, or another one began.
+    fn usage(&mut self) {
+        let mut window = |spans: &[Option<Span>]| UsageWindow {
+            used: Bp::pct(self.of(&[10, 20, 35, 45, 60])),
+            resets_at: self.of(spans).map(|span| self.clock + span),
+        };
+        let five_h = window(&[
+            None,
+            Some(Span::mins(20)),
+            Some(Span::hours(2)),
+            Some(Span::hours(5)),
+        ]);
+        let seven_d = window(&[Some(Span::hours(1)), Some(Span::hours(80))]);
+        (self.five_h, self.seven_d) = (five_h, seven_d);
+        self.sample();
     }
 
     /// Records `body`, and checks every launch of the pass against the board
@@ -966,7 +1136,15 @@ impl Walk {
             {
                 let row = &before.tasks[&task_id];
                 let is_unstick = launch.reason == AttemptReason::Unstick;
-                assert_eq!(by_the_flow(&before, row, is_unstick), None, "{launch:?}");
+                let held = by_the_flow(&before, &self.starts, row, is_unstick, None);
+                assert_eq!(held, None, "{launch:?}");
+                assert_eq!(launch.paced, may_be_paced(&before, row), "{launch:?}");
+                if launch.paced {
+                    self.starts.push(self.clock);
+                } else if row.priority != Priority::P0 && paced(&before, &self.starts).is_some() {
+                    self.reached
+                        .insert("a row that a P0 row waits for passes the pace");
+                }
                 let gpu = StopScope::HostTag("gpu".into());
                 assert!(launch.host_id.0 == "h1" || !before.stop_is_on(&gpu));
             }
@@ -990,8 +1168,9 @@ impl Walk {
                     }
             };
             let row = self.rows().find(is_waiter).unwrap();
-            let flow = by_the_flow(&self.state, row, !held.in_queue);
-            assert_eq!(Some(&held.binding), flow.as_ref());
+            let found = Some(&held.binding);
+            let flow = by_the_flow(&self.state, &self.starts, row, !held.in_queue, found);
+            assert_eq!(found, flow.as_ref());
             let what = if let Binding::Stop { scope, .. } = &held.binding {
                 match scope {
                     StopScope::Hard => "a hard STOP",
@@ -1000,11 +1179,24 @@ impl Walk {
                     StopScope::Area(_) => "a STOP on an area",
                     StopScope::TaskClass(_) => "a STOP on a class",
                 }
+            } else if let Binding::Pace { hold, .. } = &held.binding {
+                match hold.mode {
+                    PaceMode::Slow => "the pace in slow mode",
+                    PaceMode::Hold => "the pace at the line",
+                }
+            } else if let Binding::Usage { hold, .. } = held.binding {
+                match hold {
+                    UsageHold::Stop { .. } => "the stop of the pool",
+                    UsageHold::Stale => "a stale pool",
+                }
             } else if let Binding::Overlap { task_id, .. } = held.binding {
                 let holder = &self.state.tasks[&task_id];
                 let waits = holder.held.as_ref().map(|hold| hold.binding.kind());
                 // No circle: a holder that waits, waits for no file.
                 assert_ne!(waits, Some(BindingKind::Overlap));
+                // The pace lets it pass for a P0 row, and any other row that
+                // the pace may hold is held by it before a file.
+                assert_ne!(waits, Some(BindingKind::Pace));
                 if matches!(holder.state, TaskState::Blocked { .. }) {
                     "overlap with a blocked row"
                 } else if waits == Some(BindingKind::Stop) {
@@ -1049,65 +1241,77 @@ impl Walk {
             TaskState::Paused { .. } | TaskState::Done { .. } | TaskState::Dropped { .. } => false,
         };
         waits
-            && match by_the_flow(&self.state, row, row.unstick.is_some()) {
+            && match self.gate_of(row) {
                 Some(Binding::Stop { .. }) => true,
+                Some(Binding::Usage { hold, .. }) => hold != UsageHold::Stale,
+                // Slow mode ends with a start that gets old, and a hold with a
+                // line that rises, for which the window needs its reset.
+                Some(Binding::Pace { hold, .. }) => {
+                    let sample = self.state.pools[&POOL.into()].last_sample.as_ref();
+                    let window = sample.map(|sample| match hold.window {
+                        FiveH => sample.five_h,
+                        SevenD => sample.seven_d,
+                    });
+                    hold.mode == PaceMode::Slow || window.unwrap().resets_at.is_some()
+                }
                 Some(Binding::Overlap { task_id, .. }) => other(&task_id),
                 Some(Binding::AreaCap { running, .. }) => running.iter().any(other),
                 _ => false,
             }
     }
 
-    /// Whether a hard STOP is what a row waits for. While every row waits for
-    /// something before it, its end starts nothing.
-    fn waits_for_a_hard_stop(&self) -> bool {
-        let is_held = |row: &state::Task| {
-            let is_ready = row
-                .deps
-                .keys()
-                .all(|id| matches!(self.state.tasks[id].state, TaskState::Done { .. }));
-            match row.state {
-                TaskState::Queued { not_before } => {
-                    is_ready && not_before.is_none_or(|until| until <= self.state.now)
-                }
-                TaskState::Running
-                | TaskState::Paused { .. }
-                | TaskState::Blocked { .. }
-                | TaskState::Done { .. }
-                | TaskState::Dropped { .. } => row.unstick.is_some(),
+    /// The gate that holds the row. `None` for one that waits for something
+    /// before the gates, or for no attempt.
+    fn gate_of(&self, row: &state::Task) -> Option<Binding> {
+        let is_done = |id: &TaskId| matches!(self.state.tasks[id].state, TaskState::Done { .. });
+        let waits = match row.state {
+            TaskState::Queued { not_before } => {
+                row.deps.keys().all(is_done)
+                    && not_before.is_none_or(|until| until <= self.state.now)
             }
+            TaskState::Running
+            | TaskState::Paused { .. }
+            | TaskState::Blocked { .. }
+            | TaskState::Done { .. }
+            | TaskState::Dropped { .. } => row.unstick.is_some(),
         };
-        self.state.stop_is_on(&StopScope::Hard) && self.rows().any(is_held)
+        if !waits {
+            return None;
+        }
+        let waiter = Waiter::Task {
+            task_id: row.task_id,
+        };
+        let board = Board::of(&self.state);
+        let found = board.held().find(|held| held.waiter == waiter);
+        let found = found.map(|held| held.binding);
+        let is_unstick = row.unstick.is_some();
+        by_the_flow(&self.state, &self.starts, row, is_unstick, found.as_ref())
+    }
+
+    /// Whether a hard STOP or the reset of the pool is what a row waits for.
+    /// While every row waits for something before it, its end starts nothing.
+    fn waits_for_all(&self) -> bool {
+        let hard = self.state.stop_is_on(&StopScope::Hard);
+        self.rows().any(|row| {
+            let gate = self.gate_of(row);
+            let until_a_reset = usage_hold(&self.state)
+                .is_some_and(|hold| hold != usage(UsageHold::Stale) && gate == Some(hold));
+            gate.is_some() && hard || until_a_reset
+        })
     }
 
     /// `None` when no row is open.
     fn goes_on_by_itself(&self) -> Option<bool> {
         let all = self.rows().all(|row| self.goes_on(row, &[]));
         self.rows().next()?;
-        Some(all || self.waits_for_a_hard_stop())
+        Some(all || self.waits_for_all())
     }
 
     fn is_idle(&self) -> bool {
         self.state.alerts.iter().any(|a| a.kind == AlertKind::Idle)
     }
 
-    /// Every run ends, up to three STOPs come, and nobody does anything for more
-    /// than 2 h. `idle` says so, unless each open row has an end ahead.
-    fn stands_still(&mut self) {
-        let open: Vec<TaskId> = self.rows().map(|row| row.task_id).collect();
-        if !open.is_empty() {
-            let mut last = without_area(self.state.next_task_id().0);
-            last.deps = vec![Edge::done(self.of(&open))];
-            self.input(&EventBody::TaskCreated(last));
-        }
-        for _ in 0..self.dice.below(4) {
-            let scope = self.a_scope();
-            let mins = self.of(&[30, 3 * 60, 24 * 60]);
-            self.input(&EventBody::StopSet(StopSet {
-                scope,
-                until: self.clock + Span::mins(mins),
-                reason: "a release".into(),
-            }));
-        }
+    fn every_run_ends(&mut self) {
         for _ in 0..40 {
             let live: Vec<TaskId> = self
                 .rows()
@@ -1137,6 +1341,49 @@ impl Walk {
                 }
             }
         }
+    }
+
+    /// On some boards the pool holds rows for long, with a known end or none.
+    fn usage_for_long(&mut self) {
+        // The line of a window that begins now takes 2.5 h to reach 60 %. In
+        // the last case the probe is silent, and the sample gets stale.
+        let how = self.dice.below(8);
+        let fresh = Some(self.clock + Span::hours(5));
+        let five_h = |used, resets_at| UsageWindow {
+            used: Bp::pct(used),
+            resets_at,
+        };
+        match how {
+            0..=2 => self.five_h = five_h(60, fresh),
+            3 => self.five_h = five_h(60, None),
+            4 => self.five_h = five_h(95, fresh),
+            _ => {}
+        }
+        self.sample();
+        self.has_probe = how != 5;
+    }
+
+    /// Every run ends, up to three STOPs come, the pace or the stop of the pool
+    /// can hold for long, and nobody does anything for more than 2 h. `idle` says
+    /// so, unless each open row has an end ahead.
+    fn stands_still(&mut self) {
+        let open: Vec<TaskId> = self.rows().map(|row| row.task_id).collect();
+        if !open.is_empty() {
+            let mut last = without_area(self.state.next_task_id().0);
+            last.deps = vec![Edge::done(self.of(&open))];
+            self.input(&EventBody::TaskCreated(last));
+        }
+        for _ in 0..self.dice.below(4) {
+            let scope = self.a_scope();
+            let mins = self.of(&[30, 3 * 60, 24 * 60]);
+            self.input(&EventBody::StopSet(StopSet {
+                scope,
+                until: self.clock + Span::mins(mins),
+                reason: "a release".into(),
+            }));
+        }
+        self.usage_for_long();
+        self.every_run_ends();
         // On most boards somebody has done what a person can do, for each row or
         // for each but one. A blocked row is the rarer one to be left.
         let rows: Vec<TaskId> = self.rows().map(|row| row.task_id).collect();
@@ -1152,12 +1399,17 @@ impl Walk {
             }
         }
         let start = self.clock;
+        let end = start + Span::hours(6);
         let mut since = start;
         let mut quiet = self.goes_on_by_itself();
         for _ in 0..460 {
             let went_on = quiet == Some(true);
-            for body in self.a_moment() {
-                step(&mut self.state, &body).unwrap();
+            for body in self.a_moment(end) {
+                let decisions = step(&mut self.state, &body).unwrap();
+                let launches = decisions.iter().filter(
+                    |event| matches!(event, EventBody::AttemptCreated(launch) if launch.paced),
+                );
+                self.starts.extend(launches.map(|_| self.clock));
             }
             if self.state.live_attempts().next().is_some() {
                 break;
@@ -1180,6 +1432,13 @@ impl Walk {
                 break;
             }
         }
+        self.all_is_well();
+    }
+
+    /// The probe is back, and no STOP is on.
+    fn all_is_well(&mut self) {
+        self.has_probe = true;
+        self.sample();
         let on: Vec<StopScope> = self.state.stops_on().map(|s| s.scope.clone()).collect();
         for scope in on {
             self.input(&EventBody::StopCleared(StopCleared { scope }));
@@ -1223,7 +1482,18 @@ impl Walk {
                 Some(BindingKind::Deps)
             )
         };
+        let gates: Vec<_> = self.rows().filter_map(|row| self.gate_of(row)).collect();
+        let is_paced = gates.iter().any(|gate| gate.kind() == BindingKind::Pace);
+        let is_stale = gates.contains(&usage(UsageHold::Stale));
+        let is_stopped = !is_stale && gates.iter().any(|gate| gate.kind() == BindingKind::Usage);
         let cases = [
+            ("quiet beside the pace", quiet == Some(true) && is_paced),
+            ("idle beside the pace", quiet == Some(false) && is_paced),
+            ("idle on a stale pool", quiet == Some(false) && is_stale),
+            (
+                "quiet until the reset of the pool",
+                quiet == Some(true) && is_stopped,
+            ),
             ("quiet", quiet == Some(true)),
             (
                 "quiet under a hard STOP that ends first",
@@ -1247,19 +1517,24 @@ impl Walk {
         reached.map(|(case, _)| case).collect()
     }
 
-    /// 20 s go by, and every host stays online.
-    fn a_moment(&mut self) -> [EventBody; 3] {
-        self.clock = self.clock + Span::secs(20);
-        let beats = ["h1", "h2"].map(|host| {
+    /// The clock moves to the next time at which a rule is due, by at most 20 s
+    /// and not past `end`. Every host stays online, and the probe goes on.
+    fn a_moment(&mut self, end: Timestamp) -> Vec<EventBody> {
+        let due = self.state.next_due().unwrap();
+        self.clock = due.min(self.clock + Span::secs(20)).min(end);
+        let no = self.state.tick_no + 1;
+        let mut bodies = vec![tick(no, self.clock, TickTrigger::Input)];
+        bodies.extend(["h1", "h2"].map(|host| {
             EventBody::HostHeartbeat(HostHeartbeat {
                 host_id: host.into(),
                 load: HostLoad::default(),
                 runtimes: vec![runtime(true, 100)],
             })
-        });
-        let [one, two] = beats;
-        let no = self.state.tick_no + 1;
-        [tick(no, self.clock, TickTrigger::Input), one, two]
+        }));
+        if self.has_probe && self.clock >= self.sampled_at + Span::mins(5) {
+            bodies.push(self.usage_now());
+        }
+        bodies
     }
 
     fn rows(&self) -> impl Iterator<Item = &state::Task> {
@@ -1322,10 +1597,12 @@ impl Walk {
         ])
     }
 
-    /// 6 min pass, and every host stays online.
+    /// 6 min pass, and every host stays online. The core ticks when a rule is
+    /// due, and nothing else tells it that the line has risen.
     fn time_passes(&mut self) {
-        for _ in 0..18 {
-            for body in self.a_moment() {
+        let end = self.clock + Span::mins(6);
+        while self.clock < end {
+            for body in self.a_moment(end) {
                 self.input(&body);
             }
         }
@@ -1465,9 +1742,11 @@ enum End {
 /// Each launch and each hold is what the flow says, and nothing stands still:
 /// while no row runs, a row waits for a file only when its holder is blocked,
 /// in backoff or held by a STOP. A STOP holds the rows that it names and no
-/// other one. When nobody does anything for 2 h, `idle` stays away only while
-/// every open row has an end ahead. At the end every row gets through.
-/// `not_met` names what these boards do not come across.
+/// other one. The pace holds no P0 row and none that has begun and that a P0 row
+/// waits for, and any other one until the line is above the use. When nobody does
+/// anything for 2 h, `idle` stays away only while every open row has an end
+/// ahead. At the end every row gets through. `not_met` names what these boards do
+/// not come across.
 fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
     let mut reached = BTreeSet::new();
     for seed in seeds {
@@ -1477,6 +1756,7 @@ fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
             match walk.dice.below(40) {
                 0..=2 => walk.time_passes(),
                 39 => walk.stop(),
+                37..=38 => walk.usage(),
                 3..=13 if rows.len() < 8 => walk.add_row(),
                 _ if rows.is_empty() => walk.add_row(),
                 _ => {
@@ -1489,6 +1769,9 @@ fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
         if seed % 2 == 0 {
             walk.stands_still();
         }
+        walk.five_h.used = Bp(0);
+        walk.seven_d.used = Bp(0);
+        walk.sample();
         for round in 0.. {
             let rows: Vec<TaskId> = walk.rows().map(|row| row.task_id).collect();
             if rows.is_empty() {
@@ -1520,6 +1803,14 @@ fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
         "overlap with a row in backoff",
         "overlap with a row that a STOP holds",
         "overlap with a row that goes on",
+        "a row that a P0 row waits for passes the pace",
+        "the pace at the line",
+        "the pace in slow mode",
+        "the stop of the pool",
+        "idle beside the pace",
+        "quiet beside the pace",
+        "idle on a stale pool",
+        "quiet until the reset of the pool",
         "quiet",
         "quiet under a hard STOP that ends first",
         "quiet with a row behind a dep",
@@ -1528,8 +1819,8 @@ fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
     assert_eq!(reached, expected);
 }
 
-// Five tests, so that none takes more than 10 s. Each case is met by one of
-// them.
+// Five tests, so that each takes less than 10 s on a quiet machine. Each case is
+// met by one of them.
 
 #[test]
 fn no_random_board_from_0_to_39_deadlocks() {
@@ -1537,6 +1828,7 @@ fn no_random_board_from_0_to_39_deadlocks() {
         0..40,
         &[
             "idle 2 h after an end",
+            "idle on a stale pool",
             "overlap with a row in backoff",
             "overlap with a row that a STOP holds",
             "quiet under a hard STOP that ends first",
@@ -1546,14 +1838,7 @@ fn no_random_board_from_0_to_39_deadlocks() {
 
 #[test]
 fn no_random_board_from_40_to_79_deadlocks() {
-    no_board_deadlocks(
-        40..80,
-        &[
-            "idle 2 h after an end",
-            "idle for one row at its pull request alone",
-            "quiet with a row behind a dep",
-        ],
-    );
+    no_board_deadlocks(40..80, &["quiet beside the pace"]);
 }
 
 #[test]
@@ -1562,7 +1847,8 @@ fn no_random_board_from_80_to_119_deadlocks() {
         80..120,
         &[
             "overlap with a row in backoff",
-            "quiet under a hard STOP that ends first",
+            "overlap with a row that a STOP holds",
+            "quiet beside the pace",
         ],
     );
 }
@@ -1573,7 +1859,10 @@ fn no_random_board_from_120_to_159_deadlocks() {
         120..160,
         &[
             "idle for one row at its pull request alone",
+            "idle on a stale pool",
+            "overlap with a row in backoff",
             "overlap with a row that a STOP holds",
+            "quiet under a hard STOP that ends first",
         ],
     );
 }
@@ -1584,8 +1873,11 @@ fn no_random_board_from_160_to_199_deadlocks() {
         160..200,
         &[
             "idle 2 h after an end",
-            "idle for one blocked row alone",
             "idle for one row at its pull request alone",
+            "idle on a stale pool",
+            "overlap with a row in backoff",
+            "quiet beside the pace",
+            "quiet under a hard STOP that ends first",
         ],
     );
 }

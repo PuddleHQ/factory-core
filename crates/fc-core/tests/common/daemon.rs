@@ -11,6 +11,8 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+use fc_core::convert::proto_time;
+use fc_domain::Timestamp;
 use fc_github::FileFake;
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
@@ -115,6 +117,20 @@ impl StubDaemon {
     /// Whether the daemon stays away once its session ends.
     pub fn stay_offline(&self, offline: bool) {
         self.shared.lock().unwrap().offline = offline;
+    }
+
+    /// The usage probe of the pool `sub` shows this share of the 5 h window,
+    /// and nothing used of the week.
+    pub fn shows_usage(&self, five_h_pct: f32, five_h_resets_at: Timestamp) {
+        let sample = pb::UsageSample {
+            pool: "sub".into(),
+            five_h_pct,
+            five_h_resets_at: Some(proto_time(five_h_resets_at)),
+            sampled_at: Some(now()),
+            source: pb::usage_sample::Source::Probe as i32,
+            ..Default::default()
+        };
+        emit(&mut self.shared.lock().unwrap(), Body::UsageSample(sample));
     }
 
     pub fn cleanups(&self) -> Vec<String> {

@@ -5,7 +5,7 @@
 use crate::binding::{BindingKind, Waiter};
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
-use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size, TaskId};
+use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing;
 use crate::model::{
@@ -60,6 +60,16 @@ impl State {
         self.drop_settled_failures();
     }
 
+    /// The factory went on by itself until now, if it did so as the last pass
+    /// left it (F4-J57).
+    fn time_goes_on_to(&mut self, now: Timestamp) {
+        let went_on = self.live_attempts().next().is_none() && ahead::goes_on_by_itself(self);
+        self.now = self.now.max(now);
+        if went_on {
+            self.went_on_until = self.now;
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the fold is one match with an arm per event type"
@@ -67,7 +77,7 @@ impl State {
     fn fold(&mut self, seq: u64, body: &EventBody) {
         match body {
             EventBody::CoreBooted(e) => {
-                self.now = self.now.max(e.at);
+                self.time_goes_on_to(e.at);
                 self.last_run_end.get_or_insert(self.now);
                 self.boot = Some(Boot {
                     core_version: e.core_version.clone(),
@@ -90,14 +100,8 @@ impl State {
                 }
             }
             EventBody::TickClock(e) => {
-                // It did so until now, as the last pass left it (F4-J57).
-                let went_on =
-                    self.live_attempts().next().is_none() && ahead::goes_on_by_itself(self);
                 self.tick_no = e.tick_no;
-                self.now = self.now.max(e.now);
-                if went_on {
-                    self.went_on_until = self.now;
-                }
+                self.time_goes_on_to(e.now);
                 self.drop_strays_of_lost_hosts();
             }
             EventBody::InputRefused(e) => self.refused_input = Some(e.clone()),
@@ -311,6 +315,9 @@ impl State {
                         // These come and go with each run and each pull
                         // request of the repo.
                         BindingKind::Overlap | BindingKind::AreaCap | BindingKind::Runtime => known,
+                        // In slow mode smaller rows still start and take the
+                        // room. Under a hold nothing does (F4-J61).
+                        BindingKind::Pace => known.filter(|_| e.binding.is_slow()),
                         BindingKind::Backoff
                         | BindingKind::Deps
                         | BindingKind::Needs
@@ -1142,6 +1149,10 @@ impl State {
             .flatten()
             .find(|choice| choice.runtime == e.runtime && choice.model == e.model)
             .and_then(|choice| choice.pool.clone());
+        let paced = pool.as_ref().filter(|_| e.paced);
+        if let Some(pool) = paced.and_then(|pool| self.pools.get_mut(pool)) {
+            pool.paced_start(e.at, now);
+        }
         match &mut job.owner {
             Owner::Task { task_id, .. } => {
                 if let Some(task) = self.tasks.get_mut(task_id) {
@@ -1200,6 +1211,10 @@ impl State {
         // It stays pending only for a first token (F5-J63).
         attempt.mint_pending &= attempt.tokens.is_empty();
         let runtime = attempt.runtime.clone();
+        // It ran nothing, so it is no start for slow mode (F4-J31).
+        for pool in self.pools.values_mut() {
+            pool.paced_starts.retain(|start| start.of != e.at);
+        }
         // A row is requeued by the rule that handles the reject. A job that
         // waits itself is a candidate again on the next tick, or after the
         // backoff of a reject that counts (§7.1).

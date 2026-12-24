@@ -98,8 +98,10 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
             subject: waiter.into(),
             detail: format!(
                 "waits since {}. That counts the time in which a file or the area of the task was \
-                 taken, or no host had a free slot",
-                since.0
+                 taken, no host had a free slot, or the pace let only {} jobs start in {} min",
+                since.0,
+                knobs::PACE_SLOW_STARTS,
+                knobs::PACE_SLOW_SPAN.as_secs() / 60
             ),
         };
         // It comes only while room is what lacks, and stands from then on.
@@ -126,6 +128,7 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
         Binding::Needs { decisions } => decisions.is_empty(),
         Binding::Stop { .. }
         | Binding::Usage { .. }
+        | Binding::Pace { .. }
         | Binding::Overlap { .. }
         | Binding::AreaCap { .. }
         | Binding::Runtime { .. }

@@ -38,6 +38,15 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
                 Some(UsageHold::Stop { reset_at: None } | UsageHold::Stale) | None => End::Unknown,
             }
         }
+        // P0 work passes the pace, so it is no wait of the whole factory.
+        Binding::Pace { pool, .. } => {
+            let pool = state.pools.get(pool);
+            let hold = pool.and_then(|pool| pool.pace_hold(state.now));
+            match hold.and_then(|hold| hold.until) {
+                Some(_) => End::Known,
+                None => End::Unknown,
+            }
+        }
         Binding::Overlap { task_id, .. } => End::WithEach(vec![*task_id]),
         Binding::Deps { tasks } => End::WithEach(tasks.iter().copied().collect()),
         Binding::AreaCap { area, .. } => End::WithAPlace { area },
@@ -49,6 +58,8 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
 
 /// Whether nobody has to do anything: something waits for an end that holds the
 /// whole factory, or every open row and every job of no row has an end ahead.
+/// The fold stores what follows from it, so another answer here needs a new
+/// `STATE_VERSION` as well as a new `RULES_VERSION`.
 pub(crate) fn goes_on_by_itself(state: &State) -> bool {
     let holds = || state.waits().filter_map(|(_, hold)| hold);
     if holds().any(|hold| matches!(end_of(state, &hold.binding), End::ForAll)) {

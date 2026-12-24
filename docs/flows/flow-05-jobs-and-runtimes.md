@@ -343,7 +343,7 @@ records", G3; the transaction's content **judgment**, F5-J8):
 
 1. `job.created` (only for a new job; a relaunch reuses the job, and a job that
    was created earlier and waited in the queue has its event already);
-2. `attempt.created {job_id, attempt, host_id, runtime, model, reason}`;
+2. `attempt.created {job_id, attempt, host_id, runtime, model, reason, paced}`;
 3. `reservation.charged {job_id, attempt, task_id?, host_id, class, size}`;
 4. the task's `task.state_changed {queued → running}` (flow 1's event), when the
    job links a task and the task is `queued`;
@@ -2194,7 +2194,7 @@ after which a recorded input gives other decisions raises the version.
 | `usage.probe_restarted` | input | daemon | `pool`, `detail` | UI |
 | `usage.limit_hit` | decision | core | `pool`, `reset_at`, `source` (`runtime` \| `feed-check`), `job_id`, `attempt` | pool `stop` until `reset_at` |
 | `job.created` | decision | core | `job_id`, `kind`, `mode?`, `tier`, `task_id?`, `subject?`, `priority?`, `pr?`, `limits`, `schema` | job `active`; without an attempt it is a candidate in the launch queue [MWE] |
-| `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`) | attempt `assigned`; `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
+| `attempt.created` | decision | core | `job_id`, `attempt`, `host_id`, `runtime`, `model`, `reason` (`first` \| `relaunch` \| `checkpoint` \| `core-restart` \| `infra` \| `rejected` \| `unstick`), `paced` | attempt `assigned`; `paced` makes it a start that slow mode counts ([flow 4 §5](flow-04-scheduling.md#5-usage-pacing)); `unstick` is the first attempt of a new job made by the driver's `unstick` [S], placed outside the launch-queue check and not counted (J98) |
 | `reservation.charged` | decision | core | `job_id`, `attempt`, `task_id?`, `host_id`, `class`, `size` | ledger |
 | `job.assign_pending` | decision | core | `job_id`, `attempt`, `host_id` | outbox |
 | `token.mint_ordered` / `token.revoke_ordered` | decision | core | `job_id`, `attempt`, `repo`, `permissions` (mint); `fingerprint` (revoke) | outbox: the effect runner calls GitHub (§3.9, J100) |

@@ -68,7 +68,7 @@ fn no_room_since(n: u64, since: Timestamp) -> Alert {
         subject: Subject::Task { task_id: TaskId(n) },
         detail: format!(
             "waits since {}. That counts the time in which a file or the area of the task was \
-             taken, or no host had a free slot",
+             taken, no host had a free slot, or the pace let only 2 jobs start in 30 min",
             since.0
         ),
     }
