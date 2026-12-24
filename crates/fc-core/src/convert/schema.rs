@@ -1,6 +1,7 @@
 //! The result schema of a run (flow 5 §5), and the parts that the schema of
 //! each kind is built from.
 
+use super::fixer::fixer_payload_schema;
 use super::review::review_payload_schema;
 use super::wire_name;
 use fc_domain::knobs;
@@ -48,6 +49,7 @@ pub(super) fn result_schema(kind: JobKind) -> String {
     );
     let payload = match kind {
         JobKind::Worker => worker_payload_schema(),
+        JobKind::Fixer => fixer_payload_schema(),
         JobKind::Review => review_payload_schema(),
     };
     object(
@@ -87,8 +89,18 @@ pub(super) fn object(required: &[&str], properties: Value) -> Value {
     ])
 }
 
-/// §5.2.
-fn worker_payload_schema() -> Value {
+/// The branch that holds the work of a run, as its result names it.
+pub(super) fn pushed_branch_schema(description: &str) -> Value {
+    json!({"type": "object", "required": ["name", "head_sha"],
+        "description": description,
+        "properties": {
+            "name": text(),
+            "head_sha": {"type": "string",
+                "description": "The full sha `git rev-parse HEAD` prints once the work is pushed."}}})
+}
+
+/// The new tasks that a result asks for.
+pub(super) fn follow_ups_schema() -> Value {
     let files = list(json!({"type": "string",
         "description": "paths from the root of the repo, as git writes them"}));
     let follow_up = object(
@@ -101,6 +113,12 @@ fn worker_payload_schema() -> Value {
             "deps": list(json!({"type": "string", "description": "A task id, T-<n>."})),
         }),
     );
+    json!({"type": "array", "items": follow_up, "maxItems": knobs::MAX_FOLLOW_UPS,
+        "description": "Work this task leaves for a new task. A result with more entries is refused."})
+}
+
+/// §5.2.
+fn worker_payload_schema() -> Value {
     object(
         &["outcome"],
         json!({
@@ -109,19 +127,14 @@ fn worker_payload_schema() -> Value {
                     change. checkpoint: you stop before the work is finished and the brief says \
                     where it stands. hold: the task cannot be done as written; fill `hold`. \
                     finish-needs-decision: finished up to the decision named in `needs_decision`."},
-            "branch": {"type": "object", "required": ["name", "head_sha"],
-                "description": "The branch that holds the work, also when an earlier attempt \
+            "branch": pushed_branch_schema(
+                "The branch that holds the work, also when an earlier attempt \
                     pushed it and you made no commit. Leave it out only when the task needs no \
-                    change.",
-                "properties": {
-                    "name": text(),
-                    "head_sha": {"type": "string",
-                        "description": "The full sha `git rev-parse HEAD` prints once the work is pushed."}}},
+                    change."),
             "pr": {"type": "object",
                 "description": "The text of the pull request the factory opens from the branch.",
                 "properties": {"title": text(), "body_md": text()}},
-            "follow_ups": {"type": "array", "items": follow_up, "maxItems": knobs::MAX_FOLLOW_UPS,
-                "description": "Work this task leaves for a new task. A result with more entries is refused."},
+            "follow_ups": follow_ups_schema(),
             "hold": {"type": "object", "required": ["reason"], "properties": {
                 "reason": {"enum": ["not-reproducible", "duplicate"]},
                 "check": object(&["kind", "name"],

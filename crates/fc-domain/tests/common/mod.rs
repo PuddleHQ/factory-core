@@ -257,7 +257,7 @@ pub fn registration(id: &str, cores: u32, running: &[AttemptRef]) -> HostRegiste
         host_id: id.into(),
         boot_id: format!("{id}-boot"),
         daemon_version: "0.1.0".into(),
-        protocol: Protocol { major: 1, minor: 2 },
+        protocol: Protocol { major: 1, minor: 4 },
         tags: ["linux".to_owned()].into(),
         resources: Resources {
             cores,
@@ -888,6 +888,34 @@ pub fn head_attested(number: u64, sha: &str, at: AttemptRef) -> EventBody {
         head_sha: sha.into(),
         at,
     })
+}
+
+/// A row that repairs pull request 7 of T-1 at `HEAD`. No rule makes one yet,
+/// so an operator's row stands in for it.
+pub fn fix_row(n: u64) -> TaskCreated {
+    TaskCreated {
+        kind: TaskKind::Fixer,
+        fix_of: Some(FixOf {
+            task_id: TaskId(1),
+            repo: REPO.into(),
+            pr: 7,
+            head_sha: HEAD.into(),
+            reason: FixReason::Conflict,
+            checks: Vec::new(),
+        }),
+        ..task(n, Priority::P0)
+    }
+}
+
+pub fn fixer_payload(payload: &Value) -> Value {
+    json!({"schema": "fixer/1", "kind": "fixer", "payload": payload,
+        "brief_final": brief_final()})
+}
+
+/// A `finish` result of a fixer that names `branch` at `sha`, attested there.
+pub fn fixer_pushed(at: AttemptRef, branch: &str, sha: &str) -> EventBody {
+    let payload = json!({"outcome": "finish", "branch": {"name": branch, "head_sha": sha}});
+    result(at, fixer_payload(&payload), Some(attestation(branch, sha)))
 }
 
 pub fn posted(status: ReviewStatus) -> EventBody {

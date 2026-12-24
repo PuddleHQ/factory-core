@@ -16,7 +16,7 @@ impl Board<'_> {
     pub(super) fn class_size(&self, candidate: &Candidate<'_>) -> Size {
         let class = candidate.class();
         let default = match class.kind {
-            JobKind::Worker => knobs::WORKER_SIZE,
+            JobKind::Worker | JobKind::Fixer => knobs::WORKER_SIZE,
             JobKind::Review => knobs::REVIEW_SIZE,
         };
         let measured = self.sizes.iter().find(|(measured, _)| **measured == class);

@@ -5,6 +5,7 @@
 use std::io::Write;
 
 pub mod attempt;
+pub mod beside;
 pub mod config;
 pub mod cred;
 pub mod git;

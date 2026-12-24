@@ -328,8 +328,8 @@ macro_rules! catalogue {
     };
 }
 
-// A new `TaskKind` needs no raise of `task.created`: every stored row still
-// reads as it did.
+// A new `TaskKind`, `TaskSource` or `FixReason` needs no raise of
+// `task.created`: every stored row still reads as it did.
 catalogue! {
     Input    "core.booted"             v 2 => CoreBooted(CoreBooted),
     Input    "tick.clock"              v 1 => TickClock(TickClock),

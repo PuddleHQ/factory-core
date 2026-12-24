@@ -296,6 +296,9 @@ pub struct FixOf {
     /// it can have pushed.
     pub head_sha: String,
     pub reason: FixReason,
+    /// The required checks that failed on that head, whatever the reason: a
+    /// head can be in conflict and red at once.
+    pub checks: Vec<FailedCheck>,
 }
 
 impl FixOf {
@@ -314,14 +317,11 @@ impl FixOf {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum FixReason {
     /// The core's own verdict on the head is `block`. The judgment has the
-    /// findings. `checks` are the required checks that failed as well.
-    Block {
-        judgment_id: JudgmentId,
-        checks: Vec<FailedCheck>,
-    },
-    /// Required checks failed on the head, and the core's verdict does not
-    /// block it.
-    Checks { checks: Vec<FailedCheck> },
+    /// findings.
+    Block { judgment_id: JudgmentId },
+    /// Required checks failed on the head, and nothing else is wrong with it.
+    /// [`FixOf::checks`] names them.
+    Checks,
     /// The head conflicts with the base branch.
     Conflict,
     /// The merge queue took the head out without a merge. `reason` is GitHub's
@@ -377,12 +377,14 @@ pub struct RulingRef {
 
 // ---------- jobs and attempts (flow 5) ----------
 
-/// The kinds of job a task row launches (flow 5 §1.1). The MWE adds `fixer`
-/// and `research`.
+/// The kinds of job a task row launches (flow 5 §1.1). The MWE adds
+/// `research`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskKind {
     Worker,
+    /// Repairs the pull request of another row, which [`FixOf`] names.
+    Fixer,
 }
 
 impl TaskKind {
@@ -390,7 +392,7 @@ impl TaskKind {
     #[must_use]
     pub fn tier(self) -> Tier {
         match self {
-            Self::Worker => Tier::Standard,
+            Self::Worker | Self::Fixer => Tier::Standard,
         }
     }
 }
@@ -402,6 +404,7 @@ impl TaskKind {
 #[serde(rename_all = "kebab-case")]
 pub enum JobKind {
     Worker,
+    Fixer,
     Review,
 }
 
@@ -409,6 +412,7 @@ impl fmt::Display for JobKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Worker => "worker",
+            Self::Fixer => "fixer",
             Self::Review => "review",
         })
     }
@@ -418,6 +422,7 @@ impl From<TaskKind> for JobKind {
     fn from(kind: TaskKind) -> Self {
         match kind {
             TaskKind::Worker => Self::Worker,
+            TaskKind::Fixer => Self::Fixer,
         }
     }
 }
@@ -437,6 +442,8 @@ pub enum Tier {
 pub enum Checkout {
     /// A worktree on a branch, which the run writes.
     Worktree,
+    /// The same, with the words of others in files beside it.
+    WorktreeWithFiles,
     /// A commit somebody else wrote, with its diff.
     JudgedHead,
     /// The head of a branch, to read. No kind has it yet: the drafter, the
@@ -447,12 +454,13 @@ pub enum Checkout {
 impl Checkout {
     /// The `protocol_minor` from which a daemon can place it. An older one
     /// takes a judged head from the mirror, which a worker can write, or
-    /// leaves out a file that the prompt of a review names (F5-J44). It
-    /// rejects the head of a branch.
+    /// leaves out files that the prompt names (F5-J44, F5-J122). It rejects
+    /// the head of a branch.
     #[must_use]
     pub fn daemon_minor(self) -> u32 {
         match self {
             Self::Worktree => 0,
+            Self::WorktreeWithFiles => knobs::BESIDE_FILES_MINOR,
             Self::JudgedHead => knobs::JUDGED_HEAD_MINOR,
             Self::ReadBranch => knobs::READ_BRANCH_MINOR,
         }
@@ -464,6 +472,7 @@ impl JobKind {
     pub fn checkout(self) -> Checkout {
         match self {
             Self::Worker => Checkout::Worktree,
+            Self::Fixer => Checkout::WorktreeWithFiles,
             Self::Review => Checkout::JudgedHead,
         }
     }
@@ -485,7 +494,7 @@ impl JobKind {
     #[must_use]
     pub fn hands_over(self) -> bool {
         match self {
-            Self::Worker => true,
+            Self::Worker | Self::Fixer => true,
             Self::Review => false,
         }
     }
@@ -494,7 +503,7 @@ impl JobKind {
     #[must_use]
     pub fn limits(self) -> Limits {
         match self {
-            Self::Worker => knobs::WORKER_LIMITS,
+            Self::Worker | Self::Fixer => knobs::WORKER_LIMITS,
             Self::Review => knobs::READER_LIMITS,
         }
     }
@@ -504,6 +513,7 @@ impl JobKind {
     pub fn schema(self) -> &'static str {
         match self {
             Self::Worker => knobs::WORKER_SCHEMA,
+            Self::Fixer => knobs::FIXER_SCHEMA,
             Self::Review => knobs::REVIEW_SCHEMA,
         }
     }
@@ -873,6 +883,15 @@ pub enum WorkerOutcome {
     FinishNeedsDecision,
 }
 
+/// How a fixer ends (F5-J120). It repairs the pull request of another row, so
+/// it holds no row and asks for no decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FixerOutcome {
+    Finish,
+    Checkpoint,
+}
+
 /// The verdict of a `review` result (flow 5 §5.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -888,7 +907,22 @@ pub enum ReviewVerdict {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Applied {
     Worker { outcome: WorkerOutcome },
+    Fixer { outcome: FixerOutcome },
     Review { verdict: ReviewVerdict },
+}
+
+impl Applied {
+    /// How the run of a row ended. `None` for a review, which has no row.
+    pub(crate) fn of_a_row(self) -> Option<WorkerOutcome> {
+        match self {
+            Self::Worker { outcome } => Some(outcome),
+            Self::Fixer { outcome } => Some(match outcome {
+                FixerOutcome::Finish => WorkerOutcome::Finish,
+                FixerOutcome::Checkpoint => WorkerOutcome::Checkpoint,
+            }),
+            Self::Review { .. } => None,
+        }
+    }
 }
 
 /// Why the core refused a result it received (refusals 7 and flow 6 refusal 1).
@@ -897,6 +931,9 @@ pub enum Applied {
 pub enum ResultRefusal {
     Schema,
     UnattestedHead,
+    /// A fixer finished, and the head that its round started on is still the
+    /// head of the pull request (F5-J121).
+    UnmovedHead,
     UnknownTask,
 }
 

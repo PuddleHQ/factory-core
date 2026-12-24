@@ -11,7 +11,7 @@ use std::time::Duration;
 use common::*;
 use fc_proto::hostlink::v1::{
     Ack, Cause, Cleanup, CleanupDone, Disposition, FinishedAttempt, KeptPath, Kill, RunningAttempt,
-    core_msg, daemon_msg::Body, disposition::Action, runtime_event::Kind,
+    TextFile, core_msg, daemon_msg::Body, disposition::Action, runtime_event::Kind,
 };
 use serde_json::{Value, json};
 
@@ -35,7 +35,7 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
             (reg.protocol_major, reg.protocol_minor),
             reg.tags.clone()
         ),
-        ("h-test", (1, 3), vec!["linux".to_owned()])
+        ("h-test", (1, 4), vec!["linux".to_owned()])
     );
     assert_eq!(
         reg.runtimes
@@ -448,6 +448,41 @@ async fn the_cleanup_of_a_task_waits_for_a_process_that_is_about_to_end() {
 
     assert_eq!(shapes(&while_it_lives), Vec::<String>::new());
     assert_eq!(answer, Some(removed("T-88", &worktree)));
+}
+
+/// F5-J122. The daemon can die between the removal of a worktree and that of
+/// the files beside it, and the core asks again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cleanup_of_a_worktree_that_is_gone_removes_the_files_beside_it() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let script = json!({"steps": [init("sess-88"), {"exit": 3}]});
+    let mut assign = host.assign("J-88", "T-88", &script);
+    let core_msg::Body::Assign(sent) = &mut assign else {
+        panic!("an Assign")
+    };
+    sent.worktree.as_mut().unwrap().files = vec![TextFile {
+        name: "task.txt".into(),
+        text: "T-1".into(),
+    }];
+    link.send(1, assign).await;
+    let msgs = link.until(is_terminal).await;
+    let Some(Body::Started(started)) = msgs[1].body.clone() else {
+        panic!("a Started")
+    };
+    let worktree = started.worktree_path;
+    let files = Path::new(&worktree).with_file_name("a1-files");
+    let were_there = files.join("task.txt").exists();
+    std::fs::remove_dir_all(&worktree).unwrap();
+
+    link.send(2, cleanup_of("T-88", &worktree)).await;
+    let answer = link.next().await.unwrap().body;
+
+    assert_eq!(answer, Some(removed("T-88", &worktree)));
+    assert_eq!((were_there, files.exists()), (true, false));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -257,8 +257,14 @@ message Limits { uint32 turn_ceiling = 1; uint64 token_budget = 2;
 // `Started.branch` is empty. A daemon before minor 3 sees an Assign without a
 // branch and rejects it.
 //
-// files (read_branch only): written beside `head`, in this order, also when a
-// text is empty. `fc_proto::checkout::check_files` says what they may be.
+// files: named texts, which are the words of others. The prompt of the run
+// names them and does not hold them. They are written in this order, also when
+// a text is empty. `fc_proto::checkout::check_files` says what they may be. A
+// judged head has none.
+//  - read_branch: beside `head`.
+//  - a worktree (protocol_minor 4, F5-J122): in the directory
+//    `<root>/<task_id>/a<attempt>-files`, next to the worktree. A daemon of
+//    minor 3 rejects them, and an older one ignores them.
 message Worktree { reserved 2; string repo = 1; string branch = 3;
                    string start_from_sha = 4; string task_id = 5;
                    string base_branch = 6; bool judged_head = 7;

@@ -13,8 +13,7 @@ const BRIEF_SHOWN_MAX: usize = link::DAEMON_MSG_MAX;
 /// unstick, the driver's reason.
 #[must_use]
 pub fn render_prompt(task: &Task, brief: &Brief) -> String {
-    let mut brief = serde_json::to_string_pretty(brief).unwrap_or_default();
-    link::cut(&mut brief, BRIEF_SHOWN_MAX);
+    let brief = brief_json(brief, BRIEF_SHOWN_MAX);
     let branch = task.branch();
     let unstick = task
         .unstuck_for
@@ -30,6 +29,13 @@ pub fn render_prompt(task: &Task, brief: &Brief) -> String {
     )
 }
 
+/// The brief as a run reads it, in at most about `max` bytes.
+pub(super) fn brief_json(brief: &Brief, max: usize) -> String {
+    let mut json = serde_json::to_string_pretty(brief).unwrap_or_default();
+    link::cut(&mut json, max);
+    json
+}
+
 /// The content of the file that tells a relaunched run why its last attempt
 /// left no valid result (flow 5 §7.1, `Worktree.last_failure`). The errors
 /// quote what the last run returned, so this text is in no prompt.
@@ -40,7 +46,7 @@ pub(super) fn last_failure_file(failure: &LastFailure) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-/// What each line of somebody else's text starts with in a file of a review.
+/// What each line of somebody else's text starts with in a file for a run.
 /// So no such text can pass for a line of the core's, whatever it holds.
 pub(super) const QUOTE: &str = "| ";
 

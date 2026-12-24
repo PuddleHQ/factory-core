@@ -13,7 +13,7 @@
 use crate::brief::BriefFinal;
 use crate::ids::{DecisionId, Tags, TaskId};
 use crate::knobs::{MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX};
-use crate::model::{Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome};
+use crate::model::{FixerOutcome, Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome};
 use crate::payload::{Answer, Evidence, JudgmentRecorded, Repeats};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,21 @@ impl Outcome {
 pub struct WorkerResult {
     pub outcome: Outcome,
     pub pr: Option<PrText>,
+    pub follow_ups: Vec<FollowUp>,
+    pub brief_final: BriefFinal,
+}
+
+/// How the run of a fix row ended. A `finish` names what it pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixerEnd {
+    Finish { branch: BranchClaim },
+    Checkpoint,
+}
+
+/// The typed result of a `fixer` job (§5.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixerResult {
+    pub end: FixerEnd,
     pub follow_ups: Vec<FollowUp>,
     pub brief_final: BriefFinal,
 }
@@ -177,12 +192,7 @@ pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
         return Err(format!("schema {:?}, expected {expected:?}", raw.schema));
     }
     let WorkerTag::Worker = raw.kind;
-    let follow_ups = raw.payload.follow_ups.len();
-    if follow_ups > MAX_FOLLOW_UPS {
-        return Err(format!(
-            "follow_ups has {follow_ups} entries, at most {MAX_FOLLOW_UPS}"
-        ));
-    }
+    check_length(&raw.payload.follow_ups)?;
     let outcome = match raw.payload.outcome {
         WorkerOutcome::Finish => Outcome::Finish {
             branch: raw.payload.branch,
@@ -203,6 +213,42 @@ pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
         pr: raw.payload.pr,
         follow_ups: raw.payload.follow_ups,
         brief_final: raw.brief_final,
+    })
+}
+
+fn check_length(follow_ups: &[FollowUp]) -> Result<(), String> {
+    let entries = follow_ups.len();
+    if entries > MAX_FOLLOW_UPS {
+        return Err(format!(
+            "follow_ups has {entries} entries, at most {MAX_FOLLOW_UPS}"
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct RawFix {
+    outcome: FixerOutcome,
+    branch: Option<BranchClaim>,
+    #[serde(default)]
+    follow_ups: Vec<FollowUp>,
+}
+
+/// The core's own validation of a fixer result (flow 5 §5.2, F5-J120).
+pub fn parse_fixer_result(payload: &Value) -> Result<FixerResult, String> {
+    let (fix, brief_final): (RawFix, BriefFinal) =
+        envelope_of("fixer", JobKind::Fixer.schema(), payload)?;
+    check_length(&fix.follow_ups)?;
+    let end = match fix.outcome {
+        FixerOutcome::Finish => FixerEnd::Finish {
+            branch: fix.branch.ok_or("outcome finish requires `branch`")?,
+        },
+        FixerOutcome::Checkpoint => FixerEnd::Checkpoint,
+    };
+    Ok(FixerResult {
+        end,
+        follow_ups: fix.follow_ups,
+        brief_final,
     })
 }
 

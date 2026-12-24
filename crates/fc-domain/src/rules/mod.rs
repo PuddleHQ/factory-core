@@ -23,6 +23,7 @@ pub(crate) mod drops;
 pub(crate) mod edges;
 pub(crate) mod effects;
 pub(crate) mod fill;
+mod fixer;
 pub(crate) mod fixes;
 pub(crate) mod hosts;
 pub(crate) mod landing;

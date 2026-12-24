@@ -2,7 +2,9 @@
 //! deaths, hung runs, limits and tokens (flow 5 §5, §7, §3.9).
 
 use super::dispatch::token_scope;
-use super::{Batch, at, death, finished, landing, name, release, reviews, subject_job_failed};
+use super::{
+    Batch, at, death, finished, fixer, landing, name, release, reviews, subject_job_failed,
+};
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
 use crate::knobs;
@@ -18,7 +20,7 @@ use crate::payload::{
     TaskCreated, TaskStateChanged, TokenMintOrdered, TokenRevokeOrdered, UsageLimitHit,
 };
 use crate::result::{
-    FollowUp, Hold, Outcome, WorkerResult, parse_review_result, parse_worker_result,
+    BranchClaim, FollowUp, Hold, Outcome, WorkerResult, parse_review_result, parse_worker_result,
 };
 use crate::state::{
     Attempt, AttemptState, DeathReport, Handover, Job, Leftover, Owner, ReceivedResult, State, Task,
@@ -175,6 +177,10 @@ pub(crate) fn results(state: &State) -> Batch {
                         Err(reason) => refuse_schema(reason),
                     }
                 }
+                Owner::Task {
+                    kind: TaskKind::Fixer,
+                    task_id,
+                } => fixer::result(state, state.tasks.get(task_id)?, job, attempt, received),
                 Owner::Own { job: taskless, .. } => match &taskless.work {
                     TasklessWork::Review { subject } => {
                         match read_review(state, subject, payload) {
@@ -192,7 +198,7 @@ pub(crate) fn results(state: &State) -> Batch {
 
 /// Refuses a result: the attempt dies `invalid-result`, which counts
 /// (refusal 7).
-fn refuse(
+pub(super) fn refuse(
     state: &State,
     job: &Job,
     attempt: &Attempt,
@@ -287,7 +293,11 @@ fn apply_review(
 /// F5-J105: no cap ends a job that hands over again and again, because none of
 /// its runs failed. So a person is told, once for each job. `received` is the
 /// result of the run that hands over now.
-fn fifth_handover(task: &Task, job: &Job, received: &ReceivedResult) -> Option<EventBody> {
+pub(super) fn fifth_handover(
+    task: &Task,
+    job: &Job,
+    received: &ReceivedResult,
+) -> Option<EventBody> {
     let handed_over = |attempt: &&Attempt| {
         let cause = Cause::Checkpoint;
         let counted = false;
@@ -302,7 +312,6 @@ fn fifth_handover(task: &Task, job: &Job, received: &ReceivedResult) -> Option<E
     let from = since.find_map(|attempt| attempt.run.as_ref());
     let task_id = task.task_id;
     let branch = task.branch();
-    let scope = shell_word(&StopScope::TaskClass(task.class()).to_string());
     let what = match &received.attestation {
         Some(read) if from.is_some_and(|run| run.base_sha == read.remote_head_sha) => {
             format!("the branch {branch} has not moved since the first of them")
@@ -313,17 +322,33 @@ fn fifth_handover(task: &Task, job: &Job, received: &ReceivedResult) -> Option<E
             format!("whether the branch {branch} has moved since the first of them is not known")
         }
     };
-    Some(EventBody::AlertRaised(Alert {
-        kind: AlertKind::Handovers,
-        subject: Subject::Task { task_id },
-        detail: format!(
-            "{} runs of {} handed over, and {what}. No number of handovers ends a job. To step \
-             in, hold {task_id} back with `core stop set --scope {scope} --until <time> \
+    let way_out = if let Some(fix) = &task.fix_of {
+        // No STOP on launches holds a repair (F4-J7), and a row is not dropped
+        // while it runs.
+        format!(
+            "No STOP holds a repair. To help, push to {branch}. The run that works now has to merge \
+             your push before its own, and the next run starts from the remote head of that \
+             branch. To end the repair, close {} on GitHub: the core then \
+             stops the run and drops {task_id}, which is final, and {} starts again",
+            fix.pr_ref(),
+            fix.task_id
+        )
+    } else {
+        let scope = shell_word(&StopScope::TaskClass(task.class()).to_string());
+        format!(
+            "To step in, hold {task_id} back with `core stop set --scope {scope} --until <time> \
              --reason <text>`, which holds the other tasks of its class too, and wait until its \
              run ends. Then push the help to {branch}: the next run starts from the remote head \
              of that branch. Or give the task up with `core task drop {task_id} --reason <text>`, \
              which is final. After either one, clear the STOP with `core stop clear --scope \
-             {scope}`",
+             {scope}`"
+        )
+    };
+    Some(EventBody::AlertRaised(Alert {
+        kind: AlertKind::Handovers,
+        subject: Subject::Task { task_id },
+        detail: format!(
+            "{} runs of {} handed over, and {what}. No number of handovers ends a job. {way_out}",
             knobs::HANDOVER_ALERT,
             job.job_id
         ),
@@ -351,16 +376,8 @@ fn apply_worker(
     let at = at(job, attempt);
     let refuse = |refusal, reason: String| refuse(state, job, attempt, refusal, reason);
     let known = |id: &TaskId| state.tasks.contains_key(id);
-    if let Some(dep) = result
-        .follow_ups
-        .iter()
-        .flat_map(|f| &f.deps)
-        .find(|dep| !known(dep))
-    {
-        return refuse(
-            ResultRefusal::UnknownTask,
-            format!("follow-up dep {dep} is not a task"),
-        );
+    if let Some(reason) = unknown_dep(state, &result.follow_ups) {
+        return refuse(ResultRefusal::UnknownTask, reason);
     }
 
     let applied = EventBody::ResultApplied(ResultApplied {
@@ -377,7 +394,7 @@ fn apply_worker(
             cause,
         })
     };
-    let follow_ups = follow_up_rows(state, task, &result.follow_ups);
+    let follow_ups = follow_up_rows(state, task, task, &result.follow_ups);
     let next_id = TaskId(state.next_task_id().0 + follow_ups.len() as u64);
 
     let mut out = vec![applied];
@@ -406,26 +423,8 @@ fn apply_worker(
         Outcome::Finish {
             branch: Some(claim),
         } => {
-            // The sha comes from the daemon's read of the remote, never from
-            // the payload's word alone (§3.7).
-            let attested = received.attestation.as_ref().filter(|a| {
-                a.remote_head_sha == claim.head_sha
-                    && a.repo == task.repo
-                    && a.branch == task.branch()
-                    && claim.name == task.branch()
-            });
-            if attested.is_none() {
-                let seen = received.attestation.as_ref().map_or_else(
-                    || "nothing".to_owned(),
-                    |a| format!("{} at {}", a.branch, a.remote_head_sha),
-                );
-                return refuse(
-                    ResultRefusal::UnattestedHead,
-                    format!(
-                        "result names {} at {}, the daemon attested {seen}",
-                        claim.name, claim.head_sha
-                    ),
-                );
+            if let Err(reason) = attested(task, received, claim) {
+                return refuse(ResultRefusal::UnattestedHead, reason);
             }
             Some(EventBody::PrOpenRequested(PrOpenRequested {
                 task_id: task.task_id,
@@ -616,9 +615,50 @@ fn apply_worker(
     out
 }
 
-/// One row per entry of the result's `follow_ups`, inheriting the parent's
-/// priority and goal (J10).
-fn follow_up_rows(state: &State, parent: &Task, entries: &[FollowUp]) -> Batch {
+/// Whether the daemon read the branch of `task` at the head that the result
+/// names, or why the result is refused. The sha comes from the daemon's read
+/// of the remote, never from the payload's word alone (§3.7).
+pub(super) fn attested(
+    task: &Task,
+    received: &ReceivedResult,
+    claim: &BranchClaim,
+) -> Result<(), String> {
+    let read = received.attestation.as_ref();
+    let is_the_claim = read.is_some_and(|a| {
+        a.remote_head_sha == claim.head_sha
+            && a.repo == task.repo
+            && a.branch == task.branch()
+            && claim.name == task.branch()
+    });
+    if is_the_claim {
+        return Ok(());
+    }
+    let seen = read.map_or_else(
+        || "nothing".to_owned(),
+        |a| format!("{} at {}", a.branch, a.remote_head_sha),
+    );
+    Err(format!(
+        "result names {} at {}, the daemon attested {seen}",
+        claim.name, claim.head_sha
+    ))
+}
+
+/// The refusal of the first dependency of `entries` that is no task.
+pub(super) fn unknown_dep(state: &State, entries: &[FollowUp]) -> Option<String> {
+    let mut deps = entries.iter().flat_map(|entry| &entry.deps);
+    let dep = deps.find(|dep| !state.tasks.contains_key(dep))?;
+    Some(format!("follow-up dep {dep} is not a task"))
+}
+
+/// One row per entry of the `follow_ups` in a result of `parent`, with the
+/// priority and the goal of `inherited`: the parent (J10), or for a fix row the
+/// row that it repairs the pull request of (F5-J124).
+pub(super) fn follow_up_rows(
+    state: &State,
+    parent: &Task,
+    inherited: &Task,
+    entries: &[FollowUp],
+) -> Batch {
     let first = state.next_task_id().0;
     entries
         .iter()
@@ -630,8 +670,8 @@ fn follow_up_rows(state: &State, parent: &Task, entries: &[FollowUp]) -> Batch {
                 title: entry.name.clone(),
                 text: entry.text.clone(),
                 kind: TaskKind::Worker,
-                goal: parent.goal.clone(),
-                priority: parent.priority,
+                goal: inherited.goal.clone(),
+                priority: inherited.priority,
                 footprint: entry.footprint.normalised(),
                 required_tags: entry.required_tags.clone(),
                 deps: entry.deps.iter().copied().map(Edge::done).collect(),

@@ -871,6 +871,17 @@ fn answered_verdict() -> Sim {
     sim
 }
 
+/// A fixer leaves the head where it is, and its next attempt moves it.
+fn fix_round() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let first = sim.start_row(fix_row(2));
+    sim.input(fixer_pushed(first, "task/T-1", HEAD));
+    let next = sim.current(2);
+    sim.start(next);
+    sim.input(fixer_pushed(next, "task/T-1", HEAD2));
+    sim
+}
+
 /// The host of an assigned review registers with a daemon that cannot place
 /// it, and then with one that can.
 fn older_daemon() -> Sim {
@@ -1614,16 +1625,9 @@ fn ended_fix_rows(state: PrState) -> Sim {
     sim.input(green(HEAD));
     sim.input(armed(HEAD));
     let fix = |n: u64| {
-        EventBody::TaskCreated(TaskCreated {
-            fix_of: Some(FixOf {
-                task_id: TaskId(1),
-                repo: REPO.into(),
-                pr: 7,
-                head_sha: HEAD.into(),
-                reason: FixReason::Conflict,
-            }),
-            ..without_area(n)
-        })
+        let mut row = fix_row(n);
+        row.footprint.area.clear();
+        EventBody::TaskCreated(row)
     };
     sim.input(fix(2));
     let at = sim.current(2);
@@ -1660,16 +1664,7 @@ fn repaired_under_a_stop() -> Sim {
         reason: "maintenance".into(),
     }));
     sim.input(add_task(2, Priority::P0));
-    sim.input(EventBody::TaskCreated(TaskCreated {
-        fix_of: Some(FixOf {
-            task_id: TaskId(1),
-            repo: REPO.into(),
-            pr: 7,
-            head_sha: HEAD.into(),
-            reason: FixReason::Conflict,
-        }),
-        ..task(3, Priority::P0)
-    }));
+    sim.input(EventBody::TaskCreated(fix_row(3)));
     let at = sim.current(3);
     sim.start(at);
     sim.input(sample(95, 10, sim.clock));
@@ -2294,6 +2289,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(handed_over());
     runs.extend([PrState::Merged, PrState::Closed].map(ended_fix_rows));
     runs.push(repaired_under_a_stop());
+    runs.push(fix_round());
     runs
 }
 
@@ -2422,7 +2418,7 @@ fn a_gap_in_the_sequence_fails_the_replay() {
 /// One event of each type that no rule and no command records yet. The change
 /// that brings the first one adds a run with it, and takes it out here.
 fn not_recorded_yet() -> Vec<EventBody> {
-    vec![head_attested(7, HEAD2, at(20, 1))]
+    Vec::new()
 }
 
 #[test]

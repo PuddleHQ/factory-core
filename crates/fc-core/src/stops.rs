@@ -337,6 +337,7 @@ mod tests {
             pr: 7,
             head_sha: String::new(),
             reason: FixReason::Conflict,
+            checks: Vec::new(),
         };
         let ended = EventBody::TaskStateChanged(TaskStateChanged {
             task_id: TaskId(1),

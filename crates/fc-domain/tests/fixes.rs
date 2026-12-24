@@ -1,6 +1,6 @@
 //! Flow 1 §4 and flow 6 §4, §5, §7: a fix row, which repairs the pull request
 //! of another row. No rule and no command makes one yet, so these tests fold
-//! `task.created`, and the end of a run that pushed a fix.
+//! `task.created`.
 
 #![expect(
     clippy::indexing_slicing,
@@ -28,21 +28,11 @@ const CAPPED: TaskState = TaskState::Blocked {
 const NONE: [&str; 0] = [];
 const DONE: TaskState = TaskState::Done { finished_by: None };
 
-/// T-`n`, which repairs PR 7 of T-1. The core makes such a row as a decision.
-/// With a source of the command line it is an input, so a replay recomputes
-/// what follows from it.
+/// T-`n`, which repairs PR 7 of T-1, in no area.
 fn fix_row(n: u64) -> TaskCreated {
-    TaskCreated {
-        source: TaskSource::Cli,
-        fix_of: Some(FixOf {
-            task_id: TaskId(1),
-            repo: REPO.into(),
-            pr: 7,
-            head_sha: HEAD.into(),
-            reason: FixReason::Conflict,
-        }),
-        ..without_area(n)
-    }
+    let mut row = common::fix_row(n);
+    row.footprint.area.clear();
+    row
 }
 
 fn add_fix(sim: &mut Sim, n: u64) -> Vec<EventBody> {
@@ -67,17 +57,24 @@ fn fold_in(sim: &mut Sim, bodies: Vec<EventBody>) -> Vec<EventBody> {
     sim.tick()
 }
 
-/// The run `at` ends, and says that it pushed `sha` to the branch of T-1.
-fn push_of(at: AttemptRef, sha: &str) -> [EventBody; 4] {
-    let applied = EventBody::ResultApplied(ResultApplied {
-        at,
-        outcome: Applied::Worker {
-            outcome: WorkerOutcome::Finish,
-        },
-    });
+const OF_A_WORKER: Applied = Applied::Worker {
+    outcome: WorkerOutcome::Finish,
+};
+const OF_A_FIXER: Applied = Applied::Fixer {
+    outcome: FixerOutcome::Finish,
+};
+
+/// The run `at` ends, and says that it pushed `sha` to the branch of T-1. For a
+/// log that the rules do not make: a head that it attests is not in it.
+fn push_of(at: AttemptRef, outcome: Applied, sha: &str) -> [EventBody; 4] {
+    let result = if outcome == OF_A_FIXER {
+        fixer_pushed(at, "task/T-1", sha)
+    } else {
+        finish_with_branch(at, sha)
+    };
     [
-        finish_with_branch(at, sha),
-        applied,
+        result,
+        EventBody::ResultApplied(ResultApplied { at, outcome }),
         released(at, ReleaseCause::Ended),
         job_finished(at.job_id.0, JobOutcome::Succeeded),
     ]
@@ -85,9 +82,12 @@ fn push_of(at: AttemptRef, sha: &str) -> [EventBody; 4] {
 
 /// The run `at` of a fix row ends, and pushed `sha` to the branch of T-1.
 fn pushes(sim: &mut Sim, at: AttemptRef, sha: &str) -> Vec<EventBody> {
-    let mut batch = push_of(at, sha).to_vec();
-    batch.push(head_attested(7, sha, at));
-    fold_in(sim, batch)
+    let decisions = sim.input(fixer_pushed(at, "task/T-1", sha));
+    assert!(
+        decisions.contains(&head_attested(7, sha, at)),
+        "{decisions:?}"
+    );
+    decisions
 }
 
 /// GitHub shows PR 7 now.
@@ -501,7 +501,7 @@ fn the_old_head_is_not_armed_between_the_result_of_a_fix_row_and_its_attestation
     let (mut sim, at) = being_fixed();
     show_green(&mut sim, HEAD);
 
-    let on_the_result = fold_in(&mut sim, push_of(at, HEAD2).to_vec());
+    let on_the_result = fold_in(&mut sim, push_of(at, OF_A_FIXER, HEAD2).to_vec());
     let on_the_attestation = fold_in(&mut sim, vec![head_attested(7, HEAD2, at)]);
     show_green(&mut sim, HEAD2);
     let on_the_verdict = pass(&mut sim, head(7, HEAD2));
@@ -714,7 +714,10 @@ fn the_last_head_counts_and_not_the_youngest_job() {
         job_created(5000, 1),
         attempt_created(younger, "h1", AttemptReason::Unstick),
     ];
-    for body in of_the_owner.into_iter().chain(push_of(younger, HEAD2)) {
+    for body in of_the_owner
+        .into_iter()
+        .chain(push_of(younger, OF_A_WORKER, HEAD2))
+    {
         apply(&mut sim.state, sim.clock, body);
     }
 
@@ -743,7 +746,7 @@ fn a_run_that_attested_no_head_holds_no_head_of_a_later_run() {
     ] {
         apply(&mut sim.state, sim.clock, body);
     }
-    for body in push_of(of_a_younger_job, HEAD2) {
+    for body in push_of(of_a_younger_job, OF_A_FIXER, HEAD2) {
         apply(&mut sim.state, sim.clock, body);
     }
     let its_row_ends = changed(3, TaskState::Running, DROPPED, TransitionCause::PrClosed);
