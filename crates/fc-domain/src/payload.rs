@@ -11,13 +11,13 @@ use crate::ids::{
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
-    CleanupOf, Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge, Effect, Exit,
-    FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath, KillReason,
-    LastRemoval, LimitSource, Limits, MergeState, Mergeable, PrState, PrecheckRule, Priority,
-    ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources, ResultRefusal,
-    ReviewSubject, ReviewVerdict, RevokeOutcome, RunningAttempt, RuntimeInfo, SampleSource,
-    SpoolCursor, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals,
-    TransitionCause, UnlinkReason, UsageWindow, Work,
+    CleanupOf, CloseReason, Conclusion, CoreConfig, DepCause, DisarmReason, Disposition, Edge,
+    Effect, Exit, FinishedAttempt, Footprint, HostLoad, HostProperties, JobOutcome, KeptPath,
+    KillReason, LastRemoval, LimitSource, Limits, MergeState, Mergeable, PrState, PrecheckRule,
+    Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources,
+    ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RunningAttempt, RuntimeInfo,
+    SampleSource, SpoolCursor, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState,
+    Tier, Totals, TransitionCause, UnlinkReason, UsageWindow, Work,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -889,6 +889,37 @@ pub struct LanderDisarm {
     pub pr: PrRef,
     pub head_sha: String,
     pub reason: DisarmReason,
+}
+
+/// `pr.close_requested`: the row of the PR ended without merging it (F6-J14).
+/// `head_sha` is the PR's head when the core asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrClose {
+    pub task_id: TaskId,
+    pub repo: RepoName,
+    pub number: u64,
+    pub head_sha: String,
+    pub reason: CloseReason,
+}
+
+impl PrClose {
+    #[must_use]
+    pub fn pr_ref(&self) -> PrRef {
+        PrRef {
+            repo: self.repo.clone(),
+            number: self.number,
+        }
+    }
+}
+
+/// `pr.closed`: its read-back, with the head that GitHub closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrClosed {
+    #[serde(flatten)]
+    pub close: PrClose,
+    /// The merge, when GitHub merged the PR first: the core closed nothing
+    /// then (F6-J41).
+    pub merge_commit_sha: Option<String>,
 }
 
 /// `review.status_requested` and its read-back `review.status_posted`: the

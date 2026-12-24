@@ -18,8 +18,8 @@ verdict counts and who can post it (§3, §3.2, P8 in §4), the release run in t
 (§6), the PRs that the core closes itself (§7), and the full fixer ladder in the MWE
 (§9). Of this, the review job (§3.1), the core's own verdict as the only one that counts (§3.2,
 P8 in §4) and the posted status (§3.3) are built, with the commit of the queue entry (§1) that
-it needs. `changed_files` (§1) is built, and the overlap gate of flow 4 reads it. The client's
-call for a close (§7) is built too, and no rule uses it yet.*
+it needs. `changed_files` (§1) is built, and the overlap gate of flow 4 reads it. The core closes
+the PRs of a row that ended (§7), except by the rule for `fix_of` rows.*
 
 *Extended 2026-12-23, before the `review` job was built, and not reviewed by the user: §3.1 to
 §3.5, the landing state on a repo that requires `review` (§1), the cleanup of a job without a
@@ -387,7 +387,7 @@ verdict of a PR cannot change while a review of it runs.
 | the host rejects it again and again | `failed` at the fifth counted reject ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes), F5-J42) |
 | the host is online and never starts it | `failed` at the fifth missed start in a row, about 4 h after the first launch, with one `start-deadline` alert on the host ([flow 5 §7.5](flow-05-jobs-and-runtimes.md#75-hung-runs), F5-J62) |
 | the host never answers the `Kill` of a cancelled review | the job ends as `cancelled` at KILL_DEADLINE (5 min), and the new head gets its review then, although the old run may still live (F6-J56). Until then `core status` shows `none (J-41 of another head has not ended)` |
-| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9). When that job is created, the alerts of the failed one end, but for those on a host: they end when that host shows that they are over (F6-J58) |
+| the job is `failed` | the alert `subject-job-failed`, no judgment record (F2-J24), and a new job if condition 7 allows one (F11-J9). When that job is created, the alerts of the failed one end, but for those on a host: they end when that host shows that they are over (F6-J58). The end of the row ends the alert too (F6-J144) |
 | the failed jobs of the head have six counted deaths in all | the standing alert `pr-unjudged`, and no further job for this head (F6-J34) |
 | the PR merges or closes, or its row ends, while a review runs | the review is cancelled |
 
@@ -452,8 +452,8 @@ rejects, such as one that changes nothing against its base. The PR stays `open`.
   `review` job of its current head is `failed`, at either cap, and the head has no verdict. The
   row must have no live attempt. So the driver need
   not wait for the second job, and a head that every host rejects has a way out too.
-- To close the PR on GitHub is no exit. The row starts afresh (§7, J80), and the worker makes
-  the same diff again.
+- The alert names both commands. To close the PR on GitHub is no exit. The row starts afresh
+  (§7, J80), and the worker makes the same diff again.
 
 **Notes** that do not block stay in the judgment record, and `core judgment show` prints
 them (F6-J33). They make no follow-up row.
@@ -974,6 +974,25 @@ against a local bare repository:
 7. `core task drop` on a `running` row after two reviews of its head failed at the relaunch cap:
    `dropped`, the PR is closed, and `pr-unjudged` clears. On a `running` row whose PR is only
    waiting for its review: refused.
+8. A PR that another live row links too: no request until that row ends.
+9. A PR that the core creates by a call that was under way when the row ended: linked and closed.
+   One that such a call finds: neither. GitHub refuses the PR until the core gives up, the row ends,
+   and a person opens one from the branch: no call on it after a retry, a restart, or a failure that
+   an older core recorded after the end. A row that ended with a linked PR gets no second one.
+10. A PR that somebody opens again after the close stays open, and the core arms nothing on it.
+    A red one or one in conflict raises no alert. The answer to the close is lost, and somebody opens
+    the PR again and queues it before the next try: it stays open and queued.
+11. GitHub refuses the close: given up with `effect-failing`, and closed after `core effect retry`.
+    `core status` says that the core gave up. When somebody closes one of two such PRs, only the close
+    of that one is owed again.
+12. The tick of the drop creates the next review: `dropped`, and that review is cancelled. With two
+    open PRs, a failed review of either one lets the row be dropped.
+13. The merge of a PR that no poll showed: `pr-unreadable` clears, `review-mismatch` names a head without
+    a verdict, and a poll that asked before the close changes nothing.
+14. A draft that the pre-check refuses, on a row that is dropped: no `pr-refused` while its close is owed.
+15. The branch of a PR is in a fork of the same owner, or the PR has another base: the lookup of an open
+    PR does not find it. A poll skips the PR of a fork. A PR that the row links already is found with
+    another base too, and the row gets no second one.
 
 **13. The proof.** A whole task with one review, with `kill -9` at each point. After each: one
 judgment on the head, one merge, `done`, and a log that replays.
@@ -1050,8 +1069,8 @@ the core's status is not confirmed, and when auto-merge is not as the core holds
 | the row is | the alert `pr-refused` | the way out |
 |---|---|---|
 | `running` | the rule and the fact | `core task unstick`, or the end of the fact |
-| `blocked`: `not-reproducible`, or at the relaunch cap | also names both ways out | `core task unstick`, or close the PR on GitHub and then `core task drop` |
-| `done` or `dropped` | also says that no command takes the row | close the PR on GitHub, or merge it there when no landing STOP is on. On a repo that requires `review` the text names only the close, because nobody posts `review` on the queue commit of an ended row |
+| `blocked`: `not-reproducible`, or at the relaunch cap | also names both ways out | `core task unstick`, or `core task drop`, which closes the PR (§7) |
+| `done` or `dropped`, with a PR that somebody opened again, or that was open when a core from before the close (§7) ended the row | also says that no command takes the row, and that the core turns auto-merge off (F6-J70) | close the PR on GitHub, or merge it there when no landing STOP is on. On a repo that requires `review` the text names only the close, because nobody posts `review` on the queue commit of an ended row |
 | `queued` | none | the row launches again, and the new attempt decides on the head |
 | `paused` | none | the user resumes the row |
 
@@ -1560,7 +1579,7 @@ rules call (verified, same inventory, T-419). The core makes this structural:
 ### 6.1 Effects that keep failing [S]
 
 The effects are the repo settings, the token mint and revoke, the read of a task's branch
-(F6-J131), the pull request, the arm, the disarm and the `review` status. A failed one is
+(F6-J131), the pull request and its close, the arm, the disarm and the `review` status. A failed one is
 tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follows is
 **judgment**, F6-J36, and F6-J37 for the disarm.
 
@@ -1606,6 +1625,7 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98) |
   | the `review` status of a head | a new head, when that has its own verdict. `core task unstick` brings one: it takes a `running` task when this alert stands for the head of its PR (**judgment**, F6-J44) |
   | the `review` status of a queue commit | a new queue commit. The queue takes an entry out whose required check does not come in time, and the PR is then `queue-failed` (§5), which `unstick` takes |
+  | the close of a pull request | the end of that pull request on GitHub. When somebody closes it there, or it merges, the core only has to read it (F6-J142) |
   | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up. Another alert of this kind then stands on the job (F5-J63) |
   | the token revoke | nothing else. Until then the token lives to its own expiry |
   | the read of a task's branch | not at all: the result that waits for it is refused at once, and the next attempt asks its own question ([flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload)) |
@@ -1660,7 +1680,11 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   (**judgment**, F6-J14). A row can end with an open PR in two ways: it closes
   `done` with `finished_by`, for example after a redesign, or it is dropped. Its
   follow-ups or its new option replace that PR, and nobody else would close it. In
-  the transaction that ends the row, the core appends `pr.close_requested`. The
+  the transaction that ends the row, the core appends `pr.close_requested` for each
+  PR in its `prs` that is open and that no other live row links. For a row that
+  ended it opens and updates no PR. Two other writes on a linked PR that is open go on. The core posts
+  its own verdict as the status `review`, and it turns off auto-merge (F6-J70), which is the exception to
+  the rule that the core leaves such a PR alone (F6-J140). The
   effect runner disables auto-merge, takes the PR out of the merge queue (in the order of
   F6-J80) and closes it, and the read-back is `pr.closed`. If GitHub merged the PR first, the
   read-back is that merge, and the core does nothing more. A PR that is already closed is recorded
@@ -1668,8 +1692,18 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   two. So the answer to the close says whether the PR was merged, and that is then the
   read-back (**judgment**, F6-J41). The row has ended, so the close
   records no `task.pr_unlinked` and requeues nothing. The branch stays, so that a
-  follow-up can read its commits. Nothing deletes it in the MWE. Once this is built,
-  `core task drop` takes a row with an open PR (F4-J24).
+  follow-up can read its commits. Nothing deletes it in the MWE. So `core task drop` takes a row
+  with an open PR (F4-J24), and its answer names each PR that the core closes.
+  - *GitHub merged first.* The row stays `dropped` or `done`. `core status` shows the PR as
+    `merged … , merged before the core could close it` (F6-J143).
+  - *While the close is owed,* `core status` says `the core closes it` beside the PR, or that the core
+    gave it up and that `core effect retry` tries it again. The row holds
+    no file and no place in an area any more, and its review is cancelled. A row that waits for the
+    *end* of this one waits for the close too (F4-J42).
+  - *A STOP does not hold the close,* also not one scoped to `landing`, because a close is no merge
+    (F6-J144).
+  - *A PR that somebody opens again afterwards* stays open (F6-J141).
+  - *A PR that a person opens from the branch* after the row ended is not the core's (F6-J140).
 - **[MWE] A `fix_of` row whose PR is closed, by anyone, is dropped** with reason
   `pr-closed`, also while it is `running`. The core cancels its attempt
   (**judgment**, F6-J14). A fix counts only after its PR has merged, so the row
@@ -1823,7 +1857,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `task.pr_linked` | decision | core | `task_id`, `repo`, `number` — the one event that adds a PR to `prs` (J93) |
 | `task.pr_unlinked` | decision | core | `task_id`, `repo`, `number`, `reason` (`closed-unmerged`) (J80) |
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93) |
-| `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14) [MWE] |
+| `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14). `pr.closed` has the head that GitHub closed or merged, and `merge_commit_sha`, which is set when GitHub merged first (F6-J143) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (where it is posted: the head or the queue commit), `head_sha` (the head that was judged), `state`: `success` or `failure`, `judgment_id` (§3.3; F6-J28) [MWE] |
 | `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit. v4 added `merge_state`, and an older one reads as `unknown` (F6-J90). v5 added `last_removal`, and an older one reads as `unknown` (F6-J120) |
 | `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (at the first poll that failed: GitHub's message, or the core's own words when the answer held no such PR or one of a shape the core does not read, F6-J19): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
@@ -1889,7 +1923,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
     §6).
 12. **Merge-queue depth as a launch throttle** — no code path (verified, flow 1
     refusal 5).
-13. **Closing the PR of a row that is not terminal** — no code path (F6-J14).
+13. **Closing the PR of a row that is not terminal**, one that a live row links too, or one that the
+    core neither had linked when the row ended nor created — no code path (F6-J14, F6-J140).
 14. **The core posting a `review` status from a job that worked on the PR, or for a head
     that the job did not read** — no code path (F6-J15). Others can post one
     ([§3.2](#32-who-can-post-the-review-status-mwe)).
@@ -2145,7 +2180,8 @@ Five more of 2026-12-23, for the rule that creates the review (§3.1).
   cancelled. An alert on a host ends by the rules below. This narrows J109, which keeps them all
   for good. The next job says by itself how it goes, and a head that
   every host rejects raised 108 alerts in a simulated week. The last failed job of a head keeps
-  `subject-job-failed`, also when the PR gets a new head, because that head is another subject.
+  `subject-job-failed`, also when the PR gets a new head, because that head is another subject. It ends
+  with the row of the PR (F6-J144).
   An alert on a host ends when that host shows that it is over, for a job with a task too:
   - `start-deadline`, and `host-rejected` with `runtime-unavailable`, when the host starts a later
     attempt on the same runtime, of whichever job. Another runtime proves nothing, because one can
@@ -2430,8 +2466,9 @@ that outlives its arm (§5, issue 92).
   stuck. Before, only the failure of the named check brought it back, and a green head has none.
   The new run can finish without a push, and then its attestation lets the head land (F5-J60).
   Rejected: letting such a row land by itself, because its worker said that the work is not done.
-  For a row that ended nothing in the core can act: its PR is closed or merged on GitHub. That the
-  core closes it is not built. A row that is `blocked` for a redesign waits for its decision and
+  For a row that ended no command can act: its PR is closed or merged on GitHub. Since F6-J140 the
+  core closes the PR as the row ends, so this is left for one that somebody opened again. A row that is
+  `blocked` for a redesign waits for its decision and
   raises none.
 
 Four of 2026-12-24, for the heads that are armed when a landing STOP starts (§5). In a model of the
@@ -2492,6 +2529,69 @@ it.
   that waits needs the answer. The read is an effect like the others (§6.1), so it is tried again,
   survives a restart, raises `effect-failing` and can be given up. The query reads the newest merged
   PRs of the branch only, up to the page size of the query.
+- **F6-J140** (2026-12-24): which PRs the core closes, and when. The request stands in the batch that
+  ends the row and in no other. It names each PR in the row's `prs` that is open. A PR that another
+  row links too, one that has not ended, is left out, so nobody's live work is thrown away. No rule
+  makes two rows link one PR today. On a PR of an ended row the core writes the close, its own verdict as
+  the status `review`, and, as the exception for a PR that somebody opened again, the end of auto-merge
+  (F6-J70). A row can end before the core opened its PR, because another run
+  ended it first. The core then owes that PR no more, also after a restart or a retry. Only a call
+  that was under way can still create one, and `pr.opened` says so: that PR is linked and its close is
+  requested in one batch. When the call found a PR (`pr.updated`), a person can have opened it, so it
+  is neither linked nor closed. Rejected: to look for the PR after the end, which closed the PR that a
+  person opened by hand from the branch. Known gap: the answer to the create is lost, or the core dies
+  before it records that answer, and the row ends before the next try. That PR stays open. `core
+  status` says on the row that a pull request from its branch may be open, also when GitHub had refused
+  the create. Known gap: a call that was under way when the row ended finds the PR of a person, and
+  overwrites its title and body once.
+  Rejected: a rule that closes every open PR of every ended row. It would close a PR that a person
+  opened again. It would also close, at the first start of this version, the PRs of rows that ended
+  long ago, which a person may have taken over. Those stay open, and `pr-refused` names a green one.
+- **F6-J141** (2026-12-24): a PR that somebody opens again after its row ended stays open, and the
+  core arms nothing on it and turns off auto-merge (F6-J70). `pr-refused` says so. It has no row, and whoever opened it
+  wants it. A poll that asked before the close and answers after it does not count as such: an
+  answer that is older than the close opens nothing. Nor does the core close it a second time when the
+  answer to its own close was lost: the read before the close also gives the time at which the PR was
+  last opened again, and one after the request ends the close. The core reads this first, so the PR keeps
+  the place in the merge queue that a person gave it. That time is GitHub's, and the time of
+  the request is the core's. With a core clock that is ahead, a PR opened again within that
+  difference is closed once more. With one that is behind, a PR opened again just before the row ended
+  stays open. `core task drop` still refuses a row that has not
+  ended and whose lost PR is open again (F4-J45), because that PR is not in its `prs`.
+- **F6-J142** (2026-12-24): the close as an effect. Unless the PR was opened again since the request
+  (F6-J141), it takes the steps of a disarm first, whoever
+  armed the head, because a close that left the queue entry could still merge. Then it reads the
+  PR, and it writes only when the PR is open. So a restart in any step, a lost answer and a second
+  request do no harm. It is given up as the other effects are (§6.1). When GitHub refuses
+  the write and somebody closes the PR by hand, the core owes the effect again, and the read alone
+  ends it. The disarm of an arm of the core stays an effect of its own, because that one is never
+  given up (F6-J37). Rejected: one effect for both, which would give up the disarm with the close.
+- **F6-J143** (2026-12-24): a PR that merged before the core could close it. The row stays as it
+  ended, because a drop is final and a `finished_by` row has a successor. `pr.closed` records the
+  merge commit, and the record of the PR says `merged`. `core status` says it on the row's line. On
+  a repo that requires `review`, a merged head without a passing verdict of the core raises
+  `review-mismatch`, as any such merge does. A row that waits for a dropped one to be `done` raises
+  `dep-dropped`, as after any drop. Rejected: the row turns `done`, because somebody ended it.
+  Rejected: an alert, because nothing would end it. Open: only `core status` tells of such a merge.
+- **F6-J144** (2026-12-24): while a close is owed, the alert `pr-refused` of that PR ends, because nobody
+  has to act on it. `pr-red`, `pr-conflict` and `pr-queue-failed` end with the row and do not come back
+  when somebody opens the PR again, because no command takes the row. `subject-job-failed` on a review of
+  the PR ends with the row too, which adds to F6-J58. When the close
+  fails, `effect-failing` speaks. No STOP holds a close: a STOP scoped to `landing` holds what merges.
+- **F6-J145** (2026-12-24): what `core task drop` still refuses about PRs. A `running` row is taken only
+  when a review of the current head of one of its open PRs failed for good and none has given a verdict on it
+  (F6-J34). The next review can wait or run by then, also when the tick of the drop created it, and
+  the drop cancels it. Rejected: to refuse the drop then, because that review can fail as well. Another
+  `running` row with an open PR can still land by itself. A row whose PR the core still opens is refused until
+  `core status` shows it (F4-J44). Rejected: to take it, and to close the PR as soon as it is there
+  (F6-J140). The person would drop work whose PR the answer cannot name.
+- **F6-J146** (2026-12-24, adds to F6-J3): before the core creates a PR it takes over an open one from the
+  branch only when the id of the head repository is that of the base repository, and its base is the
+  integration branch. GitHub lists by the owner and the name of the branch, so a fork of the same owner
+  with the same branch name matched too. A poll skips the PRs of forks for the same reason. A PR that the
+  row links already is taken over whatever its base, and P2 then refuses it. Rejected: a second PR into
+  the integration branch, because the row would have two and launch once more. With another open PR of the
+  branch into another base, the core creates one of its own.
 - **F6-J113**: for a minute after an arm ended, the repo is read every 10 s and not every 60 s, while
   no new arm of the core follows. GitHub can begin to queue the head just as auto-merge goes off, and
   the entry then shows after the last read of the disarm. A fast queue merged it before the next

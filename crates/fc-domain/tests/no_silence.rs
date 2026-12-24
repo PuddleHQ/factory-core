@@ -322,8 +322,8 @@ fn a_blocked_row_whose_red_head_turns_green_names_its_two_ways_out() {
     let on_green = poll(&mut sim, observation(HEAD, GREEN));
 
     let alert = pr_refused(&format!(
-        "{RESTS}It is blocked. Start a new run with `core task unstick T-1 --reason <text>`, or close the PR on \
-         GitHub and then drop the task"
+        "{RESTS}It is blocked. Start a new run with `core task unstick T-1 --reason <text>`, or end it with \
+         `core task drop T-1 --reason <text>`, which closes the PR"
     ));
     assert!(matches!(sim.task_state(1), TaskState::Blocked { .. }));
     assert_eq!(while_red, Ok(()));
@@ -351,18 +351,25 @@ fn a_blocked_row_whose_red_head_turns_green_names_its_two_ways_out() {
     again.assert_replays();
 
     // The second way.
-    let mut closed = observation(HEAD, GREEN);
-    closed.state = PrState::Closed;
-    let on_close = poll(&mut sim, closed);
-    assert!(on_close.contains(&EventBody::AlertCleared(alert)));
     let dropped = sim.input(drop_task());
-    assert!(names(&dropped).contains(&"task.state_changed"));
+    assert!(names(&dropped).contains(&"pr.close_requested"));
+    assert!(dropped.contains(&EventBody::AlertCleared(alert)));
     assert!(sim.task_state(1).is_terminal());
     sim.assert_replays();
 }
 
+/// The core closes the pull request of the row that ended.
+fn close(sim: &mut Sim) {
+    let asked = record(sim).close_requested().cloned();
+    sim.input(EventBody::PrClosed(PrClosed {
+        close: asked.unwrap(),
+        merge_commit_sha: None,
+    }));
+    sim.advance(Span::secs(1));
+}
+
 #[test]
-fn a_row_that_ended_with_its_pull_request_open_says_what_is_left_to_do() {
+fn a_pull_request_opened_again_after_the_end_of_its_row_says_what_is_left_to_do() {
     let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
     let duplicate = hold(&json!({"reason": "duplicate", "of_task": "T-2"}));
     let merge_there = ", or merge it there when no STOP holds landings. If the core takes it out \
@@ -376,11 +383,13 @@ fn a_row_that_ended_with_its_pull_request_open_says_what_is_left_to_do() {
     ];
     for (payload, is, checks, or_merge) in cases {
         let mut sim = red_then(checks, payload);
+        close(&mut sim);
 
         poll(&mut sim, observation(HEAD, GREEN));
 
         let alert = pr_refused(&format!(
-            "{RESTS}It is {is}, and no command takes it. Close the PR on GitHub{or_merge}"
+            "{RESTS}It is {is}, and no command takes it. The core turns auto-merge off. Close the \
+             PR on GitHub{or_merge}"
         ));
         assert!(sim.task_state(1).is_terminal());
         assert!(sim.state.alerts.contains(&alert), "{:?}", sim.state.alerts);
@@ -388,6 +397,7 @@ fn a_row_that_ended_with_its_pull_request_open_says_what_is_left_to_do() {
             let mut ended = observation(HEAD, GREEN);
             ended.state = end;
             let mut sim = red_then(checks, payload);
+            close(&mut sim);
             poll(&mut sim, observation(HEAD, GREEN));
             let decisions = poll(&mut sim, ended);
             assert!(decisions.contains(&EventBody::AlertCleared(alert.clone())));

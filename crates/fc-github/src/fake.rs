@@ -168,6 +168,9 @@ pub struct FakePr {
     /// Why the merge queue let go of the PR, each time, in GitHub's words.
     #[serde(default)]
     pub removals: Vec<String>,
+    /// When somebody last opened the PR again, as GitHub writes a time.
+    #[serde(default)]
+    pub reopened_at: Option<String>,
 }
 
 /// What keeps a PR with green required checks out of the queue.
@@ -604,12 +607,19 @@ impl FakeRepo {
     reason = "the fake answers from memory; async keeps each call lazy until awaited, as the real client's are"
 )]
 impl GitHub for FileFake {
-    async fn find_open_pr(&self, repo: &RepoName, head: &str) -> Result<Option<PrHandle>> {
+    async fn find_open_pr(
+        &self,
+        repo: &RepoName,
+        head: &str,
+        base: &str,
+        linked: &[u64],
+    ) -> Result<Option<PrHandle>> {
         self.call(|world| {
             Ok(repo_mut(world, repo)?
                 .prs
                 .iter()
-                .find(|pr| pr.head == head && pr.state == PrState::Open)
+                .filter(|pr| pr.head == head && pr.state == PrState::Open)
+                .find(|pr| pr.base == base || linked.contains(&pr.number))
                 .map(|pr| PrHandle {
                     number: pr.number,
                     head_sha: pr.head_sha.clone(),
@@ -649,7 +659,7 @@ impl GitHub for FileFake {
             if repo
                 .prs
                 .iter()
-                .any(|pr| pr.head == new.head && pr.state == PrState::Open)
+                .any(|pr| pr.head == new.head && pr.base == new.base && pr.state == PrState::Open)
             {
                 return Err(GitHubError::Api {
                     status: 422,
@@ -676,6 +686,7 @@ impl GitHub for FileFake {
                 queue_commit: None,
                 kept_out: KeptOut::No,
                 removals: Vec::new(),
+                reopened_at: None,
             });
             Ok(PrHandle { number, head_sha })
         })
@@ -776,7 +787,9 @@ impl GitHub for FileFake {
                 head_sha: read.head_sha.clone(),
                 auto_merge: read.auto_merge,
                 queued: read.queued,
-                merged: read.merge_commit.is_some(),
+                merge_commit: read.merge_commit.clone(),
+                closed: read.state == PrState::Closed,
+                reopened_at: read.reopened_at.clone(),
             })
         })
     }

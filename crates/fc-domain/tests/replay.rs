@@ -1228,7 +1228,7 @@ fn scoped_stops() -> Sim {
 }
 
 /// Edges that move to a follow-up and to the original of a duplicate, one that
-/// is removed, and one into a circle of duplicates.
+/// is removed, and a duplicate that is refused because it leads back.
 fn edges() -> Sim {
     let mut sim = Sim::ready();
     for n in 1..=4 {
@@ -1264,8 +1264,8 @@ fn edges() -> Sim {
         causes,
         [DepCause::FinishedBy, DepCause::Duplicate, DepCause::Cycle]
     );
-    let lost: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
-    assert_eq!(lost, [AlertKind::DepDropped]);
+    assert_eq!(sim.state.alerts, []);
+    assert_eq!(sim.task_state(4), TaskState::Running);
     sim
 }
 
@@ -1980,6 +1980,115 @@ fn ordered() -> Sim {
     sim
 }
 
+/// T-1 waits for a run behind its red pull request 7, and somebody drops it.
+fn dropped_with_its_pr() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let mut red = seen(7, HEAD);
+    red.checks[0].conclusion = Some(Conclusion::Failure);
+    sim.input(observed(red));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "it is red".into(),
+    }));
+    let worker = sim.current(1);
+    sim.start(worker);
+    sim.input(death(worker, Cause::Network));
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "nobody needs it".into(),
+    }));
+    assert!(sim.state.landings[0].close_requested().is_some());
+    sim
+}
+
+/// GitHub's answer to the close of T-1's pull request 7.
+fn pr_closed(reason: CloseReason, merge: Option<&str>) -> EventBody {
+    EventBody::PrClosed(PrClosed {
+        close: PrClose {
+            task_id: TaskId(1),
+            repo: REPO.into(),
+            number: 7,
+            head_sha: HEAD.into(),
+            reason,
+        },
+        merge_commit_sha: merge.map(Into::into),
+    })
+}
+
+/// GitHub refuses the close until the core gives it up. Somebody closes the
+/// pull request, and later opens it again.
+fn closed_with_its_row() -> Sim {
+    let mut sim = dropped_with_its_pr();
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::ClosePr {
+            task_id: TaskId(1),
+            pr: pr(7),
+        },
+        refusals: 12,
+        failing_s: 1_100,
+        reason: "GitHub answered 403: Must have write access".into(),
+    }));
+    let mut closed = seen(7, HEAD);
+    closed.state = PrState::Closed;
+    closed.observed_at = sim.clock;
+    sim.input(observed(closed));
+    sim.input(pr_closed(CloseReason::Dropped, None));
+    sim.advance(Span::secs(30));
+    let mut again = seen(7, HEAD);
+    again.observed_at = sim.clock;
+    sim.input(observed(again));
+    // P4 refuses the head: its row has ended.
+    assert_eq!(sim.state.landings[0].state, LandingState::Refused);
+    assert_eq!(sim.state.landings[0].close_requested(), None);
+    sim
+}
+
+/// The pull request merged before the core could close it.
+fn merged_before_its_close() -> Sim {
+    let mut sim = dropped_with_its_pr();
+    sim.input(pr_closed(CloseReason::Dropped, Some("m7")));
+    assert_eq!(sim.state.landings[0].state, LandingState::Merged);
+    sim
+}
+
+/// The core still opens the pull request of a row that ends. The call that was
+/// under way makes it, or finds the one of a person (F6-J140).
+fn opened_after_its_row(made: bool) -> Sim {
+    let (mut sim, first) = Sim::running();
+    sim.input(finish_with_branch(first, HEAD));
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::OpenPr {
+            task_id: TaskId(1),
+            at: first,
+        },
+        refusals: 12,
+        failing_s: 1_100,
+        reason: "GitHub answered 403: Must have write access".into(),
+    }));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "decide first".into(),
+    }));
+    let second = sim.current(1);
+    sim.start(second);
+    sim.input(result(second, worker_payload(&undecided), None));
+    assert!(sim.task_state(1).is_terminal());
+    let answer = PrReadBack {
+        task_id: TaskId(1),
+        repo: REPO.into(),
+        number: 7,
+        head_sha: HEAD.into(),
+    };
+    sim.input(if made {
+        EventBody::PrOpened(answer)
+    } else {
+        EventBody::PrUpdated(answer)
+    });
+    assert_eq!(sim.state.tasks[&TaskId(1)].prs.is_empty(), !made);
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -2024,6 +2133,9 @@ fn every_run() -> Vec<Sim> {
     runs.push(paced());
     runs.push(passes_the_pace());
     runs.push(ordered());
+    runs.push(closed_with_its_row());
+    runs.push(merged_before_its_close());
+    runs.extend([true, false].map(opened_after_its_row));
     runs
 }
 

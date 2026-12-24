@@ -18,7 +18,7 @@ use common::daemon::StubDaemon;
 use common::*;
 use fc_domain::brief::Claim;
 use fc_domain::model::Priority::{P0, P1, P2};
-use fc_domain::model::{Check, CleanupOf, Conclusion, TaskState};
+use fc_domain::model::{Check, CleanupOf, Conclusion, PrState, TaskState};
 use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
 use fc_domain::{AttemptRef, EventBody, RepoName, Span, TaskId, Timestamp};
 use fc_github::{FakeQueue, FakeStatus, KeptOut};
@@ -834,6 +834,137 @@ async fn armed_and_kept_out(h: &mut Harness) -> StubDaemon {
     h.ci_after(0);
     wait_for("the arm", h, async |h| shows(h, "#1 armed at ").await).await;
     daemon
+}
+
+/// The names of the branches that GitHub holds, and its first pull request.
+fn on_github(h: &Harness) -> (Vec<String>, fc_github::FakePr) {
+    let mut world = h.fake.world().unwrap();
+    let repo = world.repos.remove(&RepoName::from(REPO)).unwrap();
+    let pr = repo.prs.into_iter().next().unwrap();
+    (repo.branches.into_keys().collect(), pr)
+}
+
+/// T-1's pull request is red, and the run of an `unstick` could not reproduce
+/// that. The core dies at `kill_at`, and starts again.
+async fn blocked_behind_a_red_pr(h: &mut Harness, kill_at: Option<&str>) -> StubDaemon {
+    h.fake
+        .with_world(|world| {
+            let repo = world.repos.entry(RepoName::from(REPO)).or_default();
+            repo.ci.checks = vec![("ci".into(), Conclusion::Failure)];
+        })
+        .unwrap();
+    h.start(kill_at).await;
+    let daemon = enrol(h).await;
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for("the red PR", h, async |h| shows(h, "#1 red at ").await).await;
+    let hold = json!({"outcome": "hold", "hold": {
+        "reason": "not-reproducible",
+        "check": {"kind": "ci_job", "name": "ci"}
+    }});
+    daemon.ends_with("T-1", hold);
+    h.cli(&["task", "unstick", "T-1", "--reason", "it is red"])
+        .await
+        .unwrap();
+    wait_for("the blocked row", h, async |h| {
+        shows(h, "task T-1 [P2] blocked").await
+    })
+    .await;
+    daemon
+}
+
+const DROP: [&str; 7] = [
+    "--idem-key",
+    "drop-1",
+    "task",
+    "drop",
+    "T-1",
+    "--reason",
+    "nobody needs it",
+];
+
+/// Flow 6 §7 through the CLI: the drop of a blocked row closes its pull request
+/// on GitHub, whose branch stays. A core that dies in a step of the close leaves
+/// it to the next one, which ends it once.
+async fn drop_closes_the_pull_request(kill_at: Option<&str>) {
+    let mut h = Harness::new().await;
+    let _daemon = blocked_behind_a_red_pr(&mut h, kill_at).await;
+    let (branches, _) = on_github(&h);
+    let alerted = h.cli(&["status"]).await.unwrap();
+
+    // A core that dies at the close can die before this answer.
+    let answer = h.cli(&DROP).await;
+    if kill_at.is_some() {
+        h.wait_exit().await;
+        h.start(None).await;
+    }
+    let closed = |e: &fc_domain::Event| e.body.type_name() == "pr.closed";
+    wait_for("the close", &mut h, async |h| {
+        h.events().await.iter().any(closed)
+    })
+    .await;
+    let again = h.cli(&DROP).await.unwrap();
+    let from = h.events().await.len();
+    wait_for("ten more polls", &mut h, async |h| {
+        polled_ten_times(h, from).await
+    })
+    .await;
+    let status = h.cli(&["status"]).await.unwrap();
+    h.stop().await;
+
+    let events = h.events().await;
+    let asked = events
+        .iter()
+        .find(|e| e.body.type_name() == "task.drop_requested");
+    let asked = asked.unwrap().seq;
+    let tail = format!(": the core closes {REPO}#1, and deletes no branch\n");
+    if kill_at.is_none() {
+        assert_eq!(
+            answer.unwrap(),
+            format!("dropped T-1 as event {asked}{tail}")
+        );
+    }
+    assert_eq!(
+        again,
+        format!("dropped T-1 as event {asked} (already recorded under this key){tail}")
+    );
+    let (left, pr) = on_github(&h);
+    assert_eq!(
+        (pr.state, pr.auto_merge, pr.queued),
+        (PrState::Closed, false, false)
+    );
+    assert_eq!(left, branches);
+    assert!(left.contains(&"task/T-1".to_owned()), "{left:?}");
+    assert!(alerted.contains("alert pr-red"), "{alerted}");
+    assert!(!status.contains("alert "), "{status}");
+    let line = status.lines().find(|l| l.starts_with("task T-1")).unwrap();
+    assert!(line.starts_with("task T-1 [P2] dropped"), "{line}");
+    assert!(line.contains("#1 closed at "), "{line}");
+    assert_eq!(
+        events.iter().filter(|e| closed(e)).count(),
+        1,
+        "{kill_at:?}"
+    );
+    let after_the_drop = types(&events[usize::try_from(asked).unwrap()..]);
+    for never in ["task.pr_unlinked", "attempt.created", "effect.failed"] {
+        assert!(!after_the_drop.contains(&never), "{never}: {kill_at:?}");
+    }
+    assert_eq!(h.deaths, u32::from(kill_at.is_some()));
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_task_has_its_open_pull_request_closed() {
+    drop_closes_the_pull_request(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn killed_before_the_close_of_a_pull_request() {
+    drop_closes_the_pull_request(Some("close-before")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn killed_after_the_close_of_a_pull_request_before_its_read_back() {
+    drop_closes_the_pull_request(Some("close-after")).await;
 }
 
 /// Flow 4 §10 and flow 6 §5: the user stops the landing and lets it go on, all

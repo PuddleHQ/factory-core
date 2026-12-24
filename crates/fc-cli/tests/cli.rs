@@ -118,6 +118,11 @@ impl Operator for Scripted {
         Ok(Response::new(pb::TaskDropReply {
             event_seq: 12,
             duplicate: self.duplicate,
+            closes: if self.duplicate {
+                vec!["acme/widgets#7".into(), "acme/widgets#8".into()]
+            } else {
+                Vec::new()
+            },
         }))
     }
 
@@ -778,7 +783,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
             "created T-3 as event 9 (already recorded under this key)\n",
             "unstuck T-3 as event 10 (already recorded under this key): the area=ui STOP until \
              2026-12-24T17:00:00Z holds it back\n",
-            "dropped T-3 as event 12 (already recorded under this key)\n",
+            "dropped T-3 as event 12 (already recorded under this key): the core closes acme/widgets#7 \
+             and acme/widgets#8, and deletes no branch\n",
             "removed the dep of T-3 on T-2 as event 13 (already recorded under this key)\n",
             "set T-3 from P3 to P1 as event 16 (already recorded under this key): it is number 1 of \
              2 in the queue: no host has a slot\n",
@@ -993,8 +999,10 @@ async fn status_escapes_the_control_characters_of_every_text() {
                 review: x("review"),
                 review_held_by: x("held"),
                 landing_held_by: x("stop"),
+                close: x("close"),
             }],
             drop_reason: x("drop"),
+            unlinked_pr: x("unlinked"),
         }],
         jobs: vec![pb::JobStatus {
             job_id: x("id"),
@@ -1044,7 +1052,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
     // `~` stands for `FORGED` as it is shown.
     let expected = "last event 1\n\
          stop scope~ since since~ until until~ reason: \"reason~\"\n\
-         task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~, held by stop~ \"title~\"\n\
+         task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~, held by stop~, close~ | unlinked~ \"title~\"\n\
          job id~ [prio~] kind~ subject~ held: \"wait~\" | id~/1 dead~ on host~ (0 counted deaths)\n\
          job id~ [prio~] kind~ subject~ failed\n\
          host id~ state~ (0 live attempts)\n\

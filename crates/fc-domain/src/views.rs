@@ -7,9 +7,11 @@ use crate::knobs;
 use crate::landing::first_look_until;
 use crate::model::{
     CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
-    Priority, ReviewSubject, TaskState,
+    Priority, ReviewSubject, StopScope, TaskState,
 };
-use crate::payload::{HostEnrolled, HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
+use crate::payload::{
+    HostEnrolled, HostSpoolAcked, PrClose, RepoEnrolled, ReviewStatus, TaskCreated,
+};
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews::{self, NoReview};
 use crate::state::{
@@ -66,6 +68,8 @@ pub enum Intent {
         head_sha: String,
         reason: DisarmReason,
     },
+    /// Close the PR of a row that ended. Closed by `pr.closed`.
+    ClosePr(PrClose),
     /// Post the status `review`. Closed by `review.status_posted`. It is owed
     /// only while `rules::reviews::allowed` holds it.
     PostStatus {
@@ -105,6 +109,10 @@ impl Intent {
                 head_sha: head_sha.clone(),
             },
             Self::Disarm { pr, .. } => Effect::Disarm { pr: pr.clone() },
+            Self::ClosePr(asked) => Effect::ClosePr {
+                task_id: asked.task_id,
+                pr: asked.pr_ref(),
+            },
             Self::PostStatus { status, .. } => Effect::PostStatus {
                 pr: status.pr_ref(),
                 sha: status.sha.clone(),
@@ -214,11 +222,7 @@ impl State {
                     branch: task.branch(),
                 });
             }
-            if let Some(intent) = task
-                .pr_intent
-                .as_ref()
-                .filter(|intent| intent.number.is_none())
-            {
+            if let Some(intent) = task.pr_to_open() {
                 out.push(Intent::OpenPr {
                     task_id: task.task_id,
                     at: intent.at,
@@ -290,6 +294,9 @@ impl State {
                     head_sha: asked.head_sha.clone(),
                     reason: asked.reason,
                 });
+            }
+            if let Some(asked) = record.close_requested() {
+                out.push(Intent::ClosePr(asked.clone()));
             }
         }
     }
@@ -521,11 +528,19 @@ impl State {
         Ok(())
     }
 
+    fn can_clear_stop(&self, scope: &StopScope) -> Result<(), Refused> {
+        if self.stop_is_on(scope) {
+            return Ok(());
+        }
+        Err(Refused(format!(
+            "no {scope} STOP is on, so there is nothing to clear"
+        )))
+    }
+
     /// Flow 1's creation checks for an operator command (J86). The writer
     /// calls it before it records the command; a refused command is answered
     /// with the refusal and records nothing.
     pub fn admit(&self, command: &EventBody) -> Result<(), Refused> {
-        let refuse = |why: String| Err(Refused(why));
         match command {
             EventBody::RepoEnrolled(e) => self.admit_repo(e),
             EventBody::HostEnrolled(e) => self.admit_host(e),
@@ -535,19 +550,15 @@ impl State {
             EventBody::TaskPriorityChanged(e) => self.can_set_priority(e.task_id, e.to),
             EventBody::TaskDepChanged(e) => self.can_remove_dep(e.task_id, e.dep),
             EventBody::StopSet(e) if e.until <= self.now => {
-                refuse("a STOP needs an end after now".into())
+                Err(Refused("a STOP needs an end after now".into()))
             }
-            EventBody::StopCleared(e) if !self.stop_is_on(&e.scope) => refuse(format!(
-                "no {} STOP is on, so there is nothing to clear",
-                e.scope
-            )),
+            EventBody::StopCleared(e) => self.can_clear_stop(&e.scope),
             EventBody::EffectRetried(_) => self.can_retry_effects(),
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
             | EventBody::TaskUnstickCancelled(_)
             | EventBody::StopSet(_)
-            | EventBody::StopCleared(_)
             | EventBody::HostRegistered(_)
             | EventBody::HostSessionOpened(_)
             | EventBody::HostSpoolAcked(_)
@@ -615,6 +626,8 @@ impl State {
             | EventBody::LanderArmed(_)
             | EventBody::LanderDisarmRequested(_)
             | EventBody::LanderDisarmed(_)
+            | EventBody::PrCloseRequested(_)
+            | EventBody::PrClosed(_)
             | EventBody::ReviewStatusRequested(_)
             | EventBody::ReviewStatusPosted(_)
             | EventBody::CleanupRequested(_)

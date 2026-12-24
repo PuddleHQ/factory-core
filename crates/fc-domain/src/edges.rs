@@ -40,10 +40,11 @@ fn successor(task: &Task) -> Option<(TaskId, DepCause)> {
     }
 }
 
-/// Whether a PR of the task is open, or the core still opens one.
+/// Whether a PR of a task that ended is open. The core opens no other one for it
+/// (F6-J140), and links one that just opened before it reads any edge.
 fn has_open_pr(state: &State, task: &Task) -> bool {
     let is_open = |pr| state.landing(pr).is_some_and(LandingRecord::is_open);
-    task.pr_intent.is_some() || task.prs.iter().any(is_open)
+    task.prs.iter().any(is_open)
 }
 
 impl State {
@@ -90,6 +91,19 @@ impl State {
             next = self.tasks.get(&at).and_then(successor).map(|(to, _)| to);
         }
         true
+    }
+
+    /// Whether `to` is `from`, or one of its successors.
+    pub(crate) fn is_followed_by(&self, from: TaskId, to: TaskId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut next = Some(from);
+        while let Some(at) = next.filter(|at| seen.insert(*at)) {
+            if at == to {
+                return true;
+            }
+            next = self.tasks.get(&at).and_then(successor).map(|(to, _)| to);
+        }
+        false
     }
 
     /// The tasks of the row's edges that are not met.

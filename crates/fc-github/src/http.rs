@@ -968,8 +968,10 @@ const BRANCH_HEAD: &str = "query($owner:String!,$name:String!,$branch:String!,$b
       headRefOid baseRefName repository{id}}} } } }";
 
 /// The fields of [`ArmState`].
-const ARM_FIELDS: &str =
-    "headRefOid autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid }";
+const ARM_FIELDS: &str = "headRefOid state autoMergeRequest { enabledAt } \
+    mergeQueueEntry { state } mergeCommit { oid } \
+    timelineItems(last: 1, itemTypes: [REOPENED_EVENT]) { \
+      nodes { ... on ReopenedEvent { createdAt } } }";
 
 /// The fields a poll reads. The list of changed files is not one of them, only
 /// its length: an error below the list of open PRs would fail the whole poll,
@@ -977,7 +979,7 @@ const ARM_FIELDS: &str =
 ///
 /// `mergeStateStatus` is asked of the tracked PRs only: for a list of 100 open
 /// PRs it takes GitHub too long (F6-J90). So is [`LAST_REMOVAL`].
-const PR_FIELDS: &str = "number headRefName headRefOid baseRefName state isDraft mergeable changedFiles \
+const PR_FIELDS: &str = "number headRefName isCrossRepository headRefOid baseRefName state isDraft mergeable changedFiles \
     autoMergeRequest { enabledAt } mergeQueueEntry { state headCommit { oid } } mergeCommit { oid } \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
       __typename \
@@ -1040,6 +1042,15 @@ fn str_at<'v>(value: &'v Value, pointer: &str) -> Option<&'v str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
+fn pr_state(node: &Value) -> Option<PrState> {
+    match str_at(node, "/state")? {
+        "OPEN" => Some(PrState::Open),
+        "MERGED" => Some(PrState::Merged),
+        "CLOSED" => Some(PrState::Closed),
+        _ => None,
+    }
+}
+
 /// `None` for a node that lacks one of [`ARM_FIELDS`] (F6-J19).
 fn parse_arm_state(node: &Value) -> Option<ArmState> {
     // As in `parse_pr`, a field that is not there is not read as null.
@@ -1048,7 +1059,14 @@ fn parse_arm_state(node: &Value) -> Option<ArmState> {
         head_sha: str_at(node, "/headRefOid")?.to_owned(),
         auto_merge: set("autoMergeRequest")?,
         queued: set("mergeQueueEntry")?,
-        merged: set("mergeCommit")?,
+        merge_commit: if set("mergeCommit")? {
+            Some(str_at(node, "/mergeCommit/oid")?.to_owned())
+        } else {
+            None
+        },
+        closed: pr_state(node)? == PrState::Closed,
+        // Only a close needs it, so an answer without it still ends a disarm.
+        reopened_at: str_at(node, "/timelineItems/nodes/0/createdAt").map(str::to_owned),
     })
 }
 
@@ -1145,12 +1163,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
         repo: repo.clone(),
         pr: node.get("number")?.as_u64()?,
         base: str_at(node, "/baseRefName")?.to_owned(),
-        state: match str_at(node, "/state")? {
-            "OPEN" => PrState::Open,
-            "MERGED" => PrState::Merged,
-            "CLOSED" => PrState::Closed,
-            _ => return None,
-        },
+        state: pr_state(node)?,
         draft: node.get("isDraft")?.as_bool()?,
         mergeable: match str_at(node, "/mergeable") {
             Some("MERGEABLE") => Mergeable::Mergeable,
@@ -1190,7 +1203,13 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
 }
 
 impl GitHub for HttpGitHub {
-    async fn find_open_pr(&self, repo: &RepoName, head: &str) -> Result<Option<PrHandle>> {
+    async fn find_open_pr(
+        &self,
+        repo: &RepoName,
+        head: &str,
+        base: &str,
+        linked: &[u64],
+    ) -> Result<Option<PrHandle>> {
         let (owner, _) = owner_name(repo)?;
         let path = Path::repo(repo)?
             .then("/pulls?state=open&head=")
@@ -1198,10 +1217,20 @@ impl GitHub for HttpGitHub {
             .then(":")
             .name(head)?;
         let prs = self.call(Method::GET, &path, None).await?;
-        array_at(&prs, "", "list of pull requests")?
-            .first()
-            .map(handle)
-            .transpose()
+        for pr in array_at(&prs, "", "list of pull requests")? {
+            // GitHub matches the owner and the branch, so a fork of the same
+            // owner is in the list too.
+            let id = pr.pointer("/base/repo/id");
+            let id = id.ok_or_else(|| missing("repository id"))?;
+            if pr.pointer("/head/repo/id") != Some(id) {
+                continue;
+            }
+            let found = handle(pr)?;
+            if str_at(pr, "/base/ref") == Some(base) || linked.contains(&found.number) {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     async fn branch_head(
@@ -1281,6 +1310,7 @@ impl GitHub for HttpGitHub {
             array_at(&repository, "/open/nodes", "list of open PRs")?
                 .iter()
                 .filter(|node| str_at(node, "/headRefName").is_some_and(is_factory_branch))
+                .filter(|node| node.get("isCrossRepository") != Some(&Value::Bool(true)))
                 .filter_map(|node| parse_pr(repo, node, &required))
                 .collect();
         let mut unreadable = Vec::new();

@@ -20,7 +20,7 @@ use crate::payload::{
 use crate::result::{Outcome, parse_worker_result};
 use crate::rules::ahead;
 use crate::state::{
-    Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup,
+    Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup, Close,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, Leftover,
     LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal,
     Registration, Release, Removals, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run,
@@ -177,9 +177,10 @@ impl State {
                     task.held = None;
                 }
             }
-            // The tick before the command can have launched the row. A later
-            // `can_drop` that takes more rows would fold old logs in another
-            // way, so it needs a recorded decision for every request.
+            // The tick before the command can have launched the row, and nothing
+            // else that `can_drop` reads refuses after a tick. So one that takes
+            // more rows folds an old log as before, while it refuses a row with
+            // a live attempt: an old core recorded no request that it refused.
             EventBody::TaskDropRequested(e) => {
                 if self.can_drop(e.task_id).is_ok()
                     && let Some(task) = self.tasks.get_mut(&e.task_id)
@@ -666,9 +667,11 @@ impl State {
                     repo: e.repo.clone(),
                     number: e.number,
                 };
+                // One that the core found, and did not make, can be a person's.
+                let is_found = matches!(body, EventBody::PrUpdated(_));
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
-                    if task.prs.contains(&pr) {
-                        // The PR is linked already: the read-back closes the intent.
+                    if task.prs.contains(&pr) || is_found && task.state.is_terminal() {
+                        // The read-back closes the intent, and links nothing.
                         task.pr_intent = None;
                     } else if let Some(intent) = &mut task.pr_intent {
                         intent.number = Some(e.number);
@@ -682,6 +685,13 @@ impl State {
                         landing::observe(state, record, seq, e);
                     }
                 });
+                // Of a PR that somebody closed, the core's own close needs only
+                // the read. GitHub may allow that where it refused the close.
+                if self.landing(&pr).is_some_and(|record| !record.is_open()) {
+                    self.failing_effects.retain(
+                        |f| !matches!(&f.effect, Effect::ClosePr { pr: of, .. } if *of == pr),
+                    );
+                }
             }
             EventBody::GhPrUnreadable(e) => {
                 let pr = PrRef {
@@ -801,6 +811,24 @@ impl State {
                         record.state = LandingState::Green;
                     }
                 }
+            }
+            EventBody::PrCloseRequested(e) => {
+                let now = self.now;
+                let pr = e.pr_ref();
+                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == pr) {
+                    record.close = Some(Close::Requested {
+                        asked: e.clone(),
+                        at: now,
+                    });
+                }
+            }
+            EventBody::PrClosed(e) => {
+                let pr = e.close.pr_ref();
+                self.each_landing(|state, record| {
+                    if record.pr == pr {
+                        landing::closed(state, record, seq, e);
+                    }
+                });
             }
             EventBody::ReviewStatusRequested(e) => {
                 // GitHub shows the newest status of a commit on every PR with
@@ -1516,6 +1544,8 @@ impl State {
             arm_requested: false,
             auto_merge: AutoMerge::Off,
             disarm_requested: None,
+            close: None,
+            closed_at: None,
             arm_ended: None,
             was_queued: false,
             removals: Removals {

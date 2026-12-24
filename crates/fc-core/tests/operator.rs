@@ -15,23 +15,24 @@ use fc_core::convert::render_prompt;
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    AttemptReason, AttestedBy, BranchAttestation, Cause, Check, Conclusion, CoreConfig, DepCause,
-    Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobKind, JobOutcome, JobState,
-    LastRemoval, MergeState, Mergeable, PrState, Priority, Protocol, RejectReason, Resources,
-    ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind,
-    TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
+    AttemptReason, AttestedBy, BranchAttestation, Cause, Check, CloseReason, Conclusion,
+    CoreConfig, DepCause, Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobKind,
+    JobOutcome, JobState, LastRemoval, MergeState, Mergeable, PrState, Priority, Protocol,
+    RejectReason, Resources, ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, StopScope,
+    TaskClass, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptCreated, AttemptRejected, AttemptStarted, CoreBooted, DeathClassified,
     DeathReported, EffectFailed, EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered,
-    JobCreated, JobFinished, PrObserved, PrReadBack, RepoEnrolled, RepoSettingsApplied,
-    ResultReceived, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskPriorityChanged, TaskUnstuck, TickClock, TickTrigger, TokenMinted, UsageSampled,
+    JobCreated, JobFinished, PrClose, PrClosed, PrObserved, PrReadBack, RepoEnrolled,
+    RepoSettingsApplied, ResultReceived, StopCleared, StopSet, TaskCreated, TaskDepChanged,
+    TaskDropRequested, TaskPriorityChanged, TaskUnstuck, TickClock, TickTrigger, TokenMinted,
+    UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
-    Actor, AttemptRef, Bp, Event, EventBody, HostId, JobId, PoolId, RepoName, RuntimeName, Span,
-    TaskId, Timestamp, knobs,
+    Actor, AttemptRef, Bp, Event, EventBody, HostId, JobId, PoolId, PrRef, RepoName, RuntimeName,
+    Span, TaskId, Timestamp, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -1431,6 +1432,7 @@ async fn a_task_is_dropped_once_per_key_by_the_driver_and_by_the_user() {
         let reply = |duplicate| pb::TaskDropReply {
             event_seq: recorded.seq,
             duplicate,
+            closes: vec![],
         };
         assert_eq!([first, again], [reply(false), reply(true)]);
         assert_eq!(recorded.actor, actor);
@@ -1458,6 +1460,70 @@ async fn a_task_is_dropped_once_per_key_by_the_driver_and_by_the_user() {
     assert_eq!(
         refusal(core.drop_as("fco_other", "x", "T-1", "no").await),
         (Code::Unauthenticated, "unknown operator token".into())
+    );
+}
+
+/// The answer names the pull request that the core closes, also under the key
+/// again. The status says what became of it.
+#[tokio::test]
+async fn a_drop_names_the_pull_requests_that_the_core_closes() {
+    let core = core().await;
+    core.ready().await;
+    core.open_pr("abc").await;
+    core.observe(12, "abc", FAILED, false).await;
+    core.unstick("u1", "T-1", "it is red").await.unwrap();
+    core.die(core.current(1), Cause::Network).await;
+
+    let first = core.drop_as(DRIVER, "d1", "T-1", "no").await.unwrap();
+    let again = core.drop_as(DRIVER, "d1", "T-1", "no").await.unwrap();
+    let while_owed = core.status().await.tasks[0].prs[0].close.clone();
+    core.submit(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::ClosePr {
+            task_id: TaskId(1),
+            pr: PrRef {
+                repo: RepoName("acme/widgets".into()),
+                number: 12,
+            },
+        },
+        refusals: 12,
+        failing_s: 1_100,
+        reason: "GitHub answered 403".into(),
+    }))
+    .await;
+    let given_up = core.status().await.tasks[0].prs[0].close.clone();
+    core.submit(EventBody::EffectRetried(EffectRetried {
+        reason: "the login may write now".into(),
+    }))
+    .await;
+    let retried = core.status().await.tasks[0].prs[0].close.clone();
+    core.submit(EventBody::PrClosed(PrClosed {
+        close: PrClose {
+            task_id: TaskId(1),
+            repo: RepoName("acme/widgets".into()),
+            number: 12,
+            head_sha: "abc".into(),
+            reason: CloseReason::Dropped,
+        },
+        merge_commit_sha: Some("m12".into()),
+    }))
+    .await;
+    let after = core.status().await.tasks[0].clone();
+
+    assert_eq!(first.closes, ["acme/widgets#12"]);
+    assert_eq!(again.closes, first.closes);
+    assert_eq!((first.duplicate, again.duplicate), (false, true));
+    assert_eq!(
+        [while_owed, given_up, retried],
+        [
+            "the core closes it",
+            "the core gave up closing it: `core effect retry --reason <text>` tries it again",
+            "the core closes it",
+        ]
+    );
+    let pr = &after.prs[0];
+    assert_eq!(
+        [&after.state, &pr.landing_state, &pr.close],
+        ["dropped", "merged", "merged before the core could close it"]
     );
 }
 
@@ -2198,6 +2264,7 @@ async fn the_status_of_a_pr_shows_the_review_of_its_head() {
             review: format!("running {job}"),
             review_held_by: String::new(),
             landing_held_by: String::new(),
+            close: String::new(),
         }]
     );
     assert_eq!(not_required, format!("running {job}"));
@@ -2552,6 +2619,7 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
     }
     let commands = [
         "core effect retry --reason <text>",
+        "core task drop T-1 --reason <text>",
         "core task unstick T-1 --reason <text>",
     ];
     assert_eq!(printed, commands.map(str::to_owned).into());

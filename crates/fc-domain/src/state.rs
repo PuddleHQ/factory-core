@@ -20,7 +20,7 @@ use crate::model::{
 };
 use crate::pace::PacedStart;
 use crate::payload::{
-    InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
+    InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrClose, PrObserved, ReviewStatus,
 };
 use crate::rules::reviews;
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 45;
+pub const STATE_VERSION: u32 = 46;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -424,6 +424,14 @@ impl Task {
     #[must_use]
     pub fn branch(&self) -> String {
         format!("task/{}", self.task_id)
+    }
+
+    /// The intent of the PR that the core has yet to open. A row that ended
+    /// gets none: only the call that was under way can still make one
+    /// (F6-J140).
+    pub(crate) fn pr_to_open(&self) -> Option<&PrIntent> {
+        let intent = self.pr_intent.as_ref()?;
+        (intent.number.is_none() && !self.state.is_terminal()).then_some(intent)
     }
 
     #[must_use]
@@ -839,6 +847,9 @@ pub struct LandingRecord {
     pub auto_merge: AutoMerge,
     /// The `lander.disarm_requested` that waits for its `lander.disarmed`.
     pub disarm_requested: Option<LanderDisarm>,
+    pub close: Option<Close>,
+    /// The time of the last `pr.closed`: a poll that asked before it is older.
+    pub closed_at: Option<Timestamp>,
     /// When the last arm of the PR ended: its `lander.disarmed`, or the end of
     /// a request that GitHub can have carried out already. An entry in the
     /// merge queue can still be the one of that arm. `None` once an answer to
@@ -865,6 +876,16 @@ pub struct LandingRecord {
     /// another PR covered. They outlive a head: a commit gets one status per
     /// verdict, also when it comes back.
     pub review_posts: Vec<ReviewPost>,
+}
+
+/// What became of the core's own close of a PR whose row ended (F6-J14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Close {
+    /// The `pr.close_requested` that waits for its `pr.closed`, and its time.
+    Requested { asked: PrClose, at: Timestamp },
+    /// GitHub merged the PR before the core could close it.
+    MergedFirst,
 }
 
 /// An armed head that is in no queue.
@@ -909,6 +930,16 @@ impl LandingRecord {
     #[must_use]
     pub fn is_open(&self) -> bool {
         !matches!(self.state, LandingState::Merged | LandingState::Closed)
+    }
+
+    /// The `pr.close_requested` that waits for its `pr.closed`. Until then the
+    /// PR needs nothing else of the core or of a person.
+    #[must_use]
+    pub fn close_requested(&self) -> Option<&PrClose> {
+        match &self.close {
+            Some(Close::Requested { asked, .. }) => Some(asked),
+            Some(Close::MergedFirst) | None => None,
+        }
     }
 
     /// The end of the wait for the merge queue. The core then acts on the
@@ -1469,7 +1500,8 @@ impl State {
                     | Effect::RevokeToken { .. }
                     | Effect::ReadBranch { .. }
                     | Effect::Arm { .. }
-                    | Effect::Disarm { .. } => false,
+                    | Effect::Disarm { .. }
+                    | Effect::ClosePr { .. } => false,
                 })
         };
         let unreviewed_pr = || {

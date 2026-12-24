@@ -2,15 +2,15 @@
 //! deaths, hung runs, limits and tokens (flow 5 §5, §7, §3.9).
 
 use super::dispatch::token_scope;
-use super::{Batch, at, death, finished, name, release, reviews, subject_job_failed};
+use super::{Batch, at, death, finished, landing, name, release, reviews, subject_job_failed};
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, Edge, Effect, HostState,
-    JobOutcome, KillReason, LandingState, LimitSource, RejectReason, ReleaseCause, ResultRefusal,
-    ReviewSubject, ReviewVerdict, Subject, TaskKind, TaskSource, TaskState, TasklessWork,
-    TransitionCause,
+    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, CloseReason, Edge, Effect,
+    HostState, JobOutcome, KillReason, LandingState, LimitSource, RejectReason, ReleaseCause,
+    ResultRefusal, ReviewSubject, ReviewVerdict, Subject, TaskKind, TaskSource, TaskState,
+    TasklessWork, TransitionCause,
 };
 use crate::payload::{
     Answer, AttemptKillOrdered, BranchReadOrdered, BriefUpdateRefused, Evidence, JobFinished,
@@ -496,6 +496,15 @@ fn apply_worker(
                     format!("duplicate of {of_task}, which is not another task"),
                 );
             }
+            if state.is_followed_by(*of_task, task.task_id) {
+                return refuse(
+                    ResultRefusal::UnknownTask,
+                    format!(
+                        "duplicate of {of_task}, which ended because {} does its work",
+                        task.task_id
+                    ),
+                );
+            }
             Some(transition(
                 TaskState::Blocked {
                     reason: BlockedReason::Duplicate { of: *of_task },
@@ -543,6 +552,7 @@ fn apply_worker(
                 },
                 TransitionCause::FinishedBy,
             ));
+            out.extend(landing::closes(state, task, CloseReason::FinishedBy));
             return out;
         }
     };

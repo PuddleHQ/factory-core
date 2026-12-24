@@ -123,15 +123,27 @@ pub struct RepoSnapshot {
     pub rate_remaining: u32,
 }
 
-/// What an arm or a disarm reads of its PR right before it acts. It holds no
-/// changed files: no rule of an arm reads them, so an arm and a disarm do not
-/// wait for them (F6-J23).
+/// What an arm, a disarm or a close reads of its PR right before it acts. It
+/// holds no changed files: none of them needs these, so none waits for them
+/// (F6-J23).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArmState {
     pub head_sha: String,
     pub auto_merge: bool,
     pub queued: bool,
-    pub merged: bool,
+    pub merge_commit: Option<String>,
+    /// Closed without a merge.
+    pub closed: bool,
+    /// When somebody last opened it again, as GitHub writes a time. `None` too
+    /// when GitHub does not say.
+    pub reopened_at: Option<String>,
+}
+
+impl ArmState {
+    #[must_use]
+    pub fn is_merged(&self) -> bool {
+        self.merge_commit.is_some()
+    }
 }
 
 /// The context of the status that carries the core's verdict.
@@ -343,11 +355,15 @@ pub const RULESET: &str = "factory";
 /// What flow 6 needs from GitHub. Reads are safe to repeat; each write is
 /// preceded by a read in the caller, so a repeat after a crash is a no-op.
 pub trait GitHub: Send + Sync + 'static {
-    /// The open PR whose head is `head`, if any.
+    /// The open PR of the branch `head` of the repo itself into `base`, if any,
+    /// or one of `linked` into any base. A fork can have a branch of the same
+    /// name (F6-J146).
     fn find_open_pr(
         &self,
         repo: &RepoName,
         head: &str,
+        base: &str,
+        linked: &[u64],
     ) -> impl Future<Output = Result<Option<PrHandle>>> + Send;
 
     /// What is on `branch`, seen from the integration branch `base` (F5-J83).

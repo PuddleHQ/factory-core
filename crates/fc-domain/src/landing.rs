@@ -8,9 +8,9 @@ use crate::model::{
     Check, Conclusion, DisarmReason, LandingState, LastRemoval, Mergeable, PrState, PrecheckRule,
     ReviewSubject, ReviewVerdict, StopScope, TaskState,
 };
-use crate::payload::{Judged, JudgmentRecorded, PrObserved};
+use crate::payload::{Judged, JudgmentRecorded, PrClosed, PrObserved};
 use crate::state::{
-    AutoMerge, LandingRecord, Refusal, Repo, RepoSettings, State, Stop, Task, Unqueued,
+    AutoMerge, Close, LandingRecord, Refusal, Repo, RepoSettings, State, Stop, Task, Unqueued,
 };
 
 /// The required check that no workflow reports: it is the core's verdict.
@@ -104,8 +104,51 @@ pub(crate) fn own_verdict<'s>(state: &'s State, pr: &PrRef, head_sha: &str) -> O
     })
 }
 
+/// Folds the read-back of the core's own close, the event `seq`, into the
+/// record: it is a later word of GitHub than the last observation.
+pub(crate) fn closed(state: &State, record: &mut LandingRecord, seq: u64, e: &PrClosed) {
+    let merged = e.merge_commit_sha.is_some();
+    record.closed_at = Some(state.now);
+    record.close = merged.then_some(Close::MergedFirst);
+    let shown = if merged {
+        PrState::Merged
+    } else {
+        PrState::Closed
+    };
+    let Some(last) = &record.observation else {
+        record.head_sha.clone_from(&e.close.head_sha);
+        record.unreadable = None;
+        record.state = LandingState::Closed;
+        if merged {
+            record.state = LandingState::Merged;
+            note_merge(state, record);
+        }
+        return;
+    };
+    let seen = PrObserved {
+        head_sha: e.close.head_sha.clone(),
+        state: shown,
+        auto_merge: false,
+        queue_entry: None,
+        merge_commit_sha: e.merge_commit_sha.clone(),
+        observed_at: state.now,
+        ..last.clone()
+    };
+    observe(state, record, seq, &seen);
+}
+
+fn note_merge(state: &State, record: &mut LandingRecord) {
+    let own = own_verdict(state, &record.pr, &record.head_sha);
+    record.merged_unreviewed = (!own.lets_land()).then(|| record.head_sha.clone());
+}
+
 /// Folds one observation, the event `seq`, into the record.
 pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen: &PrObserved) {
+    // The poll asked before the core closed the PR, and its answer came after.
+    let is_older = record.closed_at.is_some_and(|at| seen.observed_at < at);
+    if !record.is_open() && seen.state == PrState::Open && is_older {
+        return;
+    }
     if seen.head_sha != record.head_sha || record.observation.is_none() {
         record.head_seq = Some(seq);
     }
@@ -153,8 +196,7 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
     let known_merged = record.state == LandingState::Merged;
     settle(state, record);
     if record.state == LandingState::Merged && !known_merged {
-        let own = own_verdict(state, &record.pr, &record.head_sha);
-        record.merged_unreviewed = (!own.lets_land()).then(|| record.head_sha.clone());
+        note_merge(state, record);
     }
     // Whoever opens the PR or queues the head again is not the core. Nothing
     // resets `was_queued` at a new arm, since no rule arms a head that is

@@ -551,47 +551,41 @@ fn a_paused_row_is_dropped() {
     assert_eq!(decisions[0], dropped(2, paused));
 }
 
-/// The pull request holds the row until GitHub shows it closed. Its review
-/// ends with it, and the drop leaves nothing of either.
+/// Its review ends with it. The drop leaves the close of the pull request, and
+/// nothing else of either.
 #[test]
-fn a_row_is_dropped_once_its_pull_request_is_closed() {
+fn a_row_with_an_open_pull_request_is_dropped_with_its_review() {
     let mut sim = queued_with_a_pr();
     let review = start_placed_review(&mut sim, head(7, HEAD));
-    let while_open = verdict(&sim, &drop_task(1));
-
-    sim.input(seen(PrState::Closed));
     let waiting = sim.task_state(1);
+
     let decisions = give(&mut sim, drop_task(1));
     sim.input(death(review, Cause::Cancelled));
 
-    assert_eq!(
-        while_open,
-        "T-1 has the open pull request acme/widgets#7: close it on GitHub, and drop the task \
-         once `core status` no longer shows it"
-    );
     assert_eq!(decisions[0], dropped(1, waiting));
     let active = |job: &&state::Job| job.state == JobState::Active;
     assert_eq!(sim.state.jobs.values().find(active), None);
     assert_eq!(sim.state.live_attempts().count(), 0);
-    let kinds: Vec<Option<Effect>> = sim.state.outbox().iter().map(Intent::effect).collect();
-    assert!(
-        kinds
-            .iter()
-            .all(|effect| matches!(effect, None | Some(Effect::RevokeToken { .. }))),
-        "{kinds:?}"
+    let effects = sim.state.outbox().into_iter();
+    let effects = effects.filter_map(|intent| intent.effect());
+    let of_a_token = |effect: &Effect| matches!(effect, Effect::RevokeToken { .. });
+    assert_eq!(
+        effects.filter(|e| !of_a_token(e)).collect::<Vec<_>>(),
+        [Effect::ClosePr {
+            task_id: TaskId(1),
+            pr: pr(7)
+        }]
     );
 }
 
 #[test]
-fn a_blocked_row_with_an_open_pull_request_is_not_dropped() {
+fn a_blocked_row_with_an_open_pull_request_is_dropped() {
     let mut sim = queued_with_a_pr();
     put(&mut sim, 1, CAPPED);
 
-    assert_eq!(
-        verdict(&sim, &drop_task(1)),
-        "T-1 has the open pull request acme/widgets#7: close it on GitHub, and drop the task \
-         once `core status` no longer shows it"
-    );
+    let decisions = give(&mut sim, drop_task(1));
+
+    assert_eq!(decisions[0], dropped(1, CAPPED));
 }
 
 /// The close took the pull request from the row, so `core status` shows none.
@@ -628,8 +622,8 @@ fn a_row_whose_pull_request_the_core_still_opens_is_not_dropped() {
     let running = verdict(&sim, &drop_task(1));
     put(&mut sim, 1, CAPPED);
 
-    let why = "the core still opens the pull request of T-1, which cannot be dropped before that \
-               pull request is closed";
+    let why = "the core still opens the pull request of T-1, which cannot be dropped before \
+               `core status` shows that pull request";
     assert_eq!([running, verdict(&sim, &drop_task(1))], [why, why]);
 }
 
@@ -663,12 +657,12 @@ fn a_row_whose_pull_request_the_core_gave_up_opening_names_the_retry() {
 
     let opens = |n| {
         format!(
-            "the core still opens the pull request of T-{n}, which cannot be dropped before that \
-             pull request is closed"
+            "the core still opens the pull request of T-{n}, which cannot be dropped before \
+             `core status` shows that pull request"
         )
     };
     let gave_up = "the core gave up opening the pull request of T-1: `core effect retry --reason <text>` tries it \
-                   again. T-1 cannot be dropped before that pull request is closed";
+                   again. T-1 cannot be dropped before `core status` shows that pull request";
     assert_eq!(given_up, [gave_up.to_owned(), opens(2)]);
     assert_eq!(verdict(&sim, &drop_task(1)), opens(1));
 }
@@ -717,9 +711,9 @@ fn a_running_or_ended_or_unknown_row_is_not_dropped() {
     assert_eq!(
         texts,
         [
-            "T-1 is running, with the open pull request acme/widgets#7: it cannot be dropped \
-             until the core can close its pull request. A close on GitHub does not help, because \
-             T-1 then launches again as soon as a host has room",
+            "T-1 is running, with the open pull request acme/widgets#7: a running task is dropped \
+             only when a review of the current head of its pull request failed and none has given a \
+             verdict on that head. A close on GitHub does not help, because T-1 then launches again as soon as a host has room",
             "T-2 has a live attempt: wait for the end of its run",
             "T-3 is done already",
             "T-4 is dropped already",

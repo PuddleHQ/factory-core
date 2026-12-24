@@ -80,7 +80,7 @@ impl<'s> Later<'s> {
     /// Whether the report of one occurrence is over.
     fn ends(&self, alert: &Alert) -> bool {
         match &alert.subject {
-            Subject::Job { job_id } => self.replaces(*job_id),
+            Subject::Job { job_id } => self.replaces(*job_id) || self.reviews_no_row(*job_id),
             Subject::Host { host_id } => self.clears_host(host_id, alert).unwrap_or(false),
             Subject::Task { .. }
             | Subject::Pool { .. }
@@ -99,6 +99,12 @@ impl<'s> Later<'s> {
     fn replaces(&self, job_id: JobId) -> bool {
         let before = self.state.jobs.get(&job_id);
         before.is_some_and(|before| self.jobs_of(before).any(|job| job.job_id > job_id))
+    }
+
+    /// Whether the job is a review whose row ended: nobody waits for it.
+    fn reviews_no_row(&self, job_id: JobId) -> bool {
+        let job = self.state.jobs.get(&job_id);
+        job.is_some_and(|job| reviews::has_no_row(self.state, job))
     }
 
     /// Whether what `host_id` did to an attempt says nothing about the host any
@@ -232,11 +238,13 @@ fn unlisted_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 detail: format!(
                     "GitHub has not shown since {} which files it changes, so every task of the \
                      repo that names a file waits until it merges. If it changes more than 3,000 \
-                     files, GitHub never shows them. Close the pull request on GitHub to let the \
-                     others go on. {task_id} then runs again, unless it is blocked or paused. It \
-                     can run before the others, and a new pull request of the same size holds \
-                     the repo again. If the reads failed, the core tries again by itself. A \
-                     restart reads them at once, but not while GitHub's rate limit is on",
+                     files, GitHub never shows them. A close lets the others go on. While \
+                     {task_id} is not running, `core task drop {task_id} --reason <text>` closes \
+                     the pull request and ends the task. After a close on GitHub {task_id} runs \
+                     again, unless it is blocked or paused. It can run before the others, and a \
+                     new pull request of the same size holds the repo again. If the reads failed, \
+                     the core tries again by itself. A restart reads them at once, but not while \
+                     GitHub's rate limit is on",
                     record.files_unknown_since?.0
                 ),
             })
@@ -254,6 +262,7 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         let task = state.tasks.get(&record.task_id)?;
         let is_stuck = record.state == LandingState::Refused
             && task.prs.contains(&record.pr)
+            && record.close_requested().is_none()
             && !state.has_live_attempt(task);
         // Nobody posts `review` on the queue commit of an ended row.
         let or_merge = if requires_review(state, &record.pr.repo) {
@@ -263,15 +272,18 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
              merge queue, wait 10 min before you add it again"
         };
         let ended = |how| {
-            format!(". It is {how}, and no command takes it. Close the PR on GitHub{or_merge}")
+            format!(
+                ". It is {how}, and no command takes it. The core turns auto-merge off. Close the PR \
+                 on GitHub{or_merge}"
+            )
         };
         let way_out = match &task.state {
             TaskState::Running => String::new(),
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap | BlockedReason::NotReproducible { .. },
             } => format!(
-                ". It is blocked. Start a new run with `core task unstick {} --reason <text>`, or \
-                 close the PR on GitHub and then drop the task",
+                ". It is blocked. Start a new run with `core task unstick {0} --reason <text>`, or \
+                 end it with `core task drop {0} --reason <text>`, which closes the PR",
                 task.task_id
             ),
             TaskState::Done { .. } => ended("done"),
@@ -449,9 +461,12 @@ fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             pr: record.pr.clone(),
         },
         detail: format!(
-            "{}: at least {} counted deaths in its failed reviews",
+            "{}: at least {} counted deaths in its failed reviews. Get a new head with `core task \
+             unstick {task_id} --reason <text>`, or end the task with `core task drop {task_id} \
+             --reason <text>`, which closes the PR",
             record.head_sha,
-            knobs::REVIEW_DEATHS_MAX
+            knobs::REVIEW_DEATHS_MAX,
+            task_id = record.task_id
         ),
     })
 }
@@ -545,7 +560,8 @@ fn wanted(state: &State) -> Vec<Alert> {
     }
 
     // Flow 6 §9: the skeleton has no fixer, so a stuck PR is an alert, once
-    // no live attempt holds the PR (decision E).
+    // no live attempt holds the PR (decision E). The PR of a row that ended is
+    // not stuck: the core closes it, or somebody opened it again (F6-J144).
     for record in &state.landings {
         let kind = match record.state {
             LandingState::Red => AlertKind::PrRed,
@@ -559,11 +575,7 @@ fn wanted(state: &State) -> Vec<Alert> {
             | LandingState::Merged
             | LandingState::Closed => continue,
         };
-        let held = state
-            .tasks
-            .get(&record.task_id)
-            .is_none_or(|task| !task.prs.contains(&record.pr) || state.has_live_attempt(task));
-        if !held {
+        if reviews::row(state, record).is_some_and(|task| !state.has_live_attempt(task)) {
             out.push(Alert {
                 kind,
                 subject: Subject::Pr {

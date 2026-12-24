@@ -2,15 +2,15 @@
 
 use super::Batch;
 use crate::event::EventBody;
-use crate::ids::{HostId, PrRef};
+use crate::ids::{HostId, PrRef, TaskId};
 use crate::landing::{lacks_only_the_verdict, may_arm, own_verdict, owns};
 use crate::model::{
-    BlockedReason, CleanupOf, DisarmReason, DropReason, JobState, LandingState, PrecheckRule,
-    StopScope, TaskState, TransitionCause, UnlinkReason,
+    BlockedReason, CleanupOf, CloseReason, DisarmReason, DropReason, JobState, LandingState,
+    PrecheckRule, StopScope, TaskState, TransitionCause, UnlinkReason,
 };
 use crate::payload::{
-    CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, TaskPrLinked, TaskPrUnlinked,
-    TaskStateChanged,
+    CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrClose, TaskPrLinked,
+    TaskPrUnlinked, TaskStateChanged,
 };
 use crate::state::{Attempt, AttemptState, AutoMerge, Owner, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,38 @@ fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
     })
 }
 
+/// Asks for the close of each open PR of a row that ends without merging it
+/// (F6-J14). It goes in the batch that ends the row, and in no other: a PR that
+/// somebody opens again after that stays open (F6-J141).
+pub(super) fn closes(state: &State, task: &Task, reason: CloseReason) -> Batch {
+    task.prs
+        .iter()
+        .filter_map(|pr| state.landing(pr))
+        .filter(|record| record.is_open())
+        .filter(|record| !is_linked_by_another(state, task.task_id, &record.pr))
+        .map(|record| close(task.task_id, &record.pr, &record.head_sha, reason))
+        .collect()
+}
+
+/// Whether a row that has not ended links the PR as well. Then it is not over
+/// with the end of `task_id`.
+fn is_linked_by_another(state: &State, task_id: TaskId, pr: &PrRef) -> bool {
+    state
+        .tasks
+        .values()
+        .any(|task| task.task_id != task_id && !task.state.is_terminal() && task.prs.contains(pr))
+}
+
+fn close(task_id: TaskId, pr: &PrRef, head_sha: &str, reason: CloseReason) -> EventBody {
+    EventBody::PrCloseRequested(PrClose {
+        task_id,
+        repo: pr.repo.clone(),
+        number: pr.number,
+        head_sha: head_sha.to_owned(),
+        reason,
+    })
+}
+
 /// `blocked: duplicate` exits to `dropped`, naming the original (flow 1 §2).
 pub(crate) fn duplicates(state: &State) -> Batch {
     state
@@ -32,13 +64,17 @@ pub(crate) fn duplicates(state: &State) -> Batch {
         .find_map(|task| match task.state {
             TaskState::Blocked {
                 reason: BlockedReason::Duplicate { of },
-            } => Some(transition(
-                task,
-                TaskState::Dropped {
-                    reason: DropReason::DuplicateOf { task_id: of },
-                },
-                TransitionCause::Duplicate,
-            )),
+            } => {
+                let ended = transition(
+                    task,
+                    TaskState::Dropped {
+                        reason: DropReason::DuplicateOf { task_id: of },
+                    },
+                    TransitionCause::Duplicate,
+                );
+                let closes = closes(state, task, CloseReason::Dropped);
+                Some(std::iter::once(ended).chain(closes).collect())
+            }
             TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }
@@ -46,30 +82,44 @@ pub(crate) fn duplicates(state: &State) -> Batch {
             | TaskState::Done { .. }
             | TaskState::Dropped { .. } => None,
         })
-        .into_iter()
-        .collect()
+        .unwrap_or_default()
 }
 
 /// `task.pr_linked` is the one event that adds a PR to `prs` (J93). It
-/// follows the read-back of the PR intent.
+/// follows the read-back of the PR intent. The row can have ended before that
+/// read-back, and nobody else would close the PR then.
 pub(crate) fn pr_links(state: &State) -> Batch {
     state
         .tasks
         .values()
         .find_map(|task| {
             let intent = task.pr_intent.as_ref()?;
-            Some(EventBody::TaskPrLinked(TaskPrLinked {
-                task_id: task.task_id,
+            let pr = PrRef {
                 repo: intent.repo.clone(),
                 number: intent.number?,
-            }))
+            };
+            let reason = match task.state {
+                TaskState::Done { .. } => Some(CloseReason::FinishedBy),
+                TaskState::Dropped { .. } => Some(CloseReason::Dropped),
+                TaskState::Queued { .. }
+                | TaskState::Running
+                | TaskState::Paused { .. }
+                | TaskState::Blocked { .. } => None,
+            };
+            let close = reason.map(|reason| close(task.task_id, &pr, &intent.head_sha, reason));
+            let linked = EventBody::TaskPrLinked(TaskPrLinked {
+                task_id: task.task_id,
+                repo: pr.repo,
+                number: pr.number,
+            });
+            Some(std::iter::once(linked).chain(close).collect())
         })
-        .into_iter()
-        .collect()
+        .unwrap_or_default()
 }
 
 /// J80: a PR closed unmerged by another actor is unlinked, and the task
-/// requeues fresh from its brief. Not counted, no backoff.
+/// requeues fresh from its brief. Not counted, no backoff. A row that has ended
+/// keeps the PR that it had, whoever closed it (F6-J14).
 pub(crate) fn closed_prs(state: &State) -> Batch {
     for record in state
         .landings
@@ -79,7 +129,7 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
         let Some(task) = state
             .tasks
             .get(&record.task_id)
-            .filter(|t| t.prs.contains(&record.pr))
+            .filter(|t| !t.state.is_terminal() && t.prs.contains(&record.pr))
         else {
             continue;
         };
@@ -172,6 +222,7 @@ pub(crate) fn lander(state: &State) -> Batch {
         .filter(|l| l.state == LandingState::Green || lacks_only_the_verdict(state, l))
         .filter(|l| l.auto_merge == AutoMerge::Off)
         .filter(|l| l.disarm_requested.is_none() && !l.arm_requested)
+        .filter(|l| l.close_requested().is_none())
     {
         let (pr, head_sha) = (record.pr.clone(), record.head_sha.clone());
         return vec![match may_arm(state, record) {
