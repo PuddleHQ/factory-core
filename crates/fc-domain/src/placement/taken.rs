@@ -109,7 +109,8 @@ impl<'a> Taken<'a> {
 
     /// Whether a pull request whose files nobody knows holds the row back.
     pub(super) fn waits_for_a_list(&self, task: &Task) -> bool {
-        self.repos.contains_key(&task.repo)
+        task.fix_of.is_none()
+            && self.repos.contains_key(&task.repo)
             && !self.open_prs.contains(&task.task_id)
             && literal_files(task).next().is_some()
     }

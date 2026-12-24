@@ -795,7 +795,11 @@ fn standing(state: &State, task: &Task, to: Priority) -> String {
         TaskState::Queued { .. } => in_queue(state, task, &waits)
             .unwrap_or_else(|| format!("it is no candidate yet: {wait}")),
         TaskState::Running => in_queue(state, task, &waits).unwrap_or_else(|| {
-            "it is running: its reviews and its next launch go by the new priority".into()
+            of_a_fix_row(state, task).unwrap_or_else(|| {
+                "it is running: its next launch goes by the new priority, and so do its reviews, \
+                 unless a fix row pushed the head"
+                    .into()
+            })
         }),
         TaskState::Paused { .. } | TaskState::Blocked { .. } => in_queue(state, task, &waits)
             .unwrap_or_else(|| {
@@ -807,6 +811,25 @@ fn standing(state: &State, task: &Task, to: Priority) -> String {
     } else {
         format!("a later command made it {:?}, and {now}", task.priority)
     }
+}
+
+/// Where a running row stands whose pull request has a head of a fix row in
+/// review: that review goes by the priority of the fix row (F4-J81).
+fn of_a_fix_row(state: &State, task: &Task) -> Option<String> {
+    let (job, fix_row) = state.jobs.values().find_map(|job| {
+        let Owner::Own { job: taskless, .. } = &job.owner else {
+            return None;
+        };
+        let pr = taskless.work.review()?.pr_ref();
+        let row = state.reviewed_row(taskless)?;
+        let is_another =
+            job.state == JobState::Active && task.prs.contains(&pr) && row.task_id != task.task_id;
+        is_another.then_some((job.job_id, row.task_id))
+    })?;
+    Some(format!(
+        "it is running: its next launch goes by the new priority. Its review {job} goes by the \
+         priority of {fix_row}, which pushed the head"
+    ))
 }
 
 /// The place of the row in the launch queue, or else of its review, in words.
@@ -1072,8 +1095,12 @@ fn wire_tag<T: serde::Serialize>(value: &T) -> String {
 mod tests {
     use super::*;
     use fc_domain::Timestamp;
-    use fc_domain::model::DropReason;
-    use fc_domain::payload::{TaskStateChanged, TickClock, TickTrigger};
+    use fc_domain::ids::AttemptRef;
+    use fc_domain::model::{AttemptReason, DropReason, FixOf, FixReason, Taskless, Tier, Work};
+    use fc_domain::payload::{
+        AttemptCreated, JobCreated, PrHeadAttested, PrReadBack, TaskPrLinked, TaskStateChanged,
+        TickClock, TickTrigger,
+    };
     use tonic::Code;
 
     const TASK: TaskId = TaskId(2);
@@ -1118,6 +1145,129 @@ mod tests {
             body,
         });
         (events.collect(), 43)
+    }
+
+    fn row(n: u64, fix_of: Option<FixOf>) -> EventBody {
+        EventBody::TaskCreated(TaskCreated {
+            task_id: TaskId(n),
+            repo: "acme/widgets".into(),
+            title: "a row".into(),
+            text: String::new(),
+            kind: TaskKind::Worker,
+            goal: None,
+            priority: Priority::P0,
+            footprint: Footprint {
+                files: vec![],
+                area: String::new(),
+            },
+            required_tags: [].into(),
+            deps: vec![],
+            needs: vec![],
+            source: TaskSource::Cli,
+            fix_of,
+            rulings: vec![],
+        })
+    }
+
+    /// T-3 repaired the pull request of T-1, and J-6 reviews the head that it
+    /// pushed, or the head after it.
+    #[test]
+    fn the_answer_to_a_set_priority_names_the_fix_row_that_a_review_goes_by() {
+        let pr = PrRef {
+            repo: "acme/widgets".into(),
+            number: 7,
+        };
+        let job = |job_id, work| {
+            EventBody::JobCreated(JobCreated {
+                job_id,
+                work,
+                tier: Tier::Standard,
+                limits: knobs::READER_LIMITS,
+                schema: String::new(),
+            })
+        };
+        let at = AttemptRef {
+            job_id: JobId(5),
+            attempt: 1,
+        };
+        let after_the_push = |reviewed: &str| {
+            let subject = ReviewSubject {
+                repo: pr.repo.clone(),
+                pr: pr.number,
+                head_sha: reviewed.into(),
+            };
+            let of_t3 = Work::Task {
+                kind: TaskKind::Worker,
+                task_id: TaskId(3),
+            };
+            let review = Work::Taskless(Taskless {
+                work: TasklessWork::Review { subject },
+                priority: None,
+            });
+            let log = [
+                row(1, None),
+                changed(TaskId(1), TaskState::Running, TransitionCause::Dispatch),
+                EventBody::PrOpened(PrReadBack {
+                    task_id: TaskId(1),
+                    repo: pr.repo.clone(),
+                    number: pr.number,
+                    head_sha: "abc".into(),
+                }),
+                EventBody::TaskPrLinked(TaskPrLinked {
+                    task_id: TaskId(1),
+                    repo: pr.repo.clone(),
+                    number: pr.number,
+                }),
+                row(
+                    3,
+                    Some(FixOf {
+                        task_id: TaskId(1),
+                        repo: pr.repo.clone(),
+                        pr: pr.number,
+                        head_sha: "abc".into(),
+                        reason: FixReason::Conflict,
+                    }),
+                ),
+                changed(TaskId(3), TaskState::Running, TransitionCause::Dispatch),
+                job(JobId(5), of_t3),
+                EventBody::AttemptCreated(AttemptCreated {
+                    at,
+                    host_id: "h1".into(),
+                    runtime: "claude-cli".into(),
+                    model: "sonnet".into(),
+                    reason: AttemptReason::First,
+                    paced: false,
+                }),
+                EventBody::PrHeadAttested(PrHeadAttested {
+                    pr: pr.clone(),
+                    head_sha: "def".into(),
+                    at,
+                }),
+                job(JobId(6), review),
+            ];
+            let mut state = State::default();
+            for body in log {
+                state.apply(&Event {
+                    seq: state.last_seq + 1,
+                    recorded_at: Timestamp(1_000),
+                    actor: Actor::Core,
+                    idem_key: None,
+                    body,
+                });
+            }
+            standing(&state, &state.tasks[&TaskId(1)], Priority::P0)
+        };
+
+        assert_eq!(
+            after_the_push("def"),
+            "it is running: its next launch goes by the new priority. Its review J-6 goes by the \
+             priority of T-3, which pushed the head"
+        );
+        let of_its_own = after_the_push("0a1");
+        assert!(
+            of_its_own.starts_with("its review J-6 is number 1 of 1"),
+            "{of_its_own}"
+        );
     }
 
     /// The backoff of T-2 ended with the tick of its own drop.

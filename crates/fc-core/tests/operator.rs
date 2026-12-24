@@ -1803,7 +1803,8 @@ async fn the_answer_to_a_set_priority_says_where_the_task_stands() {
         core.standing("b", "T-4", "P0").await,
         "it is no candidate yet: waits for T-1"
     );
-    let running = "it is running: its reviews and its next launch go by the new priority";
+    let running = "it is running: its next launch goes by the new priority, and so do its reviews, \
+        unless a fix row pushed the head";
     assert_eq!(core.standing("c", "T-1", "P1").await, running);
 
     core.standing("d", "T-2", "P1").await;
@@ -1855,7 +1856,8 @@ async fn a_review_has_the_priority_and_the_place_of_its_task() {
 
     assert_eq!(
         in_backoff,
-        "it is running: its reviews and its next launch go by the new priority"
+        "it is running: its next launch goes by the new priority, and so do its reviews, \
+         unless a fix row pushed the head"
     );
     assert!(last.starts_with(&held("1 of 2")), "{last}");
     assert!(first.starts_with(&held("1 of 2")), "{first}");
@@ -2931,10 +2933,11 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
 const FREEZE: [&str; 3] = ["landing", "2099-12-24T18:00:00+01:00", "release freeze"];
 /// The end of `FREEZE`.
 const END: Timestamp = Timestamp(4_101_814_800_000);
-const HARD_EFFECT: &str =
-    "nothing new is launched, jobs that are assigned or running go on, merging goes on";
-const LANDING_EFFECT: &str = "the core arms nothing and takes out the heads that it armed, jobs \
-    go on. On a repo that does not require `review`, a head that GitHub is just queueing can still \
+const HARD_EFFECT: &str = "nothing new is launched but the repairs of pull requests, with the reviews of what they push. \
+    Jobs that are assigned or running go on, merging goes on. To stop a repair too, close its \
+    pull request on GitHub. Its task then starts again after the STOP";
+const LANDING_EFFECT: &str = "the core arms nothing, also no repaired pull request, and takes \
+    out the heads that it armed. Jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still \
     merge: look at its merged pull requests in a few minutes";
 
 #[tokio::test]
@@ -3419,13 +3422,16 @@ async fn the_answer_to_a_scoped_stop_says_what_it_holds_and_when_nothing_has_the
     let host = |tag: &str, note: &str| {
         format!(
             "no host with the tag {tag} gets a new job, also no review, and no task that requires \
-             the tag is launched. Jobs that are assigned or running go on, merging goes on{note}"
+             the tag is launched. Only the repair of a pull request, with the review of what it \
+             pushes, goes there when no other host takes it. Jobs that are assigned or running go \
+             on, merging goes on{note}"
         )
     };
     let rows = |of: &str, note: &str| {
         format!(
             "no task {of} is launched, and no `unstick` of one, in any repo. What is \
-             assigned or running goes on, and the pull requests are reviewed and merged{note}"
+             assigned or running goes on, and the pull requests are repaired, reviewed and \
+             merged{note}"
         )
     };
     let no_host = ". No registered host has the tag now";

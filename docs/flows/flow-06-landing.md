@@ -380,9 +380,9 @@ verdict of a PR cannot change while a review of it runs.
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it. If that verdict is a `block`, the head is red by it, also when a newer verdict on another head answered its findings. The next head's review reads only the newest verdict of the PR, so it does not hear why the head that came back was red |
 | a head comes back while its cancelled review still ends | the order is final (F6-J51), so the head waits for that end and then gets a job of its own. `core status` shows `none (J-41 is cancelled and has not ended)` |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
-| a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
+| a hard STOP is on | the job may be created, and it is not launched, unless a fixer row pushed the head ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J81). A running review ends normally, and its verdict is recorded and posted |
 | a STOP on an area or a class is on | reviews run and heads land. It holds no review (F4-J58) |
-| a STOP on a host tag is on | the review goes to a host without the tag, or waits for one ([flow 4 §4](flow-04-scheduling.md#4-the-gates)) |
+| a STOP on a host tag is on | the review goes to a host without the tag, or waits for one ([flow 4 §4](flow-04-scheduling.md#4-the-gates)), unless a fixer row pushed the head (F4-J80) |
 | the pace holds the pool | the review waits until the line has risen, unless its row is P0 or a P0 row waits for its row ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J59, F4-J64). `core status` shows what it waits for |
 | a landing STOP is on | reviews run, and the status on the head is posted. Each head that the core armed is taken out (§5), nothing is armed (P5), and no status goes on a queue commit until the STOP ends (§3.3) |
 | the review dies | as every job without a task ([flow 5 §7.3](flow-05-jobs-and-runtimes.md#73-counting-rules)): `failed` at its relaunch cap |

@@ -119,11 +119,15 @@ impl<'a> Board<'a> {
         is_paced: impl Fn() -> bool,
     ) -> Result<Placement, Binding> {
         let class = candidate.class();
-        gates::stop(self, &class)?;
+        // The host and the pool hold a repair as they hold other work.
+        let is_repair = self.state.is_repair(candidate.waiter());
+        if !is_repair {
+            gates::stop(self, &class)?;
+        }
         let size = self.class_size(candidate);
         let choices = self.choices(candidate);
         // An `unstick` is outside the queue, and neither gate holds it.
-        let row = candidate.queued_row();
+        let row = candidate.queued_row().filter(|_| !is_repair);
         let shared = || {
             row.map_or(Ok(()), |row| {
                 gates::overlap(self, row)?;
@@ -138,7 +142,7 @@ impl<'a> Board<'a> {
             let host = gates::usage(self, choice)
                 .and_then(|()| pace(choice))
                 .and_then(|()| shared())
-                .and_then(|()| host::host(self, &choice.runtime, &class, size));
+                .and_then(|()| host::host(self, &choice.runtime, &class, size, is_repair));
             match host {
                 Ok(host) => {
                     return Ok(Placement {

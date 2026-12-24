@@ -109,7 +109,8 @@ impl HostRoom<'_> {
 }
 
 /// Among the hosts that qualify, have room and are not stopped, the one with
-/// the most free cores after placement; ties by `host_id`.
+/// the most free cores after placement; ties by `host_id`. A repair takes a
+/// stopped host when no other one can take it (F4-J80).
 ///
 /// When there is none, a STOP is the reason if a stopped host would take the
 /// candidate now, or if only stopped ones qualify (F4-J27, F4-J56). The one
@@ -119,18 +120,20 @@ pub(super) fn host<'a>(
     runtime: &RuntimeName,
     class: &TaskClass,
     size: Size,
+    is_repair: bool,
 ) -> Result<&'a Host, Binding> {
     let qualifying = board
         .hosts
         .iter()
         .filter(|room| room.qualifies(runtime, class));
-    let (stopped, free): (Vec<_>, Vec<_>) = qualifying.partition(|room| room.stop.is_some());
+    let (stopped, free): (Vec<_>, Vec<_>) =
+        qualifying.partition(|room| room.stop.is_some() && !is_repair);
     let best = free
         .iter()
-        .filter_map(|room| Some((room.host, room.free_cores_after(size)?)))
-        .max_by_key(|(host, cores)| (*cores, Reverse(&host.host_id)));
-    if let Some((host, _)) = best {
-        return Ok(host);
+        .filter_map(|room| Some((room, room.free_cores_after(size)?)))
+        .max_by_key(|(room, cores)| (room.stop.is_none(), *cores, Reverse(&room.host.host_id)));
+    if let Some((room, _)) = best {
+        return Ok(room.host);
     }
     let (with_room, full): (Vec<_>, Vec<_>) = stopped
         .into_iter()

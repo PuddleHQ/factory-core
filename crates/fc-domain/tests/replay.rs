@@ -9,7 +9,7 @@
 
 mod common;
 use common::*;
-use fc_domain::binding::{Binding, Waiter};
+use fc_domain::binding::{Binding, BindingKind, Waiter};
 use fc_domain::model::*;
 use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::payload::*;
@@ -1646,6 +1646,43 @@ fn ended_fix_rows(state: PrState) -> Sim {
     sim
 }
 
+/// Under a hard STOP and over the pacing line a fix row launches and another P0
+/// row waits. Then the pool stops, and holds the relaunch of the fix row.
+fn repaired_under_a_stop() -> Sim {
+    let mut sim = Sim::ready_on_subscription();
+    sim.input(sample(10, 10, sim.clock));
+    open_pr(&mut sim, 1, 7, HEAD);
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(sample(85, 10, sim.clock));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(9),
+        reason: "maintenance".into(),
+    }));
+    sim.input(add_task(2, Priority::P0));
+    sim.input(EventBody::TaskCreated(TaskCreated {
+        fix_of: Some(FixOf {
+            task_id: TaskId(1),
+            repo: REPO.into(),
+            pr: 7,
+            head_sha: HEAD.into(),
+            reason: FixReason::Conflict,
+        }),
+        ..task(3, Priority::P0)
+    }));
+    let at = sim.current(3);
+    sim.start(at);
+    sim.input(sample(95, 10, sim.clock));
+    sim.input(death(at, Cause::Network));
+    sim.wait(Span::hours(1));
+    let held = [2, 3].map(|n| {
+        let hold = sim.state.tasks[&TaskId(n)].held.as_ref();
+        hold.map(|hold| hold.binding.kind())
+    });
+    assert_eq!(held, [Some(BindingKind::Stop), Some(BindingKind::Usage)]);
+    sim
+}
+
 /// The ways in which an open pull request waited in silence: a head that has no
 /// verdict and cannot land, one that GitHub shows after its run, and a green
 /// one of a blocked row. A landing STOP then takes its arm back before the
@@ -2209,6 +2246,7 @@ fn every_run() -> Vec<Sim> {
     runs.extend([true, false].map(opened_after_its_row));
     runs.push(hostile_host());
     runs.extend([PrState::Merged, PrState::Closed].map(ended_fix_rows));
+    runs.push(repaired_under_a_stop());
     runs
 }
 

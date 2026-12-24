@@ -10,8 +10,11 @@ use std::collections::BTreeSet;
 
 impl Board<'_> {
     /// Whether the pace of a pool may hold the candidate, and slow mode counts
-    /// its start.
+    /// its start. It never holds a repair, whatever its priority (F4-J83).
     pub(super) fn is_paced(&self, candidate: &Candidate<'_>) -> bool {
+        if self.state.is_repair(candidate.waiter()) {
+            return false;
+        }
         let row = match candidate {
             Candidate::Row(row) => Some(*row),
             Candidate::Job(_, taskless) if taskless.priority() == Priority::P0 => return false,

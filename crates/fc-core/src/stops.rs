@@ -194,18 +194,22 @@ pub(crate) fn effect(state: &State, set: &StopSet) -> String {
         };
         format!(
             "no task {of} is launched, and no `unstick` of one, in any repo. What is \
-             assigned or running goes on, and the pull requests are reviewed and merged{none}"
+             assigned or running goes on, and the pull requests are repaired, reviewed and \
+             merged{none}"
         )
     };
     match &set.scope {
         StopScope::Hard => {
-            "nothing new is launched, jobs that are assigned or running go on, merging goes on"
+            "nothing new is launched but the repairs of pull requests, with the reviews of what \
+             they push. Jobs that are assigned or running go on, merging goes on. To stop a \
+             repair too, close its pull request on GitHub. Its task then starts \
+             again after the STOP"
                 .into()
         }
         StopScope::Landing => {
-            "the core arms nothing and takes out the heads that it armed, jobs go on. On a repo that \
-             does not require `review`, a head that GitHub is just queueing can still merge: look \
-             at its merged pull requests in a few minutes"
+            "the core arms nothing, also no repaired pull request, and takes out the heads that it \
+             armed. Jobs go on. On a repo that does not require `review`, a head that GitHub is just \
+             queueing can still merge: look at its merged pull requests in a few minutes"
                 .into()
         }
         StopScope::HostTag(tag) => {
@@ -216,8 +220,9 @@ pub(crate) fn effect(state: &State, set: &StopSet) -> String {
             };
             format!(
                 "no host with the tag {tag} gets a new job, also no review, and no task that \
-                 requires the tag is launched. Jobs that are assigned or running go on, merging \
-                 goes on{none}"
+                 requires the tag is launched. Only the repair of a pull request, with the review \
+                 of what it pushes, goes there when no other host takes it. Jobs that are \
+                 assigned or running go on, merging goes on{none}"
             )
         }
         StopScope::Area(area) => rows(&format!("of the area {area}")),
@@ -238,10 +243,11 @@ pub(crate) fn effect(state: &State, set: &StopSet) -> String {
 }
 
 fn has_open_task(state: &State, scope: &StopScope) -> bool {
+    // A STOP holds no fix row, which repairs a pull request.
     let mut open = state
         .tasks
         .values()
-        .filter(|task| !task.state.is_terminal());
+        .filter(|task| !task.state.is_terminal() && task.fix_of.is_none());
     open.any(|task| scope.holds(&task.class()))
 }
 
@@ -278,6 +284,11 @@ pub(crate) fn on(state: &State) -> Vec<pb::StopStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fc_domain::model::{
+        FixOf, FixReason, Footprint, Priority, TaskKind, TaskSource, TaskState, TransitionCause,
+    };
+    use fc_domain::payload::{TaskCreated, TaskStateChanged};
+    use fc_domain::{Actor, Event, EventBody};
 
     /// A retry an hour later still finds the end that its key gave, and
     /// another end does not pass for it.
@@ -294,6 +305,59 @@ mod tests {
         );
         let at = End::At(Timestamp(1_007_200_000));
         assert_eq!([-1, 0, 1].map(|off| gave(at, off)), [false, true, false]);
+    }
+
+    /// Its pull request can have merged, and then no other task is open.
+    #[test]
+    fn a_fix_row_is_no_task_that_a_stop_holds() {
+        let row = |task_id, fix_of| {
+            EventBody::TaskCreated(TaskCreated {
+                task_id: TaskId(task_id),
+                repo: "acme/widgets".into(),
+                title: "a row".into(),
+                text: String::new(),
+                kind: TaskKind::Worker,
+                goal: None,
+                priority: Priority::P0,
+                footprint: Footprint {
+                    files: vec![],
+                    area: "ui".into(),
+                },
+                required_tags: Tags::new(),
+                deps: vec![],
+                needs: vec![],
+                source: TaskSource::Cli,
+                fix_of,
+                rulings: vec![],
+            })
+        };
+        let fix_of = FixOf {
+            task_id: TaskId(1),
+            repo: "acme/widgets".into(),
+            pr: 7,
+            head_sha: String::new(),
+            reason: FixReason::Conflict,
+        };
+        let ended = EventBody::TaskStateChanged(TaskStateChanged {
+            task_id: TaskId(1),
+            from: TaskState::Queued { not_before: None },
+            to: TaskState::Done { finished_by: None },
+            cause: TransitionCause::PrsMerged,
+        });
+        let mut state = State::default();
+        let mut answers = Vec::new();
+        for body in [row(2, Some(fix_of)), row(1, None), ended] {
+            state.apply(&Event {
+                seq: state.last_seq + 1,
+                recorded_at: Timestamp(0),
+                actor: Actor::Core,
+                idem_key: None,
+                body,
+            });
+            answers.push(has_open_task(&state, &StopScope::Area("ui".into())));
+        }
+
+        assert_eq!(answers, [false, true, false]);
     }
 
     #[test]

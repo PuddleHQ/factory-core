@@ -329,7 +329,8 @@ To lower the small rows to P3 changes only their order among themselves.
 
 **Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode takes
 its task's sort position. A `review` job takes that of the row whose attempt pushed
-the head: the band, the priority and the age. It has that row's P0 exemptions too. `core status`
+the head: the band, the priority and the age. It has that row's P0 exemptions too. For a head that a
+fixer row pushed, that is the fixer row, also when it has ended (**judgment**, F4-J81). `core status`
 shows that priority. A review whose row has ended or lost the PR has its own priority, P1 when it has
 none, and its own age (**judgment**, F4-J69). Every other one sorts in band 2 at the active
 milestone's position, with the priority that its own flow sets: a decision drafter is P1
@@ -347,7 +348,7 @@ takes every row that has not ended (**judgment**, F4-J65):
 |---|---|
 | `queued` | it takes the new place in this pass. Raised to P0 it passes the pacing line, and lowered from P0 it waits for the line again |
 | `running`, with a live attempt | the run goes on. The reviews of its PR and the next launch go by the new priority. So do the follow-ups that its result makes |
-| `running`, at its PR | a review that waits takes the new place in this pass. One that runs goes on |
+| `running`, at its PR | a review that waits takes the new place in this pass, unless a fixer row pushed the head: that one goes by the priority of the fixer row (F4-J81). One that runs goes on |
 | `paused` or `blocked` | a review that waits takes the new place in this pass. The next launch of the row goes by the new priority |
 
 A start that slow mode has counted stays counted. Follow-ups that exist keep their priority.
@@ -371,14 +372,20 @@ the binding.
 | 7 | host | no host qualifies (`runtime`), or none has room (`reservation`) | **not exempt** | confirmed (J56); rule in [flow 5 §2.1](flow-05-jobs-and-runtimes.md#21-placement) |
 
 **P0 fixer** means a row with `fix_of`, which includes a `red`-mode investigator
-(**judgment**, F4-J7). Any other P0 row sorts first and may use the reserve, but
+(**judgment**, F4-J7). The review of a head that such a row pushed has the same exemptions (§3), and
+the two are the *repairs*. They go by `fix_of` and not by the priority: a fixer row that a person
+lowers takes a later place in the order and keeps them (**judgment**, F4-J83). So only these hold a
+repair: a waiting filter, the pool in `stop` or `stale`, a host with no free slot, and a host with no
+room. Any other P0 row sorts first and may use the reserve, but
 STOP, overlap and the area cap apply to it. So nobody can pass a STOP by marking
 a task P0. Whether every P0 row should have the reserve is
 [open question 4](#open-questions).
 
 **STOP** (**judgment** for the mechanics, F4-J8). A STOP on a host tag also
 takes every host with that tag out of placement, even for a row that does not
-require the tag, because its purpose is to free that host. A STOP blocks new
+require the tag, because its purpose is to free that host. A repair goes to such a host only when no
+other host can take it now (**judgment**, F4-J80). So the only host with a tag still takes the repair
+that requires the tag, and the other repairs leave the host alone while they can. A STOP blocks new
 attempts only. Running attempts, merges and closes continue, and new rows are
 still accepted (confirmed). Only the user sets or clears one, and the core refuses it from
 the driver's token (confirmed, G36). Asked whether the driver may, the user said on
@@ -393,11 +400,11 @@ would go against the core objective". This flow reads that as "keep the refusal"
 
   | scope | holds |
   |---|---|
-  | `hard` | every launch |
-  | `landing` | arming and merging ([flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue)) |
-  | `host-tag=<tag>` | every host with the tag, for every launch, and the rows that require the tag |
-  | `area=<area>` | the rows of the area, in every repo |
-  | `task-class=<kind>:<area>:<tag,tag>` | the rows with this kind, this area and exactly these tags. `worker::` is a worker with no area and no tags |
+  | `hard` | every launch but a repair |
+  | `landing` | arming and merging, repaired pull requests included (J96, [flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue)). It holds no launch |
+  | `host-tag=<tag>` | every host with the tag, for every launch, and the rows that require the tag. A repair goes there when no other host takes it (F4-J80) |
+  | `area=<area>` | the rows of the area, in every repo, but no repair |
+  | `task-class=<kind>:<area>:<tag,tag>` | the rows with this kind, this area and exactly these tags, but no repair. `worker::` is a worker with no area and no tags |
 
   - Spaces around a value are left out, as `core task add` does with an area. Upper and lower case
     differ.
@@ -493,7 +500,10 @@ it finish (F4-J64).
 the queue (J98), so no filter, no order, no overlap and no area cap applies to it, and the
 core tries it before the queue. Gates 1 to 4 and 7 hold it as they hold a launch of its row:
 every STOP that applies to the row, the pool, pacing for a row that is not P0, and the host.
-The exemptions of a P0 fixer are the same.
+The exemptions of a P0 fixer are the same: neither a STOP nor the pace holds the `unstick` of a fixer
+row. The `unstick` of the row that owns the pull request is no repair, and it ends the fixer row
+([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J161). So under a STOP the pull request then
+waits for its end.
 
 - **A held `unstick` waits, and nothing is lost.** The recorded request stays with the row,
   also over a restart of the core. The core tries it again on every pass, so the driver
@@ -840,6 +850,10 @@ has the events.
     ends by itself. A red or conflicting pull request, a check that never ends or a draft has none.
   - **A `blocked` or `paused` row** has none.
   - Rows that wait for each other in a circle have none.
+- **A repair is no part of the wait for a hard STOP** (**judgment**, F4-J82), because the STOP does not
+  hold it and its end does not start it. So under a hard STOP each repair that waits needs an end ahead
+  of its own. One that waits for a slot, for room or for a fresh sample brings `idle` after 2 h, and the
+  alert names that as the reason and not the STOP.
 - **A hard STOP and a known reset of a pool are a wait of the whole factory** (F4-J57). One row or job
   that waits for such an end keeps `idle` away, whichever binding the pass cites and whichever STOP
   the row names (F4-J55). A hard STOP that no row waits for does not: when each row waits for something
@@ -880,6 +894,7 @@ has the events.
 - **The alert is on the PR and names the time**, so it is raised once. Which rows wait is no part of
   it. It ends when a poll shows the files, when the PR merges or is closed, or when no candidate of
   the repo names a file.
+- **A fixer row does not count**, because no file holds it (§4).
 - **A candidate counts whichever gate binds it.** A STOP or a full pool that comes and goes would
   otherwise clear and raise the alert each time. A row that a filter holds does not count, and
   neither does one with an open PR of its own.
@@ -963,7 +978,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 1. **Launching a row or job that is not a candidate** — no code path except
    `unstick` (confirmed, flow 1 refusal 2; J98).
 2. **Launching past a STOP that applies** — refused, P0 fixers exempt
-   (confirmed). An `unstick` is no exception (F4-J33).
+   (confirmed), with the reviews of the heads that they pushed (F4-J7). An `unstick` is no exception (F4-J33).
 3. **Launching on a pool in `stop` or `stale`, P0 included** — refused
    (confirmed, Q5 and 2026-12-20).
 4. **Non-P0 work above the line, or any use of the reserve by it** — refused
@@ -1056,10 +1071,10 @@ happens now:
 
 | scope | the answer after `<scope> STOP until <time> as event <n>:` |
 |---|---|
-| `hard` | nothing new is launched, jobs that are assigned or running go on, merging goes on |
-| `landing` | the core arms nothing and takes out the heads that it armed, jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still merge: look at its merged pull requests in a few minutes |
-| `host-tag=gpu` | no host with the tag gpu gets a new job, also no review, and no task that requires the tag is launched. Jobs that are assigned or running go on, merging goes on |
-| `area=ui` | no task of the area ui is launched, and no `unstick` of one, in any repo. What is assigned or running goes on, and the pull requests are reviewed and merged |
+| `hard` | nothing new is launched but the repairs of pull requests, with the reviews of what they push. Jobs that are assigned or running go on, merging goes on. To stop a repair too, close its pull request on GitHub. Its task then starts again after the STOP |
+| `landing` | the core arms nothing, also no repaired pull request, and takes out the heads that it armed. Jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still merge: look at its merged pull requests in a few minutes |
+| `host-tag=gpu` | no host with the tag gpu gets a new job, also no review, and no task that requires the tag is launched. Only the repair of a pull request, with the review of what it pushes, goes there when no other host takes it. Jobs that are assigned or running go on, merging goes on |
+| `area=ui` | no task of the area ui is launched, and no `unstick` of one, in any repo. What is assigned or running goes on, and the pull requests are repaired, reviewed and merged |
 | `task-class=worker:ui:linux` | no task of the kind worker with the area ui and exactly the tags linux is launched, and so on as for an area |
 
 When nothing has the value, the answer ends with `No registered host has the tag now` or
@@ -1070,7 +1085,8 @@ after the pass (**judgment**, F4-J65):
 
 - `set T-2 from P3 to P1 as event 41: it is number 1 of 3 in the queue: no online host with linux has a free slot for claude-cli`
 - `set T-4 from P2 to P0 as event 42: it is no candidate yet: waits for T-1`
-- `set T-1 from P2 to P1 as event 43: it is running: its reviews and its next launch go by the new priority`
+- `set T-1 from P2 to P1 as event 43: it is running: its next launch goes by the new priority, and so do its reviews, unless a fix row pushed the head`
+- `set T-1 from P2 to P1 as event 43: it is running: its next launch goes by the new priority. Its review J-41 goes by the priority of T-3, which pushed the head`
 - `set T-1 from P1 to P3 as event 44: its review J-40 is number 2 of 2 in the queue: hard STOP until 2026-12-24T17:00:00Z`
 
 `core status` prints one line for each STOP that is on, before the tasks: its scope, since when,
@@ -1295,6 +1311,26 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   out stays known, because an attempt that started on it still reports its use. The rule holds for what
   comes in. A log that has such a sample still starts. Rejected: only the pools of the config in force,
   because the probe of a host can be for a pool that no tier uses.
+- **F4-J80** (2026-12-24, narrows F4-J8 for repairs): a repair takes a host with a stopped tag only when
+  no other host can take it now, and then no STOP is its binding. That goes for the first choice of the
+  tier that a host can take: a later choice with a free host does not come before it. The confirmed rule exempts a fixer from
+  a STOP on one of its tags, and the purpose of the STOP is to free the host. Rejected: the host stays
+  closed to repairs, because a fixer that requires the tag would then have no exemption at all. Rejected:
+  a stopped host like any other, because the one with the most free cores is often the one that the user
+  just freed.
+- **F4-J81** (2026-12-24, adds to F4-J1, F4-J7 and F4-J69): the review of a head takes the place and the
+  exemptions of the fixer row that attested exactly this head, also after that row has ended. While the
+  row of the PR has not ended, that is a repair that is not finished. The review of any other head goes
+  with the row of the PR. Rejected: the review falls back to the row of the PR when the fixer row ends,
+  because a STOP would then hold half of a repair.
+- **F4-J82** (2026-12-24, narrows F4-J57): a hard STOP keeps `idle` away only when each repair that waits
+  has an end ahead of its own. When a STOP is the reason of the pass, the alert names what holds the first
+  repair without such an end. Rejected: the rule as it was, because a repair without a host then waits in
+  silence until the STOP ends, and longer.
+- **F4-J83** (2026-12-24, adds to F4-J7 and F4-J65): a new priority changes the place of a fixer row and
+  none of its exemptions. A fixer row that a person lowers takes the review of its head with it. Rejected:
+  a lowered one waits for the pace again, because the table of §4 and
+  the refusals go by `fix_of`.
 
 All are reversible defaults.
 
