@@ -348,6 +348,52 @@ fn ended_with(payload: &serde_json::Value) -> StreamParser {
     p
 }
 
+/// A run takes a turn after its result when a command that it started in the
+/// background ends, and that turn has a result of its own.
+#[test]
+fn the_last_result_with_an_output_is_the_result_of_the_run() {
+    let outcome = |outcome: &str| json!({ "outcome": outcome });
+    let none = serde_json::Value::Null;
+    for (first, second, wanted) in [
+        (outcome("finish"), outcome("checkpoint"), "checkpoint"),
+        (none.clone(), outcome("checkpoint"), "checkpoint"),
+        (outcome("finish"), none, "finish"),
+    ] {
+        let mut p = ended_with(&first);
+        p.feed(&result_line(&second), now());
+        assert_eq!(
+            verdict(&p, None, None, 100_000),
+            Verdict::Valid {
+                payload: outcome(wanted)
+            }
+        );
+    }
+}
+
+/// Flow 5 §8.2: the daemon ended the run at its result.
+#[test]
+fn no_result_after_the_end_of_the_run_replaces_one_with_an_output() {
+    let outcome = |outcome: &str| json!({ "outcome": outcome });
+    for (first, wanted) in [
+        (outcome("finish"), "finish"),
+        (serde_json::Value::Null, "checkpoint"),
+    ] {
+        let mut p = ended_with(&first);
+        p.closed = true;
+        p.feed(&result_line(&outcome("checkpoint")), now());
+        assert_eq!(
+            verdict(&p, None, None, 100_000),
+            Verdict::Valid {
+                payload: outcome(wanted)
+            }
+        );
+    }
+}
+
+fn result_line(output: &serde_json::Value) -> String {
+    json!({"type": "result", "subtype": "success", "structured_output": output}).to_string()
+}
+
 #[test]
 fn a_result_of_exactly_the_most_bytes_a_message_carries_is_valid() {
     let payload = json!("x".repeat(983_038));

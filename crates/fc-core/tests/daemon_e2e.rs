@@ -17,8 +17,8 @@ mod common;
 use common::rig::*;
 use common::*;
 use fc_domain::model::{
-    Applied, Check, CleanupOf, Conclusion, JobOutcome, JobState, KillReason, ReviewSubject,
-    ReviewVerdict, TaskState,
+    Applied, AttemptReason, Check, CleanupOf, Conclusion, JobOutcome, JobState, KillReason,
+    ReviewSubject, ReviewVerdict, TaskState,
 };
 use fc_domain::payload::{Answer, AttemptStarted, CleanupDone, Evidence, Judged, Repeats};
 use fc_domain::state::Owner;
@@ -30,6 +30,56 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+/// Flow 5 §8.2, through both processes: the run is told on its stdin once it
+/// has had 75 turns, hands over, and a fresh run goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_past_its_turn_budget_hands_over_to_a_fresh_run() {
+    let mut rig = Rig::start(CI, "", "[runtimes.fake]\nbin = \"{fake}\"\nslots = 2\n").await;
+    let told = rig.path("told.log");
+    let mut steps = vec![
+        json!({"emit": {"type": "system", "subtype": "init", "session_id": "s1", "model": "fake-model", "tools": []}}),
+    ];
+    steps.extend((1..=75).map(|turn| {
+        json!({"emit": {"type": "assistant", "message": {"id": format!("m{turn}"), "content": [],
+            "usage": {"input_tokens": 1, "output_tokens": 1}}}})
+    }));
+    let mut result: Value = serde_json::from_str(&result_line("")).unwrap();
+    result["structured_output"]["payload"] = json!({"outcome": "checkpoint"});
+    result["structured_output"]["brief_final"]["next_step"] = json!("write the test");
+    steps.extend([json!({ "read_stdin": told }), json!({ "emit": result })]);
+    std::fs::write(rig.path("script.json"), json!({"steps": steps}).to_string()).unwrap();
+
+    rig.add_task("a long task", "src/**", "script.json").await;
+    rig.until_event(
+        "the second attempt",
+        |body| matches!(body, EventBody::AttemptCreated(created) if created.at.attempt == 2),
+    )
+    .await;
+    rig.daemon.kill().await.unwrap();
+    rig.h.stop().await;
+
+    let events = rig.h.events().await;
+    let second = events.iter().find_map(|e| {
+        if let EventBody::AttemptCreated(created) = &e.body
+            && created.at.attempt == 2
+        {
+            Some(created.reason)
+        } else {
+            None
+        }
+    });
+    assert_eq!(second, Some(AttemptReason::Checkpoint));
+    let told = std::fs::read_to_string(told).unwrap();
+    assert_eq!(told.lines().next(), Some(fc_core::convert::CHECKPOINT));
+    let mut store = rig.h.db.store().await;
+    let state = store.rebuild().await.unwrap();
+    let job = state.jobs.values().next().unwrap();
+    assert_eq!(job.counted_deaths, 0);
+    let task = &state.tasks[&TaskId(1)];
+    assert_eq!(task.brief.next_step, "write the test");
+    fc_testkit::assert_replays(&mut store).await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {

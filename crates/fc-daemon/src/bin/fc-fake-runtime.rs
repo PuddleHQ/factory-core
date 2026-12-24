@@ -11,7 +11,8 @@
 //!
 //! Steps: `{"emit": <stream-json event>}`, `{"replay": "<fixture.jsonl>"}`,
 //! `{"commit_push": {"file": "f", "content": "c", "message": "m"}}`,
-//! `{"sleep_ms": n}`, `{"hang": true}`, `{"exit": code}`,
+//! `{"read_stdin": "/path"}` (waits for the next user message and appends its
+//! content to the file), `{"sleep_ms": n}`, `{"hang": true}`, `{"exit": code}`,
 //! `{"mcp_call": {"tool": "brief_update", "arguments": {...}, "log": "/path"}}`
 //! (starts the `factory` server of `<state-dir>/mcp.json`, initializes it,
 //! calls the tool and appends the tool's text to `log`). Like `claude -p`,
@@ -157,6 +158,11 @@ fn main() {
         } else if let Some(c) = step.get("mcp_call") {
             let text = mcp_call(&state_dir.join("mcp.json"), c);
             append(c["log"].as_str().expect("log"), &text);
+        } else if let Some(log) = step["read_stdin"].as_str() {
+            let mut line = String::new();
+            stdin.read_line(&mut line).expect("stdin");
+            let msg: Value = serde_json::from_str(&line).expect("a stream-json user message");
+            append(log, msg["message"]["content"].as_str().expect("content"));
         } else if let Some(ms) = step["sleep_ms"].as_u64() {
             std::thread::sleep(Duration::from_millis(ms));
         } else if step["hang"].as_bool() == Some(true) {

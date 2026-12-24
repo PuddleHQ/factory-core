@@ -652,6 +652,29 @@ pub fn kill(at: AttemptRef, reason: KillReason) -> pb::Kill {
     }
 }
 
+/// What a run at its budget is told, on both channels (flow 5 §8.2). It can
+/// reach a run twice, and one that is about to end or has ended.
+pub const CHECKPOINT: &str = "The factory asks you to hand over: this run has used its budget. \
+    Finish only the step in hand. Commit it and push it with `git push`, also when the work is not \
+    complete, because the next run starts from the pushed branch in a new worktree. Then bring the \
+    brief up to date with `brief_update`: what is done, what you verified, what you tried that did \
+    not work, and `next_step`. The next run knows only the brief and the branch. Wait until the \
+    push has ended before you return the result. Then return the structured result with the \
+    `outcome` `checkpoint`. That is planned and counts as no failure. \
+    If the step in hand completes the task, return the result that you would return without this \
+    message. If you have returned your result already, change nothing. You can get this message \
+    twice, and it is one request.";
+
+#[must_use]
+pub fn checkpoint(at: AttemptRef) -> pb::Directive {
+    pb::Directive {
+        job_id: at.job_id.to_string(),
+        attempt: at.attempt,
+        kind: pb::directive::Kind::Checkpoint as i32,
+        text: CHECKPOINT.to_owned(),
+    }
+}
+
 #[must_use]
 pub fn disposition(d: &Disposition) -> pb::Disposition {
     pb::Disposition {

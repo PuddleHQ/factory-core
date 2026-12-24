@@ -2,8 +2,8 @@
 //! carries it. Every daemon message is committed before it is acked, under
 //! the key `<host_id>/<boot_id>/<seq>`, so a message replayed from the spool
 //! is recorded once. Commands are not events: each session sends what the
-//! state owes its host (Assign, Kill, Cleanup, `TokenGrant`) and numbers them
-//! from the `last_cmd_seq_applied` the daemon registered with.
+//! state owes its host (Assign, Kill, Directive, Cleanup, `TokenGrant`) and
+//! numbers them from the `last_cmd_seq_applied` the daemon registered with.
 
 use crate::config::token_hash;
 use crate::convert;
@@ -267,6 +267,7 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
 enum Sent {
     Assign(AttemptRef),
     Kill(AttemptRef, KillReason),
+    Checkpoint(AttemptRef),
     Cleanup(CleanupOf),
     Grant(AttemptRef, usize),
 }
@@ -404,7 +405,11 @@ impl<G: GitHub> Session<G> {
         };
         let keyed = key.is_ok();
         let mut refused = Vec::new();
+        let mut updated = None;
         if let Some(mut body) = event {
+            if let EventBody::BriefUpdated(update) = &body {
+                updated = Some(update.at);
+            }
             let mut killed = None;
             if let EventBody::HostCmdAcked(ack) = &mut body {
                 killed = self.stray_kills.remove(&ack.cmd_seq);
@@ -450,7 +455,7 @@ impl<G: GitHub> Session<G> {
                 request_id,
                 ok: refused.is_empty(),
                 errors: refused,
-                directives: Vec::new(),
+                directives: self.directives(updated),
             };
             if !self.reply(Cmd::BriefReply(reply)).await {
                 return false; // the brief reply could not be sent
@@ -465,6 +470,18 @@ impl<G: GitHub> Session<G> {
             return false;
         }
         self.reply(Cmd::Ack(pb::Ack { boot_id, seq })).await
+    }
+
+    /// The second channel of the directive (flow 5 §8.2): each answer to a
+    /// `brief_update` carries it until the daemon reports it delivered.
+    fn directives(&self, updated: Option<AttemptRef>) -> Vec<String> {
+        let host_id = self.host.clone();
+        let owed = updated.map(|at| Intent::Checkpoint { at, host_id });
+        if owed.is_some_and(|owed| self.writer.state().outbox().contains(&owed)) {
+            vec![convert::CHECKPOINT.to_owned()]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Sends what the state owes this host and this session has not sent.
@@ -499,6 +516,12 @@ impl<G: GitHub> Session<G> {
                     }
                     self.send(Cmd::Kill(convert::kill(at, reason))).await
                 }
+                Intent::Checkpoint { at, host_id } if host_id == self.host => {
+                    if !self.sent.insert(Sent::Checkpoint(at)) {
+                        continue;
+                    }
+                    self.send(Cmd::Directive(convert::checkpoint(at))).await
+                }
                 Intent::Cleanup { of, host_id, paths } if host_id == self.host => {
                     if !self.sent.insert(Sent::Cleanup(of)) {
                         continue;
@@ -514,6 +537,7 @@ impl<G: GitHub> Session<G> {
                 | Intent::MintToken { .. }
                 | Intent::Assign { .. }
                 | Intent::Kill { .. }
+                | Intent::Checkpoint { .. }
                 | Intent::RevokeToken { .. }
                 | Intent::ReadBranch { .. }
                 | Intent::OpenPr { .. }

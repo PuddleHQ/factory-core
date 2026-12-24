@@ -148,6 +148,9 @@ pub const FILES_UNKNOWN_ALERT: Span = Span::secs(15 * 60);
 /// Infrastructure requeues in a row that raise an alert (G12).
 pub const INFRA_REQUEUE_ALERT: u32 = 5;
 
+/// The handover of a job that raises an alert (F5-J105).
+pub const HANDOVER_ALERT: usize = 5;
+
 /// A class is sized by the `CLASS_SIZE_PCT` percentile of its last
 /// `CLASS_PEAKS_KEPT` measured peaks once it has `CLASS_PEAKS_MIN` of them, and
 /// by its kind's default before that (§1.3, J56).

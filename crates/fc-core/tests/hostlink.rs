@@ -2072,6 +2072,139 @@ async fn a_kill_that_the_daemon_takes_and_never_answers_ends_the_run_at_the_dead
     assert!(!state.outbox().contains(&owed_kill));
 }
 
+/// Flow 5 §8.2: a run of `TASK_ADD` on `HOST` that is at its turn budget. The
+/// session has read everything up to the ack of the last turn, and `seq` is
+/// the next one of the daemon.
+async fn at_its_turn_budget() -> (Harness, Session, String, u64) {
+    let (h, token) = enrolled(&[]).await;
+    let mut client = client(&h).await;
+    let registered = client
+        .register(bearer(register_request(), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for_event(&h, "token.minted").await;
+    let mut session = open(&mut client, &token, registered.session_epoch).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign")
+    };
+    let job = assign.job_id;
+    let accept = Body::Accept(pb::Accept {
+        job_id: job.clone(),
+        attempt: 1,
+    });
+    let started = Body::Started(pb::Started {
+        job_id: job.clone(),
+        attempt: 1,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: "/work/T-1/a1".into(),
+        branch: "task/T-1".into(),
+        base_sha: BASE.into(),
+    });
+    session.send(1, Some(accept)).await;
+    session.send(2, Some(started)).await;
+    for turn in 1..=74 {
+        session.send(turn + 2, Some(a_turn(&job))).await;
+    }
+    let acks: Vec<pb::CoreMsg> = (1..=76).map(ack).collect();
+    assert_eq!(session.take(76).await, sorted(acks));
+    (h, session, job, 77)
+}
+
+fn a_turn(job: &str) -> Body {
+    Body::RuntimeEvent(pb::RuntimeEvent {
+        job_id: job.into(),
+        attempt: 1,
+        job_seq: 0,
+        kind: Some(pb::runtime_event::Kind::Turn(pb::Turn {
+            context_tokens: 1_000,
+            ..pb::Turn::default()
+        })),
+    })
+}
+
+fn checkpoint_directive(job: &str) -> Cmd {
+    Cmd::Directive(pb::Directive {
+        job_id: job.into(),
+        attempt: 1,
+        kind: pb::directive::Kind::Checkpoint as i32,
+        text: fc_core::convert::CHECKPOINT.into(),
+    })
+}
+
+/// The run's `brief_update`, and the core's answer to it before the ack.
+async fn directives_of_a_brief_update(session: &mut Session, job: &str, seq: u64) -> Vec<String> {
+    let update = pb::BriefUpdate {
+        job_id: job.into(),
+        attempt: 1,
+        request_id: format!("req-{seq}"),
+        ops: vec![pb::BriefOp {
+            op: pb::brief_op::Op::Set as i32,
+            field: "next_step".into(),
+            value_json: r#""run the tests""#.into(),
+        }],
+    };
+    session.send(seq, Some(Body::BriefUpdate(update))).await;
+    let Some(Cmd::BriefReply(reply)) = session.next().await.unwrap().unwrap().body else {
+        panic!("a brief update is answered before its ack")
+    };
+    assert_eq!(session.take(1).await, [ack(seq)]);
+    assert!(reply.ok, "{reply:?}");
+    reply.directives
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_at_its_budget_is_sent_the_checkpoint_directive_until_it_is_delivered() {
+    let (h, mut session, job, seq) = at_its_turn_budget().await;
+    assert_eq!(
+        directives_of_a_brief_update(&mut session, &job, seq).await,
+        Vec::<String>::new()
+    );
+
+    session.send(seq + 1, Some(a_turn(&job))).await;
+    assert_eq!(
+        session.take(2).await,
+        sorted(vec![ack(seq + 1), cmd(2, checkpoint_directive(&job))])
+    );
+    // Another host's session is not sent this host's directive.
+    let mut other = other_host(&h, &mut client(&h).await, "work-2").await;
+    other.send(1, Some(heartbeat())).await;
+    assert_eq!(other.take(1).await, [ack(1)]);
+    // Once for each session, and on every brief update while it is owed.
+    session.send(seq + 2, Some(a_turn(&job))).await;
+    assert_eq!(session.take(1).await, [ack(seq + 2)]);
+    for next in [seq + 3, seq + 4] {
+        assert_eq!(
+            directives_of_a_brief_update(&mut session, &job, next).await,
+            [fc_core::convert::CHECKPOINT]
+        );
+    }
+
+    let delivered = Body::RuntimeEvent(pb::RuntimeEvent {
+        job_id: job.clone(),
+        attempt: 1,
+        job_seq: 0,
+        kind: Some(pb::runtime_event::Kind::DirectiveDelivered(
+            pb::DirectiveDelivered {
+                channel: "stdin".into(),
+            },
+        )),
+    });
+    session.send(seq + 5, Some(delivered)).await;
+    assert_eq!(session.take(1).await, [ack(seq + 5)]);
+    assert_eq!(
+        directives_of_a_brief_update(&mut session, &job, seq + 6).await,
+        Vec::<String>::new()
+    );
+    let issued = types(&h.events().await)
+        .iter()
+        .filter(|name| **name == "directive.issued")
+        .count();
+    assert_eq!(issued, 1);
+}
+
 /// Values that a faulty daemon could send, from a fixed seed (xorshift64).
 struct Hostile {
     seed: u64,

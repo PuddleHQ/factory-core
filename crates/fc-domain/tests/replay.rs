@@ -2197,6 +2197,52 @@ fn hostile_host() -> Sim {
     sim
 }
 
+/// Budgets (§8.2). The first run of T-1 is told to hand over at its turn
+/// budget and does. The second one is told at its token budget, goes on, and
+/// is killed at the token ceiling.
+fn handed_over() -> Sim {
+    let mut sim = Sim::ready();
+    let turn_with = |at, turn_no, context_tokens| {
+        let mut body = turn(at, turn_no);
+        if let EventBody::RuntimeTurn(turn) = &mut body {
+            turn.context_tokens = context_tokens;
+        }
+        body
+    };
+    let delivered = |at| {
+        EventBody::DirectiveDelivered(DirectiveDelivered {
+            host_id: "h1".into(),
+            at,
+            channel: "stdin".into(),
+        })
+    };
+    let first = sim.start_task(1);
+    for turn_no in 1..=76 {
+        sim.input(turn(first, turn_no));
+    }
+    sim.input(delivered(first));
+    let checkpoint = worker_payload(&json!({"outcome": "checkpoint"}));
+    sim.input(result(first, checkpoint, None));
+    let second = sim.current(1);
+    sim.start(second);
+    for (turn_no, context_tokens) in [(1, 249_999), (2, 250_000), (3, 375_000)] {
+        sim.input(turn_with(second, turn_no, context_tokens));
+    }
+    sim.input(death(second, Cause::BudgetExceeded));
+    let told = sim.log.iter().filter_map(|event| {
+        let EventBody::DirectiveIssued(told) = &event.body else {
+            return None;
+        };
+        Some((told.at, told.at_turn, told.at_context_tokens))
+    });
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [(first, 75, 1_150), (second, 2, 250_000)]
+    );
+    assert_eq!(sim.state.jobs[&first.job_id].counted_deaths, 1);
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -2245,6 +2291,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(merged_before_its_close());
     runs.extend([true, false].map(opened_after_its_row));
     runs.push(hostile_host());
+    runs.push(handed_over());
     runs.extend([PrState::Merged, PrState::Closed].map(ended_fix_rows));
     runs.push(repaired_under_a_stop());
     runs

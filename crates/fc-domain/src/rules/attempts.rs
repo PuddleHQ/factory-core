@@ -7,21 +7,21 @@ use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, CloseReason, Edge, Effect,
-    HostState, JobOutcome, KillReason, LandingState, LimitSource, RejectReason, ReleaseCause,
-    ResultRefusal, ReviewSubject, ReviewVerdict, Subject, TaskKind, TaskSource, TaskState,
-    TasklessWork, TransitionCause,
+    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, CloseReason, DirectiveKind, Edge,
+    Effect, HostState, JobOutcome, KillReason, LandingState, LimitSource, RejectReason,
+    ReleaseCause, ResultRefusal, ReviewSubject, ReviewVerdict, StopScope, Subject, TaskKind,
+    TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use crate::payload::{
-    Answer, AttemptKillOrdered, BranchReadOrdered, BriefUpdateRefused, Evidence, JobFinished,
-    Judged, JudgmentRecorded, PrOpenRequested, ResultApplied, ResultRefused, TaskCreated,
-    TaskStateChanged, TokenMintOrdered, TokenRevokeOrdered, UsageLimitHit,
+    Answer, AttemptKillOrdered, BranchReadOrdered, BriefUpdateRefused, DirectiveIssued, Evidence,
+    JobFinished, Judged, JudgmentRecorded, PrOpenRequested, ResultApplied, ResultRefused,
+    TaskCreated, TaskStateChanged, TokenMintOrdered, TokenRevokeOrdered, UsageLimitHit,
 };
 use crate::result::{
     FollowUp, Hold, Outcome, WorkerResult, parse_review_result, parse_worker_result,
 };
 use crate::state::{
-    Attempt, AttemptState, DeathReport, Job, Leftover, Owner, ReceivedResult, State, Task,
+    Attempt, AttemptState, DeathReport, Handover, Job, Leftover, Owner, ReceivedResult, State, Task,
 };
 use serde_json::Value;
 
@@ -60,10 +60,7 @@ pub(crate) fn limit_signals(state: &State) -> Batch {
                 at: at(job, attempt),
             }));
         }
-        let ending = attempt.kill_ordered.is_some()
-            || attempt.death_report.is_some()
-            || attempt.result.is_some();
-        if !ending {
+        if !attempt.is_ending() {
             out.push(EventBody::AttemptKillOrdered(AttemptKillOrdered {
                 at: at(job, attempt),
                 host_id: attempt.host_id.clone(),
@@ -287,6 +284,58 @@ fn apply_review(
     out
 }
 
+/// F5-J105: no cap ends a job that hands over again and again, because none of
+/// its runs failed. So a person is told, once for each job. `received` is the
+/// result of the run that hands over now.
+fn fifth_handover(task: &Task, job: &Job, received: &ReceivedResult) -> Option<EventBody> {
+    let handed_over = |attempt: &&Attempt| {
+        let cause = Cause::Checkpoint;
+        let counted = false;
+        attempt.state == AttemptState::Dead { cause, counted }
+    };
+    if job.attempts.iter().filter(handed_over).count() + 1 != knobs::HANDOVER_ALERT {
+        return None;
+    }
+    // The run after the first handover started from the branch as that one
+    // left it.
+    let mut since = job.attempts.iter().skip_while(|a| !handed_over(a)).skip(1);
+    let from = since.find_map(|attempt| attempt.run.as_ref());
+    let task_id = task.task_id;
+    let branch = task.branch();
+    let scope = shell_word(&StopScope::TaskClass(task.class()).to_string());
+    let what = match &received.attestation {
+        Some(read) if from.is_some_and(|run| run.base_sha == read.remote_head_sha) => {
+            format!("the branch {branch} has not moved since the first of them")
+        }
+        Some(_) => format!("the branch {branch} has moved since the first of them"),
+        None if received.left == Leftover::Nothing => format!("the branch {branch} is not pushed"),
+        None => {
+            format!("whether the branch {branch} has moved since the first of them is not known")
+        }
+    };
+    Some(EventBody::AlertRaised(Alert {
+        kind: AlertKind::Handovers,
+        subject: Subject::Task { task_id },
+        detail: format!(
+            "{} runs of {} handed over, and {what}. No number of handovers ends a job. To step \
+             in, hold {task_id} back with `core stop set --scope {scope} --until <time> \
+             --reason <text>`, which holds the other tasks of its class too, and wait until its \
+             run ends. Then push the help to {branch}: the next run starts from the remote head \
+             of that branch. Or give the task up with `core task drop {task_id} --reason <text>`, \
+             which is final. After either one, clear the STOP with `core stop clear --scope \
+             {scope}`",
+            knobs::HANDOVER_ALERT,
+            job.job_id
+        ),
+    }))
+}
+
+/// `text` as one word of a shell, which expands nothing in it. For a command
+/// that a person pastes, with a value that a run can choose.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one match over every worker outcome, each arm beside its refusals"
@@ -351,6 +400,7 @@ fn apply_worker(
                 AttestedBy::Result,
                 None,
             ));
+            out.extend(fifth_handover(task, job, received));
             return out;
         }
         Outcome::Finish {
@@ -742,6 +792,13 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
     }
 }
 
+/// Whether the host of the attempt is online in a session of this core boot.
+fn is_reachable(state: &State, attempt: &Attempt) -> bool {
+    state.hosts.get(&attempt.host_id).is_some_and(|host| {
+        host.state == HostState::Online && host.session_boot == state.boot_count
+    })
+}
+
 /// §7.5: a run that stopped producing events is killed. The idle clock does
 /// not run while a tool call is open; the wall cap always does.
 ///
@@ -755,13 +812,7 @@ pub(crate) fn hung(state: &State) -> Batch {
             continue;
         };
         let Some(run) = &attempt.run else { continue };
-        let ending = attempt.kill_ordered.is_some()
-            || attempt.death_report.is_some()
-            || attempt.result.is_some();
-        let reachable = state.hosts.get(&attempt.host_id).is_some_and(|host| {
-            host.state == HostState::Online && host.session_boot == state.boot_count
-        });
-        if ending || !reachable {
+        if attempt.is_ending() || !is_reachable(state, attempt) {
             continue;
         }
         let reason = if state.now - run.started_at >= knobs::WALL_CAP_WORKER {
@@ -776,6 +827,39 @@ pub(crate) fn hung(state: &State) -> Batch {
             host_id: attempt.host_id.clone(),
             reason,
         })];
+    }
+    Vec::new()
+}
+
+/// §8.2: a run at `TURN_BUDGET` or `TOKEN_BUDGET` is told once to hand over,
+/// and one at `TOKEN_CEILING` is killed. `TURN_CEILING` is the runtime's own
+/// cap. The turns between budget and ceiling are its room to hand over.
+///
+/// A run of an earlier core boot is killed when its daemon registers (§3.5),
+/// so nothing is decided about it before that.
+pub(crate) fn budgets(state: &State) -> Batch {
+    for (job, attempt) in state.live_attempts() {
+        if attempt.is_ending() || !is_reachable(state, attempt) {
+            continue;
+        }
+        let (at, limits) = (at(job, attempt), &job.limits);
+        if attempt.context_tokens >= limits.token_ceiling {
+            return vec![EventBody::AttemptKillOrdered(AttemptKillOrdered {
+                at,
+                host_id: attempt.host_id.clone(),
+                reason: KillReason::BudgetExceeded,
+            })];
+        }
+        let past_budget =
+            attempt.turns >= limits.turn_budget || attempt.context_tokens >= limits.token_budget;
+        if past_budget && job.kind().hands_over() && attempt.handover == Handover::NotAsked {
+            return vec![EventBody::DirectiveIssued(DirectiveIssued {
+                at,
+                kind: DirectiveKind::Checkpoint,
+                at_turn: attempt.turns,
+                at_context_tokens: attempt.context_tokens,
+            })];
+        }
     }
     Vec::new()
 }

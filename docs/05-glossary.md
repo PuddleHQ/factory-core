@@ -987,9 +987,15 @@ TURN_CEILING (150; verified, `work/README.md:266`), TOKEN_BUDGET per kind
 count is budgeted on tokens only (TOKEN_BUDGET), and the checkpoint directive is
 issued on the token budget instead — the core stays runtime-agnostic ([§2 flow 5](flows/README.md)).
 
+**Checkpoint directive:** the core's one message to a run that is past its budget. It asks
+for a handover. **Handover:** the run pushes its step, writes the brief and ends with
+`outcome: checkpoint`, and a new run goes on from there
+([flow 5 §8.2](flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe)). Only a kind
+of job with that outcome is asked, so a `review` is not (**judgment**, F5-J100).
+
 **Rules:** at TURN_BUDGET the core issues the checkpoint directive — finish the
 step in hand, write the brief, run the resume-readiness check (a `mechanical` job
-reading only the brief), and end with the typed result `outcome: checkpoint`;
+reading only the brief; not built yet), and end with the typed result `outcome: checkpoint`;
 there is no text marker (**judgment**, F5-J21). The core treats that result as
 a *planned death*: a fresh relaunch from the brief, not counted
 against RELAUNCH_MAX. Past TURN_CEILING or the token budget, the lander finishes
@@ -998,8 +1004,9 @@ the landing; no job is ever resumed ([flow 1 §5](flows/flow-01-task-lifecycle.m
 
 **Detection:** the core counts from the runtime stream, which the adapter only
 reports ([D-rt](decisions/D-rt-agent-runtime.md)); a job past its budget
-that ends without `outcome: checkpoint` dies `budget-exceeded`, which counts
-([§1.1](#11-taskstate)), and is relaunched fresh.
+that a ceiling ends dies `budget-exceeded`, which counts
+([§1.1](#11-taskstate)), and is relaunched fresh. A valid result past the budget, such as
+a `finish`, stands (**judgment**, F5-J104).
 
 **The one bounded resume: a missing result** (confirmed 2026-12-19, gap closing
 batch 2, G7). The never-resume rule is about carrying a long, checkpointed
