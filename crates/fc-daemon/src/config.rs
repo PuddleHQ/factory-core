@@ -46,6 +46,10 @@ pub struct Config {
     /// 540.
     #[serde(default = "default_judged_placement_s")]
     pub judged_placement_s: u64,
+    /// The limit on one try to read the remote head of a branch after a run,
+    /// in seconds (default 30, F5-J80). There are three tries. From 1 to 60.
+    #[serde(default = "default_remote_head_try_s")]
+    pub remote_head_try_s: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -113,6 +117,11 @@ pub const START_DEADLINE_S: u64 = 600;
 /// removal of the directory and for the way to the core.
 const JUDGED_PLACEMENT_MAX_S: u64 = START_DEADLINE_S - 60;
 
+/// The highest `remote_head_try_s`. The three tries, their pauses and the
+/// ends of their git processes then take less than the 5 min after which the
+/// core gives up on a run that it had killed (F5-J55).
+const REMOTE_HEAD_TRY_MAX_S: u64 = 60;
+
 /// What Linux takes for the path of a socket, without the closing zero.
 const SOCKET_PATH_MAX: usize = 107;
 
@@ -128,6 +137,10 @@ fn default_resource_sample_ms() -> u64 {
 }
 fn default_judged_placement_s() -> u64 {
     300
+}
+/// Longer than the 20 s for which the credential helper waits for a token.
+fn default_remote_head_try_s() -> u64 {
+    30
 }
 
 fn yes() -> bool {
@@ -166,6 +179,13 @@ impl Config {
                 "judged_placement_s is {}, and must be from 1 to {JUDGED_PLACEMENT_MAX_S}: the \
                  core ends an attempt that has not started after {START_DEADLINE_S} s",
                 cfg.judged_placement_s
+            );
+        }
+        if !(1..=REMOTE_HEAD_TRY_MAX_S).contains(&cfg.remote_head_try_s) {
+            bail!(
+                "remote_head_try_s is {}, and must be from 1 to {REMOTE_HEAD_TRY_MAX_S}: with 0 \
+                 no head is ever read, and with more a killed run is reported too late",
+                cfg.remote_head_try_s
             );
         }
         if let Some(wait) = cfg.probe.refresh_wait_s

@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use common::*;
 use fc_proto::hostlink::v1::{
-    Accept, Cleanup, CoreMsg, Directive, Disposition, Interrupt, KeptPath, Kill, Reject,
-    RunningAttempt, RuntimeInfo, TokenGrant, TokenRequest, Worktree, core_msg, daemon_msg::Body,
-    disposition::Action, reject::Reason,
+    Accept, Cleanup, CleanupDone, CoreMsg, Directive, Disposition, Interrupt, KeptPath, Kill,
+    Reject, RunningAttempt, RuntimeInfo, TokenGrant, TokenRequest, Worktree, core_msg,
+    daemon_msg::Body, disposition::Action, reject::Reason,
 };
 use serde_json::{Value, json};
 
@@ -471,7 +471,7 @@ fn kept(path: &Path, reason: &str) -> KeptPath {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cleanup_keeps_what_is_outside_the_work_root_or_still_running() {
+async fn a_cleanup_keeps_what_is_outside_the_work_root_and_waits_for_what_still_runs() {
     let mut core = Core::start().await;
     let host = Host::new(&core);
     record(
@@ -507,33 +507,32 @@ async fn a_cleanup_keeps_what_is_outside_the_work_root_or_still_running() {
         ),
     )
     .await;
-    let mut done = Vec::new();
-    for _ in 0..2 {
-        let Some(Body::CleanupDone(c)) = link.next().await.unwrap().body else {
-            panic!("a CleanupDone")
-        };
-        done.push(c);
-    }
-    done.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+    let of_the_other = link.next().await.unwrap().body;
+    let while_it_runs = link.quiet_for(Duration::from_secs(1)).await;
+    let kill = Kill {
+        job_id: "J-630".into(),
+        attempt: 1,
+        reason: "superseded".into(),
+        ..Kill::default()
+    };
+    link.send(3, core_msg::Body::Kill(kill)).await;
+    let end = link.until(|b| matches!(b, Body::CleanupDone(_))).await;
+
+    let done = |task: &str, removed: &Path, kept: Vec<KeptPath>| {
+        Some(Body::CleanupDone(CleanupDone {
+            task_id: task.into(),
+            removed: vec![removed.display().to_string()],
+            kept,
+        }))
+    };
+    let both_outside = [&outside, &escaping].map(|p| kept(p, "outside the work root"));
+    assert_eq!(of_the_other, done("T-31", &gone, both_outside.into()));
+    assert_eq!(while_it_runs, []);
+    assert_eq!(shapes(&end[..end.len() - 1]), ["death J-630 Cancelled"]);
+    // The placement of the attempt was cut off, so its directory is not there.
     assert_eq!(
-        done.iter()
-            .map(|c| (c.task_id.as_str(), c.removed.clone(), c.kept.clone()))
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                "T-30",
-                vec![],
-                vec![kept(&work.join("T-30/a1"), "running attempt")]
-            ),
-            (
-                "T-31",
-                vec![gone.display().to_string()],
-                vec![
-                    kept(&outside, "outside the work root"),
-                    kept(&escaping, "outside the work root"),
-                ]
-            ),
-        ]
+        end.last().unwrap().body,
+        done("T-30", &work.join("T-30/a1"), vec![])
     );
 }
 

@@ -326,6 +326,20 @@ fn a_run_that_outlives_the_drop_on_a_lost_host_gets_a_kill_and_its_cleanup_is_re
     };
     assert!(sim.state.outbox().contains(&cleanup));
     assert_eq!(sim.task_state(1), DROPPED);
+    // The daemon answers after the end of the run. Until then the core asks
+    // each new session, also after a restart of its own.
+    sim.input(death(at, Cause::CoreRestart));
+    sim.boot(sim.state.config.clone());
+    sim.input(register("h1", 16, &[]));
+    assert!(sim.state.outbox().contains(&cleanup));
+    sim.input(EventBody::CleanupDone(CleanupDone {
+        of: CleanupOf::Task(TaskId(1)),
+        host_id: "h1".into(),
+        removed: vec!["/work/J-13/a1".into()],
+        kept: vec![],
+    }));
+    assert!(!sim.state.outbox().contains(&cleanup));
+    sim.assert_replays();
 }
 
 /// Drops T-1 after the core gave up waiting for the end of its killed run

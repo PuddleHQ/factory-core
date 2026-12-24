@@ -140,7 +140,7 @@ impl Drop for KillGroup {
     }
 }
 
-/// How long the placement waits for git processes it has killed. Longer than
+/// How long the daemon waits for git processes it has killed. Longer than
 /// that takes only one that is stuck in the kernel.
 const KILLED_LIMIT: Duration = Duration::from_secs(10);
 
@@ -171,25 +171,12 @@ async fn git_judged_to(
         "core.attributesFile=/dev/null",
     ];
     all.extend_from_slice(args);
-    let git = command(repo, &all)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    let mut git = command(repo, &all);
+    git.env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("HOME", "/dev/null")
-        .env(MARKER_VAR, &placement.marker)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("running git")?;
-    let pid = git.id().context("git has a pid")?;
-    let group = KillGroup(Pid::from_raw(pid.try_into()?));
-    let mut output = std::pin::pin!(git.wait_with_output());
-    let Ok(out) = tokio::time::timeout_at(placement.until, &mut output).await else {
-        drop(group);
-        // The output ends when the last process of the group has closed it,
-        // and from then on none of them writes to the repository.
-        tokio::time::timeout(KILLED_LIMIT, output).await.ok();
+        .stdout(stdout);
+    let Some(out) = output_until(git, &placement.marker, placement.until).await? else {
         bail!(
             "git {} in {}: stopped, the placement has a limit of {} s",
             all.join(" "),
@@ -197,7 +184,34 @@ async fn git_judged_to(
             placement.length.as_secs()
         );
     };
-    answer(repo, &all, &out.context("running git")?)
+    answer(repo, &all, &out)
+}
+
+/// Runs `git` in a process group of its own that carries `marker`. At `until`
+/// the group is killed, and there is no output.
+async fn output_until(
+    mut git: Command,
+    marker: &str,
+    until: Instant,
+) -> anyhow::Result<Option<Output>> {
+    let git = git
+        .env(MARKER_VAR, marker)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running git")?;
+    let pid = git.id().context("git has a pid")?;
+    let group = KillGroup(Pid::from_raw(pid.try_into()?));
+    let mut output = std::pin::pin!(git.wait_with_output());
+    let Ok(out) = tokio::time::timeout_at(until, &mut output).await else {
+        drop(group);
+        // The output ends when the last process of the group has closed it,
+        // and from then on none of them writes to the repository.
+        tokio::time::timeout(KILLED_LIMIT, output).await.ok();
+        return Ok(None);
+    };
+    Ok(Some(out.context("running git")?))
 }
 
 static MIRROR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
@@ -584,15 +598,40 @@ async fn detach_siblings(task_dir: &Path) {
     }
 }
 
+/// How often the head is asked for before the result goes without it.
+const REMOTE_HEAD_TRIES: u32 = 3;
+const REMOTE_HEAD_PAUSE: Duration = Duration::from_secs(2);
+
 /// The remote head of the attempt's branch, read with `git ls-remote` (§3.7);
-/// empty when the branch does not exist on the remote.
-pub async fn remote_head(worktree: &Path, branch: &str) -> anyhow::Result<String> {
-    let out = git(
-        worktree,
-        &["ls-remote", "origin", &format!("refs/heads/{branch}")],
-    )
-    .await?;
-    Ok(out.split_whitespace().next().unwrap_or("").to_owned())
+/// empty when the branch does not exist on the remote. A try that fails or
+/// takes `remote_head_try_s` is followed by another, and the last one's error
+/// is returned (F5-J80).
+pub async fn remote_head(
+    cfg: &Config,
+    key: &AttemptKey,
+    placed: &Placed,
+) -> anyhow::Result<String> {
+    for _ in 1..REMOTE_HEAD_TRIES {
+        match ls_remote(cfg, key, placed).await {
+            Ok(head) => return Ok(head),
+            Err(e) => crate::log(&format!("the head of {key:?} is asked for again: {e:#}")),
+        }
+        tokio::time::sleep(REMOTE_HEAD_PAUSE).await;
+    }
+    ls_remote(cfg, key, placed).await
+}
+
+async fn ls_remote(cfg: &Config, key: &AttemptKey, placed: &Placed) -> anyhow::Result<String> {
+    let limit = Duration::from_secs(cfg.remote_head_try_s);
+    let branch = format!("refs/heads/{}", placed.branch);
+    let args = ["ls-remote", "origin", &branch];
+    let mut git = command(&placed.worktree, &args);
+    git.stdout(Stdio::piped());
+    let Some(out) = output_until(git, &marker(cfg, key), Instant::now() + limit).await? else {
+        bail!("git {}: no answer in {limit:?}", args.join(" "));
+    };
+    let heads = answer(&placed.worktree, &args, &out)?;
+    Ok(heads.split_whitespace().next().unwrap_or("").to_owned())
 }
 
 /// Flow 6 §8 keep rules for one worktree, in the order the experiment's
@@ -648,7 +687,9 @@ pub fn remove_judged(cfg: &Config, key: &AttemptKey) -> anyhow::Result<Option<&'
     Ok(None)
 }
 
-fn has_process_under(path: &Path) -> bool {
+/// Whether a process has its working directory in `path`.
+#[must_use]
+pub fn has_process_under(path: &Path) -> bool {
     std::fs::read_dir("/proc")
         .into_iter()
         .flatten()

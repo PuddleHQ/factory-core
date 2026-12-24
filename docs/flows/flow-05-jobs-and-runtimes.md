@@ -775,6 +775,14 @@ current attempt, so it never lands. Token revocation on death (§3.9) is best
 effort on top: it narrows the window in which a zombie can push at all, but
 the design does not rely on it (**judgment**, F5-J13).
 
+**A remote that does not answer** (**judgment**, F5-J80; issue 75). The daemon asks up to three
+times, 2 s apart. Each try has the daemon's setting `remote_head_try_s` (30 s, at most 60). At
+that limit the daemon kills the git processes of the try. After the third failure the `Result`
+goes out without a remote head, and the daemon's log says why. The core then has no attested
+head, so it refuses a result that names a branch as `unattested-head` (§5.2). A `Kill` that comes
+during the read gives it `grace_s`. After that the `Result` goes out as above: the run was over
+before the kill, so its result stands.
+
 **Which head an attempt speaks for** (**judgment**, F5-J60). The daemon reads the
 remote head after every valid worker result, whether the result names a branch or
 not. That read alone is not the attempt's word, because another process may have
@@ -1422,6 +1430,7 @@ it or by another run, and `done` would leave it on the branch with nobody told.
 
 - **The daemon read no head.** The branch is not on the remote, so nothing was
   pushed. The row closes. This is the finish of a task that needed no change.
+  A read that failed looks the same to the core, and closes the row too (open, F5-J80).
 - **The read is the head that the attempt started from.** The row closes. The
   attempt had that head in its worktree and ends the task without a pull request
   for it.
@@ -2767,6 +2776,21 @@ The next eight are of 2026-12-23, for the `review` job.
   account; the report says how to look at the session instead.
   Open: an unknown dialog that shows together with the status line, or that appears later in a
   running session, still gets the keys. Neither was seen with 2.1.355.
+- **F5-J80** (2026-12-24, issue 75): the read of the remote head after a run has three tries with a
+  limit on each, and then the result goes out without a head (§3.7). Before, a remote that hung
+  held the run and its reservation for ever, and the daemon answered no `Kill` for it. The git
+  processes of the read carry `FC_ATTEMPT` (§7.6), so the next daemon ends those that outlive this
+  one. The limit is longer than the 20 s for which the credential helper waits for a token. Three
+  tries of 60 s end before KILL_DEADLINE. Rejected: a death `network` after the last try, because
+  it would throw away a result that was paid for. Rejected: a death
+  with the kill's cause when a `Kill` comes during the read, for the same reason. Open: the core
+  cannot tell a read that failed from a branch that is not there. A `finish` that names no branch
+  on a row with no PR then closes the row, also when the run pushed. The attestation needs a field
+  for it, and the core a rule.
+  Open: the git calls that place a worker's worktree have no limit. A fetch that hangs also holds
+  the lock of the mirror, so no other worker of that repo is placed until the daemon restarts.
+  The git calls of a task's cleanup have none either, and one that hangs holds up every later
+  cleanup of the daemon.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
