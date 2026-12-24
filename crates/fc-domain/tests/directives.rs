@@ -285,7 +285,16 @@ fn a_review_past_its_budgets_is_told_nothing_and_is_killed_at_its_token_ceiling(
 /// the next run starts: `""` is no branch, and `None` one that the daemon could
 /// not read.
 fn handed_over(n: u32, head: impl Fn(u32) -> Option<&'static str>) -> (Sim, Vec<(u32, Alert)>) {
-    let (mut sim, _) = Sim::running();
+    handed_over_by(task(1, Priority::P2), n, head)
+}
+
+fn handed_over_by(
+    row: TaskCreated,
+    n: u32,
+    head: impl Fn(u32) -> Option<&'static str>,
+) -> (Sim, Vec<(u32, Alert)>) {
+    let mut sim = Sim::ready();
+    sim.start_row(row);
     let mut raised = Vec::new();
     for no in 1..=n {
         let at = sim.current(1);
@@ -343,12 +352,12 @@ fn the_fifth_handover_of_a_job_raises_one_alert_and_the_job_goes_on() {
         let job = sim.current(1).job_id;
         let detail = format!(
             "5 runs of {job} handed over, and {what}. No number of handovers ends a job. To step \
-             in, hold T-1 back with `core stop set --scope \"task-class=worker:core:linux\" \
+             in, hold T-1 back with `core stop set --scope 'task-class=worker:core:linux' \
              --until <time> --reason <text>`, which holds the other tasks of its class too, and \
              wait until its run ends. Then push the help to task/T-1: the next run starts from \
              the remote head of that branch. Or give the task up with `core task drop T-1 \
              --reason <text>`, which is final. After either one, clear the STOP with `core stop \
-             clear --scope \"task-class=worker:core:linux\"`"
+             clear --scope 'task-class=worker:core:linux'`"
         );
         let alert = Alert {
             kind: AlertKind::Handovers,
@@ -359,6 +368,34 @@ fn the_fifth_handover_of_a_job_raises_one_alert_and_the_job_goes_on() {
         assert_eq!(sim.current(1).attempt, 8);
         assert_eq!(sim.state.jobs[&job].counted_deaths, 0);
         sim.assert_replays();
+    }
+}
+
+/// A run can choose the area of a task, and a person pastes the command.
+#[test]
+fn a_shell_runs_nothing_of_the_area_in_the_commands_of_the_alert() {
+    for (area, word) in [
+        (
+            "x$(echo RAN >&2)",
+            "'task-class=worker:x$(echo RAN >&2):linux'",
+        ),
+        (
+            "it's `echo RAN`",
+            r"'task-class=worker:it'\''s `echo RAN`:linux'",
+        ),
+    ] {
+        let mut row = task(1, Priority::P2);
+        row.footprint.area = area.into();
+        let (_, raised) = handed_over_by(row, 5, |_| Some(HEAD));
+
+        let detail = &raised[0].1.detail;
+        let scopes: Vec<&str> = detail.split("--scope ").skip(1).collect();
+        assert_eq!(scopes.len(), 2);
+        assert!(
+            scopes[0].starts_with(&format!("{word} --until <time>")),
+            "{detail}"
+        );
+        assert_eq!(scopes[1], format!("{word}`"));
     }
 }
 

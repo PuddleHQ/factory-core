@@ -299,7 +299,7 @@ fn fifth_handover(task: &Task, job: &Job, received: &ReceivedResult) -> Option<E
     let from = since.find_map(|attempt| attempt.run.as_ref());
     let task_id = task.task_id;
     let branch = task.branch();
-    let scope = StopScope::TaskClass(task.class());
+    let scope = shell_word(&StopScope::TaskClass(task.class()).to_string());
     let what = match &received.attestation {
         Some(read) if from.is_some_and(|run| run.base_sha == read.remote_head_sha) => {
             format!("the branch {branch} has not moved since the first of them")
@@ -315,16 +315,22 @@ fn fifth_handover(task: &Task, job: &Job, received: &ReceivedResult) -> Option<E
         subject: Subject::Task { task_id },
         detail: format!(
             "{} runs of {} handed over, and {what}. No number of handovers ends a job. To step \
-             in, hold {task_id} back with `core stop set --scope \"{scope}\" --until <time> \
+             in, hold {task_id} back with `core stop set --scope {scope} --until <time> \
              --reason <text>`, which holds the other tasks of its class too, and wait until its \
              run ends. Then push the help to {branch}: the next run starts from the remote head \
              of that branch. Or give the task up with `core task drop {task_id} --reason <text>`, \
              which is final. After either one, clear the STOP with `core stop clear --scope \
-             \"{scope}\"`",
+             {scope}`",
             knobs::HANDOVER_ALERT,
             job.job_id
         ),
     }))
+}
+
+/// `text` as one word of a shell, which expands nothing in it. For a command
+/// that a person pastes, with a value that a run can choose.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 #[expect(

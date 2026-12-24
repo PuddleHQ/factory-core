@@ -3118,8 +3118,9 @@ The next eight are of 2026-12-23, for the `review` job.
   stops the job (§8.2). The number is that of `infra-requeues` (§7.1). It counts the handovers of the
   job, in a row or not. The alert reports one occurrence and stays, as `infra-requeues` does. It
   names the STOP on the class of the task and help on its branch before `core task drop`, because
-  only the drop is final. It does not name `core task unstick`, which refuses a row that is
-  queued or runs without a stuck pull request (J98). Rejected: a cap that blocks the row,
+  only the drop is final. The scope is one single-quoted word of a shell, because a run can choose
+  the area and a person pastes the command. It does not name `core task unstick`, which refuses a
+  row that is queued or runs without a stuck pull request (J98). Rejected: a cap that blocks the row,
   because a handover does not count (flow 1 refusal 10, confirmed as J13). Whether there should be
   one is a [question for the user](#12-open-questions). Rejected: an alert at each handover from
   the fifth on, because they all say the same. Rejected: an alert only when the branch
