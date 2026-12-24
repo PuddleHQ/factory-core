@@ -5,9 +5,13 @@
 //! reads the event envelope: any such event is a sign of life (F5-J6).
 
 use crate::binding::{Binding, BindingKind, IdleReason, Waiter};
+use crate::decision::{
+    BoundedEntry, CarriedBy, ClosedAs, DecisionSource, DecisionSubject, DraftSubject, Person,
+    Rating, WordList, Words,
+};
 use crate::ids::{
-    AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
-    RuntimeName, Size, Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, OptionId, PoolId, PrRef,
+    RepoName, RuntimeName, Size, Tags, TaskId, Timestamp,
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
@@ -609,7 +613,6 @@ pub struct JudgmentRecorded {
     pub job_id: JobId,
     #[serde(flatten)]
     pub judged: Judged,
-    pub reason: String,
 }
 
 /// What was judged and how, per kind of judgment.
@@ -626,7 +629,65 @@ pub enum Judged {
         /// What the result says of the last verdict, in the order of that
         /// verdict's findings.
         previous: Vec<Answer>,
+        reason: String,
     },
+    /// What the drafter made of its own recommendation.
+    DecisionDraft {
+        subject: DraftSubject,
+        verdict: Rating,
+        reason: Words,
+    },
+    /// The judging pass of a draft (flow 2 §5).
+    DecisionDefault {
+        subject: DraftSubject,
+        verdict: Agreement,
+        /// `None` when the pass failed.
+        rated: Option<Rating>,
+        evidence: WordList,
+        reason: Words,
+    },
+    /// What an investigator found (flow 5 §5.3).
+    Investigation {
+        subject: Investigated,
+        verdict: InvestigationVerdict,
+        evidence: WordList,
+        reason: Words,
+    },
+}
+
+/// The verdict of a judging pass. `failed`: its job reached the relaunch cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Agreement {
+    Agree,
+    Disagree,
+    Unsure,
+    Failed,
+}
+
+/// What an investigator looked into, by its mode (flow 5 §5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Investigated {
+    /// The deaths of a job that reached the relaunch cap.
+    Deaths { task_id: TaskId, job_id: JobId },
+    /// A pull request of a row that its fix rounds left red.
+    Red {
+        task_id: TaskId,
+        repo: RepoName,
+        pr: u64,
+        head_sha: String,
+    },
+}
+
+/// `plan` and `needs-redesign` are of a red pull request, the others of deaths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InvestigationVerdict {
+    Plan,
+    NeedsRedesign,
+    Task,
+    Infrastructure,
 }
 
 /// What the rules read of a [`Judged::Review`].
@@ -652,6 +713,21 @@ impl Judged {
                 verdict: *verdict,
                 evidence,
             }),
+            Self::DecisionDraft { .. }
+            | Self::DecisionDefault { .. }
+            | Self::Investigation { .. } => None,
+        }
+    }
+}
+
+impl Judged {
+    #[must_use]
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Review { reason, .. } => reason,
+            Self::DecisionDraft { reason, .. }
+            | Self::DecisionDefault { reason, .. }
+            | Self::Investigation { reason, .. } => reason,
         }
     }
 }
@@ -738,6 +814,95 @@ pub struct DeathClassified {
     /// The backoff end of a job that waits in the launch queue itself. A
     /// task's row keeps its own in `queued.not_before`.
     pub next_attempt_at: Option<Timestamp>,
+}
+
+/// `core judgment flag`. It changes no state but the record (flow 2 §8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgmentFlagged {
+    pub judgment_id: JudgmentId,
+    pub reason: Words,
+    pub by: Person,
+}
+
+// ---------- decisions (flow 2 §10) ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionRaised {
+    pub decision_id: DecisionId,
+    pub source: DecisionSource,
+    pub subject: Option<DecisionSubject>,
+    /// The repo of the row that raised it, or of the goal, which its drafter and its judge
+    /// read (F2-J27).
+    pub repo: RepoName,
+    pub question: Words,
+    pub context: Words,
+    pub options_seen: WordList,
+    pub raised_by: Option<AttemptRef>,
+    /// The task that the first draft is to be held on.
+    pub held_until: Option<TaskId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionRedraft {
+    pub decision_id: DecisionId,
+    pub by: Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionPosted {
+    pub decision_id: DecisionId,
+    pub draft_no: u32,
+    pub job_id: JobId,
+    pub entry: BoundedEntry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionDefaulted {
+    pub decision_id: DecisionId,
+    pub draft_no: u32,
+    pub option_id: OptionId,
+    /// The judging pass that agreed. `None` for an `easy` option.
+    pub judgment_id: Option<JudgmentId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionAnswered {
+    pub decision_id: DecisionId,
+    pub draft_no: u32,
+    pub option_id: OptionId,
+    pub note: Option<Words>,
+    /// The fold does not read the actor of the event, and a rule needs it
+    /// (F2-J27).
+    pub by: Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionCarried {
+    pub decision_id: DecisionId,
+    pub ruling_no: u32,
+    pub option_id: OptionId,
+    pub carried_by: CarriedBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionMarked {
+    pub decision_id: DecisionId,
+    pub reason: Words,
+    pub by: Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionWithdrawn {
+    pub decision_id: DecisionId,
+    pub reason: Words,
+    pub by: Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionClosed {
+    pub decision_id: DecisionId,
+    #[serde(flatten)]
+    pub closed_as: ClosedAs,
 }
 
 // ---------- tasks ----------

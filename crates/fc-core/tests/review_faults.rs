@@ -15,7 +15,6 @@ mod common;
 use common::rig::*;
 use common::*;
 use fc_domain::model::{Cause, CleanupOf, JobKind, JobOutcome, JobState, PrState};
-use fc_domain::payload::Judged;
 use fc_domain::state::{AttemptState, Job, State};
 use fc_domain::{Event, EventBody, RepoName};
 use serde_json::{Value, json};
@@ -101,8 +100,8 @@ async fn assert_landed_once(rig: &mut Rig, head: &str) -> State {
     let mut read_backs = Vec::new();
     for body in &bodies {
         if let EventBody::JudgmentRecorded(judgment) = body {
-            let Judged::Review { subject, .. } = &judgment.judged;
-            verdicts.push(subject.head_sha.as_str());
+            let review = judgment.judged.review().unwrap();
+            verdicts.push(review.subject.head_sha.as_str());
         }
         if let EventBody::ReviewStatusPosted(status) = body {
             read_backs.push(status.sha.clone());

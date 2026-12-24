@@ -12,8 +12,8 @@ fn judged(sim: &Sim) -> Vec<&str> {
     let mut heads = Vec::new();
     for event in &sim.log {
         if let EventBody::JudgmentRecorded(judgment) = &event.body {
-            let Judged::Review { subject, .. } = &judgment.judged;
-            heads.push(subject.head_sha.as_str());
+            let review = judgment.judged.review();
+            heads.extend(review.map(|review| review.subject.head_sha.as_str()));
         }
     }
     heads

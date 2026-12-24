@@ -192,7 +192,7 @@ fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
         (
             recorded[0].judgment_id,
             recorded[0].job_id,
-            recorded[0].reason.as_str()
+            recorded[0].judged.reason()
         ),
         (JudgmentId(1), job_id, "one note")
     );
@@ -215,6 +215,7 @@ fn assert_one_judgment(bodies: &[EventBody], job_id: JobId, head: &str) {
                 repeats: None,
             }],
             previous: vec![],
+            reason: "one note".into(),
         }
     );
 }
@@ -597,7 +598,11 @@ async fn the_review_after_a_block_reads_the_verdict_and_answers_its_findings() {
                 verdict,
                 evidence,
                 previous,
-            } = &judgment.judged;
+                ..
+            } = &judgment.judged
+            else {
+                panic!("a review: {judgment:?}")
+            };
             let repeats = evidence.iter().filter_map(|f| f.repeats.clone()).collect();
             (
                 subject.head_sha.clone(),

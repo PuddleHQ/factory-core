@@ -30,6 +30,8 @@ use crate::state::{
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod decisions;
+
 impl State {
     pub fn apply(&mut self, event: &Event) {
         self.apply_body(event.seq, &event.body);
@@ -594,6 +596,7 @@ impl State {
             EventBody::ResultApplied(e) => self.result_applied(e),
             EventBody::JudgmentRecorded(e) => {
                 self.judgments.insert(e.judgment_id, e.clone());
+                self.draft_judged(e);
                 let pr = e.judged.review().map(|review| review.subject.pr_ref());
                 self.each_landing(|state, record| {
                     if pr.as_ref() == Some(&record.pr) {
@@ -601,6 +604,19 @@ impl State {
                     }
                 });
             }
+            EventBody::JudgmentFlagged(e) => self.judgment_flagged(e),
+
+            EventBody::DecisionRaised(e) => self.decision_raised(seq, e),
+            EventBody::DecisionRedraftRequested(e) => self.decision_redraft(e),
+            EventBody::DecisionPosted(e) => self.decision_posted(e),
+            EventBody::DecisionDefaulted(e) => self.decision_defaulted(e),
+            EventBody::DecisionAnswered(e) => self.decision_answered(e),
+            EventBody::DecisionCarried(e) => self.decision_carried(e),
+            EventBody::DecisionMarkedFundamental(e) => self.marked_fundamental(e),
+            EventBody::DecisionMarkedIrreversible(e) => self.marked_irreversible(e),
+            EventBody::DecisionWithdrawn(e) => self.decision_withdrawn(e),
+            EventBody::DecisionClosed(e) => self.decision_closed(e),
+
             EventBody::ResultRefused(e) => {
                 let failure = crate::brief::LastFailure {
                     kind: "invalid-result".into(),

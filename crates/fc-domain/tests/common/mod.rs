@@ -8,6 +8,8 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+pub mod decisions;
+
 use fc_domain::binding::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;

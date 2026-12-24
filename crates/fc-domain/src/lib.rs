@@ -21,6 +21,7 @@ mod apply;
 pub mod binding;
 pub mod brief;
 mod decide;
+pub mod decision;
 mod edges;
 pub mod event;
 pub mod ids;

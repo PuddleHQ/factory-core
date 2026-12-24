@@ -1,0 +1,465 @@
+//! A decision (flow 2): a question with options, the drafts that a run wrote
+//! for it, and the option that applies. `apply/decisions.rs` is the only
+//! writer.
+
+use crate::ids::{DecisionId, GoalId, JobId, JudgmentId, OptionId, Tags, TaskId};
+use crate::knobs;
+use crate::model::{Footprint, Priority, TaskKind};
+use crate::payload::DecisionRaised;
+use serde::{Deserialize, Serialize};
+use serde_json::Number;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::Deref;
+
+/// What a run or a person wrote, of at most `MAX` bytes as JSON (F2-J28).
+/// [`Bounded::new`] is the check, for a result or a command that comes in.
+/// Reading does not measure: a log stays readable when a limit or a type
+/// changes. So never read a result straight into this type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Bounded<T, const MAX: usize>(T);
+
+pub type Words = Bounded<String, { knobs::DECISION_TEXT_MAX }>;
+pub type WordList = Bounded<Vec<String>, { knobs::DECISION_TEXT_MAX }>;
+pub type BoundedEntry = Bounded<Entry, { knobs::DECISION_ENTRY_MAX }>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooLong {
+    pub bytes: usize,
+    pub max: usize,
+}
+
+impl fmt::Display for TooLong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes as JSON, at most {}", self.bytes, self.max)
+    }
+}
+
+impl std::error::Error for TooLong {}
+
+impl<T: Serialize, const MAX: usize> Bounded<T, MAX> {
+    pub fn new(value: T) -> Result<Self, TooLong> {
+        let bytes = serde_json::to_string(&value).map_or(usize::MAX, |json| json.len());
+        if bytes > MAX {
+            return Err(TooLong { bytes, max: MAX });
+        }
+        Ok(Self(value))
+    }
+}
+
+impl<T, const MAX: usize> Deref for Bounded<T, MAX> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// Who raised the question (§3). The unit of goals adds `goal-redesign`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecisionSource {
+    Result,
+    Redesign,
+}
+
+/// What the question is about (§1.1). The unit of goals adds the goal and the
+/// ingest item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DecisionSubject {
+    Task { task_id: TaskId },
+}
+
+/// How much work it is to undo an option (§1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Grade {
+    Easy,
+    Moderate,
+    Fundamental,
+}
+
+/// A [`Grade`], or that the option cannot be undone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Rating {
+    Easy,
+    Moderate,
+    Fundamental,
+    Irreversible,
+}
+
+/// What an option does that cannot be undone (§1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IrreversibleClass {
+    Outward,
+    Paid,
+    UserData,
+    SecurityModel,
+    Credentials,
+}
+
+/// The drafter's typed payload (§4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub question: String,
+    pub options: Vec<DecisionOption>,
+    pub recommended: OptionId,
+    pub recommendation_why: String,
+    pub undo_plan: Option<UndoPlan>,
+    pub priority: Priority,
+    pub detail_md: String,
+}
+
+impl Entry {
+    #[must_use]
+    pub fn option(&self, id: &OptionId) -> Option<&DecisionOption> {
+        self.options.iter().find(|option| option.id == *id)
+    }
+
+    fn recommends(&self, grade: Grade) -> bool {
+        self.option(&self.recommended)
+            .is_some_and(|option| option.reversibility == grade)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionOption {
+    pub id: OptionId,
+    pub title: String,
+    pub summary: String,
+    pub effort_days: Number,
+    pub reversibility: Grade,
+    /// The reason of the grade.
+    pub why: String,
+    pub irreversible_class: Option<IrreversibleClass>,
+    #[serde(default)]
+    pub rows: Vec<OptionRow>,
+}
+
+/// A task that carries an option out, or that undoes one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionRow {
+    pub key: String,
+    #[serde(default = "worker")]
+    pub kind: TaskKind,
+    pub name: String,
+    pub text: String,
+    pub footprint: Footprint,
+    #[serde(default)]
+    pub required_tags: Tags,
+    /// Each names a task, or the `key` of another row of the list.
+    #[serde(default)]
+    pub deps: Vec<String>,
+    pub goal: RowGoal,
+}
+
+fn worker() -> TaskKind {
+    TaskKind::Worker
+}
+
+/// Written `maintenance`, or as the id of the goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowGoal {
+    Maintenance,
+    #[serde(untagged)]
+    Goal(GoalId),
+}
+
+/// How to undo the recommended option (§1.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UndoPlan {
+    pub files: Vec<String>,
+    pub config: Vec<String>,
+    pub knobs: Vec<String>,
+    pub prs: Vec<String>,
+    pub rows: Vec<OptionRow>,
+}
+
+/// One draft of one decision: the subject of a drafter, a judge and their
+/// judgments (flow 5 §1.1).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename = "decision")]
+pub struct DraftSubject {
+    pub decision_id: DecisionId,
+    pub draft_no: u32,
+}
+
+/// Why a person called a judgment wrong (§8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flag {
+    pub by: Person,
+    pub reason: Words,
+}
+
+/// Which token gave a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Person {
+    User,
+    Driver,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    /// The question as it was raised.
+    pub asked: DecisionRaised,
+    /// The sequence number of its `decision.raised`: its age in the list (§9).
+    pub raised_seq: u64,
+    pub state: DecisionState,
+    /// A draft has the number of its order, so one that never came leaves a
+    /// gap in `drafts` (F2-J29).
+    pub drafts_ordered: u32,
+    pub drafts: BTreeMap<u32, Draft>,
+    /// Set once and never cleared, as `irreversible` (F2-J18).
+    pub fundamental: Option<Mark>,
+    pub irreversible: Option<Mark>,
+    pub ruling: Option<Ruling>,
+}
+
+/// §2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum DecisionState {
+    Raised,
+    Open,
+    Held {
+        until: TaskId,
+    },
+    Defaulted,
+    /// Closed. `no_option` says how, when no option was chosen.
+    Answered {
+        no_option: Option<NoOption>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoOption {
+    Withdrawn { by: Person, reason: Words },
+    Closed(ClosedAs),
+}
+
+/// Why the core closed a decision with no option (§10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub enum ClosedAs {
+    /// It asks what `by` asks. The needs on it and both of its fields go there.
+    Superseded {
+        by: DecisionId,
+    },
+    OriginalDropped,
+    RulingReplaced,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    pub job_id: JobId,
+    pub entry: BoundedEntry,
+    /// The judging pass of this draft, once it has ended.
+    pub verdict: Option<JudgmentId>,
+}
+
+/// What made a decision fundamental or irreversible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    #[serde(flatten)]
+    pub by: MarkedBy,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "kebab-case")]
+pub enum MarkedBy {
+    Drafter {
+        draft_no: u32,
+    },
+    Judge {
+        draft_no: u32,
+        judgment_id: JudgmentId,
+    },
+    Driver,
+    User,
+}
+
+/// The option that applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ruling {
+    pub ruling_no: u32,
+    pub option_id: OptionId,
+    /// The draft that the option's rows and its undo plan come from.
+    pub draft_no: u32,
+    pub source: RulingSource,
+    /// `None` until the `decision.carried` of the same pass.
+    pub carried_by: Option<CarriedBy>,
+    pub suspended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum RulingSource {
+    Default { judgment_id: Option<JudgmentId> },
+    Answer { by: Person, note: Option<Words> },
+}
+
+/// What carries a ruling out (§6). How a decision with no ruling closed is in
+/// its [`NoOption`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum CarriedBy {
+    Tasks { tasks: Vec<TaskId> },
+    WorkOnly,
+}
+
+/// Whose decision it is (F2-J19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    User,
+    Driver,
+    /// Nobody's yet: the job that it waits for can still make it the user's.
+    Unrated(RatingJob),
+}
+
+/// The job that rates a draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RatingJob {
+    Drafter { draft_no: u32 },
+    Judge { draft_no: u32 },
+}
+
+impl Decision {
+    /// F2-J1: the one test for a need.
+    #[must_use]
+    pub fn in_force(&self) -> Option<&Ruling> {
+        self.ruling.as_ref().filter(|ruling| !ruling.suspended)
+    }
+
+    #[must_use]
+    pub fn whose(&self) -> Whose {
+        if self.fundamental.is_some() || self.irreversible.is_some() {
+            return Whose::User;
+        }
+        // No draft and no rating counts any more (F2-J30).
+        if self.is_closed() {
+            return Whose::Driver;
+        }
+        let newest = self.drafts.keys().next_back();
+        if newest.is_none_or(|newest| *newest < self.drafts_ordered) {
+            return Whose::Unrated(RatingJob::Drafter {
+                draft_no: self.drafts_ordered,
+            });
+        }
+        let mut drafts = self.drafts.iter();
+        let unjudged = drafts
+            .find(|(_, draft)| draft.verdict.is_none() && draft.entry.recommends(Grade::Moderate));
+        unjudged.map_or(Whose::Driver, |(&draft_no, _)| {
+            Whose::Unrated(RatingJob::Judge { draft_no })
+        })
+    }
+
+    /// The decision that replaced this one, if it closed as a duplicate.
+    #[must_use]
+    pub fn superseded_by(&self) -> Option<&DecisionId> {
+        let DecisionState::Answered {
+            no_option: Some(NoOption::Closed(ClosedAs::Superseded { by })),
+        } = &self.state
+        else {
+            return None;
+        };
+        Some(by)
+    }
+
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        matches!(self.state, DecisionState::Answered { .. })
+    }
+
+    /// The grade of an option in a draft: `fundamental` if that draft or an
+    /// earlier one says so (§1.2), else what the draft says.
+    #[must_use]
+    pub fn grade(&self, draft_no: u32, option_id: &OptionId) -> Option<Grade> {
+        let option = self.drafts.get(&draft_no)?.entry.option(option_id)?;
+        let fundamental = self.graded_fundamental(draft_no, option_id);
+        Some(fundamental.map_or(option.reversibility, |_| Grade::Fundamental))
+    }
+
+    /// The first draft up to `draft_no` that grades the option `fundamental`.
+    fn graded_fundamental(&self, draft_no: u32, option_id: &OptionId) -> Option<Mark> {
+        self.drafts
+            .range(..=draft_no)
+            .find_map(|(&draft_no, draft)| {
+                let option = draft.entry.option(option_id)?;
+                (option.reversibility == Grade::Fundamental)
+                    .then(|| Mark::of_draft(draft_no, option))
+            })
+    }
+
+    /// Sets the fields that the posted drafts ask for (§1.2). A draft can come
+    /// after a later one, so all of them are read.
+    pub(crate) fn mark_as_drafted(&mut self) {
+        let mut drafts = self.drafts.iter();
+        let fundamental =
+            drafts.find_map(|(&no, draft)| self.graded_fundamental(no, &draft.entry.recommended));
+        let irreversible = self.drafts.iter().find_map(|(&no, draft)| {
+            let mut options = draft.entry.options.iter();
+            let option = options.find(|option| option.irreversible_class.is_some())?;
+            Some(Mark::of_draft(no, option))
+        });
+        self.mark(fundamental, irreversible);
+    }
+
+    /// The one way to set the two fields. The first mark of each stays. A
+    /// default of the user's decision is suspended, and is never `defaulted`
+    /// (F2-J15, F2-J18, F2-J19).
+    pub(crate) fn mark(&mut self, fundamental: Option<Mark>, irreversible: Option<Mark>) {
+        self.fundamental = self.fundamental.take().or(fundamental);
+        self.irreversible = self.irreversible.take().or(irreversible);
+        if self.whose() != Whose::User || self.is_closed() {
+            return;
+        }
+        if let Some(default) = &mut self.ruling {
+            default.suspended = true;
+        }
+        if self.state == DecisionState::Defaulted {
+            self.state = DecisionState::Open;
+        }
+    }
+
+    /// Makes an option of a posted draft the ruling. One that is the ruling
+    /// already keeps its number and what carries it (F2-J31).
+    pub(crate) fn rule(&mut self, draft_no: u32, option_id: &OptionId, source: RulingSource) {
+        match &mut self.ruling {
+            Some(same) if same.option_id == *option_id => {
+                same.source = source;
+                same.suspended = false;
+            }
+            other => {
+                *other = Some(Ruling {
+                    ruling_no: other.as_ref().map_or(1, |old| old.ruling_no + 1),
+                    option_id: option_id.clone(),
+                    draft_no,
+                    source,
+                    carried_by: None,
+                    suspended: false,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn offers(&self, draft_no: u32, option_id: &OptionId) -> bool {
+        self.grade(draft_no, option_id).is_some()
+    }
+}
+
+impl Mark {
+    fn of_draft(draft_no: u32, option: &DecisionOption) -> Self {
+        Self {
+            by: MarkedBy::Drafter { draft_no },
+            reason: option.why.clone(),
+        }
+    }
+}
