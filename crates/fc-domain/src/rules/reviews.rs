@@ -11,11 +11,12 @@ use crate::event::EventBody;
 use crate::ids::{JobId, JudgmentId, PrRef, Timestamp};
 use crate::knobs;
 use crate::landing::{
-    OwnVerdict, is_review, others_pass, own_verdict, precheck_before_review, required_with_review,
+    OwnVerdict, is_review, lacks_only_the_verdict, own_verdict, precheck_before_review,
+    requires_review,
 };
 use crate::model::{
-    AttestedBy, Cause, Conclusion, JobOutcome, JobState, KillReason, LandingState, PrecheckRule,
-    ReviewSubject, StatusState, StopScope, Taskless, TasklessWork, Work,
+    AttestedBy, Cause, Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, ReviewSubject,
+    StatusState, StopScope, Taskless, TasklessWork, Work,
 };
 use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
 use crate::state::{AttemptState, Job, LandingRecord, Owner, State, Task};
@@ -88,8 +89,9 @@ pub enum NoReview {
 /// before what may change while the head stays, so that its alert stands.
 pub(crate) fn due(state: &State, record: &LandingRecord) -> Result<ReviewSubject, NoReview> {
     let repo = state.repos.get(&record.pr.repo);
-    let required = required_with_review(state, &record.pr.repo);
-    let (repo, required) = repo.zip(required).ok_or(NoReview::NotRequired)?;
+    let repo = repo
+        .filter(|repo| requires_review(state, &repo.repo))
+        .ok_or(NoReview::NotRequired)?;
     if !record.is_open() {
         return Err(NoReview::Ended);
     }
@@ -127,11 +129,7 @@ pub(crate) fn due(state: &State, record: &LandingRecord) -> Result<ReviewSubject
     }
     precheck_before_review(state, record, task, repo)
         .map_err(|(rule, _)| NoReview::Precheck(rule))?;
-    // An open head whose other checks pass is green on a pass.
-    let seen = record.observation.as_ref();
-    let is_ready =
-        record.state == LandingState::Open && seen.is_some_and(|seen| others_pass(seen, required));
-    if !is_ready {
+    if !lacks_only_the_verdict(state, record) {
         return Err(NoReview::NotReady);
     }
     let last = failed.last().and_then(|job| {

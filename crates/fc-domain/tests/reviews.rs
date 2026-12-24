@@ -356,7 +356,9 @@ fn a_new_head_cancels_the_running_review_of_the_old_one_with_one_order() {
         ]
     );
     assert_eq!(job_state(&sim, review), Some(JobState::Cancelled));
-    assert_eq!(sim.state.alerts, vec![]);
+    // Nobody attested the new head (F6-J100).
+    let kinds: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(kinds, [AlertKind::PrRefused]);
     sim.assert_replays();
 }
 

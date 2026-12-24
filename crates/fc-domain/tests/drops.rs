@@ -653,7 +653,7 @@ fn a_row_whose_pull_request_the_core_gave_up_opening_names_the_retry() {
              pull request is closed"
         )
     };
-    let gave_up = "the core gave up opening the pull request of T-1: `core effect retry` tries it \
+    let gave_up = "the core gave up opening the pull request of T-1: `core effect retry --reason <text>` tries it \
                    again. T-1 cannot be dropped before that pull request is closed";
     assert_eq!(given_up, [gave_up.to_owned(), opens(2)]);
     assert_eq!(verdict(&sim, &drop_task(1)), opens(1));

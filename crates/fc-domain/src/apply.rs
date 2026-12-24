@@ -46,7 +46,7 @@ impl State {
         // unlinked or becomes a draft, a STOP starts (F6-J70).
         self.each_landing(|state, record| {
             if record.arm_requested && !matches!(landing::may_arm(state, record), Some(Ok(()))) {
-                record.arm_requested = false;
+                record.withdraw_arm(state.now);
             }
             // A refusal stands only while the pre-check would give it again
             // (F6-J71).
@@ -743,7 +743,7 @@ impl State {
                     // head the disarm took out of the queue did not fail there.
                     record.auto_merge = AutoMerge::Off;
                     record.disarm_requested = None;
-                    record.disarmed_at = Some(now);
+                    record.arm_ended = Some(now);
                     record.arm_requested = false;
                     record.was_queued = false;
                     record.was_armed = false;
@@ -1417,7 +1417,7 @@ impl State {
             arm_requested: false,
             auto_merge: AutoMerge::Off,
             disarm_requested: None,
-            disarmed_at: None,
+            arm_ended: None,
             was_queued: false,
             was_armed: false,
             unqueued: None,

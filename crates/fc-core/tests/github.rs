@@ -1624,11 +1624,10 @@ async fn a_head_queued_before_the_first_read_with_auto_merge_off_needs_the_deque
     );
 }
 
-/// What the disarm cannot close (F6-J81): an entry that GitHub shows only
-/// after the last read of the disarm looks like one that somebody else made,
-/// and the core leaves those.
+/// GitHub shows the entry only after the last read of the disarm. It is still
+/// the one of the arm that ended (F6-J102).
 #[tokio::test]
-async fn an_entry_that_shows_after_the_disarm_stays_in_the_queue() {
+async fn an_entry_that_shows_after_the_disarm_is_taken_out_of_the_queue() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     let writer = armed_then_pushed(&db, &gh, 10).await;
@@ -1638,16 +1637,83 @@ async fn an_entry_that_shows_after_the_disarm_stays_in_the_queue() {
 
     queue_the_head(&gh, false);
     observe_and_record(&gh, &writer).await;
-    let seen = landing_of(&writer);
+    recorded_nth(&db, &writer, 1, |b| {
+        matches!(b, EventBody::LanderDisarmed(_))
+    })
+    .await;
     set_queue(&gh, FakeQueue::Runs);
-    observe_and_record(&gh, &writer).await;
+    for _ in 0..3 {
+        observe_and_record(&gh, &writer).await;
+    }
 
+    assert_eq!(gh.count("dequeue"), 1);
+    assert_eq!(the_pr(&gh).state, PrState::Open);
+    assert_ne!(landing_of(&writer).state, LandingState::QueueFailed);
+}
+
+/// A landing STOP starts after auto-merge went off to be turned on again, so
+/// no arm follows. Then GitHub shows the entry of the first arm. The poller and
+/// the effects are the core's own.
+#[tokio::test]
+async fn an_entry_that_shows_under_a_landing_stop_waits_outside_the_queue_and_merges_after_it() {
+    let gh = Scripted::new();
+    let db = passed_over(&gh).await;
+    let writer = start_with(&db, standard_tier()).await;
+    observe_and_record(&gh, &writer).await;
     assert_eq!(
-        (seen.state, seen.disarm_requested),
-        (LandingState::Queued, None)
+        landing_of(&writer).disarm_requested.map(|d| d.reason),
+        Some(DisarmReason::NotQueued)
     );
-    assert_eq!(gh.count("dequeue"), 0);
-    assert_eq!(landing_of(&writer).state, LandingState::Merged);
+    input(
+        &writer,
+        EventBody::StopSet(StopSet {
+            scope: StopScope::Landing,
+            until: now() + Span::hours(1),
+            reason: "release freeze".into(),
+        }),
+    )
+    .await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    recorded_nth(&db, &writer, 0, |b| {
+        matches!(b, EventBody::LanderDisarmed(_))
+    })
+    .await;
+
+    set_queue(&gh, FakeQueue::Holds);
+    queue_the_head(&gh, false);
+    spawn_poller_with(&gh, &writer, LANDING_FAST, LANDING_SLOW);
+    recorded_nth(&db, &writer, 1, |b| {
+        matches!(b, EventBody::LanderDisarmed(_))
+    })
+    .await;
+    set_queue(&gh, FakeQueue::Runs);
+    let polls = gh.count("observe");
+    until(&writer, |_| gh.count("observe") >= polls + 3).await;
+    let under_the_stop = (the_pr(&gh).state, landing_of(&writer).state);
+    input(
+        &writer,
+        EventBody::StopCleared(StopCleared {
+            scope: StopScope::Landing,
+        }),
+    )
+    .await;
+    until_merged(&writer).await;
+
+    assert_eq!(under_the_stop, (PrState::Open, LandingState::Green));
+    assert_eq!(
+        lander_events(&db).await,
+        [
+            "lander.arm_requested",
+            "lander.armed",
+            "disarm for NotQueued",
+            "lander.disarmed",
+            "disarm for NotArmed",
+            "lander.disarmed",
+            "lander.arm_requested",
+            "lander.armed",
+        ]
+    );
+    assert_eq!(writer.state().alerts, []);
 }
 
 /// A read that still shows auto-merge on is older than the call that turned
@@ -2685,8 +2751,8 @@ async fn an_effect_github_refuses_for_good_is_recorded_alerts_and_stops_until_a_
         kind: AlertKind::EffectFailing,
         subject: Subject::Repo { repo: repo() },
         detail: format!(
-            "apply the repo settings (given up at {}; `core effect retry` tries it again): \
-             GitHub answered 404: {{\"message\":\"Not Found\"}}",
+            "apply the repo settings (given up at {}; `core effect retry --reason <text>` tries it \
+             again): GitHub answered 404: {{\"message\":\"Not Found\"}}",
             given_up_at(&db).await
         ),
     };
@@ -2861,8 +2927,8 @@ async fn a_pull_request_github_refuses_is_given_up_until_the_operator_asks() {
             kind: AlertKind::EffectFailing,
             subject: Subject::Task { task_id: TaskId(1) },
             detail: format!(
-                "open the pull request of {at} (given up at {}; `core effect retry` tries it \
-                 again): GitHub refused the call: no commits",
+                "open the pull request of {at} (given up at {}; `core effect retry --reason <text>` \
+                 tries it again): GitHub refused the call: no commits",
                 given_up_at(&db).await
             ),
         }]
@@ -3208,7 +3274,7 @@ async fn a_pr_whose_changed_files_stay_unknown_is_armed_and_merges() {
 async fn an_entry_that_only_an_answer_from_before_a_disarm_showed_is_news_once() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
-    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    let (writer, runner) = finish(&db, &gh, serde_json::json!([]), None).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
     gh.fake
         .with_world(|world| {
@@ -3225,6 +3291,8 @@ async fn an_entry_that_only_an_answer_from_before_a_disarm_showed_is_news_once()
     });
     input(&writer, disarmed).await;
     let before = landing_of(&writer).was_queued;
+    // Nothing takes the entry out here (F6-J102).
+    runner.abort();
 
     let first = poll_once(&db, &gh, &writer).await;
     let second = poll_once(&db, &gh, &writer).await;
@@ -3665,7 +3733,7 @@ async fn a_status_github_refuses_is_given_up_until_the_operator_asks() {
             subject: Subject::Pr { pr: pr() },
             detail: format!(
                 "post the review status of V-1 on {TASK_HEAD} (given up at {}; `core effect \
-                 retry` tries it again): GitHub refused the call: too many",
+                 retry --reason <text>` tries it again): GitHub refused the call: too many",
                 given_up_at(&db).await
             ),
         }]
@@ -4164,7 +4232,13 @@ async fn every_ready_pull_request_is_reviewed_and_lands_once_the_ruleset_require
     until(&writer, |state| is_done(state, 1) && is_done(state, 2)).await;
 
     assert_eq!(before, []);
-    assert_eq!(unreviewed, (0, vec![LandingState::Open; 3]));
+    // The third is a draft.
+    let waiting = vec![
+        LandingState::Open,
+        LandingState::Open,
+        LandingState::Refused,
+    ];
+    assert_eq!(unreviewed, (0, waiting));
     let made = [(1, TASK_HEAD), (2, PUSHED_HEAD)].map(|(pr, sha)| (pr, sha.to_owned()));
     assert_eq!(reviews_made(&db).await, made);
     let mut merged = gh.fake.world().unwrap().repos[&repo()].merged.clone();
@@ -4333,23 +4407,22 @@ async fn a_head_that_was_queued_during_the_disarm_is_armed_again_after_its_pass_
     assert_eq!((gh.count("dequeue"), gh.count("enable_auto_merge")), (1, 2));
 }
 
-/// The same head in the hole that is left (F6-J81): GitHub shows the entry
-/// after the disarm, and drops it when `review` does not come.
+/// The same head, whose entry GitHub shows only after the disarm. It waited in
+/// the queue for a `review` that never came, and ended as `queue-failed`.
 #[tokio::test]
-async fn a_head_whose_entry_shows_after_the_disarm_gets_no_status_in_the_queue() {
+async fn a_head_whose_entry_shows_after_the_disarm_is_armed_again_after_its_pass_and_merges() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     let writer = own_arm_taken_back_while(&db, &gh, |_| {}).await;
     queue_the_head(&gh, false);
 
     pass_and_poll(&gh, &writer).await;
-    let waiting = (the_pr(&gh).state, landing_of(&writer).state);
-    change_the_pr(&gh, |pr| pr.queued = false);
-    observe_and_record(&gh, &writer).await;
 
-    assert_eq!(waiting, (PrState::Open, LandingState::Queued));
-    assert_eq!(landing_of(&writer).state, LandingState::QueueFailed);
-    assert_eq!(posted_on(&db).await, [TASK_HEAD]);
+    assert_eq!(
+        (the_pr(&gh).state, landing_of(&writer).state),
+        (PrState::Merged, LandingState::Merged)
+    );
+    assert_eq!((gh.count("dequeue"), gh.count("enable_auto_merge")), (1, 2));
 }
 
 // ---------- a head that GitHub leaves out of its queue (F6-J90) ----------

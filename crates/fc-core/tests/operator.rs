@@ -8,6 +8,8 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+use clap::Parser as _;
+use fc_cli::Cli;
 use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::convert::render_prompt;
 use fc_core::operator::OperatorService;
@@ -35,6 +37,7 @@ use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
 use fc_store::NewEvent;
 use fc_testkit::TestDb;
+use std::collections::BTreeSet;
 use tonic::{Code, Request};
 
 const USER: &str = "fco_user";
@@ -2163,4 +2166,29 @@ async fn a_row_whose_backoff_has_passed_shows_the_gate_that_holds_it() {
             "no online host with linux has a free slot for claude-cli"
         )
     );
+}
+
+/// A person copies the command out of the alert. The recorded log has the alerts
+/// of every scene of the rules.
+#[test]
+fn the_cli_takes_each_command_that_an_alert_prints() {
+    let log = include_str!("../../fc-domain/tests/fixtures/current-rules.jsonl");
+    let mut printed = BTreeSet::new();
+    for line in log.lines() {
+        let event: Event = serde_json::from_str(line).unwrap();
+        if let EventBody::AlertRaised(alert) = event.body {
+            let quoted = alert.detail.split('`').map(str::to_owned);
+            printed.extend(quoted.filter(|text| text.starts_with("core ")));
+        }
+    }
+
+    for command in &printed {
+        let parsed = Cli::try_parse_from(command.split(' '));
+        assert!(parsed.is_ok(), "{command}: {parsed:?}");
+    }
+    let commands = [
+        "core effect retry --reason <text>",
+        "core task unstick T-1 --reason <text>",
+    ];
+    assert_eq!(printed, commands.map(str::to_owned).into());
 }

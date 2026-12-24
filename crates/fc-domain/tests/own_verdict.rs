@@ -257,9 +257,10 @@ fn a_head_pushed_after_a_pass_needs_a_verdict_of_its_own() {
     let after_push = state_of(&sim, 7);
     let back = sim.input(green(HEAD));
 
-    assert_eq!(on_push, []);
-    assert_eq!(after_push, Some(LandingState::Open));
-    assert_eq!(back, [arm_requested(HEAD)]);
+    // Nobody attested it either, so it is refused before any review (F6-J100).
+    assert_eq!(names(&on_push), ["lander.precheck_refused", "alert.raised"]);
+    assert_eq!(after_push, Some(LandingState::Refused));
+    assert_eq!(names(&back), ["lander.arm_requested", "alert.cleared"]);
 }
 
 /// Issue 13 with a forged status: the head that the worker pushes passes every
@@ -349,7 +350,7 @@ fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
 #[test]
 fn a_passed_head_that_the_ended_attempt_did_not_attest_is_refused() {
     let mut sim = landing_on(&["ci", "review"]);
-    sim.input(observed(shows(&sim, HEAD3, &[("review", PASS)])));
+    let on_push = sim.input(observed(shows(&sim, HEAD3, &[("review", PASS)])));
 
     // The core asks for no review of such a head.
     let on_verdict = pass_placed(&mut sim, head(7, HEAD3));
@@ -360,7 +361,8 @@ fn a_passed_head_that_the_ended_attempt_did_not_attest_is_refused() {
         rule: PrecheckRule::P1,
         binding_fact: format!("the current attempt attested {HEAD}"),
     });
-    assert!(on_verdict.contains(&refused), "{on_verdict:?}");
+    assert!(on_push.contains(&refused), "{on_push:?}");
+    assert!(!on_verdict.contains(&refused), "{on_verdict:?}");
     assert!(!on_verdict.contains(&arm_requested(HEAD3)));
     assert_eq!(
         (state_of(&sim, 7), owed_arms(&sim)),
@@ -387,7 +389,11 @@ fn a_blocked_pull_request_is_red_at_once_when_it_is_back_on_a_shared_head() {
     let back = sim.input(of_8(&sim, HEAD));
 
     assert_eq!(state_of(&sim, 8), Some(LandingState::Red));
-    assert_eq!(names(&back), ["review.status_requested", "alert.raised"]);
+    // The refusal of the head in between ends.
+    assert_eq!(
+        names(&back),
+        ["review.status_requested", "alert.cleared", "alert.raised"]
+    );
     let armed_prs: Vec<u64> = sim
         .state
         .outbox()

@@ -1,8 +1,8 @@
 //! The GitHub poller (flow 6 §6, F6-J8, F6-J9): one observation per repo per
-//! poll, fast while a PR of the repo is landing or an attested head of one is
-//! not seen yet (F6-J96), and slow otherwise or when the rate budget runs low.
-//! Only what is news to the core is recorded; a poll with no news records one
-//! `gh.poll`.
+//! poll, fast while a PR of the repo is landing, an attested head of one is not
+//! seen yet (F6-J96) or an arm just ended (F6-J102), and slow otherwise or when
+//! the rate budget runs low. Only what is news to the core is recorded; a
+//! poll with no news records one `gh.poll`.
 
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
@@ -70,7 +70,7 @@ fn reads_fast(state: &State, repo: &RepoName) -> bool {
         LandingState::Red
         | LandingState::Conflict
         | LandingState::QueueFailed
-        | LandingState::Refused => state.awaits_head(l, now()),
+        | LandingState::Refused => l.arm_ended.is_some() || state.awaits_head(l, now()),
         LandingState::Merged | LandingState::Closed => false,
     })
 }
@@ -192,14 +192,11 @@ fn changes(
         // auto-merge on again before the next poll.
         let believed_on = record.auto_merge != AutoMerge::Off;
         // A PR that reads again is recorded even when nothing else changed:
-        // the observation is what ends its `pr-unreadable` alert (F6-J17). So
-        // is an entry that only an answer from before the last disarm showed:
-        // that answer does not count for the queue (F6-J93).
+        // the observation is what ends its `pr-unreadable` alert (F6-J17).
         let news = !same
             || seen.auto_merge != believed_on
             || record.unreadable.is_some()
             || record.awaits_answer(asked_at)
-            || (seen.queue_entry.is_some() && !record.was_queued)
             || state.review_unconfirmed(&record.pr);
         if news {
             out.push(EventBody::GhPrObserved(PrObserved {

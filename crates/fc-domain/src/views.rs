@@ -4,6 +4,7 @@
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
+use crate::landing::first_look_until;
 use crate::model::{
     CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
     ReviewSubject, TaskState,
@@ -11,7 +12,7 @@ use crate::model::{
 use crate::payload::{HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews::{self, NoReview};
-use crate::state::{AttemptState, FailingEffect, LandingRecord, Owner, Refused, State};
+use crate::state::{Attempt, AttemptState, FailingEffect, LandingRecord, Owner, Refused, State};
 use std::collections::BTreeMap;
 
 /// An effect the core decided and has no read-back for yet. The effect
@@ -290,15 +291,17 @@ impl State {
     /// result. When the machine slept in between, the wait can be over already.
     #[must_use]
     pub fn awaits_head(&self, record: &LandingRecord, now: Timestamp) -> bool {
-        let row = reviews::row(self, record);
-        let Some((_, attempt)) = row.and_then(|task| self.current_attempt(task)) else {
-            return false;
-        };
-        let attested = attempt.reported_head_sha.as_ref();
-        attested.is_some_and(|head| *head != record.head_sha)
-            && attempt
-                .last_activity
-                .is_some_and(|last| now < last + knobs::HEAD_WAIT)
+        self.awaited_head(record)
+            .is_some_and(|(_, until)| now < until)
+    }
+
+    /// The current attempt of the PR's row, if it attested another head than
+    /// the one on record, and until when GitHub is expected to show it.
+    pub(crate) fn awaited_head(&self, record: &LandingRecord) -> Option<(&Attempt, Timestamp)> {
+        let (_, attempt) = self.current_attempt(reviews::row(self, record)?)?;
+        let attested = attempt.reported_head_sha.as_ref()?;
+        let until = attempt.last_activity? + knobs::HEAD_WAIT;
+        (*attested != record.head_sha).then_some((attempt, until))
     }
 
     /// Whether the current head of `pr` needs a review now, and why not when
@@ -375,6 +378,11 @@ impl State {
                     Err(NoReview::Failed { until, .. }) => Some(until),
                     Ok(_) | Err(_) => None,
                 }),
+        );
+        due.extend(
+            self.landings
+                .iter()
+                .filter_map(|record| first_look_until(self, record)),
         );
         due.extend(
             self.waits()

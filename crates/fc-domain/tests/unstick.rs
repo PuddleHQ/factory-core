@@ -242,7 +242,7 @@ fn unstick_cancelled(state: &str) -> EventBody {
     EventBody::TaskUnstickCancelled(TaskUnstickCancelled {
         task_id: TaskId(1),
         reason: format!(
-            "T-1 is {state}: unstick needs blocked relaunch-cap, or running with a red, \
+            "T-1 is {state}: unstick needs blocked relaunch-cap, or running or blocked with a red, \
              conflicting, queue-failed, refused or unqueued PR"
         ),
     })
@@ -409,6 +409,14 @@ fn p4_refuses_a_pr_whose_task_is_not_running() {
                 binding_fact: "T-1 is not running".into(),
             }),
             red_cleared(),
+            alert(
+                AlertKind::PrRefused,
+                Subject::Pr { pr: pr(7) },
+                &format!(
+                    "P4 refuses {HEAD}: T-1 is not running. It is blocked. Start a new run with \
+                     `core task unstick T-1 --reason <text>`, or close the PR on GitHub and then drop the task"
+                ),
+            ),
         ]
     );
 }
