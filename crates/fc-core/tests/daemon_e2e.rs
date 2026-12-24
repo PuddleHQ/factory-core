@@ -25,6 +25,7 @@ use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
 use fc_github::FakeStatus;
 use serde_json::{Value, json};
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -1184,6 +1185,104 @@ async fn a_result_too_large_for_one_message_is_refused_to_the_run_and_blocks_not
     );
     assert_one_judgment(&bodies, job.job_id, &head);
     fc_testkit::assert_replays(&mut store).await;
+}
+
+/// A stream-json `result` of a run that ends with `payload`, or with no typed
+/// result.
+fn run_end(payload: Option<&Value>) -> String {
+    let envelope = payload.map(|payload| {
+        json!({"schema": "worker/1", "kind": "worker", "payload": payload, "brief_final": {
+            "finished": "nothing was left to do", "done": [], "verified": [], "decisions": [],
+            "dead_ends": [], "next_step": "none"}})
+    });
+    json!({"type": "result", "subtype": "success", "num_turns": 1, "structured_output": envelope,
+        "usage": {}, "total_cost_usd": 0.0})
+    .to_string()
+}
+
+/// A rig with T-1, whose first run commits, pushes and does `then`. It ends
+/// with `first`. Each later run changes nothing and ends with a `finish` that
+/// names no branch.
+async fn work_pushed_by_a_first_run(then: &str, first: Option<&Value>) -> Rig {
+    let runtime = tempfile::tempdir().unwrap();
+    let bin = runtime.path().join("worker.sh");
+    let script = format!(
+        r#"#!/bin/sh
+echo '{{"type":"system","subtype":"init","session_id":"s1","model":"fake-model","tools":[]}}'
+case $PWD in
+*/a1)
+    if [ ! -e health.txt ]; then
+        echo ok > health.txt
+        git add health.txt
+        git -c user.name=t -c user.email=t@example.invalid commit -q -m 'add a health endpoint'
+        git push -q origin HEAD
+        {then}
+    fi
+    echo '{first}'
+    ;;
+*) echo '{finish}' ;;
+esac
+cat > /dev/null
+"#,
+        first = run_end(first),
+        finish = run_end(Some(&json!({"outcome": "finish"}))),
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let runtimes = format!("[runtimes.fake]\nbin = \"{}\"\nslots = 2\n", bin.display());
+    let rig = Rig::start(CI, "", &runtimes).await;
+    std::fs::write(rig.path("task.txt"), "add a health endpoint").unwrap();
+    rig.add_task("add a health endpoint", "src/**", "task.txt")
+        .await;
+    rig.until("the end of T-1", Duration::from_secs(90), async |rig| {
+        rig.h.events().await.iter().any(
+            |e| matches!(&e.body, EventBody::TaskStateChanged(c) if c.to == TaskState::Done { finished_by: None }),
+        )
+    })
+    .await;
+    rig
+}
+
+/// Issue 79. The first run pushes the finished work and ends without a
+/// result. The second finds nothing left to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_that_an_earlier_attempt_pushed_lands_though_the_last_one_names_no_branch() {
+    let mut rig = work_pushed_by_a_first_run("", None).await;
+    let pushed = git(&rig.remote, &["rev-parse", "refs/heads/task/T-1"]);
+    let landed = rig.landed(Duration::from_secs(60)).await;
+    assert_eq!(landed, pushed, "the PR is the pushed head");
+}
+
+/// Issue 116. The run pushes, its result names no branch, and the daemon
+/// cannot read the head: three tries fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_whose_head_the_daemon_could_not_read_is_not_taken_for_nothing_pushed() {
+    let remote = tempfile::tempdir().unwrap();
+    let script = remote.path().join("remote.sh");
+    let break_it = format!(
+        "sed \"s|REMOTE|$(git config remote.origin.url)|\" {script}.in > {script}
+        git config protocol.ext.allow always
+        git config remote.origin.url 'ext::sh {script}'",
+        script = script.display()
+    );
+    std::fs::write(
+        script.with_extension("sh.in"),
+        "echo try >> $0.tries\n[ $(wc -l < $0.tries) -gt 3 ] && exec git upload-pack REMOTE\nexit 1\n",
+    )
+    .unwrap();
+    let finish = json!({"outcome": "finish"});
+    let mut rig = work_pushed_by_a_first_run(&break_it, Some(&finish)).await;
+    let events = rig.h.events().await;
+    let first = events.iter().find_map(|e| {
+        let EventBody::ResultReceived(first) = &e.body else {
+            return None;
+        };
+        Some((first.branch_attestation.is_none(), first.branch_absent))
+    });
+    assert_eq!(first, Some((true, false)), "the read failed");
+    let pushed = git(&rig.remote, &["rev-parse", "refs/heads/task/T-1"]);
+    let landed = rig.landed(Duration::from_secs(60)).await;
+    assert_eq!(landed, pushed, "the PR is the pushed head");
 }
 
 /// Runs the `core` binary against the core of `h`. Returns its exit code and

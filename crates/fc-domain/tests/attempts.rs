@@ -8,7 +8,7 @@ use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::AttemptState;
 use fc_domain::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const J: AttemptRef = AttemptRef {
     job_id: JobId(13),
@@ -447,6 +447,36 @@ fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
     assert_eq!(sim.task_state(2), queued(None));
 }
 
+/// F5-J83: the follow-up works on a branch of its own, so its text says where
+/// the work of the row before it is, as far as the core knows.
+#[test]
+fn a_follow_up_of_a_decision_says_where_the_work_so_far_is() {
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-12"});
+    let text_after = |ending: fn(AttemptRef, Value) -> EventBody| {
+        let (mut sim, at) = Sim::running();
+        sim.input(ending(at, worker_payload(&undecided)));
+        sim.state.tasks[&TaskId(2)].text.clone()
+    };
+    let text = task(1, Priority::P2).text;
+
+    let pushed = |at, payload| result(at, payload, Some(attestation("task/T-1", HEAD)));
+    assert_eq!(
+        text_after(pushed),
+        format!(
+            "{text}\n\nThe work of T-1 so far is on the branch `task/T-1`. \
+             `git merge origin/task/T-1` brings it into yours."
+        )
+    );
+    assert_eq!(
+        text_after(unread),
+        format!(
+            "{text}\n\nThe work of T-1 so far may be on the branch `task/T-1`. \
+             `git merge origin/task/T-1` brings it into yours."
+        )
+    );
+    assert_eq!(text_after(|at, payload| result(at, payload, None)), text);
+}
+
 #[test]
 fn each_follow_up_of_a_result_becomes_a_row_with_the_parents_priority() {
     let (mut sim, at) = Sim::running();
@@ -518,7 +548,7 @@ fn a_follow_up_gets_its_paths_as_git_writes_them() {
     assert_eq!(footprint.area, "docs");
 }
 
-fn follow_ups(n: usize) -> serde_json::Value {
+fn follow_ups(n: usize) -> Value {
     let entry = json!({
         "name": "x",
         "text": "",

@@ -15,17 +15,18 @@ use fc_core::operator::OperatorService;
 use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
-    Alert, AlertKind, BranchAttestation, Check, Conclusion, CoreConfig, DisarmReason, Exit,
-    Footprint, HostProperties, JobState, LandingState, LastRemoval, MergeState, Mergeable, PrState,
-    PrecheckRule, Priority, Protocol, QueueEntry, RejectReason, Resources, ReviewSubject,
+    Alert, AlertKind, BranchAttestation, BranchHead, Check, Conclusion, CoreConfig, DisarmReason,
+    Exit, Footprint, HostProperties, JobState, LandingState, LastRemoval, MergeState, Mergeable,
+    PrState, PrecheckRule, Priority, Protocol, QueueEntry, RejectReason, Resources, ReviewSubject,
     RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, StopScope, Subject, TaskKind,
-    TaskSource, TasklessWork, Tier, Totals, Work,
+    TaskSource, TaskState, TasklessWork, Tier, Totals, Work,
 };
 use fc_domain::payload::{
-    AttemptAccepted, AttemptRejected, AttemptStarted, BranchRunObserved, CoreBooted, EffectRetried,
-    GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm, LanderDisarm,
-    PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived,
-    RulesObserved, StopCleared, StopSet, TaskCreated, TaskUnstuck, TokenMinted, TokenRevoked,
+    AttemptAccepted, AttemptRejected, AttemptStarted, BranchRead, BranchRunObserved, CoreBooted,
+    EffectRetried, GhPoll, GhRateLimited, HostEnrolled, HostRegistered, InputRefused, LanderArm,
+    LanderDisarm, PrObserved, PrReadBack, PrUnreadable, RepoEnrolled, RepoSettingsApplied,
+    ResultReceived, RulesObserved, StopCleared, StopSet, TaskCreated, TaskUnstuck, TokenMinted,
+    TokenRevoked,
 };
 use fc_domain::state::{FailingEffect, Owner, Revoke};
 use fc_domain::{
@@ -278,6 +279,16 @@ impl GitHub for Scripted {
     ) -> fc_github::Result<Option<PrHandle>> {
         self.enter("find_open_pr")?;
         self.fake.find_open_pr(repo, head).await
+    }
+
+    async fn branch_head(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+        base: &str,
+    ) -> fc_github::Result<Option<BranchHead>> {
+        self.enter("branch_head")?;
+        self.fake.branch_head(repo, branch, base).await
     }
 
     async fn create_pr(&self, pr: &NewPr) -> fc_github::Result<PrHandle> {
@@ -1073,6 +1084,7 @@ async fn attest_finish(
             payload,
             exit: Exit::default(),
             totals: Totals::default(),
+            branch_absent: false,
             branch_attestation: Some(BranchAttestation {
                 repo: repo(),
                 branch,
@@ -1084,6 +1096,120 @@ async fn attest_finish(
         }),
     )
     .await;
+}
+
+/// Runs the first attempt of T-1, in a worktree made from `base`, to a
+/// `finish` that names no branch, from a daemon that could not read the head.
+async fn finish_unnamed(writer: &Writer, base: &str) -> AttemptRef {
+    enrol(writer).await;
+    until(writer, settings_applied).await;
+    let at = dispatch_one(writer).await;
+    until(writer, |state| {
+        state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
+    })
+    .await;
+    let host_id = HostId("h1".into());
+    let accepted = AttemptAccepted {
+        host_id: host_id.clone(),
+        at,
+        boot_id: "h1-boot".into(),
+    };
+    input(writer, EventBody::AttemptAccepted(accepted)).await;
+    let started = AttemptStarted {
+        host_id: host_id.clone(),
+        at,
+        pgid: 1,
+        pid: 2,
+        worktree_path: "/w/T-1".into(),
+        branch: "task/T-1".into(),
+        base_sha: base.into(),
+    };
+    input(writer, EventBody::AttemptStarted(started)).await;
+    let payload = serde_json::json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": {"outcome": "finish"},
+        "brief_final": {"finished": "nothing was left", "done": [], "verified": [],
+            "decisions": [], "dead_ends": [], "next_step": "none"}
+    });
+    let result = ResultReceived {
+        host_id,
+        at,
+        payload,
+        exit: Exit::default(),
+        totals: Totals::default(),
+        branch_absent: false,
+        branch_attestation: None,
+        result_resumed: false,
+        raw_tail_ref: None,
+    };
+    input(writer, EventBody::ResultReceived(result)).await;
+    at
+}
+
+/// Issue 116: GitHub is away for the daemon's read and for the core's. The
+/// result waits, also across a restart of the core, and nothing is lost.
+///
+/// The failures are refusals, so that each one changes the state: that is
+/// what `hold_clock` waits for.
+#[tokio::test]
+async fn a_result_waits_for_github_to_say_what_is_on_its_branch() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.fake.push(&repo(), "task/T-1", TASK_HEAD).unwrap();
+    for _ in 0..8 {
+        gh.fail("branch_head", not_found());
+    }
+    let run =
+        |writer: &Writer| tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    let writer = start_with(&db, standard_tier()).await;
+    let runner = run(&writer);
+    let at = finish_unnamed(&writer, TASK_HEAD).await;
+    until(&writer, |state| !state.failing_effects.is_empty()).await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    drop(writer);
+
+    let writer = start_with(&db, standard_tier()).await;
+    let state = writer.state();
+    assert_eq!(state.tasks[&TaskId(1)].state, TaskState::Running);
+    assert!(state.attempt(at).unwrap().result.is_some());
+    gh.hold_clock_for(&writer);
+    tokio::time::pause();
+    let runner = run(&writer);
+    until(&writer, |state| state.tasks[&TaskId(1)].prs == [pr()]).await;
+    runner.abort();
+    tokio::time::resume();
+
+    let read = recorded(&db, |b| matches!(b, EventBody::BranchRead(_))).await;
+    assert_eq!(
+        read.iter().map(|e| &e.body).collect::<Vec<_>>(),
+        [&EventBody::BranchRead(BranchRead {
+            at,
+            repo: repo(),
+            branch: "task/T-1".into(),
+            head: Some(BranchHead {
+                sha: TASK_HEAD.into(),
+                unmerged: true,
+            }),
+        })]
+    );
+    assert_eq!(gh.count("branch_head"), 9);
+    let state = writer.state();
+    let reported = state.attempt(at).unwrap().reported_head_sha.as_deref();
+    assert_eq!(reported, Some(TASK_HEAD));
+}
+
+#[tokio::test]
+async fn a_result_whose_branch_github_does_not_have_closes_its_task() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = start_with(&db, standard_tier()).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    finish_unnamed(&writer, MAIN_HEAD).await;
+    let done = TaskState::Done { finished_by: None };
+    until(&writer, |state| state.tasks[&TaskId(1)].state == done).await;
+    assert_eq!((gh.count("branch_head"), gh.count("create_pr")), (1, 0));
 }
 
 /// Waits until the core recorded an event `pick` matches and published the
@@ -1236,10 +1362,7 @@ async fn a_landing_pr_is_tracked_and_polled_fast_until_it_merges() {
     // It merges after several polls, and one slow wait among them would take
     // longer than `until` does.
     until(&writer, |state| {
-        matches!(
-            state.tasks[&TaskId(1)].state,
-            fc_domain::model::TaskState::Done { .. }
-        )
+        matches!(state.tasks[&TaskId(1)].state, TaskState::Done { .. })
     })
     .await;
     let after = wait_at_rest(&gh, &writer).await;
@@ -2701,10 +2824,7 @@ fn make_unreadable(gh: &Scripted, reason: Option<&str>) {
 }
 
 fn is_done(state: &fc_domain::State, task: u64) -> bool {
-    matches!(
-        state.tasks[&TaskId(task)].state,
-        fc_domain::model::TaskState::Done { .. }
-    )
+    matches!(state.tasks[&TaskId(task)].state, TaskState::Done { .. })
 }
 
 /// The observations of `number` the poller recorded, without their times.
@@ -3634,6 +3754,7 @@ async fn give(writer: &Writer, at: AttemptRef, verdict: &str, blocking: bool) {
             payload,
             exit: Exit::default(),
             totals: Totals::default(),
+            branch_absent: false,
             branch_attestation: None,
             result_resumed: false,
             raw_tail_ref: None,

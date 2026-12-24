@@ -703,6 +703,7 @@ async fn a_resumed_run_adds_both_runs_totals_to_its_result() {
                 branch: "task/A8-1".into(),
                 remote_head_sha: String::new(),
                 read_at: None,
+                absent: true,
             }),
             result_resumed: true,
             raw_tail_ref: String::new(),
@@ -1856,8 +1857,9 @@ async fn a_branch_whose_remote_cannot_be_read_is_attested_with_no_head() {
     };
     let b = r.branch.clone().unwrap();
     assert_eq!(
-        (b.branch.as_str(), b.remote_head_sha.as_str()),
-        ("task/A17-1", "")
+        (b.branch.as_str(), b.remote_head_sha.as_str(), b.absent),
+        ("task/A17-1", "", false),
+        "a failed read does not say that the branch is not there"
     );
 }
 
@@ -2570,6 +2572,7 @@ async fn a_walk_that_was_held_up_does_not_kill_the_result_resume() {
                 branch: format!("task/{job}"),
                 remote_head_sha: String::new(),
                 read_at: None,
+                absent: true,
             }),
             result_resumed: true,
             raw_tail_ref: String::new(),

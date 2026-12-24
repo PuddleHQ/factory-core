@@ -349,6 +349,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
         }
         Body::Result(m) => {
             let totals = m.totals.unwrap_or_default();
+            let branch = m.branch.as_ref();
             EventBody::ResultReceived(ResultReceived {
                 host_id,
                 at: attempt_ref(&m.job_id, m.attempt)?,
@@ -366,6 +367,7 @@ pub fn daemon_event(host: &HostId, state: &State, msg: pb::DaemonMsg) -> Parsed<
                     cache_write_tokens: totals.cache_write_tokens,
                     cost_usd_micros: rounded_u64(totals.cost_usd_estimate * 1e6),
                 },
+                branch_absent: branch.is_some_and(|b| b.absent && b.remote_head_sha.is_empty()),
                 branch_attestation: attestation(m.branch),
                 result_resumed: m.result_resumed,
                 raw_tail_ref: Some(m.raw_tail_ref).filter(|r| !r.is_empty()),
@@ -601,11 +603,13 @@ fn worker_payload_schema() -> Value {
                     where it stands. hold: the task cannot be done as written; fill `hold`. \
                     finish-needs-decision: finished up to the decision named in `needs_decision`."},
             "branch": {"type": "object", "required": ["name", "head_sha"],
-                "description": "The branch you pushed. Leave it out when you made no commit.",
+                "description": "The branch that holds the work, also when an earlier attempt \
+                    pushed it and you made no commit. Leave it out only when the task needs no \
+                    change.",
                 "properties": {
                     "name": text(),
                     "head_sha": {"type": "string",
-                        "description": "The full sha `git rev-parse HEAD` prints after your last `git push`."}}},
+                        "description": "The full sha `git rev-parse HEAD` prints once the work is pushed."}}},
             "pr": {"type": "object",
                 "description": "The text of the pull request the factory opens from the branch.",
                 "properties": {"title": text(), "body_md": text()}},

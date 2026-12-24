@@ -201,6 +201,7 @@ fn hostile_result() -> NewEvent {
             runtime_subtype: "\u{0}".into(),
         },
         totals: Totals::default(),
+        branch_absent: false,
         branch_attestation: None,
         result_resumed: false,
         raw_tail_ref: None,

@@ -2952,6 +2952,101 @@ async fn a_rate_limited_read_back_of_the_settings_takes_no_rules_of_an_earlier_r
     );
 }
 
+const BRANCH_SHA: &str = "1111111111111111111111111111111111111111";
+
+/// The node ids of the repo of the tests and of a fork of it.
+const OWN: &str = "R_own";
+const FORK: &str = "R_fork";
+
+/// The answer to `branch_head`, with `found` as the branch.
+fn branch_answer(found: &serde_json::Value) -> Answer {
+    ok(&json!({"data": {"repository": {"id": OWN, "ref": found}}}))
+}
+
+/// A branch at `BRANCH_SHA` with `lacks` commits that the base lacks, and
+/// merged pull requests with these heads and bases, in these repos.
+fn branch_with(lacks: u32, merged: &[(&str, &str, &str)]) -> serde_json::Value {
+    let nodes: Vec<_> = merged
+        .iter()
+        .map(|(head, base, repo)| {
+            json!({"headRefOid": head, "baseRefName": base, "repository": {"id": repo}})
+        })
+        .collect();
+    json!({"target": {"oid": BRANCH_SHA}, "compare": {"behindBy": lacks},
+        "associatedPullRequests": {"nodes": nodes}})
+}
+
+/// F5-J83. GitHub names the commits that the base lacks from the side of the
+/// branch: the base is behind it. A squash leaves them off the base for good.
+/// Anybody can merge the branch into a fork, and that says nothing of the base.
+#[tokio::test]
+async fn a_branch_holds_work_that_no_pull_request_merged() {
+    let rows = [
+        (json!(null), None),
+        (branch_with(0, &[]), Some(false)),
+        (branch_with(1, &[]), Some(true)),
+        (branch_with(2, &[(BRANCH_SHA, "master", OWN)]), Some(false)),
+        (branch_with(2, &[(BRANCH_SHA, "release", OWN)]), Some(true)),
+        (branch_with(2, &[("2222", "master", OWN)]), Some(true)),
+        (branch_with(2, &[(BRANCH_SHA, "master", FORK)]), Some(true)),
+        (
+            branch_with(2, &[("2222", "master", OWN), (BRANCH_SHA, "master", OWN)]),
+            Some(false),
+        ),
+    ];
+    let answers = rows.iter().map(|(found, _)| branch_answer(found)).collect();
+    let (base, seen) = serve(answers).await;
+    let gh = client(&base);
+    for (found, unmerged) in rows {
+        let head = gh.branch_head(&repo(), "task/T-1", "master").await;
+        let expected = unmerged.map(|unmerged| BranchHead {
+            sha: BRANCH_SHA.into(),
+            unmerged,
+        });
+        assert_eq!(head, Ok(expected), "{found}");
+    }
+    let first = seen.lock().unwrap()[0].clone();
+    let body: serde_json::Value =
+        serde_json::from_str(first.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body["variables"],
+        json!({"owner": "PuddleHQ", "name": "factory-core", "branch": "refs/heads/task/T-1",
+            "base": "refs/heads/master"})
+    );
+}
+
+/// An answer that does not say what is on the branch is no "nothing there".
+#[tokio::test]
+async fn a_branch_that_github_did_not_read_is_an_error() {
+    let without = |field: &str| {
+        let mut found = branch_with(1, &[]);
+        found.as_object_mut().unwrap().remove(field);
+        branch_answer(&found)
+    };
+    let not_found = |data: serde_json::Value| {
+        ok(
+            &json!({"data": data, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]}),
+        )
+    };
+    let answers = vec![
+        not_found(json!({"repository": null})),
+        not_found(json!({"repository": {"ref": {"target": {"oid": BRANCH_SHA}, "compare": null}}})),
+        ok(&json!({"data": {"repository": null}})),
+        without("target"),
+        without("compare"),
+        without("associatedPullRequests"),
+        ok(&json!({"data": {"repository": {"ref": branch_with(1, &[])}}})),
+    ];
+    let (base, _) = serve(answers).await;
+    let gh = client(&base);
+    let mut refused = Vec::new();
+    for _ in 0..7 {
+        let read = gh.branch_head(&repo(), "task/T-1", "master").await;
+        refused.push(read.unwrap_err().is_refusal());
+    }
+    assert_eq!(refused, [true, true, false, false, false, false, false]);
+}
+
 #[tokio::test]
 async fn a_used_up_graphql_budget_holds_back_no_rest_call() {
     let (base, _) = serve(vec![

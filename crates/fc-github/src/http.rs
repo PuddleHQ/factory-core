@@ -17,7 +17,7 @@ use crate::{
     Timestamp, WRONG_SHAPE, check_commit, check_status, is_factory_branch, is_review,
 };
 use fc_domain::model::{
-    Check, Conclusion, LastRemoval, MergeState, Mergeable, PrState, QueueEntry,
+    BranchHead, Check, Conclusion, LastRemoval, MergeState, Mergeable, PrState, QueueEntry,
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
@@ -957,6 +957,16 @@ fn converge_rules(current: &[Value], required: &[String]) -> Vec<Value> {
     rules
 }
 
+/// GitHub answers a branch that is not there with a null `ref` and no error,
+/// and a repo or a base that it cannot read with an error (seen 2026-12-24).
+/// The pull requests of a branch are also those into a fork, which anybody
+/// can merge, so each one says which repository it is in.
+const BRANCH_HEAD: &str = "query($owner:String!,$name:String!,$branch:String!,$base:String!){ \
+    repository(owner:$owner,name:$name){ id ref(qualifiedName:$branch){ target{oid} \
+    compare(headRef:$base){behindBy} \
+    associatedPullRequests(last:20,states:[MERGED]){nodes{ \
+      headRefOid baseRefName repository{id}}} } } }";
+
 /// The fields of [`ArmState`].
 const ARM_FIELDS: &str =
     "headRefOid autoMergeRequest { enabledAt } mergeQueueEntry { state } mergeCommit { oid }";
@@ -1192,6 +1202,46 @@ impl GitHub for HttpGitHub {
             .first()
             .map(handle)
             .transpose()
+    }
+
+    async fn branch_head(
+        &self,
+        repo: &RepoName,
+        branch: &str,
+        base: &str,
+    ) -> Result<Option<BranchHead>> {
+        let (owner, name) = owner_name(repo)?;
+        let variables = json!({"owner": owner, "name": name,
+            "branch": format!("refs/heads/{branch}"), "base": format!("refs/heads/{base}")});
+        let data = self.graphql(BRANCH_HEAD, variables).await?;
+        let found = data
+            .pointer("/repository/ref")
+            .ok_or_else(|| missing("ref"))?;
+        if found.is_null() {
+            return Ok(None);
+        }
+        let own = str_at(&data, "/repository/id").ok_or_else(|| missing("id of the repo"))?;
+        let sha = str_at(found, "/target/oid").ok_or_else(|| missing("head of the branch"))?;
+        // How far `base` is behind the branch: the commits that it lacks.
+        let lacks = found
+            .pointer("/compare/behindBy")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| missing("comparison"))?;
+        // A squash leaves the commits of the branch off `base` for good.
+        let pull_requests = array_at(
+            found,
+            "/associatedPullRequests/nodes",
+            "list of merged pull requests",
+        )?;
+        let merged = pull_requests.iter().any(|pr| {
+            str_at(pr, "/headRefOid") == Some(sha)
+                && str_at(pr, "/baseRefName") == Some(base)
+                && str_at(pr, "/repository/id") == Some(own)
+        });
+        Ok(Some(BranchHead {
+            sha: sha.to_owned(),
+            unmerged: lacks > 0 && !merged,
+        }))
     }
 
     async fn create_pr(&self, pr: &NewPr) -> Result<PrHandle> {

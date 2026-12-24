@@ -8,19 +8,20 @@ use crate::ids::{Actor, Timestamp};
 use crate::model::{Alert, DepCause, TaskSource};
 use crate::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
-    AttemptResultResumed, AttemptStarted, BranchRunObserved, BriefUpdateRefused, BriefUpdated,
-    CleanupDone, CleanupRequested, CoreBooted, DeathClassified, DeathReported, DirectiveDelivered,
-    EffectFailed, EffectGivenUp, EffectRetried, FillStopped, GhPoll, GhRateLimited, HostCmdAcked,
-    HostEnrolled, HostHeartbeat, HostRegistered, HostSessionOpened, HostSilence, HostSpoolAcked,
-    InputRefused, JobAssignPending, JobCreated, JobFinished, JudgmentRecorded, LanderArm,
-    LanderDisarm, LanderPrecheckRefused, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable,
-    QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased,
-    ResourceSampled, ResultApplied, ResultReceived, ResultRefused, ReviewStatus, RulesObserved,
-    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
-    RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskPrLinked, TaskPrUnlinked, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
-    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
-    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    AttemptResultResumed, AttemptStarted, BranchRead, BranchReadOrdered, BranchRunObserved,
+    BriefUpdateRefused, BriefUpdated, CleanupDone, CleanupRequested, CoreBooted, DeathClassified,
+    DeathReported, DirectiveDelivered, EffectFailed, EffectGivenUp, EffectRetried, FillStopped,
+    GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
+    HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
+    JobFinished, JudgmentRecorded, LanderArm, LanderDisarm, LanderPrecheckRefused, PrObserved,
+    PrOpenRequested, PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied,
+    ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied, ResultReceived,
+    ResultRefused, ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError,
+    RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet,
+    TaskCreated, TaskDepChanged, TaskDropRequested, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
+    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
+    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
+    UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -206,6 +207,12 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| with_field(old, "rules_version", Value::from(1)),
     },
+    // F5-J83: v1 did not tell a branch that is not there from a failed read.
+    Upcaster {
+        event_type: "result.received",
+        from_version: 1,
+        apply: |old| with_field(old, "branch_absent", Value::Bool(false)),
+    },
     // F6-J31: a v1 cleanup was always a task's; in v2 it is a task's or a
     // job's. Every v1 payload is a v2 payload.
     Upcaster {
@@ -371,7 +378,9 @@ catalogue! {
     Input    "directive.delivered"     v 1 => DirectiveDelivered(DirectiveDelivered),
     Input    "attempt.result_resumed"  v 1 => AttemptResultResumed(AttemptResultResumed),
     Input    "attachment.stored"       v 1 => AttachmentStored(AttachmentStored),
-    Input    "result.received"         v 1 => ResultReceived(ResultReceived),
+    Input    "result.received"         v 2 => ResultReceived(ResultReceived),
+    Decision "branch.read_ordered"     v 1 => BranchReadOrdered(BranchReadOrdered),
+    Input    "branch.read"             v 1 => BranchRead(BranchRead),
     Decision "result.applied"          v 2 => ResultApplied(ResultApplied),
     Decision "result.refused"          v 1 => ResultRefused(ResultRefused),
     Decision "judgment.recorded"       v 2 => JudgmentRecorded(JudgmentRecorded),

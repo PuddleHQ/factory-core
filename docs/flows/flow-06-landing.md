@@ -216,7 +216,9 @@ credentials.)
 
 1. **Trigger:** flow 5 applies a worker result with `outcome: finish` and a
    `branch` whose `head_sha` equals the daemon's attested remote head
-   ([flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload)).
+   ([flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload)). A `finish`
+   that names no branch does the same when the core finds the work of an earlier attempt
+   on the task's branch (F5-J83).
 2. **Intent:** the core appends `pr.open_requested {task_id, job_id, attempt,
    repo, branch, head_sha}`.
 3. **Idempotent call:** the core first looks up an open PR whose head is
@@ -1557,10 +1559,10 @@ rules call (verified, same inventory, T-419). The core makes this structural:
 
 ### 6.1 Effects that keep failing [S]
 
-The effects are the repo settings, the token mint and revoke, the pull request,
-the arm, the disarm and the `review` status. A failed one is tried again after 1 s, doubling to
-5 min (a disarm to 30 s, F6-J20). What follows is **judgment**, F6-J36, and
-F6-J37 for the disarm.
+The effects are the repo settings, the token mint and revoke, the read of a task's branch
+(F6-J131), the pull request, the arm, the disarm and the `review` status. A failed one is
+tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follows is
+**judgment**, F6-J36, and F6-J37 for the disarm.
 
 - **Each failure is recorded** as the input `effect.failed`, with the time since
   the first failure and the number of refusals in a row. The effect runner
@@ -1589,6 +1591,8 @@ F6-J37 for the disarm.
   first reason while the later failures are not recorded. A recorded refusal with
   another reason replaces it. Once the effect is given up, the alert also says when, and
   names `core effect retry`. It clears when the effect succeeds or is not owed any more.
+  The read of a task's branch is not owed any more once it is given up, so this alert never
+  says that. The alert `relaunch-cap` then says why GitHub refused it (F5-J83).
   A job whose attempts get no token has one of its own, because each attempt is another
   mint (F5-J63). It is raised when an attempt of the job reaches its start deadline (10 min,
   J111) without a token. It clears when an attempt of the job has its token in time, or when the
@@ -1597,13 +1601,14 @@ F6-J37 for the disarm.
 
   | effect | tried again after |
   |---|---|
-  | all | a restart of the core, which is how a new token or a new config comes in; `core effect retry --reason <text>` |
+  | all but the last | a restart of the core, which is how a new token or a new config comes in; `core effect retry --reason <text>` |
   | the arm | a new head, or a head that turns green again: that is a new arm |
   | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98) |
   | the `review` status of a head | a new head, when that has its own verdict. `core task unstick` brings one: it takes a `running` task when this alert stands for the head of its PR (**judgment**, F6-J44) |
   | the `review` status of a queue commit | a new queue commit. The queue takes an entry out whose required check does not come in time, and the PR is then `queue-failed` (§5), which `unstick` takes |
   | the token mint | the next attempt of the job. An attempt that waits for its first token reaches its start deadline (J111) before the mint is given up. Another alert of this kind then stands on the job (F5-J63) |
   | the token revoke | nothing else. Until then the token lives to its own expiry |
+  | the read of a task's branch | not at all: the result that waits for it is refused at once, and the next attempt asks its own question ([flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload)) |
 
   A PR whose status was given up has no `review` on GitHub, so nothing merges and the core
   does not arm it. For most refusals the operator ends the cause, such as a login without the
@@ -2471,6 +2476,22 @@ it.
   that no signal ends, because it is stuck in the kernel, leaves the request owed with no alert.
   Open: the core requests nothing from a host that it lost before the `Started` of the task's only
   attempt there arrived, so that worktree stays.
+- **F6-J131** (2026-12-24, issues 79 and 116): how the core reads what a run left on the branch of
+  its task (F5-J83). It is one GraphQL query: the head of the branch, the number of commits that the
+  integration branch lacks, and the merged PRs of the branch. A head holds no work when that number
+  is 0, or when a PR into the integration branch merged with exactly that head. The second case is
+  a squash, which leaves the commits of the branch off the integration branch for good. A PR that
+  merged into another branch does not count, and neither does one that merged at an earlier head.
+  GitHub also lists the PRs that brought the branch into a fork, and anybody can merge one there. So
+  a PR counts only when the id of its repository is the id of the repository that was asked (seen on a
+  public repository: one merged PR, in a fork, with 2 commits that the base lacks).
+  Checked on public repositories on 2026-12-24: GitHub answers a branch that is not there with
+  `ref: null` and no error, and a repository or a base that it does not show with `NOT_FOUND`. So
+  "no branch" and "no access" are two answers. Rejected: the REST read of the branch, because its
+  404 means either one. Rejected: a poll of every branch. The question is rare, and only the result
+  that waits needs the answer. The read is an effect like the others (§6.1), so it is tried again,
+  survives a restart, raises `effect-failing` and can be given up. The query reads the newest merged
+  PRs of the branch only, up to the page size of the query.
 - **F6-J113**: for a minute after an arm ended, the repo is read every 10 s and not every 60 s, while
   no new arm of the core follows. GitHub can begin to queue the head just as auto-merge goes off, and
   the entry then shows after the last read of the disarm. A fast queue merged it before the next

@@ -45,7 +45,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 23;
+pub const RULES_VERSION: u32 = 24;
 
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.

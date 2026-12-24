@@ -490,6 +490,7 @@ pub fn attestation(branch: &str, sha: &str) -> BranchAttestation {
     }
 }
 
+/// `None`: the daemon read that the branch is not on the remote.
 pub fn result(at: AttemptRef, payload: Value, attested: Option<BranchAttestation>) -> EventBody {
     EventBody::ResultReceived(ResultReceived {
         host_id: "h1".into(),
@@ -501,9 +502,33 @@ pub fn result(at: AttemptRef, payload: Value, attested: Option<BranchAttestation
             runtime_subtype: "success".into(),
         },
         totals: Totals::default(),
+        branch_absent: attested.is_none(),
         branch_attestation: attested,
         result_resumed: false,
         raw_tail_ref: None,
+    })
+}
+
+/// A result with nothing on the branch: an older daemon, or a failed read.
+pub fn unread(at: AttemptRef, payload: Value) -> EventBody {
+    let mut body = result(at, payload, None);
+    if let EventBody::ResultReceived(e) = &mut body {
+        e.branch_absent = false;
+    }
+    body
+}
+
+/// What GitHub says of the branch of T-1: no branch, or its head and whether
+/// that has commits that the integration branch lacks.
+pub fn branch_read(at: AttemptRef, head: Option<(&str, bool)>) -> EventBody {
+    EventBody::BranchRead(BranchRead {
+        at,
+        repo: REPO.into(),
+        branch: "task/T-1".into(),
+        head: head.map(|(sha, unmerged)| BranchHead {
+            sha: sha.into(),
+            unmerged,
+        }),
     })
 }
 

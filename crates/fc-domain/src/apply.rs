@@ -9,9 +9,9 @@ use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size, TaskId, Timesta
 use crate::knobs;
 use crate::landing;
 use crate::model::{
-    Applied, AttemptReason, Cause, CleanupOf, DisarmReason, Edge, Effect, HostProperties,
-    HostState, JobOutcome, JobState, KillReason, LandingState, LastRemoval, RejectReason,
-    TaskClass, TaskState, Until, Work, WorkerOutcome,
+    Applied, AttemptReason, BranchAttestation, Cause, CleanupOf, DisarmReason, Edge, Effect,
+    HostProperties, HostState, JobOutcome, JobState, KillReason, LandingState, LastRemoval,
+    RejectReason, TaskClass, TaskState, Until, Work, WorkerOutcome,
 };
 use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
@@ -21,10 +21,10 @@ use crate::result::{Outcome, parse_worker_result};
 use crate::rules::ahead;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
-    DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, LimitHit,
-    LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal, Registration,
-    Release, Removals, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State,
-    Stop, Stray, Task, Token, Wait,
+    DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, Leftover,
+    LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal,
+    Registration, Release, Removals, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run,
+    Sample, State, Stop, Stray, Task, Token, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -528,7 +528,37 @@ impl State {
                     attempt.result = Some(ReceivedResult {
                         payload: e.payload.clone(),
                         attestation: e.branch_attestation.clone(),
+                        left: if e.branch_absent {
+                            Leftover::Nothing
+                        } else {
+                            Leftover::Unread
+                        },
                         totals: e.totals,
+                    });
+                }
+            }
+            EventBody::BranchReadOrdered(e) => {
+                if let Some(received) = self.result_mut(e.at) {
+                    received.left = Leftover::Ordered;
+                }
+            }
+            EventBody::BranchRead(e) => {
+                let read_at = self.now;
+                if let Some(received) = self
+                    .result_mut(e.at)
+                    .filter(|received| received.left == Leftover::Ordered)
+                {
+                    let unmerged = e.head.as_ref().is_some_and(|head| head.unmerged);
+                    received.left = if unmerged {
+                        Leftover::Commits
+                    } else {
+                        Leftover::Nothing
+                    };
+                    received.attestation = e.head.as_ref().map(|head| BranchAttestation {
+                        repo: e.repo.clone(),
+                        branch: e.branch.clone(),
+                        remote_head_sha: head.sha.clone(),
+                        read_at,
                     });
                 }
             }
@@ -1296,6 +1326,10 @@ impl State {
                 errors,
             });
         }
+    }
+
+    fn result_mut(&mut self, at: AttemptRef) -> Option<&mut ReceivedResult> {
+        self.attempt_mut(at)?.result.as_mut()
     }
 
     fn result_applied(&mut self, e: &ResultApplied) {

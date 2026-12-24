@@ -357,6 +357,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
                 output_tokens: 80,
                 ..Totals::default()
             },
+            branch_absent: false,
             branch_attestation: Some(BranchAttestation {
                 repo: REPO.into(),
                 branch: "task/T-1".into(),

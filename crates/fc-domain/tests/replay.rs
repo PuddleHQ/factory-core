@@ -520,7 +520,41 @@ fn unnamed_head_without_a_pr() -> Sim {
     let unmoved = sim.current(1);
     sim.start_from(unmoved, HEAD2);
     sim.input(finish(unmoved));
+    sim.input(branch_read(unmoved, Some((HEAD2, false))));
     assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    sim
+}
+
+/// A `finish` that names no branch, on a task whose earlier attempt pushed the
+/// work. The core asks GitHub, across a restart, until it gives the question
+/// up and refuses the result. The next attempt gets its answer, and the pull
+/// request opens.
+fn work_of_an_earlier_attempt() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(add_task(1, Priority::P2));
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+    let first = sim.current(1);
+    sim.start_from(first, HEAD);
+    sim.input(unread(first, finish.clone()));
+    for refusals in [0, 10] {
+        sim.boot(config(None));
+        sim.input(register("h1", 16, &[]));
+        sim.input(EventBody::EffectFailed(EffectFailed {
+            effect: Effect::ReadBranch {
+                task_id: TaskId(1),
+                at: first,
+            },
+            refusals,
+            failing_s: 900,
+            reason: "GitHub answered 404".into(),
+        }));
+    }
+    let second = sim.current(1);
+    assert_eq!(second.attempt, 2);
+    sim.start_from(second, HEAD);
+    sim.input(unread(second, finish));
+    let opened = sim.input(branch_read(second, Some((HEAD, true))));
+    assert!(names(&opened).contains(&"pr.open_requested"), "{opened:?}");
     sim
 }
 
@@ -1888,7 +1922,11 @@ fn every_run() -> Vec<Sim> {
     runs.extend(deadlines());
     runs.extend(missed_starts());
     runs.extend(unanswered_kills());
-    runs.extend([unnamed_heads(), unnamed_head_without_a_pr()]);
+    runs.extend([
+        unnamed_heads(),
+        unnamed_head_without_a_pr(),
+        work_of_an_earlier_attempt(),
+    ]);
     runs.extend(standstills());
     runs.push(lifecycle());
     runs.push(overruled_verdicts());

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 43;
+pub const STATE_VERSION: u32 = 44;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -735,8 +735,25 @@ pub struct ReceivedResult {
     /// The envelope as the runtime gave it. The rule that applies it parses
     /// it as the result of its job's kind.
     pub payload: Value,
+    /// The head of the branch after the run: the daemon's read, or the core's
+    /// own once it has one.
     pub attestation: Option<BranchAttestation>,
+    pub left: Leftover,
     pub totals: Totals,
+}
+
+/// What a run left on the branch of its task (F5-J83).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Leftover {
+    /// Nobody has looked.
+    Unread,
+    /// The core has yet to read it at GitHub.
+    Ordered,
+    /// The branch is not there, or the integration branch has all of it.
+    Nothing,
+    /// Commits that no merged pull request brought to the integration branch.
+    Commits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1439,6 +1456,7 @@ impl State {
                     Effect::RepoSettings { .. }
                     | Effect::MintToken { .. }
                     | Effect::RevokeToken { .. }
+                    | Effect::ReadBranch { .. }
                     | Effect::Arm { .. }
                     | Effect::Disarm { .. } => false,
                 })

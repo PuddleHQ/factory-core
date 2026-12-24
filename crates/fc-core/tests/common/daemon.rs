@@ -481,6 +481,7 @@ fn pushed(config: &Config, key: &Key, run: &Run) -> (serde_json::Value, pb::Bran
         branch: run.branch.clone(),
         remote_head_sha: head,
         read_at: Some(now()),
+        absent: false,
     };
     (payload, branch)
 }

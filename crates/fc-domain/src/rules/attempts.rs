@@ -7,20 +7,22 @@ use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
-    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, Edge, HostState, JobOutcome,
-    KillReason, LandingState, LimitSource, RejectReason, ReleaseCause, ResultRefusal,
+    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, Edge, Effect, HostState,
+    JobOutcome, KillReason, LandingState, LimitSource, RejectReason, ReleaseCause, ResultRefusal,
     ReviewSubject, ReviewVerdict, Subject, TaskKind, TaskSource, TaskState, TasklessWork,
     TransitionCause,
 };
 use crate::payload::{
-    Answer, AttemptKillOrdered, BriefUpdateRefused, Evidence, JobFinished, Judged,
-    JudgmentRecorded, PrOpenRequested, ResultApplied, ResultRefused, TaskCreated, TaskStateChanged,
-    TokenMintOrdered, TokenRevokeOrdered, UsageLimitHit,
+    Answer, AttemptKillOrdered, BranchReadOrdered, BriefUpdateRefused, Evidence, JobFinished,
+    Judged, JudgmentRecorded, PrOpenRequested, ResultApplied, ResultRefused, TaskCreated,
+    TaskStateChanged, TokenMintOrdered, TokenRevokeOrdered, UsageLimitHit,
 };
 use crate::result::{
     FollowUp, Hold, Outcome, WorkerResult, parse_review_result, parse_worker_result,
 };
-use crate::state::{Attempt, AttemptState, DeathReport, Job, Owner, ReceivedResult, State, Task};
+use crate::state::{
+    Attempt, AttemptState, DeathReport, Job, Leftover, Owner, ReceivedResult, State, Task,
+};
 use serde_json::Value;
 
 pub(crate) fn brief_refusals(state: &State) -> Batch {
@@ -162,7 +164,7 @@ pub(crate) fn results(state: &State) -> Batch {
             let received = attempt.result.as_ref()?;
             let payload = &received.payload;
             let refuse_schema = |reason| refuse(state, job, attempt, ResultRefusal::Schema, reason);
-            Some(match &job.owner {
+            let decided = match &job.owner {
                 Owner::Task {
                     kind: TaskKind::Worker,
                     task_id,
@@ -181,7 +183,9 @@ pub(crate) fn results(state: &State) -> Batch {
                         }
                     }
                 },
-            })
+            };
+            // One that waits for the read of its branch holds up no other.
+            Some(decided).filter(|decided| !decided.is_empty())
         })
         .unwrap_or_default()
 }
@@ -195,19 +199,26 @@ fn refuse(
     refusal: ResultRefusal,
     reason: String,
 ) -> Batch {
-    let mut out = vec![EventBody::ResultRefused(ResultRefused {
-        at: at(job, attempt),
-        refusal,
-        reason,
-    })];
-    out.extend(death(
+    let mut died = death(
         state,
         job,
         attempt,
         Cause::InvalidResult,
         AttestedBy::Core,
         None,
-    ));
+    );
+    // A person who sees that the job gave up also sees what to put right.
+    for decision in &mut died {
+        if let EventBody::AlertRaised(alert) = decision {
+            alert.detail = format!("{}, the last one: {reason}", alert.detail);
+        }
+    }
+    let mut out = vec![EventBody::ResultRefused(ResultRefused {
+        at: at(job, attempt),
+        refusal,
+        reason,
+    })];
+    out.extend(died);
     out
 }
 
@@ -374,23 +385,73 @@ fn apply_worker(
         // A `finish` that names no branch speaks for the head it started from
         // (F5-J60). A branch that moved while it ran holds a push that this
         // result does not name, its own or another run's, and no rule would
-        // ever land or report that head. Two rows have no such head: one with
-        // no PR whose branch is not on the remote, and one whose PRs have all
-        // merged, where GitHub may have deleted the branch.
+        // ever land or report that head.
+        //
+        // A row with no open PR closes on such a result, so the core first
+        // makes sure that the branch holds no work that would stay there
+        // (F5-J83).
         Outcome::Finish { branch: None } => {
-            let unlinked = task.prs.is_empty() && task.pr_intent.is_none();
             let merged = |pr: &PrRef| {
                 state
                     .landing(pr)
                     .is_some_and(|landing| landing.state == LandingState::Merged)
             };
-            let no_head_left = if unlinked {
-                received.attestation.is_none()
-            } else {
-                task.pr_intent.is_none() && task.prs.iter().all(merged)
+            let has_open_pr = task.pr_intent.is_some() || !task.prs.iter().all(merged);
+            let spoken_for = attempt.unmoved_head();
+            let read = received.attestation.as_ref().map(|a| &a.remote_head_sha);
+            let moved_to = read.filter(|_| spoken_for.is_none());
+            let base = state.repos.get(&task.repo).map(|r| &r.integration_branch);
+            let merged_at = |head: &String| {
+                task.prs
+                    .iter()
+                    .filter(|pr| merged(pr))
+                    .filter_map(|pr| state.landing(pr)?.observation.as_ref())
+                    .any(|seen| seen.head_sha == *head && Some(&seen.base) == base)
             };
-            if !no_head_left && attempt.unmoved_head().is_none() {
+            let has_work = match received.left {
+                _ if has_open_pr => true,
+                // The daemon saw a push of moments ago. GitHub may not show
+                // it yet, so its answer could only lose it. A merge at that
+                // very head took it in.
+                Leftover::Unread if let Some(head) = moved_to => !merged_at(head),
+                Leftover::Unread => {
+                    return vec![EventBody::BranchReadOrdered(BranchReadOrdered {
+                        task_id: task.task_id,
+                        at,
+                        repo: task.repo.clone(),
+                        branch: task.branch(),
+                    })];
+                }
+                Leftover::Ordered => {
+                    let read = Effect::ReadBranch {
+                        task_id: task.task_id,
+                        at,
+                    };
+                    let failing = state.failing(&read);
+                    let Some(given_up) = failing.filter(|failing| failing.is_given_up()) else {
+                        return Vec::new();
+                    };
+                    // Nobody will answer, and a result that waits for good
+                    // would keep its place on the host.
+                    return refuse(
+                        ResultRefusal::UnattestedHead,
+                        format!(
+                            "result names no branch, and GitHub does not say what is on {}: {}",
+                            task.branch(),
+                            given_up.reason
+                        ),
+                    );
+                }
+                Leftover::Nothing => false,
+                Leftover::Commits => true,
+            };
+            if has_work && spoken_for.is_none() {
                 let started = attempt.run.as_ref().map_or("nothing", |run| &run.base_sha);
+                let by = if received.left == Leftover::Commits {
+                    "GitHub has"
+                } else {
+                    "the daemon attested"
+                };
                 let seen = received.attestation.as_ref().map_or_else(
                     || "nothing".to_owned(),
                     |a| format!("{} at {}", a.branch, a.remote_head_sha),
@@ -398,18 +459,27 @@ fn apply_worker(
                 return refuse(
                     ResultRefusal::UnattestedHead,
                     format!(
-                        "result names no branch, the attempt started from {started}, the \
-                         daemon attested {seen}"
+                        "result names no branch, the attempt started from {started}, {by} {seen}"
                     ),
                 );
             }
-            // A finish alone never closes a row that has a PR (flow 6 refusal 6).
-            unlinked.then(|| {
-                transition(
-                    TaskState::Done { finished_by: None },
-                    TransitionCause::Finish,
-                )
-            })
+            match spoken_for.filter(|_| has_work && !has_open_pr) {
+                Some(head_sha) => Some(EventBody::PrOpenRequested(PrOpenRequested {
+                    task_id: task.task_id,
+                    at,
+                    repo: task.repo.clone(),
+                    branch: task.branch(),
+                    head_sha: head_sha.to_owned(),
+                })),
+                // A finish alone never closes a row that has a PR (flow 6
+                // refusal 6).
+                None => (task.prs.is_empty() && !has_open_pr).then(|| {
+                    transition(
+                        TaskState::Done { finished_by: None },
+                        TransitionCause::Finish,
+                    )
+                }),
+            }
         }
         Outcome::Hold(Hold::NotReproducible { check }) => Some(transition(
             TaskState::Blocked {
@@ -437,11 +507,25 @@ fn apply_worker(
             // Q1: a follow-up carries the context and waits on the decision;
             // the original closes `done`, finished by it.
             out.extend(follow_ups.iter().cloned());
+            // The new row has a branch of its own, so its text says where
+            // the work of this one is.
+            let is_or_may_be = match (&received.attestation, received.left) {
+                (Some(_), _) => Some("is"),
+                (None, Leftover::Nothing) => None,
+                (None, _) => Some("may be"),
+            };
+            let so_far = is_or_may_be.map_or_else(String::new, |is| {
+                let (task_id, branch) = (task.task_id, task.branch());
+                format!(
+                    "\n\nThe work of {task_id} so far {is} on the branch `{branch}`. \
+                     `git merge origin/{branch}` brings it into yours."
+                )
+            });
             out.push(EventBody::TaskCreated(TaskCreated {
                 task_id: next_id,
                 repo: task.repo.clone(),
                 title: task.title.clone(),
-                text: task.text.clone(),
+                text: format!("{}{so_far}", task.text),
                 kind: task.kind,
                 goal: task.goal.clone(),
                 priority: task.priority,

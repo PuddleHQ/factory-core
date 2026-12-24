@@ -9,10 +9,12 @@ use crate::model::{
     CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
     ReviewSubject, TaskState,
 };
-use crate::payload::{HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
+use crate::payload::{HostEnrolled, HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
 use crate::rules::reviews::{self, NoReview};
-use crate::state::{Attempt, AttemptState, FailingEffect, LandingRecord, Owner, Refused, State};
+use crate::state::{
+    Attempt, AttemptState, FailingEffect, LandingRecord, Leftover, Owner, Refused, State,
+};
 use std::collections::BTreeMap;
 
 /// An effect the core decided and has no read-back for yet. The effect
@@ -41,6 +43,13 @@ pub enum Intent {
     },
     /// Closed by `token.revoked`.
     RevokeToken { at: AttemptRef, fingerprint: String },
+    /// Closed by `branch.read`.
+    ReadBranch {
+        task_id: TaskId,
+        at: AttemptRef,
+        repo: RepoName,
+        branch: String,
+    },
     /// Closed by `pr.opened` or `pr.updated`.
     OpenPr {
         task_id: TaskId,
@@ -82,6 +91,10 @@ impl Intent {
             Self::RevokeToken { at, fingerprint } => Effect::RevokeToken {
                 at: *at,
                 fingerprint: fingerprint.clone(),
+            },
+            Self::ReadBranch { task_id, at, .. } => Effect::ReadBranch {
+                task_id: *task_id,
+                at: *at,
             },
             Self::OpenPr { task_id, at, .. } => Effect::OpenPr {
                 task_id: *task_id,
@@ -188,6 +201,19 @@ impl State {
             }
         }
         for task in self.tasks.values() {
+            if let Some((job, attempt)) = self.current_attempt(task)
+                && attempt.result.as_ref().map(|r| r.left) == Some(Leftover::Ordered)
+            {
+                out.push(Intent::ReadBranch {
+                    task_id: task.task_id,
+                    at: AttemptRef {
+                        job_id: job.job_id,
+                        attempt: attempt.no,
+                    },
+                    repo: task.repo.clone(),
+                    branch: task.branch(),
+                });
+            }
             if let Some(intent) = task
                 .pr_intent
                 .as_ref()
@@ -463,6 +489,16 @@ impl State {
         }
     }
 
+    fn admit_host(&self, enrolled: &HostEnrolled) -> Result<(), Refused> {
+        if self.hosts.contains_key(&enrolled.host_id) {
+            return Err(Refused(format!(
+                "host {} is already enrolled",
+                enrolled.host_id
+            )));
+        }
+        Ok(())
+    }
+
     /// Flow 1's creation checks for an operator command (J86). The writer
     /// calls it before it records the command; a refused command is answered
     /// with the refusal and records nothing.
@@ -470,9 +506,7 @@ impl State {
         let refuse = |why: String| Err(Refused(why));
         match command {
             EventBody::RepoEnrolled(e) => self.admit_repo(e),
-            EventBody::HostEnrolled(e) if self.hosts.contains_key(&e.host_id) => {
-                refuse(format!("host {} is already enrolled", e.host_id))
-            }
+            EventBody::HostEnrolled(e) => self.admit_host(e),
             EventBody::TaskCreated(e) => self.admit_task(e),
             EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
             EventBody::TaskDropRequested(e) => self.can_drop(e.task_id),
@@ -488,7 +522,6 @@ impl State {
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
-            | EventBody::HostEnrolled(_)
             | EventBody::TaskUnstickCancelled(_)
             | EventBody::StopSet(_)
             | EventBody::StopCleared(_)
@@ -533,6 +566,8 @@ impl State {
             | EventBody::AttemptResultResumed(_)
             | EventBody::AttachmentStored(_)
             | EventBody::ResultReceived(_)
+            | EventBody::BranchReadOrdered(_)
+            | EventBody::BranchRead(_)
             | EventBody::ResultApplied(_)
             | EventBody::ResultRefused(_)
             | EventBody::JudgmentRecorded(_)

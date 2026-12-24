@@ -277,6 +277,7 @@ fn every_kind() -> Vec<(Body, usize)> {
                     branch: long(),
                     remote_head_sha: long(),
                     read_at: None,
+                    absent: false,
                 }),
                 ..Death::default()
             }),

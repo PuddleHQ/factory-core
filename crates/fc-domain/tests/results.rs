@@ -277,7 +277,8 @@ fn a_finish_without_a_branch_closes_a_task_with_no_pr_whose_branch_is_where_it_s
     let at = sim.current(1);
     sim.start_from(at, HEAD);
 
-    let decisions = sim.input(finish(at, Some(HEAD)));
+    sim.input(finish(at, Some(HEAD)));
+    let decisions = sim.input(branch_read(at, Some((HEAD, false))));
 
     assert!(decisions.contains(&done()), "{decisions:?}");
     assert_eq!(reported_head(&sim, at), Some(HEAD));

@@ -321,6 +321,35 @@ async fn the_open_pr_of_a_head_is_the_open_one_on_that_branch() {
     assert_eq!(fake.find_open_pr(&repo(), "task/T-2").await.unwrap(), None);
 }
 
+/// F5-J83: a branch holds work while no merged pull request had its head.
+#[tokio::test]
+async fn a_branch_holds_work_until_a_pull_request_merges_its_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    fake.push(&repo(), "task/T-2", BASE).unwrap();
+    let read = async |branch: &str| fake.branch_head(&repo(), branch, "master").await.unwrap();
+    let head = |sha: &str, unmerged| {
+        Some(BranchHead {
+            sha: sha.into(),
+            unmerged,
+        })
+    };
+
+    assert_eq!(read("task/T-3").await, None);
+    assert_eq!(read("task/T-2").await, head(BASE, false));
+    assert_eq!(read("task/T-1").await, head(HEAD, true));
+
+    fake.create_pr(&new_pr()).await.unwrap();
+    assert_eq!(read("task/T-1").await, head(HEAD, true));
+    fake.merge(&pr_ref(1), HEAD).await.unwrap();
+    assert_eq!(read("task/T-1").await, head(HEAD, false));
+    let elsewhere = fake.branch_head(&repo(), "task/T-1", "release").await;
+    assert_eq!(elsewhere.unwrap(), head(HEAD, true));
+
+    fake.push(&repo(), "task/T-1", QUEUE_COMMIT).unwrap();
+    assert_eq!(read("task/T-1").await, head(QUEUE_COMMIT, true));
+}
+
 #[tokio::test]
 async fn a_merged_head_can_open_a_new_pr() {
     let dir = tempfile::tempdir().unwrap();
