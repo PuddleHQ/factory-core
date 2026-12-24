@@ -1,8 +1,8 @@
 //! Why the pass stopped launching, and the alerts that keep a factory from
 //! standing still in silence (flow 4 §6, steps 3 to 5).
 
-use super::{Batch, name};
-use crate::binding::{Binding, IdleReason, UsageHold, Waiter};
+use super::{Batch, ahead, name};
+use crate::binding::{Binding, IdleReason, Waiter};
 use crate::event::EventBody;
 use crate::knobs;
 use crate::model::{Alert, AlertKind, Subject};
@@ -135,7 +135,7 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
 
 fn idle(state: &State) -> Option<Alert> {
     let since = state.idle_from()?;
-    if state.now - since < knobs::IDLE_REASON_STALE || end_is_ahead(state) {
+    if state.now - since < knobs::IDLE_REASON_STALE || ahead::goes_on_by_itself(state) {
         return None;
     }
     // The binding may change while the reason stands, so it is no part of the
@@ -146,37 +146,6 @@ fn idle(state: &State) -> Option<Alert> {
         subject: Subject::Core,
         detail: format!("nothing runs since {}: {reason}", since.0),
     })
-}
-
-/// Whether the idle reason has an end that the core knows (F4-J32). It ends
-/// by itself then, and needs nobody.
-fn end_is_ahead(state: &State) -> bool {
-    match &state.fill.binding {
-        Some(binding) => ends_by_itself(state, binding),
-        // In a shortage, a filter or the gate of an `unstick` can end.
-        None => state
-            .waits()
-            .filter_map(|(_, hold)| hold)
-            .any(|hold| ends_by_itself(state, &hold.binding)),
-    }
-}
-
-/// The end on record is that of the first pass with this binding, so the pool
-/// has to name its current one. A STOP and a backoff always have one.
-fn ends_by_itself(state: &State, binding: &Binding) -> bool {
-    match binding {
-        Binding::Stop { .. } | Binding::Backoff { .. } => true,
-        Binding::Usage { pool, .. } => {
-            let hold = state.pools.get(pool).and_then(|p| p.hold(state.now));
-            matches!(hold, Some(UsageHold::Stop { reset_at: Some(_) }))
-        }
-        Binding::Deps { .. }
-        | Binding::Needs { .. }
-        | Binding::Overlap { .. }
-        | Binding::AreaCap { .. }
-        | Binding::Runtime { .. }
-        | Binding::Reservation { .. } => false,
-    }
 }
 
 #[cfg(test)]

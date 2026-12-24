@@ -4,17 +4,32 @@
 use super::Board;
 use crate::binding::{Binding, UsageHold};
 use crate::knobs;
-use crate::model::{RuntimeChoice, StopScope};
-use crate::state::Task;
+use crate::model::{RuntimeChoice, TaskClass};
+use crate::state::{Stop, Task};
+use std::cmp::Reverse;
 
-/// Gate 1: a hard STOP is on.
-pub(super) fn stop(board: &Board<'_>) -> Result<(), Binding> {
-    board.state.stop(StopScope::Hard).map_or(Ok(()), |stop| {
-        Err(Binding::Stop {
-            scope: stop.scope,
+/// Gate 1: a STOP that is on holds the class of the candidate.
+pub(super) fn stop(board: &Board<'_>, class: &TaskClass) -> Result<(), Binding> {
+    let holding = board
+        .state
+        .stops_on()
+        .filter(|stop| stop.scope.holds(class));
+    last_to_end(holding).map_or(Ok(()), |stop| Err(stop.into()))
+}
+
+/// Of the STOPs that hold one thing, the one that frees it with its end
+/// (F4-J55). Of two with one end it is the first in the order of the scopes.
+pub(super) fn last_to_end<'a>(stops: impl Iterator<Item = &'a Stop>) -> Option<&'a Stop> {
+    stops.min_by_key(|stop| (Reverse(stop.until), &stop.scope))
+}
+
+impl From<&Stop> for Binding {
+    fn from(stop: &Stop) -> Self {
+        Self::Stop {
+            scope: stop.scope.clone(),
             until: stop.until,
-        })
-    })
+        }
+    }
 }
 
 /// Gate 2: the choice's pool is in `stop` or `stale`, or the state has no

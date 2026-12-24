@@ -1111,6 +1111,87 @@ fn shared_files() -> Sim {
     sim
 }
 
+/// STOPs on a host tag, an area and a class, on two hosts. T-1 runs on the
+/// host with the tag and goes on. Its `unstick` waits, and so does T-4 for its
+/// file. Each STOP ends by its time or by a clear.
+fn scoped_stops() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(register("h1", 6, &[]));
+    sim.input(enrol_host("h2"));
+    let mut two = registration("h2", 32, &[]);
+    two.tags.insert("gpu".into());
+    sim.input(EventBody::HostRegistered(two));
+    let row = |n, area: &str, file: &str, tag: Option<&str>| {
+        let mut row = task(n, Priority::P2);
+        row.footprint.area = area.into();
+        row.footprint.files = vec![file.into()];
+        row.required_tags.extend(tag.map(str::to_owned));
+        row
+    };
+    let gpu = StopScope::HostTag("gpu".into());
+    let ui = StopScope::Area("ui".into());
+    let class = StopScope::TaskClass(TaskClass {
+        area: "docs".into(),
+        ..worker_class()
+    });
+    sim.input(EventBody::TaskCreated(row(1, "ui", "src/a.rs", None)));
+    let first = sim.current(1);
+    let end = sim.clock + Span::hours(3);
+    for (scope, until) in [(&gpu, sim.clock + Span::mins(8)), (&ui, end), (&class, end)] {
+        sim.input(EventBody::StopSet(StopSet {
+            scope: scope.clone(),
+            until,
+            reason: "maintenance".into(),
+        }));
+    }
+    sim.input(minted(first));
+    sim.input(accept("h2", first));
+    sim.input(started("h2", first));
+    let mut done = finish_with_branch(first, HEAD);
+    if let EventBody::ResultReceived(e) = &mut done {
+        e.host_id = "h2".into();
+    }
+    sim.input(done);
+    sim.input(pr_opened(7, HEAD));
+    let mut red = observation(HEAD, Some(Conclusion::Failure));
+    red.changed_files = Some(vec!["src/a.rs".into()]);
+    sim.input(observed(red));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "a check failed".into(),
+    }));
+    sim.input(EventBody::TaskCreated(row(2, "core", "src/b.rs", None)));
+    sim.input(EventBody::TaskCreated(row(
+        3,
+        "core",
+        "src/c.rs",
+        Some("gpu"),
+    )));
+    sim.input(EventBody::TaskCreated(row(4, "core", "src/a.rs", None)));
+    sim.input(EventBody::TaskCreated(row(5, "docs", "docs/x.md", None)));
+    // Only `h1` is free, and it has room for one.
+    assert_eq!(sim.state.attempt(sim.current(2)).unwrap().host_id.0, "h1");
+    // `h2` is silent for less than its lease, so it can take T-3 at the end.
+    up_to(&mut sim, Span::secs(460));
+    sim.input(heartbeat("h2"));
+    up_to(&mut sim, Span::secs(20));
+    let holds = |sim: &Sim| {
+        [1, 3, 4, 5].map(|n| {
+            let hold = sim.state.tasks[&TaskId(n)].held.as_ref();
+            hold.map(|hold| hold.binding.to_string())
+        })
+    };
+    let until = |scope: &str| Some(format!("{scope} STOP until {} ms", end.0));
+    let behind = Some("waits for T-1, which may change src/a.rs".to_owned());
+    let docs = until("task-class=worker:docs:linux");
+    assert_eq!(holds(&sim), [until("area=ui"), None, behind.clone(), docs]);
+    sim.input(EventBody::StopCleared(StopCleared { scope: class }));
+    assert_eq!(holds(&sim), [until("area=ui"), None, behind, None]);
+    sim.input(EventBody::StopCleared(StopCleared { scope: ui }));
+    assert_eq!(holds(&sim)[0], None);
+    sim
+}
+
 /// Edges that move to a follow-up and to the original of a duplicate, one that
 /// is removed, and one into a circle of duplicates.
 fn edges() -> Sim {
@@ -1722,6 +1803,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(stopped_landings());
     runs.push(removals_between_polls());
     runs.push(shared_files());
+    runs.push(scoped_stops());
     runs
 }
 

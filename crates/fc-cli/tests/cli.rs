@@ -102,6 +102,11 @@ impl Operator for Scripted {
         Ok(Response::new(pb::TaskUnstickReply {
             event_seq: 10,
             duplicate: self.duplicate,
+            stopped_by: if self.duplicate {
+                "area=ui STOP until 2026-12-24T17:00:00Z".into()
+            } else {
+                String::new()
+            },
         }))
     }
 
@@ -738,7 +743,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
             "host work-1 was enrolled by this key before; its token was shown then\n",
             "created T-3 as event 9 (already recorded under this key)\n",
-            "unstuck T-3 as event 10 (already recorded under this key)\n",
+            "unstuck T-3 as event 10 (already recorded under this key): the area=ui STOP until \
+             2026-12-24T17:00:00Z holds it back\n",
             "dropped T-3 as event 12 (already recorded under this key)\n",
             "removed the dep of T-3 on T-2 as event 13 (already recorded under this key)\n",
             "hard STOP until 2026-12-24T17:00:00Z as event 14 (already recorded under this key): \

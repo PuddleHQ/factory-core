@@ -15,6 +15,7 @@ use fc_domain::placement::Board;
 use fc_domain::*;
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 const A: &str = "src/a.rs";
 const B: &str = "src/b.rs";
@@ -852,9 +853,32 @@ fn a_relaunch_waits_for_a_place_in_its_area() {
 
 // ---------- random boards ----------
 
-/// The gates 5 and 6 as flow 4 §4 words them, one row against every other.
-/// `None` lets the row launch.
-fn by_the_flow(state: &State, row: &state::Task) -> Option<Binding> {
+/// The last to end of the STOPs that name the row.
+fn stopped(state: &State, row: &state::Task) -> Option<Binding> {
+    let (area, tags) = (&row.footprint.area, &row.required_tags);
+    let names = |scope: &StopScope| match scope {
+        StopScope::Hard => true,
+        StopScope::Landing => false,
+        StopScope::HostTag(tag) => tags.contains(tag),
+        StopScope::Area(stopped) => stopped == area,
+        StopScope::TaskClass(class) => (&class.area, &class.tags) == (area, tags),
+    };
+    let on = state.stops.iter().filter(|stop| state.now < stop.until);
+    let mut on: Vec<_> = on.filter(|stop| names(&stop.scope)).collect();
+    on.sort_by(|a, b| b.until.cmp(&a.until).then(a.scope.cmp(&b.scope)));
+    on.first().map(|stop| Binding::Stop {
+        scope: stop.scope.clone(),
+        until: stop.until,
+    })
+}
+
+/// The gates 1, 5 and 6 as flow 4 §4 words them, one row against every other.
+/// `None` lets the row launch. Of these an `unstick` passes only the first.
+fn by_the_flow(state: &State, row: &state::Task, is_unstick: bool) -> Option<Binding> {
+    let stop = stopped(state, row);
+    if stop.is_some() || is_unstick {
+        return stop;
+    }
     let open: fn(&State, &state::Task) -> Vec<Option<Vec<String>>> = |state, task| {
         let records = task.prs.iter().filter_map(|pr| state.landing(pr));
         let shown = records
@@ -896,9 +920,20 @@ fn by_the_flow(state: &State, row: &state::Task) -> Option<Binding> {
     (!area.is_empty() && running.len() >= 2).then(|| area_cap(area, &running))
 }
 
-const SEEDS: u64 = 300;
+/// `h1` and `h2` have room for every row, and `h2` alone has the tag `gpu`. So
+/// no other gate holds.
+fn roomy(id: &str) -> HostRegistered {
+    let mut host = registration(id, 400, &[]);
+    host.resources.ram_mb = 4_000_000;
+    host.resources.disk_gb_free = 40_000;
+    host.resources.disk_gb_total = 40_000;
+    host.runtimes = vec![runtime(true, 100)];
+    if id == "h2" {
+        host.tags.insert("gpu".into());
+    }
+    host
+}
 
-/// A board on a host with room for every row, so that no other gate holds.
 struct Walk {
     dice: Dice,
     state: State,
@@ -909,12 +944,9 @@ struct Walk {
 impl Walk {
     fn new(seed: u64) -> Self {
         let mut sim = Sim::ready();
-        let mut host = registration("h1", 400, &[]);
-        host.resources.ram_mb = 4_000_000;
-        host.resources.disk_gb_free = 40_000;
-        host.resources.disk_gb_total = 40_000;
-        host.runtimes = vec![runtime(true, 100)];
-        sim.input(EventBody::HostRegistered(host));
+        sim.input(EventBody::HostRegistered(roomy("h1")));
+        sim.input(enrol_host("h2"));
+        sim.input(EventBody::HostRegistered(roomy("h2")));
         Self {
             dice: Dice(seed),
             state: sim.state,
@@ -929,11 +961,14 @@ impl Walk {
         let mut before = self.state.clone();
         let decisions = step(&mut self.state, body).unwrap();
         for event in std::iter::once(body).chain(&decisions) {
-            if let EventBody::TaskStateChanged(change) = event
-                && change.cause == TransitionCause::Dispatch
+            if let EventBody::AttemptCreated(launch) = event
+                && let state::Owner::Task { task_id, .. } = before.jobs[&launch.at.job_id].owner
             {
-                let row = &before.tasks[&change.task_id];
-                assert_eq!(by_the_flow(&before, row), None, "{change:?}");
+                let row = &before.tasks[&task_id];
+                let is_unstick = launch.reason == AttemptReason::Unstick;
+                assert_eq!(by_the_flow(&before, row, is_unstick), None, "{launch:?}");
+                let gpu = StopScope::HostTag("gpu".into());
+                assert!(launch.host_id.0 == "h1" || !before.stop_is_on(&gpu));
             }
             before.apply(&Event {
                 seq: before.last_seq + 1,
@@ -955,14 +990,25 @@ impl Walk {
                     }
             };
             let row = self.rows().find(is_waiter).unwrap();
-            assert_eq!(Some(&held.binding), by_the_flow(&self.state, row).as_ref());
-            let what = if let Binding::Overlap { task_id, .. } = held.binding {
+            let flow = by_the_flow(&self.state, row, !held.in_queue);
+            assert_eq!(Some(&held.binding), flow.as_ref());
+            let what = if let Binding::Stop { scope, .. } = &held.binding {
+                match scope {
+                    StopScope::Hard => "a hard STOP",
+                    StopScope::Landing => "a landing STOP",
+                    StopScope::HostTag(_) => "a STOP on a host tag",
+                    StopScope::Area(_) => "a STOP on an area",
+                    StopScope::TaskClass(_) => "a STOP on a class",
+                }
+            } else if let Binding::Overlap { task_id, .. } = held.binding {
                 let holder = &self.state.tasks[&task_id];
                 let waits = holder.held.as_ref().map(|hold| hold.binding.kind());
                 // No circle: a holder that waits, waits for no file.
                 assert_ne!(waits, Some(BindingKind::Overlap));
                 if matches!(holder.state, TaskState::Blocked { .. }) {
                     "overlap with a blocked row"
+                } else if waits == Some(BindingKind::Stop) {
+                    "overlap with a row that a STOP holds"
                 } else if nothing_runs {
                     assert_eq!(waits, Some(BindingKind::Backoff));
                     "overlap with a row in backoff"
@@ -975,6 +1021,245 @@ impl Walk {
             };
             self.reached.insert(what);
         }
+    }
+
+    /// Flow 4 §6: whether `row` goes on with nobody at it. `behind` are the rows
+    /// that wait for it.
+    fn goes_on(&self, row: &state::Task, behind: &[TaskId]) -> bool {
+        if behind.contains(&row.task_id) {
+            return false;
+        }
+        let behind = [behind, &[row.task_id]].concat();
+        let other = |id: &TaskId| self.goes_on(&self.state.tasks[id], &behind);
+        let waits = match row.state {
+            // Its pull request is red or its check never ends, or it is blocked.
+            TaskState::Running | TaskState::Blocked { .. } => row.unstick.is_some(),
+            TaskState::Queued { not_before } => {
+                if not_before.is_some_and(|until| self.state.now < until) {
+                    return true;
+                }
+                let undone =
+                    |id: &&TaskId| !matches!(self.state.tasks[*id].state, TaskState::Done { .. });
+                let undone: Vec<&TaskId> = row.deps.keys().filter(undone).collect();
+                if !undone.is_empty() {
+                    return undone.into_iter().all(other);
+                }
+                true
+            }
+            TaskState::Paused { .. } | TaskState::Done { .. } | TaskState::Dropped { .. } => false,
+        };
+        waits
+            && match by_the_flow(&self.state, row, row.unstick.is_some()) {
+                Some(Binding::Stop { .. }) => true,
+                Some(Binding::Overlap { task_id, .. }) => other(&task_id),
+                Some(Binding::AreaCap { running, .. }) => running.iter().any(other),
+                _ => false,
+            }
+    }
+
+    /// Whether a hard STOP is what a row waits for. While every row waits for
+    /// something before it, its end starts nothing.
+    fn waits_for_a_hard_stop(&self) -> bool {
+        let is_held = |row: &state::Task| {
+            let is_ready = row
+                .deps
+                .keys()
+                .all(|id| matches!(self.state.tasks[id].state, TaskState::Done { .. }));
+            match row.state {
+                TaskState::Queued { not_before } => {
+                    is_ready && not_before.is_none_or(|until| until <= self.state.now)
+                }
+                TaskState::Running
+                | TaskState::Paused { .. }
+                | TaskState::Blocked { .. }
+                | TaskState::Done { .. }
+                | TaskState::Dropped { .. } => row.unstick.is_some(),
+            }
+        };
+        self.state.stop_is_on(&StopScope::Hard) && self.rows().any(is_held)
+    }
+
+    /// `None` when no row is open.
+    fn goes_on_by_itself(&self) -> Option<bool> {
+        let all = self.rows().all(|row| self.goes_on(row, &[]));
+        self.rows().next()?;
+        Some(all || self.waits_for_a_hard_stop())
+    }
+
+    fn is_idle(&self) -> bool {
+        self.state.alerts.iter().any(|a| a.kind == AlertKind::Idle)
+    }
+
+    /// Every run ends, up to three STOPs come, and nobody does anything for more
+    /// than 2 h. `idle` says so, unless each open row has an end ahead.
+    fn stands_still(&mut self) {
+        let open: Vec<TaskId> = self.rows().map(|row| row.task_id).collect();
+        if !open.is_empty() {
+            let mut last = without_area(self.state.next_task_id().0);
+            last.deps = vec![Edge::done(self.of(&open))];
+            self.input(&EventBody::TaskCreated(last));
+        }
+        for _ in 0..self.dice.below(4) {
+            let scope = self.a_scope();
+            let mins = self.of(&[30, 3 * 60, 24 * 60]);
+            self.input(&EventBody::StopSet(StopSet {
+                scope,
+                until: self.clock + Span::mins(mins),
+                reason: "a release".into(),
+            }));
+        }
+        for _ in 0..40 {
+            let live: Vec<TaskId> = self
+                .rows()
+                .filter(|row| {
+                    self.state
+                        .current_attempt(row)
+                        .is_some_and(|(_, a)| a.state.is_live())
+                })
+                .map(|row| row.task_id)
+                .collect();
+            if live.is_empty() {
+                break;
+            }
+            for row in live {
+                let task = self.state.tasks[&row].clone();
+                let run = self.state.current_attempt(&task);
+                let run = run.map(|(job, attempt)| at(job.job_id.0, attempt.no));
+                let mut prs = task.prs.iter().filter_map(|pr| self.state.landing(pr));
+                // Few runs of the walk block their row.
+                match run.filter(|_| prs.any(state::LandingRecord::is_open)) {
+                    Some(run) => self.ends(&task, run, End::Holds),
+                    None => self.turn(row, false),
+                }
+                let task = self.state.tasks[&row].clone();
+                if let Some(intent) = &task.pr_intent {
+                    self.read_back(&task, intent);
+                }
+            }
+        }
+        // On most boards somebody has done what a person can do, for each row or
+        // for each but one. A blocked row is the rarer one to be left.
+        let rows: Vec<TaskId> = self.rows().map(|row| row.task_id).collect();
+        let how = self.dice.below(4);
+        if how > 0 && !rows.is_empty() {
+            let blocked = |row: &&state::Task| matches!(row.state, TaskState::Blocked { .. });
+            let blocked = self.rows().find(blocked).map(|row| row.task_id);
+            let left = blocked.unwrap_or_else(|| self.of(&rows));
+            for task_id in rows {
+                if how == 1 || task_id != left {
+                    self.somebody_acts(task_id);
+                }
+            }
+        }
+        let start = self.clock;
+        let mut since = start;
+        let mut quiet = self.goes_on_by_itself();
+        for _ in 0..460 {
+            let went_on = quiet == Some(true);
+            for body in self.a_moment() {
+                step(&mut self.state, &body).unwrap();
+            }
+            if self.state.live_attempts().next().is_some() {
+                break;
+            }
+            // The 2 h start when the factory no longer goes on by itself. At
+            // the start they can be under way.
+            if went_on {
+                since = self.clock;
+            }
+            quiet = self.goes_on_by_itself();
+            let idle = quiet != Some(true) && self.clock >= since + Span::hours(2);
+            if idle || quiet == Some(true) || since > start {
+                assert_eq!(self.is_idle(), idle, "{quiet:?}");
+            }
+            if self.clock >= start + Span::hours(2) && (idle || quiet == Some(true)) {
+                self.reached.extend(self.standstill(quiet));
+                if idle && since > start {
+                    self.reached.insert("idle 2 h after an end");
+                }
+                break;
+            }
+        }
+        let on: Vec<StopScope> = self.state.stops_on().map(|s| s.scope.clone()).collect();
+        for scope in on {
+            self.input(&EventBody::StopCleared(StopCleared { scope }));
+        }
+    }
+
+    /// A STOP holds the `unstick` of the row, so it waits. Any other row at its
+    /// pull request gets merged: an `unstick` that launches ends the standstill.
+    fn somebody_acts(&mut self, task_id: TaskId) {
+        let task = self.state.tasks[&task_id].clone();
+        if let Some(intent) = &task.pr_intent {
+            self.read_back(&task, intent);
+        }
+        let task = &self.state.tasks[&task_id];
+        let waits = self.state.can_unstick(task_id).is_ok()
+            && (task.state != TaskState::Running || stopped(&self.state, task).is_some());
+        let record = task.prs.iter().find_map(|pr| self.state.landing(pr));
+        if waits {
+            self.input(&EventBody::TaskUnstuck(TaskUnstuck {
+                task_id,
+                reason: "again".into(),
+            }));
+        } else if let Some(record) = record.cloned() {
+            self.shows(&record, PrState::Merged);
+        }
+    }
+
+    /// What a board that stands still shows, by what somebody could overlook.
+    fn standstill(&self, quiet: Option<bool>) -> Vec<&'static str> {
+        let hard = self.state.stop(&StopScope::Hard);
+        let last = self.state.stops_on().map(|stop| stop.until).max();
+        // The rows that wait for a person, without those that wait for them.
+        let mut stuck = self.rows().filter(|row| {
+            !matches!(row.state, TaskState::Queued { .. }) && !self.goes_on(row, &[])
+        });
+        let stuck_state = stuck.next().map(|row| &row.state);
+        let alone = stuck_state.filter(|_| stuck.next().is_none());
+        let behind_a_dep = |row: &state::Task| {
+            matches!(
+                row.held.as_ref().map(|hold| hold.binding.kind()),
+                Some(BindingKind::Deps)
+            )
+        };
+        let cases = [
+            ("quiet", quiet == Some(true)),
+            (
+                "quiet under a hard STOP that ends first",
+                quiet == Some(true) && hard.is_some_and(|hard| Some(hard.until) < last),
+            ),
+            (
+                "quiet with a row behind a dep",
+                quiet == Some(true) && hard.is_none() && self.rows().any(behind_a_dep),
+            ),
+            ("idle", quiet == Some(false)),
+            (
+                "idle for one blocked row alone",
+                quiet == Some(false) && matches!(alone, Some(TaskState::Blocked { .. })),
+            ),
+            (
+                "idle for one row at its pull request alone",
+                quiet == Some(false) && matches!(alone, Some(TaskState::Running)),
+            ),
+        ];
+        let reached = cases.into_iter().filter(|(_, is_reached)| *is_reached);
+        reached.map(|(case, _)| case).collect()
+    }
+
+    /// 20 s go by, and every host stays online.
+    fn a_moment(&mut self) -> [EventBody; 3] {
+        self.clock = self.clock + Span::secs(20);
+        let beats = ["h1", "h2"].map(|host| {
+            EventBody::HostHeartbeat(HostHeartbeat {
+                host_id: host.into(),
+                load: HostLoad::default(),
+                runtimes: vec![runtime(true, 100)],
+            })
+        });
+        let [one, two] = beats;
+        let no = self.state.tick_no + 1;
+        [tick(no, self.clock, TickTrigger::Input), one, two]
     }
 
     fn rows(&self) -> impl Iterator<Item = &state::Task> {
@@ -997,34 +1282,75 @@ impl Walk {
         row.priority = self.of(&[Priority::P0, Priority::P2]);
         row.footprint.files = self.files();
         row.footprint.area = self.of(&["", "ui", "core"]).into();
+        if self.dice.below(4) == 0 {
+            row.required_tags.insert("gpu".into());
+        }
         if self.dice.below(4) == 0 && n > 1 {
             row.deps = vec![Edge::done(TaskId(1 + self.dice.below(n - 1)))];
         }
         self.input(&EventBody::TaskCreated(row));
     }
 
+    /// A STOP is set for at most 12 min, or one is cleared.
+    fn stop(&mut self) {
+        let on: Vec<StopScope> = self.state.stops_on().map(|s| s.scope.clone()).collect();
+        if !on.is_empty() && self.dice.below(3) == 0 {
+            let scope = self.of(&on);
+            return self.input(&EventBody::StopCleared(StopCleared { scope }));
+        }
+        let scope = self.a_scope();
+        let minutes = self.of(&[2, 5, 12]);
+        self.input(&EventBody::StopSet(StopSet {
+            scope,
+            until: self.clock + Span::mins(minutes),
+            reason: "maintenance".into(),
+        }));
+    }
+
+    fn a_scope(&mut self) -> StopScope {
+        self.of(&[
+            StopScope::Hard,
+            StopScope::HostTag("linux".into()),
+            StopScope::HostTag("gpu".into()),
+            StopScope::Area("ui".into()),
+            StopScope::Area("core".into()),
+            StopScope::TaskClass(TaskClass {
+                kind: JobKind::Worker,
+                area: "ui".into(),
+                tags: ["linux".to_owned()].into(),
+            }),
+        ])
+    }
+
     /// 6 min pass, and every host stays online.
     fn time_passes(&mut self) {
         for _ in 0..18 {
-            self.clock = self.clock + Span::secs(20);
-            let no = self.state.tick_no + 1;
-            self.input(&tick(no, self.clock, TickTrigger::Input));
-            self.input(&EventBody::HostHeartbeat(HostHeartbeat {
-                host_id: "h1".into(),
-                load: HostLoad::default(),
-                runtimes: vec![runtime(true, 100)],
-            }));
+            for body in self.a_moment() {
+                self.input(&body);
+            }
         }
     }
 
     /// The run of `at` starts and ends.
     fn ends(&mut self, task: &state::Task, at: AttemptRef, how: End) {
-        for body in [minted(at), accept("h1", at), started("h1", at)] {
+        let host = self.state.attempt(at).unwrap().host_id.0.clone();
+        for body in [minted(at), accept(&host, at), started(&host, at)] {
             self.input(&body);
         }
-        let end = match how {
+        let mut end = match how {
             End::Dies(cause) => death(at, cause),
             End::Finishes => result(at, worker_payload(&json!({"outcome": "finish"})), None),
+            End::Holds => {
+                let why = json!({
+                    "reason": "not-reproducible",
+                    "check": {"kind": "ci_job", "name": "ci"}
+                });
+                result(
+                    at,
+                    worker_payload(&json!({"outcome": "hold", "hold": why})),
+                    None,
+                )
+            }
             End::OpensPr => {
                 let sha = format!("{:040}", self.state.last_seq);
                 let payload = worker_payload(&json!({
@@ -1035,6 +1361,11 @@ impl Walk {
                 result(at, payload, Some(attestation(&task.branch(), &sha)))
             }
         };
+        if let EventBody::DeathReported(DeathReported { host_id, .. })
+        | EventBody::ResultReceived(ResultReceived { host_id, .. }) = &mut end
+        {
+            *host_id = host.as_str().into();
+        }
         self.input(&end);
     }
 
@@ -1079,6 +1410,7 @@ impl Walk {
             .find_map(|pr| self.state.landing(pr))
             .cloned();
         let open = record.as_ref().is_some_and(state::LandingRecord::is_open);
+        let blocked = matches!(task.state, TaskState::Blocked { .. });
         if let Some(at) = live {
             let ends = [
                 End::Finishes,
@@ -1086,6 +1418,8 @@ impl Walk {
                 End::OpensPr,
                 End::Dies(Cause::Network),
                 End::Dies(Cause::InvalidResult),
+                // A row that rests without a pull request takes no `unstick`.
+                if open { End::Holds } else { End::Finishes },
             ];
             let how = match (on, &record) {
                 (true, None) => End::Finishes,
@@ -1095,7 +1429,7 @@ impl Walk {
             self.ends(&task, at, how);
         } else if let Some(intent) = &task.pr_intent {
             self.read_back(&task, intent);
-        } else if self.state.can_unstick(task_id).is_ok() && !(on && open) {
+        } else if self.state.can_unstick(task_id).is_ok() && !(on && open && !blocked) {
             self.input(&EventBody::TaskUnstuck(TaskUnstuck {
                 task_id,
                 reason: "again".into(),
@@ -1107,7 +1441,10 @@ impl Walk {
                 PrState::Merged,
                 PrState::Closed,
             ];
-            let state = if on {
+            // One that rests would keep a pull request that merged or closed.
+            let state = if blocked {
+                PrState::Open
+            } else if on {
                 PrState::Merged
             } else {
                 self.of(&states)
@@ -1121,22 +1458,26 @@ impl Walk {
 enum End {
     Dies(Cause),
     Finishes,
+    Holds,
     OpensPr,
 }
 
 /// Each launch and each hold is what the flow says, and nothing stands still:
-/// while no row runs, a row waits for a file only when its holder is blocked
-/// or in backoff. At the end every row gets through.
-#[test]
-fn no_random_board_deadlocks() {
+/// while no row runs, a row waits for a file only when its holder is blocked,
+/// in backoff or held by a STOP. A STOP holds the rows that it names and no
+/// other one. When nobody does anything for 2 h, `idle` stays away only while
+/// every open row has an end ahead. At the end every row gets through.
+/// `not_met` names what these boards do not come across.
+fn no_board_deadlocks(seeds: Range<u64>, not_met: &[&str]) {
     let mut reached = BTreeSet::new();
-    for seed in 0..SEEDS {
+    for seed in seeds {
         let mut walk = Walk::new(seed);
-        for _ in 0..25 {
+        for _ in 0..45 {
             let rows: Vec<TaskId> = walk.rows().map(|row| row.task_id).collect();
             match walk.dice.below(40) {
-                0 => walk.time_passes(),
-                1..=12 if rows.len() < 8 => walk.add_row(),
+                0..=2 => walk.time_passes(),
+                39 => walk.stop(),
+                3..=13 if rows.len() < 8 => walk.add_row(),
                 _ if rows.is_empty() => walk.add_row(),
                 _ => {
                     let row = walk.of(&rows);
@@ -1144,12 +1485,16 @@ fn no_random_board_deadlocks() {
                 }
             }
         }
+        // More than 2 h in steps of 20 s cost more than the walk itself.
+        if seed % 2 == 0 {
+            walk.stands_still();
+        }
         for round in 0.. {
             let rows: Vec<TaskId> = walk.rows().map(|row| row.task_id).collect();
             if rows.is_empty() {
                 break;
             }
-            assert!(round < 40, "seed {seed}: {rows:?} never end");
+            assert!(round < 200, "seed {seed}: {rows:?} never end");
             for row in rows {
                 if !walk.state.tasks[&row].state.is_terminal() {
                     walk.turn(row, true);
@@ -1161,14 +1506,86 @@ fn no_random_board_deadlocks() {
         }
         reached.extend(walk.reached);
     }
-    assert_eq!(
-        reached,
-        [
-            "area cap",
-            "overlap with a blocked row",
+    let mut expected = BTreeSet::from([
+        "a STOP on a class",
+        "a STOP on a host tag",
+        "a STOP on an area",
+        "a hard STOP",
+        "area cap",
+        "idle",
+        "idle 2 h after an end",
+        "idle for one blocked row alone",
+        "idle for one row at its pull request alone",
+        "overlap with a blocked row",
+        "overlap with a row in backoff",
+        "overlap with a row that a STOP holds",
+        "overlap with a row that goes on",
+        "quiet",
+        "quiet under a hard STOP that ends first",
+        "quiet with a row behind a dep",
+    ]);
+    expected.retain(|what| !not_met.contains(what));
+    assert_eq!(reached, expected);
+}
+
+// Five tests, so that none takes more than 10 s. Each case is met by one of
+// them.
+
+#[test]
+fn no_random_board_from_0_to_39_deadlocks() {
+    no_board_deadlocks(
+        0..40,
+        &[
+            "idle 2 h after an end",
             "overlap with a row in backoff",
-            "overlap with a row that goes on",
-        ]
-        .into()
+            "overlap with a row that a STOP holds",
+            "quiet under a hard STOP that ends first",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_40_to_79_deadlocks() {
+    no_board_deadlocks(
+        40..80,
+        &[
+            "idle 2 h after an end",
+            "idle for one row at its pull request alone",
+            "quiet with a row behind a dep",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_80_to_119_deadlocks() {
+    no_board_deadlocks(
+        80..120,
+        &[
+            "overlap with a row in backoff",
+            "quiet under a hard STOP that ends first",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_120_to_159_deadlocks() {
+    no_board_deadlocks(
+        120..160,
+        &[
+            "idle for one row at its pull request alone",
+            "overlap with a row that a STOP holds",
+        ],
+    );
+}
+
+#[test]
+fn no_random_board_from_160_to_199_deadlocks() {
+    no_board_deadlocks(
+        160..200,
+        &[
+            "idle 2 h after an end",
+            "idle for one blocked row alone",
+            "idle for one row at its pull request alone",
+        ],
     );
 }

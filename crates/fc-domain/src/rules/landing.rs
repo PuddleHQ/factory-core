@@ -139,7 +139,7 @@ pub(crate) fn disarm(state: &State) -> Batch {
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
             _ if by_the_core && !owned => DisarmReason::NotArmed,
-            _ if by_the_core && state.stop_is_on(StopScope::Landing) => DisarmReason::LandingStop,
+            _ if by_the_core && state.stop_is_on(&StopScope::Landing) => DisarmReason::LandingStop,
             _ if record.is_passed_over() => DisarmReason::NotQueued,
             // A new request keeps the entry: its read-back makes it the
             // core's again (F6-J93).

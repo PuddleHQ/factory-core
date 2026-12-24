@@ -16,10 +16,10 @@ use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     AttemptReason, AttestedBy, BranchAttestation, Cause, Check, Conclusion, CoreConfig, DepCause,
-    Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobOutcome, JobState, LastRemoval,
-    MergeState, Mergeable, PrState, Priority, Protocol, RejectReason, Resources, ReviewSubject,
-    RuntimeChoice, RuntimeInfo, SampleSource, StopScope, TaskKind, TaskSource, Taskless,
-    TasklessWork, Tier, Totals, UsageWindow, Work,
+    Edge, Effect, Exit, Footprint, HostLoad, HostProperties, JobKind, JobOutcome, JobState,
+    LastRemoval, MergeState, Mergeable, PrState, Priority, Protocol, RejectReason, Resources,
+    ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, StopScope, TaskClass, TaskKind,
+    TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptCreated, AttemptRejected, AttemptStarted, CoreBooted, DeathClassified,
@@ -47,6 +47,7 @@ fn host() -> HostId {
 }
 const DRIVER: &str = "fco_driver";
 const PASSED: Option<Conclusion> = Some(Conclusion::Success);
+const FAILED: Option<Conclusion> = Some(Conclusion::Failure);
 
 struct Core {
     db: TestDb,
@@ -1308,6 +1309,7 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
             pb::TaskUnstickReply {
                 event_seq: first.event_seq,
                 duplicate: true,
+                stopped_by: String::new(),
             }
         )
     );
@@ -1809,7 +1811,6 @@ async fn the_status_of_a_review_names_the_daemon_that_it_waits_for() {
 /// Flow 6 §14: the review of the head, or what holds it back.
 #[tokio::test]
 async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
-    const FAILED: Option<Conclusion> = Some(Conclusion::Failure);
     let log = [failed_review(901, 4), failed_review(902, 4)].concat();
     let core = core_with(true, &[Tier::Standard, Tier::Complex], &log).await;
     core.ready_with(Some(8)).await;
@@ -2325,7 +2326,7 @@ async fn a_stop_is_set_and_cleared_once_per_key_as_the_user() {
         [set.body, clear.body],
         [
             EventBody::StopSet(StopSet {
-                scope,
+                scope: scope.clone(),
                 until: END,
                 reason: "release freeze".into(),
             }),
@@ -2646,6 +2647,298 @@ async fn an_end_behind_the_clock_of_the_rules_is_refused_with_that_clock() {
     core.stop("new", ["hard", "2h", "r"]).await.unwrap();
 }
 
+fn no_scope(text: &str) -> String {
+    format!(
+        "scope {text} is not hard, landing, host-tag=<tag>, area=<area> or \
+         task-class=<kind>:<area>:<tag,tag>"
+    )
+}
+
+fn no_class(text: &str) -> String {
+    format!(
+        "{text} is no class of tasks: write <kind>:<area>:<tag,tag>, as worker:ui:linux. A task \
+         with no area or no tags has that part empty, as worker::"
+    )
+}
+
+#[tokio::test]
+async fn a_scope_without_its_value_is_refused_with_the_way_to_write_it() {
+    let core = core().await;
+    let before = core.writer.state().last_seq;
+    let no_tag = "the scope host-tag= names no tag: write host-tag=<tag>";
+    let no_area = "the scope area= names no area: write area=<area>";
+    let empty_tag =
+        |class: &str| format!("the class {class:?} has an empty tag: write its tags as linux,gpu");
+
+    for (scope, why) in [
+        ("host-tag=", no_tag.to_owned()),
+        ("host-tag= ", no_tag.to_owned()),
+        ("area=", no_area.to_owned()),
+        ("area= \t", no_area.to_owned()),
+        ("host-tag", no_scope("\"host-tag\"")),
+        ("area", no_scope("\"area\"")),
+        ("task-class", no_scope("\"task-class\"")),
+        ("hard=", no_scope("\"hard=\"")),
+        ("landing=main", no_scope("\"landing=main\"")),
+        ("Area=ui", no_scope("\"Area=ui\"")),
+        ("host=gpu", no_scope("\"host=gpu\"")),
+        ("task-class=", no_class("\"\"")),
+        ("task-class=worker", no_class("\"worker\"")),
+        ("task-class=worker:ui", no_class("\"worker:ui\"")),
+        (
+            "task-class=review::",
+            "kind \"review\": the skeleton runs worker".into(),
+        ),
+        (
+            "task-class=:ui:linux",
+            "kind \"\": the skeleton runs worker".into(),
+        ),
+        ("task-class=worker:ui:,", empty_tag("worker:ui:,")),
+        ("task-class=worker:ui:gpu,", empty_tag("worker:ui:gpu,")),
+        ("task-class=worker:ui:a, ,b", empty_tag("worker:ui:a, ,b")),
+    ] {
+        let set = refusal(core.stop("new", [scope, "2h", "r"]).await);
+        let cleared = refusal(core.clear("new", scope).await);
+        assert_eq!(set, (Code::InvalidArgument, why), "{scope}");
+        assert_eq!(cleared, set);
+    }
+    assert_eq!(core.writer.state().last_seq, before);
+}
+
+#[tokio::test]
+async fn a_scope_with_a_value_is_stored_without_the_spaces_and_cleared_as_shown() {
+    let core = core().await;
+    let class = |area: &str, tags: &[&str]| {
+        StopScope::TaskClass(TaskClass {
+            kind: JobKind::Worker,
+            area: area.into(),
+            tags: tags.iter().map(ToString::to_string).collect(),
+        })
+    };
+    let cases = [
+        (
+            "host-tag= gpu ",
+            "host-tag=gpu",
+            StopScope::HostTag("gpu".into()),
+        ),
+        ("area= ui ", "area=ui", StopScope::Area("ui".into())),
+        ("area=a=b", "area=a=b", StopScope::Area("a=b".into())),
+        (
+            "task-class= worker : ui : linux , gpu,gpu",
+            "task-class=worker:ui:gpu,linux",
+            class("ui", &["gpu", "linux"]),
+        ),
+        ("task-class=worker::", "task-class=worker::", class("", &[])),
+        (
+            "task-class=worker:app:web:linux",
+            "task-class=worker:app:web:linux",
+            class("app:web", &["linux"]),
+        ),
+    ];
+    for (i, (typed, shown, scope)) in cases.into_iter().enumerate() {
+        let key = format!("s{i}");
+        let end = "2099-12-24T17:00:00Z";
+
+        let set = core.stop(&key, [typed, end, "r"]).await.unwrap();
+        let again = core.stop(&key, [shown, end, "r"]).await.unwrap();
+        let on = core.status().await.stops;
+        let stored = core.recorded(&key).await.body;
+        core.clear(&format!("c{i}"), shown).await.unwrap();
+
+        assert_eq!((set.scope.as_str(), again.duplicate), (shown, true));
+        let on: Vec<&str> = on.iter().map(|stop| stop.scope.as_str()).collect();
+        assert_eq!(on, [shown]);
+        assert!(matches!(stored, EventBody::StopSet(set) if set.scope == scope));
+    }
+    assert_eq!(core.status().await.stops, []);
+    assert_eq!(
+        refusal(core.clear("new", "area=ui").await),
+        (
+            Code::FailedPrecondition,
+            "no area=ui STOP is on, so there is nothing to clear".into()
+        )
+    );
+}
+
+/// The answer says what is held and what goes on. A value that nothing has is
+/// taken, because a host or a task that has it can come.
+#[tokio::test]
+async fn the_answer_to_a_scoped_stop_says_what_it_holds_and_when_nothing_has_the_value() {
+    let core = core().await;
+    core.ready_with(Some(8)).await;
+    core.task_add(task("t1", "a change")).await.unwrap();
+    let host = |tag: &str, note: &str| {
+        format!(
+            "no host with the tag {tag} gets a new job, also no review, and no task that requires \
+             the tag is launched. Jobs that are assigned or running go on, merging goes on{note}"
+        )
+    };
+    let rows = |of: &str, note: &str| {
+        format!(
+            "no task {of} is launched, and no `unstick` of one, in any repo. What is \
+             assigned or running goes on, and the pull requests are reviewed and merged{note}"
+        )
+    };
+    let no_host = ". No registered host has the tag now";
+    let no_task = ". No open task is one of them now";
+
+    for (scope, effect) in [
+        ("host-tag=linux", host("linux", "")),
+        ("host-tag=gpu", host("gpu", no_host)),
+        ("area=api", rows("of the area api", "")),
+        ("area=ui", rows("of the area ui", no_task)),
+        (
+            "task-class=worker:api:linux",
+            rows(
+                "of the kind worker with the area api and exactly the tags linux",
+                "",
+            ),
+        ),
+        (
+            "task-class=worker:api:linux,gpu",
+            rows(
+                "of the kind worker with the area api and exactly the tags gpu, linux",
+                no_task,
+            ),
+        ),
+        (
+            "task-class=worker::",
+            rows("of the kind worker with no area and no tags", no_task),
+        ),
+    ] {
+        let set = core.stop(scope, [scope, "2h", "r"]).await.unwrap();
+        assert_eq!(set.effect, effect, "{scope}");
+    }
+}
+
+/// A task that ended is no reason to leave the note out.
+#[tokio::test]
+async fn a_dropped_task_is_not_one_that_a_stop_on_its_area_holds() {
+    let core = core().await;
+    core.ready().await;
+    core.stop("s1", ["hard", "2h", "r"]).await.unwrap();
+    core.task_add(task("t1", "a change")).await.unwrap();
+    core.drop_as(USER, "d1", "T-1", "not needed").await.unwrap();
+
+    let set = core.stop("s2", ["area=api", "2h", "r"]).await.unwrap();
+
+    assert!(
+        set.effect.ends_with(". No open task is one of them now"),
+        "{}",
+        set.effect
+    );
+}
+
+#[tokio::test]
+async fn the_status_shows_each_scoped_stop_and_names_it_beside_the_row_that_it_holds() {
+    let core = core().await;
+    core.ready_with(Some(8)).await;
+    for scope in [
+        "task-class=worker:docs:linux",
+        "area=ui",
+        "host-tag=gpu",
+        "landing",
+        "hard",
+    ] {
+        core.stop(scope, [scope, "2099-12-24T17:00:00Z", "r"])
+            .await
+            .unwrap();
+    }
+    core.clear("c1", "hard").await.unwrap();
+    let row = |n: u64, area: &str, tags: &[&str]| pb::TaskAddRequest {
+        footprint_files: Vec::new(),
+        footprint_area: area.into(),
+        tags: tags.iter().map(ToString::to_string).collect(),
+        ..task(&format!("t{n}"), "a change")
+    };
+    for row in [
+        row(1, "ui", &["linux"]),
+        row(2, "docs", &["linux"]),
+        row(3, "api", &["gpu"]),
+        row(4, "api", &["linux"]),
+    ] {
+        core.task_add(row).await.unwrap();
+    }
+
+    let status = core.status().await;
+
+    let stops: Vec<&str> = status.stops.iter().map(|s| s.scope.as_str()).collect();
+    assert_eq!(
+        stops,
+        [
+            "landing",
+            "host-tag=gpu",
+            "area=ui",
+            "task-class=worker:docs:linux"
+        ]
+    );
+    let waits: Vec<&str> = status.tasks.iter().map(|t| t.wait.as_str()).collect();
+    assert_eq!(
+        waits,
+        [
+            "area=ui STOP until 2099-12-24T17:00:00Z",
+            "task-class=worker:docs:linux STOP until 2099-12-24T17:00:00Z",
+            "host-tag=gpu STOP until 2099-12-24T17:00:00Z",
+            ""
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_an_unstick_names_the_stop_that_holds_it_and_nothing_after_the_launch() {
+    let core = core().await;
+    core.ready_with(Some(8)).await;
+    core.open_pr("abc").await;
+    core.observe(12, "abc", FAILED, false).await;
+    core.stop("s1", ["area=api", "2099-12-24T17:00:00Z", "r"])
+        .await
+        .unwrap();
+
+    let held = core.unstick("u1", "T-1", "red").await.unwrap();
+    core.clear("c1", "area=api").await.unwrap();
+    let launched = core.unstick("u1", "T-1", "red").await.unwrap();
+
+    assert_eq!(
+        (held.stopped_by.as_str(), held.duplicate),
+        ("area=api STOP until 2099-12-24T17:00:00Z", false)
+    );
+    assert_eq!(
+        (launched.stopped_by.as_str(), launched.duplicate),
+        ("", true)
+    );
+}
+
+/// Without a free slot the `unstick` waits too, and no STOP is the reason. The
+/// STOP here holds another row.
+#[tokio::test]
+async fn the_answer_to_an_unstick_names_no_stop_that_does_not_hold_it() {
+    let core = core().await;
+    core.ready_with(Some(1)).await;
+    core.open_pr("abc").await;
+    core.observe(12, "abc", FAILED, false).await;
+    core.task_add(pb::TaskAddRequest {
+        footprint_files: Vec::new(),
+        ..task("t2", "takes the slot")
+    })
+    .await
+    .unwrap();
+    core.stop("s1", ["area=ui", "2h", "r"]).await.unwrap();
+    core.task_add(pb::TaskAddRequest {
+        footprint_area: "ui".into(),
+        ..task("t3", "held")
+    })
+    .await
+    .unwrap();
+
+    let waits = core.unstick("u1", "T-1", "red").await.unwrap();
+
+    let status = core.status().await;
+    let slot = "no online host with linux has a free slot for claude-cli";
+    assert_eq!(status.tasks[0].wait, slot);
+    assert!(status.tasks[2].wait.starts_with("area=ui STOP until "));
+    assert_eq!(waits.stopped_by, "");
+}
+
 #[tokio::test]
 async fn a_stop_that_is_refused_records_nothing() {
     let core = core().await;
@@ -2653,14 +2946,10 @@ async fn a_stop_that_is_refused_records_nothing() {
     let recorded = core.recorded("s1").await;
     let long = "é".repeat(1_001);
     let long_scope = "é".repeat(41);
-    let cut = format!("scope \"{}\"... is not hard or landing", "é".repeat(40));
+    let cut = no_scope(&format!("\"{}\"...", "é".repeat(40)));
 
     for (stop, why) in [
-        (
-            ["host-tag=gpu", "2h", "r"],
-            "scope \"host-tag=gpu\" is not hard or landing",
-        ),
-        (["Hard", "2h", "r"], "scope \"Hard\" is not hard or landing"),
+        (["Hard", "2h", "r"], no_scope("\"Hard\"").as_str()),
         ([&long_scope, "2h", "r"], &cut),
         (["hard", "2h", " \n"], "a STOP needs --reason"),
         (
@@ -2693,10 +2982,7 @@ async fn a_stop_that_is_refused_records_nothing() {
                 Code::FailedPrecondition,
                 "no hard STOP is on, so there is nothing to clear".into()
             ),
-            (
-                Code::InvalidArgument,
-                "scope \"all\" is not hard or landing".into()
-            ),
+            (Code::InvalidArgument, no_scope("\"all\"")),
         ]
     );
     assert_eq!(core.writer.state().last_seq, recorded.seq);
@@ -2712,13 +2998,16 @@ async fn the_driver_sets_and_clears_no_stop() {
     let refused = [
         refusal(core.stop_as(DRIVER, "d1", FREEZE).await),
         refusal(core.stop_as(DRIVER, "s1", FREEZE).await),
+        refusal(core.stop_as(DRIVER, "d1", ["area=ui", "2h", "r"]).await),
+        refusal(core.stop_as(DRIVER, "d1", ["area=", "2h", "r"]).await),
         refusal(core.clear_as(DRIVER, "d2", "landing").await),
+        refusal(core.clear_as(DRIVER, "d2", "host-tag=gpu").await),
     ];
 
     let why = "only the user sets or clears a STOP: ask the user";
     assert_eq!(
         refused,
-        [(); 3].map(|()| (Code::PermissionDenied, why.into()))
+        [(); 6].map(|()| (Code::PermissionDenied, why.into()))
     );
     assert_eq!(
         refusal(core.stop_as("fco_other", "d3", FREEZE).await),

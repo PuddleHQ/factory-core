@@ -2,14 +2,15 @@
 //! and what it holds (flow 4 §4, §10).
 
 use crate::convert::{proto_time, timestamp};
-use fc_domain::model::StopScope;
+use crate::operator::task_kind;
+use fc_domain::binding::{Binding, Waiter};
+use fc_domain::model::{StopScope, TaskClass};
 use fc_domain::payload::StopSet;
+use fc_domain::placement::{Board, Held};
 use fc_domain::state::Stop;
-use fc_domain::{Span, State, Timestamp};
+use fc_domain::{Span, State, Tags, TaskId, Timestamp};
 use fc_proto::operator::v1 as pb;
 use std::str::FromStr;
-
-const SCOPES: [StopScope; 2] = [StopScope::Hard, StopScope::Landing];
 
 /// The end of a STOP as the user writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,39 +104,154 @@ pub(crate) fn utc(at: Timestamp) -> String {
     proto_time(whole).to_string()
 }
 
+/// Reads what `StopScope` displays. Spaces around a value are left out, as
+/// `core task add` does with an area.
 pub(crate) fn scope(text: &str) -> Result<StopScope, String> {
-    SCOPES
-        .into_iter()
-        .find(|scope| scope.to_string() == text)
-        .ok_or_else(|| format!("scope {} is not hard or landing", echoed(text)))
+    let (name, value) = match text.split_once('=') {
+        Some((name, value)) => (name, Some(value.trim())),
+        None => (text, None),
+    };
+    match (name, value) {
+        ("hard", None) => Ok(StopScope::Hard),
+        ("landing", None) => Ok(StopScope::Landing),
+        ("host-tag", Some("")) => {
+            Err("the scope host-tag= names no tag: write host-tag=<tag>".into())
+        }
+        ("host-tag", Some(tag)) => Ok(StopScope::HostTag(tag.to_owned())),
+        ("area", Some("")) => Err("the scope area= names no area: write area=<area>".into()),
+        ("area", Some(area)) => Ok(StopScope::Area(area.to_owned())),
+        ("task-class", Some(class)) => task_class(class).map(StopScope::TaskClass),
+        _ => Err(format!(
+            "scope {} is not hard, landing, host-tag=<tag>, area=<area> or \
+             task-class=<kind>:<area>:<tag,tag>",
+            echoed(text)
+        )),
+    }
+}
+
+/// `<kind>:<area>:<tag,tag>`. The area can have a `:` of its own.
+fn task_class(text: &str) -> Result<TaskClass, String> {
+    let parts = text
+        .split_once(':')
+        .and_then(|(kind, rest)| Some((kind, rest.rsplit_once(':')?)));
+    let Some((kind, (area, tags))) = parts else {
+        return Err(format!(
+            "{} is no class of tasks: write <kind>:<area>:<tag,tag>, as worker:ui:linux. A task \
+             with no area or no tags has that part empty, as worker::",
+            echoed(text)
+        ));
+    };
+    let kind = task_kind(kind.trim())?.into();
+    let tags: Tags = match tags.trim() {
+        "" => Tags::new(),
+        tags => tags.split(',').map(|tag| tag.trim().to_owned()).collect(),
+    };
+    if tags.contains("") {
+        return Err(format!(
+            "the class {} has an empty tag: write its tags as linux,gpu",
+            echoed(text)
+        ));
+    }
+    Ok(TaskClass {
+        kind,
+        area: area.trim().to_owned(),
+        tags,
+    })
 }
 
 /// A STOP as the reason of a wait.
-pub(crate) fn named(scope: StopScope, until: Timestamp) -> String {
+pub(crate) fn named(scope: &StopScope, until: Timestamp) -> String {
     format!("{scope} STOP until {}", utc(until))
+}
+
+/// The STOP that holds the row back after its `unstick`, as the reason of a
+/// wait, or nothing. A retried command can get its answer after the launch.
+pub(crate) fn on_unstick(state: &State, task_id: TaskId) -> String {
+    let waiter = Waiter::Task { task_id };
+    let board = Board::of(state);
+    let mut held = board.held();
+    match held.find(|held| held.waiter == waiter) {
+        Some(Held {
+            binding: Binding::Stop { scope, until },
+            ..
+        }) => named(&scope, until),
+        _ => String::new(),
+    }
 }
 
 /// What the STOP that `set` recorded holds now. A retried command can get its
 /// answer after the end of its STOP.
-pub(crate) fn effect(state: &State, set: &StopSet) -> &'static str {
+pub(crate) fn effect(state: &State, set: &StopSet) -> String {
     let is_on = |stop: &Stop| stop.until == set.until && stop.reason == set.reason;
-    if !state.stop(set.scope).is_some_and(is_on) {
-        return "it is not on any more, see `core status`";
+    if !state.stop(&set.scope).is_some_and(is_on) {
+        return "it is not on any more, see `core status`".into();
     }
-    match set.scope {
+    let rows = |of: &str| {
+        let none = if has_open_task(state, &set.scope) {
+            ""
+        } else {
+            ". No open task is one of them now"
+        };
+        format!(
+            "no task {of} is launched, and no `unstick` of one, in any repo. What is \
+             assigned or running goes on, and the pull requests are reviewed and merged{none}"
+        )
+    };
+    match &set.scope {
         StopScope::Hard => {
             "nothing new is launched, jobs that are assigned or running go on, merging goes on"
+                .into()
         }
         StopScope::Landing => {
             "the core arms nothing and takes out the heads that it armed, jobs go on. On a repo that \
              does not require `review`, a head that GitHub is just queueing can still merge: look \
              at its merged pull requests in a few minutes"
+                .into()
+        }
+        StopScope::HostTag(tag) => {
+            let none = if has_host(state, tag) {
+                ""
+            } else {
+                ". No registered host has the tag now"
+            };
+            format!(
+                "no host with the tag {tag} gets a new job, also no review, and no task that \
+                 requires the tag is launched. Jobs that are assigned or running go on, merging \
+                 goes on{none}"
+            )
+        }
+        StopScope::Area(area) => rows(&format!("of the area {area}")),
+        StopScope::TaskClass(TaskClass { kind, area, tags }) => {
+            let area = match area.as_str() {
+                "" => "no area".to_owned(),
+                area => format!("the area {area}"),
+            };
+            let tags = if tags.is_empty() {
+                "no tags".to_owned()
+            } else {
+                let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+                format!("exactly the tags {}", tags.join(", "))
+            };
+            rows(&format!("of the kind {kind} with {area} and {tags}"))
         }
     }
 }
 
+fn has_open_task(state: &State, scope: &StopScope) -> bool {
+    let mut open = state
+        .tasks
+        .values()
+        .filter(|task| !task.state.is_terminal());
+    open.any(|task| scope.holds(&task.class()))
+}
+
+fn has_host(state: &State, tag: &str) -> bool {
+    let mut registered = state.hosts.values().filter_map(|h| h.registration.as_ref());
+    registered.any(|registration| registration.tags.contains(tag))
+}
+
 /// What a retried clear says of a STOP that came after it, or nothing.
-pub(crate) fn newer(state: &State, scope: StopScope) -> String {
+pub(crate) fn newer(state: &State, scope: &StopScope) -> String {
     state.stop(scope).map_or_else(String::new, |stop| {
         format!(
             "a newer {} is on, see `core status`",
@@ -144,11 +260,12 @@ pub(crate) fn newer(state: &State, scope: StopScope) -> String {
     })
 }
 
-/// The STOPs that are on.
+/// The STOPs that are on, in the order of the scopes.
 pub(crate) fn on(state: &State) -> Vec<pb::StopStatus> {
-    SCOPES
+    let mut stops: Vec<&Stop> = state.stops_on().collect();
+    stops.sort_by_key(|stop| &stop.scope);
+    stops
         .into_iter()
-        .filter_map(|scope| state.stop(scope))
         .map(|stop| pb::StopStatus {
             scope: stop.scope.to_string(),
             until: utc(stop.until),

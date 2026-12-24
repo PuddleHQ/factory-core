@@ -935,3 +935,54 @@ async fn the_user_takes_an_armed_head_out_with_a_landing_stop_and_lands_it_with_
     );
     fc_testkit::assert_replays(&mut h.db.store().await).await;
 }
+
+/// Flow 4 §10: two scoped STOPs through the CLI, kept over a restart of the
+/// core. The row runs when the last of them is cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scoped_stops_hold_a_task_over_a_restart_until_both_are_cleared() {
+    let mut h = Harness::new().await;
+    h.start(None).await;
+    let _daemon = enrol(&mut h).await;
+    let set = async |h: &Harness, scope: &str, until: &str| {
+        let line = ["stop", "set", "--scope", scope, "--until", until];
+        let line = [&line[..], &["--reason", "release"]].concat();
+        h.cli_with("user.token", &line).await.unwrap()
+    };
+    let clear = async |h: &Harness, scope: &str| {
+        let line = ["stop", "clear", "--scope", scope];
+        h.cli_with("user.token", &line).await.unwrap()
+    };
+    let waits = async |h: &Harness| {
+        let status = h.cli(&["status"]).await.unwrap();
+        let task = status.lines().find(|line| line.starts_with("task T-1"));
+        task.unwrap().to_owned()
+    };
+
+    set(&h, "area=core", "2099-12-24T17:00:00Z").await;
+    set(&h, "task-class=worker:core:linux", "2099-12-24T18:00:00Z").await;
+    h.cli(TASK_ADD).await.unwrap();
+    let before = waits(&h).await;
+    h.stop().await;
+    h.start(None).await;
+    let after_restart = waits(&h).await;
+    clear(&h, "task-class=worker:core:linux").await;
+    let of_the_area = waits(&h).await;
+    clear(&h, "area=core").await;
+    wait_for("the launch", &mut h, async |h| {
+        types(&h.events().await).contains(&"attempt.created")
+    })
+    .await;
+    h.stop().await;
+
+    let by = |scope: &str, hour: u32| {
+        format!("task T-1 [P2] queued held: \"{scope} STOP until 2099-12-24T{hour}:00:00Z\"")
+    };
+    let of_the_class = by("task-class=worker:core:linux", 18);
+    assert!(before.starts_with(&of_the_class), "{before}");
+    assert_eq!(after_restart, before);
+    assert!(
+        of_the_area.starts_with(&by("area=core", 17)),
+        "{of_the_area}"
+    );
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+}

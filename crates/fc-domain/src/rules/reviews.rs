@@ -7,6 +7,7 @@
 
 use super::dispatch::job_created;
 use super::{Batch, at, death, finished, name};
+use crate::binding::Waiter;
 use crate::event::EventBody;
 use crate::ids::{JobId, JudgmentId, PrRef, Timestamp};
 use crate::knobs;
@@ -19,7 +20,7 @@ use crate::model::{
     StatusState, StopScope, Taskless, TasklessWork, Work,
 };
 use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
-use crate::state::{AttemptState, Job, LandingRecord, Owner, State, Task};
+use crate::state::{AttemptState, Hold, Job, LandingRecord, Owner, Repo, State, Task};
 use std::collections::BTreeMap;
 
 /// The subject of a review. `None` for the job of a task's row.
@@ -127,11 +128,7 @@ pub(crate) fn due(state: &State, record: &LandingRecord) -> Result<ReviewSubject
     if task.unstick.is_some() {
         return Err(NoReview::UnstickWaits);
     }
-    precheck_before_review(state, record, task, repo)
-        .map_err(|(rule, _)| NoReview::Precheck(rule))?;
-    if !lacks_only_the_verdict(state, record) {
-        return Err(NoReview::NotReady);
-    }
+    is_ready(state, record, task, repo)?;
     let last = failed.last().and_then(|job| {
         let until = job.finished_at? + knobs::TASKLESS_RETRY;
         (state.now < until).then_some((job.job_id, until))
@@ -140,6 +137,33 @@ pub(crate) fn due(state: &State, record: &LandingRecord) -> Result<ReviewSubject
         || Ok(head(record)),
         |(job_id, until)| Err(NoReview::Failed { job_id, until }),
     )
+}
+
+/// Whether a pass would let the head land.
+fn is_ready(
+    state: &State,
+    record: &LandingRecord,
+    task: &Task,
+    repo: &Repo,
+) -> Result<(), NoReview> {
+    precheck_before_review(state, record, task, repo)
+        .map_err(|(rule, _)| NoReview::Precheck(rule))?;
+    lacks_only_the_verdict(state, record)
+        .then_some(())
+        .ok_or(NoReview::NotReady)
+}
+
+/// What holds the review that is all the head waits for. `None` when none
+/// waits, or when the head needs more than its verdict by now.
+pub(super) fn hold_of_next<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s Hold> {
+    let Err(NoReview::Active { job_id }) = due(state, record) else {
+        return None;
+    };
+    let repo = state.repos.get(&record.pr.repo)?;
+    is_ready(state, record, row(state, record)?, repo).ok()?;
+    let review = Waiter::Job { job_id };
+    let mut waits = state.waits();
+    waits.find(|(waiter, _)| *waiter == review)?.1
 }
 
 /// Creates the review of the first head that needs one. It cannot repeat: the
@@ -397,7 +421,7 @@ pub(crate) fn contradiction<'s>(
 fn queue_commit<'r>(state: &State, record: &'r LandingRecord) -> Option<&'r str> {
     if !record.was_armed
         || record.disarm_requested.is_some()
-        || state.stop_is_on(StopScope::Landing)
+        || state.stop_is_on(&StopScope::Landing)
     {
         return None;
     }

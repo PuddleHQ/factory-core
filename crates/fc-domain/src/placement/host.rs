@@ -1,11 +1,11 @@
 //! Flow 4 §4, gate 7: the hosts that qualify and have room, and the choice
 //! between them (flow 5 §2.1).
 
-use super::{Board, Candidate};
+use super::{Board, Candidate, gates};
 use crate::binding::Binding;
 use crate::ids::{HostId, RuntimeName, Size};
-use crate::model::{HostState, TaskClass};
-use crate::state::{Host, Registration, State};
+use crate::model::{HostState, StopScope, TaskClass};
+use crate::state::{Host, Registration, State, Stop};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -16,6 +16,9 @@ pub(super) struct HostRoom<'a> {
     registration: &'a Registration,
     /// It is online and registered since the core booted (J88 step 4).
     open: bool,
+    /// The STOP on one of its tags that ends last. Until then it takes no
+    /// placement, whatever tags the candidate requires (F4-J8).
+    stop: Option<&'a Stop>,
     /// Its resources under its load ceiling.
     capacity: Size,
     /// Its live attempts, per runtime.
@@ -38,10 +41,14 @@ pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
     let mut reserved = state.ledgers();
     let room = |host: &'a Host| {
         let registration = host.registration.as_ref()?;
+        let on_its_tags = state.stops_on().filter(|stop| {
+            matches!(&stop.scope, StopScope::HostTag(tag) if registration.tags.contains(tag))
+        });
         Some(HostRoom {
             host,
             registration,
             open: host.state == HostState::Online && host.session_boot == state.boot_count,
+            stop: gates::last_to_end(on_its_tags),
             capacity: registration
                 .resources
                 .capacity()
@@ -54,8 +61,8 @@ pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
 }
 
 impl HostRoom<'_> {
-    /// It takes placements, can serve the class, and offers the runtime with a
-    /// free slot under its job cap.
+    /// It is open, can serve the class, and offers the runtime with a free slot
+    /// under its job cap.
     fn qualifies(&self, runtime: &RuntimeName, class: &TaskClass) -> bool {
         self.open && self.serves(class) && self.has_free_slot(runtime)
     }
@@ -89,33 +96,56 @@ impl HostRoom<'_> {
     }
 }
 
-/// Among the hosts that qualify and have room, the one with the most free
-/// cores after placement; ties by `host_id`.
+/// Among the hosts that qualify, have room and are not stopped, the one with
+/// the most free cores after placement; ties by `host_id`.
+///
+/// When there is none, a STOP is the reason if a stopped host would take the
+/// candidate now, or if only stopped ones qualify (F4-J27, F4-J56). The one
+/// named is the first whose end frees a host.
 pub(super) fn host<'a>(
     board: &Board<'a>,
     runtime: &RuntimeName,
     class: &TaskClass,
     size: Size,
 ) -> Result<&'a Host, Binding> {
-    let mut qualifying = board
+    let qualifying = board
         .hosts
         .iter()
-        .filter(|room| room.qualifies(runtime, class))
-        .peekable();
-    if qualifying.peek().is_none() {
-        return Err(Binding::Runtime {
+        .filter(|room| room.qualifies(runtime, class));
+    let (stopped, free): (Vec<_>, Vec<_>) = qualifying.partition(|room| room.stop.is_some());
+    let best = free
+        .iter()
+        .filter_map(|room| Some((room.host, room.free_cores_after(size)?)))
+        .max_by_key(|(host, cores)| (*cores, Reverse(&host.host_id)));
+    if let Some((host, _)) = best {
+        return Ok(host);
+    }
+    let (with_room, full): (Vec<_>, Vec<_>) = stopped
+        .into_iter()
+        .partition(|room| room.free_cores_after(size).is_some());
+    // The end of a STOP on a full host frees nothing while another has room.
+    let named = if free.is_empty() && with_room.is_empty() {
+        full
+    } else {
+        with_room
+    };
+    let first_to_end = named
+        .iter()
+        .filter_map(|room| room.stop)
+        .min_by_key(|stop| (stop.until, &stop.scope));
+    Err(if let Some(stop) = first_to_end {
+        stop.into()
+    } else if free.is_empty() {
+        Binding::Runtime {
             runtime: Some(runtime.clone()),
             tags: class.tags.clone(),
-        });
-    }
-    qualifying
-        .filter_map(|room| Some((room.host, room.free_cores_after(size)?)))
-        .max_by_key(|(host, free)| (*free, Reverse(&host.host_id)))
-        .map(|(host, _)| host)
-        .ok_or_else(|| Binding::Reservation {
+        }
+    } else {
+        Binding::Reservation {
             size,
             tags: class.tags.clone(),
-        })
+        }
+    })
 }
 
 impl Board<'_> {

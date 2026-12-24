@@ -427,23 +427,24 @@ fn a_live_attempt_keeps_the_factory_from_being_idle() {
 }
 
 #[test]
-fn a_new_reason_starts_the_2_h_again() {
+fn a_new_reason_does_not_start_the_2_h_again() {
     let mut sim = Sim::ready();
     sim.wait(Span::hours(1));
     sim.input(tagged(1, "gpu"));
 
-    sim.wait(just_under(Span::hours(2)));
+    sim.wait(just_under(Span::hours(1)));
     let early = alerts(&sim);
     sim.wait(ONE_MS);
 
     assert_eq!(early, vec![]);
     assert_eq!(
         alerts(&sim),
-        vec![idle("nothing runs since 1797003600000: limit")]
+        vec![idle("nothing runs since 1797000000000: limit")]
     );
 }
 
-/// T-1 needs 4 cores, `h1` has 2, and `h2` with its 16 is lost. Nothing runs.
+/// T-1 needs 4 cores, `h1` has 2, and `h2` with its 16 is lost. Nothing has run
+/// since `T0`, 10 min ago.
 fn no_host_with_room() -> Sim {
     let mut sim = Sim::ready();
     sim.input(enrol_host("h2"));
@@ -489,8 +490,8 @@ fn a_host_that_misses_its_lease_now_and_then_leaves_the_factory_idle() {
             NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM
         ]
     );
-    let detail = format!("nothing runs since {}: limit", start.0);
-    assert_eq!(alerts(&sim), vec![idle(&detail), no_room_since(1, start)]);
+    let since_boot = idle("nothing runs since 1797000000000: limit");
+    assert_eq!(alerts(&sim), vec![since_boot, no_room_since(1, start)]);
     // Each was raised once, and no flip cleared it.
     assert_eq!(alert_changes(&sim), 2);
     sim.assert_replays();
@@ -513,28 +514,27 @@ fn a_core_that_restarts_now_and_then_leaves_the_factory_idle() {
             NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM, NO_SLOT, NO_ROOM
         ]
     );
-    let detail = format!("nothing runs since {}: limit", start.0);
-    assert_eq!(alerts(&sim), vec![idle(&detail), no_room_since(1, start)]);
+    let since_boot = idle("nothing runs since 1797000000000: limit");
+    assert_eq!(alerts(&sim), vec![since_boot, no_room_since(1, start)]);
     assert_eq!(alert_changes(&sim), 2);
 }
 
 #[test]
 fn another_limit_is_the_same_reason_for_the_2_h() {
     let mut sim = no_host_with_room();
-    let start = sim.clock;
     sim.wait(Span::hours(1));
 
     // Two rows without a host outnumber the one without room.
     sim.input(tagged(2, "gpu"));
     sim.input(tagged(3, "gpu"));
-    sim.wait(just_under(Span::hours(1)));
+    sim.wait(just_under(Span::mins(50)));
     let early = alerts(&sim);
     sim.wait(ONE_MS);
 
     assert_eq!(reasons(&sim), [NO_ROOM, NO_SLOT]);
     assert_eq!(early, vec![]);
-    let detail = format!("nothing runs since {}: limit", start.0);
-    assert_eq!(alerts(&sim), vec![idle(&detail)]);
+    let since_boot = idle("nothing runs since 1797000000000: limit");
+    assert_eq!(alerts(&sim), vec![since_boot]);
 }
 
 #[test]

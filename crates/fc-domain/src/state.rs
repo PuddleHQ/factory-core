@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 41;
+pub const STATE_VERSION: u32 = 42;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -70,6 +70,9 @@ pub struct State {
     /// When the last attempt that was live ended. The first boot counts as
     /// one. `None` before it.
     pub last_run_end: Option<Timestamp>,
+    /// Until when the factory last went on by itself while nothing ran
+    /// (F4-J57).
+    pub went_on_until: Timestamp,
 }
 
 /// What the last `queue.held` of a wait recorded.
@@ -96,9 +99,6 @@ pub struct Fill {
     /// The gate that holds most of the candidates. `None` when nothing is a
     /// candidate: a shortage of work.
     pub binding: Option<Binding>,
-    /// Since when the idle reason is the same, whichever binding it cites. A
-    /// usage stop with a known reset ends at that reset (F4-J38).
-    pub since: Timestamp,
 }
 
 /// The last `CLASS_PEAKS_KEPT` measured peaks of one task class, oldest
@@ -327,12 +327,6 @@ impl Pool {
     /// The reset time of everything that stops the pool now: a limit hit, and
     /// each window at `USAGE_STOP`. An item is `None` when no reset is known.
     fn stops(&self, now: Timestamp) -> impl Iterator<Item = Option<Timestamp>> {
-        self.all_stops()
-            .filter(move |reset| reset.is_none_or(|at| now < at))
-    }
-
-    /// `stops`, with those whose reset has passed.
-    fn all_stops(&self) -> impl Iterator<Item = Option<Timestamp>> {
         let limit = self.limit.iter().map(|limit| Some(limit.reset_at));
         let windows = self
             .last_sample
@@ -340,14 +334,8 @@ impl Pool {
             .flat_map(|sample| [sample.five_h, sample.seven_d])
             .filter(|window| window.used >= knobs::USAGE_STOP)
             .map(|window| window.resets_at);
-        limit.chain(windows)
-    }
-
-    /// The last of its resets, passed or ahead. `None` when nothing stops the
-    /// pool, or something does with no known reset.
-    pub(crate) fn last_reset(&self) -> Option<Timestamp> {
-        let resets: Option<Vec<Timestamp>> = self.all_stops().collect();
-        resets?.into_iter().max()
+        let resets = limit.chain(windows);
+        resets.filter(move |reset| reset.is_none_or(|at| now < at))
     }
 
     /// Why the pool admits no job of any priority, P0 included. It is stopped
@@ -1253,14 +1241,17 @@ impl State {
     }
 
     #[must_use]
-    pub fn stop(&self, scope: StopScope) -> Option<&Stop> {
-        self.stops
-            .iter()
-            .find(|stop| stop.scope == scope && self.now < stop.until)
+    pub fn stop(&self, scope: &StopScope) -> Option<&Stop> {
+        self.stops_on().find(|stop| stop.scope == *scope)
+    }
+
+    /// Every STOP that is on.
+    pub fn stops_on(&self) -> impl Iterator<Item = &Stop> {
+        self.stops.iter().filter(|stop| self.now < stop.until)
     }
 
     #[must_use]
-    pub fn stop_is_on(&self, scope: StopScope) -> bool {
+    pub fn stop_is_on(&self, scope: &StopScope) -> bool {
         self.stop(scope).is_some()
     }
 
@@ -1369,20 +1360,11 @@ impl State {
         rows.chain(jobs)
     }
 
-    /// The last reset of the pool that `binding` cites. `None` for another
-    /// binding.
-    pub(crate) fn reset_of(&self, binding: &Binding) -> Option<Timestamp> {
-        let Binding::Usage { pool, .. } = binding else {
-            return None;
-        };
-        self.pools.get(pool)?.last_reset()
-    }
-
-    /// Since when no attempt has been live and the idle reason has been the
-    /// same (F4-J32). `None` while an attempt is live, and before the first
+    /// Since when no attempt has been live and the factory has waited for
+    /// somebody (F4-J57). `None` while an attempt is live, and before the first
     /// boot.
     pub(crate) fn idle_from(&self) -> Option<Timestamp> {
-        let since = self.last_run_end?.max(self.fill.since);
+        let since = self.last_run_end?.max(self.went_on_until);
         self.live_attempts().next().is_none().then_some(since)
     }
 

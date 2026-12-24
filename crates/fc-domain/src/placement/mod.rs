@@ -82,8 +82,8 @@ impl<'a> Board<'a> {
     /// attempt (flow 5 §2.1). The tier's choices are tried in the user's
     /// order. When none passes, the binding is that of the first (F4-J30).
     pub fn place(&self, candidate: &Candidate<'_>) -> Result<Placement, Binding> {
-        gates::stop(self)?;
         let class = candidate.class();
+        gates::stop(self, &class)?;
         let size = self.class_size(&class);
         let choices = self
             .state
