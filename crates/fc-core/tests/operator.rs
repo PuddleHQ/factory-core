@@ -26,7 +26,7 @@ use fc_domain::payload::{
     DeathReported, EffectFailed, EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered,
     JobCreated, JobFinished, PrObserved, PrReadBack, RepoEnrolled, RepoSettingsApplied,
     ResultReceived, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskUnstuck, TickClock, TickTrigger, TokenMinted, UsageSampled,
+    TaskPriorityChanged, TaskUnstuck, TickClock, TickTrigger, TokenMinted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -548,6 +548,32 @@ impl Core {
             ))
             .await
             .map(tonic::Response::into_inner)
+    }
+
+    async fn set_priority_as(
+        &self,
+        token: &str,
+        key: &str,
+        task: &str,
+        priority: &str,
+    ) -> Result<pb::TaskSetPriorityReply, tonic::Status> {
+        self.service
+            .task_set_priority(request(
+                token,
+                pb::TaskSetPriorityRequest {
+                    idempotency_key: key.into(),
+                    task_id: task.into(),
+                    priority: priority.into(),
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    /// Where the task stands after the command.
+    async fn standing(&self, key: &str, task: &str, priority: &str) -> String {
+        let reply = self.set_priority_as(DRIVER, key, task, priority).await;
+        reply.unwrap().standing
     }
 
     async fn remove_dep(
@@ -1576,6 +1602,203 @@ async fn a_dep_is_removed_once_per_key() {
     assert_eq!(core.status().await.tasks[1].state, "running");
 }
 
+const FULL: &str = "no online host with linux has a free slot for claude-cli";
+
+/// One slot, which T-1 has. T-2 and T-3 wait, each with files of its own.
+async fn queue_of_two() -> Core {
+    let core = core().await;
+    core.ready_with(Some(1)).await;
+    for n in 1..=3 {
+        let mut row = task(&format!("t{n}"), "row");
+        row.footprint_files = vec![format!("src/{n}.rs")];
+        core.task_add(row).await.unwrap();
+    }
+    core
+}
+
+#[tokio::test]
+async fn a_priority_is_set_once_per_key_by_the_driver_and_by_the_user() {
+    let core = queue_of_two().await;
+
+    let first = core.set_priority_as(DRIVER, "p1", "T-3", "P1").await;
+    let again = core.set_priority_as(DRIVER, "p1", "T-3", "P1").await;
+    let by_user = core.set_priority_as(USER, "p2", "T-2", "P0").await;
+
+    let driver = core.recorded("p1").await;
+    let user = core.recorded("p2").await;
+    let reply = |event: &Event, duplicate, to: &str, place: &str| pb::TaskSetPriorityReply {
+        event_seq: event.seq,
+        duplicate,
+        from: "P2".into(),
+        to: to.into(),
+        standing: format!("it is number {place} in the queue: {FULL}"),
+    };
+    assert_eq!(first.unwrap(), reply(&driver, false, "P1", "1 of 2"));
+    assert_eq!(again.unwrap(), reply(&driver, true, "P1", "1 of 2"));
+    assert_eq!(by_user.unwrap(), reply(&user, false, "P0", "1 of 2"));
+    assert_eq!([driver.actor, user.actor], [Actor::Driver, Actor::User]);
+    let changed = |n, to| {
+        EventBody::TaskPriorityChanged(TaskPriorityChanged {
+            task_id: TaskId(n),
+            from: Priority::P2,
+            to,
+        })
+    };
+    assert_eq!(
+        [driver.body, user.body],
+        [changed(3, Priority::P1), changed(2, Priority::P0)]
+    );
+    let status = core.status().await;
+    let shown = status.tasks.iter().map(|task| task.priority.as_str());
+    assert_eq!(shown.collect::<Vec<_>>(), ["P2", "P0", "P1"]);
+}
+
+#[tokio::test]
+async fn a_priority_that_cannot_be_set_is_refused_and_records_nothing() {
+    let core = queue_of_two().await;
+    core.drop_as(DRIVER, "d", "T-3", "not needed")
+        .await
+        .unwrap();
+    let before = core.status().await;
+
+    let of_the_drop = key_of_another(&core.recorded("d").await);
+    let invalid = |why: &str| (Code::InvalidArgument, why.to_owned());
+    let refused = |why: &str| (Code::FailedPrecondition, why.to_owned());
+    for (key, task, priority, expected) in [
+        ("p", "T-2", "P4", invalid(r#"priority "P4" is not P0..P3"#)),
+        ("p", "T-2", "p1", invalid(r#"priority "p1" is not P0..P3"#)),
+        (
+            "p",
+            "T-02",
+            "P1",
+            invalid(r#""T-02" is not an id: write T-2"#),
+        ),
+        ("p", "T-9", "P1", refused("T-9 is not a task")),
+        ("p", "T-3", "P1", refused("T-3 is dropped already")),
+        ("p", "T-2", "P2", refused("T-2 is P2 already")),
+        ("d", "T-2", "P1", of_the_drop),
+    ] {
+        let got = refusal(core.set_priority_as(DRIVER, key, task, priority).await);
+        assert_eq!(got, expected, "{key} {task} {priority}");
+    }
+    let unknown = core.set_priority_as("fco_other", "p", "T-2", "P1").await;
+    assert_eq!(refusal(unknown).0, Code::Unauthenticated);
+    assert_eq!(core.status().await, before);
+
+    // The key belongs to the first command, also with one other argument.
+    core.standing("p", "T-2", "P1").await;
+    let taken = key_of_another(&core.recorded("p").await);
+    for (task, priority) in [("T-2", "P0"), ("T-1", "P1")] {
+        let got = refusal(core.set_priority_as(DRIVER, "p", task, priority).await);
+        assert_eq!(got, taken);
+    }
+}
+
+#[tokio::test]
+async fn the_answer_to_a_set_priority_says_where_the_task_stands() {
+    let core = queue_of_two().await;
+    core.task_add(behind("t4", "T-1")).await.unwrap();
+
+    assert_eq!(
+        core.standing("a", "T-2", "P3").await,
+        format!("it is number 2 of 2 in the queue: {FULL}")
+    );
+    assert_eq!(
+        core.standing("b", "T-4", "P0").await,
+        "it is no candidate yet: waits for T-1"
+    );
+    let running = "it is running: its reviews and its next launch go by the new priority";
+    assert_eq!(core.standing("c", "T-1", "P1").await, running);
+
+    core.standing("d", "T-2", "P1").await;
+    assert_eq!(
+        core.standing("a", "T-2", "P3").await,
+        format!("a later command made it P1, and it is number 1 of 2 in the queue: {FULL}")
+    );
+    core.drop_as(DRIVER, "e", "T-2", "not needed")
+        .await
+        .unwrap();
+    assert_eq!(core.standing("a", "T-2", "P3").await, "it has ended");
+}
+
+#[tokio::test]
+async fn the_answer_to_a_set_priority_names_an_unstick_that_waits_and_a_blocked_task() {
+    let core = core().await;
+    core.ready_with(Some(1)).await;
+    core.task_add(task("t1", "blocks")).await.unwrap();
+    core.block_at_relaunch_cap(1).await;
+    assert_eq!(
+        core.standing("a", "T-1", "P1").await,
+        "it does not wait for a launch now: its next one goes by the new priority"
+    );
+
+    core.task_add(task("t2", "runs")).await.unwrap();
+    core.unstick("u", "T-1", "again").await.unwrap();
+
+    assert_eq!(
+        core.standing("b", "T-1", "P0").await,
+        format!("its unstick waits outside the queue and is tried before it: {FULL}")
+    );
+}
+
+#[tokio::test]
+async fn a_review_has_the_priority_and_the_place_of_its_task() {
+    let core = reviewing_core().await;
+    let job = core.review_a_pr().await;
+    core.reject(core.newest(job), RejectReason::WorktreeFailed)
+        .await;
+    let in_backoff = core.standing("a", "T-1", "P3").await;
+    core.stop("s", ["hard", "2h", "release"]).await.unwrap();
+    core.wait_out_backoff(job).await;
+    core.task_add(task("t2", "waits")).await.unwrap();
+
+    let held = |place: &str| format!("its review {job} is number {place} in the queue: hard STOP");
+    let last = core.standing("b", "T-1", "P2").await;
+    core.standing("c", "T-2", "P1").await;
+    let first = core.standing("d", "T-1", "P0").await;
+
+    assert_eq!(
+        in_backoff,
+        "it is running: its reviews and its next launch go by the new priority"
+    );
+    assert!(last.starts_with(&held("1 of 2")), "{last}");
+    assert!(first.starts_with(&held("1 of 2")), "{first}");
+    assert_eq!(core.status().await.jobs[0].priority, "P0");
+    let lowered = core.standing("e", "T-1", "P3").await;
+    assert!(lowered.starts_with(&held("2 of 2")), "{lowered}");
+    assert_eq!(core.status().await.jobs[0].priority, "P3");
+}
+
+#[tokio::test]
+async fn the_answer_to_a_set_priority_names_the_review_of_a_blocked_task() {
+    let core = core_with(true, &[Tier::Standard, Tier::Complex], &[]).await;
+    core.ready_with(Some(1)).await;
+    core.require(&["ci", "review"]).await;
+    core.open_pr("abc").await;
+    core.task_add(task("t2", "busy")).await.unwrap();
+    core.observe(12, "abc", PASSED, false).await;
+    let job = core.review_of(12);
+    core.observe(12, "abc", FAILED, false).await;
+    core.unstick("u", "T-1", "red").await.unwrap();
+    core.finish_with_pr(2, 13, "def").await;
+    for _ in 0..2 {
+        let at = core.start(1).await;
+        core.die(at, Cause::InvalidResult).await;
+    }
+    let at = core.start(1).await;
+    core.stop("s", ["hard", "2h", "release"]).await.unwrap();
+    core.die(at, Cause::InvalidResult).await;
+
+    let task = core.writer.state().tasks[&TaskId(1)].state.clone();
+    assert!(
+        matches!(task, fc_domain::model::TaskState::Blocked { .. }),
+        "{task:?}"
+    );
+    let answer = core.standing("a", "T-1", "P1").await;
+    let place = format!("its review {job} is number 1 of 1 in the queue: hard STOP");
+    assert!(answer.starts_with(&place), "{answer}");
+}
+
 fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
     EventBody::EffectFailed(EffectFailed {
         effect,
@@ -1915,7 +2138,7 @@ fn review_job(job: JobId, attempt: u32, attempt_state: &str) -> pb::JobStatus {
         job_id: job.to_string(),
         kind: "review".into(),
         subject: "acme/widgets#12 at abc".into(),
-        priority: "P1".into(),
+        priority: "P2".into(),
         wait: String::new(),
         attempt,
         attempt_state: attempt_state.into(),

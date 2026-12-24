@@ -107,7 +107,8 @@ the row otherwise:
 - `id` (unused across the active board and the archive), task text, name (IDs with
   names everywhere, user contract).
 - `priority` ∈ {P0, P1, P2, P3} ([§1.5](../05-glossary.md#15-priority)). The core sets it from the source (table
-  above); the user may change it with `core task set-priority` or in the UI — the event
+  above); the driver and the user may change it with `core task set-priority` (F4-J65), and the user
+  also in the UI — the event
   `task.priority_changed`, effective in the next pass (F4-J6).
   P4 and any other value are refused.
 - required host tags ([§1.3](../05-glossary.md#13-host_tags); confirmed 2026-12-19, replacing the fixed slot

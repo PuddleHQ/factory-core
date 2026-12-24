@@ -16,8 +16,8 @@ use crate::landing::{
     requires_review,
 };
 use crate::model::{
-    AttestedBy, Cause, Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, ReviewSubject,
-    StatusState, StopScope, Taskless, TasklessWork, Work,
+    AttestedBy, Cause, Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, Priority,
+    ReviewSubject, StatusState, StopScope, Taskless, TasklessWork, Work,
 };
 use crate::payload::{AttemptKillOrdered, Judged, JudgmentRecorded, ReviewStatus};
 use crate::state::{AttemptState, Hold, Job, LandingRecord, Owner, Repo, State, Task};
@@ -242,6 +242,23 @@ pub(crate) fn row<'s>(state: &'s State, record: &LandingRecord) -> Option<&'s Ta
         .tasks
         .get(&record.task_id)
         .filter(|task| !task.state.is_terminal() && task.prs.contains(&record.pr))
+}
+
+impl State {
+    /// The row whose place in the launch queue a review takes (F4-J1). `None`
+    /// once the row has ended or lost the pull request.
+    #[must_use]
+    pub fn reviewed_row(&self, taskless: &Taskless) -> Option<&Task> {
+        let TasklessWork::Review { subject } = &taskless.work;
+        row(self, self.landing(&subject.pr_ref())?)
+    }
+
+    /// The priority that a job without a task counts with now.
+    #[must_use]
+    pub fn priority_of(&self, taskless: &Taskless) -> Priority {
+        self.reviewed_row(taskless)
+            .map_or_else(|| taskless.priority(), |row| row.priority)
+    }
 }
 
 /// Cancels each obsolete review. It runs after the results of the pass are

@@ -507,7 +507,7 @@ async fn one_task_lands_through_the_real_daemon_and_its_scripted_runtime() {
     // The daemon's resource samples reach the class history (§1.3).
     let state = rig.h.db.store().await.rebuild().await.unwrap();
     let peaks: Vec<Size> = state
-        .class_peaks
+        .class_stats
         .iter()
         .flat_map(|c| c.peaks.clone())
         .collect();

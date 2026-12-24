@@ -172,32 +172,42 @@ fn the_queue_orders_jobs_and_rows_by_priority_then_creation() {
     let first = sim.start_task(1);
     sim.input(add_task(2, Priority::P2));
 
-    // A job with no priority of its own sorts as P1.
+    // A review without a row and with no priority of its own sorts as P1. It is
+    // the first of the two that wait, so the reason of the stop is now its own.
+    let of_two = |tags| {
+        let stopped = fill_stopped(IdleReason::Limit, no_slot(tags), 1);
+        let EventBody::FillStopped(mut stopped) = stopped else {
+            unreachable!()
+        };
+        stopped.held = [(BindingKind::Runtime, 2)].into();
+        EventBody::FillStopped(stopped)
+    };
     assert_eq!(
         request(&mut sim, None),
-        (34, vec![job_held(34, no_slot(&[]))])
+        (34, vec![job_held(34, no_slot(&[])), of_two(&[])])
     );
     assert_eq!(
         request(&mut sim, Some(Priority::P2)),
-        (38, vec![job_held(38, no_slot(&[]))])
+        (39, vec![job_held(39, no_slot(&[]))])
     );
     sim.input(add_task(3, Priority::P0));
 
     let task = |n| Waiter::Task { task_id: TaskId(n) };
     let job = |n| Waiter::Job { job_id: JobId(n) };
-    assert_eq!(queue(&sim), vec![task(3), job(34), task(2), job(38)]);
+    assert_eq!(queue(&sim), vec![task(3), job(34), task(2), job(39)]);
 
     // The slot frees up. The P0 row takes it, then the P1 job.
     let finish = worker_payload(&json!({"outcome": "finish"}));
     sim.input(result(first, finish.clone(), None));
-    assert_eq!(queue(&sim), vec![job(34), task(2), job(38)]);
+    assert_eq!(queue(&sim), vec![job(34), task(2), job(39)]);
     let third = sim.current(3);
     sim.start(third);
     let freed = sim.input(result(third, finish, None));
 
-    let at = at(34, 1);
-    assert_eq!(freed[6..], dispatched(at, AttemptReason::First));
-    assert_eq!(queue(&sim), vec![task(2), job(38)]);
+    let mut then = dispatched(at(34, 1), AttemptReason::First);
+    then.push(of_two(&["linux"]));
+    assert_eq!(freed[6..], then);
+    assert_eq!(queue(&sim), vec![task(2), job(39)]);
     assert_eq!(sim.task_state(2), queued(None));
 }
 

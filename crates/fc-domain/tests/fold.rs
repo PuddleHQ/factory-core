@@ -10,7 +10,9 @@ mod common;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::state::{AttemptState, BriefRefusal, Pool, ReceivedResult, Run, Stop, Stray};
+use fc_domain::state::{
+    AttemptState, BriefRefusal, ClassStats, Pool, ReceivedResult, Run, Stop, Stray,
+};
 use fc_domain::*;
 use serde_json::{Value, json};
 
@@ -305,10 +307,15 @@ fn a_result_applied_after_a_reported_death_still_updates_the_brief() {
 }
 
 #[test]
-fn an_applied_result_with_no_received_result_only_ends_the_attempt() {
+fn an_applied_result_with_no_received_result_ends_the_attempt_and_measures_its_run() {
     let (sim, at) = Sim::running();
     let mut expected = advanced(&sim.state);
     attempt_mut(&mut expected, at).state = AttemptState::Ended;
+    expected.class_stats = vec![ClassStats {
+        class: worker_class(),
+        peaks: vec![],
+        runs: vec![Span(0)],
+    }];
 
     assert_eq!(
         fold(&sim.state, applied(at, WorkerOutcome::Finish)),

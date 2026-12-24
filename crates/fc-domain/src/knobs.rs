@@ -141,6 +141,13 @@ pub const CLASS_PEAKS_KEPT: usize = 20;
 pub const CLASS_PEAKS_MIN: usize = 5;
 pub const CLASS_SIZE_PCT: usize = 90;
 
+/// A class is small work when the median of its last `CLASS_RUNS_KEPT` runs is
+/// under `SMALL_TASK`, and it has `CLASS_RUNS_MIN` of them (flow 4 §3).
+pub const CLASS_RUNS_KEPT: usize = 20;
+pub const CLASS_RUNS_MIN: usize = 5;
+/// `small_task_min`.
+pub const SMALL_TASK: Span = Span::mins(30);
+
 /// The per-kind default reservation until a class has `CLASS_PEAKS_MIN` peaks.
 pub const WORKER_SIZE: Size = Size {
     cores_milli: 4_000,

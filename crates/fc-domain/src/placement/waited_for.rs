@@ -1,11 +1,10 @@
-//! Flow 4 §4, gate 4: the work that is not P0 and that the pace lets pass,
-//! because it finishes what a P0 row waits for (F4-J64).
+//! Flow 4 §4, gate 4: the work that is not P0 and that the pace and the order
+//! treat as P0, because it finishes what a P0 row waits for (F4-J64).
 
 use super::{Board, Candidate};
 use crate::binding::Binding;
 use crate::ids::TaskId;
-use crate::model::{Priority, TasklessWork};
-use crate::rules::reviews;
+use crate::model::Priority;
 use crate::state::Task;
 use std::collections::BTreeSet;
 
@@ -16,13 +15,13 @@ impl Board<'_> {
         let row = match candidate {
             Candidate::Row(row) => Some(*row),
             Candidate::Job(_, taskless) if taskless.priority() == Priority::P0 => return false,
-            Candidate::Job(_, taskless) => {
-                let TasklessWork::Review { subject } = &taskless.work;
-                let landing = self.state.landing(&subject.pr_ref());
-                landing.and_then(|record| reviews::row(self.state, record))
-            }
+            Candidate::Job(_, taskless) => self.state.reviewed_row(taskless),
         };
-        !row.is_some_and(|row| row.is_p0() || self.waited_for().contains(&row.task_id))
+        !row.is_some_and(|row| self.goes_as_p0(row))
+    }
+
+    pub(super) fn goes_as_p0(&self, row: &Task) -> bool {
+        row.is_p0() || self.waited_for().contains(&row.task_id)
     }
 
     fn waited_for(&self) -> &BTreeSet<TaskId> {

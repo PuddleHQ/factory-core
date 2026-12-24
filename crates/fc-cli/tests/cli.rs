@@ -132,6 +132,20 @@ impl Operator for Scripted {
         }))
     }
 
+    async fn task_set_priority(
+        &self,
+        request: Request<pb::TaskSetPriorityRequest>,
+    ) -> Result<Response<pb::TaskSetPriorityReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::TaskSetPriorityReply {
+            event_seq: 16,
+            duplicate: self.duplicate,
+            from: "P3".into(),
+            to: "P1".into(),
+            standing: "it is number 1 of 2 in the queue: no host has a slot".into(),
+        }))
+    }
+
     async fn effect_retry(
         &self,
         request: Request<pb::EffectRetryRequest>,
@@ -695,6 +709,24 @@ async fn task_remove_dep_names_both_tasks_and_prints_its_event() {
 }
 
 #[tokio::test]
+async fn task_set_priority_sends_the_priority_and_prints_where_the_task_stands() {
+    let core = serve().await;
+    let out = core
+        .cli(&["--idem-key", "k9", "task", "set-priority", "T-3", "P1"])
+        .await;
+    assert_eq!(
+        out.unwrap(),
+        "set T-3 from P3 to P1 as event 16: it is number 1 of 2 in the queue: no host has a slot\n"
+    );
+    let request = pb::TaskSetPriorityRequest {
+        idempotency_key: "k9".into(),
+        task_id: "T-3".into(),
+        priority: "P1".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
+#[tokio::test]
 async fn a_retried_command_says_it_was_recorded_before() {
     let core = serve_with(true, false, pb::StatusReply::default(), "localhost").await;
     let retried = |args: &'static [&'static str]| {
@@ -733,6 +765,7 @@ async fn a_retried_command_says_it_was_recorded_before() {
             retried(&["task", "unstick", "T-3", "--reason", "r"]).await,
             retried(&["task", "drop", "T-3", "--reason", "r"]).await,
             retried(&["task", "remove-dep", "T-3", "T-2"]).await,
+            retried(&["task", "set-priority", "T-3", "P1"]).await,
             retried(&[
                 "stop", "set", "--scope", "hard", "--until", "2h", "--reason", "r"
             ])
@@ -747,6 +780,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
              2026-12-24T17:00:00Z holds it back\n",
             "dropped T-3 as event 12 (already recorded under this key)\n",
             "removed the dep of T-3 on T-2 as event 13 (already recorded under this key)\n",
+            "set T-3 from P3 to P1 as event 16 (already recorded under this key): it is number 1 of \
+             2 in the queue: no host has a slot\n",
             "hard STOP until 2026-12-24T17:00:00Z as event 14 (already recorded under this key): \
              nothing new starts\n",
             "cleared the hard STOP as event 15 (already recorded under this key): a newer hard STOP is on\n",

@@ -18,10 +18,10 @@ use crate::payload::{
     ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied, ResultReceived,
     ResultRefused, ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError,
     RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet,
-    TaskCreated, TaskDepChanged, TaskDropRequested, TaskPrLinked, TaskPrUnlinked, TaskStateChanged,
-    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
-    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
-    UsageSampled,
+    TaskCreated, TaskDepChanged, TaskDropRequested, TaskPrLinked, TaskPrUnlinked,
+    TaskPriorityChanged, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
+    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -328,6 +328,7 @@ catalogue! {
     Input    "task.created"            v 2 => TaskCreated(TaskCreated),
     Decision "task.dep_changed"        v 1 => TaskDepChanged(TaskDepChanged),
     Input    "task.drop_requested"     v 1 => TaskDropRequested(TaskDropRequested),
+    Input    "task.priority_changed"   v 1 => TaskPriorityChanged(TaskPriorityChanged),
     Input    "task.unstuck"            v 1 => TaskUnstuck(TaskUnstuck),
     Decision "task.unstick_cancelled"  v 1 => TaskUnstickCancelled(TaskUnstickCancelled),
     Input    "stop.set"                v 2 => StopSet(StopSet),

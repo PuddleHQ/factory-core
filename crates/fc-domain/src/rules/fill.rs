@@ -23,14 +23,14 @@ pub(crate) fn record(state: &State) -> Batch {
     let mut out = Batch::new();
     let mut held = BTreeMap::new();
     let mut waiting = BTreeMap::new();
-    let mut first = BTreeMap::new();
+    let mut in_order = BTreeMap::new();
     for row in Board::of(state).held() {
         let kind = row.binding.kind();
-        if row.in_queue {
+        if let Some(place) = row.place {
             let counts = if kind.is_filter() {
                 &mut waiting
             } else {
-                first.entry(kind).or_insert_with(|| row.binding.clone());
+                in_order.insert((kind, place), row.binding.clone());
                 &mut held
             };
             *counts.entry(kind).or_insert(0_u32) += 1;
@@ -46,10 +46,14 @@ pub(crate) fn record(state: &State) -> Batch {
         }
     }
     // Ties go to the earlier gate.
-    let binding = held
+    let most = held
         .iter()
         .max_by_key(|(kind, count)| (**count, Reverse(**kind)))
-        .and_then(|(kind, _)| first.remove(kind));
+        .map(|(kind, _)| *kind);
+    let binding = in_order
+        .into_iter()
+        .find(|((kind, _), _)| Some(*kind) == most)
+        .map(|(_, binding)| binding);
     if !same_reason(state.fill.binding.as_ref(), binding.as_ref()) {
         let live = state.live_attempts().count();
         out.push(EventBody::FillStopped(FillStopped {

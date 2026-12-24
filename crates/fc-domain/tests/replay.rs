@@ -1900,6 +1900,86 @@ fn passes_the_pace() -> Sim {
     sim
 }
 
+/// Five short runs make the area `core` small work, one of them with a
+/// checkpoint. On one slot wait the review of T-5, a P1 row of another area and
+/// a P3 row of `core`, and `core task set-priority` changes who goes first. The
+/// review goes before that row, raised to P1, once a P0 row waits for T-5.
+fn ordered() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(requiring(&["ci", "review"]));
+    let mut host = registration("h1", 16, &[]);
+    host.runtimes = vec![runtime(true, 1)];
+    sim.input(EventBody::HostRegistered(host));
+    let finish = worker_payload(&json!({"outcome": "finish"}));
+    for n in 1..=4 {
+        let at = sim.start_task(n);
+        sim.advance(Span::mins(1));
+        sim.input(result(at, finish.clone(), None));
+    }
+    let first = sim.start_task(5);
+    sim.advance(Span::mins(1));
+    let checkpoint = worker_payload(&json!({"outcome": "checkpoint"}));
+    sim.input(result(first, checkpoint, None));
+    let second = sim.current(5);
+    sim.start(second);
+    sim.input(result(
+        second,
+        worker_payload(&json!({
+            "outcome": "finish",
+            "branch": {"name": "task/T-5", "head_sha": HEAD},
+            "pr": {"title": "do the thing", "body_md": "done"}
+        })),
+        Some(attestation("task/T-5", HEAD)),
+    ));
+    sim.input(EventBody::PrOpened(PrReadBack {
+        task_id: TaskId(5),
+        repo: REPO.into(),
+        number: 7,
+        head_sha: HEAD.into(),
+    }));
+    let docs = |n, priority| {
+        let mut row = task(n, priority);
+        row.footprint = Footprint {
+            files: vec!["docs/**".into()],
+            area: "docs".into(),
+        };
+        EventBody::TaskCreated(row)
+    };
+    sim.input(docs(6, Priority::P2));
+    let busy = sim.current(6);
+    sim.start(busy);
+    let mut seen = observation(HEAD, Some(Conclusion::Success));
+    seen.changed_files = Some(vec!["src/lib.rs".into()]);
+    sim.input(observed(seen));
+    sim.input(docs(7, Priority::P1));
+    sim.input(add_task(8, Priority::P3));
+    let set = |task_id, from, to| {
+        EventBody::TaskPriorityChanged(TaskPriorityChanged {
+            task_id: TaskId(task_id),
+            from,
+            to,
+        })
+    };
+    sim.input(set(5, Priority::P2, Priority::P3));
+    sim.input(set(7, Priority::P1, Priority::P0));
+    sim.input(result(busy, finish.clone(), None));
+    assert_eq!(sim.task_state(7), TaskState::Running);
+    let urgent = sim.current(7);
+    sim.start(urgent);
+    sim.input(set(8, Priority::P3, Priority::P1));
+    let mut behind_the_pr = task(9, Priority::P0);
+    behind_the_pr.footprint.files = vec!["src/lib.rs".into()];
+    sim.input(EventBody::TaskCreated(behind_the_pr));
+    sim.input(result(urgent, finish, None));
+    let (review, _) = active_review(&sim, 7).unwrap();
+    assert_eq!(
+        sim.attempt_state(at(review, 1)),
+        state::AttemptState::Assigned
+    );
+    assert_eq!(sim.task_state(8), queued(None));
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -1943,6 +2023,7 @@ fn every_run() -> Vec<Sim> {
     runs.push(scoped_stops());
     runs.push(paced());
     runs.push(passes_the_pace());
+    runs.push(ordered());
     runs
 }
 

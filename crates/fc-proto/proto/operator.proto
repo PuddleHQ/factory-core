@@ -18,6 +18,9 @@ service Operator {
   // the row launched before the core applied it (F4-J44).
   rpc TaskDrop(TaskDropRequest) returns (TaskDropReply);
   rpc TaskRemoveDep(TaskRemoveDepRequest) returns (TaskRemoveDepReply);
+  // Both tokens (F4-J6). It refuses a key first used for something else, a row that
+  // has ended, and the priority that the row has.
+  rpc TaskSetPriority(TaskSetPriorityRequest) returns (TaskSetPriorityReply);
   // Tries every given-up effect on GitHub again (F6-J36).
   rpc EffectRetry(EffectRetryRequest) returns (EffectRetryReply);
   // The user's token alone (F4-J21). Both refuse a key first used for something
@@ -90,6 +93,18 @@ message TaskRemoveDepRequest {
   string dep = 3;                      // the task that it no longer waits for
 }
 message TaskRemoveDepReply { uint64 event_seq = 1; bool duplicate = 2; }
+
+message TaskSetPriorityRequest {
+  string idempotency_key = 1;
+  string task_id = 2;
+  string priority = 3;                 // P0..P3
+}
+message TaskSetPriorityReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string from = 3;
+  string to = 4;
+  string standing = 5;                 // where the row stands now, in words
+}
 
 message EffectRetryRequest {
   string idempotency_key = 1;

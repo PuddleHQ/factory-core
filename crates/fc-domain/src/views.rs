@@ -7,7 +7,7 @@ use crate::knobs;
 use crate::landing::first_look_until;
 use crate::model::{
     CleanupOf, DisarmReason, Edge, Effect, FinishedAttempt, HostState, KillReason, LandingState,
-    ReviewSubject, TaskState,
+    Priority, ReviewSubject, TaskState,
 };
 use crate::payload::{HostEnrolled, HostSpoolAcked, RepoEnrolled, ReviewStatus, TaskCreated};
 use crate::rules::dispatch::token_scope;
@@ -479,6 +479,28 @@ impl State {
         Ok(())
     }
 
+    /// A row that has not ended takes another priority (F4-J65). A running one
+    /// does too: its reviews and its next launch go by it.
+    fn can_set_priority(&self, task_id: TaskId, to: Priority) -> Result<(), Refused> {
+        let why = match self.tasks.get(&task_id) {
+            None => format!("{task_id} is not a task"),
+            Some(task) => match task.state {
+                TaskState::Done { .. } => format!("{task_id} is done already"),
+                TaskState::Dropped { .. } => format!("{task_id} is dropped already"),
+                TaskState::Queued { .. }
+                | TaskState::Running
+                | TaskState::Paused { .. }
+                | TaskState::Blocked { .. } => {
+                    if task.priority != to {
+                        return Ok(());
+                    }
+                    format!("{task_id} is {to:?} already")
+                }
+            },
+        };
+        Err(Refused(why))
+    }
+
     fn can_retry_effects(&self) -> Result<(), Refused> {
         if self.failing_effects.iter().any(FailingEffect::is_given_up) {
             Ok(())
@@ -510,6 +532,7 @@ impl State {
             EventBody::TaskCreated(e) => self.admit_task(e),
             EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
             EventBody::TaskDropRequested(e) => self.can_drop(e.task_id),
+            EventBody::TaskPriorityChanged(e) => self.can_set_priority(e.task_id, e.to),
             EventBody::TaskDepChanged(e) => self.can_remove_dep(e.task_id, e.dep),
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())

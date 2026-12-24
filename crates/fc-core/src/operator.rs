@@ -14,10 +14,10 @@ use fc_domain::model::{
 };
 use fc_domain::payload::{
     EffectRetried, HostEnrolled, Judged, JudgmentRecorded, Repeats, RepoEnrolled, StopCleared,
-    StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskUnstuck,
+    StopSet, TaskCreated, TaskDepChanged, TaskDropRequested, TaskPriorityChanged, TaskUnstuck,
 };
-use fc_domain::placement::Board;
-use fc_domain::state::{Job, LandingRecord, Owner, State};
+use fc_domain::placement::{Board, Candidate};
+use fc_domain::state::{Job, LandingRecord, Owner, State, Task};
 use fc_domain::{
     Actor, Bp, Event, EventBody, GoalId, HostId, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
     PrRef, RepoName, Span, TaskId, knobs,
@@ -141,6 +141,16 @@ fn check_shown_reason(command: &str, reason: &str) -> Result<(), Status> {
         )));
     }
     Ok(())
+}
+
+fn priority(text: &str) -> Result<Priority, Status> {
+    match text {
+        "P0" => Ok(Priority::P0),
+        "P1" => Ok(Priority::P1),
+        "P2" => Ok(Priority::P2),
+        "P3" => Ok(Priority::P3),
+        other => Err(invalid(format!("priority {other:?} is not P0..P3"))),
+    }
 }
 
 /// Refuses to answer `requested` with the record of another request, which
@@ -325,13 +335,7 @@ impl Operator for OperatorService {
             Some(pb::task_add_request::Lane::Maintenance(true)) => None,
             _ => return Err(invalid("a task needs --goal <id> or --maintenance")),
         };
-        let priority = match r.priority.as_str() {
-            "P0" => Priority::P0,
-            "P1" => Priority::P1,
-            "P2" => Priority::P2,
-            "P3" => Priority::P3,
-            other => return Err(invalid(format!("priority {other:?} is not P0..P3"))),
-        };
+        let priority = priority(&r.priority)?;
         if r.title.trim().is_empty() {
             return Err(invalid("a task needs a title"));
         }
@@ -457,6 +461,44 @@ impl Operator for OperatorService {
         Ok(Response::new(pb::TaskRemoveDepReply {
             event_seq: input.seq,
             duplicate,
+        }))
+    }
+
+    async fn task_set_priority(
+        &self,
+        request: Request<pb::TaskSetPriorityRequest>,
+    ) -> Result<Response<pb::TaskSetPriorityReply>, Status> {
+        // Both tokens may (F4-J6), as `task add` lets both make a P0 row.
+        let actor = self.actor(&request)?;
+        let r = request.into_inner();
+        let task_id = id(&r.task_id)?;
+        let to = priority(&r.priority)?;
+        let build: Build = Box::new(move |state| {
+            let row = state.tasks.get(&task_id);
+            Ok(EventBody::TaskPriorityChanged(TaskPriorityChanged {
+                task_id,
+                // The command on an unknown task is refused.
+                from: row.map_or(to, |row| row.priority),
+                to,
+            }))
+        });
+        let (input, duplicate) = self.record(&r.idempotency_key, actor, build).await?;
+        let changed = if let EventBody::TaskPriorityChanged(changed) = &input.body
+            && changed.task_id == task_id
+            && changed.to == to
+        {
+            changed
+        } else {
+            return Err(key_is_taken(&input));
+        };
+        let state = self.writer.state();
+        let row = state.tasks.get(&task_id);
+        Ok(Response::new(pb::TaskSetPriorityReply {
+            event_seq: input.seq,
+            duplicate,
+            from: format!("{:?}", changed.from),
+            to: format!("{:?}", changed.to),
+            standing: row.map_or_else(String::new, |row| standing(&state, row, to)),
         }))
     }
 
@@ -650,7 +692,7 @@ fn job_statuses(state: &State, waits: &Waits, pick: impl Fn(&Job) -> bool) -> Ve
             subject: match &taskless.work {
                 TasklessWork::Review { subject } => head_name(subject),
             },
-            priority: format!("{:?}", taskless.priority()),
+            priority: format!("{:?}", state.priority_of(taskless)),
             wait: waits.jobs.get(&job.job_id).cloned().unwrap_or_default(),
             attempt: attempt.map_or(0, |a| a.no),
             attempt_state: attempt.map_or_else(String::new, |a| wire_tag(&a.state)),
@@ -688,6 +730,54 @@ impl Waits {
         }
         waits
     }
+}
+
+/// Where a row stands after a `set-priority` to `to`. A retried command can
+/// get its answer after the end of the row, or after another change.
+fn standing(state: &State, task: &Task, to: Priority) -> String {
+    let waits = Waits::of(state);
+    let wait = waits.tasks.get(&task.task_id).map_or("", String::as_str);
+    let now = match &task.state {
+        TaskState::Done { .. } | TaskState::Dropped { .. } => return "it has ended".into(),
+        _ if task.unstick.is_some() => {
+            format!("its unstick waits outside the queue and is tried before it: {wait}")
+        }
+        TaskState::Queued { .. } => in_queue(state, task, &waits)
+            .unwrap_or_else(|| format!("it is no candidate yet: {wait}")),
+        TaskState::Running => in_queue(state, task, &waits).unwrap_or_else(|| {
+            "it is running: its reviews and its next launch go by the new priority".into()
+        }),
+        TaskState::Paused { .. } | TaskState::Blocked { .. } => in_queue(state, task, &waits)
+            .unwrap_or_else(|| {
+                "it does not wait for a launch now: its next one goes by the new priority".into()
+            }),
+    };
+    if task.priority == to {
+        now
+    } else {
+        format!("a later command made it {:?}, and {now}", task.priority)
+    }
+}
+
+/// The place of the row in the launch queue, or else of its review, in words.
+fn in_queue(state: &State, task: &Task, waits: &Waits) -> Option<String> {
+    let queue = Board::of(state).queue();
+    let places = queue.iter().zip(1..);
+    let mut of_the_row = places.filter_map(|(candidate, place)| {
+        let (row, who, wait) = match candidate {
+            Candidate::Row(row) => (*row, "it".into(), waits.tasks.get(&row.task_id)),
+            Candidate::Job(job, taskless) => (
+                state.reviewed_row(taskless)?,
+                format!("its review {}", job.job_id),
+                waits.jobs.get(&job.job_id),
+            ),
+        };
+        let wait = wait.map_or("", String::as_str);
+        let of = queue.len();
+        (row.task_id == task.task_id)
+            .then(|| format!("{who} is number {place} of {of} in the queue: {wait}"))
+    });
+    of_the_row.next()
 }
 
 /// What the core has on each PR, found without a walk per row.

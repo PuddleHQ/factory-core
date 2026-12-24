@@ -20,7 +20,7 @@ use crate::payload::{
 use crate::result::{Outcome, parse_worker_result};
 use crate::rules::ahead;
 use crate::state::{
-    Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
+    Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, Leftover,
     LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal,
     Registration, Release, Removals, Repo, RepoSettings, Reservation, ReviewPost, Revoke, Run,
@@ -380,7 +380,9 @@ impl State {
                 if let Some(class) = measured
                     && e.peaks != Size::default()
                 {
-                    self.peak_measured(class, e.peaks);
+                    self.measured(class, |stats| {
+                        keep_last(&mut stats.peaks, knobs::CLASS_PEAKS_KEPT, e.peaks);
+                    });
                 }
             }
             EventBody::JobFinished(e) => {
@@ -619,6 +621,11 @@ impl State {
                     task.state = e.to.clone();
                 }
                 self.wait_ended(Waiter::Task { task_id: e.task_id });
+            }
+            EventBody::TaskPriorityChanged(e) => {
+                if let Some(task) = self.tasks.get_mut(&e.task_id) {
+                    task.priority = e.to;
+                }
             }
             EventBody::TaskDepChanged(e) => {
                 if let Some(deps) = self.tasks.get_mut(&e.task_id).map(|row| &mut row.deps)
@@ -997,19 +1004,50 @@ impl State {
             .filter(|attempt| attempt.host_id == *host_id)
     }
 
-    /// §1.3: a class keeps its last `CLASS_PEAKS_KEPT` peaks.
-    fn peak_measured(&mut self, class: TaskClass, peak: Size) {
-        if let Some(entry) = self.class_peaks.iter_mut().find(|c| c.class == class) {
-            entry.peaks.push(peak);
-            if entry.peaks.len() > knobs::CLASS_PEAKS_KEPT {
-                entry.peaks.remove(0);
-            }
+    fn measured(&mut self, class: TaskClass, add: impl FnOnce(&mut ClassStats)) {
+        if let Some(stats) = self.class_stats.iter_mut().find(|c| c.class == class) {
+            add(stats);
         } else {
-            self.class_peaks.push(ClassPeaks {
+            let mut stats = ClassStats {
                 class,
-                peaks: vec![peak],
-            });
+                peaks: Vec::new(),
+                runs: Vec::new(),
+            };
+            add(&mut stats);
+            self.class_stats.push(stats);
         }
+    }
+
+    /// Flow 4 §3: how long the job of an applied result ran. The runs that
+    /// ended in a checkpoint count with the one that finishes the job
+    /// (F4-J25), and a run that died otherwise says nothing about the size. Nor
+    /// does the job of an `unstick`, which mends the work of another.
+    fn run_measured(&mut self, at: AttemptRef) {
+        let (Some(last), Some(job)) = (self.attempt(at), self.jobs.get(&at.job_id)) else {
+            return;
+        };
+        let (Some(run), Some(reservation)) = (&last.run, &last.reservation) else {
+            return;
+        };
+        let first = job.attempts.first();
+        if first.is_some_and(|first| first.reason == AttemptReason::Unstick) {
+            return;
+        }
+        let checkpoints = job.attempts.iter().filter_map(|attempt| {
+            let AttemptState::Dead {
+                cause: Cause::Checkpoint,
+                ..
+            } = attempt.state
+            else {
+                return None;
+            };
+            let end = attempt.reservation.as_ref()?.released.as_ref()?.at;
+            Some(end - attempt.run.as_ref()?.started_at)
+        });
+        let ran = checkpoints.fold(self.now - run.started_at, |ran, before| ran + before);
+        self.measured(reservation.class.clone(), |stats| {
+            keep_last(&mut stats.runs, knobs::CLASS_RUNS_KEPT, ran);
+        });
     }
 
     /// A runtime event of a running attempt: the idle clock restarts.
@@ -1333,6 +1371,11 @@ impl State {
     }
 
     fn result_applied(&mut self, e: &ResultApplied) {
+        if let Applied::Worker { outcome } = e.outcome
+            && outcome != WorkerOutcome::Checkpoint
+        {
+            self.run_measured(e.at);
+        }
         let Some(attempt) = self.attempt_mut(e.at) else {
             return;
         };
@@ -1486,6 +1529,13 @@ impl State {
             refusal: None,
             review_posts: Vec::new(),
         });
+    }
+}
+
+fn keep_last<T>(values: &mut Vec<T>, kept: usize, value: T) {
+    values.push(value);
+    if values.len() > kept {
+        values.remove(0);
     }
 }
 
