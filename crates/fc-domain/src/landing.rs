@@ -129,13 +129,15 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
             record.auto_merge = AutoMerge::Off;
         }
     }
-    // An answer to a question from before the last disarm can show the entry
-    // that the disarm took out. The queue did not fail that one (F6-J93).
-    let is_newer = record.arm_ended.is_none_or(|at| at < seen.observed_at);
-    record.was_queued |= seen.queue_entry.is_some() && is_newer;
+    // GitHub can still show the entry of the arm that ended, also in an answer
+    // from after that end. The queue did not fail that one (F6-J111).
     let is_settled = |at| at + knobs::QUEUE_WAIT <= seen.observed_at;
-    if seen.queue_entry.is_none() && record.arm_ended.is_some_and(is_settled) {
-        record.arm_ended = None;
+    if record.arm_ended.is_none_or(is_settled) {
+        if seen.queue_entry.is_some() {
+            record.was_queued = true;
+        } else {
+            record.arm_ended = None;
+        }
     }
     record.observation = Some(seen.clone());
     record.unreadable = None;
@@ -147,8 +149,8 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
         record.merged_unreviewed = (!own.lets_land()).then(|| record.head_sha.clone());
     }
     // Whoever opens the PR or queues the head again is not the core. Nothing
-    // resets `was_queued` at a new arm, since no rule arms a head that the
-    // queue took out. A rule that does so must reset `was_queued` as well, or
+    // resets `was_queued` at a new arm, since no rule arms a head that is
+    // `QueueFailed`. A rule that does so must reset `was_queued` as well, or
     // the first observation outside the queue forgets that arm here.
     if matches!(
         record.state,
@@ -173,7 +175,8 @@ pub(crate) fn settle(state: &State, record: &mut LandingRecord) {
 }
 
 /// Keeps how long the armed head waits for an entry in the merge queue, and
-/// for how many arms (F6-J90). `State::apply` asks after every event.
+/// for how many arms (F6-J90). `State::apply` asks after every event. An entry
+/// that does not count yet (F6-J111) leaves the number of arms as it is.
 ///
 /// GitHub answers `Unknown` for a moment when the base moves, so that ends no
 /// wait, and starts none. A head that GitHub could not merge waits only while
@@ -185,7 +188,7 @@ pub(crate) fn watch_queue(state: &State, record: &mut LandingRecord) {
         return;
     };
     let could_merge = seen.could_merge();
-    if seen.queue_entry.is_some() || !record.is_open() {
+    if record.was_queued || !record.is_open() {
         record.unqueued_arms = 0;
     }
     let is_armed = record.state == LandingState::Armed && record.disarm_requested.is_none();

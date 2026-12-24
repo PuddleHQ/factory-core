@@ -19,6 +19,9 @@ pub const DISARM_ALERT: Span = Span::mins(2);
 /// and that GitHub could merge, before the core arms it again (F6-J91). On
 /// this repo an entry came 4 to 31 s after the last check.
 pub const QUEUE_WAIT: Span = Span::mins(2);
+/// How long the poller looks for an entry that GitHub made of an arm that
+/// ended, more often than it reads a landing (F6-J113).
+pub const LATE_ENTRY: Span = Span::mins(1);
 /// How many arms of one head without an entry in the queue raise an alert.
 pub const UNQUEUED_ARMS_ALERT: u32 = 3;
 /// The wait from then on (F6-J92).

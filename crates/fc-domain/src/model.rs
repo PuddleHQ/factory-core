@@ -938,6 +938,9 @@ pub enum DisarmReason {
     /// GitHub could merge the head that the core armed, and did not queue it.
     /// The head is armed again (F6-J90).
     NotQueued,
+    /// A landing STOP is on, and the core armed the head. It is armed again
+    /// when the STOP ends (F6-J110).
+    LandingStop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1173,7 +1176,9 @@ impl fmt::Display for Effect {
             }
             Self::OpenPr { at, .. } => write!(f, "open the pull request of {at}"),
             Self::Arm { head_sha, .. } => write!(f, "turn auto-merge on for {head_sha}"),
-            Self::Disarm { .. } => f.write_str("turn auto-merge off"),
+            Self::Disarm { .. } => {
+                f.write_str("turn auto-merge off and take the head out of the merge queue")
+            }
             Self::PostStatus {
                 sha, judgment_id, ..
             } => write!(f, "post the review status of {judgment_id} on {sha}"),

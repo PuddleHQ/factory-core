@@ -114,9 +114,11 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// outlives that is turned off like auto-merge that somebody else turned on,
 /// also once the queue holds the head (F6-J70).
 ///
+/// A landing STOP takes out every head that the core armed, also once the queue
+/// holds it. The lander arms it afresh when the STOP ends (F6-J110).
+///
 /// An arm that GitHub does not act on is made again: the lander arms the head
-/// afresh once this disarm is read back (F6-J90). During a landing STOP it
-/// would not, so the arm stays.
+/// afresh once this disarm is read back (F6-J90).
 pub(crate) fn disarm(state: &State) -> Batch {
     for record in state
         .landings
@@ -137,9 +139,8 @@ pub(crate) fn disarm(state: &State) -> Batch {
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
             _ if by_the_core && !owned => DisarmReason::NotArmed,
-            _ if record.is_passed_over() && !state.stop_is_on(StopScope::Landing) => {
-                DisarmReason::NotQueued
-            }
+            _ if by_the_core && state.stop_is_on(StopScope::Landing) => DisarmReason::LandingStop,
+            _ if record.is_passed_over() => DisarmReason::NotQueued,
             // A new request keeps the entry: its read-back makes it the
             // core's again (F6-J93).
             _ if record.has_left_over_entry() && !by_the_core && !record.arm_requested => {

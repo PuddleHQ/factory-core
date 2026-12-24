@@ -1,8 +1,9 @@
 //! The GitHub poller (flow 6 §6, F6-J8, F6-J9): one observation per repo per
 //! poll, fast while a PR of the repo is landing, an attested head of one is not
 //! seen yet (F6-J96) or an arm just ended (F6-J102), and slow otherwise or when
-//! the rate budget runs low. Only what is news to the core is recorded; a
-//! poll with no news records one `gh.poll`.
+//! the rate budget runs low. It is faster still for a minute after an arm ended
+//! that no other one follows (F6-J113). Only what is news to the core is
+//! recorded; a poll with no news records one `gh.poll`.
 
 use crate::writer::{Writer, now};
 use fc_domain::model::LandingState;
@@ -22,11 +23,20 @@ const LOW_BUDGET: u32 = 1_000;
 pub struct Cadence {
     pub fast: Duration,
     pub slow: Duration,
+    /// Between two reads while GitHub can still queue a head that the core
+    /// just took out (F6-J113).
+    pub late: Duration,
+}
+
+struct Read {
+    asked: Instant,
+    due: Instant,
+    has_budget: bool,
 }
 
 pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
     let mut watch = writer.watch();
-    let mut due: HashMap<RepoName, Instant> = HashMap::new();
+    let mut reads: HashMap<RepoName, Read> = HashMap::new();
     // Repos whose last poll left nothing to read fast. The first landing of
     // such a repo, and a new head that an attempt attested, is polled at once
     // and not when the slow wait ends.
@@ -34,23 +44,31 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, cadence: Cadence) {
     loop {
         let state = watch.borrow_and_update().clone();
         for (repo, record) in &state.repos {
-            let waiting = due.get(repo).is_some_and(|at| Instant::now() < *at);
+            let waiting = reads
+                .get(repo)
+                .is_some_and(|read| Instant::now() < read.due);
             let woken = idle.contains(repo) && reads_fast(&state, repo);
             if waiting && !woken {
                 continue;
             }
-            let wait = poll(&*gh, &writer, &state, repo, record, &cadence).await;
-            due.insert(repo.clone(), Instant::now() + wait);
+            let read = poll(&*gh, &writer, &state, repo, record, &cadence).await;
+            reads.insert(repo.clone(), read);
             if reads_fast(&writer.state(), repo) {
                 idle.remove(repo);
             } else {
                 idle.insert(repo.clone());
             }
         }
-        let wake = due
+        let state = writer.state();
+        for (repo, read) in &mut reads {
+            if read.has_budget && state.expects_a_late_entry(repo, now()) {
+                read.due = read.due.min(read.asked + cadence.late);
+            }
+        }
+        let wake = reads
             .values()
+            .map(|read| read.due)
             .min()
-            .copied()
             .unwrap_or_else(|| Instant::now() + cadence.slow);
         tokio::select! {
             // A new repo and an idle repo with something to read fast are
@@ -75,7 +93,7 @@ fn reads_fast(state: &State, repo: &RepoName) -> bool {
     })
 }
 
-/// Polls one repo and records what changed. Returns the wait until its next poll.
+/// Polls one repo and records what changed.
 async fn poll<G: GitHub>(
     gh: &G,
     writer: &Writer,
@@ -83,7 +101,13 @@ async fn poll<G: GitHub>(
     repo: &RepoName,
     record: &Repo,
     cadence: &Cadence,
-) -> Duration {
+) -> Read {
+    let asked = Instant::now();
+    let read = |wait, has_budget| Read {
+        asked,
+        due: Instant::now() + wait,
+        has_budget,
+    };
     let branch = record.integration_branch.clone();
     let tracked: Vec<u64> = state
         .landings
@@ -112,11 +136,11 @@ async fn poll<G: GitHub>(
                 .await
                 .ok();
             let ms = u64::try_from(until.0 - now().0).unwrap_or(0);
-            return Duration::from_millis(ms).max(cadence.fast);
+            return read(Duration::from_millis(ms).max(cadence.fast), true);
         }
         Err(error) => {
             crate::diag(format_args!("polling {repo}: {error}"));
-            return cadence.fast;
+            return read(cadence.fast, true);
         }
     };
     for (pr, reason) in &snapshot.unlisted {
@@ -137,12 +161,13 @@ async fn poll<G: GitHub>(
         // submit fails only when the writer stopped, which ends the process.
         writer.submit(NewEvent::new(Actor::Core, poll)).await.ok();
     }
-    let state = writer.state();
-    if reads_fast(&state, repo) && snapshot.rate_remaining >= LOW_BUDGET {
+    let has_budget = snapshot.rate_remaining >= LOW_BUDGET;
+    let wait = if has_budget && reads_fast(&writer.state(), repo) {
         cadence.fast
     } else {
         cadence.slow
-    }
+    };
+    read(wait, has_budget)
 }
 
 /// The observations that are news to the core (F6-J9): first other required

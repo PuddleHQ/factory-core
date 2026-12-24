@@ -164,6 +164,7 @@ async fn serve<G: GitHub>(
     let cadence = poller::Cadence {
         fast: config.poll_fast,
         slow: config.poll_slow,
+        late: std::time::Duration::from_secs(10),
     };
     supervise("the poller", tokio::spawn(poller::run(gh, writer, cadence)));
     Ok(server.await?)

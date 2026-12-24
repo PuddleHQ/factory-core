@@ -11,6 +11,7 @@ use serde_json::json;
 
 const Q1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const Q2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const Q3: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn landing() -> Sim {
     landing_on(&["ci", "review"])
@@ -441,10 +442,15 @@ fn a_landing_stop_holds_the_status_of_a_queue_commit_and_not_that_of_a_head() {
 
     sim.input(landing_stop(end));
     let held = owed(&sim);
+    // The queue builds again before the disarm gets there.
     let rebuilt = sim.input(in_queue(HEAD, Some(Q2)));
+    sim.input(taken_out_by_the_stop());
+    sim.input(observed(seen(7, HEAD)));
     open_pr(&mut sim, 2, 8, HEAD2);
     let of_another = pass(&mut sim, head(8, HEAD2));
     let on_end = sim.wait(Span::mins(1));
+    sim.input(armed(HEAD));
+    let on_entry = sim.input(in_queue(HEAD, Some(Q3)));
 
     let of_8 = ReviewStatus {
         pr: 8,
@@ -454,27 +460,42 @@ fn a_landing_stop_holds_the_status_of_a_queue_commit_and_not_that_of_a_head() {
     assert_eq!(held, [success(1, HEAD)]);
     assert_eq!(requested(&rebuilt), []);
     assert_eq!(requested(&of_another), slice(&of_8));
-    assert_eq!(requested(&on_end), [success(1, Q2)]);
-    assert_eq!(owed(&sim), [success(1, HEAD), success(1, Q2), of_8]);
+    assert!(on_end.contains(&arm_requested()));
+    assert_eq!(requested(&on_end), []);
+    assert_eq!(requested(&on_entry), [success(1, Q3)]);
+    assert_eq!(owed(&sim), [success(1, HEAD), success(1, Q3), of_8]);
     sim.assert_replays();
+}
+
+fn taken_out_by_the_stop() -> EventBody {
+    EventBody::LanderDisarmed(LanderDisarm {
+        pr: pr(7),
+        head_sha: HEAD.into(),
+        reason: DisarmReason::LandingStop,
+    })
 }
 
 fn slice(status: &ReviewStatus) -> &[ReviewStatus] {
     std::slice::from_ref(status)
 }
 
-/// The request that a STOP finds in the outbox waits there, and is not made
-/// again.
+/// The STOP takes the entry out, so the request that it finds in the outbox is
+/// never carried out, also when the STOP ends before the disarm gets there.
 #[test]
-fn a_status_of_a_queue_commit_asked_for_before_a_landing_stop_waits_for_its_end() {
+fn a_status_of_a_queue_commit_asked_for_before_a_landing_stop_is_never_posted() {
     let mut sim = passed_and_armed();
     sim.input(in_queue(HEAD, Some(Q1)));
+    let before = owed(&sim);
     sim.input(landing_stop(T0 + Span::mins(1)));
 
     let on_end = sim.wait(Span::mins(1));
+    let after_the_stop = owed(&sim);
+    sim.input(taken_out_by_the_stop());
 
+    assert_eq!(before, [success(1, HEAD), success(1, Q1)]);
     assert_eq!(requested(&on_end), []);
-    assert_eq!(owed(&sim), [success(1, HEAD), success(1, Q1)]);
+    assert_eq!(after_the_stop, [success(1, HEAD)]);
+    assert_eq!(owed(&sim), [success(1, HEAD)]);
 }
 
 /// The status of V-`judgment` for PR 8 at `HEAD`, on that head.

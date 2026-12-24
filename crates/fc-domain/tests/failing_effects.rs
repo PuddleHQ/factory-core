@@ -425,7 +425,8 @@ fn a_failing_disarm_raises_its_own_alert_after_two_minutes_and_is_never_given_up
     let raised = alert(
         AlertKind::DisarmFailing,
         Subject::Pr { pr: pr(7) },
-        "turn auto-merge off",
+        "turn auto-merge off and take the head out of the merge queue, and until then GitHub can merge \
+         the head",
     );
 
     let early = sim.input(failed(&disarm, 7, 119));

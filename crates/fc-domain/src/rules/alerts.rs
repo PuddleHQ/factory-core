@@ -357,6 +357,10 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
                     "{} (given up at {}; `core effect retry --reason <text>` tries it again): {}",
                     failing.effect, at.0, failing.reason
                 ),
+                None if failing.effect.is_disarm() => format!(
+                    "{}, and until then GitHub can merge the head: {}",
+                    failing.effect, failing.reason
+                ),
                 None => format!("{}: {}", failing.effect, failing.reason),
             },
         })
