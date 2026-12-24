@@ -128,6 +128,35 @@ fn exec_ends_what_the_program_left_when_its_stderr_cannot_be_written() {
 }
 
 #[test]
+fn exec_names_each_process_that_it_ended_once() {
+    let ended = Command::new(DAEMON)
+        .args(["exec", "/w:J-1/a1", "sh", "-c"])
+        .arg("sleep 180 > /dev/null 2>&1 & echo $!; exit 7")
+        .output()
+        .unwrap();
+    let left = String::from_utf8(ended.stdout).unwrap();
+    let log = String::from_utf8(ended.stderr).unwrap();
+    let (_time, line) = log.split_once("] ").unwrap();
+    let left = left.trim();
+    assert_eq!(
+        line,
+        format!("process {left} is left of the run: it got a SIGKILL\n")
+    );
+}
+
+/// The wait for a process that a real-time signal ended gives an error and
+/// no pid. It is not the end of the runtime.
+#[test]
+fn exec_goes_on_when_a_real_time_signal_ends_a_process_of_the_run() {
+    let ended = Command::new(DAEMON)
+        .args(["exec", "/w:J-1/a1", "sh", "-c"])
+        .arg("(sh -c 'kill -40 $$' &); sleep 0.5; exit 7")
+        .output()
+        .unwrap();
+    assert_eq!(ended.status.code(), Some(7));
+}
+
+#[test]
 fn the_credential_helper_answers_only_get_and_fails_without_the_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("cred.sock").display().to_string();

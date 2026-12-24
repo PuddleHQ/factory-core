@@ -2,6 +2,7 @@
 //! daemon and a runtime (flow 5 §7.6, F5-J81). Each process that the runtime
 //! starts stays below it, and none of them outlives the run.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{Error, Result};
 use std::os::unix::process::CommandExt;
@@ -81,25 +82,23 @@ const PAUSE: Duration = Duration::from_millis(10);
 /// (`sudo`) takes no signal from this one. The rounds are over after 10 s,
 /// because the end of the run waits for them.
 fn end_children() {
-    let mut killed = Vec::new();
+    let mut killed = BTreeMap::new();
     for _ in 0..ROUNDS {
         while let Ok(status) = waitpid(None, Some(WaitPidFlag::WNOHANG))
-            && let Some(ended) = status.pid()
-        {
-            // The kernel may now give this pid to another child.
-            killed.retain(|pid| *pid != ended);
-        }
+            && status.pid().is_some()
+        {}
         let left = children();
         if left.is_empty() {
-            return;
+            break;
         }
-        for child in left.iter().filter(|child| !killed.contains(*child)) {
-            let how = kill(*child, Signal::SIGKILL)
-                .map_or_else(|e| e.to_string(), |()| "it is killed".to_owned());
-            crate::log(&format!("process {child} is left of the run: {how}"));
+        for child in left {
+            killed.insert(child, kill(child, Signal::SIGKILL));
         }
-        killed = left;
         std::thread::sleep(PAUSE);
+    }
+    for (child, kill) in killed {
+        let how = kill.map_or_else(|e| e.to_string(), |()| "it got a SIGKILL".to_owned());
+        crate::log(&format!("process {child} is left of the run: {how}"));
     }
 }
 
